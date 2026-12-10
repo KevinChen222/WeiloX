@@ -44,6 +44,7 @@ import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -325,6 +326,28 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                 album = album,
                                 anchorYFraction = anchorY,
                                 anchorBoundsInRoot = anchorBounds,
+                                previewCard = AmContextMenuAlbumPreview(
+                                    title = album.title,
+                                    subtitle = formatLibraryListAlbumSubtitle(album),
+                                    coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
+                                    sourceArtworkBoundsInRoot = anchorBounds,
+                                    sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                    onPreviewClick = { onOpenAlbum(album) },
+                                ),
+                                onAddToPlaylist = playlistActions::addAlbum,
+                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                onOpenDetail = openDetail,
+                                onToggleFavorite = onToggleFavoriteAlbum,
+                                onGoToArtists = onGoToArtists,
+                            )
+                        },
+                        onMoreClick = { anchorY, anchorBounds, openDetail ->
+                            contextMenu?.showAlbumMenu(
+                                album = album,
+                                anchorYFraction = anchorY,
+                                anchorBoundsInRoot = anchorBounds,
+                                previewCard = null,
                                 onAddToPlaylist = playlistActions::addAlbum,
                                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -347,6 +370,14 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                 album = album,
                                 anchorYFraction = anchorY,
                                 anchorBoundsInRoot = anchorBounds,
+                                previewCard = AmContextMenuAlbumPreview(
+                                    title = album.title,
+                                    subtitle = formatLibraryGridAlbumSubtitle(album),
+                                    coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
+                                    sourceArtworkBoundsInRoot = anchorBounds,
+                                    sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                    onPreviewClick = { onOpenAlbum(album) },
+                                ),
                                 onAddToPlaylist = playlistActions::addAlbum,
                                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -431,6 +462,14 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                             album = album,
                             anchorYFraction = anchorY,
                             anchorBoundsInRoot = anchorBounds,
+                            previewCard = AmContextMenuAlbumPreview(
+                                title = album.title,
+                                subtitle = formatLibraryGridAlbumSubtitle(album),
+                                coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
+                                sourceArtworkBoundsInRoot = anchorBounds,
+                                sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                onPreviewClick = { onOpenAlbum(album) },
+                            ),
                             onAddToPlaylist = playlistActions::addAlbum,
                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -520,6 +559,17 @@ internal fun resolveLibraryAlbumSortPillFromMenuAction(actionId: String): Librar
     return LibraryAlbumSortPills.firstOrNull { it.testTagSuffix == suffix }
 }
 
+internal fun formatLibraryGridAlbumSubtitle(album: Album): String = buildString {
+    append(album.displayArtist)
+    album.year?.takeIf { it > 0 }?.let { append(" · $it") }
+}
+
+internal fun formatLibraryListAlbumSubtitle(album: Album): String = buildString {
+    append(album.displayArtist)
+    album.year?.takeIf { it > 0 }?.let { append(" · $it") }
+    if (album.songCount > 0) append(" · ${album.songCount} 首")
+}
+
 @Composable
 internal fun LibraryListAlbumRow(
     album: Album,
@@ -528,6 +578,7 @@ internal fun LibraryListAlbumRow(
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
     onLongPress: (Float, Rect, (Album) -> Unit) -> Unit,
+    onMoreClick: (Float, Rect, (Album) -> Unit) -> Unit = onLongPress,
     modifier: Modifier = Modifier,
     deferColdLoad: Boolean = false,
 ) {
@@ -547,11 +598,7 @@ internal fun LibraryListAlbumRow(
         }
     }
     val subtitle = remember(album.displayArtist, album.year, album.songCount) {
-        buildString {
-            append(album.displayArtist)
-            album.year?.takeIf { it > 0 }?.let { append(" · $it") }
-            if (album.songCount > 0) append(" · ${album.songCount} 首")
-        }
+        formatLibraryListAlbumSubtitle(album)
     }
 
     Column(modifier = modifier.fillMaxWidth()) {
@@ -609,7 +656,7 @@ internal fun LibraryListAlbumRow(
             AmTrackMoreButton(
                 tint = colors.labelSecondary,
                 onOpenMenu = { anchorY, anchorBounds ->
-                    onLongPress(anchorY, anchorBounds, openAlbumTile)
+                    onMoreClick(anchorY, anchorBounds, openAlbumTile)
                 },
                 testTag = "library_album_list_more_${album.id}",
                 contentDescription = "更多操作",
@@ -683,10 +730,7 @@ internal fun LibraryGridAlbumCard(
             overflow = TextOverflow.Ellipsis,
         )
         Text(
-            text = buildString {
-                append(album.displayArtist)
-                album.year?.takeIf { it > 0 }?.let { append(" · $it") }
-            },
+            text = formatLibraryGridAlbumSubtitle(album),
             style = AmTheme.typography.caption1,
             color = colors.labelSecondary,
             maxLines = 1,

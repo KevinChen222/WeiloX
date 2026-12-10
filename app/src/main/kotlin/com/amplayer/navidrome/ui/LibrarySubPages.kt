@@ -56,6 +56,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -73,6 +74,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -1152,6 +1154,14 @@ internal fun LibraryStarredScreen(
                                         isDarkSurface = colors.isDark,
                                         backdrop = appMenuBackdrop,
                                         accentColor = colors.brandPrimary,
+                                        previewCard = AmContextMenuAlbumPreview(
+                                            title = album.title,
+                                            subtitle = formatLibraryGridAlbumSubtitle(album),
+                                            coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
+                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                            sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                            onPreviewClick = { onOpenAlbum(album) },
+                                        ),
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },

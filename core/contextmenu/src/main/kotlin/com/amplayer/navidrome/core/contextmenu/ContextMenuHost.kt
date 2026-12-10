@@ -75,12 +75,14 @@ import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuLongPressTriggerWithRootHeight
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTriggerWithRootHeight
 import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuDragSession
+import kotlin.math.min
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.basic.MochiAlign
 import ui.feice.mochi.basic.MochiAnchoredMenuController
 import ui.feice.mochi.basic.MochiAnchoredMenuItem
 import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
+import ui.feice.mochi.basic.MochiFloatingPreviewSpec
 import ui.feice.mochi.basic.MochiOpenMode
 import ui.feice.mochi.basic.mochiMenuTarget
 import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
@@ -92,6 +94,16 @@ private const val WIDE_ANCHOR_LEFT_FRACTION: Float = 0.35f
 private const val WIDE_ANCHOR_RIGHT_FRACTION: Float = 0.65f
 private const val MOCHI_SCRUB_READY_PROGRESS: Float = 0.42f
 private const val UNREACHED_EXTERNAL_DRAG_THRESHOLD_PX: Float = 1_000_000f
+private const val AM_CONTEXT_MENU_PREVIEW_ANCHOR_GAP_DP: Float = 10f
+private const val AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP: Float = 224f
+private const val AM_CONTEXT_MENU_PREVIEW_GRID_MAX_SOURCE_DP: Float = 240f
+private const val AM_CONTEXT_MENU_PREVIEW_GRID_SCALE: Float = 1.15f
+private const val AM_CONTEXT_MENU_PREVIEW_GRID_MIN_WIDTH_DP: Float = 216f
+private const val AM_CONTEXT_MENU_PREVIEW_GRID_MAX_WIDTH_DP: Float = 256f
+private const val AM_CONTEXT_MENU_PREVIEW_HERO_MAX_WIDTH_DP: Float = 272f
+private const val AM_CONTEXT_MENU_PREVIEW_WIDE_ROW_ASPECT_RATIO: Float = 0.6f
+private const val AM_CONTEXT_MENU_PREVIEW_DARK_SCRIM_ALPHA: Float = 0.46f
+private const val AM_CONTEXT_MENU_PREVIEW_LIGHT_SCRIM_ALPHA: Float = 0.36f
 
 /**
  * Resolved Mochi positioning & trigger-handoff specification derived from an [AmContextMenuRequest].
@@ -103,10 +115,45 @@ internal data class AmMochiMenuPlacementSpec(
     val preferAbove: Boolean,
     val align: MochiAlign,
     val shouldHideTriggerSource: Boolean,
+    val scrimColor: Color = Color.Transparent,
 )
 
 /**
+ * Resolves the target resting width for the floating album preview card from its source bounds:
+ * - Wide list rows (`sourceH < sourceW * 0.6f`) -> `224.dp`
+ * - Grid / carousel cards (`sourceW <= 240.dp`) -> `(sourceW * 1.15f).coerceIn(216.dp, 256.dp)`
+ * - Hero cards (`sourceW > 240.dp`) -> `min(sourceW, 272.dp)`
+ */
+internal fun resolvePreferredPreviewWidthDp(
+    sourceBoundsInWindow: Rect?,
+    density: Float = 1f,
+): Dp {
+    if (sourceBoundsInWindow == null || sourceBoundsInWindow.isEmpty) {
+        return AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP.dp
+    }
+    val sourceW = sourceBoundsInWindow.width
+    val sourceH = sourceBoundsInWindow.height
+    if (!sourceW.isFinite() || !sourceH.isFinite() || sourceW <= 0f || sourceH <= 0f) {
+        return AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP.dp
+    }
+    if (sourceH < sourceW * AM_CONTEXT_MENU_PREVIEW_WIDE_ROW_ASPECT_RATIO) {
+        return AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP.dp
+    }
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    val sourceWidthDp = sourceW / safeDensity
+    return if (sourceWidthDp <= AM_CONTEXT_MENU_PREVIEW_GRID_MAX_SOURCE_DP) {
+        (sourceWidthDp * AM_CONTEXT_MENU_PREVIEW_GRID_SCALE)
+            .coerceIn(AM_CONTEXT_MENU_PREVIEW_GRID_MIN_WIDTH_DP, AM_CONTEXT_MENU_PREVIEW_GRID_MAX_WIDTH_DP)
+            .dp
+    } else {
+        min(sourceWidthDp, AM_CONTEXT_MENU_PREVIEW_HERO_MAX_WIDTH_DP).dp
+    }
+}
+
+/**
  * Pure placement mapper translating [AmContextMenuRequest] onto [MochiAnchoredMenuOverlay] modes:
+ * - Album floating preview menus (`albumPreview != null`): [MochiOpenMode.Detach] with `10.dp`
+ *   separation below the lifted preview card, source-card hiding, and a crisp dim scrim without blur.
  * - Standard button menus (`anchorGapDp <= 0f`): [MochiOpenMode.Cover] flush over trigger with
  *   Mochi's Cover-mode tap-original-anchor-to-dismiss anti-misclick guard and source hiding.
  * - Explicit detached menus (`anchorGapDp > 0f`, e.g. wide MiniPlayer bar or inline popovers):
@@ -117,12 +164,34 @@ internal fun resolveAmMochiMenuPlacementSpec(
     anchorBoundsInWindow: Rect?,
     hostWidthPx: Float,
     density: Float,
+    isDarkSurface: Boolean = false,
 ): AmMochiMenuPlacementSpec {
+    val hasAlbumPreview = request?.albumPreview != null
     val rawGapDp = request?.anchorGapDp?.takeIf { it.isFinite() && it > 0f } ?: 0f
-    val openMode = if (rawGapDp > 0f) MochiOpenMode.Detach else MochiOpenMode.Cover
-    val anchorGapDp = if (openMode == MochiOpenMode.Detach) rawGapDp else 0f
-    val preferAbove = request?.verticalPreference == LiquidMenuVerticalPreference.PREFER_ABOVE
-    val shouldHideTriggerSource = openMode == MochiOpenMode.Cover && (request?.hideTriggerSource != false)
+    val openMode = if (hasAlbumPreview || rawGapDp > 0f) MochiOpenMode.Detach else MochiOpenMode.Cover
+    val anchorGapDp = when {
+        hasAlbumPreview -> AM_CONTEXT_MENU_PREVIEW_ANCHOR_GAP_DP
+        openMode == MochiOpenMode.Detach -> rawGapDp
+        else -> 0f
+    }
+    val preferAbove = if (hasAlbumPreview) {
+        false
+    } else {
+        request?.verticalPreference == LiquidMenuVerticalPreference.PREFER_ABOVE
+    }
+    val hideTriggerSource = request?.hideTriggerSource != false
+    val shouldHideTriggerSource = (hasAlbumPreview || openMode == MochiOpenMode.Cover) && hideTriggerSource
+    val scrimColor = if (hasAlbumPreview) {
+        Color.Black.copy(
+            alpha = if (isDarkSurface) {
+                AM_CONTEXT_MENU_PREVIEW_DARK_SCRIM_ALPHA
+            } else {
+                AM_CONTEXT_MENU_PREVIEW_LIGHT_SCRIM_ALPHA
+            },
+        )
+    } else {
+        Color.Transparent
+    }
     val align = resolveAmMochiMenuAlign(
         anchorBoundsInWindow = anchorBoundsInWindow,
         hostWidthPx = hostWidthPx,
@@ -134,6 +203,7 @@ internal fun resolveAmMochiMenuPlacementSpec(
         preferAbove = preferAbove,
         align = align,
         shouldHideTriggerSource = shouldHideTriggerSource,
+        scrimColor = scrimColor,
     )
 }
 
@@ -190,8 +260,8 @@ internal fun buildMochiAnchoredMenuItems(
 /**
  * Root host rendering the unified iOS 26 Liquid Glass context menu overlay powered by Mochi's
  * [MochiAnchoredMenuOverlay]:
- * - Zero full-screen background blur, zero background recede scaling, and zero full-screen dim
- *   scrim — underlying screens remain 100% sharp and un-dimmed.
+ * - Zero full-screen background blur and zero background recede scaling; standard menus use a
+ *   transparent scrim while album floating-preview menus use a crisp dim scrim without blur.
  * - Provides [LocalAmContextMenuState] and [LocalLiquidMenuDragSession] across [content], bridging
  *   trigger press-hold-drag sessions, source-trigger handoff hiding, and reopen suppression cleanly
  *   with [MochiAnchoredMenuController].
@@ -242,13 +312,40 @@ fun AmContextMenuHost(
             ?.takeIf { !it.isEmpty }
             ?.translate(rootToWindowOffset)
     }
-    val placementSpec = remember(active, activeAnchorInWindow, hostWidthPx, density.density) {
+    val activeAlbumPreview = active?.albumPreview
+    val previewSourceBoundsInWindow = remember(
+        activeAlbumPreview?.sourceArtworkBoundsInRoot,
+        activeAnchorInWindow,
+        rootToWindowOffset,
+    ) {
+        activeAlbumPreview?.sourceArtworkBoundsInRoot
+            ?.takeIf { !it.isEmpty }
+            ?.translate(rootToWindowOffset)
+            ?: activeAnchorInWindow
+    }
+    val placementSpec = remember(active, activeAnchorInWindow, hostWidthPx, density.density, useDarkCards) {
         resolveAmMochiMenuPlacementSpec(
             request = active,
             anchorBoundsInWindow = activeAnchorInWindow,
             hostWidthPx = hostWidthPx,
             density = density.density,
+            isDarkSurface = useDarkCards,
         )
+    }
+    val floatingPreviewSpec = remember(activeAlbumPreview, previewSourceBoundsInWindow, density.density) {
+        if (activeAlbumPreview == null || previewSourceBoundsInWindow == null) {
+            null
+        } else {
+            MochiFloatingPreviewSpec(
+                sourceBoundsInWindow = previewSourceBoundsInWindow,
+                preferredWidthDp = resolvePreferredPreviewWidthDp(
+                    sourceBoundsInWindow = previewSourceBoundsInWindow,
+                    density = density.density,
+                ),
+                footerHeightDp = AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP.dp,
+                onPreviewClick = activeAlbumPreview.onPreviewClick,
+            )
+        }
     }
 
     val currentHaptics by rememberUpdatedState(haptics)
@@ -447,6 +544,20 @@ fun AmContextMenuHost(
         null
     }
 
+    val floatingPreviewSlot: (@Composable (previewProgress: () -> Float, targetWidthDp: Dp) -> Unit)? =
+        if (activeAlbumPreview != null && floatingPreviewSpec != null) {
+            { progressProvider, targetWidthDp ->
+                ContextMenuAlbumPreviewCard(
+                    preview = activeAlbumPreview,
+                    targetWidthDp = targetWidthDp,
+                    previewProgress = progressProvider,
+                    useDarkCards = useDarkCards,
+                )
+            }
+        } else {
+            null
+        }
+
     CompositionLocalProvider(
         LocalAmContextMenuState provides state,
         LocalLiquidMenuDragSession provides dragSession,
@@ -486,6 +597,7 @@ fun AmContextMenuHost(
                 panelCornerRadius = (active?.cornerRadiusDp ?: AM_CONTEXT_MENU_CORNER_RADIUS_DP).dp,
                 externalBackdrop = mochiExternalBackdrop,
                 isDarkSurfaceOverride = useDarkCards,
+                scrimColor = if (floatingPreviewSpec != null) placementSpec.scrimColor else Color.Transparent,
                 controller = mochiController,
                 autoDismissOnSelect = false,
                 immediateDismissEpoch = immediateDismissEpoch,
@@ -499,6 +611,8 @@ fun AmContextMenuHost(
                 },
                 scrimTestTag = "am_context_menu_scrim",
                 panelTestTag = active?.panelTestTag ?: "am_context_menu_sheet",
+                floatingPreview = floatingPreviewSpec,
+                floatingPreviewContent = floatingPreviewSlot,
             )
         }
     }

@@ -59,6 +59,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
@@ -69,10 +70,13 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePa
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -659,6 +663,14 @@ fun LibraryRootScreen(
                                         album = left,
                                         anchorYFraction = anchorY,
                                         anchorBoundsInRoot = anchorBounds,
+                                        previewCard = AmContextMenuAlbumPreview(
+                                            title = left.title,
+                                            subtitle = formatLibraryGridAlbumSubtitle(left),
+                                            coverRequest = SubsonicCoverRequest.from(left, CoverArtTier.GRID_400),
+                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                            sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                            onPreviewClick = { onOpenAlbum(left) },
+                                        ),
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -683,6 +695,14 @@ fun LibraryRootScreen(
                                         album = right,
                                         anchorYFraction = anchorY,
                                         anchorBoundsInRoot = anchorBounds,
+                                        previewCard = AmContextMenuAlbumPreview(
+                                            title = right.title,
+                                            subtitle = formatLibraryGridAlbumSubtitle(right),
+                                            coverRequest = SubsonicCoverRequest.from(right, CoverArtTier.GRID_400),
+                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                            sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                            onPreviewClick = { onOpenAlbum(right) },
+                                        ),
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },

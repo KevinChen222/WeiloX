@@ -3,8 +3,12 @@ package com.amplayer.navidrome.ui
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.Album
@@ -808,5 +812,61 @@ class AppleMusicContextMenusTest {
         assertEquals("收藏", unstarredToggle.label)
         assertEquals(AmIcons.StarOutline, unstarredToggle.icon)
         assertFalse(unstarredToggle.isActive)
+    }
+
+    @Test
+    fun `showAlbumMenu forwards previewCard to albumPreview and defaults to null`() {
+        val album = sampleAlbum()
+        val anchor = Rect(left = 48f, top = 320f, right = 480f, bottom = 752f)
+        val coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)
+        var previewClicked = 0
+        val preview = AmContextMenuAlbumPreview(
+            title = album.title,
+            subtitle = album.displayArtist,
+            coverRequest = coverRequest,
+            sourceArtworkBoundsInRoot = anchor,
+            sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+            onPreviewClick = { previewClicked += 1 },
+        )
+
+        val previewState = AmContextMenuState()
+        previewState.showAlbumMenu(
+            album = album,
+            anchorBoundsInRoot = anchor,
+            previewCard = preview,
+            onAddToPlaylist = {},
+        )
+        val previewRequest = requireNotNull(previewState.currentRequest)
+        assertEquals(preview, previewRequest.albumPreview)
+        assertEquals(album.title, previewRequest.albumPreview?.title)
+        assertEquals(album.displayArtist, previewRequest.albumPreview?.subtitle)
+        assertEquals(coverRequest, previewRequest.albumPreview?.coverRequest)
+        assertEquals(anchor, previewRequest.albumPreview?.sourceArtworkBoundsInRoot)
+        assertEquals(AmArtworkRadii.GridCardDp, previewRequest.albumPreview?.sourceCornerRadiusDp ?: -1f, 1e-4f)
+        previewRequest.albumPreview?.onPreviewClick?.invoke()
+        assertEquals(1, previewClicked)
+
+        val defaultState = AmContextMenuState()
+        defaultState.showAlbumMenu(
+            album = album,
+            anchorBoundsInRoot = anchor,
+            onAddToPlaylist = {},
+        )
+        assertNull(
+            "Omitted previewCard must keep albumPreview null for Cover-mode button menus",
+            requireNotNull(defaultState.currentRequest).albumPreview,
+        )
+
+        val explicitNullState = AmContextMenuState()
+        explicitNullState.showAlbumMenu(
+            album = album,
+            anchorBoundsInRoot = anchor,
+            previewCard = null,
+            onAddToPlaylist = {},
+        )
+        assertNull(
+            "Explicit previewCard = null must keep albumPreview null",
+            requireNotNull(explicitNullState.currentRequest).albumPreview,
+        )
     }
 }

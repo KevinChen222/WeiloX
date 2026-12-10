@@ -67,6 +67,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.database.SearchSource
@@ -82,6 +83,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -716,6 +718,18 @@ private fun SearchActiveContent(
                                             album = album,
                                             anchorYFraction = anchorY,
                                             anchorBoundsInRoot = anchorBounds,
+                                            previewCard = AmContextMenuAlbumPreview(
+                                                title = album.title,
+                                                subtitle = album.displayArtist,
+                                                coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
+                                                sourceArtworkBoundsInRoot = anchorBounds,
+                                                sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                                onPreviewClick = {
+                                                    dismissKeyboard()
+                                                    onCommitSearch(searchQuery)
+                                                    onOpenAlbum(album)
+                                                },
+                                            ),
                                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                             onOpenDetail = onOpenAlbum,

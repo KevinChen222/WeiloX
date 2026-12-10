@@ -16,6 +16,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHeader
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
@@ -445,6 +446,7 @@ internal fun AmContextMenuState.showAlbumMenu(
     toastController: WeiloToastController? = null,
     isDownloaded: Boolean = false,
     accentColor: Color? = null,
+    previewCard: AmContextMenuAlbumPreview? = null,
     onPlayNext: ((Album) -> Unit)? = null,
     onPlayLater: ((Album) -> Unit)? = null,
     onOpenDetail: (Album) -> Unit = {},
@@ -474,6 +476,7 @@ internal fun AmContextMenuState.showAlbumMenu(
         ambientPalette = ambientPalette,
         backdrop = backdrop,
         transition = transition,
+        albumPreview = previewCard,
         onAction = { action ->
             when (action.id) {
                 "add_to_library" -> {

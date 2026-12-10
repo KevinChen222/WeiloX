@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.contextmenu
 
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
@@ -41,6 +42,7 @@ class ContextMenuMochiHostTest {
         assertFalse(spec.preferAbove)
         assertEquals(MochiAlign.End, spec.align)
         assertTrue(spec.shouldHideTriggerSource)
+        assertEquals(Color.Transparent, spec.scrimColor)
     }
 
     @Test
@@ -89,6 +91,7 @@ class ContextMenuMochiHostTest {
         assertTrue(spec.preferAbove)
         assertEquals(MochiAlign.Center, spec.align)
         assertFalse(spec.shouldHideTriggerSource)
+        assertEquals(Color.Transparent, spec.scrimColor)
     }
 
     @Test
@@ -219,6 +222,117 @@ class ContextMenuMochiHostTest {
         assertTrue(
             "Normal dismissal must arm Mochi 280ms reopen suppression for anchor",
             mochiController.isReopenSuppressed(anchorWindow),
+        )
+    }
+
+    @Test
+    fun albumPreviewUsesDetachWithTenDpGapSourceHidingAndDimmedScrim() {
+        val gridCardBounds = Rect(left = 60f, top = 420f, right = 540f, bottom = 900f)
+        val preview = AmContextMenuAlbumPreview(
+            title = "In Rainbows",
+            subtitle = "Radiohead",
+            coverRequest = null,
+            sourceArtworkBoundsInRoot = gridCardBounds,
+        )
+        val request = AmContextMenuRequest(
+            actions = persistentListOf(AmContextMenuAction(id = "play", label = "播放")),
+            anchorBoundsInRoot = gridCardBounds,
+            anchorGapDp = 0f,
+            verticalPreference = LiquidMenuVerticalPreference.PREFER_ABOVE,
+            hideTriggerSource = true,
+            albumPreview = preview,
+            onAction = {},
+        )
+
+        val darkSpec = resolveAmMochiMenuPlacementSpec(
+            request = request,
+            anchorBoundsInWindow = gridCardBounds,
+            hostWidthPx = 1080f,
+            density = 3f,
+            isDarkSurface = true,
+        )
+        assertEquals(MochiOpenMode.Detach, darkSpec.openMode)
+        assertEquals(10f, darkSpec.anchorGapDp, 1e-4f)
+        assertFalse(darkSpec.preferAbove)
+        assertTrue(darkSpec.shouldHideTriggerSource)
+        assertEquals(Color.Black.copy(alpha = 0.46f), darkSpec.scrimColor)
+
+        val lightSpec = resolveAmMochiMenuPlacementSpec(
+            request = request,
+            anchorBoundsInWindow = gridCardBounds,
+            hostWidthPx = 1080f,
+            density = 3f,
+            isDarkSurface = false,
+        )
+        assertEquals(MochiOpenMode.Detach, lightSpec.openMode)
+        assertEquals(10f, lightSpec.anchorGapDp, 1e-4f)
+        assertTrue(lightSpec.shouldHideTriggerSource)
+        assertEquals(Color.Black.copy(alpha = 0.36f), lightSpec.scrimColor)
+    }
+
+    @Test
+    fun resolvePreferredPreviewWidthDpHandlesGridHeroWideRowAndNullBounds() {
+        val density = 3f
+
+        // Small carousel card (150dp x 190dp): 150 * 1.15 = 172.5 -> clamped to 216dp
+        val carouselCard = Rect(left = 0f, top = 0f, right = 150f * density, bottom = 190f * density)
+        assertEquals(216.dp, resolvePreferredPreviewWidthDp(carouselCard, density))
+
+        // Mid grid card (200dp x 240dp): 200 * 1.15 = 230dp
+        val midGridCard = Rect(left = 0f, top = 0f, right = 200f * density, bottom = 240f * density)
+        assertEquals(230.dp, resolvePreferredPreviewWidthDp(midGridCard, density))
+
+        // Large grid card (236dp x 260dp): 236 * 1.15 = 271.4 -> clamped to 256dp
+        val largeGridCard = Rect(left = 0f, top = 0f, right = 236f * density, bottom = 260f * density)
+        assertEquals(256.dp, resolvePreferredPreviewWidthDp(largeGridCard, density))
+
+        // Hero cards (> 240dp): min(sourceW, 272dp)
+        val mediumHeroCard = Rect(left = 0f, top = 0f, right = 255f * density, bottom = 300f * density)
+        assertEquals(255.dp, resolvePreferredPreviewWidthDp(mediumHeroCard, density))
+
+        val wideHeroCard = Rect(left = 0f, top = 0f, right = 310f * density, bottom = 360f * density)
+        assertEquals(272.dp, resolvePreferredPreviewWidthDp(wideHeroCard, density))
+
+        // Wide list row (360dp x 68dp, height < width * 0.6): fixed 224dp even though width > 240dp
+        val wideListRow = Rect(left = 0f, top = 0f, right = 360f * density, bottom = 68f * density)
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(wideListRow, density))
+
+        // Narrower list row (220dp x 60dp, height < width * 0.6): fixed 224dp
+        val compactListRow = Rect(left = 0f, top = 0f, right = 220f * density, bottom = 60f * density)
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(compactListRow, density))
+
+        // Null and empty bounds fall back cleanly to 224dp
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(null, density))
+        assertEquals(224.dp, resolvePreferredPreviewWidthDp(Rect.Zero, density))
+    }
+
+    @Test
+    fun contextMenuStateShowForwardsOptionalAlbumPreview() {
+        val state = AmContextMenuState()
+        val action = AmContextMenuAction(id = "play", label = "播放")
+
+        state.show(
+            actions = persistentListOf(action),
+            onAction = {},
+        )
+        assertNull(state.currentRequest?.albumPreview)
+
+        val preview = AmContextMenuAlbumPreview(
+            title = "Kid A",
+            subtitle = "Radiohead",
+            coverRequest = null,
+            sourceCornerRadiusDp = 12f,
+        )
+        state.show(
+            actions = persistentListOf(action),
+            albumPreview = preview,
+            onAction = {},
+        )
+        assertEquals(preview, state.currentRequest?.albumPreview)
+        // Footer height budget (+ 12dp artwork top inset -> >= 104dp slot) fits 2-line CJK titles + 1-line subtitle
+        assertTrue(
+            "Preview footer height must leave ample room for 2-line title + 1-line subtitle",
+            AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP >= 92f,
         )
     }
 }

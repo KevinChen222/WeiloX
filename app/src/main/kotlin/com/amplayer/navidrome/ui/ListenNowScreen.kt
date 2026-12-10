@@ -98,6 +98,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -242,24 +243,43 @@ fun ListenNowScreen(
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
-    val openAlbumMenu: (Album, Float, Rect) -> Unit = remember(
+    val openAlbumMenu: (Album, Float, Rect, CoverArtTier, Float) -> Unit = remember(
         contextMenu,
         onPlayAlbumQuick,
         onOpenAlbum,
         playlistActions,
         songActions,
     ) {
-        { album, anchorY, anchorBounds ->
+        { album, anchorY, anchorBounds, coverArtTier, sourceCornerRadiusDp ->
             contextMenu?.showAlbumMenu(
                 album = album,
                 anchorYFraction = anchorY,
                 anchorBoundsInRoot = anchorBounds,
+                previewCard = AmContextMenuAlbumPreview(
+                    title = album.title,
+                    subtitle = album.displayArtist,
+                    coverRequest = SubsonicCoverRequest.from(album, coverArtTier),
+                    sourceArtworkBoundsInRoot = anchorBounds,
+                    sourceCornerRadiusDp = sourceCornerRadiusDp,
+                    onPreviewClick = { onOpenAlbum(album) },
+                ),
                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                 onOpenDetail = onOpenAlbum,
                 onToggleFavorite = songActions::toggleStarAlbum,
                 onAddToPlaylist = playlistActions::addAlbum,
                 onGoToArtists = songActions::goToArtists,
+            )
+        }
+    }
+    val openCarouselAlbumMenu: (Album, Float, Rect) -> Unit = remember(openAlbumMenu) {
+        { album, anchorY, anchorBounds ->
+            openAlbumMenu(
+                album,
+                anchorY,
+                anchorBounds,
+                CoverArtTier.GRID_400,
+                AmArtworkRadii.GridCardDp,
             )
         }
     }
@@ -582,7 +602,15 @@ fun ListenNowScreen(
                                     { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) }
                                 }
                                 val onHeroLongPress = remember(album, openAlbumMenu) {
-                                    { anchorY: Float, anchorBounds: Rect -> openAlbumMenu(album, anchorY, anchorBounds) }
+                                    { anchorY: Float, anchorBounds: Rect ->
+                                        openAlbumMenu(
+                                            album,
+                                            anchorY,
+                                            anchorBounds,
+                                            CoverArtTier.DETAIL_640,
+                                            AmArtworkRadii.HeroCardDp,
+                                        )
+                                    }
                                 }
                                 HeroAlbumCard(
                                     album = album,
@@ -612,7 +640,7 @@ fun ListenNowScreen(
                                 rowState = scrollStates.recent,
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onAlbumLongPress = openAlbumMenu,
+                                onAlbumLongPress = openCarouselAlbumMenu,
                             )
                         }
                     }
@@ -637,7 +665,7 @@ fun ListenNowScreen(
                                 rowState = scrollStates.newest,
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onAlbumLongPress = openAlbumMenu,
+                                onAlbumLongPress = openCarouselAlbumMenu,
                             )
                         }
                     }
@@ -651,7 +679,7 @@ fun ListenNowScreen(
                                 rowState = scrollStates.frequent,
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onAlbumLongPress = openAlbumMenu,
+                                onAlbumLongPress = openCarouselAlbumMenu,
                             )
                         }
                     }
@@ -665,7 +693,7 @@ fun ListenNowScreen(
                                 rowState = scrollStates.starred,
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onAlbumLongPress = openAlbumMenu,
+                                onAlbumLongPress = openCarouselAlbumMenu,
                             )
                         }
                     }
@@ -679,7 +707,7 @@ fun ListenNowScreen(
                                 rowState = scrollStates.random,
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onAlbumLongPress = openAlbumMenu,
+                                onAlbumLongPress = openCarouselAlbumMenu,
                             )
                         }
                     }

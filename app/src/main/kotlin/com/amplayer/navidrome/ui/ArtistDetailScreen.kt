@@ -76,6 +76,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -602,6 +603,9 @@ fun ArtistDetailScreen(
                                 .amContextMenuAnchorTrigger(
                                     onTap = { openLatestReleaseTile(latestRelease) },
                                     onOpenMenu = { anchorY, anchorBounds ->
+                                        val releaseSubtitle = latestRelease.year?.takeIf { it > 0 }?.let {
+                                            "${latestRelease.displayArtist} · $it"
+                                        } ?: latestRelease.displayArtist
                                         contextMenu?.showAlbumMenu(
                                             album = latestRelease,
                                             anchorYFraction = anchorY,
@@ -609,6 +613,14 @@ fun ArtistDetailScreen(
                                             isDarkSurface = colors.isDark,
                                             ambientPalette = null,
                                             backdrop = appMenuBackdrop,
+                                            previewCard = AmContextMenuAlbumPreview(
+                                                title = latestRelease.title,
+                                                subtitle = releaseSubtitle,
+                                                coverRequest = SubsonicCoverRequest.from(latestRelease, CoverArtTier.GRID_400),
+                                                sourceArtworkBoundsInRoot = anchorBounds,
+                                                sourceCornerRadiusDp = AmArtworkRadii.DetailHeroDp,
+                                                onPreviewClick = { onOpenAlbum(latestRelease) },
+                                            ),
                                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                             onOpenDetail = openLatestReleaseTile,
@@ -779,6 +791,10 @@ fun ArtistDetailScreen(
                                             .amContextMenuAnchorTrigger(
                                                 onTap = { openAlbumTile(album) },
                                                 onOpenMenu = { anchorY, anchorBounds ->
+                                                    val cardSubtitle = formatArtistAlbumCardDisplaySubtitle(
+                                                        album = album,
+                                                        sortOrder = selectedSortOrder,
+                                                    )?.let { "${album.displayArtist} · $it" } ?: album.displayArtist
                                                     contextMenu?.showAlbumMenu(
                                                         album = album,
                                                         anchorYFraction = anchorY,
@@ -786,6 +802,14 @@ fun ArtistDetailScreen(
                                                         isDarkSurface = colors.isDark,
                                                         ambientPalette = null,
                                                         backdrop = appMenuBackdrop,
+                                                        previewCard = AmContextMenuAlbumPreview(
+                                                            title = album.title,
+                                                            subtitle = cardSubtitle,
+                                                            coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
+                                                            sourceArtworkBoundsInRoot = anchorBounds,
+                                                            sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                                            onPreviewClick = { onOpenAlbum(album) },
+                                                        ),
                                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                                                         onOpenDetail = openAlbumTile,

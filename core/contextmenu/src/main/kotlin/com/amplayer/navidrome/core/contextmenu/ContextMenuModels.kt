@@ -51,14 +51,31 @@ data class AmContextMenuHeader(
 )
 
 /**
+ * Floating album preview card metadata rendered above the Liquid Glass context menu when
+ * long-pressing an album card or list row.
+ *
+ * Pass the source card's exact [SubsonicCoverRequest] (including `CoverArtTier`) so the floating
+ * preview resolves the already-decoded bitmap synchronously from Coil's memory cache on Frame 0.
+ */
+@Immutable
+data class AmContextMenuAlbumPreview(
+    val title: String,
+    val subtitle: String,
+    val coverRequest: SubsonicCoverRequest?,
+    val sourceArtworkBoundsInRoot: Rect? = null,
+    val sourceCornerRadiusDp: Float = 10f,
+    val onPreviewClick: (() -> Unit)? = null,
+)
+
+/**
  * Active request snapshot held by [AmContextMenuState].
  *
  * Supports optional compact [header] (`null` for direct quick-action + grouped list layout),
- * optional 3-column top quick-action strip ([quickActions]), grouped vertical action rows
- * ([actions]), optional [anchorBoundsInRoot] for anchored droplet expansion out of a trigger
- * button, optional [isDarkSurface] / [ambientPalette] overrides, and optional [backdrop] override
- * so menus opened over full-screen overlays (such as Now Playing) refract the overlay's own live
- * backdrop.
+ * optional floating [albumPreview] card above the detached menu, optional 3-column top
+ * quick-action strip ([quickActions]), grouped vertical action rows ([actions]), optional
+ * [anchorBoundsInRoot] for anchored droplet expansion out of a trigger button, optional
+ * [isDarkSurface] / [ambientPalette] overrides, and optional [backdrop] override so menus opened
+ * over full-screen overlays (such as Now Playing) refract the overlay's own live backdrop.
  */
 @Immutable
 data class AmContextMenuRequest(
@@ -79,6 +96,7 @@ data class AmContextMenuRequest(
     val verticalPreference: LiquidMenuVerticalPreference = LiquidMenuVerticalPreference.PREFER_BELOW,
     val hideTriggerSource: Boolean = true,
     val panelTestTag: String? = null,
+    val albumPreview: AmContextMenuAlbumPreview? = null,
     val onAction: (AmContextMenuAction) -> Unit,
 ) {
     /**

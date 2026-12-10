@@ -40,6 +40,9 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.Measurable
+import androidx.compose.ui.layout.MeasureResult
+import androidx.compose.ui.layout.MeasureScope
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -47,9 +50,11 @@ import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.DelegatingNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.SemanticsModifierNode
 import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.node.invalidateSemantics
 import androidx.compose.ui.node.requireDensity
 import androidx.compose.ui.platform.InspectorInfo
@@ -60,6 +65,7 @@ import androidx.compose.ui.semantics.disabled
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
@@ -1409,6 +1415,7 @@ private class LiquidMenuLongPressTriggerNode(
 ) : DelegatingNode(),
     CompositionLocalConsumerModifierNode,
     LayoutAwareModifierNode,
+    LayoutModifierNode,
     SemanticsModifierNode {
 
     private val triggerToken = Any()
@@ -1419,6 +1426,32 @@ private class LiquidMenuLongPressTriggerNode(
 
     private fun activeDragSession(): LiquidMenuDragSession? =
         session ?: currentValueOf(LocalLiquidMenuDragSession)
+
+    override fun MeasureScope.measure(
+        measurable: Measurable,
+        constraints: Constraints,
+    ): MeasureResult {
+        val placeable = measurable.measure(constraints)
+        return layout(placeable.width, placeable.height) {
+            val activeSession = if (isAttached) activeDragSession() else session
+            if (activeSession?.isOverlayHidingSource != true) {
+                placeable.place(0, 0)
+            } else {
+                val hidden = activeSession.isTriggerHidden(
+                    anchorId = anchorId,
+                    triggerToken = triggerToken,
+                    triggerBoundsInRoot = coordsHolder.currentBoundsInRoot(),
+                )
+                if (hidden) {
+                    placeable.placeWithLayer(0, 0) {
+                        alpha = 0f
+                    }
+                } else {
+                    placeable.place(0, 0)
+                }
+            }
+        }
+    }
 
     override fun onPlaced(coordinates: LayoutCoordinates) {
         if (coordinates.isAttached) {
@@ -1443,6 +1476,8 @@ private class LiquidMenuLongPressTriggerNode(
     ) {
         val pointerConfigChanged = this.enabled != enabled ||
             this.isInScrollableContainer != isInScrollableContainer
+        val placementConfigChanged = this.session != session ||
+            this.anchorId != anchorId
         val semanticsChanged = this.enabled != enabled ||
             (this.onTap == null) != (onTap == null) ||
             this.onTapLabel != onTapLabel ||
@@ -1459,6 +1494,9 @@ private class LiquidMenuLongPressTriggerNode(
         this.mergeDescendants = mergeDescendants
         this.onOpenMenu = onOpenMenu
 
+        if (placementConfigChanged) {
+            invalidatePlacement()
+        }
         if (semanticsChanged) {
             invalidateSemantics()
         }

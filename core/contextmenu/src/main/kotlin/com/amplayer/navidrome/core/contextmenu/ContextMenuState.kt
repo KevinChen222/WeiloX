@@ -60,6 +60,7 @@ class AmContextMenuState {
         verticalPreference: LiquidMenuVerticalPreference = LiquidMenuVerticalPreference.PREFER_BELOW,
         hideTriggerSource: Boolean = true,
         panelTestTag: String? = null,
+        albumPreview: AmContextMenuAlbumPreview? = null,
         onAction: (AmContextMenuAction) -> Unit,
     ) {
         currentRequest = AmContextMenuRequest(
@@ -80,6 +81,7 @@ class AmContextMenuState {
             verticalPreference = verticalPreference,
             hideTriggerSource = hideTriggerSource,
             panelTestTag = panelTestTag,
+            albumPreview = albumPreview,
             onAction = onAction,
         )
         isOverlayMounted = true
