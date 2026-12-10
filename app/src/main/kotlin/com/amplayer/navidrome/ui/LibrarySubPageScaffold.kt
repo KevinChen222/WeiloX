@@ -109,9 +109,7 @@ internal fun LibrarySubPageScaffold(
     val cornerGlassSpec = remember(colors.isDark) {
         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
     }
-    val pinnedTopBarSamplingEnabled = !isNavTransitioning &&
-        !isOccludedByAlbumZoom &&
-        browseBackdropAllowed()
+    val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
@@ -136,7 +134,8 @@ internal fun LibrarySubPageScaffold(
                     .fillMaxSize()
                     .liquidGlassSource(
                         backdrop = topBarBackdrop,
-                        enabled = pinnedTopBarSamplingEnabled,
+                        enabled = topBarBackdropEnabled,
+                        freezeRecording = { isNavTransitioning },
                         onDrawOverlay = if (albumZoomController?.isActive == true) {
                             { backdropOriginInRoot ->
                                 albumZoomController.drawPatchedSourceArtworkInBackdrop(
@@ -185,7 +184,7 @@ internal fun LibrarySubPageScaffold(
                         .height(topChromeClearance + 18.dp),
                     baseColor = colors.bgCanvas,
                     backdrop = topBarBackdrop,
-                    enableProgressiveBlur = pinnedTopBarSamplingEnabled,
+                    enableProgressiveBlur = topBarBackdropEnabled,
                 )
 
                 DetailCornerTopBar(
@@ -196,7 +195,7 @@ internal fun LibrarySubPageScaffold(
                         spec = cornerGlassSpec,
                         iconTint = colors.labelPrimary,
                         backdrop = topBarBackdrop,
-                        canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                        canSampleBackdrop = { topBarBackdropEnabled },
                         testTag = "library_subpage_back",
                         modifier = Modifier.align(Alignment.CenterStart),
                     )
@@ -215,7 +214,7 @@ internal fun LibrarySubPageScaffold(
                     trailingTopBarAction?.invoke(
                         this,
                         topBarBackdrop,
-                        { pinnedTopBarSamplingEnabled },
+                        { topBarBackdropEnabled },
                     )
                 }
             }

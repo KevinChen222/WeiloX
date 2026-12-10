@@ -349,7 +349,6 @@ fun ArtistDetailScreen(
                 isOverHeroArtwork = isOverHero,
             )
         }
-        val backdropRecordingEnabled = !isNavTransitioning
 
         // Layer A+B: Live LiquidBackdrop source wrapping the clean canvas + full-bleed hero + albums grid
         CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides artistTopChromeKey) {
@@ -359,7 +358,7 @@ fun ArtistDetailScreen(
                 .background(colors.bgCanvas)
                 .liquidGlassSource(
                     backdrop = activeGlassBackdrop,
-                    enabled = backdropRecordingEnabled,
+                    enabled = true,
                     onDrawOverlay = if (albumZoomController?.isActive == true) {
                         { backdropOriginInRoot ->
                             albumZoomController.drawPatchedSourceArtworkInBackdrop(
@@ -926,7 +925,7 @@ fun ArtistDetailScreen(
                 baseColor = colors.bgCanvas,
                 alphaProvider = { topFeatherAlphaState.value },
                 backdrop = activeGlassBackdrop,
-                enableProgressiveBlur = backdropRecordingEnabled,
+                enableProgressiveBlur = !isNavTransitioning || !isOverHero,
             )
 
             // Layer C: Floating adaptive Liquid Glass top controls (44dp `<` circle + 104×44dp `[ ☆ | ••• ]` pill)
@@ -939,7 +938,7 @@ fun ArtistDetailScreen(
                 iconTint = topBarIconColor,
                 backdrop = activeGlassBackdrop,
                 glassTier = glassTier,
-                canSampleBackdrop = { backdropRecordingEnabled },
+                canSampleBackdrop = { true },
                 testTag = "artist_detail_back",
                 modifier = Modifier.align(Alignment.CenterStart),
             )
@@ -1001,7 +1000,7 @@ fun ArtistDetailScreen(
                 spec = cornerGlassSpec,
                 backdrop = activeGlassBackdrop,
                 glassTier = glassTier,
-                canSampleBackdrop = { backdropRecordingEnabled },
+                canSampleBackdrop = { true },
                 primaryActionContentDescription = if (isStarred) "取消收藏艺人" else "收藏艺人",
                 primaryActionTestTag = "artist_detail_favorite",
                 primaryActionEnabled = artist != null && onToggleFavoriteArtist != null,

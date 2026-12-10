@@ -174,7 +174,11 @@ fun DownloadsScreen(
                 state = listState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassSource(topBarBackdrop, enabled = !confirmationVisible)
+                    .liquidGlassSource(
+                        backdrop = topBarBackdrop,
+                        enabled = true,
+                        freezeRecording = { confirmationVisible },
+                    )
                     .testTag("downloads_list"),
                 contentPadding = PaddingValues(
                     start = 20.dp,
@@ -502,7 +506,7 @@ fun DownloadsScreen(
                     .height(topChromeClearance + 18.dp),
                 baseColor = colors.bgGroupedPrimary,
                 backdrop = topBarBackdrop,
-                enableProgressiveBlur = !confirmationVisible,
+                enableProgressiveBlur = true,
             )
 
             DetailCornerTopBar(
@@ -513,7 +517,7 @@ fun DownloadsScreen(
                     spec = cornerGlassSpec,
                     iconTint = colors.labelPrimary,
                     backdrop = topBarBackdrop,
-                    canSampleBackdrop = { !confirmationVisible },
+                    canSampleBackdrop = { true },
                     testTag = "downloads_back",
                     modifier = Modifier.align(Alignment.CenterStart),
                 )

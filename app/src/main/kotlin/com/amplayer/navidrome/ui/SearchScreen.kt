@@ -252,9 +252,8 @@ private fun SearchBrowseContent(
     val collapseState = rememberLargeTitleCollapseState(listState)
     val topBarBackdrop = rememberLiquidBackdrop()
     var isTopBarGlassVisible by remember { mutableStateOf(false) }
-    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
+    val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
         isPageActive &&
-        !isNavTransitioning &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
 
@@ -267,7 +266,11 @@ private fun SearchBrowseContent(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
+                .liquidGlassSource(
+                    backdrop = topBarBackdrop,
+                    enabled = topBarBackdropEnabled,
+                    freezeRecording = { isNavTransitioning },
+                )
                 .background(colors.bgCanvas)
                 .testTag("search_list"),
             contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
@@ -336,7 +339,7 @@ private fun SearchBrowseContent(
             title = "搜索",
             visible = collapseState.isPinned,
             backdrop = topBarBackdrop,
-            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            canSampleBackdrop = { topBarBackdropEnabled },
             onGlassVisibleChanged = { isTopBarGlassVisible = it },
         )
     }

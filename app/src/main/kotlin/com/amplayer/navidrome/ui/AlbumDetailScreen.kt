@@ -1,8 +1,10 @@
 package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -390,6 +392,11 @@ fun AlbumDetailScreen(
     // Cover-luminance-driven foreground hierarchy: deep black ink over light covers (white / pastel
     // matcha green), crisp white ink over dark covers — invariant across Light / Dark / OLED themes.
     val primaryInk = if (isLightBackdrop) Color(0xFF0A0A0C) else Color.White
+    val animatedTopBarIconInk by animateColorAsState(
+        targetValue = primaryInk,
+        animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
+        label = "album_detail_topbar_icon_ink",
+    )
     val artistInk = if (isLightBackdrop) Color(0xFF0A0A0C).copy(alpha = 0.92f) else Color.White.copy(alpha = 0.96f)
     val metaInk = if (isLightBackdrop) {
         Color(0xFF0A0A0C).copy(alpha = if (albumBackdrop.tone >= 88f) 0.52f else 0.64f)
@@ -459,13 +466,18 @@ fun AlbumDetailScreen(
 
             // Layer A+B: Live LiquidBackdrop source wrapping BOTH the pure-solid album canvas and
             // the scrolling Hero + Action Bar + Track List so the floating corner controls refract
-            // scrolling artwork and tracks transparently. Gate offscreen recording during high-speed
-            // zoom/nav flight for 120Hz thermal efficiency.
-            val backdropRecordingEnabled = !isZoomTransitioning && !isNavTransitioning
+            // scrolling artwork and tracks transparently. Record once and freeze during zoom/nav
+            // flight (unless a cold palette crossfade is active) so controls never snap on settle
+            // or drag-dismiss while maintaining zero per-frame recording cost during 120Hz flight.
+            val shouldFreezeBackdrop = (isZoomTransitioning || isNavTransitioning) && !isBackdropCrossfading
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassSource(activeGlassBackdrop, enabled = backdropRecordingEnabled),
+                    .liquidGlassSource(
+                        backdrop = activeGlassBackdrop,
+                        enabled = true,
+                        freezeRecording = { shouldFreezeBackdrop },
+                    ),
             ) {
             AmImmersiveColorBackdrop(
                 palette = ambient.palette,
@@ -1360,10 +1372,10 @@ fun AlbumDetailScreen(
                 DetailCornerBackButton(
                     onClick = onBack,
                     spec = cornerGlassSpec,
-                    iconTint = primaryInk,
+                    iconTint = animatedTopBarIconInk,
                     backdrop = activeGlassBackdrop,
                     glassTier = glassTier,
-                    canSampleBackdrop = { backdropRecordingEnabled },
+                    canSampleBackdrop = { true },
                     testTag = "album_detail_back",
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
@@ -1373,7 +1385,7 @@ fun AlbumDetailScreen(
                     style = AmTheme.typography.navInlineTitle.copy(
                         textAlign = TextAlign.Center,
                     ),
-                    color = primaryInk,
+                    color = animatedTopBarIconInk,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     minFontScale = 0.85f,
@@ -1458,20 +1470,20 @@ fun AlbumDetailScreen(
                         spec = cornerGlassSpec,
                         backdrop = activeGlassBackdrop,
                         glassTier = glassTier,
-                        canSampleBackdrop = { backdropRecordingEnabled },
+                        canSampleBackdrop = { true },
                         primaryActionContentDescription = "分享专辑",
                         primaryActionTestTag = "album_detail_share",
                         onPrimaryActionClick = { ShareMediaHelper.shareAlbum(context, album) },
                         moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
                         moreTestTag = "album_detail_more",
-                        moreIconTint = primaryInk,
+                        moreIconTint = animatedTopBarIconInk,
                         onOpenMoreMenu = openAlbumMoreMenu,
                         modifier = Modifier.align(Alignment.CenterEnd),
                     ) {
                         Image(
                             painter = rememberVectorPainter(WeiloMochiIcons.share(selected = false)),
                             contentDescription = null,
-                            colorFilter = ColorFilter.tint(primaryInk),
+                            colorFilter = ColorFilter.tint(animatedTopBarIconInk),
                             modifier = Modifier
                                 .offset(x = (-1).dp)
                                 .size(24.dp),

@@ -519,6 +519,7 @@ fun Modifier.liquidMorphVesselBackdrop(
     blurEnabled: Boolean = true,
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     faceRecipe: LiquidGlassFaceRecipe? = null,
+    faceRecipeProvider: (() -> LiquidGlassFaceRecipe)? = null,
     lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
     fallback: (@Composable Modifier.() -> Modifier)? = null,
 ): Modifier {
@@ -552,6 +553,7 @@ fun Modifier.liquidMorphVesselBackdrop(
                 depthEffect = depthEffect,
                 applyVibrancy = applyVibrancy,
                 faceRecipe = resolvedFace,
+                faceRecipeProvider = faceRecipeProvider,
                 lensFrameProvider = lensFrameProvider,
             ),
         )
@@ -567,6 +569,7 @@ private class LiquidMorphVesselBackdropElement(
     val depthEffect: Boolean,
     val applyVibrancy: Boolean,
     val faceRecipe: LiquidGlassFaceRecipe,
+    val faceRecipeProvider: (() -> LiquidGlassFaceRecipe)?,
     val lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
 ) : ModifierNodeElement<LiquidMorphVesselBackdropNode>() {
     override fun create(): LiquidMorphVesselBackdropNode = LiquidMorphVesselBackdropNode(
@@ -577,14 +580,17 @@ private class LiquidMorphVesselBackdropElement(
         depthEffect = depthEffect,
         applyVibrancy = applyVibrancy,
         faceRecipe = faceRecipe,
+        faceRecipeProvider = faceRecipeProvider,
         lensFrameProvider = lensFrameProvider,
     )
 
     override fun update(node: LiquidMorphVesselBackdropNode) {
         val backdropChanged = node.backdrop !== backdrop
+        val dynamicFaceModeChanged = (node.faceRecipeProvider != null) != (faceRecipeProvider != null)
         val blurChanged = node.blurRadiusPx != blurRadiusPx ||
             node.applyVibrancy != applyVibrancy ||
-            node.faceRecipe != faceRecipe
+            node.faceRecipe != faceRecipe ||
+            dynamicFaceModeChanged
         node.backdrop = backdrop
         node.blurRadiusPx = blurRadiusPx
         node.refractionHeightPx = refractionHeightPx
@@ -592,8 +598,9 @@ private class LiquidMorphVesselBackdropElement(
         node.depthEffect = depthEffect
         node.applyVibrancy = applyVibrancy
         node.faceRecipe = faceRecipe
+        node.faceRecipeProvider = faceRecipeProvider
         node.lensFrameProvider = lensFrameProvider
-        if (backdropChanged) {
+        if (backdropChanged || dynamicFaceModeChanged) {
             node.invalidateBakedBlur()
         }
         if (backdropChanged || blurChanged) {
@@ -615,6 +622,7 @@ private class LiquidMorphVesselBackdropElement(
             depthEffect == other.depthEffect &&
             applyVibrancy == other.applyVibrancy &&
             faceRecipe == other.faceRecipe &&
+            faceRecipeProvider == other.faceRecipeProvider &&
             lensFrameProvider == other.lensFrameProvider
     }
 
@@ -626,6 +634,7 @@ private class LiquidMorphVesselBackdropElement(
         result = 31 * result + depthEffect.hashCode()
         result = 31 * result + applyVibrancy.hashCode()
         result = 31 * result + faceRecipe.hashCode()
+        result = 31 * result + (faceRecipeProvider?.hashCode() ?: 0)
         result = 31 * result + lensFrameProvider.hashCode()
         return result
     }
@@ -639,6 +648,7 @@ private class LiquidMorphVesselBackdropNode(
     var depthEffect: Boolean,
     var applyVibrancy: Boolean,
     var faceRecipe: LiquidGlassFaceRecipe,
+    var faceRecipeProvider: (() -> LiquidGlassFaceRecipe)?,
     var lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
@@ -661,6 +671,9 @@ private class LiquidMorphVesselBackdropNode(
     private var cachedBlurEffectVibrancy: Boolean = false
     private var cachedBlurEffectFaceKey: Int = -1
     private var cachedBlurEffectValid: Boolean = false
+    private var cachedPlanarFaceEffect: RenderEffect? = null
+    private var cachedPlanarFaceKey: Int = -1
+    private var cachedPlanarFaceValid: Boolean = false
 
     private var lensShader: RuntimeShader? = null
     private var cachedLensEffect: RenderEffect? = null
@@ -673,6 +686,8 @@ private class LiquidMorphVesselBackdropNode(
     private var cachedLensRefrHKey: Int = -1
     private var cachedLensRefrAmtKey: Int = -1
     private var cachedLensDepth: Boolean = false
+    private var cachedLensFaceActive: Boolean = false
+    private var cachedLensFaceKey: Int = -1
 
     internal fun invalidateBakedBlur() {
         hasBakedBlur = false
@@ -691,6 +706,7 @@ private class LiquidMorphVesselBackdropNode(
         }
         hasBakedBlur = false
         cachedBlurEffectValid = false
+        cachedPlanarFaceValid = false
         cachedLensEffectValid = false
     }
 
@@ -712,9 +728,14 @@ private class LiquidMorphVesselBackdropNode(
         planarFaceShader = null
         cachedBlurEffect = null
         cachedBlurEffectValid = false
+        cachedPlanarFaceEffect = null
+        cachedPlanarFaceKey = -1
+        cachedPlanarFaceValid = false
         lensShader = null
         cachedLensEffect = null
         cachedLensEffectValid = false
+        cachedLensFaceActive = false
+        cachedLensFaceKey = -1
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -774,7 +795,11 @@ private class LiquidMorphVesselBackdropNode(
             val scaledH = ceil(height * samplingScale).toInt().coerceAtLeast(1)
             val scaledBlur = safeBlurPx * samplingScale
             val blurKey = (scaledBlur * 4f).roundToInt()
-            val faceKey = if (applyVibrancy && faceRecipe.enabled) faceRecipe.quantizedHashKey() else 0
+            val dynamicFaceProvider = faceRecipeProvider
+            val useDynamicFace = dynamicFaceProvider != null
+            val bakeVibrancy = !useDynamicFace && applyVibrancy
+            val bakeFaceRecipe = if (bakeVibrancy) faceRecipe else LiquidGlassFaceRecipe.Disabled
+            val faceKey = if (bakeVibrancy && bakeFaceRecipe.enabled) bakeFaceRecipe.quantizedHashKey() else 0
 
             if (
                 shouldRebakeMorphVesselBlur(
@@ -785,7 +810,7 @@ private class LiquidMorphVesselBackdropNode(
                     lastLayerHeight = lastLayerHeight,
                     blurKey = blurKey,
                     lastBlurKey = lastBlurKey,
-                    applyVibrancy = applyVibrancy,
+                    applyVibrancy = bakeVibrancy,
                     lastApplyVibrancy = lastApplyVibrancy,
                     layer0DrawEpoch = rawBackdrop.layer0DrawEpoch,
                     lastBakedLayer0DrawEpoch = lastBakedLayer0DrawEpoch,
@@ -796,8 +821,8 @@ private class LiquidMorphVesselBackdropNode(
                 val blurEffect = obtainCachedBlurVibrancyEffect(
                     scaledBlur = scaledBlur,
                     blurKey = blurKey,
-                    vibrancy = applyVibrancy,
-                    recipe = faceRecipe,
+                    vibrancy = bakeVibrancy,
+                    recipe = bakeFaceRecipe,
                     faceKey = faceKey,
                 )
                 if (blurSrc.renderEffect !== blurEffect) {
@@ -844,11 +869,17 @@ private class LiquidMorphVesselBackdropNode(
                 lastLayerWidth = scaledW
                 lastLayerHeight = scaledH
                 lastBlurKey = blurKey
-                lastApplyVibrancy = applyVibrancy
+                lastApplyVibrancy = bakeVibrancy
                 lastFaceRecipeKey = faceKey
                 lastBakedLayer0DrawEpoch = rawBackdrop.layer0DrawEpoch
             }
 
+            val liveDynamicFace = if (useDynamicFace && applyVibrancy) {
+                dynamicFaceProvider.invoke()
+            } else {
+                LiquidGlassFaceRecipe.Disabled
+            }
+            val dynamicFaceActive = useDynamicFace && applyVibrancy && liveDynamicFace.enabled
             val lensFrame = lensFrameProvider()
             val uniforms = if (lensFrame != null) {
                 computeMorphVesselLensUniforms(
@@ -866,16 +897,37 @@ private class LiquidMorphVesselBackdropNode(
             }
 
             val layerToDraw = if (uniforms.active) {
-                val lensEffect = obtainCachedLensEffect(uniforms)
+                if (cachedBlurred.renderEffect != null) {
+                    cachedBlurred.renderEffect = null
+                }
+                val lensEffect = obtainCachedLensEffect(
+                    uniforms = uniforms,
+                    dynamicFace = liveDynamicFace,
+                    dynamicFaceActive = dynamicFaceActive,
+                )
                 if (lensEffect != null) {
                     if (lens.renderEffect !== lensEffect) {
                         lens.renderEffect = lensEffect
                     }
                     lens
                 } else {
+                    if (dynamicFaceActive) {
+                        val planarEffect = obtainCachedPlanarFaceEffect(liveDynamicFace)
+                        if (cachedBlurred.renderEffect !== planarEffect) {
+                            cachedBlurred.renderEffect = planarEffect
+                        }
+                    }
                     cachedBlurred
                 }
             } else {
+                val targetEffect = if (dynamicFaceActive) {
+                    obtainCachedPlanarFaceEffect(liveDynamicFace)
+                } else {
+                    null
+                }
+                if (cachedBlurred.renderEffect !== targetEffect) {
+                    cachedBlurred.renderEffect = targetEffect
+                }
                 cachedBlurred
             }
 
@@ -958,7 +1010,41 @@ private class LiquidMorphVesselBackdropNode(
         return composed
     }
 
-    private fun obtainCachedLensEffect(uniforms: MorphVesselLensUniforms): RenderEffect? {
+    private fun obtainCachedPlanarFaceEffect(recipe: LiquidGlassFaceRecipe): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || !recipe.enabled) return null
+        val faceKey = recipe.quantizedHashKey()
+        if (cachedPlanarFaceValid && cachedPlanarFaceKey == faceKey) {
+            return cachedPlanarFaceEffect
+        }
+        val shader = planarFaceShader ?: runCatching {
+            RuntimeShader(LIQUID_GLASS_PLANAR_FACE_AGSL)
+        }.getOrNull()?.also { planarFaceShader = it } ?: return null
+        shader.setFloatUniform(
+            "uFaceParams",
+            recipe.saturation,
+            recipe.black,
+            recipe.white,
+            recipe.lumaRollOff,
+        )
+        shader.setFloatUniform(
+            "uFaceFill",
+            recipe.faceFillRed,
+            recipe.faceFillGreen,
+            recipe.faceFillBlue,
+            recipe.faceFillAlpha,
+        )
+        val composed = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+        cachedPlanarFaceEffect = composed
+        cachedPlanarFaceKey = faceKey
+        cachedPlanarFaceValid = true
+        return composed
+    }
+
+    private fun obtainCachedLensEffect(
+        uniforms: MorphVesselLensUniforms,
+        dynamicFace: LiquidGlassFaceRecipe,
+        dynamicFaceActive: Boolean,
+    ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         val sizeXKey = (uniforms.uSizeX * 4f).roundToInt()
         val sizeYKey = (uniforms.uSizeY * 4f).roundToInt()
@@ -967,6 +1053,7 @@ private class LiquidMorphVesselBackdropNode(
         val cornerKey = (uniforms.cornerRadiusScaled * 4f).roundToInt()
         val refrHKey = (uniforms.refractionHeightScaled * 4f).roundToInt()
         val refrAmtKey = (uniforms.refractionAmountSignedScaled * 4f).roundToInt()
+        val faceKey = if (dynamicFaceActive) dynamicFace.quantizedHashKey() else 0
 
         if (
             cachedLensEffectValid &&
@@ -977,7 +1064,9 @@ private class LiquidMorphVesselBackdropNode(
             cachedLensCornerKey == cornerKey &&
             cachedLensRefrHKey == refrHKey &&
             cachedLensRefrAmtKey == refrAmtKey &&
-            cachedLensDepth == uniforms.depthEffect
+            cachedLensDepth == uniforms.depthEffect &&
+            cachedLensFaceActive == dynamicFaceActive &&
+            cachedLensFaceKey == faceKey
         ) {
             return cachedLensEffect
         }
@@ -994,10 +1083,28 @@ private class LiquidMorphVesselBackdropNode(
         shader.setFloatUniform("uRefractionAmount", uniforms.refractionAmountSignedScaled)
         shader.setFloatUniform("uDepthEffect", if (uniforms.depthEffect) 1f else 0f)
         shader.setFloatUniform("uOuterLens", 0f, 0f, 0f, 1f)
-        shader.setFloatUniform("uFaceParams", 1f, 0f, 1f, 0f)
-        shader.setFloatUniform("uFaceFill", 0f, 0f, 0f, 0f)
-        // Glasmio face transfer is already baked into cachedBlurredLayer so lensLayer bypass at p >= 0.50f is seamless.
-        shader.setFloatUniform("uVibrancy", 0f)
+        if (dynamicFaceActive) {
+            shader.setFloatUniform(
+                "uFaceParams",
+                dynamicFace.saturation,
+                dynamicFace.black,
+                dynamicFace.white,
+                dynamicFace.lumaRollOff,
+            )
+            shader.setFloatUniform(
+                "uFaceFill",
+                dynamicFace.faceFillRed,
+                dynamicFace.faceFillGreen,
+                dynamicFace.faceFillBlue,
+                dynamicFace.faceFillAlpha,
+            )
+            shader.setFloatUniform("uVibrancy", 1f)
+        } else {
+            shader.setFloatUniform("uFaceParams", 1f, 0f, 1f, 0f)
+            shader.setFloatUniform("uFaceFill", 0f, 0f, 0f, 0f)
+            // Glasmio face transfer is already baked into cachedBlurredLayer when faceRecipeProvider is null.
+            shader.setFloatUniform("uVibrancy", 0f)
+        }
 
         // Create a fresh RenderEffect wrapper on quantized uniform changes so Android 13-16 HWUI snapshots uniforms.
         val effect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
@@ -1011,6 +1118,8 @@ private class LiquidMorphVesselBackdropNode(
         cachedLensRefrHKey = refrHKey
         cachedLensRefrAmtKey = refrAmtKey
         cachedLensDepth = uniforms.depthEffect
+        cachedLensFaceActive = dynamicFaceActive
+        cachedLensFaceKey = faceKey
         return effect
     }
 }

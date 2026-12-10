@@ -167,8 +167,7 @@ fun PlaylistDetailScreen(
         albumZoomController.phase == JellyZoomPhase.SETTLED
     var isTopBarGlassVisible by remember { mutableStateOf(false) }
     val stageVisible = !isOccludedByAlbumZoom && browseBackdropAllowed()
-    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
-        !isNavTransitioning &&
+    val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
         stageVisible
 
     val playlist = playlistDetail?.playlist ?: playlistSummary
@@ -232,7 +231,11 @@ fun PlaylistDetailScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(playlistScrollBackdrop, enabled = pinnedTopBarSamplingEnabled),
+                .liquidGlassSource(
+                    backdrop = playlistScrollBackdrop,
+                    enabled = topBarBackdropEnabled,
+                    freezeRecording = { isNavTransitioning },
+                ),
         ) {
             Box(
                 modifier = Modifier
@@ -613,7 +616,7 @@ fun PlaylistDetailScreen(
             title = playlist?.name ?: "播放列表",
             visible = collapseState.isPinned,
             backdrop = playlistScrollBackdrop,
-            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            canSampleBackdrop = { topBarBackdropEnabled },
             onGlassVisibleChanged = { isTopBarGlassVisible = it },
             onBackClick = onBack,
             backLabel = "返回",

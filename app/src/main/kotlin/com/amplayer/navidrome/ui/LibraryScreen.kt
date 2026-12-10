@@ -117,6 +117,7 @@ import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiBadge
 import ui.feice.mochi.basic.MochiCheckbox
 import ui.feice.mochi.basic.MochiCheckboxColors
+import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.mochiListDivider
@@ -330,10 +331,11 @@ fun LibraryRootScreen(
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val topBarBackdrop = rememberLiquidBackdrop()
     val switcherBackdrop = rememberLiquidBackdrop()
+    val switcherController = rememberMochiAnchoredMenuController()
     var showSourceSwitcher by rememberSaveable { mutableStateOf(false) }
+    val isSwitcherBackdropActive = showSourceSwitcher || switcherController.isOverlayMounted
     var isTopBarGlassVisible by remember { mutableStateOf(false) }
-    val pinnedTopBarSamplingEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
-        !isNavTransitioning &&
+    val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
     val switcherServers = remember(servers, activeServer) {
@@ -359,7 +361,11 @@ fun LibraryRootScreen(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(switcherBackdrop, enabled = showSourceSwitcher),
+                .liquidGlassSource(
+                    backdrop = switcherBackdrop,
+                    enabled = isSwitcherBackdropActive,
+                    freezeRecording = { !showSourceSwitcher && switcherController.isOverlayMounted },
+                ),
         ) {
         LazyColumn(
             state = listState,
@@ -369,7 +375,8 @@ fun LibraryRootScreen(
                 .fillMaxSize()
                 .liquidGlassSource(
                     backdrop = topBarBackdrop,
-                    enabled = pinnedTopBarSamplingEnabled,
+                    enabled = topBarBackdropEnabled,
+                    freezeRecording = { isNavTransitioning },
                     onDrawOverlay = if (albumZoomController?.isActive == true) {
                         { backdropOriginInRoot ->
                             albumZoomController.drawPatchedSourceArtworkInBackdrop(
@@ -728,7 +735,7 @@ fun LibraryRootScreen(
                 .align(Alignment.TopCenter)
                 .albumZoomSourceTopChrome(rootTopChromeKey),
             backdrop = topBarBackdrop,
-            canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+            canSampleBackdrop = { topBarBackdropEnabled },
             onGlassVisibleChanged = { isTopBarGlassVisible = it },
             useProgressiveScrim = true,
             showCollapsedTitle = false,
@@ -762,6 +769,7 @@ fun LibraryRootScreen(
             onAddLocalFolder = onAddLocalFolder,
             onManageSources = onOpenServers,
             onDismiss = { showSourceSwitcher = false },
+            controller = switcherController,
         )
     }
     }

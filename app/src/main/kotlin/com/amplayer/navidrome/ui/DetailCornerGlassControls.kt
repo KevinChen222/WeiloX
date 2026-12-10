@@ -80,7 +80,9 @@ import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
@@ -364,6 +366,25 @@ internal fun computeDetailCornerShadowAlpha(
 }
 
 /**
+ * Resolves the continuous Glasmio [LiquidGlassFaceRecipe] for detail corner controls strictly from
+ * cover/hero surface polarity ([lightSurfaceWeight], `1f` = light, `0f` = dark) rather than app
+ * theme polarity, eliminating Light+Dark milky washout and Dark/OLED+Light muddy darkening.
+ */
+internal fun resolveDetailCornerFaceRecipe(
+    lightSurfaceWeight: Float,
+    isOled: Boolean,
+): LiquidGlassFaceRecipe {
+    val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
+    val darkFraction = (1f - safeLight).coerceIn(0f, 1f)
+    return LiquidGlassFaceRecipe.resolve(
+        isDark = darkFraction >= 0.5f,
+        isOled = isOled,
+        isLarge = false,
+        darkFraction = darkFraction,
+    )
+}
+
+/**
  * Pure threshold helper determining whether [ArtistDetailScreen]'s floating corner controls are
  * still positioned over the full-bleed 1:1 artist hero photo rather than the system canvas below.
  */
@@ -484,6 +505,7 @@ internal fun DetailCornerBackButton(
 ) {
     val density = LocalDensity.current
     val reducedMotion = rememberReducedMotion()
+    val glassEnv = LocalLiquidGlassEnvironment.current
     val tuning = LocalLiquidGlassTuning.current
     val pressHighlightTuning = tuning.pressHighlight
     val optics = tuning.optics
@@ -519,6 +541,7 @@ internal fun DetailCornerBackButton(
                         if (currentCanSample?.invoke() == false) {
                             LiquidBackdropEffects.Disabled
                         } else {
+                            val liveSpec = animatedGlass.currentSpec()
                             val pressBoost = buttonState.pressProgress.coerceIn(0f, 1.15f)
                             LiquidBackdropEffects(
                                 blurRadiusPx = buttonOptics.blurRadius.toPx(),
@@ -529,6 +552,10 @@ internal fun DetailCornerBackButton(
                                 depthEffect = buttonOptics.depthEffect,
                                 chromaticAberration = buttonOptics.chromaticAberration,
                                 applyVibrancy = buttonOptics.vibrancy,
+                                faceRecipe = resolveDetailCornerFaceRecipe(
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    isOled = glassEnv.isOled,
+                                ),
                             )
                         }
                     },
@@ -602,6 +629,7 @@ internal fun DetailCornerBackButton(
                             isLightSurface = liveSpec.isLightSurface,
                             edgeBoost = def.edgeBoost,
                             tuning = pressHighlightTuning,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                         )
                         drawLiquidInteractiveHighlight(
                             deformation = def,
@@ -609,6 +637,7 @@ internal fun DetailCornerBackButton(
                             highlightColor = Color.White,
                             isLightSurface = liveSpec.isLightSurface,
                             tuning = pressHighlightTuning,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                         )
                     },
                     fallback = {
@@ -635,6 +664,7 @@ internal fun DetailCornerBackButton(
                                     isLightSurface = liveSpec.isLightSurface,
                                     edgeBoost = def.edgeBoost,
                                     tuning = pressHighlightTuning,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                                 )
                                 drawLiquidInteractiveHighlight(
                                     deformation = def,
@@ -642,6 +672,7 @@ internal fun DetailCornerBackButton(
                                     highlightColor = Color.White,
                                     isLightSurface = liveSpec.isLightSurface,
                                     tuning = pressHighlightTuning,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                                 )
                             }
                     },
@@ -699,6 +730,7 @@ internal fun DetailCornerActionCapsule(
 ) {
     val moreBloomState = rememberLiquidMenuTriggerBloomState()
     val dragSession = LocalLiquidMenuDragSession.current
+    val glassEnv = LocalLiquidGlassEnvironment.current
     val tuning = LocalLiquidGlassTuning.current
     val pressHighlightTuning = tuning.pressHighlight
     val buttonOptics = tuning.optics.buttonDefault
@@ -761,6 +793,7 @@ internal fun DetailCornerActionCapsule(
                     if (isHidden || currentCanSample?.invoke() == false) {
                         LiquidBackdropEffects.Disabled
                     } else {
+                        val liveSpec = animatedGlass.currentSpec()
                         LiquidBackdropEffects(
                             blurRadiusPx = buttonOptics.blurRadius.toPx(),
                             refractionHeightPx = buttonOptics.refractionHeight.toPx(),
@@ -768,6 +801,10 @@ internal fun DetailCornerActionCapsule(
                             depthEffect = buttonOptics.depthEffect,
                             chromaticAberration = buttonOptics.chromaticAberration,
                             applyVibrancy = buttonOptics.vibrancy,
+                            faceRecipe = resolveDetailCornerFaceRecipe(
+                                lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                isOled = glassEnv.isOled,
+                            ),
                         )
                     }
                 },
@@ -853,6 +890,7 @@ internal fun DetailCornerActionCapsule(
                         isLightSurface = liveSpec.isLightSurface,
                         edgeBoost = edgeBoost,
                         tuning = pressHighlightTuning,
+                        lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                     )
                 },
                 fallback = {
@@ -879,6 +917,7 @@ internal fun DetailCornerActionCapsule(
                                 isLightSurface = liveSpec.isLightSurface,
                                 edgeBoost = edgeBoost,
                                 tuning = pressHighlightTuning,
+                                lightSurfaceWeight = liveSpec.lightSurfaceWeight,
                             )
                         }
                 },

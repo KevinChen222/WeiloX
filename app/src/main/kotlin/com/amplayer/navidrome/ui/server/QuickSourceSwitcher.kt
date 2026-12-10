@@ -66,6 +66,7 @@ import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.kyant.capsule.ContinuousCapsule
 import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiAnchoredMenuController
 import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
 import ui.feice.mochi.basic.MochiOpenMode
 import ui.feice.mochi.basic.menu.MochiReopenSuppression
@@ -201,6 +202,7 @@ internal fun QuickSourceSwitcherOverlay(
     onAddLocalFolder: (String) -> Unit,
     onManageSources: () -> Unit,
     onDismiss: () -> Unit,
+    controller: MochiAnchoredMenuController = rememberMochiAnchoredMenuController(),
 ) {
     val context = LocalContext.current
     val amColors = AmTheme.colors
@@ -227,7 +229,6 @@ internal fun QuickSourceSwitcherOverlay(
     val title = stringResource(R.string.quick_switcher_title)
     val localRouteLabel = stringResource(R.string.server_settings_local)
     val toastController = LocalWeiloToastController.current
-    val controller = rememberMochiAnchoredMenuController()
     val externalBackdrop = remember(backdrop) {
         mochiBackdropFromRaw(backdrop?.asRawBackdrop())
     }

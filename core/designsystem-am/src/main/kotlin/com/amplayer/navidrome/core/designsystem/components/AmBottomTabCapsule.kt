@@ -1840,12 +1840,16 @@ internal fun AmLiquidGlassSearchCapsule(
                     drawContent()
                     if (buttonState.pressProgress > 0.002f) {
                         val def = buttonState.currentDeformation(size, density, reducedMotion)
+                        val liveDarkness = readSearchDarkness()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                            ?: if (colors.isDark) 1f else 0f
+                        val liveLightWeight = (1f - liveDarkness).coerceIn(0f, 1f)
                         drawLiquidInteractiveHighlight(
                             deformation = def,
                             shape = AmShapes.Pill,
                             highlightColor = Color.White,
-                            isLightSurface = !colors.isDark,
+                            isLightSurface = liveLightWeight >= 0.5f,
                             tuning = highlightTuning,
+                            lightSurfaceWeight = liveLightWeight,
                         )
                     }
                 },

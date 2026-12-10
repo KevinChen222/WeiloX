@@ -174,19 +174,19 @@ fun Modifier.liquidGlassSurface(
                 val fastRoundRect = isPillShape || useFastRoundRect?.invoke() == true
                 if (showBorder && lensShapeSupported) {
                     val liveDarkFrac = faceDarkFractionProvider?.invoke() ?: faceDarkFraction
-                    val resolvedIsLight = if (liveDarkFrac != null && liveDarkFrac.isFinite()) {
-                        liveDarkFrac < 0.5f
-                    } else {
-                        !env.isDark
-                    }
+                    val lightSurfaceWeight = resolveLiquidGlassSurfaceLightWeight(
+                        isDarkSurface = env.isDark,
+                        faceDarkFraction = liveDarkFrac,
+                    )
                     drawDualContrastGlassContour(
                         shape = shape,
-                        isLightSurface = resolvedIsLight,
+                        isLightSurface = lightSurfaceWeight >= 0.5f,
                         edgeBoost = 0f,
                         tuning = highlightTuning,
                         outlineCache = outlineCache,
                         useFastRoundRect = fastRoundRect,
                         includeSpecularHighlight = useInlineContour,
+                        lightSurfaceWeight = lightSurfaceWeight,
                     )
                 }
                 val contactColor = outerContactStrokeColorProvider?.invoke() ?: outerContactStrokeColor
@@ -292,6 +292,19 @@ fun Modifier.onArtworkGlassPill(
 
 const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT: Float = 0.64f
 const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK: Float = 0.54f
+
+/**
+ * Resolves the continuous `[0f, 1f]` light-surface weight (`1f` = light glass, `0f` = dark glass)
+ * for [Modifier.liquidGlassSurface] contours so adaptive backdrop crossfades never snap at `0.5f`.
+ */
+fun resolveLiquidGlassSurfaceLightWeight(
+    isDarkSurface: Boolean,
+    faceDarkFraction: Float?,
+): Float = if (faceDarkFraction != null && faceDarkFraction.isFinite()) {
+    (1f - faceDarkFraction.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+} else {
+    if (isDarkSurface) 0f else 1f
+}
 
 /**
  * Maximum fill opacity applied to clear translucent glass surfaces and buttons on API 29-32 or

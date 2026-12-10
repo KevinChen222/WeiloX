@@ -49,6 +49,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironmen
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.atan2
@@ -99,6 +100,8 @@ fun LiquidGlassButton(
     contentPadding: PaddingValues = PaddingValues(horizontal = 20.dp, vertical = 4.dp),
     minHeight: Dp = 48.dp,
     state: LiquidButtonState = rememberLiquidButtonState(),
+    canSampleBackdrop: (() -> Boolean)? = null,
+    faceDarkFractionProvider: (() -> Float)? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     LiquidGlassButtonScaffold(
@@ -117,6 +120,8 @@ fun LiquidGlassButton(
         role = role,
         contentDescription = contentDescription,
         state = state,
+        canSampleBackdrop = canSampleBackdrop,
+        faceDarkFractionProvider = faceDarkFractionProvider,
     ) { foregroundModifier ->
         Row(
             modifier = foregroundModifier.padding(contentPadding),
@@ -329,7 +334,16 @@ private fun Modifier.liquidGlassButtonVisualLayer(
     val optics = tuning.optics
     val density = LocalDensity.current
     val dynamicPalette = LocalLiquidGlassPalette.current
-    val isLightSurface = style == LiquidGlassStyle.PROMINENT_LIGHT || (!env.isDark && style == LiquidGlassStyle.CLEAR)
+    val staticLightWeight = resolveLiquidGlassButtonLightSurfaceWeight(
+        style = style,
+        envIsDark = env.isDark,
+        faceDarkFraction = null,
+    )
+    fun currentLightSurfaceWeight(): Float = resolveLiquidGlassButtonLightSurfaceWeight(
+        style = style,
+        envIsDark = env.isDark,
+        faceDarkFraction = faceDarkFractionProvider?.invoke(),
+    )
     val disabledFactor = if (enabled) 1f else 0.55f
 
     fun resolveLiveTints(tint: Color) = resolveDynamicButtonTints(
@@ -398,26 +412,17 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 } else {
                     0f
                 }
-                val baseAlpha = if (isLightSurface) {
-                    highlightTuning.backdropHighlightBaseAlphaLight
-                } else {
-                    highlightTuning.backdropHighlightBaseAlphaDark
-                }
-                val peakAlpha = if (isLightSurface) {
-                    highlightTuning.backdropHighlightPeakAlphaLight
-                } else {
-                    highlightTuning.backdropHighlightPeakAlphaDark
-                }
-                val colorAlpha = if (isLightSurface) {
-                    highlightTuning.backdropHighlightColorAlphaLight
-                } else {
-                    highlightTuning.backdropHighlightColorAlphaDark
-                }
+                val liveLightWeight = currentLightSurfaceWeight()
+                val highlightParams = resolveLiquidGlassButtonHighlightParams(
+                    lightSurfaceWeight = liveLightWeight,
+                    pressBoost = boost,
+                    tuning = highlightTuning,
+                )
                 LiquidBackdropHighlight(
                     width = lerp(0.65f, 1.45f, boost).dp,
                     blurRadius = lerp(0.6f, 1.4f, boost).dp,
-                    alpha = highlightTuning.scaledAlpha(lerp(baseAlpha, peakAlpha, boost)),
-                    color = Color.White.copy(alpha = colorAlpha),
+                    alpha = highlightParams.alpha,
+                    color = Color.White.copy(alpha = highlightParams.colorAlpha),
                     angle = targetAngle,
                     falloff = 1.15f,
                 )
@@ -426,7 +431,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
         shadow = {
             val boost = state.pressProgress.coerceIn(0f, 1f)
             val resting = resolveLiquidGlassElevationShadow(
-                isDarkSurface = env.isDark && !isLightSurface,
+                isDarkSurface = env.isDark && staticLightWeight < 0.5f,
                 backdropDarkness = faceDarkFractionProvider?.invoke(),
             )
             LiquidBackdropShadow(
@@ -462,18 +467,22 @@ private fun Modifier.liquidGlassButtonVisualLayer(
         },
         onDrawFront = {
             val def = state.currentDeformation(size, density, reducedMotion)
+            val liveLightWeight = currentLightSurfaceWeight()
+            val liveIsLight = liveLightWeight >= 0.5f
             drawDualContrastGlassContour(
                 shape = shape,
-                isLightSurface = isLightSurface,
+                isLightSurface = liveIsLight,
                 edgeBoost = def.edgeBoost,
                 tuning = highlightTuning,
+                lightSurfaceWeight = liveLightWeight,
             )
             drawLiquidInteractiveHighlight(
                 deformation = def,
                 shape = shape,
                 highlightColor = Color.White,
-                isLightSurface = isLightSurface,
+                isLightSurface = liveIsLight,
                 tuning = highlightTuning,
+                lightSurfaceWeight = liveLightWeight,
             )
         },
         fallback = {
@@ -489,6 +498,8 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 .clip(shape)
                 .drawWithContent {
                     val def = state.currentDeformation(size, density, reducedMotion)
+                    val liveLightWeight = currentLightSurfaceWeight()
+                    val liveIsLight = liveLightWeight >= 0.5f
                     val tint = tintColorProvider?.invoke() ?: tintColor
                     val tints = if (tint == tintColor) fallbackTints else resolveFallbackTints(tint, resolveLiveTints(tint))
                     if (tints.secondaryScrim.alpha > 0.001f) {
@@ -498,19 +509,81 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                     drawContent()
                     drawDualContrastGlassContour(
                         shape = shape,
-                        isLightSurface = isLightSurface,
+                        isLightSurface = liveIsLight,
                         edgeBoost = def.edgeBoost,
                         tuning = highlightTuning,
+                        lightSurfaceWeight = liveLightWeight,
                     )
                     drawLiquidInteractiveHighlight(
                         deformation = def,
                         shape = shape,
                         highlightColor = Color.White,
-                        isLightSurface = isLightSurface,
+                        isLightSurface = liveIsLight,
                         tuning = highlightTuning,
+                        lightSurfaceWeight = liveLightWeight,
                     )
                 }
         },
+    )
+}
+
+@Immutable
+data class LiquidButtonHighlightParams(
+    val alpha: Float,
+    val colorAlpha: Float,
+)
+
+/**
+ * Resolves the continuous `[0f, 1f]` light-surface weight for [LiquidGlassButton] and
+ * [LiquidGlassCircleButton] contours & specular highlights, honoring [faceDarkFraction] on
+ * adaptive [LiquidGlassStyle.CLEAR] controls while preserving fixed polarity for prominent and
+ * on-artwork button styles.
+ */
+fun resolveLiquidGlassButtonLightSurfaceWeight(
+    style: LiquidGlassStyle,
+    envIsDark: Boolean,
+    faceDarkFraction: Float?,
+): Float = when (style) {
+    LiquidGlassStyle.PROMINENT_LIGHT -> 1f
+    LiquidGlassStyle.CLEAR -> if (faceDarkFraction != null && faceDarkFraction.isFinite()) {
+        (1f - faceDarkFraction.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+    } else {
+        if (envIsDark) 0f else 1f
+    }
+    LiquidGlassStyle.ON_ARTWORK,
+    LiquidGlassStyle.PROMINENT_TINTED,
+    -> 0f
+}
+
+/**
+ * Continuously interpolates [LiquidGlassButton] backdrop specular highlight opacity & color alpha
+ * across [lightSurfaceWeight] (`0f` = dark, `1f` = light) and [pressBoost].
+ */
+fun resolveLiquidGlassButtonHighlightParams(
+    lightSurfaceWeight: Float,
+    pressBoost: Float,
+    tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
+): LiquidButtonHighlightParams {
+    val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
+    val safeBoost = if (pressBoost.isFinite()) pressBoost.coerceIn(0f, 1f) else 0f
+    val baseAlpha = lerp(
+        tuning.backdropHighlightBaseAlphaDark,
+        tuning.backdropHighlightBaseAlphaLight,
+        safeLight,
+    )
+    val peakAlpha = lerp(
+        tuning.backdropHighlightPeakAlphaDark,
+        tuning.backdropHighlightPeakAlphaLight,
+        safeLight,
+    )
+    val colorAlpha = lerp(
+        tuning.backdropHighlightColorAlphaDark,
+        tuning.backdropHighlightColorAlphaLight,
+        safeLight,
+    ).coerceIn(0f, 1f)
+    return LiquidButtonHighlightParams(
+        alpha = tuning.scaledAlpha(lerp(baseAlpha, peakAlpha, safeBoost)),
+        colorAlpha = colorAlpha,
     )
 }
 

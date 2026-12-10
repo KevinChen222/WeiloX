@@ -22,6 +22,7 @@ import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.max
@@ -385,6 +386,7 @@ fun Modifier.liquidSlidingLens(
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     onDrawSurface: (DrawScope.(LiquidSlidingLensFrame) -> Unit)? = null,
     onDrawFallbackSurface: (DrawScope.(LiquidSlidingLensFrame) -> Unit)? = null,
+    faceRecipe: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe.Clear,
 ): Modifier {
     val tuning = LocalLiquidGlassTuning.current
     val highlightTuning = tuning.pressHighlight
@@ -451,6 +453,7 @@ fun Modifier.liquidSlidingLens(
                     depthEffect = opticsTuning.dockCapsule.depthEffect,
                     chromaticAberration = opticsTuning.dockCapsule.chromaticAberration,
                     applyVibrancy = opticsTuning.dockCapsule.vibrancy,
+                    faceRecipe = faceRecipe,
                 )
             }
         },

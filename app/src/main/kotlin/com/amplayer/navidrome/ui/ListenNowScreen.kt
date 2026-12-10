@@ -425,7 +425,7 @@ fun ListenNowScreen(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val topBarBackdrop = rememberLiquidBackdrop()
-    val topBarSamplingAllowed = !isNavTransitioning && !isOccludedByAlbumZoom && browseBackdropAllowed()
+    val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
     val homeTopChromeKey = remember { AlbumZoomTopChromeKey() }
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()
     val hoistedMusicalNotes = WeiloMochiIcons.musicalNotes(selected = false)
@@ -443,7 +443,8 @@ fun ListenNowScreen(
                 .fillMaxSize()
                 .liquidGlassSource(
                     backdrop = topBarBackdrop,
-                    enabled = topBarSamplingAllowed,
+                    enabled = topBarBackdropEnabled,
+                    freezeRecording = { isNavTransitioning },
                     onDrawOverlay = if (albumZoomController?.isActive == true) {
                         { backdropOriginInRoot ->
                             albumZoomController.drawPatchedSourceArtworkInBackdrop(
@@ -749,7 +750,7 @@ fun ListenNowScreen(
         ListenNowPinnedTopBar(
             collapseState = collapseState,
             backdrop = topBarBackdrop,
-            canSampleBackdrop = { topBarSamplingAllowed },
+            canSampleBackdrop = { topBarBackdropEnabled },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .albumZoomSourceTopChrome(homeTopChromeKey),

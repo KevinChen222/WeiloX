@@ -303,6 +303,11 @@ fun ServerManagementScreen(
         addSourceController.isOverlayMounted ||
         routePickerServer != null ||
         routePickerController.isOverlayMounted
+    val isCollapsingAnchoredMenu = deleting == null &&
+        resetting == null &&
+        !showAddSourceMenu &&
+        routePickerServer == null &&
+        (addSourceController.isOverlayMounted || routePickerController.isOverlayMounted)
 
     val selectServerWithToast: (ServerConfig) -> Unit = { targetServer ->
         onSelectServer(targetServer.id)
@@ -360,7 +365,11 @@ fun ServerManagementScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .liquidGlassSource(backdrop, enabled = confirmationVisible || hasOverlay),
+                    .liquidGlassSource(
+                        backdrop = backdrop,
+                        enabled = confirmationVisible || hasOverlay,
+                        freezeRecording = { !confirmationVisible && isCollapsingAnchoredMenu },
+                    ),
             ) {
                 if (editing != null && editing.isLocalFolder) {
                     val localFolders = localFoldersProvider(editing.id)

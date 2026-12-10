@@ -1418,12 +1418,13 @@ internal fun LibraryMusicFoldersScreen(
         onBack = onBack,
         handleSystemBack = handleSystemBack,
         trailingTopBarAction = if (isLocalFolder) {
-            { topBarBackdrop, _ ->
+            { topBarBackdrop, canSampleBackdrop ->
                 LiquidGlassButton(
                     onClick = onOpenLocalSourceManagement,
                     shape = AmShapes.Pill,
                     style = LiquidGlassStyle.CLEAR,
                     backdrop = topBarBackdrop,
+                    canSampleBackdrop = canSampleBackdrop,
                     contentDescription = stringResource(R.string.local_browser_manage_sources),
                     minHeight = 36.dp,
                     contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),

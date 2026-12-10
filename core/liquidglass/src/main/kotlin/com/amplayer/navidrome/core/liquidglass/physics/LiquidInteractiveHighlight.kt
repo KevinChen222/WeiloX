@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.liquidglass.physics
 
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -74,7 +75,7 @@ class LiquidGlassOutlineCache {
 
     private var cachedContactWidthPx: Int = Int.MIN_VALUE
     private var cachedContactAlphaBucket: Int = Int.MIN_VALUE
-    private var cachedContactLight: Boolean = false
+    private var cachedContactLightBucket: Int = Int.MIN_VALUE
     private var cachedContactBrush: Brush? = null
 
     private var cachedLipHeightPx: Int = Int.MIN_VALUE
@@ -190,21 +191,24 @@ class LiquidGlassOutlineCache {
         widthPx: Float,
         darkAlpha: Float,
         isLightSurface: Boolean,
+        lightSurfaceWeight: Float = if (isLightSurface) 1f else 0f,
     ): Brush {
+        val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
         val wPx = widthPx.roundToInt()
         val alphaBucket = (darkAlpha * 255f).roundToInt()
+        val lightBucket = (safeLight * 255f).roundToInt()
         val existing = cachedContactBrush
         if (
             existing != null &&
             cachedContactWidthPx == wPx &&
             cachedContactAlphaBucket == alphaBucket &&
-            cachedContactLight == isLightSurface
+            cachedContactLightBucket == lightBucket
         ) {
             return existing
         }
         // Glasmio horizontal-flank exterior contour: wraps wider in Light (106 deg) vs tighter flanks in Dark (75 deg).
         val flankAlpha = darkAlpha.coerceIn(0f, 1f)
-        val centerAlpha = (flankAlpha * if (isLightSurface) 0.72f else 0.24f).coerceIn(0f, 1f)
+        val centerAlpha = (flankAlpha * lerp(0.24f, 0.72f, safeLight)).coerceIn(0f, 1f)
         val created = Brush.horizontalGradient(
             0.00f to Color.Black.copy(alpha = flankAlpha),
             0.22f to Color.Black.copy(alpha = centerAlpha),
@@ -215,7 +219,7 @@ class LiquidGlassOutlineCache {
         )
         cachedContactWidthPx = wPx
         cachedContactAlphaBucket = alphaBucket
-        cachedContactLight = isLightSurface
+        cachedContactLightBucket = lightBucket
         cachedContactBrush = created
         return created
     }
@@ -327,11 +331,14 @@ fun DrawScope.drawLiquidInteractiveHighlight(
     isLightSurface: Boolean = false,
     tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
     outlineCache: LiquidGlassOutlineCache? = null,
+    lightSurfaceWeight: Float = if (isLightSurface) 1f else 0f,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
     val intensity = deformation.highlightIntensity
     if (intensity <= 0.005f) return
 
+    val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
+    val darkWeight = 1f - safeLight
     val outline = outlineCache?.getOuterOutline(shape, size, layoutDirection, this)
         ?: shape.createOutline(size, layoutDirection, this)
     val center = Offset(
@@ -346,10 +353,10 @@ fun DrawScope.drawLiquidInteractiveHighlight(
     // 0. Unclipped outer liquid-light bloom halo radiating past the fingertip
     val outerHaloRadius = (size.maxDimension * 0.92f).coerceAtLeast(48f) * (1f + 0.35f * dispersion)
     val haloCoreAlpha = tuning.scaledAlpha(
-        (if (isLightSurface) tuning.outerHaloCoreAlphaLight else tuning.outerHaloCoreAlphaDark) * intensity,
+        lerp(tuning.outerHaloCoreAlphaDark, tuning.outerHaloCoreAlphaLight, safeLight) * intensity,
     )
     val haloMidAlpha = tuning.scaledAlpha(
-        (if (isLightSurface) tuning.outerHaloMidAlphaLight else tuning.outerHaloMidAlphaDark) * intensity,
+        lerp(tuning.outerHaloMidAlphaDark, tuning.outerHaloMidAlphaLight, safeLight) * intensity,
     )
     if (haloCoreAlpha > 0.001f) {
         drawCircle(
@@ -368,21 +375,30 @@ fun DrawScope.drawLiquidInteractiveHighlight(
 
     fun DrawScope.drawClippedLayers() {
         // Stage 1: Full-surface vibrant glass lift on press (restrained cool-white in Light, Plus in Dark)
-        val liftAlpha = tuning.scaledAlpha(
-            (if (isLightSurface) tuning.surfaceLiftAlphaLight else tuning.surfaceLiftAlphaDark * 1.25f) * intensity,
-        )
-        if (liftAlpha > 0.001f) {
-            drawRect(
-                color = highlightColor.copy(alpha = liftAlpha),
-                blendMode = if (isLightSurface) BlendMode.SrcOver else BlendMode.Plus,
-            )
+        if (safeLight > 0.001f) {
+            val lightLiftAlpha = tuning.scaledAlpha(tuning.surfaceLiftAlphaLight * intensity * safeLight)
+            if (lightLiftAlpha > 0.001f) {
+                drawRect(
+                    color = highlightColor.copy(alpha = lightLiftAlpha),
+                    blendMode = BlendMode.SrcOver,
+                )
+            }
+        }
+        if (darkWeight > 0.001f) {
+            val darkLiftAlpha = tuning.scaledAlpha(tuning.surfaceLiftAlphaDark * 1.25f * intensity * darkWeight)
+            if (darkLiftAlpha > 0.001f) {
+                drawRect(
+                    color = highlightColor.copy(alpha = darkLiftAlpha),
+                    blendMode = BlendMode.Plus,
+                )
+            }
         }
 
         // Stage 2: Fingertip LittleGlow radial specular pool expanding to 4x on release
-        if (isLightSurface) {
-            val coreAlpha = tuning.scaledAlpha(tuning.lightPoolCoreAlpha * 0.85f * intensity)
-            val midAlpha = tuning.scaledAlpha(tuning.lightPoolMidAlpha * 0.85f * intensity)
-            val outerAlpha = tuning.scaledAlpha(tuning.lightPoolOuterAlpha * 0.85f * intensity)
+        if (safeLight > 0.001f) {
+            val coreAlpha = tuning.scaledAlpha(tuning.lightPoolCoreAlpha * 0.85f * intensity * safeLight)
+            val midAlpha = tuning.scaledAlpha(tuning.lightPoolMidAlpha * 0.85f * intensity * safeLight)
+            val outerAlpha = tuning.scaledAlpha(tuning.lightPoolOuterAlpha * 0.85f * intensity * safeLight)
             if (coreAlpha > 0.001f) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -398,8 +414,8 @@ fun DrawScope.drawLiquidInteractiveHighlight(
                     blendMode = BlendMode.SrcOver,
                 )
             }
-            val plusCore = tuning.scaledAlpha(tuning.lightPoolPlusCoreAlpha * intensity)
-            val plusMid = tuning.scaledAlpha(tuning.lightPoolPlusMidAlpha * intensity)
+            val plusCore = tuning.scaledAlpha(tuning.lightPoolPlusCoreAlpha * intensity * safeLight)
+            val plusMid = tuning.scaledAlpha(tuning.lightPoolPlusMidAlpha * intensity * safeLight)
             if (plusCore > 0.001f) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -414,10 +430,11 @@ fun DrawScope.drawLiquidInteractiveHighlight(
                     blendMode = BlendMode.Plus,
                 )
             }
-        } else {
-            val coreAlpha = tuning.scaledAlpha(tuning.darkPoolCoreAlpha * 1.35f * intensity)
-            val midAlpha = tuning.scaledAlpha(tuning.darkPoolMidAlpha * 1.30f * intensity)
-            val outerAlpha = tuning.scaledAlpha(tuning.darkPoolOuterAlpha * 1.25f * intensity)
+        }
+        if (darkWeight > 0.001f) {
+            val coreAlpha = tuning.scaledAlpha(tuning.darkPoolCoreAlpha * 1.35f * intensity * darkWeight)
+            val midAlpha = tuning.scaledAlpha(tuning.darkPoolMidAlpha * 1.30f * intensity * darkWeight)
+            val outerAlpha = tuning.scaledAlpha(tuning.darkPoolOuterAlpha * 1.25f * intensity * darkWeight)
             if (coreAlpha > 0.001f) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -447,8 +464,8 @@ fun DrawScope.drawLiquidInteractiveHighlight(
         val boost = deformation.edgeBoost
         val rimPeakAlpha = tuning.scaledAlpha(
             lerp(
-                if (isLightSurface) tuning.rimBaseAlphaLight else tuning.rimBaseAlphaDark,
-                if (isLightSurface) tuning.rimPeakAlphaLight else tuning.rimPeakAlphaDark,
+                lerp(tuning.rimBaseAlphaDark, tuning.rimBaseAlphaLight, safeLight),
+                lerp(tuning.rimPeakAlphaDark, tuning.rimPeakAlphaLight, safeLight),
                 boost,
             ) * intensity,
         )
@@ -592,6 +609,40 @@ fun DrawScope.drawInsetFeatheredGlassVeilInRect(
 }
 
 /**
+ * Continuously interpolated dual-contrast contour parameters derived from [lightSurfaceWeight]
+ * (`0f` = dark surface, `1f` = light surface), eliminating discrete `t = 0.5` midpoint snaps
+ * during adaptive Light <-> Dark backdrop crossfades.
+ */
+@Immutable
+data class DualContrastGlassContourParams(
+    val darkStrokeAlpha: Float,
+    val contactCenterRatio: Float,
+    val topWhiteAlpha: Float,
+    val bottomWhiteAlpha: Float,
+)
+
+fun resolveDualContrastGlassContourParams(
+    lightSurfaceWeight: Float,
+    edgeBoost: Float,
+    tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
+): DualContrastGlassContourParams {
+    val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
+    val clampedBoost = if (edgeBoost.isFinite()) edgeBoost.coerceIn(0f, 1f) else 0f
+    val darkStrokeAlpha = lerp(tuning.contourDarkAlphaDark, tuning.contourDarkAlphaLight, safeLight)
+    val contactCenterRatio = lerp(0.24f, 0.72f, safeLight)
+    val topBase = lerp(tuning.contourWhiteTopBaseDark, tuning.contourWhiteTopBaseLight, safeLight)
+    val topPeak = lerp(tuning.contourWhiteTopPeakDark, tuning.contourWhiteTopPeakLight, safeLight)
+    val bottomBase = lerp(tuning.contourWhiteBottomBaseDark, tuning.contourWhiteBottomBaseLight, safeLight)
+    val bottomPeak = lerp(tuning.contourWhiteBottomPeakDark, tuning.contourWhiteBottomPeakLight, safeLight)
+    return DualContrastGlassContourParams(
+        darkStrokeAlpha = darkStrokeAlpha,
+        contactCenterRatio = contactCenterRatio,
+        topWhiteAlpha = tuning.scaledAlpha(lerp(topBase, topPeak, clampedBoost)),
+        bottomWhiteAlpha = tuning.scaledAlpha(lerp(bottomBase, bottomPeak, clampedBoost)),
+    )
+}
+
+/**
  * Draws a dual-contrast adaptive contour with layered concentric 3D curved-lens rings (zero
  * rainbow chromatic aberration):
  * 1. Subtle outer dark contact hairline for legibility on pure-white backgrounds.
@@ -607,25 +658,19 @@ fun DrawScope.drawDualContrastGlassContour(
     outlineCache: LiquidGlassOutlineCache? = null,
     useFastRoundRect: Boolean = false,
     includeSpecularHighlight: Boolean = false,
+    lightSurfaceWeight: Float = if (isLightSurface) 1f else 0f,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
     val clampedBoost = edgeBoost.coerceIn(0f, 1f)
-    val darkStrokeAlpha = if (isLightSurface) tuning.contourDarkAlphaLight else tuning.contourDarkAlphaDark
-
-    val topWhiteAlpha = tuning.scaledAlpha(
-        lerp(
-            if (isLightSurface) tuning.contourWhiteTopBaseLight else tuning.contourWhiteTopBaseDark,
-            if (isLightSurface) tuning.contourWhiteTopPeakLight else tuning.contourWhiteTopPeakDark,
-            clampedBoost,
-        ),
+    val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
+    val params = resolveDualContrastGlassContourParams(
+        lightSurfaceWeight = safeLight,
+        edgeBoost = clampedBoost,
+        tuning = tuning,
     )
-    val bottomWhiteAlpha = tuning.scaledAlpha(
-        lerp(
-            if (isLightSurface) tuning.contourWhiteBottomBaseLight else tuning.contourWhiteBottomBaseDark,
-            if (isLightSurface) tuning.contourWhiteBottomPeakLight else tuning.contourWhiteBottomPeakDark,
-            clampedBoost,
-        ),
-    )
+    val darkStrokeAlpha = params.darkStrokeAlpha
+    val topWhiteAlpha = params.topWhiteAlpha
+    val bottomWhiteAlpha = params.bottomWhiteAlpha
     val specularLift = if (includeSpecularHighlight) 0.08f else 0f
 
     // Hardware analytic drawRoundRect fast-path for pills/circles (0 Path allocs, 0 Path strokes).
@@ -633,10 +678,11 @@ fun DrawScope.drawDualContrastGlassContour(
     val contactBrush = outlineCache?.getContactContourBrush(
         widthPx = size.width,
         darkAlpha = darkStrokeAlpha,
-        isLightSurface = isLightSurface,
+        isLightSurface = safeLight >= 0.5f,
+        lightSurfaceWeight = safeLight,
     ) ?: run {
         val flankAlpha = darkStrokeAlpha.coerceIn(0f, 1f)
-        val centerAlpha = (flankAlpha * if (isLightSurface) 0.72f else 0.24f).coerceIn(0f, 1f)
+        val centerAlpha = (flankAlpha * params.contactCenterRatio).coerceIn(0f, 1f)
         Brush.horizontalGradient(
             0.00f to Color.Black.copy(alpha = flankAlpha),
             0.22f to Color.Black.copy(alpha = centerAlpha),
@@ -830,6 +876,7 @@ fun DrawScope.drawDualContrastGlassContourInRect(
     tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
     includeSpecularHighlight: Boolean = false,
     alphaMultiplier: Float = 1f,
+    lightSurfaceWeight: Float = if (isLightSurface) 1f else 0f,
 ) {
     val weight = if (alphaMultiplier.isFinite()) alphaMultiplier.coerceIn(0f, 1f) else 0f
     if (weight <= 0.002f || rect.width <= 2f || rect.height <= 2f) return
@@ -838,11 +885,14 @@ fun DrawScope.drawDualContrastGlassContourInRect(
     val cr = if (cornerRadiusPx.isFinite()) cornerRadiusPx.coerceIn(0f, maxR) else 0f
     val outerCorner = CornerRadius(cr, cr)
 
-    val darkStrokeAlpha = (
-        (if (isLightSurface) tuning.contourDarkAlphaLight else tuning.contourDarkAlphaDark) * weight
-        ).coerceIn(0f, 1f)
+    val params = resolveDualContrastGlassContourParams(
+        lightSurfaceWeight = lightSurfaceWeight,
+        edgeBoost = clampedBoost,
+        tuning = tuning,
+    )
+    val darkStrokeAlpha = (params.darkStrokeAlpha * weight).coerceIn(0f, 1f)
     if (darkStrokeAlpha > 0.001f) {
-        val centerAlpha = (darkStrokeAlpha * if (isLightSurface) 0.72f else 0.24f).coerceIn(0f, 1f)
+        val centerAlpha = (darkStrokeAlpha * params.contactCenterRatio).coerceIn(0f, 1f)
         drawRoundRect(
             brush = Brush.horizontalGradient(
                 0.00f to Color.Black.copy(alpha = darkStrokeAlpha),
@@ -859,20 +909,8 @@ fun DrawScope.drawDualContrastGlassContourInRect(
         )
     }
 
-    val topWhiteAlpha = tuning.scaledAlpha(
-        lerp(
-            if (isLightSurface) tuning.contourWhiteTopBaseLight else tuning.contourWhiteTopBaseDark,
-            if (isLightSurface) tuning.contourWhiteTopPeakLight else tuning.contourWhiteTopPeakDark,
-            clampedBoost,
-        ),
-    )
-    val bottomWhiteAlpha = tuning.scaledAlpha(
-        lerp(
-            if (isLightSurface) tuning.contourWhiteBottomBaseLight else tuning.contourWhiteBottomBaseDark,
-            if (isLightSurface) tuning.contourWhiteBottomPeakLight else tuning.contourWhiteBottomPeakDark,
-            clampedBoost,
-        ),
-    )
+    val topWhiteAlpha = params.topWhiteAlpha
+    val bottomWhiteAlpha = params.bottomWhiteAlpha
     val specularLift = if (includeSpecularHighlight) 0.08f else 0f
     if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
         val outerPeak = ((topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f) * weight).coerceIn(0f, 1f)

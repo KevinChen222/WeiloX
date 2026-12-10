@@ -3,7 +3,9 @@ package com.amplayer.navidrome.ui
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.liquidglass.physics.resolveDualContrastGlassContourParams
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import kotlin.math.max
@@ -213,8 +215,56 @@ class DetailCornerGlassControlsTest {
         assertTrue(resolveArtistTopBarIsOverHero(0, 899, heroHeightPx, topBarCenterPx))
         assertFalse(resolveArtistTopBarIsOverHero(0, 900, heroHeightPx, topBarCenterPx))
         assertFalse(resolveArtistTopBarIsOverHero(1, 0, heroHeightPx, topBarCenterPx))
-        assertFalse(resolveArtistTopBarIsOverHero(0, 0, 100f, 180f))
+        assertTrue(resolveArtistTopBarIsOverHero(0, 0, 100f, 180f).not())
         assertTrue(resolveArtistTopBarIsOverHero(0, 0, Float.NaN, topBarCenterPx))
+    }
+
+    @Test
+    fun `resolveDetailCornerFaceRecipe resolves cross-polarity cover and hero surfaces continuously without t=0_5 snap`() {
+        // Dark cover / Artist hero in Light or Dark mode -> DarkSmall (no LightRegular milky lift)
+        val darkFace = resolveDetailCornerFaceRecipe(lightSurfaceWeight = 0f, isOled = false)
+        assertEquals(LiquidGlassFaceRecipe.DarkSmall, darkFace)
+        assertEquals(0f, darkFace.faceFillAlpha, 1e-4f)
+
+        // Dark cover / Artist hero in OLED mode -> OledDarkSmall
+        val oledDarkFace = resolveDetailCornerFaceRecipe(lightSurfaceWeight = 0f, isOled = true)
+        assertEquals(LiquidGlassFaceRecipe.OledDarkSmall, oledDarkFace)
+
+        // Light cover in Light, Dark, or OLED mode -> LightRegular (no DarkSmall muddy roll-off)
+        assertEquals(
+            LiquidGlassFaceRecipe.LightRegular,
+            resolveDetailCornerFaceRecipe(lightSurfaceWeight = 1f, isOled = false),
+        )
+        assertEquals(
+            LiquidGlassFaceRecipe.LightRegular,
+            resolveDetailCornerFaceRecipe(lightSurfaceWeight = 1f, isOled = true),
+        )
+
+        // Continuous across t = 0.49 -> 0.50 -> 0.51 with zero discrete jump
+        val below = resolveDetailCornerFaceRecipe(lightSurfaceWeight = 0.49f, isOled = false)
+        val atMid = resolveDetailCornerFaceRecipe(lightSurfaceWeight = 0.50f, isOled = false)
+        val above = resolveDetailCornerFaceRecipe(lightSurfaceWeight = 0.51f, isOled = false)
+        assertTrue(kotlin.math.abs(atMid.black - below.black) < 0.01f)
+        assertTrue(kotlin.math.abs(above.black - atMid.black) < 0.01f)
+        assertTrue(kotlin.math.abs(atMid.lumaRollOff - below.lumaRollOff) < 0.01f)
+        assertTrue(kotlin.math.abs(above.lumaRollOff - atMid.lumaRollOff) < 0.01f)
+
+        // Continuous contour parameters derived from lerped lightSurfaceWeight have zero t = 0.5 snap
+        val darkSpec = resolveDetailCornerGlassSpec(isLightSurface = false, isOverHeroArtwork = true)
+        val lightSpec = resolveDetailCornerGlassSpec(isLightSurface = true, isOverHeroArtwork = false)
+        val spec49 = lerpDetailCornerGlassSpec(darkSpec, lightSpec, 0.49f)
+        val spec51 = lerpDetailCornerGlassSpec(darkSpec, lightSpec, 0.51f)
+        val contour49 = resolveDualContrastGlassContourParams(spec49.lightSurfaceWeight, edgeBoost = 0f)
+        val contour51 = resolveDualContrastGlassContourParams(spec51.lightSurfaceWeight, edgeBoost = 0f)
+        assertTrue(kotlin.math.abs(contour51.darkStrokeAlpha - contour49.darkStrokeAlpha) < 0.005f)
+        assertTrue(kotlin.math.abs(contour51.contactCenterRatio - contour49.contactCenterRatio) < 0.02f)
+        assertTrue(kotlin.math.abs(contour51.topWhiteAlpha - contour49.topWhiteAlpha) < 0.005f)
+
+        // Non-finite guard falls back cleanly to DarkSmall
+        assertEquals(
+            LiquidGlassFaceRecipe.DarkSmall,
+            resolveDetailCornerFaceRecipe(lightSurfaceWeight = Float.NaN, isOled = false),
+        )
     }
 
     private fun compositeTwoLayers(

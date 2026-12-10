@@ -602,6 +602,12 @@ fun MiniPlayerBar(
                     null
                 },
                 useFastRoundRect = { !currentDockMorphSettled() },
+                faceDarkFraction = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                    ?: if (colors.isDark) 1f else 0f,
+                faceDarkFractionProvider = {
+                    readLiveBackdropDarkness()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                        ?: if (colors.isDark) 1f else 0f
+                },
             )
             .clickable(
                 interactionSource = interactionSource,

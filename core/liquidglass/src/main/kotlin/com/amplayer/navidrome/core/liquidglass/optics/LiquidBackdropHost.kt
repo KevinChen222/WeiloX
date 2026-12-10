@@ -275,6 +275,8 @@ internal class FreezableLayerBackdropElement(
         val previousBackdrop = node.backdrop
         val backdropChanged = previousBackdrop !== backdrop
         val enabledChanged = node.enabled != enabled
+        val nextFrozen = freezeRecording?.invoke() == true
+        val unfroze = node.lastFreezeState && !nextFrozen
         if (backdropChanged && previousBackdrop != null) {
             if (previousBackdrop.isSourceEnabled) {
                 previousBackdrop.isSourceEnabled = false
@@ -285,6 +287,7 @@ internal class FreezableLayerBackdropElement(
         node.enabled = enabled
         node.freezeRecording = freezeRecording
         node.onDrawOverlay = onDrawOverlay
+        node.lastFreezeState = nextFrozen
         if (backdrop != null) {
             if (backdrop.isSourceEnabled != enabled) {
                 backdrop.isSourceEnabled = enabled
@@ -293,11 +296,11 @@ internal class FreezableLayerBackdropElement(
             if (backdropChanged && coords != null && coords.isAttached) {
                 backdrop.layerCoordinates = coords
             }
-            if (enabled && (enabledChanged || backdropChanged)) {
+            if (enabled && (enabledChanged || backdropChanged || unfroze)) {
                 backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
             }
         }
-        if (backdropChanged || enabledChanged) {
+        if (backdropChanged || enabledChanged || unfroze) {
             node.invalidateDraw()
         }
     }
@@ -336,6 +339,7 @@ internal class FreezableLayerBackdropNode(
     PointerInputModifierNode {
 
     internal var latestCoordinates: LayoutCoordinates? = null
+    internal var lastFreezeState: Boolean = false
 
     /**
      * Pure passive scroll/fling observer on Layer 0: never consumes scroll deltas or velocity,
@@ -416,6 +420,7 @@ internal class FreezableLayerBackdropNode(
             return
         }
         val isFrozen = freezeRecording?.invoke() == true
+        lastFreezeState = isFrozen
         if (
             shouldSkipBackdropRecord(
                 isFrozen = isFrozen,

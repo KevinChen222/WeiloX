@@ -226,7 +226,7 @@ fun LibrarySongsScreen(
 
     val collapseState = rememberLargeTitleCollapseState(listState)
     val topBarBackdrop = rememberLiquidBackdrop()
-    val pinnedTopBarSamplingEnabled = !isNavTransitioning && browseBackdropAllowed()
+    val topBarBackdropEnabled = browseBackdropAllowed()
     val cornerGlassSpec = remember(colors.isDark) {
         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
     }
@@ -347,7 +347,11 @@ fun LibrarySongsScreen(
             state = listState,
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(topBarBackdrop, enabled = pinnedTopBarSamplingEnabled)
+                .liquidGlassSource(
+                    backdrop = topBarBackdrop,
+                    enabled = topBarBackdropEnabled,
+                    freezeRecording = { isNavTransitioning },
+                )
                 .background(colors.bgCanvas)
                 .testTag("library_songs_list"),
             contentPadding = contentPadding,
@@ -606,7 +610,7 @@ fun LibrarySongsScreen(
                 .height(topChromeClearance + 18.dp),
             baseColor = colors.bgCanvas,
             backdrop = topBarBackdrop,
-            enableProgressiveBlur = pinnedTopBarSamplingEnabled,
+            enableProgressiveBlur = topBarBackdropEnabled,
         )
 
         DetailCornerTopBar(
@@ -617,7 +621,7 @@ fun LibrarySongsScreen(
                 spec = cornerGlassSpec,
                 iconTint = colors.labelPrimary,
                 backdrop = topBarBackdrop,
-                canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                canSampleBackdrop = { topBarBackdropEnabled },
                 testTag = "library_songs_back",
                 modifier = Modifier.align(Alignment.CenterStart),
             )
@@ -641,7 +645,7 @@ fun LibrarySongsScreen(
                     .liquidGlassSurface(
                         shape = AmShapes.Pill,
                         backdrop = topBarBackdrop,
-                        canSampleBackdrop = { pinnedTopBarSamplingEnabled },
+                        canSampleBackdrop = { topBarBackdropEnabled },
                     )
                     .amContextMenuAnchorTrigger(
                         onTap = null,

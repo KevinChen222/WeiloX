@@ -18,16 +18,22 @@ import com.amplayer.navidrome.core.liquidglass.components.LIQUID_GLASS_STATIC_FA
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.resolveDynamicButtonTints
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassBackdropGatePolicy
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassButtonHighlightParams
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassButtonLightSurfaceWeight
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceLightWeight
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackButtonTints
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
 import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
 import com.amplayer.navidrome.core.liquidglass.physics.computeFeatheredGlassVeilEffectiveAlphas
+import com.amplayer.navidrome.core.liquidglass.physics.resolveDualContrastGlassContourParams
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -1424,5 +1430,78 @@ class LiquidGlassSafetyAndLensTest {
                 hasStripRecorded = true,
             ),
         )
+    }
+
+    @Test
+    fun `FreezableLayerBackdrop keeps recorded frame sampleable while frozen and blocks when unrecorded or released`() {
+        // Frozen + recorded + not released -> skips re-record AND stays sampleable (0-snap drag/close/push)
+        assertTrue(shouldSkipBackdropRecord(isFrozen = true, hasRecorded = true, isReleased = false))
+        assertTrue(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = true, isReleased = false))
+
+        // Frozen BEFORE first frame recorded -> MUST record 1 warmup frame first, cannot sample yet
+        assertFalse(shouldSkipBackdropRecord(isFrozen = true, hasRecorded = false, isReleased = false))
+        assertFalse(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = false, isReleased = false))
+
+        // Released graphics layer -> neither skips nor samples
+        assertFalse(shouldSkipBackdropRecord(isFrozen = true, hasRecorded = true, isReleased = true))
+        assertFalse(canSampleFreezableBackdrop(isSourceEnabled = true, hasRecorded = true, isReleased = true))
+
+        // Explicitly disabled source -> cannot sample
+        assertFalse(canSampleFreezableBackdrop(isSourceEnabled = false, hasRecorded = true, isReleased = false))
+    }
+
+    @Test
+    fun `LiquidGlassSurface and LiquidGlassButton interpolate contour and highlight polarity continuously across faceDarkFraction`() {
+        val tuning = LiquidPressHighlightTuning.Default
+
+        // Surface light weight tracks 1 - faceDarkFraction continuously
+        assertEquals(1f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = true, faceDarkFraction = 0f), 1e-5f)
+        assertEquals(0f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = 1f), 1e-5f)
+        assertEquals(0.5f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = 0.5f), 1e-5f)
+        assertEquals(0f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = true, faceDarkFraction = null), 1e-5f)
+        assertEquals(1f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = Float.NaN), 1e-5f)
+
+        // Button light weight honors faceDarkFraction on CLEAR style across Light/Dark themes
+        assertEquals(
+            0f,
+            resolveLiquidGlassButtonLightSurfaceWeight(LiquidGlassStyle.CLEAR, envIsDark = false, faceDarkFraction = 1f),
+            1e-5f,
+        )
+        assertEquals(
+            1f,
+            resolveLiquidGlassButtonLightSurfaceWeight(LiquidGlassStyle.CLEAR, envIsDark = true, faceDarkFraction = 0f),
+            1e-5f,
+        )
+        assertEquals(
+            1f,
+            resolveLiquidGlassButtonLightSurfaceWeight(LiquidGlassStyle.PROMINENT_LIGHT, envIsDark = true, faceDarkFraction = 1f),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            resolveLiquidGlassButtonLightSurfaceWeight(LiquidGlassStyle.ON_ARTWORK, envIsDark = false, faceDarkFraction = 0f),
+            1e-5f,
+        )
+
+        // Monotonic, jump-free contour & button highlight sweep across darkFraction in [0f, 1f]
+        var prevContour = resolveDualContrastGlassContourParams(lightSurfaceWeight = 1f, edgeBoost = 0f, tuning = tuning)
+        var prevHighlight = resolveLiquidGlassButtonHighlightParams(lightSurfaceWeight = 1f, pressBoost = 0f, tuning = tuning)
+        for (step in 1..100) {
+            val darkFraction = step / 100f
+            val lightWeight = resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = darkFraction)
+            val contour = resolveDualContrastGlassContourParams(lightSurfaceWeight = lightWeight, edgeBoost = 0f, tuning = tuning)
+            val highlight = resolveLiquidGlassButtonHighlightParams(lightSurfaceWeight = lightWeight, pressBoost = 0f, tuning = tuning)
+
+            // Every 1% step changes smoothly (zero t = 0.50 cliff!)
+            assertTrue(abs(contour.darkStrokeAlpha - prevContour.darkStrokeAlpha) < 0.005f)
+            assertTrue(abs(contour.contactCenterRatio - prevContour.contactCenterRatio) < 0.01f)
+            assertTrue(abs(contour.topWhiteAlpha - prevContour.topWhiteAlpha) < 0.005f)
+            assertTrue(abs(contour.bottomWhiteAlpha - prevContour.bottomWhiteAlpha) < 0.005f)
+            assertTrue(abs(highlight.alpha - prevHighlight.alpha) < 0.005f)
+            assertTrue(abs(highlight.colorAlpha - prevHighlight.colorAlpha) < 0.005f)
+
+            prevContour = contour
+            prevHighlight = highlight
+        }
     }
 }
