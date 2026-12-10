@@ -13,7 +13,7 @@
 2. **标准构建与发布顺序**：
    - ① 本地运行全模块/相关模块 JVM 单测，编译 `arm64-v8a` Debug + Release APK（含 `:app:lintVitalRelease`）；本地存在未入库的 `keystore.properties`（或对应 `SIGNING_KEYSTORE_*` 环境变量）时，`:app:assembleRelease` 自动使用正式发布 Keystore（v2+v3）签名，与 GitHub Release 保持同签；未配置时回退 `debug` 签名，CI 侧由仓库 `SIGNING_KEYSTORE_*` Secrets 重签；
    - ② 同步更新 `DEVELOPER_GUIDE.md`（删除过期旧述，已实现功能直接融入主体架构章节），提交时在 commit 信息中简要说明本次更新内容，并**默认仅推送至 `origin/main`**（https://github.com/KevinChen222/WeiloX），**不自动或默认触发 `gh workflow run "Build APK"`**；
-   - ③ **仅在用户明确要求发布 GitHub Release 时**，再手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）：强制执行 `:app:lintVitalRelease`、校验正式签名与证书 SHA-256（拒签 Debug 证书）、防覆盖既有 tag 并走草稿→校验→发布流，附简要更新说明（`-f release_notes="..."` 或复用 commit 说明；仅附 Release APK + `SHA256SUMS.txt`；CI 严禁添加 `push`/`pull_request` 自动触发）。
+   - ③ **仅在用户明确要求发布 GitHub Release 时**，再手动触发 GitHub Actions `Build APK`（`workflow_dispatch`，`publish_release=true`）：强制执行 `:app:lintVitalRelease`、校验正式签名与证书 SHA-256（拒签 Debug 证书）、防覆盖既有 tag 并走草稿→校验→发布流；`-f release_notes="..."` **须完整汇总自上一个已发布 GitHub Release 版本至当前版本之间的全部更新简要内容**（仅附 Release APK + `SHA256SUMS.txt`；CI 严禁添加 `push`/`pull_request` 自动触发）。
 3. **模拟器与真机性能/功耗验收纪律**：
    - 多设备并存时**严禁执行裸 `adb`**，所有操作必须显式带 `-s <serial>`（模拟器如 `-s emulator-5554`）；[scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 强制严格绑定目标 `emulator-*` 序列号、不跨设备回退。启动模拟器**必须带 `-no-window` 后台无头运行**并用守护进程启动避免回收。
    - **必跑性能与功耗红线核查**：安装启动 + 新增功能生效 + 主页上下/左右滑动 `framestats` + **前台静置 3–5s `gfxinfo`（`≈0` 帧）与 `top -H` 逐线程 CPU 归零** + `logcat` **`0` 崩溃 / `0` ANR / `0` 条 `SQLiteConnectionPool` 阻塞警告** + `dumpsys meminfo` 内存水位核查。
