@@ -5,14 +5,11 @@ import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -27,7 +24,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -38,6 +34,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -56,7 +53,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -67,19 +63,15 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import coil3.compose.asPainter
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
-import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
@@ -105,6 +97,7 @@ import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.lyrics.ui.appleMusicLyricsControlsFadeSpring
 import com.amplayer.navidrome.core.lyrics.ui.rememberLyricsControlsAutoHideState
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
+import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerHeroArtworkVisibleProvider
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.DitherMode
@@ -133,7 +126,6 @@ import com.amplayer.navidrome.ui.rememberSystemVolumeController
 import com.amplayer.navidrome.ui.showSongMenu
 import com.amplayer.navidrome.ui.showNotice
 import kotlin.math.abs
-import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -266,6 +258,7 @@ fun NowPlayingFullScreen(
     val toastController = LocalWeiloToastController.current
     val playlistActions = LocalPlaylistActions.current
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
+    val heroArtworkVisibleProvider = LocalMiniPlayerHeroArtworkVisibleProvider.current
     val volumeController = rememberSystemVolumeController()
     val nowPlayingBackdrop = rememberLiquidBackdrop()
     // Keep the Liquid Glass backdrop source reference stable across expand/collapse so glass
@@ -559,11 +552,6 @@ fun NowPlayingFullScreen(
         )
     }
 
-    val darkenBoost = when {
-        isWideLayout -> 0.14f
-        else -> 0.25f * detailProgress.value.coerceIn(0f, 1f)
-    }
-
     val navigationCollapseScope = rememberCoroutineScope()
     val goToTransitionGate = remember { GoToTransitionGate() }
     var pendingGoToJob by remember { mutableStateOf<Job?>(null) }
@@ -828,16 +816,16 @@ fun NowPlayingFullScreen(
                     freezeRecording = { shouldFreezeMenuBackdrop },
                 ),
         ) {
-        FluidArtworkBackground(
-            palette = ambient.palette,
+        NowPlayingBackdropLayer(
+            ambient = ambient,
             coverArtId = currentSong?.coverArtId ?: "default",
             isPlaying = playbackState.isPlaying,
             isExpanded = isExpanded && isMorphSettled,
             isDarkTheme = colors.isDark,
             isOledMode = colors.isOled,
-            darkenBoost = darkenBoost,
+            isWideLayout = isWideLayout,
+            detailProgressProvider = { detailProgress.value },
             isPausedByModal = isLyricsAutoHideBlocked || isAnchoredOverlayMounted,
-            artworkBitmap = ambient.bitmap,
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(
@@ -1047,19 +1035,36 @@ fun NowPlayingFullScreen(
                     }
                 }
             } else {
-                val p = detailProgress.value.coerceIn(0f, 1f)
                 val canMorphArtwork = controlsHeroRect != null && compactHeaderArtRect != null
-                val isMorphingArtwork = p in 0.005f..0.995f && canMorphArtwork
-                // The moving cover has no hero shadow. Start the reveal when the large cover
-                // takes over, keeping its first frame continuous with the moving cover.
-                val heroOwnsShadow = !canMorphArtwork || p < 0.005f
-                val heroShadowReveal by animateFloatAsState(
-                    targetValue = if (heroOwnsShadow) 1f else 0f,
-                    animationSpec = if (heroOwnsShadow) tween(240) else snap(),
-                    label = "hero_shadow_handoff",
-                )
-                val showControlsLayer = p < 0.998f || subView == NowPlayingSubView.CONTROLS
-                val showDetailLayer = p > 0.002f || subView != NowPlayingSubView.CONTROLS
+                val isMorphingArtwork by remember(detailProgress, canMorphArtwork) {
+                    derivedStateOf {
+                        canMorphArtwork &&
+                            NowPlayingSubViewCoverShadowMath.isMorphingDetailProgress(detailProgress.value)
+                    }
+                }
+                val showControlsLayer by remember(detailProgress, subView) {
+                    derivedStateOf {
+                        detailProgress.value < 0.998f || subView == NowPlayingSubView.CONTROLS
+                    }
+                }
+                val showDetailLayer by remember(detailProgress, subView) {
+                    derivedStateOf {
+                        detailProgress.value > 0.002f || subView != NowPlayingSubView.CONTROLS
+                    }
+                }
+                val isClosingDetailToControls = subView == NowPlayingSubView.CONTROLS
+                val coverProgressProvider: () -> Float = remember(detailProgress) {
+                    { NowPlayingSubViewCoverShadowMath.coverProgressFromDetailProgress(detailProgress.value) }
+                }
+                val visibleForSheetProvider: () -> Boolean = remember(heroArtworkVisibleProvider, expandProgress) {
+                    {
+                        heroArtworkVisibleProvider?.invoke()
+                            ?: PlayerSheetMotionMath.isHeroArtworkVisible(
+                                progress = expandProgress(),
+                                hideForSubViewMorph = false,
+                            )
+                    }
+                }
 
                 BoxWithConstraints(
                     modifier = Modifier
@@ -1115,19 +1120,24 @@ fun NowPlayingFullScreen(
                                 }
                             },
                             artworkShadowStrengthProvider = {
-                                heroShadowReveal * (1f - detailProgress.value).coerceIn(0f, 1f)
+                                NowPlayingSubViewCoverShadowMath.computeShadowProgress(coverProgressProvider())
                             },
                             modifier = Modifier
                                 .fillMaxSize()
+                                .zIndex(if (isClosingDetailToControls) 2f else 1f)
                                 .padding(bottom = consoleMetrics.reservedHeight)
                                 .graphicsLayer {
-                                    alpha = (1f - detailProgress.value).coerceIn(0f, 1f)
+                                    alpha = coverProgressProvider()
                                 },
                         )
                     }
 
                     if (showDetailLayer) {
-                        Column(modifier = Modifier.fillMaxSize()) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(if (isClosingDetailToControls) 0f else 2f),
+                        ) {
                             NowPlayingCompactHeader(
                                 currentSong = currentSong,
                                 isStarred = playbackState.isCurrentSongStarred,
@@ -1272,47 +1282,26 @@ fun NowPlayingFullScreen(
                     if (isMorphingArtwork) {
                         val heroRect = controlsHeroRect!!
                         val compactRect = compactHeaderArtRect!!
-                        val heroVisualScale = if (playbackState.isPlaying) 1.0f else 0.78f
-                        val startWidthPx = heroRect.width * heroVisualScale
-                        val startHeightPx = heroRect.height * heroVisualScale
-                        val startLeftPx = heroRect.center.x - startWidthPx * 0.5f
-                        val startTopPx = heroRect.center.y - startHeightPx * 0.5f
-
-                        val currentLeftPx = lerp(startLeftPx, compactRect.left, p) - stageOriginInRoot.x
-                        val currentTopPx = lerp(startTopPx, compactRect.top, p) - stageOriginInRoot.y
-                        val currentWidthPx = lerp(startWidthPx, compactRect.width, p).coerceAtLeast(1f)
-                        val currentHeightPx = lerp(startHeightPx, compactRect.height, p).coerceAtLeast(1f)
-                        val currentWidthDp = with(density) { currentWidthPx.toDp() }
-                        val currentHeightDp = with(density) { currentHeightPx.toDp() }
-                        val cornerDp = lerp(12f * heroVisualScale, 8f, p).dp
-
-                        val heroRequest = remember(currentSong) {
-                            currentSong?.let { SubsonicCoverRequest.from(it, CoverArtTier.ORIGINAL) }
-                        }
-                        val preview = remember(context, heroRequest) { heroRequest?.cachedHeroPreview(context) }
-                        AmCoverArtwork(
-                            request = if (preview == null) heroRequest?.copy(tier = CoverArtTier.THUMBNAIL_240) else null,
-                            contentDescription = null,
-                            cornerRadius = cornerDp,
-                            borderColor = Color.White.copy(alpha = 0.14f),
-                            enforceSquare = false,
-                            placeholderContent = if (preview != null) {
-                                {
-                                    Image(
-                                        painter = remember(context, preview) { preview.asPainter(context) },
-                                        contentDescription = null,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize(),
-                                    )
-                                }
-                            } else {
-                                null
-                            },
-                            modifier = Modifier
-                                .offset {
-                                    IntOffset(currentLeftPx.roundToInt(), currentTopPx.roundToInt())
-                                }
-                                .size(width = currentWidthDp, height = currentHeightDp),
+                        NowPlayingSubViewArtworkShadowLayer(
+                            coverProgressProvider = coverProgressProvider,
+                            expandProgressProvider = expandProgress,
+                            visibleForSheetProvider = visibleForSheetProvider,
+                            heroRect = heroRect,
+                            compactRect = compactRect,
+                            stageOriginInRoot = stageOriginInRoot,
+                            isPlaying = playbackState.isPlaying,
+                            shadowColor = ambient.palette.artworkShadowColor,
+                            modifier = Modifier.zIndex(if (isClosingDetailToControls) 1f else 0f),
+                        )
+                        NowPlayingSubViewArtworkCoverLayer(
+                            currentSong = currentSong,
+                            coverProgressProvider = coverProgressProvider,
+                            visibleForSheetProvider = visibleForSheetProvider,
+                            heroRect = heroRect,
+                            compactRect = compactRect,
+                            stageOriginInRoot = stageOriginInRoot,
+                            isPlaying = playbackState.isPlaying,
+                            modifier = Modifier.zIndex(3f),
                         )
                     }
 
@@ -1349,7 +1338,8 @@ fun NowPlayingFullScreen(
                         ),
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .fillMaxWidth(),
+                            .fillMaxWidth()
+                            .zIndex(4f),
                     ) {
                         Column(modifier = Modifier.fillMaxWidth()) {
                             Box(
@@ -1648,6 +1638,38 @@ fun NowPlayingFullScreen(
     }
     }
     }
+}
+
+@Composable
+private fun NowPlayingBackdropLayer(
+    ambient: AmbientArtworkState,
+    coverArtId: String,
+    isPlaying: Boolean,
+    isExpanded: Boolean,
+    isDarkTheme: Boolean,
+    isOledMode: Boolean,
+    isWideLayout: Boolean,
+    detailProgressProvider: () -> Float,
+    isPausedByModal: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val darkenBoost = if (isWideLayout) {
+        0.14f
+    } else {
+        0.25f * detailProgressProvider().coerceIn(0f, 1f)
+    }
+    FluidArtworkBackground(
+        palette = ambient.palette,
+        coverArtId = coverArtId,
+        isPlaying = isPlaying,
+        isExpanded = isExpanded,
+        isDarkTheme = isDarkTheme,
+        isOledMode = isOledMode,
+        darkenBoost = darkenBoost,
+        isPausedByModal = isPausedByModal,
+        artworkBitmap = ambient.bitmap,
+        modifier = modifier,
+    )
 }
 
 @Composable

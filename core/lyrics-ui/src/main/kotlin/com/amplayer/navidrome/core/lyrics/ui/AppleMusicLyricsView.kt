@@ -1,11 +1,8 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
 import android.os.SystemClock
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.scrollBy
@@ -18,7 +15,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -26,7 +22,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -57,19 +52,15 @@ import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.LookaheadScope
-import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
-import com.amplayer.navidrome.core.lyrics.physics.LyricsFocusState
 import com.amplayer.navidrome.core.lyrics.physics.LyricsOptimisticSeekGuard
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
 import com.amplayer.navidrome.core.lyrics.physics.LyricsSmoothPlaybackClock
@@ -129,7 +120,6 @@ fun AppleMusicLyricsView(
     floatingControlsAlphaProvider: () -> Float = { 1f },
 ) {
     val density = LocalDensity.current
-    val haptics = rememberAmHaptics()
     val blurPool = rememberLyricsDepthBlurPool()
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
@@ -377,13 +367,9 @@ fun AppleMusicLyricsView(
                 .nestedScroll(nestedScrollConnection),
         ) {
             val viewportMaxHeight = maxHeight
-            val viewportHeightPx = with(density) { viewportMaxHeight.toPx() }
             val keepAliveZone = if (animationsDisabled) 0.dp else viewportMaxHeight.coerceAtMost(720.dp)
             val keepAliveZonePx = with(density) { keepAliveZone.roundToPx() }
             val lyricTopOffsetPx = with(density) { lyricTopOffset.roundToPx() }
-            val anchorYPx = lyricTopOffsetPx.toFloat()
-
-            var jumpPillBounds by remember { mutableStateOf<Rect?>(null) }
 
             // Auto-scroll to the active scroll anchor (which may lead vocal start slightly during
             // active playback) using scrollBy (so Lookahead springPlacement animates each line
@@ -491,27 +477,8 @@ fun AppleMusicLyricsView(
                 }
             }
 
-            val manualPreviewIndex by remember(track, anchorYPx) {
-                derivedStateOf {
-                    val items = listState.layoutInfo.visibleItemsInfo
-                    if (items.isEmpty()) return@derivedStateOf -1
-                    val targetOffset = listState.layoutInfo.viewportStartOffset + lyricTopOffsetPx + keepAliveZonePx
-                    items
-                        .filter { it.index in track.lines.indices }
-                        .minByOrNull { info -> abs((info.offset + info.size * 0.5f) - targetOffset) }
-                        ?.index ?: -1
-                }
-            }
-
-            LaunchedEffect(manualPreviewIndex, manualScroll.isBrowsing) {
-                if (manualScroll.isBrowsing && manualPreviewIndex >= 0) {
-                    haptics.tick()
-                }
-            }
-
             val lowerHalfTapModifier = if (onLowerHalfTap != null) {
                 Modifier.pointerInput(Unit) {
-                    val pillSlopPx = 12.dp.toPx()
                     val floatingButtonSlopPx = LyricsFloatingActionMath.TAP_EXCLUSION_SLOP_DP.dp.toPx()
                     awaitEachGesture {
                         val down = awaitFirstDown(
@@ -519,7 +486,6 @@ fun AppleMusicLyricsView(
                             pass = PointerEventPass.Initial,
                         )
                         val isLowerHalf = down.position.y >= size.height / 2f
-                        val inJumpPill = jumpPillBounds?.inflate(pillSlopPx)?.contains(down.position) == true
                         val currentVisibility = latestFloatingButtonsVisibility
                         val inFloatingButtons = latestShowFloatingActionButtons &&
                             currentVisibility.hasAnyButton &&
@@ -549,7 +515,7 @@ fun AppleMusicLyricsView(
                             }
                             if (change.changedToUpIgnoreConsumed()) {
                                 released = true
-                                if (isLowerHalf && !moved && !inJumpPill && !inFloatingButtons) {
+                                if (isLowerHalf && !moved && !inFloatingButtons) {
                                     change.consume()
                                     latestOnLowerHalfTap?.invoke()
                                 }
@@ -822,47 +788,6 @@ fun AppleMusicLyricsView(
                                     .height((viewportMaxHeight * 0.72f).coerceAtLeast(240.dp)),
                             )
                         }
-                    }
-                }
-
-                val previewLine = track.lines.getOrNull(manualPreviewIndex)?.takeIf { !it.isInterlude }
-                androidx.compose.animation.AnimatedVisibility(
-                    visible = manualScroll.isBrowsing && track.isSynced && previewLine != null,
-                    enter = fadeIn(),
-                    exit = fadeOut(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .offset {
-                            val clampedY = (anchorYPx - 16.dp.toPx())
-                                .toInt()
-                                .coerceIn(0, (viewportHeightPx * 0.42f).toInt().coerceAtLeast(0))
-                            IntOffset(0, clampedY)
-                        }
-                        .onGloballyPositioned { coords ->
-                            jumpPillBounds = coords.boundsInParent()
-                        },
-                ) {
-                    if (previewLine != null) {
-                        ManualTimelineIndicator(
-                            timestampMs = previewLine.startTimeMs,
-                            onJumpClick = {
-                                haptics.confirm()
-                                manualScroll.onLineSelected()
-                                isForwardWaveCascade = false
-                                val now = SystemClock.uptimeMillis()
-                                optimisticSeek.beginPreview(previewLine.startTimeMs, now)
-                                smoothClock.rebase(previewLine.startTimeMs, now)
-                                val nextFocus = LyricsPhysicsMath.resolveFocusState(
-                                    lines = track.lines,
-                                    positionMs = previewLine.startTimeMs,
-                                    offsetMs = 0L,
-                                )
-                                focusState = nextFocus
-                                scrollAnchorIndex = nextFocus.firstIndex
-                                onSeekTo(previewLine.startTimeMs)
-                                redrawSignalState.longValue += 1L
-                            },
-                        )
                     }
                 }
             }

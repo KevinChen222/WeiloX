@@ -124,6 +124,41 @@ class LyricManualScrollStateTest {
     }
 
     @Test
+    fun tappingLineDuringManualScrollFlingImmediatelyExitsBrowsingAndEnablesAutoScroll() = runTest {
+        val isScrolling = MutableStateFlow(true)
+        val state = followState(isScrolling)
+        state.onDragStarted()
+        state.onDragStopped()
+        advanceBy(500L)
+
+        assertTrue(state.isBrowsing)
+        assertFalse(
+            shouldRunLyricsAutoScroll(
+                isVisiblyActive = true,
+                isSynced = true,
+                targetIndex = 8,
+                isBrowsing = state.isBrowsing,
+            ),
+        )
+
+        state.onLineSelected()
+        assertFalse(state.isBrowsing)
+        assertTrue(state.returnToPlaybackPending)
+        assertTrue(
+            shouldRunLyricsAutoScroll(
+                isVisiblyActive = true,
+                isSynced = true,
+                targetIndex = 8,
+                isBrowsing = state.isBrowsing,
+            ),
+        )
+
+        isScrolling.value = false
+        advanceBy(6_000L)
+        assertFalse(state.isBrowsing)
+    }
+
+    @Test
     fun stalePositioningCompletionDoesNotClearNewerDragReturnRequest() = runTest {
         val state = followState()
         state.onDragStarted()

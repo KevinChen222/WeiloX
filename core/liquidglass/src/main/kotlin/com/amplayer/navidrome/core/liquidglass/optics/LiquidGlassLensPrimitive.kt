@@ -2,8 +2,6 @@ package com.amplayer.navidrome.core.liquidglass.optics
 
 import android.graphics.BlurMaskFilter
 import android.graphics.Color as AndroidColor
-import android.graphics.ColorMatrix
-import android.graphics.ColorMatrixColorFilter
 import android.graphics.Paint as AndroidPaint
 import android.graphics.RenderEffect as AndroidRenderEffect
 import android.graphics.RuntimeShader
@@ -48,17 +46,20 @@ import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.drawPlainBackdrop
 import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.effect
 import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.highlight.Highlight
 import com.kyant.backdrop.highlight.HighlightStyle
 import com.kyant.backdrop.shadow.InnerShadow
@@ -66,6 +67,7 @@ import com.kyant.backdrop.shadow.Shadow
 import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -81,6 +83,10 @@ data class LiquidBackdropEffects(
     val chromaticAberration: Boolean = false,
     val applyVibrancy: Boolean = true,
     val enabled: Boolean = true,
+    val outerRefractionHeightPx: Float = 0f,
+    val outerRefractionAmountPx: Float = 0f,
+    val outerRefractionOpacity: Float = 0f,
+    val faceRecipe: LiquidGlassFaceRecipe? = null,
 ) {
     companion object {
         val Disabled: LiquidBackdropEffects = LiquidBackdropEffects(enabled = false)
@@ -108,6 +114,7 @@ data class LiquidBackdropShadow(
     val radius: Dp,
     val color: Color,
     val alpha: Float = 1f,
+    val offsetY: Dp = 8.dp,
 )
 
 /**
@@ -151,6 +158,7 @@ fun Modifier.liquidBackdropSurface(
     allowHalfResBackdrop: Boolean = false,
     fallback: (@Composable Modifier.() -> Modifier)? = null,
 ): Modifier {
+    val env = LocalLiquidGlassEnvironment.current
     val engine = resolveGlassEngine(
         tier = glassTier,
         sdkInt = Build.VERSION.SDK_INT,
@@ -174,6 +182,8 @@ fun Modifier.liquidBackdropSurface(
                     sharedBlurredBackdrop = sharedBlurredBackdrop,
                     shape = shape,
                     effects = effects,
+                    defaultIsDark = env.isDark,
+                    defaultIsOled = env.isOled,
                     canSampleBackdrop = canSampleBackdrop,
                     backdropAlpha = backdropAlpha,
                     onDrawBehind = onDrawBehind,
@@ -195,9 +205,6 @@ fun Modifier.liquidBackdropSurface(
                     shapeSupportedForLens = isLiquidGlassLensSupportedShape(shape()),
                 )
                 if (!safe.skipAllEffects) {
-                    if (fx.applyVibrancy) {
-                        vibrancy()
-                    }
                     if (safe.blurRadiusPx > 0f) {
                         blur(safe.blurRadiusPx)
                     }
@@ -208,6 +215,37 @@ fun Modifier.liquidBackdropSurface(
                             depthEffect = fx.depthEffect,
                             chromaticAberration = fx.chromaticAberration,
                         )
+                    }
+                    if (fx.applyVibrancy && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        val isLargeFace = (size.minDimension / density) > LiquidGlassFaceRecipe.LARGE_FACE_MIN_DIM_DP
+                        val resolvedFace = fx.faceRecipe ?: LiquidGlassFaceRecipe.resolve(
+                            isDark = env.isDark,
+                            isOled = env.isOled,
+                            isLarge = isLargeFace,
+                        )
+                        if (resolvedFace.enabled) {
+                            runCatching {
+                                val shader = obtainRuntimeShader(
+                                    "WeiloX.GlasmioPlanarFace",
+                                    LIQUID_GLASS_PLANAR_FACE_AGSL,
+                                )
+                                shader.setFloatUniform(
+                                    "uFaceParams",
+                                    resolvedFace.saturation,
+                                    resolvedFace.black,
+                                    resolvedFace.white,
+                                    resolvedFace.lumaRollOff,
+                                )
+                                shader.setFloatUniform(
+                                    "uFaceFill",
+                                    resolvedFace.faceFillRed,
+                                    resolvedFace.faceFillGreen,
+                                    resolvedFace.faceFillBlue,
+                                    resolvedFace.faceFillAlpha,
+                                )
+                                effect(AndroidRenderEffect.createRuntimeShaderEffect(shader, "content"))
+                            }
+                        }
                     }
                 }
             }
@@ -286,6 +324,7 @@ fun Modifier.liquidBackdropSurface(
                     } else {
                         Shadow(
                             radius = spec.radius,
+                            offset = DpOffset(0.dp, spec.offsetY),
                             color = spec.color,
                             alpha = spec.alpha.coerceIn(0f, 1f),
                         )
@@ -364,12 +403,15 @@ internal fun shouldRebakeMorphVesselBlur(
     lastApplyVibrancy: Boolean,
     layer0DrawEpoch: Long,
     lastBakedLayer0DrawEpoch: Long,
+    faceRecipeKey: Int = 0,
+    lastFaceRecipeKey: Int = 0,
 ): Boolean =
     !hasBakedBlur ||
         layerWidth != lastLayerWidth ||
         layerHeight != lastLayerHeight ||
         blurKey != lastBlurKey ||
         applyVibrancy != lastApplyVibrancy ||
+        faceRecipeKey != lastFaceRecipeKey ||
         layer0DrawEpoch != lastBakedLayer0DrawEpoch
 
 /**
@@ -476,9 +518,20 @@ fun Modifier.liquidMorphVesselBackdrop(
     applyVibrancy: Boolean = true,
     blurEnabled: Boolean = true,
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    faceRecipe: LiquidGlassFaceRecipe? = null,
     lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
     fallback: (@Composable Modifier.() -> Modifier)? = null,
 ): Modifier {
+    val env = LocalLiquidGlassEnvironment.current
+    val resolvedFace = faceRecipe ?: if (applyVibrancy) {
+        LiquidGlassFaceRecipe.resolve(
+            isDark = env.isDark,
+            isOled = env.isOled,
+            isLarge = false,
+        )
+    } else {
+        LiquidGlassFaceRecipe.Disabled
+    }
     val engine = resolveGlassEngine(
         tier = glassTier,
         sdkInt = Build.VERSION.SDK_INT,
@@ -498,6 +551,7 @@ fun Modifier.liquidMorphVesselBackdrop(
                 refractionAmountPx = refractionAmountPx,
                 depthEffect = depthEffect,
                 applyVibrancy = applyVibrancy,
+                faceRecipe = resolvedFace,
                 lensFrameProvider = lensFrameProvider,
             ),
         )
@@ -512,6 +566,7 @@ private class LiquidMorphVesselBackdropElement(
     val refractionAmountPx: Float,
     val depthEffect: Boolean,
     val applyVibrancy: Boolean,
+    val faceRecipe: LiquidGlassFaceRecipe,
     val lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
 ) : ModifierNodeElement<LiquidMorphVesselBackdropNode>() {
     override fun create(): LiquidMorphVesselBackdropNode = LiquidMorphVesselBackdropNode(
@@ -521,18 +576,22 @@ private class LiquidMorphVesselBackdropElement(
         refractionAmountPx = refractionAmountPx,
         depthEffect = depthEffect,
         applyVibrancy = applyVibrancy,
+        faceRecipe = faceRecipe,
         lensFrameProvider = lensFrameProvider,
     )
 
     override fun update(node: LiquidMorphVesselBackdropNode) {
         val backdropChanged = node.backdrop !== backdrop
-        val blurChanged = node.blurRadiusPx != blurRadiusPx || node.applyVibrancy != applyVibrancy
+        val blurChanged = node.blurRadiusPx != blurRadiusPx ||
+            node.applyVibrancy != applyVibrancy ||
+            node.faceRecipe != faceRecipe
         node.backdrop = backdrop
         node.blurRadiusPx = blurRadiusPx
         node.refractionHeightPx = refractionHeightPx
         node.refractionAmountPx = refractionAmountPx
         node.depthEffect = depthEffect
         node.applyVibrancy = applyVibrancy
+        node.faceRecipe = faceRecipe
         node.lensFrameProvider = lensFrameProvider
         if (backdropChanged) {
             node.invalidateBakedBlur()
@@ -555,6 +614,7 @@ private class LiquidMorphVesselBackdropElement(
             refractionAmountPx == other.refractionAmountPx &&
             depthEffect == other.depthEffect &&
             applyVibrancy == other.applyVibrancy &&
+            faceRecipe == other.faceRecipe &&
             lensFrameProvider == other.lensFrameProvider
     }
 
@@ -565,6 +625,7 @@ private class LiquidMorphVesselBackdropElement(
         result = 31 * result + refractionAmountPx.hashCode()
         result = 31 * result + depthEffect.hashCode()
         result = 31 * result + applyVibrancy.hashCode()
+        result = 31 * result + faceRecipe.hashCode()
         result = 31 * result + lensFrameProvider.hashCode()
         return result
     }
@@ -577,6 +638,7 @@ private class LiquidMorphVesselBackdropNode(
     var refractionAmountPx: Float,
     var depthEffect: Boolean,
     var applyVibrancy: Boolean,
+    var faceRecipe: LiquidGlassFaceRecipe,
     var lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
@@ -590,11 +652,14 @@ private class LiquidMorphVesselBackdropNode(
     private var lastLayerHeight: Int = -1
     private var lastBlurKey: Int = -1
     private var lastApplyVibrancy: Boolean = false
+    private var lastFaceRecipeKey: Int = -1
     private var lastBakedLayer0DrawEpoch: Long = -1L
 
+    private var planarFaceShader: RuntimeShader? = null
     private var cachedBlurEffect: RenderEffect? = null
     private var cachedBlurEffectKey: Int = -1
     private var cachedBlurEffectVibrancy: Boolean = false
+    private var cachedBlurEffectFaceKey: Int = -1
     private var cachedBlurEffectValid: Boolean = false
 
     private var lensShader: RuntimeShader? = null
@@ -642,7 +707,9 @@ private class LiquidMorphVesselBackdropNode(
         lastLayerWidth = -1
         lastLayerHeight = -1
         lastBlurKey = -1
+        lastFaceRecipeKey = -1
         lastBakedLayer0DrawEpoch = -1L
+        planarFaceShader = null
         cachedBlurEffect = null
         cachedBlurEffectValid = false
         lensShader = null
@@ -707,6 +774,7 @@ private class LiquidMorphVesselBackdropNode(
             val scaledH = ceil(height * samplingScale).toInt().coerceAtLeast(1)
             val scaledBlur = safeBlurPx * samplingScale
             val blurKey = (scaledBlur * 4f).roundToInt()
+            val faceKey = if (applyVibrancy && faceRecipe.enabled) faceRecipe.quantizedHashKey() else 0
 
             if (
                 shouldRebakeMorphVesselBlur(
@@ -721,12 +789,16 @@ private class LiquidMorphVesselBackdropNode(
                     lastApplyVibrancy = lastApplyVibrancy,
                     layer0DrawEpoch = rawBackdrop.layer0DrawEpoch,
                     lastBakedLayer0DrawEpoch = lastBakedLayer0DrawEpoch,
+                    faceRecipeKey = faceKey,
+                    lastFaceRecipeKey = lastFaceRecipeKey,
                 )
             ) {
                 val blurEffect = obtainCachedBlurVibrancyEffect(
                     scaledBlur = scaledBlur,
                     blurKey = blurKey,
                     vibrancy = applyVibrancy,
+                    recipe = faceRecipe,
+                    faceKey = faceKey,
                 )
                 if (blurSrc.renderEffect !== blurEffect) {
                     blurSrc.renderEffect = blurEffect
@@ -773,6 +845,7 @@ private class LiquidMorphVesselBackdropNode(
                 lastLayerHeight = scaledH
                 lastBlurKey = blurKey
                 lastApplyVibrancy = applyVibrancy
+                lastFaceRecipeKey = faceKey
                 lastBakedLayer0DrawEpoch = rawBackdrop.layer0DrawEpoch
             }
 
@@ -821,12 +894,15 @@ private class LiquidMorphVesselBackdropNode(
         scaledBlur: Float,
         blurKey: Int,
         vibrancy: Boolean,
+        recipe: LiquidGlassFaceRecipe,
+        faceKey: Int,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         if (
             cachedBlurEffectValid &&
             cachedBlurEffectKey == blurKey &&
-            cachedBlurEffectVibrancy == vibrancy
+            cachedBlurEffectVibrancy == vibrancy &&
+            cachedBlurEffectFaceKey == faceKey
         ) {
             return cachedBlurEffect
         }
@@ -839,23 +915,45 @@ private class LiquidMorphVesselBackdropNode(
         } else {
             null
         }
-        val vibrancyEffect = if (vibrancy) {
-            AndroidRenderEffect.createColorFilterEffect(SharedVibrantColorFilter)
+        val faceEffect = if (vibrancy && recipe.enabled) {
+            val shader = planarFaceShader ?: runCatching {
+                RuntimeShader(LIQUID_GLASS_PLANAR_FACE_AGSL)
+            }.getOrNull()?.also { planarFaceShader = it }
+            if (shader != null) {
+                shader.setFloatUniform(
+                    "uFaceParams",
+                    recipe.saturation,
+                    recipe.black,
+                    recipe.white,
+                    recipe.lumaRollOff,
+                )
+                shader.setFloatUniform(
+                    "uFaceFill",
+                    recipe.faceFillRed,
+                    recipe.faceFillGreen,
+                    recipe.faceFillBlue,
+                    recipe.faceFillAlpha,
+                )
+                AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+            } else {
+                null
+            }
         } else {
             null
         }
-        // Match SharedBlurredBackdropNode's exact blur -> 1.5x vibrancy order.
+        // Match SharedBlurredBackdropNode's exact blur -> Glasmio face transfer order.
         val chained = when {
-            blurEffect != null && vibrancyEffect != null ->
-                AndroidRenderEffect.createChainEffect(vibrancyEffect, blurEffect)
+            blurEffect != null && faceEffect != null ->
+                AndroidRenderEffect.createChainEffect(faceEffect, blurEffect)
             blurEffect != null -> blurEffect
-            vibrancyEffect != null -> vibrancyEffect
+            faceEffect != null -> faceEffect
             else -> null
         }
         val composed = chained?.asComposeRenderEffect()
         cachedBlurEffect = composed
         cachedBlurEffectKey = blurKey
         cachedBlurEffectVibrancy = vibrancy
+        cachedBlurEffectFaceKey = faceKey
         cachedBlurEffectValid = true
         return composed
     }
@@ -895,7 +993,10 @@ private class LiquidMorphVesselBackdropNode(
         shader.setFloatUniform("uRefractionHeight", uniforms.refractionHeightScaled)
         shader.setFloatUniform("uRefractionAmount", uniforms.refractionAmountSignedScaled)
         shader.setFloatUniform("uDepthEffect", if (uniforms.depthEffect) 1f else 0f)
-        // Vibrancy is already baked into cachedBlurredLayer so lensLayer bypass at p >= 0.50f is seamless.
+        shader.setFloatUniform("uOuterLens", 0f, 0f, 0f, 1f)
+        shader.setFloatUniform("uFaceParams", 1f, 0f, 1f, 0f)
+        shader.setFloatUniform("uFaceFill", 0f, 0f, 0f, 0f)
+        // Glasmio face transfer is already baked into cachedBlurredLayer so lensLayer bypass at p >= 0.50f is seamless.
         shader.setFloatUniform("uVibrancy", 0f)
 
         // Create a fresh RenderEffect wrapper on quantized uniform changes so Android 13-16 HWUI snapshots uniforms.
@@ -919,6 +1020,8 @@ private class HalfResLiquidBackdropElement(
     val sharedBlurredBackdrop: SharedBlurredBackdrop?,
     val shape: () -> Shape,
     val effects: Density.(Size) -> LiquidBackdropEffects,
+    val defaultIsDark: Boolean,
+    val defaultIsOled: Boolean,
     val canSampleBackdrop: (DrawScope.() -> Boolean)?,
     val backdropAlpha: (DrawScope.() -> Float)?,
     val onDrawBehind: (DrawScope.() -> Unit)?,
@@ -930,6 +1033,8 @@ private class HalfResLiquidBackdropElement(
         sharedBlurredBackdrop = sharedBlurredBackdrop,
         shape = shape,
         effects = effects,
+        defaultIsDark = defaultIsDark,
+        defaultIsOled = defaultIsOled,
         canSampleBackdrop = canSampleBackdrop,
         backdropAlpha = backdropAlpha,
         onDrawBehind = onDrawBehind,
@@ -938,7 +1043,10 @@ private class HalfResLiquidBackdropElement(
     )
 
     override fun update(node: HalfResLiquidBackdropNode) {
-        val backdropChanged = node.backdrop !== backdrop || node.sharedBlurredBackdrop !== sharedBlurredBackdrop
+        val backdropChanged = node.backdrop !== backdrop ||
+            node.sharedBlurredBackdrop !== sharedBlurredBackdrop ||
+            node.defaultIsDark != defaultIsDark ||
+            node.defaultIsOled != defaultIsOled
         if (node.sharedBlurredBackdrop !== sharedBlurredBackdrop) {
             node.sharedBlurredBackdrop?.unregisterCapsule(node)
         }
@@ -946,6 +1054,8 @@ private class HalfResLiquidBackdropElement(
         node.sharedBlurredBackdrop = sharedBlurredBackdrop
         node.shape = shape
         node.effects = effects
+        node.defaultIsDark = defaultIsDark
+        node.defaultIsOled = defaultIsOled
         node.canSampleBackdrop = canSampleBackdrop
         node.backdropAlpha = backdropAlpha
         node.onDrawBehind = onDrawBehind
@@ -967,6 +1077,8 @@ private class HalfResLiquidBackdropElement(
             sharedBlurredBackdrop === other.sharedBlurredBackdrop &&
             shape == other.shape &&
             effects == other.effects &&
+            defaultIsDark == other.defaultIsDark &&
+            defaultIsOled == other.defaultIsOled &&
             canSampleBackdrop == other.canSampleBackdrop &&
             backdropAlpha == other.backdropAlpha &&
             onDrawBehind == other.onDrawBehind &&
@@ -979,6 +1091,8 @@ private class HalfResLiquidBackdropElement(
         result = 31 * result + System.identityHashCode(sharedBlurredBackdrop)
         result = 31 * result + shape.hashCode()
         result = 31 * result + effects.hashCode()
+        result = 31 * result + defaultIsDark.hashCode()
+        result = 31 * result + defaultIsOled.hashCode()
         result = 31 * result + (canSampleBackdrop?.hashCode() ?: 0)
         result = 31 * result + (backdropAlpha?.hashCode() ?: 0)
         result = 31 * result + (onDrawBehind?.hashCode() ?: 0)
@@ -993,6 +1107,8 @@ private class HalfResLiquidBackdropNode(
     var sharedBlurredBackdrop: SharedBlurredBackdrop?,
     var shape: () -> Shape,
     var effects: Density.(Size) -> LiquidBackdropEffects,
+    var defaultIsDark: Boolean,
+    var defaultIsOled: Boolean,
     var canSampleBackdrop: (DrawScope.() -> Boolean)?,
     var backdropAlpha: (DrawScope.() -> Float)?,
     var onDrawBehind: (DrawScope.() -> Unit)?,
@@ -1015,6 +1131,7 @@ private class HalfResLiquidBackdropNode(
     private var cachedClipC3: Float = Float.NaN
 
     private var lensShader: RuntimeShader? = null
+    private var planarFaceShader: RuntimeShader? = null
     private var cachedEffect: RenderEffect? = null
     private var cachedEffectValid: Boolean = false
     private var cachedEffectScale: Float = Float.NaN
@@ -1024,6 +1141,11 @@ private class HalfResLiquidBackdropNode(
     private var cachedEffectBlurKey: Int = -1
     private var cachedEffectRefrHKey: Int = -1
     private var cachedEffectRefrAmtKey: Int = -1
+    private var cachedEffectOuterHKey: Int = -1
+    private var cachedEffectOuterAmtKey: Int = -1
+    private var cachedEffectOuterOpacityKey: Int = -1
+    private var cachedEffectOuterBandKey: Int = -1
+    private var cachedEffectFaceKey: Int = -1
     private var cachedEffectDepth: Boolean = false
     private var cachedEffectVibrancy: Boolean = false
     private var cachedEffectApplyLens: Boolean = false
@@ -1046,6 +1168,7 @@ private class HalfResLiquidBackdropNode(
         cachedEffect = null
         cachedEffectValid = false
         lensShader = null
+        planarFaceShader = null
     }
 
     private fun obtainOrCreateBackdropLayer(): GraphicsLayer? {
@@ -1126,6 +1249,31 @@ private class HalfResLiquidBackdropNode(
                         shapeSupportedForLens = isLiquidGlassLensSupportedShape(currentShape),
                     )
                     if (!safe.skipAllEffects) {
+                        val isLargeFace = (min(width, height) / density) > LiquidGlassFaceRecipe.LARGE_FACE_MIN_DIM_DP
+                        val resolvedFace = fx.faceRecipe ?: if (fx.applyVibrancy) {
+                            LiquidGlassFaceRecipe.resolve(
+                                isDark = defaultIsDark,
+                                isOled = defaultIsOled,
+                                isLarge = isLargeFace,
+                            )
+                        } else {
+                            LiquidGlassFaceRecipe.Disabled
+                        }
+                        val safeOuterH = if (safe.applyLens && fx.outerRefractionHeightPx.isFinite()) {
+                            fx.outerRefractionHeightPx.coerceAtLeast(0f)
+                        } else {
+                            0f
+                        }
+                        val safeOuterAmt = if (safe.applyLens && fx.outerRefractionAmountPx.isFinite()) {
+                            fx.outerRefractionAmountPx.coerceAtLeast(0f)
+                        } else {
+                            0f
+                        }
+                        val safeOuterOpacity = if (safe.applyLens && fx.outerRefractionOpacity.isFinite()) {
+                            fx.outerRefractionOpacity.coerceIn(0f, 1f)
+                        } else {
+                            0f
+                        }
                         val shared = sharedBlurredBackdrop
                         val sharedStripCoords = shared?.stripCoordinates
                         val sharedLayer = shared?.blurredLayer
@@ -1184,6 +1332,9 @@ private class HalfResLiquidBackdropNode(
                                 val slotH = (relBottom - relTop) * samplingScale
                                 val refrH = if (safe.applyLens) safe.refractionHeightPx * combinedScale else 0f
                                 val refrAmtSigned = if (safe.applyLens) -safe.refractionAmountPx * combinedScale else 0f
+                                val outerH = safeOuterH * combinedScale
+                                val outerAmt = safeOuterAmt * combinedScale
+                                val outerBandPx = (1.dp.toPx() * combinedScale).coerceAtLeast(0.5f)
                                 val registered = shared.registerOrUpdateCapsule(
                                     owner = this@HalfResLiquidBackdropNode,
                                     rectLeft = slotLeft,
@@ -1198,6 +1349,11 @@ private class HalfResLiquidBackdropNode(
                                     refrAmtSigned = refrAmtSigned,
                                     depthEffect = if (fx.depthEffect) 1f else 0f,
                                     applyVibrancy = if (fx.applyVibrancy) 1f else 0f,
+                                    outerRefrH = outerH,
+                                    outerRefrAmt = outerAmt,
+                                    outerOpacity = safeOuterOpacity,
+                                    outerBandPx = outerBandPx,
+                                    faceRecipe = resolvedFace,
                                 )
                                 if (registered) {
                                     // Direct zero-layer blit from the shared pre-blurred + pre-refracted
@@ -1260,6 +1416,11 @@ private class HalfResLiquidBackdropNode(
                                     scaledBlur = scaledBlur,
                                     scaledRefrH = safe.refractionHeightPx * samplingScale,
                                     scaledRefrAmt = safe.refractionAmountPx * samplingScale,
+                                    scaledOuterH = safeOuterH * samplingScale,
+                                    scaledOuterAmt = safeOuterAmt * samplingScale,
+                                    outerOpacity = safeOuterOpacity,
+                                    scaledOuterBand = (1.dp.toPx() * samplingScale).coerceAtLeast(0.5f),
+                                    faceRecipe = resolvedFace,
                                     applyLens = safe.applyLens,
                                     depthEffect = fx.depthEffect,
                                     applyVibrancy = fx.applyVibrancy,
@@ -1369,6 +1530,11 @@ private class HalfResLiquidBackdropNode(
         scaledBlur: Float,
         scaledRefrH: Float,
         scaledRefrAmt: Float,
+        scaledOuterH: Float,
+        scaledOuterAmt: Float,
+        outerOpacity: Float,
+        scaledOuterBand: Float,
+        faceRecipe: LiquidGlassFaceRecipe,
         applyLens: Boolean,
         depthEffect: Boolean,
         applyVibrancy: Boolean,
@@ -1378,6 +1544,11 @@ private class HalfResLiquidBackdropNode(
         val blurKey = (scaledBlur * 4f).roundToInt()
         val refrHKey = (scaledRefrH * 4f).roundToInt()
         val refrAmtKey = (scaledRefrAmt * 4f).roundToInt()
+        val outerHKey = (scaledOuterH * 4f).roundToInt()
+        val outerAmtKey = (scaledOuterAmt * 4f).roundToInt()
+        val outerOpacityKey = (outerOpacity * 200f).roundToInt()
+        val outerBandKey = (scaledOuterBand * 4f).roundToInt()
+        val faceKey = if (applyVibrancy && faceRecipe.enabled) faceRecipe.quantizedHashKey() else 0
         val c0 = radii[0] * samplingScale
         val c1 = radii[1] * samplingScale
         val c2 = radii[2] * samplingScale
@@ -1396,6 +1567,11 @@ private class HalfResLiquidBackdropNode(
             cachedEffectBlurKey == blurKey &&
             cachedEffectRefrHKey == refrHKey &&
             cachedEffectRefrAmtKey == refrAmtKey &&
+            cachedEffectOuterHKey == outerHKey &&
+            cachedEffectOuterAmtKey == outerAmtKey &&
+            cachedEffectOuterOpacityKey == outerOpacityKey &&
+            cachedEffectOuterBandKey == outerBandKey &&
+            cachedEffectFaceKey == faceKey &&
             cachedEffectDepth == depthEffect &&
             cachedEffectVibrancy == applyVibrancy &&
             cachedEffectApplyLens == applyLens &&
@@ -1415,27 +1591,16 @@ private class HalfResLiquidBackdropNode(
         } else {
             null
         }
-        val vibrancyFusedIntoLens = applyVibrancy && shader != null
+        val effectiveFaceActive = applyVibrancy && faceRecipe.enabled
+        val faceFusedIntoLens = effectiveFaceActive && shader != null
 
         var current: AndroidRenderEffect? = null
-        if (applyVibrancy && !vibrancyFusedIntoLens) {
-            current = AndroidRenderEffect.createColorFilterEffect(SharedVibrantColorFilter)
-        }
         if (scaledBlur > 0.05f) {
-            current = if (current != null) {
-                AndroidRenderEffect.createBlurEffect(
-                    scaledBlur,
-                    scaledBlur,
-                    current,
-                    Shader.TileMode.CLAMP,
-                )
-            } else {
-                AndroidRenderEffect.createBlurEffect(
-                    scaledBlur,
-                    scaledBlur,
-                    Shader.TileMode.CLAMP,
-                )
-            }
+            current = AndroidRenderEffect.createBlurEffect(
+                scaledBlur,
+                scaledBlur,
+                Shader.TileMode.CLAMP,
+            )
         }
         if (shader != null) {
             shader.setFloatUniform("uSize", scaledW.toFloat(), scaledH.toFloat())
@@ -1444,12 +1609,53 @@ private class HalfResLiquidBackdropNode(
             shader.setFloatUniform("uRefractionHeight", scaledRefrH)
             shader.setFloatUniform("uRefractionAmount", -scaledRefrAmt)
             shader.setFloatUniform("uDepthEffect", if (depthEffect) 1f else 0f)
-            shader.setFloatUniform("uVibrancy", if (vibrancyFusedIntoLens) 1f else 0f)
+            shader.setFloatUniform("uOuterLens", scaledOuterH, scaledOuterAmt, outerOpacity, scaledOuterBand)
+            shader.setFloatUniform(
+                "uFaceParams",
+                faceRecipe.saturation,
+                faceRecipe.black,
+                faceRecipe.white,
+                faceRecipe.lumaRollOff,
+            )
+            shader.setFloatUniform(
+                "uFaceFill",
+                faceRecipe.faceFillRed,
+                faceRecipe.faceFillGreen,
+                faceRecipe.faceFillBlue,
+                faceRecipe.faceFillAlpha,
+            )
+            shader.setFloatUniform("uVibrancy", if (faceFusedIntoLens) 1f else 0f)
             val lensEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
             current = if (current != null) {
                 AndroidRenderEffect.createChainEffect(lensEffect, current)
             } else {
                 lensEffect
+            }
+        } else if (effectiveFaceActive) {
+            val planarShader = planarFaceShader ?: runCatching {
+                RuntimeShader(LIQUID_GLASS_PLANAR_FACE_AGSL)
+            }.getOrNull()?.also { planarFaceShader = it }
+            if (planarShader != null) {
+                planarShader.setFloatUniform(
+                    "uFaceParams",
+                    faceRecipe.saturation,
+                    faceRecipe.black,
+                    faceRecipe.white,
+                    faceRecipe.lumaRollOff,
+                )
+                planarShader.setFloatUniform(
+                    "uFaceFill",
+                    faceRecipe.faceFillRed,
+                    faceRecipe.faceFillGreen,
+                    faceRecipe.faceFillBlue,
+                    faceRecipe.faceFillAlpha,
+                )
+                val faceEffect = AndroidRenderEffect.createRuntimeShaderEffect(planarShader, "content")
+                current = if (current != null) {
+                    AndroidRenderEffect.createChainEffect(faceEffect, current)
+                } else {
+                    faceEffect
+                }
             }
         }
 
@@ -1463,6 +1669,11 @@ private class HalfResLiquidBackdropNode(
         cachedEffectBlurKey = blurKey
         cachedEffectRefrHKey = refrHKey
         cachedEffectRefrAmtKey = refrAmtKey
+        cachedEffectOuterHKey = outerHKey
+        cachedEffectOuterAmtKey = outerAmtKey
+        cachedEffectOuterOpacityKey = outerOpacityKey
+        cachedEffectOuterBandKey = outerBandKey
+        cachedEffectFaceKey = faceKey
         cachedEffectDepth = depthEffect
         cachedEffectVibrancy = applyVibrancy
         cachedEffectApplyLens = applyLens
@@ -1582,14 +1793,20 @@ class LiquidGlassExteriorShadowPainter {
             return
         }
 
+        val offsetYPx = with(drawScope) { shadow.offsetY.toPx() }.let {
+            if (it.isFinite()) it else 0f
+        }
         val shader = agslShader
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && shader != null) {
             // Matches Skia BlurMaskFilter(radius, NORMAL): sigma = radius * 0.57735 + 0.5
             val sigma = (radiusPx * 0.57735f + 0.5f).coerceAtLeast(1f)
             val pad = (sigma * 3.0f).coerceAtLeast(radiusPx * 1.75f)
+            val extraTop = max(0f, -offsetYPx)
+            val extraBottom = max(0f, offsetYPx)
             shader.setFloatUniform("uRectCenter", left + width * 0.5f, top + height * 0.5f)
             shader.setFloatUniform("uHalfSize", width * 0.5f, height * 0.5f)
             shader.setFloatUniform("uCornerRadii", c0, c1, c2, c3)
+            shader.setFloatUniform("uOffset", 0f, offsetYPx)
             shader.setFloatUniform("uSigma", sigma)
             shader.setFloatUniform(
                 "uShadowColor",
@@ -1606,9 +1823,9 @@ class LiquidGlassExteriorShadowPainter {
             drawScope.drawIntoCanvas { canvas ->
                 canvas.nativeCanvas.drawRect(
                     left - pad,
-                    top - pad,
+                    top - pad - extraTop,
                     left + width + pad,
-                    top + height + pad,
+                    top + height + pad + extraBottom,
                     paint,
                 )
             }
@@ -1631,9 +1848,9 @@ class LiquidGlassExteriorShadowPainter {
         drawScope.drawIntoCanvas { canvas ->
             canvas.nativeCanvas.drawRoundRect(
                 left,
-                top,
+                top + offsetYPx,
                 left + width,
-                top + height,
+                top + height + offsetYPx,
                 c0,
                 c0,
                 paint,
@@ -1669,9 +1886,27 @@ private fun resolveCornerRadiiInto(
     out[3] = 0f
 }
 
-private val SharedVibrantColorFilter: ColorMatrixColorFilter by lazy {
-    ColorMatrixColorFilter(ColorMatrix().apply { setSaturation(1.5f) })
+internal const val LIQUID_GLASS_PLANAR_FACE_AGSL: String = """
+uniform shader content;
+uniform float4 uFaceParams;
+uniform float4 uFaceFill;
+
+half4 main(float2 coord) {
+    half4 sampled = content.eval(coord);
+    float a = max(float(sampled.a), 0.0001);
+    float3 c = float3(sampled.rgb) / a;
+    float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    if (uFaceParams.w > 0.0001) {
+        float gain = clamp(1.0 - Y * uFaceParams.w, 0.0, 1.0);
+        c = mix(float3(Y * gain), c * gain, 1.0 + 0.3 * (1.0 - gain));
+        Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    }
+    c = (Y * (uFaceParams.z - uFaceParams.y) + uFaceParams.y) + (c - float3(Y)) * uFaceParams.x;
+    c = mix(c, uFaceFill.rgb, uFaceFill.a);
+    c = clamp(c, float3(0.0), float3(1.0));
+    return half4(half3(c * float(sampled.a)), sampled.a);
 }
+"""
 
 internal const val LIQUID_GLASS_ROUNDED_REFRACTION_AGSL: String = """
 uniform shader content;
@@ -1682,6 +1917,9 @@ uniform float uRefractionHeight;
 uniform float uRefractionAmount;
 uniform float uDepthEffect;
 uniform float uVibrancy;
+uniform float4 uOuterLens;
+uniform float4 uFaceParams;
+uniform float4 uFaceFill;
 
 float sdRoundedRect(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
@@ -1699,6 +1937,21 @@ float2 gradSdRoundedRect(float2 p, float2 b, float r) {
     return q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y);
 }
 
+half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
+    float a = max(float(sampled.a), 0.0001);
+    float3 c = float3(sampled.rgb) / a;
+    float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    if (faceParams.w > 0.0001) {
+        float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0);
+        c = mix(float3(Y * gain), c * gain, 1.0 + 0.3 * (1.0 - gain));
+        Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    }
+    c = (Y * (faceParams.z - faceParams.y) + faceParams.y) + (c - float3(Y)) * faceParams.x;
+    c = mix(c, faceFill.rgb, faceFill.a);
+    c = clamp(c, float3(0.0), float3(1.0));
+    return half4(half3(c * float(sampled.a)), sampled.a);
+}
+
 half4 main(float2 coord) {
     float2 local = coord + uOffset;
     float2 halfSize = uSize * 0.5;
@@ -1709,22 +1962,39 @@ half4 main(float2 coord) {
     r = min(r, min(halfSize.x, halfSize.y));
     float sd = sdRoundedRect(centered, halfSize, r);
     float2 sampleCoord = coord;
+    float2 grad = float2(0.0);
+    bool hasGrad = false;
     if (sd < 0.0 && -sd < uRefractionHeight) {
         float h = max(uRefractionHeight, 1.0);
         float circleH = h + sd;
         float d = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (h * h)))) * uRefractionAmount;
-        float2 g = gradSdRoundedRect(centered, halfSize, r);
+        grad = gradSdRoundedRect(centered, halfSize, r);
+        hasGrad = true;
         float cLen = length(centered);
         float2 depthDir = cLen > 0.0001 ? (centered / cLen) : float2(0.0);
-        float2 dir = g + uDepthEffect * depthDir;
+        float2 dir = grad + uDepthEffect * depthDir;
         float dirLen = length(dir);
         float2 unitDir = dirLen > 0.0001 ? (dir / dirLen) : float2(0.0);
         sampleCoord = coord + d * unitDir;
     }
     half4 sampled = content.eval(sampleCoord);
+    float outerBand = max(uOuterLens.w, 0.5);
+    if (uOuterLens.z > 0.001 && uOuterLens.x > 0.5 && uOuterLens.y > 0.5 && sd < 0.0 && sd > -outerBand) {
+        float ow = uOuterLens.z * clamp((sd + outerBand) / outerBand, 0.0, 1.0);
+        if (ow > 0.001) {
+            if (!hasGrad) {
+                grad = gradSdRoundedRect(centered, halfSize, r);
+            }
+            float ou = clamp(-sd / max(uOuterLens.x, 1.0), 0.0, 1.0);
+            float od = uOuterLens.y * (1.0 - clamp(sqrt(ou * (2.0 - ou)), 0.0, 1.0));
+            float gLen = length(grad);
+            float2 oUnit = gLen > 0.0001 ? (grad / gLen) : float2(0.0);
+            half4 outerSample = content.eval(coord + od * oUnit);
+            sampled = mix(sampled, outerSample, half(ow));
+        }
+    }
     if (uVibrancy > 0.5) {
-        half luma = dot(sampled.rgb, half3(0.213, 0.715, 0.072));
-        sampled.rgb = clamp(mix(half3(luma), sampled.rgb, 1.5), half3(0.0), half3(sampled.a));
+        sampled = applyGlasmioFace(sampled, uFaceParams, uFaceFill);
     }
     return sampled;
 }
@@ -1734,6 +2004,7 @@ internal const val LIQUID_GLASS_EXTERIOR_SHADOW_AGSL: String = """
 uniform float2 uRectCenter;
 uniform float2 uHalfSize;
 uniform float4 uCornerRadii;
+uniform float2 uOffset;
 uniform float uSigma;
 uniform float4 uShadowColor;
 
@@ -1760,8 +2031,14 @@ half4 main(float2 coord) {
     if (sdf <= -0.75) {
         return half4(0.0);
     }
+    float2 ps = p - uOffset;
+    float rs = ps.x < 0.0
+        ? (ps.y < 0.0 ? uCornerRadii.x : uCornerRadii.w)
+        : (ps.y < 0.0 ? uCornerRadii.y : uCornerRadii.z);
+    rs = min(rs, min(uHalfSize.x, uHalfSize.y));
+    float shadowSdf = sdRoundedRect(ps, uHalfSize, rs);
     float s = max(uSigma, 1.0);
-    float falloff = 0.5 * (1.0 - erfApprox(sdf / (s * 1.41421356)));
+    float falloff = 0.5 * (1.0 - erfApprox(shadowSdf / (s * 1.41421356)));
     float exterior = smoothstep(-0.75, 0.5, sdf);
     float a = clamp(uShadowColor.a * falloff * exterior, 0.0, 1.0);
     return half4(uShadowColor.rgb * a, a);

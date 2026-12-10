@@ -6,6 +6,7 @@ import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.jelly.JellyOverlayTransitionContext
 import com.amplayer.navidrome.core.jelly.JellyTransitionPhase
 import com.amplayer.navidrome.core.model.AudioFormat
@@ -31,6 +32,9 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -92,10 +96,24 @@ class NowPlayingIconsAndMetricsTest {
             NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE.value * 1.4142136f <= NOW_PLAYING_TRANSPORT_BUTTON_SIZE.value,
         )
 
-        // Lossless triple-wave emblem
-        assertEquals(24f, NowPlayingIcons.Lossless.viewportWidth, 1e-4f)
-        assertEquals(14f, NowPlayingIcons.Lossless.viewportHeight, 1e-4f)
-        assertEquals(3, collectPaths(NowPlayingIcons.Lossless.root).size)
+        // Lossless calligraphic triple-wave emblem (delegated single source of truth from AmIcons)
+        assertSame(AmIcons.LosslessBadge, NowPlayingIcons.Lossless)
+        assertEquals(14f, NowPlayingIcons.Lossless.viewportWidth, 1e-4f)
+        assertEquals(9f, NowPlayingIcons.Lossless.viewportHeight, 1e-4f)
+        val losslessPath = collectPaths(NowPlayingIcons.Lossless.root).single()
+        assertEquals(PathFillType.EvenOdd, losslessPath.pathFillType)
+        assertNotNull(losslessPath.fill)
+        assertNull(losslessPath.stroke)
+        assertTrue(losslessPath.pathData.size >= 90)
+
+        // Full horizontal Dolby Atmos wordmark SVG (`DD Dolby Atmos`, 110.76 × 15.643 aspect)
+        assertEquals(110.76f, NowPlayingIcons.DolbyAtmosWordmark.viewportWidth, 1e-3f)
+        assertEquals(15.643f, NowPlayingIcons.DolbyAtmosWordmark.viewportHeight, 1e-3f)
+        val dolbyWordmarkPath = collectPaths(NowPlayingIcons.DolbyAtmosWordmark.root).single()
+        assertEquals(PathFillType.EvenOdd, dolbyWordmarkPath.pathFillType)
+        assertNotNull(dolbyWordmarkPath.fill)
+        assertNull(dolbyWordmarkPath.stroke)
+        assertTrue(dolbyWordmarkPath.pathData.size >= 150)
 
         // Volume low (speaker body) & high (speaker body + 3 waves)
         assertEquals(14f, NowPlayingIcons.VolumeLow.viewportWidth, 1e-4f)

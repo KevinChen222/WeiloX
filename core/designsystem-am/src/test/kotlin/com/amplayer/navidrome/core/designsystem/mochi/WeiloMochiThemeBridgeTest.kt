@@ -278,13 +278,30 @@ class WeiloMochiThemeBridgeTest {
     @Test
     fun glassTuningBridge_alignsWithLiquidGlassTuningAndDisablesPollingLuma() {
         val defaultMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
-        assertEquals(4.dp, defaultMochiTuning.regularBlurRadius)
-        assertEquals(8.dp, defaultMochiTuning.thickBlurRadius)
-        assertEquals(10.dp, defaultMochiTuning.refractionHeight)
-        assertEquals(20.dp, defaultMochiTuning.refractionAmount)
-        assertEquals(0.60f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
-        assertEquals(0.52f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
-        assertEquals(16.dp, defaultMochiTuning.shadowRadius)
+        assertEquals(5.dp, defaultMochiTuning.regularBlurRadius)
+        assertEquals(6.dp, defaultMochiTuning.thickBlurRadius)
+        assertEquals(12.dp, defaultMochiTuning.refractionHeight)
+        assertEquals(24.dp, defaultMochiTuning.refractionAmount)
+        assertEquals(0.04f, defaultMochiTuning.regularTintAlphaLight, 0.001f)
+        assertEquals(0.02f, defaultMochiTuning.regularTintAlphaDark, 0.001f)
+        assertEquals(0.16f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
+        assertEquals(0.14f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
+        assertEquals(0.64f, defaultMochiTuning.frostedTintAlphaLight, 0.001f)
+        assertEquals(0.54f, defaultMochiTuning.frostedTintAlphaDark, 0.001f)
+        assertEquals(24.dp, defaultMochiTuning.shadowRadius)
+        assertEquals(8.dp, defaultMochiTuning.shadowOffsetY)
+        assertEquals(0.16f, defaultMochiTuning.shadowAlphaLight, 0.001f)
+        assertEquals(0.22f, defaultMochiTuning.shadowAlphaDark, 0.001f)
+        assertEquals(0f, defaultMochiTuning.highlightAngle, 0.001f)
+        assertEquals(1.20f, defaultMochiTuning.faceSaturationLight, 0.001f)
+        assertEquals(1.30f, defaultMochiTuning.faceSaturationDark, 0.001f)
+        assertEquals(0.40f, defaultMochiTuning.faceBlackLight, 0.001f)
+        assertEquals(0.125f, defaultMochiTuning.faceBlackDark, 0.001f)
+        assertEquals(1.03f, defaultMochiTuning.faceWhiteLight, 0.001f)
+        assertEquals(1.125f, defaultMochiTuning.faceWhiteDark, 0.001f)
+        assertEquals(0.20f, defaultMochiTuning.faceWhiteFillLight, 0.001f)
+        assertEquals(0.40f, defaultMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(0.65f, defaultMochiTuning.faceLumaRollOffDarkThick, 0.001f)
         assertTrue(defaultMochiTuning.depthEffect)
         assertFalse(defaultMochiTuning.chromaticAberration)
         assertTrue(defaultMochiTuning.vibrancy)
@@ -293,6 +310,12 @@ class WeiloMochiThemeBridgeTest {
             "Hard red line #2: Mochi adaptive 250ms polling sampler must remain disabled",
             defaultMochiTuning.allowAdaptiveLumaSampling,
         )
+
+        val oledMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default, isOled = true)
+        assertEquals(0.08f, oledMochiTuning.faceBlackDark, 0.001f)
+        assertEquals(0.48f, oledMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(0.70f, oledMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+        assertFalse(oledMochiTuning.allowAdaptiveLumaSampling)
 
         val customLiquidTuning = LiquidGlassTuning(
             pressHighlight = LiquidPressHighlightTuning(

@@ -188,10 +188,17 @@ private const val AnchoredPreviewAlignRightThreshold = 0.58f
 private const val AnchoredPreviewMinStartScale = 0.20f
 private const val AnchoredPreviewMaxStartScale = 1.80f
 private const val FloatingPreviewCloseSeconds = 0.24f
+private const val FloatingPreviewHandoffSeconds = 0.11f
 private val FloatingPreviewCloseEasing = CubicBezierEasing(0.25f, 0.1f, 0.25f, 1.0f)
 internal const val FloatingPreviewSourceRevealThreshold = 0.12f
 internal const val FloatingPreviewTopMaskFadeStart = 0.18f
 internal const val FloatingPreviewTopMaskFadeEnd = 0.78f
+
+internal enum class FloatingPreviewExitMode {
+    RETURN_TO_SOURCE,
+    HANDOFF_ZOOM,
+    HANDOFF_NAVIGATE,
+}
 
 /**
  * Window-space rounded pill/circle chrome occluder (e.g. MiniPlayer bar, bottom tab capsule,
@@ -229,6 +236,30 @@ public data class MochiPreviewOcclusionSpec(
 }
 
 /**
+ * Draw-phase read-only render state passed to [MochiAnchoredMenuOverlay]'s `floatingPreviewContent`
+ * slot so the preview card can animate chrome/footer/artwork opacity at 120Hz with zero
+ * recompositions during both standard lift/return flight and zoom-handoff dissolution.
+ */
+@Stable
+public class MochiFloatingPreviewRenderState internal constructor(
+    private val flightProgressProvider: () -> Float,
+    private val chromeDissolveAlphaProvider: () -> Float = { 1f },
+    private val artworkHandedOffProvider: () -> Boolean = { false },
+) {
+    /** Current open/return flight progress in `0f..1f`. */
+    public val flightProgress: Float
+        get() = flightProgressProvider()
+
+    /** In-place handoff dissolve alpha (`1f` normally; smoothly fades `1f -> 0f` on preview tap). */
+    public val chromeDissolveAlpha: Float
+        get() = chromeDissolveAlphaProvider()
+
+    /** True once artwork ownership has transferred synchronously to a destination zoom transition. */
+    public val isArtworkHandedOff: Boolean
+        get() = artworkHandedOffProvider()
+}
+
+/**
  * Geometry and click spec for an iOS-style floating preview card rendered above
  * [MochiAnchoredMenuOverlay] (e.g. a long-pressed album card preview).
  */
@@ -239,7 +270,16 @@ public data class MochiFloatingPreviewSpec(
     public val footerHeightDp: Dp = 64.dp,
     public val artworkInsetDp: Dp = 12.dp,
     public val occlusion: MochiPreviewOcclusionSpec = MochiPreviewOcclusionSpec(),
-    public val onPreviewClick: (() -> Unit)? = null,
+    /**
+     * Invoked when the user taps the lifted floating preview card with the preview card's exact
+     * live inner-artwork bounds in Android Window coordinates.
+     *
+     * Return `true` when the caller synchronously hands off artwork ownership to a shared-element
+     * zoom transition (so the overlay hides its scrim and preview artwork on Frame 0 and dissolves
+     * the card frame and menu cleanly in place without reverse-gliding back to the source slot).
+     * Return `false` for non-zoom navigation (dissolves the entire overlay smoothly in place).
+     */
+    public val onPreviewClick: ((liveArtworkBoundsInWindow: Rect) -> Boolean)? = null,
 )
 
 /**
@@ -573,6 +613,71 @@ internal fun computeFloatingPreviewTransform(
     )
 }
 
+/**
+ * Computes the exact live inner-artwork bounding [Rect] of the floating preview card in overlay
+ * pixel coordinates at [flightProgress], matching Layer 3's GPU `graphicsLayer` transform.
+ */
+internal fun computeFloatingPreviewLiveArtworkBoundsInOverlay(
+    sourceBoundsInOverlay: Rect,
+    targetBoundsInOverlay: Rect,
+    flightProgress: Float,
+    artworkInsetPx: Float = 0f,
+): Rect {
+    val targetW = targetBoundsInOverlay.width.coerceAtLeast(1f)
+    val localArtInset = if (artworkInsetPx.isFinite()) artworkInsetPx.coerceIn(0f, targetW * 0.45f) else 0f
+    val localArtSize = (targetW - 2f * localArtInset).coerceAtLeast(1f)
+    val transform = computeFloatingPreviewTransform(
+        sourceBoundsInOverlay = sourceBoundsInOverlay,
+        targetBoundsInOverlay = targetBoundsInOverlay,
+        flightProgress = flightProgress,
+        artworkInsetPx = localArtInset,
+    )
+    val hasValidSource = !sourceBoundsInOverlay.isEmpty &&
+        sourceBoundsInOverlay.width > 1f &&
+        sourceBoundsInOverlay.height > 1f &&
+        sourceBoundsInOverlay.left.isFinite() &&
+        sourceBoundsInOverlay.top.isFinite()
+    val scale = transform.scale
+    val artSize = (localArtSize * scale).coerceAtLeast(1f)
+    val artLeft: Float
+    val artTop: Float
+    if (hasValidSource) {
+        artLeft = targetBoundsInOverlay.left + transform.translationX + localArtInset * scale
+        artTop = targetBoundsInOverlay.top + transform.translationY + localArtInset * scale
+    } else {
+        val targetH = targetBoundsInOverlay.height.coerceAtLeast(1f)
+        artLeft = targetBoundsInOverlay.center.x + transform.translationX + (localArtInset - targetW * 0.5f) * scale
+        artTop = targetBoundsInOverlay.center.y + transform.translationY + (localArtInset - targetH * 0.5f) * scale
+    }
+    return Rect(
+        left = artLeft,
+        top = artTop,
+        right = artLeft + artSize,
+        bottom = artTop + artSize,
+    )
+}
+
+/**
+ * Smooth ease-out dissolve curve (`1f -> 0f`) for the Liquid Glass menu panel during a
+ * preview-tap zoom/navigation handoff (`remain` runs linearly `1f -> 0f` over ~110ms).
+ */
+internal fun computeFloatingPreviewHandoffMenuAlpha(remain: Float): Float {
+    val r = if (remain.isFinite()) remain.coerceIn(0f, 1f) else 0f
+    return r * r
+}
+
+/**
+ * Crisp front-loaded dissolve curve (`1f -> 0f`) for the floating preview card's outer chrome
+ * and footer during a preview-tap handoff, vanishing by `remain = 0.35` (~72ms) as the
+ * expanding album detail sheet sweeps outward.
+ */
+internal fun computeFloatingPreviewHandoffChromeAlpha(remain: Float): Float {
+    val r = if (remain.isFinite()) remain.coerceIn(0f, 1f) else 0f
+    if (r <= 0.35f) return 0f
+    val u = ((r - 0.35f) / 0.65f).coerceIn(0f, 1f)
+    return smoothstep(0f, 1f, u)
+}
+
 internal fun doesSourceOverlapBottomOccluders(
     sourceBoundsInOverlay: Rect,
     bottomCapsulesInOverlay: List<MochiRoundedOccluder>,
@@ -640,8 +745,9 @@ internal fun computeFloatingPreviewSourceRevealAlpha(
     previewPlaced: Boolean,
     isVisible: Boolean = true,
     isOverlayMounted: Boolean = true,
+    isHandoffExit: Boolean = false,
 ): Float {
-    if (!isOverlayMounted || !previewPlaced) return 1f
+    if (!isOverlayMounted || !previewPlaced || isHandoffExit) return 1f
     if (!isClosing) {
         return if (isVisible) 0f else 1f
     }
@@ -1144,12 +1250,14 @@ public fun MochiAnchoredMenuOverlay(
     scrimTestTag: String? = null,
     panelTestTag: String? = null,
     floatingPreview: MochiFloatingPreviewSpec? = null,
-    floatingPreviewContent: (@Composable (previewProgress: () -> Float, targetWidthDp: Dp) -> Unit)? = null,
+    floatingPreviewContent: (@Composable (previewState: MochiFloatingPreviewRenderState, targetWidthDp: Dp) -> Unit)? = null,
     customContent: (@Composable MochiAnchoredMenuScope.() -> Unit)? = null,
 ) {
     val progress = remember { Animatable(0f) }
     var overlayVisible by remember { mutableStateOf(false) }
     var closeFrom by remember { mutableStateOf<Float?>(null) }
+    var previewExitMode by remember { mutableStateOf(FloatingPreviewExitMode.RETURN_TO_SOURCE) }
+    var handoffFrozenFlight by remember { mutableStateOf<Float?>(null) }
     var measured by remember { mutableStateOf(false) }
     var lastAnchorBounds by remember { mutableStateOf(anchorBoundsInWindow) }
     var lastFloatingPreview by remember { mutableStateOf(floatingPreview) }
@@ -1184,6 +1292,8 @@ public fun MochiAnchoredMenuOverlay(
             overlayVisible = false
             measured = false
             closeFrom = null
+            previewExitMode = FloatingPreviewExitMode.RETURN_TO_SOURCE
+            handoffFrozenFlight = null
             controller.isOverlayMounted = false
             controller.isTriggerHidden = false
             controller.sourceVisibilityAlpha = 1f
@@ -1203,6 +1313,8 @@ public fun MochiAnchoredMenuOverlay(
 
     LaunchedEffect(visible, reduceMotion, timeScale) {
         if (visible) {
+            previewExitMode = FloatingPreviewExitMode.RETURN_TO_SOURCE
+            handoffFrozenFlight = null
             if (reduceMotion) {
                 closeFrom = null
                 overlayVisible = true
@@ -1229,6 +1341,8 @@ public fun MochiAnchoredMenuOverlay(
             controller.isMenuReadyForScrub = false
             if (reduceMotion) {
                 closeFrom = null
+                previewExitMode = FloatingPreviewExitMode.RETURN_TO_SOURCE
+                handoffFrozenFlight = null
                 progress.snapTo(0f)
                 overlayVisible = false
                 measured = false
@@ -1241,16 +1355,20 @@ public fun MochiAnchoredMenuOverlay(
                 return@LaunchedEffect
             }
             closeFrom = progress.value.coerceAtLeast(1e-3f)
-            val closeSeconds = if (lastFloatingPreview != null && lastFloatingPreviewContent != null) {
-                FloatingPreviewCloseSeconds
-            } else {
-                MorphCloseSeconds
+            val hasActivePreview = lastFloatingPreview != null && lastFloatingPreviewContent != null
+            val closeSeconds = when {
+                hasActivePreview && previewExitMode != FloatingPreviewExitMode.RETURN_TO_SOURCE ->
+                    FloatingPreviewHandoffSeconds
+                hasActivePreview -> FloatingPreviewCloseSeconds
+                else -> MorphCloseSeconds
             }
             val ms = ((closeSeconds * 1000f) / timeScale).toInt().coerceAtLeast(1)
             progress.animateTo(0f, tween(ms, easing = LinearEasing))
             overlayVisible = false
             measured = false
             closeFrom = null
+            previewExitMode = FloatingPreviewExitMode.RETURN_TO_SOURCE
+            handoffFrozenFlight = null
             controller.isOverlayMounted = false
             controller.isTriggerHidden = false
             controller.sourceVisibilityAlpha = 1f
@@ -1288,6 +1406,12 @@ public fun MochiAnchoredMenuOverlay(
             visible = visible,
             progress = progress,
             closeFromProvider = { closeFrom },
+            previewExitModeProvider = { previewExitMode },
+            handoffFrozenFlightProvider = { handoffFrozenFlight },
+            onPreviewHandoffStarted = { mode, frozenFlight ->
+                previewExitMode = mode
+                handoffFrozenFlight = frozenFlight
+            },
             anchorBoundsInWindow = lastAnchorBounds,
             anchorYFraction = anchorYFraction,
             openMode = openMode,
@@ -1324,6 +1448,9 @@ private fun AnchoredMenuOverlaySurface(
     visible: Boolean,
     progress: Animatable<Float, *>,
     closeFromProvider: () -> Float?,
+    previewExitModeProvider: () -> FloatingPreviewExitMode,
+    handoffFrozenFlightProvider: () -> Float?,
+    onPreviewHandoffStarted: (FloatingPreviewExitMode, Float) -> Unit,
     anchorBoundsInWindow: Rect?,
     anchorYFraction: Float,
     openMode: MochiOpenMode,
@@ -1345,7 +1472,7 @@ private fun AnchoredMenuOverlaySurface(
     scrimTestTag: String?,
     panelTestTag: String?,
     floatingPreview: MochiFloatingPreviewSpec?,
-    floatingPreviewContent: (@Composable (previewProgress: () -> Float, targetWidthDp: Dp) -> Unit)?,
+    floatingPreviewContent: (@Composable (previewState: MochiFloatingPreviewRenderState, targetWidthDp: Dp) -> Unit)?,
     customContent: (@Composable MochiAnchoredMenuScope.() -> Unit)?,
     onMeasured: () -> Unit,
     onMorphProgress: (Float) -> Unit,
@@ -1466,16 +1593,33 @@ private fun AnchoredMenuOverlaySurface(
                 .drawBehind {
                     if (scrimColor.alpha > 0f) {
                         val scrimAlpha = if (hasFloatingPreview) {
-                            val flight = computeFloatingPreviewFlightProgress(
-                                linearProgress = progress.value,
-                                closeFrom = closeFromProvider(),
-                                reduceMotion = reduceMotion,
-                            )
-                            smoothstep(0f, 0.5f, flight)
+                            when (previewExitModeProvider()) {
+                                FloatingPreviewExitMode.HANDOFF_ZOOM -> 0f
+                                FloatingPreviewExitMode.HANDOFF_NAVIGATE -> {
+                                    val from = closeFromProvider()
+                                    val remain = if (from == null) {
+                                        1f
+                                    } else {
+                                        (progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                                    }
+                                    val frozen = handoffFrozenFlightProvider() ?: 1f
+                                    smoothstep(0f, 0.5f, frozen) * computeFloatingPreviewHandoffMenuAlpha(remain)
+                                }
+                                FloatingPreviewExitMode.RETURN_TO_SOURCE -> {
+                                    val flight = computeFloatingPreviewFlightProgress(
+                                        linearProgress = progress.value,
+                                        closeFrom = closeFromProvider(),
+                                        reduceMotion = reduceMotion,
+                                    )
+                                    smoothstep(0f, 0.5f, flight)
+                                }
+                            }
                         } else {
                             smoothstep(0f, 0.4f, progress.value)
                         }
-                        drawRect(scrimColor, alpha = scrimAlpha)
+                        if (scrimAlpha > 0.002f) {
+                            drawRect(scrimColor, alpha = scrimAlpha)
+                        }
                     }
                 }
                 .then(
@@ -1637,6 +1781,34 @@ private fun AnchoredMenuOverlaySurface(
         val morphState = remember(morphAnchor, target, cornerPx, dens, openMode, hasFloatingPreview, reduceMotion) {
             derivedStateOf {
                 val v = progress.value
+                val exitMode = previewExitModeProvider()
+                if (hasFloatingPreview && exitMode != FloatingPreviewExitMode.RETURN_TO_SOURCE) {
+                    val from = closeFromProvider()
+                    val remain = if (from == null) 1f else (v / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                    val dissolve = if (reduceMotion) remain else computeFloatingPreviewHandoffMenuAlpha(remain)
+                    val scale = if (reduceMotion) 1f else (0.96f + 0.04f * dissolve)
+                    val scaledW = target.width * scale
+                    val scaledH = target.height * scale
+                    val scaledPlatter = Rect(
+                        left = target.center.x - scaledW * 0.5f,
+                        top = target.top,
+                        right = target.center.x + scaledW * 0.5f,
+                        bottom = target.top + scaledH,
+                    )
+                    return@derivedStateOf MorphFrame(
+                        platter = scaledPlatter,
+                        radius = cornerPx * scale,
+                        droplet = morphAnchor,
+                        blend = 0f,
+                        settled = dissolve,
+                        reveal = dissolve,
+                        blur = 0f,
+                        contentScale = scale,
+                        glyphAlpha = 0f,
+                        glyphBlur = 0f,
+                        absorbed = 1f - dissolve,
+                    )
+                }
                 if (reduceMotion) {
                     val c = v.coerceIn(0f, 1f)
                     return@derivedStateOf MorphFrame(
@@ -1710,6 +1882,7 @@ private fun AnchoredMenuOverlaySurface(
                 val sourceAlpha = if (!mounted) {
                     1f
                 } else if (currentHasFloatingPreview) {
+                    val isHandoffExit = previewExitModeProvider() != FloatingPreviewExitMode.RETURN_TO_SOURCE
                     val flight = computeFloatingPreviewFlightProgress(
                         linearProgress = progress.value,
                         closeFrom = closingFrom,
@@ -1721,6 +1894,7 @@ private fun AnchoredMenuOverlaySurface(
                         previewPlaced = previewPlaced,
                         isVisible = currentVisible,
                         isOverlayMounted = mounted,
+                        isHandoffExit = isHandoffExit,
                     )
                 } else {
                     val overlapsAnchor = currentPhysicalAnchor?.let { !it.isEmpty && currentTarget.overlaps(it) } == true
@@ -1792,14 +1966,21 @@ private fun AnchoredMenuOverlaySurface(
             morphAnchor.unionWith(target).inflate(pad)
         }
         val panelGlassAlpha: () -> Float = {
-            val m = morphState.value
-            val base = if (reduceMotion) m.settled else smoothstep(0.08f, 0.48f, m.settled) * (1f - m.absorbed)
-            val closingFrom = closeFromProvider()
-            if (hasFloatingPreview && closingFrom != null && !reduceMotion) {
-                val closeRatio = (progress.value / closingFrom.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
-                base * smoothstep(0.18f, 0.85f, closeRatio)
+            val exitMode = previewExitModeProvider()
+            if (hasFloatingPreview && exitMode != FloatingPreviewExitMode.RETURN_TO_SOURCE) {
+                val from = closeFromProvider()
+                val remain = if (from == null) 1f else (progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                if (reduceMotion) remain else computeFloatingPreviewHandoffMenuAlpha(remain)
             } else {
-                base
+                val m = morphState.value
+                val base = if (reduceMotion) m.settled else smoothstep(0.08f, 0.48f, m.settled) * (1f - m.absorbed)
+                val closingFrom = closeFromProvider()
+                if (hasFloatingPreview && closingFrom != null && !reduceMotion) {
+                    val closeRatio = (progress.value / closingFrom.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                    base * smoothstep(0.18f, 0.85f, closeRatio)
+                } else {
+                    base
+                }
             }
         }
         if (glassFill != null) {
@@ -2115,16 +2296,76 @@ private fun AnchoredMenuOverlaySurface(
 
             val previewFlightState = remember(reduceMotion) {
                 derivedStateOf {
-                    computeFloatingPreviewFlightProgress(
-                        linearProgress = progress.value,
-                        closeFrom = closeFromProvider(),
-                        reduceMotion = reduceMotion,
-                    )
+                    val exitMode = previewExitModeProvider()
+                    if (exitMode != FloatingPreviewExitMode.RETURN_TO_SOURCE) {
+                        handoffFrozenFlightProvider() ?: 1f
+                    } else {
+                        computeFloatingPreviewFlightProgress(
+                            linearProgress = progress.value,
+                            closeFrom = closeFromProvider(),
+                            reduceMotion = reduceMotion,
+                        )
+                    }
                 }
             }
-            val previewProgressProvider: () -> Float = remember(previewFlightState) {
-                { previewFlightState.value.coerceIn(0f, 1f) }
+            val previewRenderState = remember(previewFlightState, reduceMotion) {
+                MochiFloatingPreviewRenderState(
+                    flightProgressProvider = { previewFlightState.value.coerceIn(0f, 1f) },
+                    chromeDissolveAlphaProvider = {
+                        val exitMode = previewExitModeProvider()
+                        if (exitMode == FloatingPreviewExitMode.RETURN_TO_SOURCE) {
+                            1f
+                        } else {
+                            val from = closeFromProvider()
+                            val remain = if (from == null) {
+                                1f
+                            } else {
+                                (progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                            }
+                            if (reduceMotion) remain else computeFloatingPreviewHandoffChromeAlpha(remain)
+                        }
+                    },
+                    artworkHandedOffProvider = {
+                        previewExitModeProvider() == FloatingPreviewExitMode.HANDOFF_ZOOM
+                    },
+                )
             }
+            val triggerPreviewClick: () -> Boolean = {
+                if (currentVisible &&
+                    !controller.isExternalDragging &&
+                    previewExitModeProvider() == FloatingPreviewExitMode.RETURN_TO_SOURCE
+                ) {
+                    val clickHandler = currentOnPreviewClick
+                    if (clickHandler != null) {
+                        val flight = previewFlightState.value
+                        val liveArtworkInOverlay = computeFloatingPreviewLiveArtworkBoundsInOverlay(
+                            sourceBoundsInOverlay = currentPreviewSourceRect,
+                            targetBoundsInOverlay = currentPreviewTargetRect,
+                            flightProgress = flight,
+                            artworkInsetPx = currentArtworkInsetPx,
+                        )
+                        val liveArtworkInWindow = liveArtworkInOverlay.translate(currentPosWin.x, currentPosWin.y)
+                        haptics.confirm()
+                        val handedOffToZoom = clickHandler.invoke(liveArtworkInWindow)
+                        onPreviewHandoffStarted(
+                            if (handedOffToZoom) {
+                                FloatingPreviewExitMode.HANDOFF_ZOOM
+                            } else {
+                                FloatingPreviewExitMode.HANDOFF_NAVIGATE
+                            },
+                            flight,
+                        )
+                        controller.isTriggerHidden = false
+                        controller.sourceVisibilityAlpha = 1f
+                    }
+                    dismissWithSuppression()
+                    true
+                } else {
+                    false
+                }
+            }
+
+            val currentTriggerPreviewClick by rememberUpdatedState(triggerPreviewClick)
 
             val bottomCapsulesInOverlay = remember(activeFloatingPreview.occlusion.bottomCapsules, posWin) {
                 activeFloatingPreview.occlusion.bottomCapsules.map { occluder ->
@@ -2169,10 +2410,15 @@ private fun AnchoredMenuOverlaySurface(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        val maskStrength = computeFloatingPreviewTopMaskStrength(
-                            flightProgress = previewFlightState.value,
-                            sourceOverlapsTop = sourceOverlapsTop,
-                        )
+                        val isHandoffExit = previewExitModeProvider() != FloatingPreviewExitMode.RETURN_TO_SOURCE
+                        val maskStrength = if (isHandoffExit) {
+                            0f
+                        } else {
+                            computeFloatingPreviewTopMaskStrength(
+                                flightProgress = previewFlightState.value,
+                                sourceOverlapsTop = sourceOverlapsTop,
+                            )
+                        }
                         compositingStrategy = if (maskStrength > 0.005f) {
                             CompositingStrategy.Offscreen
                         } else {
@@ -2180,12 +2426,18 @@ private fun AnchoredMenuOverlaySurface(
                         }
                     }
                     .drawWithContent {
+                        val isHandoffExit = previewExitModeProvider() != FloatingPreviewExitMode.RETURN_TO_SOURCE
                         val flight = previewFlightState.value
-                        val maskStrength = computeFloatingPreviewTopMaskStrength(
-                            flightProgress = flight,
-                            sourceOverlapsTop = sourceOverlapsTop,
-                        )
-                        val shouldClipBottom = bottomCapsulesInOverlay.isNotEmpty() &&
+                        val maskStrength = if (isHandoffExit) {
+                            0f
+                        } else {
+                            computeFloatingPreviewTopMaskStrength(
+                                flightProgress = flight,
+                                sourceOverlapsTop = sourceOverlapsTop,
+                            )
+                        }
+                        val shouldClipBottom = !isHandoffExit &&
+                            bottomCapsulesInOverlay.isNotEmpty() &&
                             flight < 0.98f &&
                             doesAnimatedPreviewOverlapOccluders(
                                 sourceBoundsInOverlay = currentPreviewSourceRect,
@@ -2280,15 +2532,7 @@ private fun AnchoredMenuOverlaySurface(
                         }
                         .semantics {
                             role = Role.Button
-                            onClick {
-                                if (currentVisible && !controller.isExternalDragging) {
-                                    currentOnPreviewClick?.invoke()
-                                    dismissWithSuppression()
-                                    true
-                                } else {
-                                    false
-                                }
-                            }
+                            onClick { currentTriggerPreviewClick() }
                         }
                         .pointerInput(controller) {
                             awaitEachGesture {
@@ -2310,12 +2554,8 @@ private fun AnchoredMenuOverlaySurface(
                                         exceededSlop = true
                                     }
                                     if (!change.pressed) {
-                                        if (!exceededSlop && currentVisible && !controller.isExternalDragging) {
-                                            if (currentOnPreviewClick != null) {
-                                                haptics.confirm()
-                                                currentOnPreviewClick?.invoke()
-                                            }
-                                            dismissWithSuppression()
+                                        if (!exceededSlop) {
+                                            currentTriggerPreviewClick()
                                         }
                                         break
                                     }
@@ -2323,7 +2563,7 @@ private fun AnchoredMenuOverlaySurface(
                             }
                         },
                 ) {
-                    activeFloatingPreviewContent.invoke(previewProgressProvider, previewWidthDp)
+                    activeFloatingPreviewContent.invoke(previewRenderState, previewWidthDp)
                 }
             }
         }

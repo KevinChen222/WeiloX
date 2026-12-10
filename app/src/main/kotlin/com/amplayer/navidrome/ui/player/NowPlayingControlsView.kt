@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -1041,22 +1042,20 @@ internal fun NowPlayingProgressSection(
                         } else {
                             Color.White.copy(alpha = 0.78f)
                         }
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                        ) {
-                            if (snapshot.isAtmos) {
-                                Image(
-                                    painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
-                                    contentDescription = null,
-                                    colorFilter = ColorFilter.tint(snapshotTint),
-                                    modifier = Modifier.size(width = 13.dp, height = 9.25.dp),
-                                )
-                            }
+                        if (snapshot.isAtmos) {
+                            Image(
+                                painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
+                                contentDescription = snapshot.label.text,
+                                colorFilter = ColorFilter.tint(snapshotTint),
+                                modifier = Modifier
+                                    .size(width = 88.5.dp, height = 12.5.dp)
+                                    .offset(y = 1.dp),
+                            )
+                        } else {
                             Text(
                                 text = snapshot.label,
                                 style = AmTheme.typography.badgeMicro.copy(
-                                    fontSize = if (snapshot.isAtmos) 11.sp else 10.5.sp,
+                                    fontSize = 10.5.sp,
                                     fontWeight = FontWeight.SemiBold,
                                     lineHeight = 13.sp,
                                 ),

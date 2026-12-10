@@ -137,6 +137,11 @@ import ui.feice.mochi.effect.content.mochiBounce
  * Resolves the adaptive translucent glass tint shared by the split bottom dock capsules,
  * circular dock buttons, and floating MiniPlayer so all bottom chrome surfaces respond in
  * lockstep to real behind-dock luminance (`backdropDarkness`) and dynamic artwork palettes.
+ *
+ * On API 33+ ([ResolvedGlassEngine.LIQUID_GLASS_BACKDROP]), keeps the SrcOver veil de-fogged
+ * (`0.00–0.10f` neutral, `0.10–0.16f` artwork-infused) because the fused AGSL face matrix handles
+ * tonal separation; on API 29-32 / static fallback, preserves Glasmio's opaque-frosted fallback
+ * (`#F8F8FA @ 0.64f` Light / `#1C1C1E @ 0.54f` Dark / `#121216 @ 0.62f` OLED).
  */
 fun resolveDockGlassTint(
     isDarkSurface: Boolean,
@@ -145,6 +150,7 @@ fun resolveDockGlassTint(
     isMiniPlayer: Boolean = false,
     palette: LiquidGlassPalette? = null,
     backdropDarkness: Float? = null,
+    isOled: Boolean = false,
 ): Color {
     val role = if (isMiniPlayer) GlassSurfaceRole.MINI_PLAYER else GlassSurfaceRole.BOTTOM_DOCK
     val dynamicTokens = DynamicGlassTint.resolve(
@@ -152,34 +158,39 @@ fun resolveDockGlassTint(
         palette = palette,
         isDarkSurface = isDarkSurface,
     )
-    val baseFill = when {
-        engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP -> dynamicTokens.primaryFill
-        palette != null -> dynamicTokens.primaryFill.copy(
-            alpha = (dynamicTokens.primaryFill.alpha + 0.14f).coerceIn(0.46f, 0.66f),
+    if (engine != ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
+        val fallbackBase = DynamicGlassTint.resolveStaticFallbackFill(
+            isDarkSurface = isDarkSurface,
+            isOled = isOled,
         )
-        else -> glassTintBar
+        return if (palette != null) {
+            lerpColor(fallbackBase, dynamicTokens.primaryFill.copy(alpha = fallbackBase.alpha), 0.30f)
+        } else {
+            fallbackBase
+        }
     }
+    val baseFill = dynamicTokens.primaryFill
     if (backdropDarkness == null || !backdropDarkness.isFinite()) {
         return baseFill
     }
     val darkness = backdropDarkness.coerceIn(0f, 1f)
-    if (engine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP && palette == null) {
+    if (palette == null) {
         return if (isDarkSurface) {
-            val overBright = Color(0xFF121216).copy(alpha = if (isMiniPlayer) 0.50f else 0.48f)
-            val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.38f else 0.36f)
+            val overBright = Color(0xFF141418).copy(alpha = if (isMiniPlayer) 0.06f else 0.05f)
+            val overDark = Color(0xFF1C1C1E).copy(alpha = if (isMiniPlayer) 0.02f else 0.01f)
             lerpColor(overBright, overDark, darkness)
         } else {
-            val overBright = Color(0xFFF3F3F7).copy(alpha = if (isMiniPlayer) 0.46f else 0.44f)
-            val overDark = Color(0xFFEAEAF0).copy(alpha = if (isMiniPlayer) 0.40f else 0.38f)
+            val overBright = Color(0xFFF8F8FA).copy(alpha = if (isMiniPlayer) 0.10f else 0.08f)
+            val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.06f else 0.04f)
             lerpColor(overBright, overDark, darkness)
         }
     }
     val deltaAlpha = if (isDarkSurface) {
-        lerp(0.05f, 0f, darkness)
+        lerp(0.03f, 0f, darkness)
     } else {
-        lerp(0.02f, -0.05f, darkness)
+        lerp(0.02f, -0.03f, darkness)
     }
-    return baseFill.copy(alpha = (baseFill.alpha + deltaAlpha).coerceIn(0.32f, 0.72f))
+    return baseFill.copy(alpha = (baseFill.alpha + deltaAlpha).coerceIn(0.06f, 0.18f))
 }
 
 fun resolveDockGlassTint(
@@ -195,6 +206,7 @@ fun resolveDockGlassTint(
     isMiniPlayer = isMiniPlayer,
     palette = palette,
     backdropDarkness = backdropDarkness,
+    isOled = colors.isOled,
 )
 
 @Composable
@@ -986,6 +998,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         null
                     },
                     useFastRoundRect = useFastRoundRectProvider,
+                    faceDarkFraction = effectiveBackdropDarkness,
+                    faceDarkFractionProvider = readEffectiveBackdropDarkness,
                 )
                 .clip(CircleShape)
                 .drawWithContent {
@@ -1430,6 +1444,7 @@ internal fun AmCircularGlassTabButton(
         style = LiquidGlassStyle.CLEAR,
         tintColor = resolveCircleTint(backdropDarkness),
         tintColorProvider = backdropDarknessProvider?.let { { resolveCircleTint(it()) } },
+        faceDarkFractionProvider = { readDarkness()?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f },
         backdrop = if (blurEnabled) backdrop else null,
         glassTier = effectiveTier,
         blurRadius = dockOptics.blurRadius,
@@ -1817,6 +1832,8 @@ internal fun AmLiquidGlassSearchCapsule(
                         null
                     },
                     useFastRoundRect = useFastRoundRectProvider,
+                    faceDarkFraction = backdropDarkness?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f,
+                    faceDarkFractionProvider = { readSearchDarkness()?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f },
                 )
                 .clip(CircleShape)
                 .drawWithContent {
@@ -2061,7 +2078,8 @@ internal fun AmCircularGlassCloseButton(
         resolveDockGlassTint(colors, circleEngine, false, dynamicPalette, darkness)
     }
     val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
-    val readForeground = rememberDockAdaptiveForeground { backdropDarknessProvider?.invoke() ?: backdropDarkness }
+    val readCloseDarkness = { backdropDarknessProvider?.invoke() ?: backdropDarkness }
+    val readForeground = rememberDockAdaptiveForeground(readCloseDarkness)
 
     LiquidGlassCircleButton(
         onClick = onClick,
@@ -2069,6 +2087,7 @@ internal fun AmCircularGlassCloseButton(
         style = LiquidGlassStyle.CLEAR,
         tintColor = resolveCircleTint(backdropDarkness),
         tintColorProvider = backdropDarknessProvider?.let { { resolveCircleTint(it()) } },
+        faceDarkFractionProvider = { readCloseDarkness()?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f },
         backdrop = if (blurEnabled) backdrop else null,
         glassTier = effectiveTier,
         blurRadius = dockOptics.blurRadius,

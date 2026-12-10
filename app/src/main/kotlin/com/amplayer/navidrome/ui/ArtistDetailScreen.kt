@@ -76,6 +76,7 @@ import coil3.request.ImageRequest
 import coil3.request.crossfade
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
@@ -119,6 +120,7 @@ import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
@@ -620,7 +622,22 @@ fun ArtistDetailScreen(
                                                 sourceArtworkBoundsInRoot = releaseBoundsRef.currentUnclippedBoundsInRoot()
                                                     ?: anchorBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.DetailHeroDp,
-                                                onPreviewClick = { onOpenAlbum(latestRelease) },
+                                                onPreviewClick = { liveArtworkBounds ->
+                                                    val anchor = releaseBoundsRef.toAnchor(
+                                                        sourceKey = releaseSourceKey,
+                                                        cornerRadiusDp = AmArtworkRadii.DetailHeroDp,
+                                                    )?.withFloatingPreviewOpening(
+                                                        liveArtworkBoundsInRoot = liveArtworkBounds,
+                                                        cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+                                                    )
+                                                    if (onOpenAlbumWithAnchor != null && anchor != null) {
+                                                        onOpenAlbumWithAnchor(latestRelease, anchor)
+                                                        true
+                                                    } else {
+                                                        onOpenAlbum(latestRelease)
+                                                        false
+                                                    }
+                                                },
                                             ),
                                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                             onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -815,7 +832,22 @@ fun ArtistDetailScreen(
                                                                     anchorBounds.top + anchorBounds.width,
                                                                 ),
                                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-                                                            onPreviewClick = { onOpenAlbum(album) },
+                                                            onPreviewClick = { liveArtworkBounds ->
+                                                                val anchor = boundsRef.toAnchor(
+                                                                    sourceKey = sourceKey,
+                                                                    cornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                                                )?.withFloatingPreviewOpening(
+                                                                    liveArtworkBoundsInRoot = liveArtworkBounds,
+                                                                    cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+                                                                )
+                                                                if (onOpenAlbumWithAnchor != null && anchor != null) {
+                                                                    onOpenAlbumWithAnchor(album, anchor)
+                                                                    true
+                                                                } else {
+                                                                    onOpenAlbum(album)
+                                                                    false
+                                                                }
+                                                            },
                                                         ),
                                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                                                         onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },

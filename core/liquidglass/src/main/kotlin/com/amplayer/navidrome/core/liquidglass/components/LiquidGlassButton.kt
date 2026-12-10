@@ -48,6 +48,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.atan2
@@ -153,6 +154,7 @@ fun LiquidGlassCircleButton(
     state: LiquidButtonState = rememberLiquidButtonState(),
     canSampleBackdrop: (() -> Boolean)? = null,
     tintColorProvider: (() -> Color)? = null,
+    faceDarkFractionProvider: (() -> Float)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
     LiquidGlassButtonScaffold(
@@ -173,6 +175,7 @@ fun LiquidGlassCircleButton(
         state = state,
         canSampleBackdrop = canSampleBackdrop,
         tintColorProvider = tintColorProvider,
+        faceDarkFractionProvider = faceDarkFractionProvider,
     ) { foregroundModifier ->
         Box(
             modifier = foregroundModifier,
@@ -253,6 +256,7 @@ private fun LiquidGlassButtonScaffold(
     state: LiquidButtonState,
     canSampleBackdrop: (() -> Boolean)? = null,
     tintColorProvider: (() -> Color)? = null,
+    faceDarkFractionProvider: (() -> Float)? = null,
     foregroundSlot: @Composable (Modifier) -> Unit,
 ) {
     val density = LocalDensity.current
@@ -286,6 +290,7 @@ private fun LiquidGlassButtonScaffold(
                     reducedMotion = reducedMotion,
                     canSampleBackdrop = canSampleBackdrop,
                     tintColorProvider = tintColorProvider,
+                    faceDarkFractionProvider = faceDarkFractionProvider,
                 ),
         )
 
@@ -316,6 +321,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
     reducedMotion: Boolean,
     canSampleBackdrop: (() -> Boolean)? = null,
     tintColorProvider: (() -> Color)? = null,
+    faceDarkFractionProvider: (() -> Float)? = null,
 ): Modifier {
     val env = LocalLiquidGlassEnvironment.current
     val tuning = LocalLiquidGlassTuning.current
@@ -323,7 +329,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
     val optics = tuning.optics
     val density = LocalDensity.current
     val dynamicPalette = LocalLiquidGlassPalette.current
-    val isLightSurface = style == LiquidGlassStyle.PROMINENT_LIGHT
+    val isLightSurface = style == LiquidGlassStyle.PROMINENT_LIGHT || (!env.isDark && style == LiquidGlassStyle.CLEAR)
     val disabledFactor = if (enabled) 1f else 0.55f
 
     fun resolveLiveTints(tint: Color) = resolveDynamicButtonTints(
@@ -358,6 +364,14 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 LiquidBackdropEffects.Disabled
             } else {
                 val pressBoost = state.pressProgress.coerceIn(0f, 1.15f)
+                val darkFrac = faceDarkFractionProvider?.invoke()
+                val resolvedFace = LiquidGlassFaceRecipe.resolve(
+                    isDark = env.isDark && style != LiquidGlassStyle.PROMINENT_LIGHT,
+                    isOled = env.isOled,
+                    isLarge = false,
+                    isClear = style == LiquidGlassStyle.ON_ARTWORK,
+                    darkFraction = if (style == LiquidGlassStyle.CLEAR) darkFrac else null,
+                )
                 LiquidBackdropEffects(
                     blurRadiusPx = blurRadius.toPx(),
                     refractionHeightPx = refractionHeight.toPx() * (1f + pressBoost * optics.buttonPressRefractionHeightBoost),
@@ -365,6 +379,10 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                     depthEffect = buttonOptics.depthEffect,
                     chromaticAberration = buttonOptics.chromaticAberration,
                     applyVibrancy = buttonOptics.vibrancy,
+                    outerRefractionHeightPx = buttonOptics.outerRefractionHeight.toPx(),
+                    outerRefractionAmountPx = buttonOptics.outerRefractionAmount.toPx(),
+                    outerRefractionOpacity = buttonOptics.outerRefractionOpacity,
+                    faceRecipe = resolvedFace,
                 )
             }
         },
@@ -378,7 +396,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 val targetAngle = if (dragMag > 4f) {
                     Math.toDegrees(atan2(delta.y.toDouble(), delta.x.toDouble())).toFloat()
                 } else {
-                    45f
+                    0f
                 }
                 val baseAlpha = if (isLightSurface) {
                     highlightTuning.backdropHighlightBaseAlphaLight
@@ -409,6 +427,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
             val boost = state.pressProgress.coerceIn(0f, 1f)
             val resting = resolveLiquidGlassElevationShadow(
                 isDarkSurface = env.isDark && !isLightSurface,
+                backdropDarkness = faceDarkFractionProvider?.invoke(),
             )
             LiquidBackdropShadow(
                 radius = lerp(resting.radius.value, resting.radius.value + 4f, boost).dp,
@@ -416,6 +435,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                     alpha = lerp(resting.color.alpha, (resting.color.alpha + 0.08f).coerceAtMost(0.28f), boost),
                 ),
                 alpha = 1f,
+                offsetY = resting.offsetY,
             )
         },
         canSampleBackdrop = canSampleBackdrop?.let { gate -> { gate() } },
@@ -561,7 +581,7 @@ fun resolveDynamicButtonTints(
 
 /**
  * Aligns API 29-32 / no-backdrop static fallback fills for translucent [LiquidGlassStyle.CLEAR]
- * buttons with [resolveStaticFallbackGlassMaxAlpha] (`0.36f` light / `0.42f` dark) so circular
+ * buttons with [resolveStaticFallbackGlassMaxAlpha] (`0.64f` light / `0.54f` dark) so circular
  * glass buttons match adjacent [Modifier.liquidGlassSurface] capsules, while preserving opaque
  * card tints (`alpha >= 0.99f`), [LiquidGlassStyle.PROMINENT_LIGHT],
  * [LiquidGlassStyle.PROMINENT_TINTED], and [LiquidGlassStyle.ON_ARTWORK].
@@ -575,6 +595,11 @@ fun resolveStaticFallbackButtonTints(
     if (style != LiquidGlassStyle.CLEAR) return liveTints
     if (tintColor.isSpecified && tintColor.alpha >= 0.99f) return liveTints
     val maxAlpha = resolveStaticFallbackGlassMaxAlpha(isDark = isDark)
+    if (!tintColor.isSpecified && liveTints.primaryFill.alpha < 0.15f) {
+        return liveTints.copy(
+            primaryFill = DynamicGlassTint.resolveStaticFallbackFill(isDarkSurface = isDark),
+        )
+    }
     if (liveTints.primaryFill.alpha <= maxAlpha) return liveTints
     return liveTints.copy(
         primaryFill = liveTints.primaryFill.copy(alpha = maxAlpha),

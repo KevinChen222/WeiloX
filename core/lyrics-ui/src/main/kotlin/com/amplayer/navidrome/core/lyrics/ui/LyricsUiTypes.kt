@@ -93,13 +93,3 @@ internal fun areAnimationsDisabled(
     if (motionScale <= 0f) return true
     return readSystemAnimatorScaleDisabled(context)
 }
-
-/**
- * Formats milliseconds into `m:ss` (e.g. `1:42`) for timeline jump capsules.
- */
-internal fun formatLyricsTimestamp(timeMs: Long): String {
-    val totalSeconds = (timeMs.coerceAtLeast(0L) / 1_000L)
-    val minutes = totalSeconds / 60L
-    val seconds = totalSeconds % 60L
-    return "$minutes:${seconds.toString().padStart(2, '0')}"
-}

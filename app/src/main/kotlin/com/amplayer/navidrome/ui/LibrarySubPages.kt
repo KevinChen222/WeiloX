@@ -1149,7 +1149,7 @@ internal fun LibraryStarredScreen(
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                                 deferColdLoad = isNavTransitioning,
-                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
                                     contextMenu?.showAlbumMenu(
                                         album = album,
                                         anchorYFraction = anchorY,
@@ -1163,7 +1163,7 @@ internal fun LibraryStarredScreen(
                                             coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
                                             sourceArtworkBoundsInRoot = artworkBounds,
                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-                                            onPreviewClick = { onOpenAlbum(album) },
+                                            onPreviewClick = openFromPreview,
                                         ),
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },

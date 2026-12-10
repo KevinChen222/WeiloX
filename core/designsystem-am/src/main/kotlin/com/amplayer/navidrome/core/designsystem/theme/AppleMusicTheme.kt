@@ -92,6 +92,7 @@ fun AppleMusicTheme(
     val liquidGlassEnv = remember(colors, view, motionTimeScale) {
         LiquidGlassEnvironment(
             isDark = colors.isDark,
+            isOled = colors.isOled,
             defaultSurfaceTint = colors.glassTintBar,
             defaultBorderHighlight = colors.glassBorderHighlight,
             defaultBrandAccent = colors.brandPrimary,

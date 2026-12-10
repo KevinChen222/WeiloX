@@ -56,6 +56,10 @@ data class AmContextMenuHeader(
  *
  * Pass the source card's exact [SubsonicCoverRequest] (including `CoverArtTier`) so the floating
  * preview resolves the already-decoded bitmap synchronously from Coil's memory cache on Frame 0.
+ *
+ * [onPreviewClick] receives the floating preview card's exact live inner-artwork bounds in root
+ * coordinates at tap time and returns `true` when it hands off directly to a shared-element album
+ * zoom transition (or `false` for non-zoom navigation).
  */
 @Immutable
 data class AmContextMenuAlbumPreview(
@@ -63,8 +67,8 @@ data class AmContextMenuAlbumPreview(
     val subtitle: String,
     val coverRequest: SubsonicCoverRequest?,
     val sourceArtworkBoundsInRoot: Rect? = null,
-    val sourceCornerRadiusDp: Float = 10f,
-    val onPreviewClick: (() -> Unit)? = null,
+    val sourceCornerRadiusDp: Float = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+    val onPreviewClick: ((liveArtworkBoundsInRoot: Rect) -> Boolean)? = null,
 )
 
 /**
@@ -120,6 +124,9 @@ data class AmContextMenuRequest(
         hideTriggerSource = hideTriggerSource,
     )
 }
+
+/** Resting inner-artwork corner radius (`10.dp`) of the floating album preview card. */
+const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP: Float = 10f
 
 /** Standard iOS 26 context menu panel width (`244.dp`). */
 const val AM_CONTEXT_MENU_WIDTH_DP: Float = 244f

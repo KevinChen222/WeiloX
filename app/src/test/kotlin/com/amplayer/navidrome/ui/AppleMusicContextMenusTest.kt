@@ -1,14 +1,19 @@
 package com.amplayer.navidrome.ui
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuPreviewScrimAlpha
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.Album
@@ -20,6 +25,11 @@ import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
+import com.amplayer.navidrome.ui.navigation.computePreviewOpeningScrimAlpha
+import com.amplayer.navidrome.ui.navigation.refineZoomFrameForHost
+import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.player.NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID
 import com.amplayer.navidrome.ui.player.NOW_PLAYING_GOTO_MENU_ANCHOR_GAP_DP
 import com.amplayer.navidrome.ui.player.NOW_PLAYING_GOTO_MENU_WIDTH_DP
@@ -818,15 +828,21 @@ class AppleMusicContextMenusTest {
     fun `showAlbumMenu forwards previewCard to albumPreview and defaults to null`() {
         val album = sampleAlbum()
         val anchor = Rect(left = 48f, top = 320f, right = 480f, bottom = 752f)
+        val livePreviewArtwork = Rect(left = 180f, top = 420f, right = 780f, bottom = 1020f)
         val coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400)
         var previewClicked = 0
+        var receivedArtworkRect: Rect? = null
         val preview = AmContextMenuAlbumPreview(
             title = album.title,
             subtitle = album.displayArtist,
             coverRequest = coverRequest,
             sourceArtworkBoundsInRoot = anchor,
             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-            onPreviewClick = { previewClicked += 1 },
+            onPreviewClick = { liveRect ->
+                previewClicked += 1
+                receivedArtworkRect = liveRect
+                true
+            },
         )
 
         val previewState = AmContextMenuState()
@@ -843,8 +859,9 @@ class AppleMusicContextMenusTest {
         assertEquals(coverRequest, previewRequest.albumPreview?.coverRequest)
         assertEquals(anchor, previewRequest.albumPreview?.sourceArtworkBoundsInRoot)
         assertEquals(AmArtworkRadii.GridCardDp, previewRequest.albumPreview?.sourceCornerRadiusDp ?: -1f, 1e-4f)
-        previewRequest.albumPreview?.onPreviewClick?.invoke()
+        assertEquals(true, previewRequest.albumPreview?.onPreviewClick?.invoke(livePreviewArtwork))
         assertEquals(1, previewClicked)
+        assertEquals(livePreviewArtwork, receivedArtworkRect)
 
         val defaultState = AmContextMenuState()
         defaultState.showAlbumMenu(
@@ -868,5 +885,79 @@ class AppleMusicContextMenusTest {
             "Explicit previewCard = null must keep albumPreview null",
             requireNotNull(explicitNullState.currentRequest).albumPreview,
         )
+    }
+
+    @Test
+    fun `floating preview zoom handoff preserves return grid anchor and carries Frame-0 scrim seamlessly`() {
+        val gridCellRect = Rect(left = 560f, top = 1820f, right = 1020f, bottom = 2280f)
+        val gridVisibleRect = Rect(left = 560f, top = 1820f, right = 1020f, bottom = 2200f)
+        val liftedPreviewArtRect = Rect(left = 240f, top = 460f, right = 840f, bottom = 1060f)
+        val editorial = AlbumZoomEditorialOverlay(
+            genreLabel = "精选专辑",
+            title = "说到爱",
+            subtitle = "蔡健雅",
+        )
+        val baseAnchor = AlbumZoomAnchor(
+            sourceKey = "home_hero_album-1",
+            boundsInRoot = gridCellRect,
+            cornerRadiusDp = AmArtworkRadii.HeroCardDp,
+            visibleBoundsInRoot = gridVisibleRect,
+            editorialOverlay = editorial,
+        )
+
+        val handoffAnchor = baseAnchor.withFloatingPreviewOpening(
+            liveArtworkBoundsInRoot = liftedPreviewArtRect,
+            cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+            scrimAlpha = resolveAmContextMenuPreviewScrimAlpha(isDarkSurface = true),
+        )
+        // Opening origin points at lifted floating preview artwork; return slot stays on original grid card.
+        assertEquals(liftedPreviewArtRect, handoffAnchor.openingBoundsInRoot)
+        assertEquals(AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP, handoffAnchor.openingCornerRadiusDp ?: -1f, 1e-4f)
+        assertEquals(0.46f, handoffAnchor.openingScrimAlpha ?: -1f, 1e-4f)
+        assertEquals(baseAnchor.sourceKey, handoffAnchor.sourceKey)
+        assertEquals(gridCellRect, handoffAnchor.boundsInRoot)
+        assertEquals(AmArtworkRadii.HeroCardDp, handoffAnchor.cornerRadiusDp, 1e-4f)
+        assertEquals(gridVisibleRect, handoffAnchor.visibleBoundsInRoot)
+        assertEquals(editorial, handoffAnchor.editorialOverlay)
+
+        // Empty preview bounds are safely ignored without clobbering base anchor.
+        assertEquals(baseAnchor, baseAnchor.withFloatingPreviewOpening(Rect.Zero))
+
+        // Frame 0 scrim matches context menu dim scrim 1:1 and suppresses Hero editorial overlay during OPENING.
+        val fullRect = Rect(0f, 0f, 1080f, 2400f)
+        val heroRect = Rect(174f, 342f, 906f, 1074f)
+        val rawOpenFrame0 = JellyZoomTransitionMath.computeFrame(
+            rawProgress = 0f,
+            offsetPx = Offset.Zero,
+            phase = JellyZoomPhase.OPENING,
+            sourceArtworkRect = liftedPreviewArtRect,
+            fullViewportRect = fullRect,
+            targetHeroArtworkRect = heroRect,
+            sourceCornerDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+            screenCornerRadiusPx = 108f,
+            densityPxPerDp = 3f,
+        )
+        val refinedOpenFrame0 = refineZoomFrameForHost(
+            baseFrame = rawOpenFrame0,
+            phase = JellyZoomPhase.OPENING,
+            rawProgress = 0f,
+            offsetPx = Offset.Zero,
+            sourceRect = liftedPreviewArtRect,
+            heroRect = heroRect,
+            fullRect = fullRect,
+            closingOriginRect = null,
+            closingOriginCornerPx = null,
+            sourceCornerDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+            targetHeroCornerDp = JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP,
+            densityPxPerDp = 3f,
+            settledHandoffLatched = false,
+            isHandingOffToNavPush = false,
+            isOpeningFromFloatingPreview = true,
+            openingScrimAlpha = 0.46f,
+        )
+        assertEquals(liftedPreviewArtRect, refinedOpenFrame0.artworkRect)
+        assertEquals(0.46f, refinedOpenFrame0.backdropScrimAlpha, 1e-4f)
+        assertEquals(0f, refinedOpenFrame0.sourceOverlayAlpha, 1e-4f)
+        assertEquals(0.34f, computePreviewOpeningScrimAlpha(1f, 0.46f, 0.34f), 1e-4f)
     }
 }

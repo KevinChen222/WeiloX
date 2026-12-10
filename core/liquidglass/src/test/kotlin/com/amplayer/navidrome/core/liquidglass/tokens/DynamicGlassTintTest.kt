@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.liquidglass.tokens
 
 import androidx.compose.ui.graphics.Color
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -67,9 +68,9 @@ class DynamicGlassTintTest {
         )
 
         listOf(oled, neutralDark, purpleDark, warmDark).forEach { tokens ->
-            // Allow +/- 0.005f headroom for Compose 8-bit ARGB Color channel quantization
-            assertTrue("Dark primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.715, 0.765]", tokens.primaryFill.alpha in 0.715f..0.765f)
-            assertTrue("Dark secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.755, 0.805]", tokens.secondaryFill.alpha in 0.755f..0.805f)
+            // De-fogged live API 33+ veil (0.14–0.20f) pairs with Glasmio Dark Large lumaRollOff=0.65
+            assertTrue("Dark primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.135, 0.195]", tokens.primaryFill.alpha in 0.135f..0.195f)
+            assertTrue("Dark secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.145, 0.205]", tokens.secondaryFill.alpha in 0.145f..0.205f)
             assertTrue("Specular top border should be brighter than bottom rim", tokens.borderTop.alpha > tokens.borderBottom.alpha)
             assertTrue("Dark context menu uses white primary ink", tokens.labelPrimary.red > 0.90f && tokens.labelPrimary.green > 0.90f && tokens.labelPrimary.blue > 0.90f)
             assertTrue("Dark context menu uses light secondary ink", tokens.labelSecondary.red > 0.85f)
@@ -79,8 +80,8 @@ class DynamicGlassTintTest {
         // Light mode MUST always produce a light frosted panel with unified dark ink, even when
         // an immersive album/artwork anchorColor is present (e.g. SOUR purple or warm amber).
         listOf(brightLight, purpleOnLightTheme, warmOnLightTheme).forEach { tokens ->
-            assertTrue("Light primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.755, 0.765]", tokens.primaryFill.alpha in 0.755f..0.765f)
-            assertTrue("Light secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.715, 0.725]", tokens.secondaryFill.alpha in 0.715f..0.725f)
+            assertTrue("Light primaryFill alpha ${tokens.primaryFill.alpha} must be in [0.175, 0.225]", tokens.primaryFill.alpha in 0.175f..0.225f)
+            assertTrue("Light secondaryFill alpha ${tokens.secondaryFill.alpha} must be in [0.155, 0.205]", tokens.secondaryFill.alpha in 0.155f..0.205f)
             assertTrue("Light context menu surface must remain bright", tokens.primaryFill.red > 0.85f && tokens.primaryFill.green > 0.85f && tokens.primaryFill.blue > 0.85f)
             assertTrue("Light context menu uses dark primary ink", tokens.labelPrimary.red < 0.15f && tokens.labelPrimary.green < 0.15f && tokens.labelPrimary.blue < 0.15f)
             assertTrue("Light context menu uses dark secondary ink", tokens.labelSecondary.red < 0.30f && tokens.labelSecondary.green < 0.30f && tokens.labelSecondary.blue < 0.30f)
@@ -143,22 +144,24 @@ class DynamicGlassTintTest {
         )
 
         assertTrue("Brighter backdrop increases dark clear control veil", warmDark.primaryFill.alpha > oled.primaryFill.alpha)
-        assertTrue("Dark clear control stays translucent", warmDark.primaryFill.alpha in 0.26f..0.42f)
-        assertTrue("Light clear control stays airy translucent <= 0.44", lightNeutral.primaryFill.alpha in 0.36f..0.44f)
+        assertTrue("Dark clear control stays de-fogged in [0.005, 0.065]", warmDark.primaryFill.alpha in 0.005f..0.065f)
+        assertTrue("Light clear control stays de-fogged in [0.035, 0.085]", lightNeutral.primaryFill.alpha in 0.035f..0.085f)
     }
 
     @Test
-    fun `BOTTOM_DOCK and MINI_PLAYER adapt luminance and hue across all canvases while remaining translucent`() {
+    fun `BOTTOM_DOCK and MINI_PLAYER adapt luminance and hue across all canvases while remaining de-fogged`() {
         listOf(GlassSurfaceRole.BOTTOM_DOCK, GlassSurfaceRole.MINI_PLAYER).forEach { role ->
             val oled = DynamicGlassTint.resolve(role, palette = oledDarkPalette, isDarkSurface = true)
             val purple = DynamicGlassTint.resolve(role, palette = richPurplePalette, isDarkSurface = true)
             val warm = DynamicGlassTint.resolve(role, palette = warmAmberPalette, isDarkSurface = true)
+            val darkNeutral = DynamicGlassTint.resolve(role, palette = null, isDarkSurface = true)
             val light = DynamicGlassTint.resolve(role, palette = null, isDarkSurface = false)
 
             assertTrue("$role warm alpha should exceed OLED", warm.primaryFill.alpha > oled.primaryFill.alpha)
             assertTrue("$role purple alpha should exceed OLED", purple.primaryFill.alpha > oled.primaryFill.alpha)
-            assertTrue("$role dark/immersive stays translucent <= 0.48", warm.primaryFill.alpha <= 0.48f)
-            assertTrue("$role light neutral stays translucent <= 0.50", light.primaryFill.alpha <= 0.50f)
+            assertTrue("$role artwork-infused veil stays in [0.095, 0.165]", warm.primaryFill.alpha in 0.095f..0.165f)
+            assertTrue("$role dark neutral stays de-fogged in [0.005, 0.065]", darkNeutral.primaryFill.alpha in 0.005f..0.065f)
+            assertTrue("$role light neutral stays de-fogged in [0.055, 0.105]", light.primaryFill.alpha in 0.055f..0.105f)
             assertNotEquals(oled.primaryFill.copy(alpha = 1f), purple.primaryFill.copy(alpha = 1f))
             assertNotEquals(purple.primaryFill.copy(alpha = 1f), warm.primaryFill.copy(alpha = 1f))
         }
@@ -166,6 +169,14 @@ class DynamicGlassTintTest {
         val dock = DynamicGlassTint.resolve(GlassSurfaceRole.BOTTOM_DOCK, palette = oledDarkPalette, isDarkSurface = true)
         val mini = DynamicGlassTint.resolve(GlassSurfaceRole.MINI_PLAYER, palette = oledDarkPalette, isDarkSurface = true)
         assertTrue("MINI_PLAYER has slightly richer fill than BOTTOM_DOCK", mini.primaryFill.alpha > dock.primaryFill.alpha)
+
+        // Glasmio API 29-32 static fallback fills
+        val lightFallback = DynamicGlassTint.resolveStaticFallbackFill(isDarkSurface = false)
+        val darkFallback = DynamicGlassTint.resolveStaticFallbackFill(isDarkSurface = true, isOled = false)
+        val oledFallback = DynamicGlassTint.resolveStaticFallbackFill(isDarkSurface = true, isOled = true)
+        assertEquals(Color(0xFFF8F8FA).copy(alpha = 0.64f), lightFallback)
+        assertEquals(Color(0xFF1C1C1E).copy(alpha = 0.54f), darkFallback)
+        assertEquals(Color(0xFF121216).copy(alpha = 0.62f), oledFallback)
     }
 
     @Test
@@ -179,8 +190,8 @@ class DynamicGlassTintTest {
                         palette = palette,
                         isDarkSurface = isDark,
                     )
-                    assertTrue("$role primaryFill alpha in [0.05, 0.82]", tokens.primaryFill.alpha in 0.05f..0.82f)
-                    assertTrue("$role secondaryFill alpha in [0.05, 0.82]", tokens.secondaryFill.alpha in 0.05f..0.82f)
+                    assertTrue("$role primaryFill alpha in [0.005, 0.28]", tokens.primaryFill.alpha in 0.005f..0.28f)
+                    assertTrue("$role secondaryFill alpha in [0.005, 0.28]", tokens.secondaryFill.alpha in 0.005f..0.28f)
                     assertTrue("$role borderTop > borderBottom", tokens.borderTop.alpha > tokens.borderBottom.alpha)
                     assertTrue("$role labelPrimary legible alpha >= 0.90", tokens.labelPrimary.alpha >= 0.90f)
                     assertTrue("$role destructive fully opaque", tokens.destructive.alpha >= 0.95f)

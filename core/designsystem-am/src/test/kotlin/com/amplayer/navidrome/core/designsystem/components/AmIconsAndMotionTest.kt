@@ -7,6 +7,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.VectorGroup
 import androidx.compose.ui.graphics.vector.VectorPath
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -61,7 +63,6 @@ class AmIconsAndMotionTest {
                     assertEquals("$key path[$idx] must use StrokeCap.Round", StrokeCap.Round, path.strokeLineCap)
                     assertEquals("$key path[$idx] must use StrokeJoin.Round", StrokeJoin.Round, path.strokeLineJoin)
                     when {
-                        key == "Lossless" -> assertEquals(2.35f, path.strokeLineWidth, 1e-4f)
                         key == "RepeatOne" && idx == 1 -> assertTrue(
                             "RepeatOne inner '1' stroke should be bold >= 2.15f",
                             path.strokeLineWidth in 2.15f..2.55f,
@@ -102,6 +103,25 @@ class AmIconsAndMotionTest {
 
         val minusPath = collectPaths(AmIcons.Minus.root).single()
         assertEquals(2.75f, minusPath.strokeLineWidth, 1e-4f)
+    }
+
+    @Test
+    fun `Lossless and LosslessBadge render filled Apple Music 14x9 calligraphic triple-wave geometry`() {
+        val squareLossless = collectPaths(AmIcons.Lossless.root).single()
+        assertEquals(24f, AmIcons.Lossless.viewportWidth, 1e-4f)
+        assertEquals(24f, AmIcons.Lossless.viewportHeight, 1e-4f)
+        assertEquals(PathFillType.EvenOdd, squareLossless.pathFillType)
+        assertNotNull(squareLossless.fill)
+        assertNull(squareLossless.stroke)
+
+        val badgeLossless = collectPaths(AmIcons.LosslessBadge.root).single()
+        assertEquals(14f, AmIcons.LosslessBadge.viewportWidth, 1e-4f)
+        assertEquals(9f, AmIcons.LosslessBadge.viewportHeight, 1e-4f)
+        assertEquals(PathFillType.EvenOdd, badgeLossless.pathFillType)
+        assertNotNull(badgeLossless.fill)
+        assertNull(badgeLossless.stroke)
+        assertEquals(squareLossless.pathData.size, badgeLossless.pathData.size)
+        assertTrue(badgeLossless.pathData.size >= 90)
     }
 
     @Test

@@ -27,6 +27,7 @@ import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
 import com.amplayer.navidrome.core.liquidglass.physics.computeFeatheredGlassVeilEffectiveAlphas
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -242,7 +243,7 @@ class LiquidGlassSafetyAndLensTest {
         assertEquals(LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT, resolveStaticFallbackGlassMaxAlpha(isDark = false), 1e-5f)
         assertEquals(LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK, resolveStaticFallbackGlassMaxAlpha(isDark = true), 1e-5f)
 
-        // Translucent CLEAR button (e.g. dock search circle at 0.72f) caps to 0.36f light / 0.42f dark
+        // Translucent CLEAR button (e.g. dock search circle at 0.72f) caps to 0.64f light / 0.54f dark
         val lightDockTint = Color.White.copy(alpha = 0.72f)
         val lightLive = resolveDynamicButtonTints(
             style = LiquidGlassStyle.CLEAR,
@@ -256,7 +257,7 @@ class LiquidGlassSafetyAndLensTest {
             liveTints = lightLive,
             isDark = false,
         )
-        assertEquals(0.36f, lightFallback.primaryFill.alpha, 0.005f)
+        assertEquals(0.64f, lightFallback.primaryFill.alpha, 0.005f)
 
         val darkDockTint = Color(0xFF1C1C1E).copy(alpha = 0.72f)
         val darkLive = resolveDynamicButtonTints(
@@ -271,7 +272,22 @@ class LiquidGlassSafetyAndLensTest {
             liveTints = darkLive,
             isDark = true,
         )
-        assertEquals(0.42f, darkFallback.primaryFill.alpha, 0.005f)
+        assertEquals(0.54f, darkFallback.primaryFill.alpha, 0.005f)
+
+        // Unspecified CLEAR lifts de-fogged live veil to readable Glasmio static fallback
+        val unspecifiedLightLive = resolveDynamicButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = Color.Unspecified,
+            palette = null,
+            isDark = false,
+        )
+        val unspecifiedLightFallback = resolveStaticFallbackButtonTints(
+            style = LiquidGlassStyle.CLEAR,
+            tintColor = Color.Unspecified,
+            liveTints = unspecifiedLightLive,
+            isDark = false,
+        )
+        assertEquals(0.64f, unspecifiedLightFallback.primaryFill.alpha, 0.005f)
 
         // Already translucent CLEAR below cap is preserved untouched
         val airyClearTint = Color.White.copy(alpha = 0.28f)
@@ -477,7 +493,7 @@ class LiquidGlassSafetyAndLensTest {
             palette = warmPalette,
             isDark = false,
         )
-        assertTrue("CLEAR fill stays translucent", clear.primaryFill.alpha in 0.36f..0.44f)
+        assertTrue("CLEAR fill stays de-fogged translucent in [0.035, 0.085]", clear.primaryFill.alpha in 0.035f..0.085f)
 
         val prominentTinted = resolveDynamicButtonTints(
             style = LiquidGlassStyle.PROMINENT_TINTED,
@@ -496,7 +512,7 @@ class LiquidGlassSafetyAndLensTest {
             isDarkSurface = true,
             dynamicRole = GlassSurfaceRole.BOTTOM_DOCK,
         )
-        assertTrue("Glass surface tint stays translucent", surfaceAppearance.tintColor.alpha in 0.32f..0.48f)
+        assertTrue("Glass surface tint stays de-fogged translucent in [0.095, 0.165]", surfaceAppearance.tintColor.alpha in 0.095f..0.165f)
         assertTrue("Glass surface specular rim top > bottom", surfaceAppearance.borderTop.alpha > surfaceAppearance.borderBottom.alpha)
     }
 
@@ -571,9 +587,11 @@ class LiquidGlassSafetyAndLensTest {
     }
 
     @Test
-    fun `half-res refraction and exterior shadow AGSL shaders comply with strict Android SkSL rules`() {
+    fun `half-res refraction, planar face, multi-capsule, and exterior shadow AGSL shaders comply with strict Android SkSL rules`() {
         listOf(
+            "planar_face" to LIQUID_GLASS_PLANAR_FACE_AGSL,
             "refraction" to LIQUID_GLASS_ROUNDED_REFRACTION_AGSL,
+            "multi_capsule" to LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL,
             "exterior_shadow" to LIQUID_GLASS_EXTERIOR_SHADOW_AGSL,
         ).forEach { (name, src) ->
             assertFalse(
@@ -586,8 +604,14 @@ class LiquidGlassSafetyAndLensTest {
             )
             assertTrue("$name AGSL must expose half4 main(float2 coord)", src.contains("half4 main(float2 coord)"))
         }
+        assertTrue(LIQUID_GLASS_PLANAR_FACE_AGSL.contains("uniform float4 uFaceParams"))
+        assertTrue(LIQUID_GLASS_PLANAR_FACE_AGSL.contains("uniform float4 uFaceFill"))
         assertTrue(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("content.eval("))
         assertTrue(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("uniform float uVibrancy"))
+        assertTrue(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("uniform float4 uOuterLens"))
+        assertTrue(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("uniform float4 uFaceParams"))
+        assertTrue(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("uniform float4 uFaceFill"))
+        assertTrue(LIQUID_GLASS_EXTERIOR_SHADOW_AGSL.contains("uniform float2 uOffset"))
         assertTrue(LIQUID_GLASS_EXTERIOR_SHADOW_AGSL.contains("erfApprox("))
         assertTrue(LIQUID_GLASS_EXTERIOR_SHADOW_AGSL.contains("smoothstep(-0.75, 0.5, sdf)"))
     }
@@ -741,6 +765,18 @@ class LiquidGlassSafetyAndLensTest {
         val inner3 = cache.getInnerBevelBrush(800f, 180f, 0.12f, 0.08f)
         assertTrue("Identical inner bevel parameters must reuse exact Brush instance", inner1 === inner2)
         assertFalse("Changed width must refresh cached inner bevel Brush", inner1 === inner3)
+
+        val contact1 = cache.getContactContourBrush(980f, 0.10f, isLightSurface = true)
+        val contact2 = cache.getContactContourBrush(980f, 0.10f, isLightSurface = true)
+        val contact3 = cache.getContactContourBrush(980f, 0.10f, isLightSurface = false)
+        assertTrue("Identical contact contour parameters must reuse exact Brush instance", contact1 === contact2)
+        assertFalse("Changed polarity must refresh cached contact contour Brush", contact1 === contact3)
+
+        val lip1 = cache.getInnerTopLipBrush(180f, 0.06f)
+        val lip2 = cache.getInnerTopLipBrush(180f, 0.06f)
+        val lip3 = cache.getInnerTopLipBrush(220f, 0.06f)
+        assertTrue("Identical inner top lip parameters must reuse exact Brush instance", lip1 === lip2)
+        assertFalse("Changed height must refresh cached inner top lip Brush", lip1 === lip3)
     }
 
     @Test
@@ -936,11 +972,36 @@ class LiquidGlassSafetyAndLensTest {
             ),
         )
 
+        // Face recipe change on existing slot triggers exactly one onSlotsChanged rebake
+        val countBeforeFaceUpdate = changeNotifications
+        assertTrue(
+            shared.registerOrUpdateCapsule(
+                owner = miniOwner,
+                rectLeft = 42f,
+                rectTop = 42f,
+                rectWidth = 649f,
+                rectHeight = 83f,
+                c0 = 41.5f,
+                c1 = 41.5f,
+                c2 = 41.5f,
+                c3 = 41.5f,
+                refrH = 22.5f,
+                refrAmtSigned = -45f,
+                depthEffect = 1f,
+                applyVibrancy = 1f,
+                faceRecipe = LiquidGlassFaceRecipe.DarkSmall,
+            ),
+        )
+        assertEquals(countBeforeFaceUpdate + 1, changeNotifications)
+
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float uCount;"))
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uRect3;"))
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uRadii3;"))
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uParams3;"))
-        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("half3(0.213, 0.715, 0.072)"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uOuter3;"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uFace3;"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uFaceFill3;"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("float3(0.2126, 0.7152, 0.0722)"))
     }
 
     @Test
@@ -1065,14 +1126,20 @@ class LiquidGlassSafetyAndLensTest {
                 active === resolveLiquidGlassBackdropGatePolicy(true),
         )
 
-        // Resting elevation shadow & outer contact stroke remain finite & calibrated across light/dark/NaN
+        // Resting elevation shadow & outer contact stroke remain finite & calibrated across light/dark/large/NaN
         val lightShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = 0f)
         val darkShadow = resolveLiquidGlassElevationShadow(isDarkSurface = true, backdropDarkness = 1f)
+        val largeShadow = resolveLiquidGlassElevationShadow(isDarkSurface = true, isLargeSurface = true)
         val nanShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = Float.NaN)
-        assertEquals(12f, lightShadow.radius.value, 1e-4f)
-        assertEquals(0.12f, lightShadow.color.alpha, 0.005f)
-        assertEquals(10f, darkShadow.radius.value, 1e-4f)
-        assertEquals(0.20f, darkShadow.color.alpha, 0.005f)
+        assertEquals(6f, lightShadow.radius.value, 1e-4f)
+        assertEquals(0.08f, lightShadow.color.alpha, 0.005f)
+        assertEquals(8.dp, lightShadow.offsetY)
+        assertEquals(8f, darkShadow.radius.value, 1e-4f)
+        assertEquals(0.16f, darkShadow.color.alpha, 0.005f)
+        assertEquals(8.dp, darkShadow.offsetY)
+        assertEquals(24f, largeShadow.radius.value, 1e-4f)
+        assertEquals(0.18f, largeShadow.color.alpha, 0.005f)
+        assertEquals(8.dp, largeShadow.offsetY)
         assertEquals(lightShadow, nanShadow)
 
         val lightStroke = resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = false, backdropDarkness = 0f)
@@ -1255,6 +1322,23 @@ class LiquidGlassSafetyAndLensTest {
                 lastApplyVibrancy = true,
                 layer0DrawEpoch = 12L,
                 lastBakedLayer0DrawEpoch = 12L,
+            ),
+        )
+        assertTrue(
+            shouldRebakeMorphVesselBlur(
+                hasBakedBlur = true,
+                layerWidth = 540,
+                layerHeight = 1181,
+                lastLayerWidth = 540,
+                lastLayerHeight = 1181,
+                blurKey = 24,
+                lastBlurKey = 24,
+                applyVibrancy = true,
+                lastApplyVibrancy = true,
+                layer0DrawEpoch = 12L,
+                lastBakedLayer0DrawEpoch = 12L,
+                faceRecipeKey = LiquidGlassFaceRecipe.DarkSmall.quantizedHashKey(),
+                lastFaceRecipeKey = LiquidGlassFaceRecipe.LightRegular.quantizedHashKey(),
             ),
         )
     }

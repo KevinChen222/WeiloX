@@ -5,6 +5,7 @@
 
 package ui.feice.mochi.effect.glass.engine
 
+import android.graphics.RenderEffect as AndroidRenderEffect
 import android.os.Build
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -49,14 +50,16 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.DpOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.kyant.backdrop.Backdrop
+import com.kyant.backdrop.BackdropEffectScope
 import com.kyant.backdrop.drawBackdrop
 import com.kyant.backdrop.effects.blur
+import com.kyant.backdrop.effects.effect
 import com.kyant.backdrop.effects.lens
-import com.kyant.backdrop.effects.vibrancy
 import com.kyant.backdrop.shadow.Shadow
 import kotlin.math.max
 import kotlin.math.min
@@ -286,9 +289,6 @@ internal fun GlassBody(
                 val thickFactor = (recipeThick?.invoke() ?: 1f).coerceIn(0f, 1f)
                 val blurDp = resolveGlassBlurDp(glass.style, thickFactor, tuning)
                 val blurPx = blurDp.toPx() * MochiGraphics.blurScale
-                if (isApi33Plus && tuning.vibrancy && glass.style != MochiGlassStyle.Frosted) {
-                    vibrancy()
-                }
                 if (MochiGraphics.blur && blurPx > 0.5f) {
                     blur(blurPx)
                 }
@@ -307,6 +307,13 @@ internal fun GlassBody(
                         )
                     }
                 }
+                if (isApi33Plus && tuning.vibrancy && glass.style != MochiGlassStyle.Frosted) {
+                    applyGlasmioFaceTransfer(
+                        isDark = resolvedDark,
+                        isThick = glass.style == MochiGlassStyle.Thick,
+                        tuning = tuning,
+                    )
+                }
             }
         },
         // Specular bevel is drawn continuously inline in onDrawFront (zero offscreen HighlightNode
@@ -320,6 +327,7 @@ internal fun GlassBody(
                 val shadowAlpha = if (resolvedDark) tuning.shadowAlphaDark else tuning.shadowAlphaLight
                 Shadow(
                     radius = tuning.shadowRadius,
+                    offset = DpOffset(0.dp, tuning.shadowOffsetY),
                     color = Color.Black.copy(alpha = shadowAlpha.coerceIn(0f, 1f)),
                     alpha = s,
                 )
@@ -455,7 +463,7 @@ private fun CachedFrozenGlassBody(
     content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
-    val shadowPadDp = if (tuning.shadowRadius > 0.dp) tuning.shadowRadius * 2f else 0.dp
+    val shadowPadDp = if (tuning.shadowRadius > 0.dp) tuning.shadowRadius * 2f + tuning.shadowOffsetY else 0.dp
     val shadowPadPx = with(density) { shadowPadDp.roundToPx() }
 
     var outerCoordsRef by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -509,9 +517,6 @@ private fun CachedFrozenGlassBody(
                 if (minDim.isFinite() && minDim >= MinBackdropEffectPx) {
                     val blurDp = resolveGlassBlurDp(glass.style, 1f, tuning)
                     val blurPx = blurDp.toPx() * MochiGraphics.blurScale
-                    if (isApi33Plus && tuning.vibrancy && glass.style != MochiGlassStyle.Frosted) {
-                        vibrancy()
-                    }
                     if (MochiGraphics.blur && blurPx > 0.5f) {
                         blur(blurPx)
                     }
@@ -530,6 +535,13 @@ private fun CachedFrozenGlassBody(
                             )
                         }
                     }
+                    if (isApi33Plus && tuning.vibrancy && glass.style != MochiGlassStyle.Frosted) {
+                        applyGlasmioFaceTransfer(
+                            isDark = isDark,
+                            isThick = glass.style == MochiGlassStyle.Thick,
+                            tuning = tuning,
+                        )
+                    }
                 }
             },
             highlight = { null },
@@ -541,6 +553,7 @@ private fun CachedFrozenGlassBody(
                     val shadowAlpha = if (isDark) tuning.shadowAlphaDark else tuning.shadowAlphaLight
                     Shadow(
                         radius = tuning.shadowRadius,
+                        offset = DpOffset(0.dp, tuning.shadowOffsetY),
                         color = Color.Black.copy(alpha = shadowAlpha.coerceIn(0f, 1f)),
                         alpha = s,
                     )
@@ -780,8 +793,57 @@ private fun resolveStaticFrostedColor(glass: MochiGlass, isDark: Boolean): Color
     if (explicitTint != null) {
         return explicitTint.copy(alpha = explicitTint.alpha.coerceIn(0.28f, 0.90f))
     }
-    return glass.fallbackColor(isDark)
+    return if (isDark) {
+        Color(0xFF1C1C1E).copy(alpha = 0.54f)
+    } else {
+        Color(0xFFF8F8FA).copy(alpha = 0.64f)
+    }
 }
+
+private fun BackdropEffectScope.applyGlasmioFaceTransfer(
+    isDark: Boolean,
+    isThick: Boolean,
+    tuning: MochiGlassTuning,
+) {
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+    val sat = if (isDark) tuning.faceSaturationDark else tuning.faceSaturationLight
+    val black = if (isDark) tuning.faceBlackDark else tuning.faceBlackLight
+    val white = if (isDark) tuning.faceWhiteDark else tuning.faceWhiteLight
+    val rollOff = if (isDark) {
+        if (isThick) tuning.faceLumaRollOffDarkThick else tuning.faceLumaRollOffDarkRegular
+    } else {
+        0f
+    }
+    val fillAlpha = if (isDark) 0f else tuning.faceWhiteFillLight.coerceIn(0f, 1f)
+    runCatching {
+        val shader = obtainRuntimeShader("Mochi.GlasmioFace", MOCHI_GLASMIO_FACE_AGSL)
+        shader.setFloatUniform("uFaceParams", sat, black, white, rollOff)
+        shader.setFloatUniform("uFaceFill", 1f, 1f, 1f, fillAlpha)
+        effect(AndroidRenderEffect.createRuntimeShaderEffect(shader, "content"))
+    }
+}
+
+internal const val MOCHI_GLASMIO_FACE_AGSL: String = """
+uniform shader content;
+uniform float4 uFaceParams;
+uniform float4 uFaceFill;
+
+half4 main(float2 coord) {
+    half4 sampled = content.eval(coord);
+    float a = max(float(sampled.a), 0.0001);
+    float3 c = float3(sampled.rgb) / a;
+    float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    if (uFaceParams.w > 0.0001) {
+        float gain = clamp(1.0 - Y * uFaceParams.w, 0.0, 1.0);
+        c = mix(float3(Y * gain), c * gain, 1.0 + 0.3 * (1.0 - gain));
+        Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    }
+    c = (Y * (uFaceParams.z - uFaceParams.y) + uFaceParams.y) + (c - float3(Y)) * uFaceParams.x;
+    c = mix(c, uFaceFill.rgb, uFaceFill.a);
+    c = clamp(c, float3(0.0), float3(1.0));
+    return half4(half3(c * float(sampled.a)), sampled.a);
+}
+"""
 
 private fun DrawScope.drawGlassPressBloom(
     glow: GlassGlowState,
@@ -842,8 +904,8 @@ private fun DrawScope.drawGlassSpecularRimOutline(
 ) {
     if (!size.width.isFinite() || !size.height.isFinite() || size.width < 1f || size.height < 1f) return
     val scale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
-    val contactStrokePx = 0.5.dp.toPx()
-    // Subtle outer contact hairline for crisp separation on light and OLED backgrounds.
+    val contactStrokePx = 0.53.dp.toPx()
+    // Subtle 0.53dp outer contact hairline for crisp separation on light and OLED backgrounds.
     val contactAlpha = (if (isDark) 0.16f else 0.08f) * scale
     if (contactAlpha > 0.002f) {
         drawOutline(
@@ -964,13 +1026,12 @@ private class GlassSpecularRimCache {
             return prev
         }
         return Brush.linearGradient(
-            colors = listOf(
-                Color.White.copy(alpha = topAlpha),
-                Color.White.copy(alpha = midAlpha),
-                Color.White.copy(alpha = bottomAlpha),
-            ),
-            start = Offset.Zero,
-            end = Offset(width, height),
+            0.00f to Color.White.copy(alpha = topAlpha),
+            0.26f to Color.White.copy(alpha = midAlpha),
+            0.74f to Color.White.copy(alpha = midAlpha),
+            1.00f to Color.White.copy(alpha = bottomAlpha),
+            start = Offset(0f, 0f),
+            end = Offset(0f, height),
         ).also {
             lastRimW = width
             lastRimH = height

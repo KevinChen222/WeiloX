@@ -168,43 +168,208 @@ internal object NowPlayingIcons {
         }.build()
     }
 
-    /**
-     * Authentic Apple Music Lossless staggered triple-sine waveform emblem (`24×14` aspect).
-     */
-    val Lossless: ImageVector by lazy {
-        iconBuilder("NpLossless", viewportW = 24f, viewportH = 14f).apply {
-            // Back wave (subtle depth)
+    /** Full horizontal Dolby Atmos vector wordmark (`DD Dolby Atmos`, `110.76 × 15.643` aspect). */
+    val DolbyAtmosWordmark: ImageVector by lazy {
+        iconBuilder("NpDolbyAtmosWordmark", viewportW = 110.76f, viewportH = 15.643f).apply {
             path(
-                stroke = SolidColor(Color.Black),
-                strokeAlpha = 0.56f,
-                strokeLineWidth = 1.55f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
+                fill = SolidColor(Color.Black),
+                pathFillType = PathFillType.EvenOdd,
             ) {
-                addLosslessWave(startX = 1.4f)
-            }
-            // Middle primary wave
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeAlpha = 1.0f,
-                strokeLineWidth = 1.65f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                addLosslessWave(startX = 4.6f)
-            }
-            // Front trailing wave
-            path(
-                stroke = SolidColor(Color.Black),
-                strokeAlpha = 0.78f,
-                strokeLineWidth = 1.55f,
-                strokeLineCap = StrokeCap.Round,
-                strokeLineJoin = StrokeJoin.Round,
-            ) {
-                addLosslessWave(startX = 7.8f)
+                // "A" in Atmos (outer + inner counter)
+                moveTo(65.774f, 12.028f)
+                horizontalLineTo(64.701f)
+                lineTo(69.918f, 0.007f)
+                horizontalLineTo(70.885f)
+                lineTo(76.002f, 12.028f)
+                horizontalLineTo(74.928f)
+                lineTo(73.569f, 8.786f)
+                horizontalLineTo(67.135f)
+                lineTo(65.774f, 12.028f)
+                close()
+                moveTo(67.489f, 7.904f)
+                horizontalLineTo(73.215f)
+                lineTo(70.375f, 1.027f)
+                lineTo(67.489f, 7.904f)
+                close()
+
+                // "t" in Atmos
+                moveTo(80.553f, 3.706f)
+                horizontalLineTo(78.293f)
+                verticalLineTo(0.000f)
+                horizontalLineTo(77.364f)
+                verticalLineTo(3.706f)
+                horizontalLineTo(75.711f)
+                verticalLineTo(4.487f)
+                horizontalLineTo(77.379f)
+                verticalLineTo(9.991f)
+                curveTo(77.379f, 11.538f, 78.344f, 12.028f, 79.315f, 12.028f)
+                curveTo(79.789f, 12.028f, 80.198f, 11.944f, 80.571f, 11.809f)
+                lineTo(80.522f, 11.011f)
+                curveTo(80.231f, 11.147f, 79.875f, 11.232f, 79.551f, 11.232f)
+                curveTo(78.803f, 11.232f, 78.293f, 10.908f, 78.293f, 9.772f)
+                verticalLineTo(4.487f)
+                horizontalLineTo(80.553f)
+                verticalLineTo(3.706f)
+                close()
+
+                // "m" in Atmos
+                moveTo(82.260f, 12.028f)
+                horizontalLineTo(83.194f)
+                verticalLineTo(7.798f)
+                curveTo(83.194f, 5.592f, 84.436f, 4.469f, 85.694f, 4.469f)
+                curveTo(87.326f, 4.469f, 87.717f, 5.710f, 87.717f, 7.169f)
+                verticalLineTo(12.028f)
+                horizontalLineTo(88.649f)
+                verticalLineTo(7.696f)
+                curveTo(88.649f, 5.945f, 89.465f, 4.469f, 91.112f, 4.469f)
+                curveTo(92.705f, 4.469f, 93.268f, 5.778f, 93.268f, 7.339f)
+                verticalLineTo(12.028f)
+                horizontalLineTo(94.184f)
+                verticalLineTo(7.001f)
+                curveTo(94.184f, 5.132f, 93.285f, 3.706f, 91.246f, 3.706f)
+                curveTo(89.938f, 3.706f, 88.918f, 4.386f, 88.410f, 5.592f)
+                horizontalLineTo(88.377f)
+                curveTo(87.934f, 4.268f, 87.035f, 3.706f, 85.846f, 3.706f)
+                curveTo(84.727f, 3.706f, 83.641f, 4.403f, 83.176f, 5.487f)
+                horizontalLineTo(83.143f)
+                curveTo(83.143f, 5.063f, 83.108f, 4.146f, 83.076f, 3.706f)
+                horizontalLineTo(82.194f)
+                curveTo(82.243f, 4.232f, 82.260f, 5.285f, 82.260f, 5.726f)
+                verticalLineTo(12.028f)
+                close()
+
+                // "o" in Atmos (outer + inner counter)
+                moveTo(99.782f, 12.042f)
+                curveTo(97.336f, 12.042f, 95.618f, 10.261f, 95.618f, 7.865f)
+                curveTo(95.618f, 5.454f, 97.336f, 3.706f, 99.782f, 3.706f)
+                curveTo(102.246f, 3.706f, 103.961f, 5.454f, 103.961f, 7.865f)
+                curveTo(103.961f, 10.261f, 102.246f, 12.042f, 99.782f, 12.042f)
+                close()
+                moveTo(99.782f, 4.504f)
+                curveTo(97.811f, 4.504f, 96.571f, 5.981f, 96.571f, 7.865f)
+                curveTo(96.571f, 9.750f, 97.811f, 11.211f, 99.782f, 11.211f)
+                curveTo(101.768f, 11.211f, 103.010f, 9.750f, 103.010f, 7.865f)
+                curveTo(103.010f, 5.981f, 101.768f, 4.504f, 99.782f, 4.504f)
+                close()
+
+                // "s" in Atmos
+                moveTo(110.608f, 5.056f)
+                curveTo(110.098f, 4.189f, 109.092f, 3.715f, 107.938f, 3.715f)
+                curveTo(106.563f, 3.715f, 105.239f, 4.395f, 105.239f, 5.922f)
+                curveTo(105.239f, 8.860f, 109.838f, 7.552f, 109.838f, 9.707f)
+                curveTo(109.838f, 10.813f, 108.873f, 11.252f, 107.887f, 11.252f)
+                curveTo(106.918f, 11.252f, 106.071f, 10.744f, 105.612f, 10.028f)
+                lineTo(104.883f, 10.557f)
+                curveTo(105.559f, 11.558f, 106.700f, 12.033f, 107.887f, 12.033f)
+                curveTo(109.330f, 12.033f, 110.760f, 11.321f, 110.760f, 9.641f)
+                curveTo(110.760f, 8.351f, 109.787f, 7.739f, 108.108f, 7.365f)
+                curveTo(106.801f, 7.077f, 106.123f, 6.771f, 106.123f, 5.853f)
+                curveTo(106.123f, 4.869f, 107.073f, 4.479f, 107.905f, 4.479f)
+                curveTo(108.787f, 4.479f, 109.502f, 4.901f, 109.893f, 5.565f)
+                lineTo(110.608f, 5.056f)
+                close()
+
+                // Facing Double-D emblem
+                moveTo(0.000f, 12.017f)
+                horizontalLineTo(1.773f)
+                curveTo(5.083f, 12.017f, 7.779f, 9.319f, 7.779f, 6.013f)
+                curveTo(7.779f, 2.704f, 5.083f, 0.005f, 1.773f, 0.005f)
+                horizontalLineTo(0.000f)
+                verticalLineTo(12.017f)
+                close()
+                moveTo(17.088f, 0.005f)
+                horizontalLineTo(15.317f)
+                curveTo(12.007f, 0.005f, 9.309f, 2.704f, 9.309f, 6.013f)
+                curveTo(9.309f, 9.319f, 12.007f, 12.017f, 15.317f, 12.017f)
+                horizontalLineTo(17.088f)
+                verticalLineTo(0.005f)
+                close()
+
+                // "D" in Dolby (outer + inner counter)
+                moveTo(25.066f, 0.005f)
+                horizontalLineTo(20.727f)
+                verticalLineTo(12.017f)
+                horizontalLineTo(25.066f)
+                curveTo(28.377f, 12.017f, 31.072f, 9.322f, 31.072f, 6.012f)
+                curveTo(31.072f, 2.701f, 28.377f, 0.005f, 25.066f, 0.005f)
+                close()
+                moveTo(25.066f, 10.197f)
+                horizontalLineTo(22.548f)
+                verticalLineTo(1.828f)
+                horizontalLineTo(25.066f)
+                curveTo(27.371f, 1.828f, 29.250f, 3.707f, 29.250f, 6.012f)
+                curveTo(29.250f, 8.315f, 27.371f, 10.197f, 25.066f, 10.197f)
+                close()
+
+                // "o" in Dolby (outer + inner counter)
+                moveTo(36.159f, 3.706f)
+                curveTo(33.864f, 3.706f, 31.996f, 5.572f, 31.996f, 7.867f)
+                curveTo(31.996f, 10.163f, 33.864f, 12.026f, 36.159f, 12.026f)
+                curveTo(38.453f, 12.026f, 40.321f, 10.163f, 40.321f, 7.867f)
+                curveTo(40.321f, 5.572f, 38.453f, 3.706f, 36.159f, 3.706f)
+                close()
+                moveTo(36.159f, 10.359f)
+                curveTo(34.766f, 10.359f, 33.649f, 9.229f, 33.649f, 7.851f)
+                curveTo(33.649f, 6.459f, 34.781f, 5.340f, 36.159f, 5.340f)
+                curveTo(37.535f, 5.340f, 38.669f, 6.475f, 38.669f, 7.851f)
+                curveTo(38.669f, 9.243f, 37.535f, 10.359f, 36.159f, 10.359f)
+                close()
+
+                // "l" in Dolby
+                moveTo(41.499f, 12.028f)
+                horizontalLineTo(43.319f)
+                verticalLineTo(0.007f)
+                horizontalLineTo(41.499f)
+                verticalLineTo(12.028f)
+                close()
+
+                // "b" in Dolby (outer + inner counter)
+                moveTo(49.054f, 3.707f)
+                curveTo(48.172f, 3.707f, 47.349f, 3.984f, 46.675f, 4.457f)
+                verticalLineTo(0.007f)
+                horizontalLineTo(44.850f)
+                verticalLineTo(12.028f)
+                horizontalLineTo(46.675f)
+                verticalLineTo(11.278f)
+                curveTo(47.349f, 11.749f, 48.172f, 12.027f, 49.054f, 12.027f)
+                curveTo(51.349f, 12.027f, 53.218f, 10.163f, 53.218f, 7.867f)
+                curveTo(53.218f, 5.572f, 51.349f, 3.707f, 49.054f, 3.707f)
+                close()
+                moveTo(49.054f, 10.360f)
+                curveTo(47.941f, 10.360f, 47.006f, 9.637f, 46.675f, 8.642f)
+                curveTo(46.592f, 8.395f, 46.545f, 8.127f, 46.545f, 7.852f)
+                curveTo(46.545f, 7.575f, 46.592f, 7.309f, 46.675f, 7.060f)
+                curveTo(47.008f, 6.060f, 47.952f, 5.341f, 49.054f, 5.341f)
+                curveTo(50.433f, 5.341f, 51.565f, 6.476f, 51.565f, 7.852f)
+                curveTo(51.565f, 9.243f, 50.433f, 10.360f, 49.054f, 10.360f)
+                close()
+
+                // "y" in Dolby
+                moveTo(59.889f, 3.710f)
+                lineTo(57.520f, 9.041f)
+                lineTo(55.146f, 3.710f)
+                horizontalLineTo(53.154f)
+                lineTo(56.522f, 11.274f)
+                curveTo(56.522f, 11.274f, 55.698f, 13.127f, 55.696f, 13.132f)
+                curveTo(55.479f, 13.621f, 54.904f, 13.841f, 54.413f, 13.624f)
+                lineTo(54.151f, 13.507f)
+                lineTo(53.418f, 15.158f)
+                lineTo(53.420f, 15.159f)
+                lineTo(54.053f, 15.440f)
+                curveTo(55.237f, 15.967f, 56.631f, 15.431f, 57.162f, 14.245f)
+                curveTo(57.168f, 14.234f, 61.475f, 4.612f, 61.877f, 3.710f)
+                horizontalLineTo(59.889f)
+                close()
             }
         }.build()
     }
+
+    /**
+     * Authentic Apple Music Lossless calligraphic triple-wave emblem (`14×9` aspect),
+     * delegating directly to [AmIcons.LosslessBadge] as the single source of truth.
+     */
+    val Lossless: ImageVector
+        get() = AmIcons.LosslessBadge
 
     /**
      * Compact filled speaker cone (`speaker.fill`, `14×18` viewport) flush-left aligned in the
@@ -541,14 +706,6 @@ internal object NowPlayingIcons {
             quadTo(curr.first, curr.second, p2x, p2y)
         }
         close()
-    }
-
-    private fun PathBuilder.addLosslessWave(startX: Float) {
-        // Authentic Apple Music ALAC single-cycle wave (left-up crest -> diagonal descent -> right-down trough)
-        moveTo(startX, 8.2f)
-        curveTo(startX + 1.1f, 3.0f, startX + 2.4f, 1.5f, startX + 4.2f, 1.5f)
-        curveTo(startX + 6.7f, 1.5f, startX + 7.9f, 12.5f, startX + 10.4f, 12.5f)
-        curveTo(startX + 12.2f, 12.5f, startX + 13.5f, 11.0f, startX + 14.6f, 5.8f)
     }
 
     private fun PathBuilder.addCompactSpeakerBody(originX: Float, centerY: Float) {

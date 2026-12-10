@@ -85,6 +85,19 @@ object DynamicGlassTint {
         }
     }
 
+    /**
+     * Resolves the readable static fallback fill used on API 29-32 or when live optical backdrop
+     * sampling is unavailable (`#F8F8FA @ 0.64` Light, `#1C1C1E @ 0.54` Dark, `#121216 @ 0.62` OLED).
+     */
+    fun resolveStaticFallbackFill(
+        isDarkSurface: Boolean,
+        isOled: Boolean = false,
+    ): Color = when {
+        !isDarkSurface -> Color(0xFFF8F8FA).copy(alpha = 0.64f)
+        isOled -> Color(0xFF121216).copy(alpha = 0.62f)
+        else -> Color(0xFF1C1C1E).copy(alpha = 0.54f)
+    }
+
     private fun resolveContextMenu(
         anchorColor: Color?,
         accentColor: Color?,
@@ -102,9 +115,12 @@ object DynamicGlassTint {
             } else {
                 Color(0xFFF2F3F8)
             }
+            val lightTopAlpha = (0.18f + (1f - backdropLuminance).coerceIn(0f, 1f) * 0.04f)
+                .coerceIn(0.18f, 0.22f)
+            val lightBottomAlpha = (lightTopAlpha - 0.02f).coerceIn(0.16f, 0.20f)
             return DynamicGlassTokens(
-                primaryFill = infusedTop.copy(alpha = 0.76f),
-                secondaryFill = infusedBottom.copy(alpha = 0.72f),
+                primaryFill = infusedTop.copy(alpha = lightTopAlpha),
+                secondaryFill = infusedBottom.copy(alpha = lightBottomAlpha),
                 borderTop = Color.White.copy(alpha = 0.72f),
                 borderBottom = Color.Black.copy(alpha = 0.10f),
                 labelPrimary = Color(0xFF0A0A0C),
@@ -128,9 +144,9 @@ object DynamicGlassTint {
             Color(0xFF18191E)
         }
 
-        val adaptiveTopAlpha = (0.72f + backdropLuminance.coerceIn(0f, 0.40f) * 0.10f)
-            .coerceIn(0.72f, 0.76f)
-        val adaptiveBottomAlpha = (adaptiveTopAlpha + 0.04f).coerceIn(0.76f, 0.80f)
+        val adaptiveTopAlpha = (0.14f + backdropLuminance.coerceIn(0f, 0.40f) * 0.125f)
+            .coerceIn(0.14f, 0.19f)
+        val adaptiveBottomAlpha = (adaptiveTopAlpha + 0.01f).coerceIn(0.15f, 0.20f)
 
         return DynamicGlassTokens(
             primaryFill = infusedTop.copy(alpha = adaptiveTopAlpha),
@@ -179,11 +195,11 @@ object DynamicGlassTint {
     ): DynamicGlassTokens {
         val fill = if (isDarkSurface) {
             val base = if (anchorColor != null) lerp(Color(0xFF1F2026), anchorColor, 0.25f) else Color(0xFF222328)
-            val alpha = (0.28f + backdropLuminance.coerceIn(0f, 0.50f) * 0.24f).coerceIn(0.26f, 0.42f)
+            val alpha = (0.01f + backdropLuminance.coerceIn(0f, 0.50f) * 0.10f).coerceIn(0.01f, 0.06f)
             base.copy(alpha = alpha)
         } else {
             val base = if (anchorColor != null) lerp(Color(0xFFFAFAFC), anchorColor, 0.10f) else Color(0xFFFAFAFC)
-            val alpha = (0.36f + (1f - backdropLuminance).coerceIn(0f, 0.50f) * 0.16f).coerceIn(0.36f, 0.44f)
+            val alpha = (0.04f + (1f - backdropLuminance).coerceIn(0f, 0.50f) * 0.08f).coerceIn(0.04f, 0.08f)
             base.copy(alpha = alpha)
         }
         return DynamicGlassTokens(
@@ -206,18 +222,19 @@ object DynamicGlassTint {
         isDarkSurface: Boolean,
     ): DynamicGlassTokens {
         val useDarkInk = !(isDarkSurface || anchorColor != null)
-        val fill = if (!useDarkInk) {
-            val base = if (anchorColor != null) {
-                lerp(Color(0xFF18191E), anchorColor, 0.30f)
-            } else {
-                Color(0xFF1A1A1E)
-            }
-            val baseAlpha = if (isMiniPlayer) 0.38f else 0.36f
-            val adapted = (baseAlpha + backdropLuminance.coerceIn(0f, 0.35f) * 0.22f)
-                .coerceIn(0.32f, 0.48f)
+        val fill = if (anchorColor != null) {
+            val base = lerp(Color(0xFF18191E), anchorColor, 0.30f)
+            val baseAlpha = if (isMiniPlayer) 0.115f else 0.10f
+            val adapted = (baseAlpha + backdropLuminance.coerceIn(0f, 0.40f) * 0.11f)
+                .coerceIn(0.10f, 0.16f)
             base.copy(alpha = adapted)
+        } else if (!useDarkInk) {
+            val baseAlpha = if (isMiniPlayer) 0.04f else 0.02f
+            val adapted = (baseAlpha + backdropLuminance.coerceIn(0f, 0.35f) * 0.055f)
+                .coerceIn(0.01f, 0.06f)
+            Color(0xFF1A1A1E).copy(alpha = adapted)
         } else {
-            val baseAlpha = if (isMiniPlayer) 0.48f else 0.46f
+            val baseAlpha = if (isMiniPlayer) 0.09f else 0.07f
             Color(0xFFFAFAFC).copy(alpha = baseAlpha)
         }
         return DynamicGlassTokens(

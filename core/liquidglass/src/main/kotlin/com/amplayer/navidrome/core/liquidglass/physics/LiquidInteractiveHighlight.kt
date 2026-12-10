@@ -72,6 +72,15 @@ class LiquidGlassOutlineCache {
     private var cachedInnerReflectBucket: Int = Int.MIN_VALUE
     private var cachedInnerBrush: Brush? = null
 
+    private var cachedContactWidthPx: Int = Int.MIN_VALUE
+    private var cachedContactAlphaBucket: Int = Int.MIN_VALUE
+    private var cachedContactLight: Boolean = false
+    private var cachedContactBrush: Brush? = null
+
+    private var cachedLipHeightPx: Int = Int.MIN_VALUE
+    private var cachedLipAlphaBucket: Int = Int.MIN_VALUE
+    private var cachedLipBrush: Brush? = null
+
     fun getFeatheredVeilBrush(
         bodyColor: Color,
         insetFrac: Float,
@@ -126,11 +135,11 @@ class LiquidGlassOutlineCache {
         }
         val created = Brush.linearGradient(
             0.00f to Color.White.copy(alpha = outerPeak),
-            0.38f to Color.White.copy(alpha = outerMid),
-            0.62f to Color.White.copy(alpha = outerMid),
+            0.24f to Color.White.copy(alpha = outerMid),
+            0.76f to Color.White.copy(alpha = outerMid),
             1.00f to Color.White.copy(alpha = outerReflected),
-            start = Offset.Zero,
-            end = Offset(widthPx, heightPx),
+            start = Offset(0f, 0f),
+            end = Offset(0f, heightPx),
         )
         cachedOuterWidthPx = wPx
         cachedOuterHeightPx = hPx
@@ -163,17 +172,79 @@ class LiquidGlassOutlineCache {
         }
         val created = Brush.linearGradient(
             0.00f to Color.White.copy(alpha = innerPeak),
-            0.45f to Color.Transparent,
-            0.68f to Color.Transparent,
+            0.30f to Color.Transparent,
+            0.74f to Color.Transparent,
             1.00f to Color.White.copy(alpha = innerReflect),
-            start = Offset.Zero,
-            end = Offset(widthPx, heightPx),
+            start = Offset(0f, 0f),
+            end = Offset(0f, heightPx),
         )
         cachedInnerWidthPx = wPx
         cachedInnerHeightPx = hPx
         cachedInnerPeakBucket = peakBucket
         cachedInnerReflectBucket = reflectBucket
         cachedInnerBrush = created
+        return created
+    }
+
+    fun getContactContourBrush(
+        widthPx: Float,
+        darkAlpha: Float,
+        isLightSurface: Boolean,
+    ): Brush {
+        val wPx = widthPx.roundToInt()
+        val alphaBucket = (darkAlpha * 255f).roundToInt()
+        val existing = cachedContactBrush
+        if (
+            existing != null &&
+            cachedContactWidthPx == wPx &&
+            cachedContactAlphaBucket == alphaBucket &&
+            cachedContactLight == isLightSurface
+        ) {
+            return existing
+        }
+        // Glasmio horizontal-flank exterior contour: wraps wider in Light (106 deg) vs tighter flanks in Dark (75 deg).
+        val flankAlpha = darkAlpha.coerceIn(0f, 1f)
+        val centerAlpha = (flankAlpha * if (isLightSurface) 0.72f else 0.24f).coerceIn(0f, 1f)
+        val created = Brush.horizontalGradient(
+            0.00f to Color.Black.copy(alpha = flankAlpha),
+            0.22f to Color.Black.copy(alpha = centerAlpha),
+            0.78f to Color.Black.copy(alpha = centerAlpha),
+            1.00f to Color.Black.copy(alpha = flankAlpha),
+            startX = 0f,
+            endX = widthPx,
+        )
+        cachedContactWidthPx = wPx
+        cachedContactAlphaBucket = alphaBucket
+        cachedContactLight = isLightSurface
+        cachedContactBrush = created
+        return created
+    }
+
+    fun getInnerTopLipBrush(
+        heightPx: Float,
+        lipAlpha: Float = 0.06f,
+    ): Brush {
+        val hPx = heightPx.roundToInt()
+        val alphaBucket = (lipAlpha * 255f).roundToInt()
+        val existing = cachedLipBrush
+        if (
+            existing != null &&
+            cachedLipHeightPx == hPx &&
+            cachedLipAlphaBucket == alphaBucket
+        ) {
+            return existing
+        }
+        val safeAlpha = lipAlpha.coerceIn(0f, 1f)
+        val created = Brush.verticalGradient(
+            0.00f to Color.Black.copy(alpha = safeAlpha),
+            0.38f to Color.Transparent,
+            1.00f to Color.Transparent,
+            startY = 0f,
+            endY = heightPx,
+        )
+        cachedLipHeightPx = hPx
+        cachedLipAlphaBucket = alphaBucket
+        cachedLipBrush = created
         return created
     }
 
@@ -268,12 +339,9 @@ fun DrawScope.drawLiquidInteractiveHighlight(
         y = deformation.highlightCenterY.coerceIn(0f, size.height),
     )
     val dispersion = deformation.glowDispersion.coerceIn(0f, 1f)
-    val radialRadius = LiquidTouchMath.computeMochiAlignedGlowRadius(
-        widthPx = size.width,
-        heightPx = size.height,
-        densityPx = density,
-        glowDispersion = dispersion,
-    )
+    // Glasmio 2-stage LittleGlow radius: min(0.75 * minDim, 80dp) expanding 4x (1 + 3 * dispersion) on release.
+    val baseLittleGlowRadius = min(size.minDimension * 0.75f, 80.dp.toPx()).coerceAtLeast(24.dp.toPx())
+    val radialRadius = baseLittleGlowRadius * (1f + 3f * dispersion)
 
     // 0. Unclipped outer liquid-light bloom halo radiating past the fingertip
     val outerHaloRadius = (size.maxDimension * 0.92f).coerceAtLeast(48f) * (1f + 0.35f * dispersion)
@@ -299,22 +367,22 @@ fun DrawScope.drawLiquidInteractiveHighlight(
     }
 
     fun DrawScope.drawClippedLayers() {
-        // 1. Luminous glass lift on press
+        // Stage 1: Full-surface vibrant glass lift on press (restrained cool-white in Light, Plus in Dark)
         val liftAlpha = tuning.scaledAlpha(
-            (if (isLightSurface) tuning.surfaceLiftAlphaLight else tuning.surfaceLiftAlphaDark) * intensity,
+            (if (isLightSurface) tuning.surfaceLiftAlphaLight else tuning.surfaceLiftAlphaDark * 1.25f) * intensity,
         )
         if (liftAlpha > 0.001f) {
             drawRect(
                 color = highlightColor.copy(alpha = liftAlpha),
-                blendMode = BlendMode.Plus,
+                blendMode = if (isLightSurface) BlendMode.SrcOver else BlendMode.Plus,
             )
         }
 
-        // 2. Expanded fingertip radial specular pool locked under compensated touch coordinates
+        // Stage 2: Fingertip LittleGlow radial specular pool expanding to 4x on release
         if (isLightSurface) {
-            val coreAlpha = tuning.scaledAlpha(tuning.lightPoolCoreAlpha * intensity)
-            val midAlpha = tuning.scaledAlpha(tuning.lightPoolMidAlpha * intensity)
-            val outerAlpha = tuning.scaledAlpha(tuning.lightPoolOuterAlpha * intensity)
+            val coreAlpha = tuning.scaledAlpha(tuning.lightPoolCoreAlpha * 0.85f * intensity)
+            val midAlpha = tuning.scaledAlpha(tuning.lightPoolMidAlpha * 0.85f * intensity)
+            val outerAlpha = tuning.scaledAlpha(tuning.lightPoolOuterAlpha * 0.85f * intensity)
             if (coreAlpha > 0.001f) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -347,9 +415,9 @@ fun DrawScope.drawLiquidInteractiveHighlight(
                 )
             }
         } else {
-            val coreAlpha = tuning.scaledAlpha(tuning.darkPoolCoreAlpha * intensity)
-            val midAlpha = tuning.scaledAlpha(tuning.darkPoolMidAlpha * intensity)
-            val outerAlpha = tuning.scaledAlpha(tuning.darkPoolOuterAlpha * intensity)
+            val coreAlpha = tuning.scaledAlpha(tuning.darkPoolCoreAlpha * 1.35f * intensity)
+            val midAlpha = tuning.scaledAlpha(tuning.darkPoolMidAlpha * 1.30f * intensity)
+            val outerAlpha = tuning.scaledAlpha(tuning.darkPoolOuterAlpha * 1.25f * intensity)
             if (coreAlpha > 0.001f) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -561,13 +629,30 @@ fun DrawScope.drawDualContrastGlassContour(
     val specularLift = if (includeSpecularHighlight) 0.08f else 0f
 
     // Hardware analytic drawRoundRect fast-path for pills/circles (0 Path allocs, 0 Path strokes).
+    val contactStrokePx = 0.533.dp.toPx()
+    val contactBrush = outlineCache?.getContactContourBrush(
+        widthPx = size.width,
+        darkAlpha = darkStrokeAlpha,
+        isLightSurface = isLightSurface,
+    ) ?: run {
+        val flankAlpha = darkStrokeAlpha.coerceIn(0f, 1f)
+        val centerAlpha = (flankAlpha * if (isLightSurface) 0.72f else 0.24f).coerceIn(0f, 1f)
+        Brush.horizontalGradient(
+            0.00f to Color.Black.copy(alpha = flankAlpha),
+            0.22f to Color.Black.copy(alpha = centerAlpha),
+            0.78f to Color.Black.copy(alpha = centerAlpha),
+            1.00f to Color.Black.copy(alpha = flankAlpha),
+            startX = 0f,
+            endX = size.width,
+        )
+    }
     if (useFastRoundRect && isPillOrCircleShape(shape)) {
         val outerRadius = size.minDimension * 0.5f
         val outerCorner = CornerRadius(outerRadius, outerRadius)
         drawRoundRect(
-            color = Color.Black.copy(alpha = darkStrokeAlpha.coerceIn(0f, 1f)),
+            brush = contactBrush,
             cornerRadius = outerCorner,
-            style = Stroke(width = 0.75.dp.toPx()),
+            style = Stroke(width = contactStrokePx),
         )
         if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
             val outerPeak = (topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f)
@@ -581,11 +666,11 @@ fun DrawScope.drawDualContrastGlassContour(
                 outerReflected = outerReflected,
             ) ?: Brush.linearGradient(
                 0.00f to Color.White.copy(alpha = outerPeak),
-                0.38f to Color.White.copy(alpha = outerMid),
-                0.62f to Color.White.copy(alpha = outerMid),
+                0.24f to Color.White.copy(alpha = outerMid),
+                0.76f to Color.White.copy(alpha = outerMid),
                 1.00f to Color.White.copy(alpha = outerReflected),
-                start = Offset.Zero,
-                end = Offset(size.width, size.height),
+                start = Offset(0f, 0f),
+                end = Offset(0f, size.height),
             )
             drawRoundRect(
                 brush = outerBrush,
@@ -608,11 +693,11 @@ fun DrawScope.drawDualContrastGlassContour(
                             innerReflect = innerReflect,
                         ) ?: Brush.linearGradient(
                             0.00f to Color.White.copy(alpha = innerPeak),
-                            0.45f to Color.Transparent,
-                            0.68f to Color.Transparent,
+                            0.30f to Color.Transparent,
+                            0.74f to Color.Transparent,
                             1.00f to Color.White.copy(alpha = innerReflect),
-                            start = Offset.Zero,
-                            end = Offset(size.width, size.height),
+                            start = Offset(0f, 0f),
+                            end = Offset(0f, size.height),
                         )
                         drawRoundRect(
                             brush = innerBrush,
@@ -620,11 +705,20 @@ fun DrawScope.drawDualContrastGlassContour(
                             style = Stroke(width = 0.85.dp.toPx()),
                         )
                     }
-                    val innerDepthAlpha = if (isLightSurface) 0.045f else 0.085f
+                    val topLipBrush = outlineCache?.getInnerTopLipBrush(
+                        heightPx = size.height,
+                        lipAlpha = 0.06f,
+                    ) ?: Brush.verticalGradient(
+                        0.00f to Color.Black.copy(alpha = 0.06f),
+                        0.38f to Color.Transparent,
+                        1.00f to Color.Transparent,
+                        startY = 0f,
+                        endY = size.height,
+                    )
                     drawRoundRect(
-                        color = Color.Black.copy(alpha = innerDepthAlpha),
+                        brush = topLipBrush,
                         cornerRadius = innerCorner,
-                        style = Stroke(width = 0.5.dp.toPx()),
+                        style = Stroke(width = 0.75.dp.toPx()),
                     )
                 }
             }
@@ -637,12 +731,12 @@ fun DrawScope.drawDualContrastGlassContour(
 
     drawOutline(
         outline = outline,
-        color = Color.Black.copy(alpha = darkStrokeAlpha.coerceIn(0f, 1f)),
-        style = Stroke(width = 0.75.dp.toPx()),
+        brush = contactBrush,
+        style = Stroke(width = contactStrokePx),
     )
 
     if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
-        // Outer diagonal Fresnel specular ring (top-left primary arc + bottom-right reflection)
+        // Outer vertical top-down key/fill specular ring (angle = 0 deg)
         val outerPeak = (topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f)
         val outerReflected = (bottomWhiteAlpha * 1.35f + specularLift * 0.65f).coerceIn(0f, 0.50f)
         val outerMid = (outerPeak * 0.16f).coerceIn(0f, 0.14f)
@@ -654,11 +748,11 @@ fun DrawScope.drawDualContrastGlassContour(
             outerReflected = outerReflected,
         ) ?: Brush.linearGradient(
             0.00f to Color.White.copy(alpha = outerPeak),
-            0.38f to Color.White.copy(alpha = outerMid),
-            0.62f to Color.White.copy(alpha = outerMid),
+            0.24f to Color.White.copy(alpha = outerMid),
+            0.76f to Color.White.copy(alpha = outerMid),
             1.00f to Color.White.copy(alpha = outerReflected),
-            start = Offset.Zero,
-            end = Offset(size.width, size.height),
+            start = Offset(0f, 0f),
+            end = Offset(0f, size.height),
         )
         drawOutline(
             outline = outline,
@@ -666,7 +760,7 @@ fun DrawScope.drawDualContrastGlassContour(
             style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
         )
 
-        // Concentric inset curved-lens refraction ring (~2.2dp inside the outer edge)
+        // Concentric inset curved-lens refraction ring + subtle 0.06 inner top depth lip
         val ringInsetPx = 2.2.dp.toPx()
         if (size.minDimension > ringInsetPx * 4f) {
             inset(ringInsetPx) {
@@ -687,11 +781,11 @@ fun DrawScope.drawDualContrastGlassContour(
                         innerReflect = innerReflect,
                     ) ?: Brush.linearGradient(
                         0.00f to Color.White.copy(alpha = innerPeak),
-                        0.45f to Color.Transparent,
-                        0.68f to Color.Transparent,
+                        0.30f to Color.Transparent,
+                        0.74f to Color.Transparent,
                         1.00f to Color.White.copy(alpha = innerReflect),
-                        start = Offset.Zero,
-                        end = Offset(size.width, size.height),
+                        start = Offset(0f, 0f),
+                        end = Offset(0f, size.height),
                     )
                     drawOutline(
                         outline = insetOutline,
@@ -699,11 +793,20 @@ fun DrawScope.drawDualContrastGlassContour(
                         style = Stroke(width = 0.85.dp.toPx()),
                     )
                 }
-                val innerDepthAlpha = if (isLightSurface) 0.045f else 0.085f
+                val topLipBrush = outlineCache?.getInnerTopLipBrush(
+                    heightPx = size.height,
+                    lipAlpha = 0.06f,
+                ) ?: Brush.verticalGradient(
+                    0.00f to Color.Black.copy(alpha = 0.06f),
+                    0.38f to Color.Transparent,
+                    1.00f to Color.Transparent,
+                    startY = 0f,
+                    endY = size.height,
+                )
                 drawOutline(
                     outline = insetOutline,
-                    color = Color.Black.copy(alpha = innerDepthAlpha),
-                    style = Stroke(width = 0.5.dp.toPx()),
+                    brush = topLipBrush,
+                    style = Stroke(width = 0.75.dp.toPx()),
                 )
             }
         }
@@ -711,9 +814,10 @@ fun DrawScope.drawDualContrastGlassContour(
 }
 
 /**
- * Draws the exact same dual-contrast glass contour (0.75dp dark outer stroke + diagonal Fresnel
- * specular ring + 2.2dp inset bevel ring) as [drawDualContrastGlassContour] for an arbitrary
- * animated [rect] and uniform [cornerRadiusPx], scaled cleanly by [alphaMultiplier].
+ * Draws the exact same dual-contrast glass contour (`0.533dp` horizontal-flank dark outer stroke +
+ * vertical top-down key/fill specular ring + `2.2dp` inset bevel ring + `0.06` inner top depth lip)
+ * as [drawDualContrastGlassContour] for an arbitrary animated [rect] and uniform [cornerRadiusPx],
+ * scaled cleanly by [alphaMultiplier].
  *
  * Used by morphing glass containers (such as `:core:miniplayer`'s unified vessel) so their front
  * rim matches resting [liquidGlassSurface] pixel-for-pixel before handoff.
@@ -738,12 +842,20 @@ fun DrawScope.drawDualContrastGlassContourInRect(
         (if (isLightSurface) tuning.contourDarkAlphaLight else tuning.contourDarkAlphaDark) * weight
         ).coerceIn(0f, 1f)
     if (darkStrokeAlpha > 0.001f) {
+        val centerAlpha = (darkStrokeAlpha * if (isLightSurface) 0.72f else 0.24f).coerceIn(0f, 1f)
         drawRoundRect(
-            color = Color.Black.copy(alpha = darkStrokeAlpha),
+            brush = Brush.horizontalGradient(
+                0.00f to Color.Black.copy(alpha = darkStrokeAlpha),
+                0.22f to Color.Black.copy(alpha = centerAlpha),
+                0.78f to Color.Black.copy(alpha = centerAlpha),
+                1.00f to Color.Black.copy(alpha = darkStrokeAlpha),
+                startX = rect.left,
+                endX = rect.right,
+            ),
             topLeft = rect.topLeft,
             size = rect.size,
             cornerRadius = outerCorner,
-            style = Stroke(width = 0.75.dp.toPx()),
+            style = Stroke(width = 0.533.dp.toPx()),
         )
     }
 
@@ -772,11 +884,11 @@ fun DrawScope.drawDualContrastGlassContourInRect(
             drawRoundRect(
                 brush = Brush.linearGradient(
                     0.00f to Color.White.copy(alpha = outerPeak),
-                    0.38f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
-                    0.62f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
+                    0.24f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
+                    0.76f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
                     1.00f to Color.White.copy(alpha = outerReflected),
-                    start = rect.topLeft,
-                    end = rect.bottomRight,
+                    start = Offset(rect.left, rect.top),
+                    end = Offset(rect.left, rect.bottom),
                 ),
                 topLeft = rect.topLeft,
                 size = rect.size,
@@ -795,7 +907,6 @@ fun DrawScope.drawDualContrastGlassContourInRect(
             val innerCorner = CornerRadius(innerR, innerR)
             val insetTopLeft = Offset(insetLeft, insetTop)
             val insetSize = Size(insetW, insetH)
-            val insetBottomRight = Offset(insetLeft + insetW, insetTop + insetH)
 
             val innerPeak = ((topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f) * weight).coerceIn(0f, 1f)
             val innerReflect = ((bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f) * weight).coerceIn(0f, 1f)
@@ -803,11 +914,11 @@ fun DrawScope.drawDualContrastGlassContourInRect(
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         0.00f to Color.White.copy(alpha = innerPeak),
-                        0.45f to Color.Transparent,
-                        0.68f to Color.Transparent,
+                        0.30f to Color.Transparent,
+                        0.74f to Color.Transparent,
                         1.00f to Color.White.copy(alpha = innerReflect),
-                        start = insetTopLeft,
-                        end = insetBottomRight,
+                        start = Offset(insetLeft, insetTop),
+                        end = Offset(insetLeft, insetTop + insetH),
                     ),
                     topLeft = insetTopLeft,
                     size = insetSize,
@@ -815,14 +926,20 @@ fun DrawScope.drawDualContrastGlassContourInRect(
                     style = Stroke(width = 0.85.dp.toPx()),
                 )
             }
-            val innerDepthAlpha = ((if (isLightSurface) 0.045f else 0.085f) * weight).coerceIn(0f, 1f)
-            if (innerDepthAlpha > 0.001f) {
+            val innerLipAlpha = (0.06f * weight).coerceIn(0f, 1f)
+            if (innerLipAlpha > 0.001f) {
                 drawRoundRect(
-                    color = Color.Black.copy(alpha = innerDepthAlpha),
+                    brush = Brush.verticalGradient(
+                        0.00f to Color.Black.copy(alpha = innerLipAlpha),
+                        0.38f to Color.Transparent,
+                        1.00f to Color.Transparent,
+                        startY = insetTop,
+                        endY = insetTop + insetH,
+                    ),
                     topLeft = insetTopLeft,
                     size = insetSize,
                     cornerRadius = innerCorner,
-                    style = Stroke(width = 0.5.dp.toPx()),
+                    style = Stroke(width = 0.75.dp.toPx()),
                 )
             }
         }

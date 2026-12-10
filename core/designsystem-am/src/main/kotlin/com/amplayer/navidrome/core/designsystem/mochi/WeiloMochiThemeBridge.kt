@@ -265,34 +265,53 @@ fun buildWeiloMochiMotionScheme(timeScale: Float): MochiMotionScheme {
 /**
  * Bridges WeiloX's [LiquidGlassTuning] onto Mochi's clean-room Apache-2.0 [MochiGlassTuning].
  *
- * Calibrates thick menu glass (`thickBlurRadius >= 8.dp`, balanced Light/Dark/OLED translucent veil
- * alphas, and crisp elevation shadow) for high legibility over Light, Dark, OLED, and full-bleed
- * artwork backgrounds while explicitly keeping `allowAdaptiveLumaSampling = false` so WeiloX's
- * event-driven zero-scroll-polling `BackdropLuminanceSampler` remains the single polarity pipeline.
+ * Calibrates Glasmio Regular/Thick blur (`5.dp` / `6.dp`), de-fogged API 33+ translucent veil
+ * alphas (`0.04/0.02` Regular, `0.16/0.14` Thick), Glasmio face-matrix transfer (`Light`, `Dark`,
+ * and deeper `OLED_BLACK` black point/roll-off), and `Y +8.dp` elevation shadow while explicitly
+ * keeping `allowAdaptiveLumaSampling = false` so WeiloX's event-driven zero-scroll-polling
+ * `BackdropLuminanceSampler` remains the single polarity pipeline.
  */
-fun buildWeiloMochiGlassTuning(liquidTuning: LiquidGlassTuning): MochiGlassTuning {
+fun buildWeiloMochiGlassTuning(
+    liquidTuning: LiquidGlassTuning,
+    isOled: Boolean = false,
+): MochiGlassTuning {
     val surfaceOptics = liquidTuning.optics.surfaceDefault
     val menuOptics = liquidTuning.optics.contextMenuPanel
     val press = liquidTuning.pressHighlight
-    val calibratedThickBlur = maxOf(menuOptics.blurRadius, surfaceOptics.blurRadius, 8.dp)
+    val calibratedThickBlur = maxOf(menuOptics.blurRadius, surfaceOptics.blurRadius, 6.dp)
     return MochiGlassTuning.Default.copy(
         regularBlurRadius = surfaceOptics.blurRadius,
         thickBlurRadius = calibratedThickBlur,
-        frostedBlurRadius = (surfaceOptics.blurRadius * 2.5f).coerceAtLeast(10.dp),
+        frostedBlurRadius = (surfaceOptics.blurRadius * 2.4f).coerceAtLeast(12.dp),
         refractionHeight = surfaceOptics.refractionHeight,
         refractionAmount = surfaceOptics.refractionAmount,
         depthEffect = surfaceOptics.depthEffect,
         chromaticAberration = surfaceOptics.chromaticAberration,
         vibrancy = surfaceOptics.vibrancy,
         highlightAlpha = 0.30f,
+        highlightAngle = 0f,
         highlightColorAlphaLight = press.backdropHighlightColorAlphaLight,
         highlightColorAlphaDark = press.backdropHighlightColorAlphaDark,
-        shadowRadius = 16.dp,
-        shadowAlphaLight = 0.14f,
-        shadowAlphaDark = 0.28f,
+        shadowRadius = 24.dp,
+        shadowOffsetY = 8.dp,
+        shadowAlphaLight = 0.16f,
+        shadowAlphaDark = 0.22f,
         pressHighlightScale = press.masterBrightnessScale.coerceIn(0f, 1f),
-        thickTintAlphaLight = 0.60f,
-        thickTintAlphaDark = 0.52f,
+        regularTintAlphaLight = 0.04f,
+        regularTintAlphaDark = 0.02f,
+        thickTintAlphaLight = 0.16f,
+        thickTintAlphaDark = 0.14f,
+        frostedTintAlphaLight = 0.64f,
+        frostedTintAlphaDark = 0.54f,
+        faceSaturationLight = 1.20f,
+        faceSaturationDark = if (isOled) 1.28f else 1.30f,
+        faceBlackLight = 0.40f,
+        faceBlackDark = if (isOled) 0.08f else 0.125f,
+        faceWhiteLight = 1.03f,
+        faceWhiteDark = if (isOled) 1.10f else 1.125f,
+        faceWhiteFillLight = 0.20f,
+        faceLumaRollOffDarkRegular = if (isOled) 0.48f else 0.40f,
+        faceLumaRollOffDarkThick = if (isOled) 0.70f else 0.65f,
         allowAdaptiveLumaSampling = false,
     )
 }
@@ -485,8 +504,8 @@ fun WeiloMochiThemeBridge(
     val motionScheme = remember(motionTimeScale) {
         buildWeiloMochiMotionScheme(timeScale = motionTimeScale)
     }
-    val glassTuning = remember(liquidTuning) {
-        buildWeiloMochiGlassTuning(liquidTuning = liquidTuning)
+    val glassTuning = remember(liquidTuning, amColors.isOled) {
+        buildWeiloMochiGlassTuning(liquidTuning = liquidTuning, isOled = amColors.isOled)
     }
     val materials = remember(graphicsTier) {
         iosMaterials(

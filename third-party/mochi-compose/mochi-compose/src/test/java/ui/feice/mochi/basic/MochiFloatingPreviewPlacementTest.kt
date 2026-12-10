@@ -561,4 +561,87 @@ class MochiFloatingPreviewPlacementTest {
             ),
         )
     }
+
+    @Test
+    fun liveArtworkBoundsInOverlay_tracksExactInnerArtworkAcrossFlightAndHandoffCurves() {
+        val insetPx = 12f * density
+        val source = Rect(left = 570f, top = 1900f, right = 1032f, bottom = 2362f)
+        val previewW = 230f * density
+        val target = Rect(left = 342f, top = 480f, right = 342f + previewW, bottom = 480f + previewW + 64f * density)
+        val expectedSettledArtSize = previewW - 2f * insetPx
+
+        // At flight = 0f: inner artwork aligns sub-pixel identically with the original source card
+        val atStart = computeFloatingPreviewLiveArtworkBoundsInOverlay(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 0f,
+            artworkInsetPx = insetPx,
+        )
+        assertEquals(source.left, atStart.left, 0.01f)
+        assertEquals(source.top, atStart.top, 0.01f)
+        assertEquals(source.right, atStart.right, 0.01f)
+        assertEquals(source.top + source.width, atStart.bottom, 0.01f)
+
+        // At flight = 1f (settled floating preview): matches inset square inside target card
+        val atSettled = computeFloatingPreviewLiveArtworkBoundsInOverlay(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 1f,
+            artworkInsetPx = insetPx,
+        )
+        assertEquals(target.left + insetPx, atSettled.left, 0.01f)
+        assertEquals(target.top + insetPx, atSettled.top, 0.01f)
+        assertEquals(target.right - insetPx, atSettled.right, 0.01f)
+        assertEquals(target.top + insetPx + expectedSettledArtSize, atSettled.bottom, 0.01f)
+
+        // At flight = 0.5f (mid-open tap): strictly between start and settled, square aspect preserved
+        val atMid = computeFloatingPreviewLiveArtworkBoundsInOverlay(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 0.5f,
+            artworkInsetPx = insetPx,
+        )
+        assertEquals("Mid-flight artwork stays square", atMid.width, atMid.height, 0.01f)
+        assertTrue(atMid.top < atStart.top && atMid.top > atSettled.top)
+        assertTrue(atMid.width > atStart.width && atMid.width < atSettled.width)
+
+        // Handoff dissolve curves: start at 1f on Frame 0 (zero pop), fade monotonically to 0f,
+        // with preview card chrome vanishing ahead of menu panel by remain <= 0.35f
+        assertEquals(1f, computeFloatingPreviewHandoffMenuAlpha(1f), 1e-4f)
+        assertEquals(0.25f, computeFloatingPreviewHandoffMenuAlpha(0.5f), 1e-4f)
+        assertEquals(0f, computeFloatingPreviewHandoffMenuAlpha(0f), 1e-4f)
+
+        assertEquals(1f, computeFloatingPreviewHandoffChromeAlpha(1f), 1e-4f)
+        val chromeMid = computeFloatingPreviewHandoffChromeAlpha(0.675f)
+        assertTrue("Chrome dissolves smoothly near mid-window", chromeMid in 0.45f..0.55f)
+        assertEquals(0f, computeFloatingPreviewHandoffChromeAlpha(0.35f), 1e-4f)
+        assertEquals(0f, computeFloatingPreviewHandoffChromeAlpha(0f), 1e-4f)
+
+        // Handoff exit immediately releases source visibility alpha to 1f
+        assertEquals(
+            1f,
+            computeFloatingPreviewSourceRevealAlpha(
+                flightProgress = 1f,
+                isClosing = true,
+                previewPlaced = true,
+                isVisible = false,
+                isOverlayMounted = true,
+                isHandoffExit = true,
+            ),
+            1e-4f,
+        )
+
+        // MochiFloatingPreviewSpec forwards live artwork rect and returns handoff boolean
+        var receivedRect: Rect? = null
+        val spec = MochiFloatingPreviewSpec(
+            sourceBoundsInWindow = source,
+            preferredWidthDp = 230.dp,
+            onPreviewClick = { rect ->
+                receivedRect = rect
+                true
+            },
+        )
+        assertEquals(true, spec.onPreviewClick?.invoke(atSettled))
+        assertEquals(atSettled, receivedRect)
+    }
 }

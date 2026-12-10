@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.jelly.JellyTimeScale
 @Immutable
 data class LiquidGlassEnvironment(
     val isDark: Boolean = false,
+    val isOled: Boolean = false,
     val defaultSurfaceTint: Color = Color(0xFFF9F9FB).copy(alpha = 0.76f),
     val defaultBorderHighlight: Color = Color.Black.copy(alpha = 0.08f),
     val defaultBrandAccent: Color = Color(0xFFFA233B),

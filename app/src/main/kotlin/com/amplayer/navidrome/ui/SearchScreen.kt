@@ -733,10 +733,11 @@ private fun SearchActiveContent(
                                                 coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
                                                 sourceArtworkBoundsInRoot = artworkBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                                onPreviewClick = {
+                                                onPreviewClick = { _ ->
                                                     dismissKeyboard()
                                                     onCommitSearch(searchQuery)
                                                     onOpenAlbum(album)
+                                                    false
                                                 },
                                             ),
                                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },

@@ -44,6 +44,7 @@ import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
@@ -73,6 +74,7 @@ import com.amplayer.navidrome.ui.local.LocalTechFilterBar
 import com.amplayer.navidrome.ui.local.LocalTechSongRow
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
@@ -321,7 +323,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                         onOpenAlbum = onOpenAlbum,
                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                         deferColdLoad = isNavTransitioning,
-                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
+                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
                             contextMenu?.showAlbumMenu(
                                 album = album,
                                 anchorYFraction = anchorY,
@@ -332,7 +334,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                     coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
                                     sourceArtworkBoundsInRoot = artworkBounds,
                                     sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
-                                    onPreviewClick = { onOpenAlbum(album) },
+                                    onPreviewClick = openFromPreview,
                                 ),
                                 onAddToPlaylist = playlistActions::addAlbum,
                                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
@@ -365,7 +367,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                         onOpenAlbum = onOpenAlbum,
                         onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                         deferColdLoad = isNavTransitioning,
-                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
+                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
                             contextMenu?.showAlbumMenu(
                                 album = album,
                                 anchorYFraction = anchorY,
@@ -376,7 +378,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                                     coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
                                     sourceArtworkBoundsInRoot = artworkBounds,
                                     sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-                                    onPreviewClick = { onOpenAlbum(album) },
+                                    onPreviewClick = openFromPreview,
                                 ),
                                 onAddToPlaylist = playlistActions::addAlbum,
                                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
@@ -457,7 +459,7 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                     onOpenAlbum = onOpenAlbum,
                     onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                     deferColdLoad = isNavTransitioning,
-                    onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
+                    onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
                         contextMenu?.showAlbumMenu(
                             album = album,
                             anchorYFraction = anchorY,
@@ -468,7 +470,7 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                                 coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
                                 sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-                                onPreviewClick = { onOpenAlbum(album) },
+                                onPreviewClick = openFromPreview,
                             ),
                             onAddToPlaylist = playlistActions::addAlbum,
                             onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
@@ -577,7 +579,7 @@ internal fun LibraryListAlbumRow(
     showDivider: Boolean,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
-    onLongPress: (Float, Rect, Rect, (Album) -> Unit) -> Unit,
+    onLongPress: (Float, Rect, Rect, (Album) -> Unit, (Rect) -> Boolean) -> Unit,
     onMoreClick: (Float, Rect, (Album) -> Unit) -> Unit,
     modifier: Modifier = Modifier,
     deferColdLoad: Boolean = false,
@@ -597,6 +599,22 @@ internal fun LibraryListAlbumRow(
             onOpenAlbum(target)
         }
     }
+    val openAlbumFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
+        val anchor = boundsRef.toAnchor(
+            sourceKey = sourceKey,
+            cornerRadiusDp = AmArtworkRadii.ListThumbDp,
+        )?.withFloatingPreviewOpening(
+            liveArtworkBoundsInRoot = liveArtworkBounds,
+            cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+        )
+        if (onOpenAlbumWithAnchor != null && anchor != null) {
+            onOpenAlbumWithAnchor(album, anchor)
+            true
+        } else {
+            onOpenAlbum(album)
+            false
+        }
+    }
     val subtitle = remember(album.displayArtist, album.year, album.songCount) {
         formatLibraryListAlbumSubtitle(album)
     }
@@ -610,7 +628,7 @@ internal fun LibraryListAlbumRow(
                     onTap = { openAlbumTile(album) },
                     onOpenMenu = { anchorY, anchorBounds ->
                         val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
-                        onLongPress(anchorY, anchorBounds, artworkBounds, openAlbumTile)
+                        onLongPress(anchorY, anchorBounds, artworkBounds, openAlbumTile, openAlbumFromPreview)
                     },
                 )
                 .padding(vertical = 4.dp),
@@ -678,7 +696,7 @@ internal fun LibraryGridAlbumCard(
     sourceKey: String,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)?,
-    onLongPress: (Float, Rect, Rect, (Album) -> Unit) -> Unit,
+    onLongPress: (Float, Rect, Rect, (Album) -> Unit, (Rect) -> Boolean) -> Unit,
     modifier: Modifier = Modifier,
     deferColdLoad: Boolean = false,
 ) {
@@ -695,6 +713,22 @@ internal fun LibraryGridAlbumCard(
             onOpenAlbum(target)
         }
     }
+    val openAlbumFromPreview: (Rect) -> Boolean = { liveArtworkBounds ->
+        val anchor = boundsRef.toAnchor(
+            sourceKey = sourceKey,
+            cornerRadiusDp = AmArtworkRadii.GridCardDp,
+        )?.withFloatingPreviewOpening(
+            liveArtworkBoundsInRoot = liveArtworkBounds,
+            cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+        )
+        if (onOpenAlbumWithAnchor != null && anchor != null) {
+            onOpenAlbumWithAnchor(album, anchor)
+            true
+        } else {
+            onOpenAlbum(album)
+            false
+        }
+    }
     Column(
         modifier = modifier
             .testTag("library_album_card_${album.id}")
@@ -703,7 +737,7 @@ internal fun LibraryGridAlbumCard(
                 onOpenMenu = { anchorY, anchorBounds ->
                     val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
                         ?: Rect(anchorBounds.left, anchorBounds.top, anchorBounds.right, anchorBounds.top + anchorBounds.width)
-                    onLongPress(anchorY, anchorBounds, artworkBounds, openAlbumTile)
+                    onLongPress(anchorY, anchorBounds, artworkBounds, openAlbumTile, openAlbumFromPreview)
                 },
             ),
         verticalArrangement = Arrangement.spacedBy(6.dp),

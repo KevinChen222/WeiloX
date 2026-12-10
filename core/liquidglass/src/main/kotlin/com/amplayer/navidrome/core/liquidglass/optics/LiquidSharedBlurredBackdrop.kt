@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import kotlin.math.abs
 import kotlin.math.ceil
 import kotlin.math.roundToInt
@@ -62,6 +63,18 @@ internal class SharedBackdropCapsuleSlot {
     var refrAmtSigned: Float = 0f
     var depthEffect: Float = 0f
     var applyVibrancy: Float = 0f
+    var outerRefrH: Float = 0f
+    var outerRefrAmt: Float = 0f
+    var outerOpacity: Float = 0f
+    var outerBandPx: Float = 1f
+    var faceSat: Float = 1.20f
+    var faceBlack: Float = 0.40f
+    var faceWhite: Float = 1.03f
+    var faceRollOff: Float = 0f
+    var faceFillR: Float = 1f
+    var faceFillG: Float = 1f
+    var faceFillB: Float = 1f
+    var faceFillA: Float = 0.20f
 }
 
 /**
@@ -140,6 +153,11 @@ class SharedBlurredBackdrop internal constructor() {
         refrAmtSigned: Float,
         depthEffect: Float,
         applyVibrancy: Float,
+        outerRefrH: Float = 0f,
+        outerRefrAmt: Float = 0f,
+        outerOpacity: Float = 0f,
+        outerBandPx: Float = 1f,
+        faceRecipe: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe.LightRegular,
     ): Boolean {
         if (
             !multiCapsuleShaderAvailable ||
@@ -184,6 +202,7 @@ class SharedBlurredBackdrop internal constructor() {
         }
 
         val slot = slots[targetIdx]
+        val effectiveApplyFace = if (applyVibrancy > 0.5f && faceRecipe.enabled) 1f else 0f
         val changed = !slot.active ||
             slot.owner !== owner ||
             quantizeQuarterPx(slot.rectLeft) != quantizeQuarterPx(rectLeft) ||
@@ -197,7 +216,19 @@ class SharedBlurredBackdrop internal constructor() {
             quantizeQuarterPx(slot.refrH) != quantizeQuarterPx(refrH) ||
             quantizeQuarterPx(slot.refrAmtSigned) != quantizeQuarterPx(refrAmtSigned) ||
             slot.depthEffect != depthEffect ||
-            slot.applyVibrancy != applyVibrancy
+            slot.applyVibrancy != effectiveApplyFace ||
+            quantizeQuarterPx(slot.outerRefrH) != quantizeQuarterPx(outerRefrH) ||
+            quantizeQuarterPx(slot.outerRefrAmt) != quantizeQuarterPx(outerRefrAmt) ||
+            quantizeRecipeUnit(slot.outerOpacity) != quantizeRecipeUnit(outerOpacity) ||
+            quantizeQuarterPx(slot.outerBandPx) != quantizeQuarterPx(outerBandPx) ||
+            quantizeRecipeUnit(slot.faceSat) != quantizeRecipeUnit(faceRecipe.saturation) ||
+            quantizeRecipeUnit(slot.faceBlack) != quantizeRecipeUnit(faceRecipe.black) ||
+            quantizeRecipeUnit(slot.faceWhite) != quantizeRecipeUnit(faceRecipe.white) ||
+            quantizeRecipeUnit(slot.faceRollOff) != quantizeRecipeUnit(faceRecipe.lumaRollOff) ||
+            quantizeRecipeUnit(slot.faceFillR) != quantizeRecipeUnit(faceRecipe.faceFillRed) ||
+            quantizeRecipeUnit(slot.faceFillG) != quantizeRecipeUnit(faceRecipe.faceFillGreen) ||
+            quantizeRecipeUnit(slot.faceFillB) != quantizeRecipeUnit(faceRecipe.faceFillBlue) ||
+            quantizeRecipeUnit(slot.faceFillA) != quantizeRecipeUnit(faceRecipe.faceFillAlpha)
 
         slot.owner = owner
         slot.active = true
@@ -212,7 +243,19 @@ class SharedBlurredBackdrop internal constructor() {
         slot.refrH = refrH
         slot.refrAmtSigned = refrAmtSigned
         slot.depthEffect = depthEffect
-        slot.applyVibrancy = applyVibrancy
+        slot.applyVibrancy = effectiveApplyFace
+        slot.outerRefrH = outerRefrH
+        slot.outerRefrAmt = outerRefrAmt
+        slot.outerOpacity = outerOpacity
+        slot.outerBandPx = outerBandPx.coerceAtLeast(0.5f)
+        slot.faceSat = faceRecipe.saturation
+        slot.faceBlack = faceRecipe.black
+        slot.faceWhite = faceRecipe.white
+        slot.faceRollOff = faceRecipe.lumaRollOff
+        slot.faceFillR = faceRecipe.faceFillRed
+        slot.faceFillG = faceRecipe.faceFillGreen
+        slot.faceFillB = faceRecipe.faceFillBlue
+        slot.faceFillA = faceRecipe.faceFillAlpha
 
         if (changed) {
             onSlotsChanged?.invoke()
@@ -244,6 +287,8 @@ class SharedBlurredBackdrop internal constructor() {
 }
 
 private fun quantizeQuarterPx(value: Float): Int = (value * 4f).roundToInt()
+
+private fun quantizeRecipeUnit(value: Float): Int = (value * 200f).roundToInt()
 
 val LocalSharedBlurredBackdrop: ProvidableCompositionLocal<SharedBlurredBackdrop?> =
     staticCompositionLocalOf { null }
@@ -430,8 +475,8 @@ private class SharedBlurredBackdropNode(
     private var multiLensShader: RuntimeShader? = null
     private var cachedComposedEffect: RenderEffect? = null
     private var cachedEffectValid: Boolean = false
-    private val slotEffectKeyBuf: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 12)
-    private val cachedSlotEffectKey: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 12)
+    private val slotEffectKeyBuf: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 24)
+    private val cachedSlotEffectKey: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 24)
 
     private val slotsChangedCallback: () -> Unit = {
         syncMultiCapsuleEffectAndRebake()
@@ -754,6 +799,18 @@ private class SharedBlurredBackdropNode(
                 slotEffectKeyBuf[k++] = quantizeQuarterPx(s.refrAmtSigned)
                 slotEffectKeyBuf[k++] = if (s.depthEffect > 0.5f) 1 else 0
                 slotEffectKeyBuf[k++] = if (s.applyVibrancy > 0.5f) 1 else 0
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.outerRefrH)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.outerRefrAmt)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.outerOpacity)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.outerBandPx)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceSat)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceBlack)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceWhite)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceRollOff)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceFillR)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceFillG)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceFillB)
+                slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceFillA)
             }
         }
         slotEffectKeyBuf[countSlotIdx] = activeCount
@@ -823,21 +880,33 @@ private class SharedBlurredBackdropNode(
                 shader.setFloatUniform("uRect0", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
                 shader.setFloatUniform("uRadii0", slot.c0, slot.c1, slot.c2, slot.c3)
                 shader.setFloatUniform("uParams0", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+                shader.setFloatUniform("uOuter0", slot.outerRefrH, slot.outerRefrAmt, slot.outerOpacity, slot.outerBandPx)
+                shader.setFloatUniform("uFace0", slot.faceSat, slot.faceBlack, slot.faceWhite, slot.faceRollOff)
+                shader.setFloatUniform("uFaceFill0", slot.faceFillR, slot.faceFillG, slot.faceFillB, slot.faceFillA)
             }
             1 -> {
                 shader.setFloatUniform("uRect1", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
                 shader.setFloatUniform("uRadii1", slot.c0, slot.c1, slot.c2, slot.c3)
                 shader.setFloatUniform("uParams1", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+                shader.setFloatUniform("uOuter1", slot.outerRefrH, slot.outerRefrAmt, slot.outerOpacity, slot.outerBandPx)
+                shader.setFloatUniform("uFace1", slot.faceSat, slot.faceBlack, slot.faceWhite, slot.faceRollOff)
+                shader.setFloatUniform("uFaceFill1", slot.faceFillR, slot.faceFillG, slot.faceFillB, slot.faceFillA)
             }
             2 -> {
                 shader.setFloatUniform("uRect2", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
                 shader.setFloatUniform("uRadii2", slot.c0, slot.c1, slot.c2, slot.c3)
                 shader.setFloatUniform("uParams2", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+                shader.setFloatUniform("uOuter2", slot.outerRefrH, slot.outerRefrAmt, slot.outerOpacity, slot.outerBandPx)
+                shader.setFloatUniform("uFace2", slot.faceSat, slot.faceBlack, slot.faceWhite, slot.faceRollOff)
+                shader.setFloatUniform("uFaceFill2", slot.faceFillR, slot.faceFillG, slot.faceFillB, slot.faceFillA)
             }
             3 -> {
                 shader.setFloatUniform("uRect3", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
                 shader.setFloatUniform("uRadii3", slot.c0, slot.c1, slot.c2, slot.c3)
                 shader.setFloatUniform("uParams3", slot.refrH, slot.refrAmtSigned, slot.depthEffect, slot.applyVibrancy)
+                shader.setFloatUniform("uOuter3", slot.outerRefrH, slot.outerRefrAmt, slot.outerOpacity, slot.outerBandPx)
+                shader.setFloatUniform("uFace3", slot.faceSat, slot.faceBlack, slot.faceWhite, slot.faceRollOff)
+                shader.setFloatUniform("uFaceFill3", slot.faceFillR, slot.faceFillG, slot.faceFillB, slot.faceFillA)
             }
         }
     }
@@ -848,31 +917,44 @@ private class SharedBlurredBackdropNode(
                 shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uRadii0", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uParams0", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uOuter0", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace0", 1f, 0f, 1f, 0f)
+                shader.setFloatUniform("uFaceFill0", 0f, 0f, 0f, 0f)
             }
             1 -> {
                 shader.setFloatUniform("uRect1", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uRadii1", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uParams1", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uOuter1", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace1", 1f, 0f, 1f, 0f)
+                shader.setFloatUniform("uFaceFill1", 0f, 0f, 0f, 0f)
             }
             2 -> {
                 shader.setFloatUniform("uRect2", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uRadii2", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uParams2", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uOuter2", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace2", 1f, 0f, 1f, 0f)
+                shader.setFloatUniform("uFaceFill2", 0f, 0f, 0f, 0f)
             }
             3 -> {
                 shader.setFloatUniform("uRect3", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uRadii3", 0f, 0f, 0f, 0f)
                 shader.setFloatUniform("uParams3", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uOuter3", 0f, 0f, 0f, 1f)
+                shader.setFloatUniform("uFace3", 1f, 0f, 1f, 0f)
+                shader.setFloatUniform("uFaceFill3", 0f, 0f, 0f, 0f)
             }
         }
     }
 }
 
 /**
- * Single-pass multi-capsule AGSL refraction + Rec.709 `1.5x` vibrancy shader executed directly
- * inside [SharedBlurredBackdropNode]'s single shared `0.5x` offscreen layer. Evaluates up to 4
- * disjoint rounded-rect capsules (with a `2px` bilinear boundary apron) so every dock capsule
- * blits directly from the baked `VkImage` with zero per-capsule offscreen layers.
+ * Single-pass multi-capsule AGSL dual-ray refraction + Glasmio face transfer (`lumaRollOff` with
+ * chroma compensation + level/saturation matrix + white frost mix) executed directly inside
+ * [SharedBlurredBackdropNode]'s single shared `0.5x` offscreen layer. Evaluates up to 4 disjoint
+ * rounded-rect capsules (with a `2px` bilinear boundary apron) so every dock capsule blits
+ * directly from the baked `VkImage` with zero per-capsule offscreen layers.
  */
 internal const val LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL: String = """
 uniform shader content;
@@ -880,15 +962,27 @@ uniform float uCount;
 uniform float4 uRect0;
 uniform float4 uRadii0;
 uniform float4 uParams0;
+uniform float4 uOuter0;
+uniform float4 uFace0;
+uniform float4 uFaceFill0;
 uniform float4 uRect1;
 uniform float4 uRadii1;
 uniform float4 uParams1;
+uniform float4 uOuter1;
+uniform float4 uFace1;
+uniform float4 uFaceFill1;
 uniform float4 uRect2;
 uniform float4 uRadii2;
 uniform float4 uParams2;
+uniform float4 uOuter2;
+uniform float4 uFace2;
+uniform float4 uFaceFill2;
 uniform float4 uRect3;
 uniform float4 uRadii3;
 uniform float4 uParams3;
+uniform float4 uOuter3;
+uniform float4 uFace3;
+uniform float4 uFaceFill3;
 
 float sdRoundedRect(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
@@ -912,7 +1006,30 @@ bool inExpandedRect(float2 coord, float4 rect) {
         coord.y >= rect.y - 2.0 && coord.y <= rect.y + rect.w + 2.0;
 }
 
-half4 evalCapsule(float2 coord, float4 rect, float4 radii, float4 params) {
+half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
+    float a = max(float(sampled.a), 0.0001);
+    float3 c = float3(sampled.rgb) / a;
+    float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    if (faceParams.w > 0.0001) {
+        float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0);
+        c = mix(float3(Y * gain), c * gain, 1.0 + 0.3 * (1.0 - gain));
+        Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    }
+    c = (Y * (faceParams.z - faceParams.y) + faceParams.y) + (c - float3(Y)) * faceParams.x;
+    c = mix(c, faceFill.rgb, faceFill.a);
+    c = clamp(c, float3(0.0), float3(1.0));
+    return half4(half3(c * float(sampled.a)), sampled.a);
+}
+
+half4 evalCapsule(
+    float2 coord,
+    float4 rect,
+    float4 radii,
+    float4 params,
+    float4 outerLens,
+    float4 faceParams,
+    float4 faceFill
+) {
     float2 local = coord - rect.xy;
     float2 halfSize = rect.zw * 0.5;
     float2 centered = local - halfSize;
@@ -922,38 +1039,55 @@ half4 evalCapsule(float2 coord, float4 rect, float4 radii, float4 params) {
     r = min(r, min(halfSize.x, halfSize.y));
     float sd = sdRoundedRect(centered, halfSize, r);
     float2 sampleCoord = coord;
+    float2 grad = float2(0.0);
+    bool hasGrad = false;
     if (params.x > 0.5 && abs(params.y) > 0.5 && sd < 0.0 && -sd < params.x) {
         float h = max(params.x, 1.0);
         float circleH = h + sd;
         float d = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (h * h)))) * params.y;
-        float2 g = gradSdRoundedRect(centered, halfSize, r);
+        grad = gradSdRoundedRect(centered, halfSize, r);
+        hasGrad = true;
         float cLen = length(centered);
         float2 depthDir = cLen > 0.0001 ? (centered / cLen) : float2(0.0);
-        float2 dir = g + params.z * depthDir;
+        float2 dir = grad + params.z * depthDir;
         float dirLen = length(dir);
         float2 unitDir = dirLen > 0.0001 ? (dir / dirLen) : float2(0.0);
         sampleCoord = coord + d * unitDir;
     }
     half4 sampled = content.eval(sampleCoord);
+    float outerBand = max(outerLens.w, 0.5);
+    if (outerLens.z > 0.001 && outerLens.x > 0.5 && outerLens.y > 0.5 && sd < 0.0 && sd > -outerBand) {
+        float ow = outerLens.z * clamp((sd + outerBand) / outerBand, 0.0, 1.0);
+        if (ow > 0.001) {
+            if (!hasGrad) {
+                grad = gradSdRoundedRect(centered, halfSize, r);
+            }
+            float ou = clamp(-sd / max(outerLens.x, 1.0), 0.0, 1.0);
+            float od = outerLens.y * (1.0 - clamp(sqrt(ou * (2.0 - ou)), 0.0, 1.0));
+            float gLen = length(grad);
+            float2 oUnit = gLen > 0.0001 ? (grad / gLen) : float2(0.0);
+            half4 outerSample = content.eval(coord + od * oUnit);
+            sampled = mix(sampled, outerSample, half(ow));
+        }
+    }
     if (params.w > 0.5) {
-        half luma = dot(sampled.rgb, half3(0.213, 0.715, 0.072));
-        sampled.rgb = clamp(mix(half3(luma), sampled.rgb, 1.5), half3(0.0), half3(sampled.a));
+        sampled = applyGlasmioFace(sampled, faceParams, faceFill);
     }
     return sampled;
 }
 
 half4 main(float2 coord) {
     if (uCount > 0.5 && inExpandedRect(coord, uRect0)) {
-        return evalCapsule(coord, uRect0, uRadii0, uParams0);
+        return evalCapsule(coord, uRect0, uRadii0, uParams0, uOuter0, uFace0, uFaceFill0);
     }
     if (uCount > 1.5 && inExpandedRect(coord, uRect1)) {
-        return evalCapsule(coord, uRect1, uRadii1, uParams1);
+        return evalCapsule(coord, uRect1, uRadii1, uParams1, uOuter1, uFace1, uFaceFill1);
     }
     if (uCount > 2.5 && inExpandedRect(coord, uRect2)) {
-        return evalCapsule(coord, uRect2, uRadii2, uParams2);
+        return evalCapsule(coord, uRect2, uRadii2, uParams2, uOuter2, uFace2, uFaceFill2);
     }
     if (uCount > 3.5 && inExpandedRect(coord, uRect3)) {
-        return evalCapsule(coord, uRect3, uRadii3, uParams3);
+        return evalCapsule(coord, uRect3, uRadii3, uParams3, uOuter3, uFace3, uFaceFill3);
     }
     return half4(0.0);
 }

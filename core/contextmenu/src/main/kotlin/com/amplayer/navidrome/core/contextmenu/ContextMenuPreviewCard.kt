@@ -22,10 +22,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.ContentScale
@@ -56,7 +60,6 @@ internal const val AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP: Float = 64f
 internal const val AM_CONTEXT_MENU_PREVIEW_TEST_TAG: String = "am_context_menu_album_preview"
 
 private const val PREVIEW_CARD_CORNER_DP: Float = 20f
-private const val PREVIEW_ARTWORK_CORNER_DP: Float = 10f
 private val PreviewCardDarkSurface = Color(0xFF1C1C1E)
 private val PreviewCardOledSurface = Color(0xFF16161A)
 private val PreviewCardLightSurface = Color(0xFFFFFFFF)
@@ -97,6 +100,8 @@ internal fun ContextMenuAlbumPreviewCard(
     previewProgress: () -> Float,
     modifier: Modifier = Modifier,
     useDarkCards: Boolean = AmTheme.colors.isDark,
+    chromeDissolveAlpha: () -> Float = { 1f },
+    isArtworkHandedOff: () -> Boolean = { false },
 ) {
     val context = LocalContext.current
     val amColors = AmTheme.colors
@@ -174,14 +179,43 @@ internal fun ContextMenuAlbumPreviewCard(
                     width = (size.width - strokePx).coerceAtLeast(0f),
                     height = (size.height - strokePx).coerceAtLeast(0f),
                 )
-                onDrawWithContent {
-                    val chromeAlpha = computePreviewCardChromeAlpha(previewProgress())
-                    if (chromeAlpha > 0.004f) {
-                        drawRoundRect(
-                            color = cardSurfaceColor,
-                            cornerRadius = outerCorner,
-                            alpha = chromeAlpha,
+                val artInsetPx = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp.toPx()
+                val localArtSize = (size.width - 2f * artInsetPx).coerceAtLeast(0f)
+                val artCornerPx = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP.dp.toPx()
+                    .coerceIn(0f, localArtSize * 0.5f)
+                val artworkHolePath = Path().apply {
+                    if (localArtSize > 0.5f) {
+                        addRoundRect(
+                            RoundRect(
+                                left = artInsetPx,
+                                top = artInsetPx,
+                                right = artInsetPx + localArtSize,
+                                bottom = artInsetPx + localArtSize,
+                                cornerRadius = CornerRadius(artCornerPx, artCornerPx),
+                            ),
                         )
+                    }
+                }
+                onDrawWithContent {
+                    val dissolve = chromeDissolveAlpha().coerceIn(0f, 1f)
+                    val handedOff = isArtworkHandedOff()
+                    val chromeAlpha = computePreviewCardChromeAlpha(previewProgress()) * dissolve
+                    if (chromeAlpha > 0.004f) {
+                        if (handedOff && localArtSize > 0.5f) {
+                            clipPath(artworkHolePath, clipOp = ClipOp.Difference) {
+                                drawRoundRect(
+                                    color = cardSurfaceColor,
+                                    cornerRadius = outerCorner,
+                                    alpha = chromeAlpha,
+                                )
+                            }
+                        } else {
+                            drawRoundRect(
+                                color = cardSurfaceColor,
+                                cornerRadius = outerCorner,
+                                alpha = chromeAlpha,
+                            )
+                        }
                     }
                     drawContent()
                     if (chromeAlpha > 0.004f) {
@@ -207,10 +241,13 @@ internal fun ContextMenuAlbumPreviewCard(
                 .fillMaxWidth()
                 .aspectRatio(1f)
                 .graphicsLayer {
+                    val handedOff = isArtworkHandedOff()
+                    val dissolve = chromeDissolveAlpha().coerceIn(0f, 1f)
                     val p = previewProgress().coerceIn(0f, 1f)
-                    val radiusDp = lerp(sourceRadiusCompensatedDp, PREVIEW_ARTWORK_CORNER_DP, p)
+                    val radiusDp = lerp(sourceRadiusCompensatedDp, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP, p)
                     shape = artworkShapeCache.get(radiusDp)
                     clip = true
+                    alpha = if (handedOff) 0f else dissolve
                 }
                 .background(palette.artworkPlaceholder)
                 .drawWithCache {
@@ -225,7 +262,7 @@ internal fun ContextMenuAlbumPreviewCard(
                     onDrawWithContent {
                         drawContent()
                         val p = previewProgress().coerceIn(0f, 1f)
-                        val radiusDp = lerp(sourceRadiusCompensatedDp, PREVIEW_ARTWORK_CORNER_DP, p)
+                        val radiusDp = lerp(sourceRadiusCompensatedDp, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP, p)
                         val radiusPx = (radiusDp.dp.toPx() - halfStroke).coerceIn(0f, size.minDimension * 0.5f)
                         drawRoundRect(
                             color = palette.artworkBorder,
@@ -270,7 +307,7 @@ internal fun ContextMenuAlbumPreviewCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    alpha = computePreviewCardFooterAlpha(previewProgress())
+                    alpha = computePreviewCardFooterAlpha(previewProgress()) * chromeDissolveAlpha().coerceIn(0f, 1f)
                 }
                 .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 12.dp),
         ) {

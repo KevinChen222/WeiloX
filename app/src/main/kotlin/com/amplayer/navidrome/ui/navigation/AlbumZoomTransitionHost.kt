@@ -74,6 +74,7 @@ import coil3.compose.asPainter
 import coil3.compose.rememberAsyncImagePainter
 import coil3.memory.MemoryCache
 import coil3.toBitmap
+import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuPreviewScrimAlpha
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
@@ -384,6 +385,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         controller.hostOriginInRoot = hostOriginInRoot
         controller.screenCornerRadiusPx = screenCornerRadiusPx
         controller.heroVisibleTopBoundaryPx = heroVisibleTopBoundaryPx
+        controller.densityPxPerDp = density.density
     }
 
     // Default hero rect matches AlbumDetailScreen's centered 67.7%-width cover (240..304dp) at
@@ -472,23 +474,40 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val measuredHeroRect = controller.heroArtworkBoundsInRoot?.takeIf { !it.isEmpty }
             ?: defaultHeroRect
 
+        val resolvedOpeningScrimAlpha = anchor.openingScrimAlpha
+            ?: resolveAmContextMenuPreviewScrimAlpha(colors.isDark)
+
         fun currentFrame(): JellyZoomFrame {
             // Read live unclipped & visible anchor bounds inside draw/layer phase for
             // zero-recomposition tracking while the underlying list scrolls during open/close.
-            val liveAnchorBounds = controller.resolvedAnchorBoundsInRoot(anchor)
+            val useOpeningOrigin = controller.isOpeningFromFloatingPreview
+            val liveAnchorBounds = if (useOpeningOrigin) {
+                anchor.openingBoundsInRoot ?: controller.resolvedAnchorBoundsInRoot(anchor)
+            } else {
+                controller.resolvedAnchorBoundsInRoot(anchor)
+            }
             val liveSourceRect = Rect(
                 left = liveAnchorBounds.left - hostOriginInRoot.x,
                 top = liveAnchorBounds.top - hostOriginInRoot.y,
                 right = liveAnchorBounds.right - hostOriginInRoot.x,
                 bottom = liveAnchorBounds.bottom - hostOriginInRoot.y,
             )
-            val liveSourceVisibleRect = controller.resolvedAnchorVisibleBoundsInRoot(anchor)?.let { visible ->
-                Rect(
-                    left = visible.left - hostOriginInRoot.x,
-                    top = visible.top - hostOriginInRoot.y,
-                    right = visible.right - hostOriginInRoot.x,
-                    bottom = visible.bottom - hostOriginInRoot.y,
-                )
+            val liveSourceVisibleRect = if (useOpeningOrigin) {
+                null
+            } else {
+                controller.resolvedAnchorVisibleBoundsInRoot(anchor)?.let { visible ->
+                    Rect(
+                        left = visible.left - hostOriginInRoot.x,
+                        top = visible.top - hostOriginInRoot.y,
+                        right = visible.right - hostOriginInRoot.x,
+                        bottom = visible.bottom - hostOriginInRoot.y,
+                    )
+                }
+            }
+            val effectiveSourceCornerDp = if (useOpeningOrigin) {
+                anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp
+            } else {
+                anchor.cornerRadiusDp
             }
             return frameMemo.getOrCompute(
                 p = controller.progress,
@@ -512,7 +531,7 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     sourceArtworkRect = liveSourceRect,
                     fullViewportRect = fullRect,
                     targetHeroArtworkRect = measuredHeroRect,
-                    sourceCornerDp = anchor.cornerRadiusDp,
+                    sourceCornerDp = effectiveSourceCornerDp,
                     screenCornerRadiusPx = screenCornerRadiusPx,
                     densityPxPerDp = density.density,
                     settledHandoffLatched = controller.settledHandoffLatched,
@@ -533,11 +552,13 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     fullRect = fullRect,
                     closingOriginRect = controller.closingOriginRect,
                     closingOriginCornerPx = controller.closingOriginCornerPx,
-                    sourceCornerDp = anchor.cornerRadiusDp,
+                    sourceCornerDp = effectiveSourceCornerDp,
                     targetHeroCornerDp = JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP,
                     densityPxPerDp = density.density,
                     settledHandoffLatched = controller.settledHandoffLatched,
                     isHandingOffToNavPush = controller.isHandingOffToNavPush,
+                    isOpeningFromFloatingPreview = useOpeningOrigin,
+                    openingScrimAlpha = resolvedOpeningScrimAlpha,
                 )
             }
         }

@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -181,23 +182,26 @@ internal fun NowPlayingMediaInfoDialog(
                     ) {
                         if (mediaInfo.isAtmos) {
                             Image(
-                                painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
-                                contentDescription = null,
+                                painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
+                                contentDescription = badgeLabel.text,
                                 colorFilter = ColorFilter.tint(badgeTint),
-                                modifier = Modifier.size(width = 13.5.dp, height = 9.6.dp),
+                                modifier = Modifier
+                                    .size(width = 92.dp, height = 13.dp)
+                                    .offset(y = 1.dp),
+                            )
+                        } else {
+                            BasicText(
+                                text = badgeLabel,
+                                style = AmTheme.typography.badgeMicro.copy(
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    lineHeight = 14.sp,
+                                    color = badgeTint,
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
-                        BasicText(
-                            text = badgeLabel,
-                            style = AmTheme.typography.badgeMicro.copy(
-                                fontSize = if (mediaInfo.isAtmos) 12.sp else 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                lineHeight = 14.sp,
-                                color = badgeTint,
-                            ),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
                     }
 
                     MochiListStatusChip(

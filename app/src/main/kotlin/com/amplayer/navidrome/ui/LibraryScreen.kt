@@ -658,7 +658,7 @@ fun LibraryRootScreen(
                                 sourceKey = "library_root_recent_${left.id}",
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
                                     contextMenu?.showAlbumMenu(
                                         album = left,
                                         anchorYFraction = anchorY,
@@ -669,7 +669,7 @@ fun LibraryRootScreen(
                                             coverRequest = SubsonicCoverRequest.from(left, CoverArtTier.GRID_400),
                                             sourceArtworkBoundsInRoot = artworkBounds,
                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-                                            onPreviewClick = { onOpenAlbum(left) },
+                                            onPreviewClick = openFromPreview,
                                         ),
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
@@ -690,7 +690,7 @@ fun LibraryRootScreen(
                                 sourceKey = "library_root_recent_${right.id}",
                                 onOpenAlbum = onOpenAlbum,
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail ->
+                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
                                     contextMenu?.showAlbumMenu(
                                         album = right,
                                         anchorYFraction = anchorY,
@@ -701,7 +701,7 @@ fun LibraryRootScreen(
                                             coverRequest = SubsonicCoverRequest.from(right, CoverArtTier.GRID_400),
                                             sourceArtworkBoundsInRoot = artworkBounds,
                                             sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
-                                            onPreviewClick = { onOpenAlbum(right) },
+                                            onPreviewClick = openFromPreview,
                                         ),
                                         onAddToPlaylist = playlistActions::addAlbum,
                                         onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },

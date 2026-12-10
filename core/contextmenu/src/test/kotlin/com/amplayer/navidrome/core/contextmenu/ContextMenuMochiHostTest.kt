@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.contextmenu
 
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
@@ -411,5 +412,36 @@ class ContextMenuMochiHostTest {
                 triggerHidden = true,
             ),
         )
+    }
+
+    @Test
+    fun convertWindowRectToRootAndPreviewScrimAlphaSupportZoomHandoff() {
+        val inWindow = Rect(left = 120f, top = 460f, right = 720f, bottom = 1060f)
+        val offset = Offset(x = 0f, y = 96f)
+        val inRoot = convertWindowRectToRoot(rectInWindow = inWindow, rootToWindowOffset = offset)
+        assertEquals(Rect(left = 120f, top = 364f, right = 720f, bottom = 964f), inRoot)
+
+        // Non-finite offset degrades safely without producing NaN coordinates
+        val fallback = convertWindowRectToRoot(rectInWindow = inWindow, rootToWindowOffset = Offset(Float.NaN, Float.POSITIVE_INFINITY))
+        assertEquals(inWindow, fallback)
+
+        // Preview scrim alpha helper matches placement spec exactly for Frame-0 scrim handoff
+        assertEquals(0.46f, resolveAmContextMenuPreviewScrimAlpha(isDarkSurface = true), 1e-4f)
+        assertEquals(0.36f, resolveAmContextMenuPreviewScrimAlpha(isDarkSurface = false), 1e-4f)
+
+        // Preview click callback receives live artwork rect and reports zoom-handoff boolean
+        var capturedBounds: Rect? = null
+        val preview = AmContextMenuAlbumPreview(
+            title = "OK Computer",
+            subtitle = "Radiohead",
+            coverRequest = null,
+            onPreviewClick = { liveRect ->
+                capturedBounds = liveRect
+                true
+            },
+        )
+        assertEquals(AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP, preview.sourceCornerRadiusDp, 1e-4f)
+        assertEquals(true, preview.onPreviewClick?.invoke(inRoot))
+        assertEquals(inRoot, capturedBounds)
     }
 }

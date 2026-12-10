@@ -98,6 +98,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
+import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
@@ -132,6 +133,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
+import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -243,14 +245,14 @@ fun ListenNowScreen(
     val contextMenu = LocalAmContextMenuState.current
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
-    val openAlbumMenu: (Album, Float, Rect, Rect, CoverArtTier, Float) -> Unit = remember(
+    val openAlbumMenu: (Album, Float, Rect, Rect, CoverArtTier, Float, (Rect) -> Boolean) -> Unit = remember(
         contextMenu,
         onPlayAlbumQuick,
         onOpenAlbum,
         playlistActions,
         songActions,
     ) {
-        { album, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp ->
+        { album, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, onPreviewClick ->
             contextMenu?.showAlbumMenu(
                 album = album,
                 anchorYFraction = anchorY,
@@ -261,7 +263,7 @@ fun ListenNowScreen(
                     coverRequest = SubsonicCoverRequest.from(album, coverArtTier),
                     sourceArtworkBoundsInRoot = artworkBounds,
                     sourceCornerRadiusDp = sourceCornerRadiusDp,
-                    onPreviewClick = { onOpenAlbum(album) },
+                    onPreviewClick = onPreviewClick,
                 ),
                 onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
@@ -272,8 +274,8 @@ fun ListenNowScreen(
             )
         }
     }
-    val openCarouselAlbumMenu: (Album, Float, Rect, Rect) -> Unit = remember(openAlbumMenu) {
-        { album, anchorY, anchorBounds, artworkBounds ->
+    val openCarouselAlbumMenu: (Album, Float, Rect, Rect, (Rect) -> Boolean) -> Unit = remember(openAlbumMenu) {
+        { album, anchorY, anchorBounds, artworkBounds, onPreviewClick ->
             openAlbumMenu(
                 album,
                 anchorY,
@@ -281,6 +283,7 @@ fun ListenNowScreen(
                 artworkBounds,
                 CoverArtTier.GRID_400,
                 AmArtworkRadii.GridCardDp,
+                onPreviewClick,
             )
         }
     }
@@ -602,7 +605,15 @@ fun ListenNowScreen(
                                 val onHeroPlay = remember(album, onPlayAlbumQuick) {
                                     { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) }
                                 }
-                                val onHeroLongPress = remember(album, openAlbumMenu, boundsRef) {
+                                val onHeroLongPress = remember(
+                                    album,
+                                    sourceKey,
+                                    editorialOverlay,
+                                    openAlbumMenu,
+                                    boundsRef,
+                                    onOpenAlbumWithAnchor,
+                                    onOpenAlbum,
+                                ) {
                                     { anchorY: Float, anchorBounds: Rect ->
                                         val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
                                         openAlbumMenu(
@@ -612,6 +623,23 @@ fun ListenNowScreen(
                                             artworkBounds,
                                             CoverArtTier.DETAIL_640,
                                             AmArtworkRadii.HeroCardDp,
+                                            { liveArtworkBounds ->
+                                                val anchor = boundsRef.toAnchor(
+                                                    sourceKey = sourceKey,
+                                                    cornerRadiusDp = AmArtworkRadii.HeroCardDp,
+                                                    editorialOverlay = editorialOverlay,
+                                                )?.withFloatingPreviewOpening(
+                                                    liveArtworkBoundsInRoot = liveArtworkBounds,
+                                                    cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+                                                )
+                                                if (onOpenAlbumWithAnchor != null && anchor != null) {
+                                                    onOpenAlbumWithAnchor(album, anchor)
+                                                    true
+                                                } else {
+                                                    onOpenAlbum(album)
+                                                    false
+                                                }
+                                            },
                                         )
                                     }
                                 }
@@ -1463,7 +1491,7 @@ private fun AlbumHorizontalCarousel(
     rowState: LazyListState,
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
-    onAlbumLongPress: (Album, Float, Rect, Rect) -> Unit,
+    onAlbumLongPress: (Album, Float, Rect, Rect, (Rect) -> Boolean) -> Unit,
 ) {
     val colors = AmTheme.colors
     val typography = AmTheme.typography
@@ -1534,7 +1562,14 @@ private fun AlbumHorizontalCarousel(
                         }
                     }
                 }
-                val onOpenCardMenu = remember(album, onAlbumLongPress, boundsRef) {
+                val onOpenCardMenu = remember(
+                    album,
+                    sourceKey,
+                    onAlbumLongPress,
+                    boundsRef,
+                    onOpenAlbumWithAnchor,
+                    onOpenAlbum,
+                ) {
                     { anchorY: Float, anchorBounds: Rect ->
                         val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
                             ?: Rect(
@@ -1543,7 +1578,22 @@ private fun AlbumHorizontalCarousel(
                                 anchorBounds.right,
                                 anchorBounds.top + anchorBounds.width,
                             )
-                        onAlbumLongPress(album, anchorY, anchorBounds, artworkBounds)
+                        onAlbumLongPress(album, anchorY, anchorBounds, artworkBounds) { liveArtworkBounds ->
+                            val anchor = boundsRef.toAnchor(
+                                sourceKey = sourceKey,
+                                cornerRadiusDp = AmArtworkRadii.GridCardDp,
+                            )?.withFloatingPreviewOpening(
+                                liveArtworkBoundsInRoot = liveArtworkBounds,
+                                cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+                            )
+                            if (onOpenAlbumWithAnchor != null && anchor != null) {
+                                onOpenAlbumWithAnchor(album, anchor)
+                                true
+                            } else {
+                                onOpenAlbum(album)
+                                false
+                            }
+                        }
                     }
                 }
                 Column(

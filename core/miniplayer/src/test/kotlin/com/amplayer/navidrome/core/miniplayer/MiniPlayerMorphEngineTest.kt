@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
 import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
+import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
 import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
@@ -696,7 +697,7 @@ class MiniPlayerMorphEngineTest {
                     dynamicRole = null,
                 )
                 val expectedFallbackAlpha = expectedAppearance.tintColor.alpha
-                    .coerceAtMost(if (isDark) 0.42f else 0.36f)
+                    .coerceAtMost(resolveStaticFallbackGlassMaxAlpha(isDark = isDark))
                 assertEquals(
                     expectedAppearance.tintColor.copy(alpha = expectedFallbackAlpha),
                     resolved.fallbackFill,
@@ -1355,10 +1356,10 @@ class MiniPlayerMorphEngineTest {
         )
 
         // 2. Shared p = 0f handoff parity (MiniPlayerBar vs UnifiedMiniPlayerHost) across palettes,
-        //    darkness values, and API 29-32 static fallback cap (0.36 light / 0.42 dark)
+        //    darkness values, and API 29-32 static fallback cap (0.64 light / 0.54 dark)
         for (isDark in listOf(false, true)) {
             val colors = if (isDark) AmDarkColors else AmLightColors
-            val maxStaticAlpha = if (isDark) 0.42f else 0.36f
+            val maxStaticAlpha = resolveStaticFallbackGlassMaxAlpha(isDark = isDark)
             for (palette in listOf(null, samplePalette)) {
                 for (darkness in listOf(null, 0f, 0.35f, 0.75f, 1f, Float.NaN)) {
                     val barTokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(

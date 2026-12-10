@@ -83,6 +83,7 @@ import ui.feice.mochi.basic.MochiAlign
 import ui.feice.mochi.basic.MochiAnchoredMenuController
 import ui.feice.mochi.basic.MochiAnchoredMenuItem
 import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
+import ui.feice.mochi.basic.MochiFloatingPreviewRenderState
 import ui.feice.mochi.basic.MochiFloatingPreviewSpec
 import ui.feice.mochi.basic.MochiOpenMode
 import ui.feice.mochi.basic.MochiPreviewOcclusionSpec
@@ -105,6 +106,26 @@ private const val AM_CONTEXT_MENU_PREVIEW_HERO_MAX_WIDTH_DP: Float = 272f
 private const val AM_CONTEXT_MENU_PREVIEW_WIDE_ROW_ASPECT_RATIO: Float = 0.6f
 private const val AM_CONTEXT_MENU_PREVIEW_DARK_SCRIM_ALPHA: Float = 0.46f
 private const val AM_CONTEXT_MENU_PREVIEW_LIGHT_SCRIM_ALPHA: Float = 0.36f
+
+/**
+ * Returns the exact dim scrim alpha used behind an album floating preview menu so a destination
+ * zoom transition can take over the scrim on Frame 0 with zero brightness flash.
+ */
+fun resolveAmContextMenuPreviewScrimAlpha(isDarkSurface: Boolean): Float =
+    if (isDarkSurface) AM_CONTEXT_MENU_PREVIEW_DARK_SCRIM_ALPHA else AM_CONTEXT_MENU_PREVIEW_LIGHT_SCRIM_ALPHA
+
+/**
+ * Converts an Android Window-space [Rect] back into Compose root-space coordinates using the
+ * host's `rootToWindowOffset = positionInWindow() - positionInRoot()`.
+ */
+internal fun convertWindowRectToRoot(
+    rectInWindow: Rect,
+    rootToWindowOffset: Offset,
+): Rect {
+    val dx = if (rootToWindowOffset.x.isFinite()) rootToWindowOffset.x else 0f
+    val dy = if (rootToWindowOffset.y.isFinite()) rootToWindowOffset.y else 0f
+    return rectInWindow.translate(-dx, -dy)
+}
 
 internal fun resolveShouldHideContextMenuSource(
     isOverlayMounted: Boolean,
@@ -197,13 +218,7 @@ internal fun resolveAmMochiMenuPlacementSpec(
     val hideTriggerSource = request?.hideTriggerSource != false
     val shouldHideTriggerSource = (hasAlbumPreview || openMode == MochiOpenMode.Cover) && hideTriggerSource
     val scrimColor = if (hasAlbumPreview) {
-        Color.Black.copy(
-            alpha = if (isDarkSurface) {
-                AM_CONTEXT_MENU_PREVIEW_DARK_SCRIM_ALPHA
-            } else {
-                AM_CONTEXT_MENU_PREVIEW_LIGHT_SCRIM_ALPHA
-            },
-        )
+        Color.Black.copy(alpha = resolveAmContextMenuPreviewScrimAlpha(isDarkSurface))
     } else {
         Color.Transparent
     }
@@ -348,6 +363,13 @@ fun AmContextMenuHost(
             isDarkSurface = useDarkCards,
         )
     }
+    val currentHaptics by rememberUpdatedState(haptics)
+    val currentActive by rememberUpdatedState(active)
+    val currentPlacementSpec by rememberUpdatedState(placementSpec)
+    val currentVisible by rememberUpdatedState(isVisible)
+    val currentAnchorInWindow by rememberUpdatedState(activeAnchorInWindow)
+    val currentRootToWindow by rememberUpdatedState(rootToWindowOffset)
+
     val floatingPreviewSpec = remember(
         activeAlbumPreview,
         previewSourceBoundsInWindow,
@@ -361,6 +383,7 @@ fun AmContextMenuHost(
             val occlusionSpec = previewChromeOccluders?.snapshotOcclusionSpec(
                 windowWidthPx = if (hostWidthPx > 0f) hostWidthPx else Float.POSITIVE_INFINITY,
             ) ?: MochiPreviewOcclusionSpec()
+            val previewClickCallback = activeAlbumPreview.onPreviewClick
             MochiFloatingPreviewSpec(
                 sourceBoundsInWindow = previewSourceBoundsInWindow,
                 preferredWidthDp = resolvePreferredPreviewWidthDp(
@@ -370,17 +393,18 @@ fun AmContextMenuHost(
                 footerHeightDp = AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP.dp,
                 artworkInsetDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
                 occlusion = occlusionSpec,
-                onPreviewClick = activeAlbumPreview.onPreviewClick,
+                onPreviewClick = previewClickCallback?.let { callback ->
+                    { liveArtworkBoundsInWindow: Rect ->
+                        val liveArtworkBoundsInRoot = convertWindowRectToRoot(
+                            rectInWindow = liveArtworkBoundsInWindow,
+                            rootToWindowOffset = currentRootToWindow,
+                        )
+                        callback(liveArtworkBoundsInRoot)
+                    }
+                },
             )
         }
     }
-
-    val currentHaptics by rememberUpdatedState(haptics)
-    val currentActive by rememberUpdatedState(active)
-    val currentPlacementSpec by rememberUpdatedState(placementSpec)
-    val currentVisible by rememberUpdatedState(isVisible)
-    val currentAnchorInWindow by rememberUpdatedState(activeAnchorInWindow)
-    val currentRootToWindow by rememberUpdatedState(rootToWindowOffset)
 
     DisposableEffect(state, dragSession) {
         onDispose {
@@ -578,14 +602,16 @@ fun AmContextMenuHost(
         null
     }
 
-    val floatingPreviewSlot: (@Composable (previewProgress: () -> Float, targetWidthDp: Dp) -> Unit)? =
+    val floatingPreviewSlot: (@Composable (previewState: MochiFloatingPreviewRenderState, targetWidthDp: Dp) -> Unit)? =
         if (activeAlbumPreview != null && floatingPreviewSpec != null) {
-            { progressProvider, targetWidthDp ->
+            { previewState, targetWidthDp ->
                 ContextMenuAlbumPreviewCard(
                     preview = activeAlbumPreview,
                     targetWidthDp = targetWidthDp,
-                    previewProgress = progressProvider,
+                    previewProgress = { previewState.flightProgress },
                     useDarkCards = useDarkCards,
+                    chromeDissolveAlpha = { previewState.chromeDissolveAlpha },
+                    isArtworkHandedOff = { previewState.isArtworkHandedOff },
                 )
             }
         } else {

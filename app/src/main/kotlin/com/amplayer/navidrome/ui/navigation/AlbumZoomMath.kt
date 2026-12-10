@@ -316,6 +316,24 @@ internal fun computeZoomSourceTopChromeAlpha(
 }
 
 /**
+ * Blends the backdrop scrim alpha seamlessly when launching an album zoom directly from a lifted
+ * floating preview card whose context menu dimmed the background at [openingScrimAlpha]:
+ * - At `progress = 0f` (Frame 0 handoff): matches [openingScrimAlpha] 1:1 with zero brightness flash.
+ * - Across `progress = 0f -> 1f`: smoothly transitions into [baseScrimAlpha].
+ */
+internal fun computePreviewOpeningScrimAlpha(
+    progress: Float,
+    openingScrimAlpha: Float,
+    baseScrimAlpha: Float,
+): Float {
+    val safeStart = if (openingScrimAlpha.isFinite()) openingScrimAlpha.coerceIn(0f, 1f) else 0f
+    val safeBase = if (baseScrimAlpha.isFinite()) baseScrimAlpha.coerceIn(0f, 1f) else 0f
+    if (safeStart <= 0f) return safeBase
+    val p = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    return lerp(safeStart, safeBase, JellyPhysics.smoothstep(p)).coerceIn(0f, 1f)
+}
+
+/**
  * Refines [JellyZoomFrame] in `:app` for seamless portrait-card (`HeroAlbumCard`) drag-dismiss
  * aspect interpolation, tight backing-shell collapse, smooth top-bar/content fades, and
  * synchronized editorial/blur overlay crossfades without altering `:core:jelly`.
@@ -335,6 +353,8 @@ internal fun refineZoomFrameForHost(
     densityPxPerDp: Float,
     settledHandoffLatched: Boolean,
     isHandingOffToNavPush: Boolean,
+    isOpeningFromFloatingPreview: Boolean = false,
+    openingScrimAlpha: Float = 0f,
 ): JellyZoomFrame {
     val p = if (rawProgress.isFinite()) rawProgress.coerceIn(0f, 1f) else 0f
     val dp = densityPxPerDp.coerceAtLeast(1f)
@@ -351,18 +371,32 @@ internal fun refineZoomFrameForHost(
         isHandingOffToNavPush = isHandingOffToNavPush,
         baseDetailAlpha = baseFrame.detailContentAlpha,
     )
-    val refinedSourceOverlayAlpha = computeHeroSourceOverlayAlpha(
-        phase = phase,
-        progress = p,
-        settledHandoffLatched = settledHandoffLatched,
-        sharedArtworkAlpha = baseFrame.sharedArtworkAlpha,
-        baseSourceOverlayAlpha = baseFrame.sourceOverlayAlpha,
-    )
+    val refinedSourceOverlayAlpha = if (isOpeningFromFloatingPreview) {
+        0f
+    } else {
+        computeHeroSourceOverlayAlpha(
+            phase = phase,
+            progress = p,
+            settledHandoffLatched = settledHandoffLatched,
+            sharedArtworkAlpha = baseFrame.sharedArtworkAlpha,
+            baseSourceOverlayAlpha = baseFrame.sourceOverlayAlpha,
+        )
+    }
+    val refinedBackdropScrimAlpha = if (isOpeningFromFloatingPreview) {
+        computePreviewOpeningScrimAlpha(
+            progress = p,
+            openingScrimAlpha = openingScrimAlpha,
+            baseScrimAlpha = baseFrame.backdropScrimAlpha,
+        )
+    } else {
+        baseFrame.backdropScrimAlpha
+    }
 
     if (phase != JellyZoomPhase.CLOSING || closingOriginRect == null || closingOriginRect.isEmpty) {
         return baseFrame.copy(
             topChromeAlpha = refinedTopChrome,
             detailContentAlpha = refinedDetailAlpha,
+            backdropScrimAlpha = refinedBackdropScrimAlpha,
             sourceOverlayAlpha = refinedSourceOverlayAlpha,
         )
     }

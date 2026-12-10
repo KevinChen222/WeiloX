@@ -485,7 +485,21 @@ class MotionAndLiquidGlassPolishTest {
             palette = null,
         )
         assertTrue("Immersive palette must infuse warm hue into dock glass tint", warmDarkDock.red > neutralDarkDock.red + 0.05f)
-        assertTrue("Neutral light MiniPlayer tint stays airy translucent", neutralLightMini.alpha in 0.42f..0.54f)
+        assertTrue("Neutral light MiniPlayer live veil stays de-fogged in [0.06, 0.10]", neutralLightMini.alpha in 0.06f..0.10f)
+        val staticLightMini = resolveDockGlassTint(
+            colors = AmLightColors,
+            engine = ResolvedGlassEngine.FEATHER_STATIC,
+            isMiniPlayer = true,
+            palette = null,
+        )
+        val staticDarkMini = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.FEATHER_STATIC,
+            isMiniPlayer = true,
+            palette = null,
+        )
+        assertEquals(0.64f, staticLightMini.alpha, 0.005f)
+        assertEquals(0.54f, staticDarkMini.alpha, 0.005f)
 
         // Bottom tab bar sympathy cushion is silent at >= 0f and cushions gently at < 0f
         val restCushion = computeTabBarSympathyCushion(0f)

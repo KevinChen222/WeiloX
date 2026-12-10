@@ -5,6 +5,7 @@ import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 
 /**
  * Centralized optical, highlight, and touch-physics tuning parameters for `:core:liquidglass`.
@@ -105,7 +106,178 @@ data class LiquidPressHighlightTuning(
 }
 
 /**
- * Optical blur and edge refraction parameters for a Liquid Glass surface role.
+ * Surface face color transfer recipe evaluated in gamma-encoded sRGB on top of the refracted
+ * backdrop (`pre-face lumaRollOff + chroma comp -> level/saturation remap -> faceFill mix`).
+ */
+@Immutable
+data class LiquidGlassFaceRecipe(
+    val saturation: Float = 1.20f,
+    val black: Float = 0.40f,
+    val white: Float = 1.03f,
+    val faceFillRed: Float = 1f,
+    val faceFillGreen: Float = 1f,
+    val faceFillBlue: Float = 1f,
+    val faceFillAlpha: Float = 0.20f,
+    val lumaRollOff: Float = 0f,
+    val enabled: Boolean = true,
+) {
+    /** Quantized cache key used by shader and RenderEffect caches to avoid redundant rebuilds. */
+    fun quantizedHashKey(): Int {
+        if (!enabled) return 0
+        var h = 17
+        h = 31 * h + (saturation * 100f).roundToInt()
+        h = 31 * h + (black * 200f).roundToInt()
+        h = 31 * h + (white * 200f).roundToInt()
+        h = 31 * h + (faceFillRed * 100f).roundToInt()
+        h = 31 * h + (faceFillGreen * 100f).roundToInt()
+        h = 31 * h + (faceFillBlue * 100f).roundToInt()
+        h = 31 * h + (faceFillAlpha * 200f).roundToInt()
+        h = 31 * h + (lumaRollOff * 200f).roundToInt()
+        return if (h == 0) 1 else h
+    }
+
+    companion object {
+        /** Light-mode Regular glass face: bright lift (`black=0.40, white=1.03`), subtle white frost (`0.20`). */
+        val LightRegular: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.20f,
+            black = 0.40f,
+            white = 1.03f,
+            faceFillRed = 1f,
+            faceFillGreen = 1f,
+            faceFillBlue = 1f,
+            faceFillAlpha = 0.20f,
+            lumaRollOff = 0.0f,
+        )
+
+        /** Dark-mode Small capsule face (`minDim <= 128dp`): `rollOff=0.40` protects white foreground legibility. */
+        val DarkSmall: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.30f,
+            black = 0.125f,
+            white = 1.125f,
+            faceFillRed = 1f,
+            faceFillGreen = 1f,
+            faceFillBlue = 1f,
+            faceFillAlpha = 0.0f,
+            lumaRollOff = 0.40f,
+        )
+
+        /** OLED Dark Small capsule face: deeper black point (`0.08`) and roll-off (`0.48`) preserving `#000000` depth. */
+        val OledDarkSmall: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.28f,
+            black = 0.08f,
+            white = 1.10f,
+            faceFillRed = 1f,
+            faceFillGreen = 1f,
+            faceFillBlue = 1f,
+            faceFillAlpha = 0.0f,
+            lumaRollOff = 0.48f,
+        )
+
+        /** Dark-mode Medium/Large panel face (`minDim > 128dp` menus/sheets): stronger `rollOff=0.65`. */
+        val DarkLarge: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.30f,
+            black = 0.125f,
+            white = 1.125f,
+            faceFillRed = 1f,
+            faceFillGreen = 1f,
+            faceFillBlue = 1f,
+            faceFillAlpha = 0.0f,
+            lumaRollOff = 0.65f,
+        )
+
+        /** OLED Dark Large panel face: deeper black point (`0.08`) and `rollOff=0.70`. */
+        val OledDarkLarge: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.28f,
+            black = 0.08f,
+            white = 1.10f,
+            faceFillRed = 1f,
+            faceFillGreen = 1f,
+            faceFillBlue = 1f,
+            faceFillAlpha = 0.0f,
+            lumaRollOff = 0.70f,
+        )
+
+        /** Clear optical glass (on-artwork buttons / active lifted lenses): minimal color shift, zero roll-off. */
+        val Clear: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.06f,
+            black = 0.125f,
+            white = 1.08f,
+            faceFillRed = 1f,
+            faceFillGreen = 1f,
+            faceFillBlue = 1f,
+            faceFillAlpha = 0.0f,
+            lumaRollOff = 0.0f,
+        )
+
+        /** Identity/disabled face recipe that passes refracted backdrop pixels through unmodified. */
+        val Disabled: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.0f,
+            black = 0.0f,
+            white = 1.0f,
+            faceFillRed = 0f,
+            faceFillGreen = 0f,
+            faceFillBlue = 0f,
+            faceFillAlpha = 0f,
+            lumaRollOff = 0f,
+            enabled = false,
+        )
+
+        /** Threshold separating Small capsules from Medium/Large glass panels (`128.dp`). */
+        const val LARGE_FACE_MIN_DIM_DP: Float = 128f
+
+        /**
+         * Linearly interpolates between [light] (`darkFraction = 0f`) and [dark] (`darkFraction = 1f`)
+         * for smooth adaptive Light <-> Dark transitions driven by behind-dock luminance.
+         */
+        fun lerp(
+            light: LiquidGlassFaceRecipe,
+            dark: LiquidGlassFaceRecipe,
+            darkFraction: Float,
+        ): LiquidGlassFaceRecipe {
+            val t = if (darkFraction.isFinite()) darkFraction.coerceIn(0f, 1f) else 0f
+            if (t <= 0.0001f) return light
+            if (t >= 0.9999f) return dark
+            return LiquidGlassFaceRecipe(
+                saturation = light.saturation + (dark.saturation - light.saturation) * t,
+                black = light.black + (dark.black - light.black) * t,
+                white = light.white + (dark.white - light.white) * t,
+                faceFillRed = light.faceFillRed + (dark.faceFillRed - light.faceFillRed) * t,
+                faceFillGreen = light.faceFillGreen + (dark.faceFillGreen - light.faceFillGreen) * t,
+                faceFillBlue = light.faceFillBlue + (dark.faceFillBlue - light.faceFillBlue) * t,
+                faceFillAlpha = light.faceFillAlpha + (dark.faceFillAlpha - light.faceFillAlpha) * t,
+                lumaRollOff = light.lumaRollOff + (dark.lumaRollOff - light.lumaRollOff) * t,
+                enabled = light.enabled || dark.enabled,
+            )
+        }
+
+        /**
+         * Resolves the calibrated [LiquidGlassFaceRecipe] for polarity, OLED mode, surface size,
+         * Clear style, and optional continuous [darkFraction] override.
+         */
+        fun resolve(
+            isDark: Boolean,
+            isOled: Boolean = false,
+            isLarge: Boolean = false,
+            isClear: Boolean = false,
+            darkFraction: Float? = null,
+        ): LiquidGlassFaceRecipe {
+            if (isClear) return Clear
+            val darkPreset = when {
+                isLarge && isOled -> OledDarkLarge
+                isLarge -> DarkLarge
+                isOled -> OledDarkSmall
+                else -> DarkSmall
+            }
+            if (darkFraction != null && darkFraction.isFinite()) {
+                return lerp(LightRegular, darkPreset, darkFraction)
+            }
+            return if (isDark) darkPreset else LightRegular
+        }
+    }
+}
+
+/**
+ * Optical blur and dual-ray edge refraction parameters for a Liquid Glass surface role.
  */
 @Immutable
 data class LiquidOpticsSpec(
@@ -115,6 +287,9 @@ data class LiquidOpticsSpec(
     val depthEffect: Boolean = true,
     val chromaticAberration: Boolean = false,
     val vibrancy: Boolean = true,
+    val outerRefractionHeight: Dp = 16.dp,
+    val outerRefractionAmount: Dp = 16.dp,
+    val outerRefractionOpacity: Float = 0.60f,
 )
 
 /**
@@ -124,41 +299,62 @@ data class LiquidOpticsSpec(
 data class LiquidOpticsPresets(
     val surfaceDefault: LiquidOpticsSpec = LiquidOpticsSpec(
         blurRadius = UNIFIED_BLUR_RADIUS,
-        refractionHeight = 10.dp,
-        refractionAmount = 20.dp,
+        refractionHeight = 12.dp,
+        refractionAmount = 24.dp,
+        outerRefractionHeight = 16.dp,
+        outerRefractionAmount = 16.dp,
+        outerRefractionOpacity = 0.60f,
     ),
     val buttonDefault: LiquidOpticsSpec = LiquidOpticsSpec(
         blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 12.dp,
         refractionAmount = 24.dp,
+        outerRefractionHeight = 16.dp,
+        outerRefractionAmount = 16.dp,
+        outerRefractionOpacity = 0.60f,
     ),
     val circleButtonDefault: LiquidOpticsSpec = LiquidOpticsSpec(
         blurRadius = UNIFIED_BLUR_RADIUS,
-        refractionHeight = 11.dp,
-        refractionAmount = 22.dp,
+        refractionHeight = 12.dp,
+        refractionAmount = 24.dp,
+        outerRefractionHeight = 16.dp,
+        outerRefractionAmount = 16.dp,
+        outerRefractionOpacity = 0.60f,
     ),
     val onArtworkButton: LiquidOpticsSpec = LiquidOpticsSpec(
-        blurRadius = UNIFIED_BLUR_RADIUS,
-        refractionHeight = 8.dp,
-        refractionAmount = 16.dp,
+        blurRadius = 2.dp,
+        refractionHeight = 12.dp,
+        refractionAmount = 24.dp,
+        outerRefractionHeight = 0.dp,
+        outerRefractionAmount = 0.dp,
+        outerRefractionOpacity = 0f,
     ),
     val dockCapsule: LiquidOpticsSpec = LiquidOpticsSpec(
         blurRadius = UNIFIED_BLUR_RADIUS,
-        refractionHeight = 12.dp,
-        refractionAmount = 24.dp,
+        refractionHeight = 14.dp,
+        refractionAmount = 28.dp,
+        outerRefractionHeight = 16.dp,
+        outerRefractionAmount = 16.dp,
+        outerRefractionOpacity = 0.60f,
     ),
     val miniPlayerCapsule: LiquidOpticsSpec = LiquidOpticsSpec(
         blurRadius = UNIFIED_BLUR_RADIUS,
-        refractionHeight = 12.dp,
-        refractionAmount = 24.dp,
+        refractionHeight = 14.dp,
+        refractionAmount = 28.dp,
+        outerRefractionHeight = 16.dp,
+        outerRefractionAmount = 16.dp,
+        outerRefractionOpacity = 0.60f,
     ),
     val contextMenuPanel: LiquidOpticsSpec = LiquidOpticsSpec(
         blurRadius = UNIFIED_BLUR_RADIUS,
-        refractionHeight = 18.dp,
-        refractionAmount = 34.dp,
+        refractionHeight = 20.dp,
+        refractionAmount = 48.dp,
         depthEffect = true,
         chromaticAberration = false,
         vibrancy = true,
+        outerRefractionHeight = 16.dp,
+        outerRefractionAmount = 16.dp,
+        outerRefractionOpacity = 0.60f,
     ),
     val pinnedTopBar: LiquidOpticsSpec = LiquidOpticsSpec(
         blurRadius = UNIFIED_BLUR_RADIUS,
@@ -167,6 +363,9 @@ data class LiquidOpticsPresets(
         depthEffect = false,
         chromaticAberration = false,
         vibrancy = true,
+        outerRefractionHeight = 0.dp,
+        outerRefractionAmount = 0.dp,
+        outerRefractionOpacity = 0f,
     ),
     val buttonPressRefractionHeightBoost: Float = 0.38f,
     val buttonPressRefractionAmountBoost: Float = 0.62f,
@@ -183,7 +382,7 @@ data class LiquidOpticsPresets(
     val gateDockRestingLens: Boolean = true,
 ) {
     companion object {
-        val UNIFIED_BLUR_RADIUS: Dp = 4.dp
+        val UNIFIED_BLUR_RADIUS: Dp = 5.dp
         val Default: LiquidOpticsPresets = LiquidOpticsPresets()
     }
 }

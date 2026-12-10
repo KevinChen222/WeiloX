@@ -682,7 +682,7 @@ fun computeArtworkDropShadowParams(
  * C1 smoothstep and caps peak playing opacity at `0.22f` so the halo settles well before the
  * `0.990f` hero artwork reveal with zero ring pop.
  */
-internal fun computeAmbientShadowAlpha(
+fun computeAmbientShadowAlpha(
     breathFraction: Float,
     expandProgress: Float,
 ): Float {

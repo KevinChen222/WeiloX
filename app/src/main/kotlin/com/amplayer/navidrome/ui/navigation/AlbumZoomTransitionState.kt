@@ -61,6 +61,12 @@ internal class AlbumZoomSourceTopChromeState(
  * partially off-screen cards keep their true aspect ratio during open/close. [visibleBoundsInRoot]
  * records the ancestor-clipped visible slice (`coords.boundsInRoot()`) so interior scroll-container
  * clips (e.g. a grid below a pinned top bar) hand off cleanly without flicker.
+ *
+ * When launched from a lifted long-press floating preview card, [openingBoundsInRoot],
+ * [openingCornerRadiusDp], and [openingScrimAlpha] override ONLY the initial `OPENING` flight
+ * origin and backdrop scrim handoff while preserving [sourceKey], [boundsInRoot], [cornerRadiusDp],
+ * [visibleBoundsInRoot], and [editorialOverlay] so pressing Back or dragging down returns smoothly
+ * all the way to the original grid/list/hero album card.
  */
 @Immutable
 data class AlbumZoomAnchor(
@@ -70,7 +76,36 @@ data class AlbumZoomAnchor(
     val visibleBoundsInRoot: Rect? = null,
     val editorialOverlay: AlbumZoomEditorialOverlay? = null,
     val topChromeKey: AlbumZoomTopChromeKey? = null,
+    val openingBoundsInRoot: Rect? = null,
+    val openingCornerRadiusDp: Float? = null,
+    val openingScrimAlpha: Float? = null,
 )
+
+/**
+ * Attaches a lifted floating-preview artwork origin to this source-card [AlbumZoomAnchor] so
+ * opening blooms directly from [liveArtworkBoundsInRoot] while closing returns cleanly to the
+ * underlying source card.
+ */
+fun AlbumZoomAnchor.withFloatingPreviewOpening(
+    liveArtworkBoundsInRoot: Rect,
+    cornerRadiusDp: Float = 10f,
+    scrimAlpha: Float? = null,
+): AlbumZoomAnchor {
+    if (
+        liveArtworkBoundsInRoot.isEmpty ||
+        !liveArtworkBoundsInRoot.left.isFinite() ||
+        !liveArtworkBoundsInRoot.top.isFinite() ||
+        !liveArtworkBoundsInRoot.right.isFinite() ||
+        !liveArtworkBoundsInRoot.bottom.isFinite()
+    ) {
+        return this
+    }
+    return copy(
+        openingBoundsInRoot = liveArtworkBoundsInRoot,
+        openingCornerRadiusDp = if (cornerRadiusDp.isFinite()) cornerRadiusDp.coerceAtLeast(0f) else this.cornerRadiusDp,
+        openingScrimAlpha = scrimAlpha?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
+    )
+}
 
 /**
  * Zero-recomposition ref holder for a single album card's root-space artwork bounds.

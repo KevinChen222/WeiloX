@@ -40,6 +40,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.kyant.capsule.ContinuousCapsule
 
@@ -70,6 +71,9 @@ fun Modifier.liquidGlassSurface(
     outerContactStrokeColorProvider: (() -> Color)? = null,
     layerBlock: (GraphicsLayerScope.() -> Unit)? = null,
     useFastRoundRect: (() -> Boolean)? = null,
+    faceDarkFraction: Float? = null,
+    faceDarkFractionProvider: (() -> Float)? = null,
+    faceRecipeOverride: LiquidGlassFaceRecipe? = null,
 ): Modifier {
     val env = LocalLiquidGlassEnvironment.current
     val tuning = LocalLiquidGlassTuning.current
@@ -113,10 +117,21 @@ fun Modifier.liquidGlassSurface(
         shape = { shape },
         blurEnabled = blurEnabled,
         glassTier = glassTier,
-        effects = { _ ->
+        effects = { size ->
             if (canSampleBackdrop?.invoke() == false) {
                 LiquidBackdropEffects.Disabled
             } else {
+                val isLargeFace = (size.minDimension / density) > LiquidGlassFaceRecipe.LARGE_FACE_MIN_DIM_DP ||
+                    dynamicRole == GlassSurfaceRole.CONTEXT_MENU
+                val isClearFace = dynamicRole == GlassSurfaceRole.ON_ARTWORK_BUTTON
+                val darkFrac = faceDarkFractionProvider?.invoke() ?: faceDarkFraction
+                val resolvedFace = faceRecipeOverride ?: LiquidGlassFaceRecipe.resolve(
+                    isDark = env.isDark,
+                    isOled = env.isOled,
+                    isLarge = isLargeFace,
+                    isClear = isClearFace,
+                    darkFraction = darkFrac,
+                )
                 LiquidBackdropEffects(
                     blurRadiusPx = blurRadius.toPx(),
                     refractionHeightPx = refractionHeight.toPx(),
@@ -124,6 +139,10 @@ fun Modifier.liquidGlassSurface(
                     depthEffect = roleOptics.depthEffect,
                     chromaticAberration = roleOptics.chromaticAberration,
                     applyVibrancy = roleOptics.vibrancy,
+                    outerRefractionHeightPx = roleOptics.outerRefractionHeight.toPx(),
+                    outerRefractionAmountPx = roleOptics.outerRefractionAmount.toPx(),
+                    outerRefractionOpacity = roleOptics.outerRefractionOpacity,
+                    faceRecipe = resolvedFace,
                 )
             }
         },
@@ -154,9 +173,15 @@ fun Modifier.liquidGlassSurface(
             {
                 val fastRoundRect = isPillShape || useFastRoundRect?.invoke() == true
                 if (showBorder && lensShapeSupported) {
+                    val liveDarkFrac = faceDarkFractionProvider?.invoke() ?: faceDarkFraction
+                    val resolvedIsLight = if (liveDarkFrac != null && liveDarkFrac.isFinite()) {
+                        liveDarkFrac < 0.5f
+                    } else {
+                        !env.isDark
+                    }
                     drawDualContrastGlassContour(
                         shape = shape,
-                        isLightSurface = !env.isDark,
+                        isLightSurface = resolvedIsLight,
                         edgeBoost = 0f,
                         tuning = highlightTuning,
                         outlineCache = outlineCache,
@@ -188,7 +213,14 @@ fun Modifier.liquidGlassSurface(
         },
         allowHalfResBackdrop = true,
         fallback = {
-            val resolvedFallbackTint = tintColorProvider?.invoke() ?: appearance.tintColor
+            val resolvedFallbackTint = when {
+                tintColorProvider != null -> tintColorProvider()
+                dynamicRole != null -> DynamicGlassTint.resolveStaticFallbackFill(
+                    isDarkSurface = env.isDark,
+                    isOled = env.isOled,
+                )
+                else -> appearance.tintColor
+            }
             val clearVeil = resolvedFallbackTint.copy(
                 alpha = resolvedFallbackTint.alpha.coerceAtMost(
                     resolveStaticFallbackGlassMaxAlpha(isDark = env.isDark),
@@ -258,39 +290,48 @@ fun Modifier.onArtworkGlassPill(
         .border(width = 0.5.dp, brush = highlightBrush, shape = shape)
 }
 
-const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT: Float = 0.36f
-const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK: Float = 0.42f
+const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT: Float = 0.64f
+const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK: Float = 0.54f
 
 /**
  * Maximum fill opacity applied to clear translucent glass surfaces and buttons on API 29-32 or
- * no-backdrop static fallback so adjacent capsules and circular buttons render with unified
- * translucency.
+ * no-backdrop static fallback (`0.64f` Light / `0.54f` Dark) so adjacent capsules and circular
+ * buttons render with Glasmio-calibrated readability.
  */
 fun resolveStaticFallbackGlassMaxAlpha(isDark: Boolean): Float =
     if (isDark) LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK else LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT
 
 /**
  * Resolves the unified soft outer elevation shadow shared across floating Liquid Glass bottom
- * dock capsules, search capsule, MiniPlayer bar, and adjacent circular buttons.
+ * dock capsules, search capsule, MiniPlayer bar, adjacent circular buttons, and large menu panels.
  *
- * Adapts smoothly via [backdropDarkness] (`0f` over bright/white backgrounds -> `1f` over dark
- * canvases) so floating glass capsules stay cleanly separated over pure-white light surfaces
- * without introducing heavy dark halos in dark mode.
+ * Uses Glasmio's downward physical `offsetY = 8.dp`, calibrating Small capsules (`6–8.dp` radius,
+ * `0.08–0.16f` alpha) vs Large menu surfaces (`24.dp` radius, `0.18f` alpha).
  */
 fun resolveLiquidGlassElevationShadow(
     isDarkSurface: Boolean,
     backdropDarkness: Float? = null,
     elevationScale: Float = 1f,
+    isLargeSurface: Boolean = false,
 ): LiquidBackdropShadow {
     val darkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
         ?: if (isDarkSurface) 1f else 0f
     val scale = if (elevationScale.isFinite()) elevationScale.coerceIn(0f, 2f) else 1f
-    val radiusDp = lerp(12f, 10f, darkness)
-    val shadowAlpha = (lerp(0.12f, 0.20f, darkness) * scale).coerceIn(0f, 0.36f)
+    if (isLargeSurface) {
+        return LiquidBackdropShadow(
+            radius = 24.dp,
+            color = Color.Black.copy(alpha = (0.18f * scale).coerceIn(0f, 0.30f)),
+            alpha = 1f,
+            offsetY = 8.dp,
+        )
+    }
+    val radiusDp = lerp(6f, 8f, darkness)
+    val shadowAlpha = (lerp(0.08f, 0.16f, darkness) * scale).coerceIn(0f, 0.28f)
     return LiquidBackdropShadow(
         radius = radiusDp.dp,
         color = Color.Black.copy(alpha = shadowAlpha),
         alpha = 1f,
+        offsetY = 8.dp,
     )
 }
 

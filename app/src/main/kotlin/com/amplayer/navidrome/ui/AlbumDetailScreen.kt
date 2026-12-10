@@ -159,7 +159,6 @@ import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
 import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
 import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.player.NowPlayingIcons
-import com.amplayer.navidrome.ui.player.buildDolbyAtmosBadgeLabel
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NoOpSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -708,7 +707,6 @@ fun AlbumDetailScreen(
                             val isDolbyAtmosQuality = albumQualityBadge is AudioQualityBadge.DolbyAtmos
                             val isLosslessQuality = albumQualityBadge?.isLossless == true
                             val qualityLabel = AlbumMetadataFormatter.resolveQualityLabel(albumQualityBadge)
-                            val dolbyAtmosLabel = remember { buildDolbyAtmosBadgeLabel() }
                             if (genreLabel != null || yearLabel != null || qualityLabel != null) {
                                 Spacer(modifier = Modifier.height(5.dp))
                                 val metaStyle = AmTheme.typography.caption1.copy(
@@ -759,20 +757,14 @@ fun AlbumDetailScreen(
                                     if (qualityLabel != null) {
                                         when {
                                             isDolbyAtmosQuality -> {
-                                                // Borderless Apple Music-style Dolby Atmos mark.
+                                                // Borderless Apple Music-style Dolby Atmos vector wordmark (`DD Dolby Atmos`).
                                                 Image(
-                                                    painter = rememberVectorPainter(NowPlayingIcons.DolbyDoubleD),
-                                                    contentDescription = null,
+                                                    painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
+                                                    contentDescription = qualityLabel,
                                                     colorFilter = ColorFilter.tint(metaInk),
-                                                    modifier = Modifier.size(width = 14.dp, height = 10.dp),
-                                                )
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text(
-                                                    text = dolbyAtmosLabel,
-                                                    style = metaStyle,
-                                                    color = metaInk,
-                                                    maxLines = 1,
-                                                    softWrap = false,
+                                                    modifier = Modifier
+                                                        .size(width = 92.dp, height = 13.dp)
+                                                        .offset(y = 1.dp),
                                                 )
                                             }
                                             isLosslessQuality -> {
@@ -780,7 +772,7 @@ fun AlbumDetailScreen(
                                                     painter = rememberVectorPainter(NowPlayingIcons.Lossless),
                                                     contentDescription = null,
                                                     colorFilter = ColorFilter.tint(metaInk),
-                                                    modifier = Modifier.size(width = 17.dp, height = 10.dp),
+                                                    modifier = Modifier.size(width = 15.6.dp, height = 10.dp),
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(

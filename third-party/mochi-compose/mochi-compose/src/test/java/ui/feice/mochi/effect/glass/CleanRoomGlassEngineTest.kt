@@ -13,6 +13,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import ui.feice.mochi.effect.glass.engine.GlassDampedSpring
 import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
+import ui.feice.mochi.effect.glass.engine.MOCHI_GLASMIO_FACE_AGSL
 import ui.feice.mochi.effect.glass.engine.outlineReach
 import ui.feice.mochi.effect.glass.engine.shouldUseFrozenGlassCache
 import ui.feice.mochi.theme.MochiGlass
@@ -26,8 +27,31 @@ class CleanRoomGlassEngineTest {
         assertFalse(defaults.allowAdaptiveLumaSampling)
         assertTrue(defaults.vibrancy)
         assertTrue(defaults.depthEffect)
-        assertTrue(defaults.regularBlurRadius > 0.dp)
-        assertTrue(defaults.thickBlurRadius >= defaults.regularBlurRadius)
+        assertEquals(5.dp, defaults.regularBlurRadius)
+        assertEquals(6.dp, defaults.thickBlurRadius)
+        assertEquals(24.dp, defaults.shadowRadius)
+        assertEquals(8.dp, defaults.shadowOffsetY)
+        assertEquals(0f, defaults.highlightAngle, 1e-4f)
+        assertEquals(0.04f, defaults.regularTintAlphaLight, 1e-4f)
+        assertEquals(0.02f, defaults.regularTintAlphaDark, 1e-4f)
+        assertEquals(0.16f, defaults.thickTintAlphaLight, 1e-4f)
+        assertEquals(0.14f, defaults.thickTintAlphaDark, 1e-4f)
+        assertEquals(0.64f, defaults.frostedTintAlphaLight, 1e-4f)
+        assertEquals(0.54f, defaults.frostedTintAlphaDark, 1e-4f)
+        assertEquals(1.20f, defaults.faceSaturationLight, 1e-4f)
+        assertEquals(1.30f, defaults.faceSaturationDark, 1e-4f)
+        assertEquals(0.40f, defaults.faceBlackLight, 1e-4f)
+        assertEquals(0.125f, defaults.faceBlackDark, 1e-4f)
+        assertEquals(1.03f, defaults.faceWhiteLight, 1e-4f)
+        assertEquals(1.125f, defaults.faceWhiteDark, 1e-4f)
+        assertEquals(0.20f, defaults.faceWhiteFillLight, 1e-4f)
+        assertEquals(0.40f, defaults.faceLumaRollOffDarkRegular, 1e-4f)
+        assertEquals(0.65f, defaults.faceLumaRollOffDarkThick, 1e-4f)
+        assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(MOCHI_GLASMIO_FACE_AGSL))
+        assertFalse(Regex("""\b\d+\.\d+h\b""").containsMatchIn(MOCHI_GLASMIO_FACE_AGSL))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("half4 main(float2 coord)"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("uniform float4 uFaceParams"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("uniform float4 uFaceFill"))
     }
 
     @Test

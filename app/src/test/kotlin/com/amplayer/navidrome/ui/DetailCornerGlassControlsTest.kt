@@ -22,7 +22,7 @@ class DetailCornerGlassControlsTest {
         assertEquals(20.dp, DetailCornerChromeMetrics.HorizontalPadding)
         assertEquals(6.dp, DetailCornerChromeMetrics.TopOffset)
         assertEquals(28.dp, DetailCornerChromeMetrics.TopBarCenterOffsetFromStatusBar)
-        assertEquals(4.dp, DetailCornerChromeMetrics.BlurRadius)
+        assertEquals(5.dp, DetailCornerChromeMetrics.BlurRadius)
         assertEquals(
             LiquidOpticsPresets.Default.buttonDefault.blurRadius,
             DetailCornerChromeMetrics.BlurRadius,

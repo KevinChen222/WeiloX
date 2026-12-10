@@ -49,9 +49,9 @@ class LyricsControlsSheetTest {
     }
 
     @Test
-    fun `lyrics sheet and button optics presets stay unified at 4dp blur`() {
-        assertEquals(4.dp, LiquidOpticsPresets.Default.surfaceDefault.blurRadius)
-        assertEquals(4.dp, LiquidOpticsPresets.Default.onArtworkButton.blurRadius)
+    fun `lyrics sheet and button optics presets match Glasmio 5dp regular and 2dp clear blur`() {
+        assertEquals(5.dp, LiquidOpticsPresets.Default.surfaceDefault.blurRadius)
+        assertEquals(2.dp, LiquidOpticsPresets.Default.onArtworkButton.blurRadius)
     }
 
     @Test
