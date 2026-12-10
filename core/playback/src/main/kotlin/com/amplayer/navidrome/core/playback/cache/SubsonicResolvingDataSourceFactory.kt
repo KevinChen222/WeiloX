@@ -94,7 +94,40 @@ class SubsonicResolvingDataSourceFactory internal constructor(
         scope = scope,
     )
 
-    override fun createDataSource(): DataSource = FailoverResolvingDataSource()
+    override fun createDataSource(): DataSource = FailoverResolvingDataSource(
+        dataSourceFactory = upstreamFactory,
+        reportEndpointMetrics = true,
+    )
+
+    /**
+     * Creates a [DataSource.Factory] sharing this factory's non-blocking auth cache and endpoint
+     * ordering, tagged as [SubsonicTraffic.BACKGROUND] so speculative preloads never occupy the
+     * reserved playback slot or report endpoint failures that could mark a server down.
+     */
+    fun createBackgroundPreloadFactory(
+        okHttpClient: OkHttpClient,
+    ): DataSource.Factory = createCustomFactory(
+        customUpstreamFactory = OkHttpDataSource.Factory(
+            Call.Factory { request ->
+                okHttpClient.newSubsonicCall(
+                    request.newBuilder()
+                        .tag(SubsonicTraffic::class.java, SubsonicTraffic.BACKGROUND)
+                        .build(),
+                )
+            },
+        ),
+        reportEndpointMetrics = false,
+    )
+
+    internal fun createCustomFactory(
+        customUpstreamFactory: DataSource.Factory,
+        reportEndpointMetrics: Boolean = false,
+    ): DataSource.Factory = DataSource.Factory {
+        FailoverResolvingDataSource(
+            dataSourceFactory = customUpstreamFactory,
+            reportEndpointMetrics = reportEndpointMetrics,
+        )
+    }
 
     private suspend fun syncServerAuthCache(servers: List<ServerConfig>) {
         val repo = serverRepository ?: return
@@ -233,6 +266,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
     internal fun <T> executeOpenWithFailover(
         request: PlaybackStreamRequest,
         candidates: List<ResolvedMediaUrl>,
+        reportEndpointMetrics: Boolean = true,
         attemptOpen: (ResolvedMediaUrl) -> T,
     ): T {
         if (candidates.isEmpty()) {
@@ -245,9 +279,11 @@ class SubsonicResolvingDataSourceFactory internal constructor(
             val startNs = System.nanoTime()
             try {
                 val result = attemptOpen(candidate)
-                val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
-                coverArtUrlProvider.reportPlaybackEndpoint(request.serverId, candidate.endpointId)
-                coverArtUrlProvider.reportEndpointSuccess(request.serverId, candidate.endpointId, latencyMs)
+                if (reportEndpointMetrics) {
+                    val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                    coverArtUrlProvider.reportPlaybackEndpoint(request.serverId, candidate.endpointId)
+                    coverArtUrlProvider.reportEndpointSuccess(request.serverId, candidate.endpointId, latencyMs)
+                }
                 return result
             } catch (e: CancellationException) {
                 throw e
@@ -261,7 +297,9 @@ class SubsonicResolvingDataSourceFactory internal constructor(
                 ) {
                     triggerBackgroundRefresh(request.serverId)
                 }
-                coverArtUrlProvider.reportEndpointFailure(request.serverId, candidate.endpointId, e)
+                if (reportEndpointMetrics) {
+                    coverArtUrlProvider.reportEndpointFailure(request.serverId, candidate.endpointId, e)
+                }
                 val hasNext = index < candidates.lastIndex
                 if (!canFailoverStream(e, candidate, hasNext)) {
                     throw e
@@ -312,7 +350,10 @@ class SubsonicResolvingDataSourceFactory internal constructor(
         return false
     }
 
-    private inner class FailoverResolvingDataSource : DataSource {
+    private inner class FailoverResolvingDataSource(
+        private val dataSourceFactory: DataSource.Factory,
+        private val reportEndpointMetrics: Boolean,
+    ) : DataSource {
         private val transferListeners = ArrayList<TransferListener>(2)
         private var activeSource: DataSource? = null
 
@@ -339,7 +380,11 @@ class SubsonicResolvingDataSourceFactory internal constructor(
 
             val candidates = resolveCandidatesNonBlocking(request)
 
-            return executeOpenWithFailover(request, candidates) { candidate ->
+            return executeOpenWithFailover(
+                request = request,
+                candidates = candidates,
+                reportEndpointMetrics = reportEndpointMetrics,
+            ) { candidate ->
                 val attemptSpec = buildAttemptSpec(dataSpec, request, candidate.url)
                 val source = newUpstreamSource()
                 try {
@@ -367,7 +412,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
             current.close()
         }
 
-        private fun newUpstreamSource(): DataSource = upstreamFactory.createDataSource().apply {
+        private fun newUpstreamSource(): DataSource = dataSourceFactory.createDataSource().apply {
             for (listener in transferListeners) {
                 addTransferListener(listener)
             }

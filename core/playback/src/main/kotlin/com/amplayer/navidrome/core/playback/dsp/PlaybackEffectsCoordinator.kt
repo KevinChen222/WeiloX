@@ -51,6 +51,11 @@ internal class PlaybackEffectsCoordinator(
         onAudioSessionIdChanged(chain.player.audioSessionId)
     }
 
+    fun promotePrimary(promoted: PlayerAudioChain) {
+        primary = promoted
+        onAudioSessionIdChanged(promoted.player.audioSessionId)
+    }
+
     fun detach() {
         crossfade?.cancelFades(primary?.player)
         crossfade = null
@@ -142,7 +147,7 @@ internal class PlaybackEffectsCoordinator(
         remainingMs: Long,
         mediaItemForId: (String) -> MediaItem?,
         isStillCurrent: (CrossfadeTransition) -> Boolean,
-        onComplete: (CrossfadeTransition, Long) -> Unit,
+        onComplete: (CrossfadeTransition, PlayerAudioChain) -> Boolean,
     ): Long? {
         val player = primary?.player ?: return null
         val engine = crossfade ?: return null

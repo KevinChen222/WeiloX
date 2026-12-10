@@ -3,6 +3,9 @@ package com.amplayer.navidrome.ui.player
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
+import androidx.compose.animation.core.animateTo
+import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -26,10 +29,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -51,6 +57,7 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -63,6 +70,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.sign
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -114,6 +126,10 @@ internal object NowPlayingGlassOverlayMath {
     const val OVERLAY_UNMOUNT_EPSILON: Float = 0.002f
     const val MAX_SCRIM_ALPHA: Float = 0.44f
     const val SHARE_SCRIM_ALPHA: Float = 0.56f
+    const val PULL_DISMISS_THRESHOLD_DP: Float = 104f
+    const val PULL_DISMISS_VELOCITY_DP_PER_SEC: Float = 1200f
+    const val PULL_DISMISS_MIN_FLING_DRAG_DP: Float = 36f
+    const val PULL_DISMISS_SCRIM_FADE_DISTANCE_DP: Float = 280f
 
     val CardOpenProfile: JellySpringProfile = JellySpringProfile(
         dampingRatio = 0.84f,
@@ -227,6 +243,66 @@ internal object NowPlayingGlassOverlayMath {
         childConsumedGesture: Boolean,
     ): Boolean = isVisible && !exceededTouchSlop && !childConsumedGesture
 
+    /**
+     * Barrier/header drag claim predicate: never consumes sub-slop pointer moves in Main pass
+     * (which would cancel child `verticalScroll` / `MochiWheelPicker` / `MochiSlider` touch-slop
+     * detectors on their Final-pass verification), and only claims once vertical movement reaches
+     * [touchSlop] without any child having already claimed the pointer.
+     */
+    fun shouldBarrierClaimVerticalDrag(
+        cumulativeDeltaY: Float,
+        touchSlop: Float,
+        childConsumed: Boolean,
+    ): Boolean {
+        if (childConsumed || !cumulativeDeltaY.isFinite() || !touchSlop.isFinite()) return false
+        return abs(cumulativeDeltaY) >= touchSlop.coerceAtLeast(0f)
+    }
+
+    fun computePostSlopDelta(
+        cumulativeDelta: Float,
+        touchSlop: Float,
+    ): Float {
+        if (!cumulativeDelta.isFinite() || !touchSlop.isFinite()) return 0f
+        val safeSlop = touchSlop.coerceAtLeast(0f)
+        val excess = abs(cumulativeDelta) - safeSlop
+        return if (excess > 0f) excess * cumulativeDelta.sign else 0f
+    }
+
+    fun shouldDismissOnPullRelease(
+        dragOffsetYPx: Float,
+        velocityYPxPerSec: Float,
+        dismissDistanceThresholdPx: Float,
+        dismissVelocityThresholdPx: Float,
+        minFlingDragPx: Float,
+    ): Boolean {
+        if (!dragOffsetYPx.isFinite() || dragOffsetYPx <= 0f) return false
+        val safeVelocity = if (velocityYPxPerSec.isFinite()) velocityYPxPerSec else 0f
+        val safeDistanceThreshold = if (dismissDistanceThresholdPx.isFinite()) {
+            dismissDistanceThresholdPx.coerceAtLeast(1f)
+        } else {
+            Float.MAX_VALUE
+        }
+        val safeVelocityThreshold = if (dismissVelocityThresholdPx.isFinite()) {
+            dismissVelocityThresholdPx.coerceAtLeast(1f)
+        } else {
+            Float.MAX_VALUE
+        }
+        val safeMinFlingDrag = if (minFlingDragPx.isFinite()) minFlingDragPx.coerceAtLeast(0f) else 0f
+        if (safeVelocity <= -safeVelocityThreshold) return false
+        if (dragOffsetYPx >= safeDistanceThreshold) return true
+        return dragOffsetYPx >= safeMinFlingDrag && safeVelocity >= safeVelocityThreshold
+    }
+
+    fun computePullDismissScrimMultiplier(
+        dragOffsetYPx: Float,
+        maxScrimFadePx: Float,
+    ): Float {
+        if (!dragOffsetYPx.isFinite() || dragOffsetYPx <= 0f) return 1f
+        if (!maxScrimFadePx.isFinite() || maxScrimFadePx <= 1f) return 1f
+        val progress = (dragOffsetYPx / maxScrimFadePx).coerceIn(0f, 1f)
+        return (1f - progress * 0.55f).coerceIn(0.45f, 1f)
+    }
+
     fun computeScrimAlpha(
         backdropBlurFraction: Float,
         maxScrimAlpha: Float = MAX_SCRIM_ALPHA,
@@ -269,6 +345,140 @@ internal object NowPlayingGlassOverlayMath {
 }
 
 /**
+ * Arbitrates sheet pull-down-to-dismiss against inner vertical scrolling so:
+ * - Upward scroll and mid-list downward scroll ALWAYS go to the child scroll container first.
+ * - Only user-driven downward overscroll past the top edge (or direct header/grabber drags) moves
+ *   the overlay sheet downward; fling momentum hitting the top edge never triggers pull-dismiss.
+ * - Reversing upward while pulled down unwinds the sheet offset first before handing remaining
+ *   upward delta seamlessly back to child scrolling.
+ */
+internal class NowPlayingSheetPullToDismissConnection(
+    private val getOffsetPx: () -> Float,
+    private val setOffsetPx: (Float) -> Unit,
+    private val canPullToDismiss: () -> Boolean,
+    private val dismissDistanceThresholdPx: Float,
+    private val dismissVelocityThresholdPx: Float,
+    private val minFlingDragPx: Float,
+    private val onDismiss: () -> Unit,
+    private val onSnapBack: (velocityYPxPerSec: Float) -> Unit,
+) : NestedScrollConnection {
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        val current = getOffsetPx()
+        if (current <= 0f || available.y == 0f) return Offset.Zero
+        val next = (current + available.y).coerceAtLeast(0f)
+        val consumedY = next - current
+        setOffsetPx(next)
+        return Offset(0f, consumedY)
+    }
+
+    override fun onPostScroll(
+        consumed: Offset,
+        available: Offset,
+        source: NestedScrollSource,
+    ): Offset {
+        if (source != NestedScrollSource.UserInput) return Offset.Zero
+        if (!canPullToDismiss()) return Offset.Zero
+        if (available.y <= 0f) return Offset.Zero
+        val next = (getOffsetPx().coerceAtLeast(0f) + available.y).coerceAtLeast(0f)
+        setOffsetPx(next)
+        return Offset(0f, available.y)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        val current = getOffsetPx()
+        if (current <= 0f) return Velocity.Zero
+        settle(available.y)
+        return available
+    }
+
+    override suspend fun onPostFling(
+        consumed: Velocity,
+        available: Velocity,
+    ): Velocity = Velocity.Zero
+
+    fun onDirectDragDelta(deltaYPx: Float) {
+        if (!deltaYPx.isFinite() || deltaYPx == 0f) return
+        if (!canPullToDismiss() && getOffsetPx() <= 0f) return
+        val next = (getOffsetPx().coerceAtLeast(0f) + deltaYPx).coerceAtLeast(0f)
+        setOffsetPx(next)
+    }
+
+    fun onDirectDragEnd(velocityYPxPerSec: Float) {
+        if (getOffsetPx() <= 0f) return
+        settle(velocityYPxPerSec)
+    }
+
+    fun onDirectDragCancel() {
+        if (getOffsetPx() <= 0f) return
+        onSnapBack(0f)
+    }
+
+    private fun settle(velocityYPxPerSec: Float) {
+        val current = getOffsetPx()
+        if (canPullToDismiss() && NowPlayingGlassOverlayMath.shouldDismissOnPullRelease(
+                dragOffsetYPx = current,
+                velocityYPxPerSec = velocityYPxPerSec,
+                dismissDistanceThresholdPx = dismissDistanceThresholdPx,
+                dismissVelocityThresholdPx = dismissVelocityThresholdPx,
+                minFlingDragPx = minFlingDragPx,
+            )
+        ) {
+            onDismiss()
+        } else {
+            onSnapBack(velocityYPxPerSec)
+        }
+    }
+}
+
+@Stable
+private class NowPlayingSheetPullToDismissState(
+    private val scope: CoroutineScope,
+) {
+    var offsetPx by mutableFloatStateOf(0f)
+        private set
+
+    private var settleJob: Job? = null
+
+    fun setImmediate(valuePx: Float) {
+        settleJob?.cancel()
+        settleJob = null
+        offsetPx = if (valuePx.isFinite()) valuePx.coerceAtLeast(0f) else 0f
+    }
+
+    fun resetImmediate() {
+        settleJob?.cancel()
+        settleJob = null
+        offsetPx = 0f
+    }
+
+    fun animateBackToRest(initialVelocityPxPerSec: Float = 0f) {
+        settleJob?.cancel()
+        val start = offsetPx
+        if (start <= 0.5f) {
+            offsetPx = 0f
+            settleJob = null
+            return
+        }
+        val safeVelocity = if (initialVelocityPxPerSec.isFinite()) initialVelocityPxPerSec else 0f
+        settleJob = scope.launch {
+            AnimationState(initialValue = start, initialVelocity = safeVelocity).animateTo(
+                targetValue = 0f,
+                animationSpec = spring(
+                    dampingRatio = 0.88f,
+                    stiffness = 420f,
+                    visibilityThreshold = 0.5f,
+                ),
+            ) {
+                offsetPx = value.coerceAtLeast(0f)
+            }
+            offsetPx = 0f
+        }
+    }
+}
+
+/**
  * In-window anchored/bottom-sheet Liquid Glass overlay host driven by `:core:jelly`'s
  * [JellyOverlayTransition] and `:core:liquidglass`'s live [Modifier.liquidBackdropSurface].
  *
@@ -301,12 +511,15 @@ internal fun NowPlayingAnchoredGlassOverlay(
     val progress = remember { Animatable(0f) }
     var phase by remember { mutableStateOf(JellyTransitionPhase.OPENING) }
     var cardBoundsInRoot by remember { mutableStateOf<Rect?>(null) }
+    val pullScope = rememberCoroutineScope()
+    val pullState = remember(pullScope) { NowPlayingSheetPullToDismissState(pullScope) }
 
     val latestVisible = rememberUpdatedState(visible)
     val latestOnDismiss = rememberUpdatedState(onDismiss)
     val latestOnMountedChanged = rememberUpdatedState(onMountedChanged)
     val latestAnchorBounds = rememberUpdatedState(anchorBoundsInRoot)
     val latestCardBounds = rememberUpdatedState(cardBoundsInRoot)
+    val latestDismissOnCardTap = rememberUpdatedState(dismissOnCardTap)
 
     val reducedMotion = remember(context) {
         runCatching {
@@ -326,6 +539,13 @@ internal fun NowPlayingAnchoredGlassOverlay(
         } else {
             transition.closeAnimationSpec(timeScale = timeScale)
         }
+        if (visible) {
+            if (progress.value <= NowPlayingGlassOverlayMath.OVERLAY_UNMOUNT_EPSILON) {
+                pullState.resetImmediate()
+            } else if (pullState.offsetPx > 0f) {
+                pullState.animateBackToRest()
+            }
+        }
         if (NowPlayingGlassOverlayMath.shouldDeferOpeningFrame(visible, progress.value)) {
             // Allow Frame-0 composition, layout, and cold nowPlayingMenuBackdrop capture to
             // commit cleanly before starting the 120Hz opening spring clock.
@@ -344,11 +564,15 @@ internal fun NowPlayingAnchoredGlassOverlay(
     }
 
     LaunchedEffect(isMounted) {
+        if (!isMounted) {
+            pullState.resetImmediate()
+        }
         latestOnMountedChanged.value?.invoke(isMounted)
     }
 
     DisposableEffect(Unit) {
         onDispose {
+            pullState.resetImmediate()
             latestOnMountedChanged.value?.invoke(false)
         }
     }
@@ -369,20 +593,36 @@ internal fun NowPlayingAnchoredGlassOverlay(
             ),
         )
     }
-    val overlayNestedScrollBarrier = remember {
-        object : NestedScrollConnection {
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource,
-            ): Offset = available
-
-            override suspend fun onPostFling(
-                consumed: Velocity,
-                available: Velocity,
-            ): Velocity = available
-        }
+    val dismissDistanceThresholdPx = with(density) {
+        NowPlayingGlassOverlayMath.PULL_DISMISS_THRESHOLD_DP.dp.toPx()
     }
+    val dismissVelocityThresholdPx = with(density) {
+        NowPlayingGlassOverlayMath.PULL_DISMISS_VELOCITY_DP_PER_SEC.dp.toPx()
+    }
+    val minFlingDragPx = with(density) {
+        NowPlayingGlassOverlayMath.PULL_DISMISS_MIN_FLING_DRAG_DP.dp.toPx()
+    }
+    val maxPullScrimFadePx = with(density) {
+        NowPlayingGlassOverlayMath.PULL_DISMISS_SCRIM_FADE_DISTANCE_DP.dp.toPx()
+    }
+    val pullToDismissConnection = remember(
+        pullState,
+        dismissDistanceThresholdPx,
+        dismissVelocityThresholdPx,
+        minFlingDragPx,
+    ) {
+        NowPlayingSheetPullToDismissConnection(
+            getOffsetPx = { pullState.offsetPx },
+            setOffsetPx = { pullState.setImmediate(it) },
+            canPullToDismiss = { latestVisible.value },
+            dismissDistanceThresholdPx = dismissDistanceThresholdPx,
+            dismissVelocityThresholdPx = dismissVelocityThresholdPx,
+            minFlingDragPx = minFlingDragPx,
+            onDismiss = { latestOnDismiss.value() },
+            onSnapBack = { velocityY -> pullState.animateBackToRest(velocityY) },
+        )
+    }
+    val latestPullToDismiss = rememberUpdatedState(pullToDismissConnection)
 
     val evaluateFrame: () -> JellyOverlayTransitionFrame = {
         val anchor = latestAnchorBounds.value
@@ -409,7 +649,7 @@ internal fun NowPlayingAnchoredGlassOverlay(
         scaleX = frame.scaleX
         scaleY = frame.scaleY
         translationX = frame.translationXPx
-        translationY = frame.translationYPx
+        translationY = frame.translationYPx + pullState.offsetPx
         alpha = frame.alpha
         transformOrigin = TransformOrigin(frame.pivotX, frame.pivotY)
     }
@@ -419,10 +659,13 @@ internal fun NowPlayingAnchoredGlassOverlay(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .nestedScroll(overlayNestedScrollBarrier)
             .drawBehind {
                 val frame = evaluateFrame()
-                val scrimAlpha = NowPlayingGlassOverlayMath.computeScrimAlpha(frame.backdropBlurFraction)
+                val baseScrimAlpha = NowPlayingGlassOverlayMath.computeScrimAlpha(frame.backdropBlurFraction)
+                val scrimAlpha = baseScrimAlpha * NowPlayingGlassOverlayMath.computePullDismissScrimMultiplier(
+                    dragOffsetYPx = pullState.offsetPx,
+                    maxScrimFadePx = maxPullScrimFadePx,
+                )
                 if (scrimAlpha > 0.001f) {
                     drawRect(Color.Black.copy(alpha = scrimAlpha))
                 }
@@ -440,44 +683,76 @@ internal fun NowPlayingAnchoredGlassOverlay(
                 }
             }
             .pointerInput(Unit) {
-                // Full-screen pointer barrier: consumes all unconsumed drags/moves in Main pass
-                // so vertical swipes while Signal Path / overlay is open never leak up to
-                // UnifiedMiniPlayerHost's collapse gesture, while clean taps dismiss the overlay.
+                // Scrim tap dismiss + post-slop vertical drag barrier:
+                // Never consumes sub-slop moves in Main pass so child verticalScroll,
+                // MochiWheelPicker, and sliders complete their Final-pass slop checks intact.
+                // Once an unconsumed vertical drag crosses touchSlop (e.g. swiping on the scrim),
+                // consume it in Main pass before UnifiedMiniPlayerHost's collapse detector sees it.
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
                     if (!latestVisible.value) return@awaitEachGesture
-                    val downPos = down.position
                     val slop = viewConfiguration.touchSlop
+                    var activePointerId = down.id
+                    var downPos = down.position
+                    var cumulativeDeltaY = 0f
                     var exceededSlop = false
                     var childConsumed = down.isConsumed
+                    var barrierClaimedDrag = false
                     while (true) {
                         val event = awaitPointerEvent(PointerEventPass.Main)
-                        val primary = event.changes.firstOrNull { it.id == down.id }
-                        if (primary != null) {
-                            if (primary.isConsumed) {
+                        val active = event.changes.firstOrNull { it.id == activePointerId }
+                            ?: event.changes.firstOrNull { it.pressed }?.also { handoff ->
+                                activePointerId = handoff.id
+                                downPos = handoff.position
+                            }
+                        if (active != null) {
+                            if (active.isConsumed) {
                                 childConsumed = true
                             }
-                            if ((primary.position - downPos).getDistance() > slop) {
+                            if ((active.position - downPos).getDistance() > slop) {
                                 exceededSlop = true
                             }
-                        }
-                        event.changes.forEach { change ->
-                            if (!change.isConsumed) {
-                                change.consume()
+                            if (!childConsumed && !barrierClaimedDrag && active.pressed) {
+                                cumulativeDeltaY += active.position.y - active.previousPosition.y
+                                if (NowPlayingGlassOverlayMath.shouldBarrierClaimVerticalDrag(
+                                        cumulativeDeltaY = cumulativeDeltaY,
+                                        touchSlop = slop,
+                                        childConsumed = false,
+                                    )
+                                ) {
+                                    barrierClaimedDrag = true
+                                    exceededSlop = true
+                                    active.consume()
+                                }
+                            } else if (barrierClaimedDrag && active.pressed && !active.isConsumed) {
+                                active.consume()
                             }
                         }
                         val allReleased = event.changes.none { it.pressed }
-                        if (primary == null || !primary.pressed) {
+                        if (active == null || !active.pressed) {
                             if (allReleased) {
-                                if (NowPlayingGlassOverlayMath.shouldDismissOnScrimRelease(
+                                if (barrierClaimedDrag) {
+                                    if (active != null && !active.isConsumed) {
+                                        active.consume()
+                                    }
+                                } else if (NowPlayingGlassOverlayMath.shouldDismissOnScrimRelease(
                                         isVisible = latestVisible.value,
                                         exceededTouchSlop = exceededSlop,
                                         childConsumedGesture = childConsumed,
                                     )
                                 ) {
+                                    if (active != null && !active.isConsumed) {
+                                        active.consume()
+                                    }
                                     latestOnDismiss.value()
                                 }
                                 break
+                            } else {
+                                val nextPointer = event.changes.firstOrNull { it.pressed }
+                                if (nextPointer != null) {
+                                    activePointerId = nextPointer.id
+                                    downPos = nextPointer.position
+                                }
                             }
                         }
                     }
@@ -485,8 +760,9 @@ internal fun NowPlayingAnchoredGlassOverlay(
             },
     ) {
         // Untransformed layout wrapper records steady-state root bounds for accurate anchor pivots
-        // without feedback from the card's animated scale/translation graphicsLayer, and renders
-        // the single-pass analytical AGSL Gaussian drop shadow (zero offscreen 90px Shadow FBO).
+        // without feedback from the card's animated scale/translation graphicsLayer, hosts
+        // pull-to-dismiss nestedScroll + direct header/non-scrollable drag tracking in stationary
+        // coordinates, and renders the single-pass analytical AGSL Gaussian drop shadow.
         Box(
             modifier = Modifier
                 .align(alignment)
@@ -508,7 +784,7 @@ internal fun NowPlayingAnchoredGlassOverlay(
                     val scaledW = size.width * frame.scaleX
                     val scaledH = size.height * frame.scaleY
                     val left = pivotPxX - pivotPxX * frame.scaleX + frame.translationXPx
-                    val top = pivotPxY - pivotPxY * frame.scaleY + frame.translationYPx
+                    val top = pivotPxY - pivotPxY * frame.scaleY + frame.translationYPx + pullState.offsetPx
                     val cornerPx = NowPlayingOverlayCardCornerRadius.toPx() * minOf(frame.scaleX, frame.scaleY)
                     shadowPainter.draw(
                         drawScope = this,
@@ -518,6 +794,96 @@ internal fun NowPlayingAnchoredGlassOverlay(
                         offsetYPx = 8.dp.toPx(),
                         alpha = 0.42f * frame.alpha,
                     )
+                }
+                .nestedScroll(pullToDismissConnection)
+                .pointerInput(Unit) {
+                    // Handles direct vertical pull-to-dismiss on non-scrollable card areas (e.g.
+                    // top grabber/header) once vertical touchSlop is crossed without any child
+                    // consuming, and absorbs clean taps on empty card regions when !dismissOnCardTap.
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        if (!latestVisible.value) return@awaitEachGesture
+                        val slop = viewConfiguration.touchSlop
+                        var activePointerId = down.id
+                        var cumulativeDeltaY = 0f
+                        var childConsumed = down.isConsumed
+                        var cardClaimedDrag = false
+                        var settledDrag = false
+                        var velocityTracker: VelocityTracker? = null
+                        try {
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Main)
+                                val active = event.changes.firstOrNull { it.id == activePointerId }
+                                    ?: event.changes.firstOrNull { it.pressed }?.also { handoff ->
+                                        activePointerId = handoff.id
+                                    }
+                                if (active != null) {
+                                    if (active.isConsumed) {
+                                        childConsumed = true
+                                    }
+                                    if (!childConsumed && !cardClaimedDrag && active.pressed) {
+                                        cumulativeDeltaY += active.position.y - active.previousPosition.y
+                                        if (NowPlayingGlassOverlayMath.shouldBarrierClaimVerticalDrag(
+                                                cumulativeDeltaY = cumulativeDeltaY,
+                                                touchSlop = slop,
+                                                childConsumed = false,
+                                            )
+                                        ) {
+                                            cardClaimedDrag = true
+                                            velocityTracker = VelocityTracker().apply {
+                                                addPosition(active.uptimeMillis, active.position)
+                                            }
+                                            active.consume()
+                                            val postSlopDeltaY = NowPlayingGlassOverlayMath.computePostSlopDelta(
+                                                cumulativeDelta = cumulativeDeltaY,
+                                                touchSlop = slop,
+                                            )
+                                            if (postSlopDeltaY > 0f) {
+                                                latestPullToDismiss.value.onDirectDragDelta(postSlopDeltaY)
+                                            }
+                                        }
+                                    } else if (cardClaimedDrag && active.pressed) {
+                                        val dy = active.position.y - active.previousPosition.y
+                                        velocityTracker?.addPosition(active.uptimeMillis, active.position)
+                                        if (!active.isConsumed) {
+                                            active.consume()
+                                        }
+                                        latestPullToDismiss.value.onDirectDragDelta(dy)
+                                    }
+                                }
+                                val allReleased = event.changes.none { it.pressed }
+                                if (active == null || !active.pressed) {
+                                    if (allReleased) {
+                                        if (cardClaimedDrag) {
+                                            if (active != null && !active.isConsumed) {
+                                                active.consume()
+                                            }
+                                            settledDrag = true
+                                            val velocityY = velocityTracker?.calculateVelocity()?.y ?: 0f
+                                            latestPullToDismiss.value.onDirectDragEnd(velocityY)
+                                        } else if (
+                                            !latestDismissOnCardTap.value &&
+                                            !childConsumed &&
+                                            active != null &&
+                                            !active.isConsumed
+                                        ) {
+                                            active.consume()
+                                        }
+                                        break
+                                    } else {
+                                        val nextPointer = event.changes.firstOrNull { it.pressed }
+                                        if (nextPointer != null) {
+                                            activePointerId = nextPointer.id
+                                        }
+                                    }
+                                }
+                            }
+                        } finally {
+                            if (cardClaimedDrag && !settledDrag) {
+                                latestPullToDismiss.value.onDirectDragCancel()
+                            }
+                        }
+                    }
                 },
         ) {
             Box(
@@ -590,27 +956,6 @@ internal fun NowPlayingAnchoredGlassOverlay(
                                     brush = fallbackBorderBrush,
                                     shape = NowPlayingOverlayCardShape,
                                 )
-                        },
-                    )
-                    .then(
-                        if (!dismissOnCardTap) {
-                            Modifier.pointerInput(Unit) {
-                                // Non-dismissing sheets (Extras / DSP) absorb taps on empty card
-                                // regions so tapping inside the sheet does not trigger scrim dismiss.
-                                awaitEachGesture {
-                                    val down = awaitFirstDown(requireUnconsumed = false)
-                                    while (true) {
-                                        val event = awaitPointerEvent(PointerEventPass.Main)
-                                        val primary = event.changes.firstOrNull { it.id == down.id }
-                                        if (primary != null && !primary.pressed && !primary.isConsumed) {
-                                            primary.consume()
-                                        }
-                                        if (event.changes.none { it.pressed }) break
-                                    }
-                                }
-                            }
-                        } else {
-                            Modifier
                         },
                     )
                     .padding(horizontal = 20.dp, vertical = 16.dp),

@@ -879,6 +879,94 @@ class PlaybackEngineTest {
         }
     }
 
+    @Test
+    fun crossfadeCompletionPromotesSecondaryWithoutSeekOrReleaseAndSupportsBackToBackAndSleepTimer() = runTest {
+        val h = createHarness(
+            testScheduler,
+            serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(crossfadeDurationSec = 4),
+        )
+        val secondaries = mutableListOf<RecordingExoPlayer>()
+        val promotions = mutableListOf<Pair<ExoPlayer, ExoPlayer>>()
+        try {
+            h.player.periodDurationMs = 10_000L
+            h.attachPlayer(
+                createSecondary = {
+                    RecordingExoPlayer(emitPlaybackEvents = true).apply {
+                        periodDurationMs = 10_000L
+                    }.also(secondaries::add)
+                },
+                onPrimaryPlayerPromoted = { oldPrimary, newPrimary ->
+                    promotions += oldPrimary.player to newPrimary.player
+                    oldPrimary.player.release()
+                },
+            )
+            testScheduler.runCurrent()
+
+            val t1 = song(serverA.id, "t1")
+            val t2 = song(serverA.id, "t2")
+            val t3 = song(serverA.id, "t3")
+            h.engine.onUiConnectedChanged(true)
+            h.engine.playSongs(listOf(t1, t2, t3))
+            testScheduler.runCurrent()
+            assertEquals("t1", h.engine.uiState.value.currentSong?.id)
+
+            // Crossfade 1: t1 -> t2
+            h.player.setPosition(6_000L)
+            testScheduler.advanceTimeBy(250L)
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries.size)
+            val sec1 = secondaries[0]
+            assertEquals(1, sec1.prepareCalls)
+            assertTrue("Secondary must have zero seeks during crossfade", sec1.seekHistory.isEmpty())
+
+            // Advance outgoing t1 to crossfade completion while sec1 plays smoothly at 3_880ms
+            sec1.setPosition(3_880L)
+            h.player.setPosition(9_900L)
+            testScheduler.advanceTimeBy(40L)
+            testScheduler.runCurrent()
+
+            assertEquals(1, promotions.size)
+            assertEquals("t2", h.engine.uiState.value.currentSong?.id)
+            assertEquals(1, h.player.releaseCount)
+            assertEquals("Promoted secondary must NEVER be released", 0, sec1.releaseCount)
+            assertEquals("Promoted secondary must NEVER be re-prepared", 1, sec1.prepareCalls)
+            assertTrue("Promoted secondary must NEVER be seeked on handoff", sec1.seekHistory.isEmpty())
+            assertEquals(3, sec1.currentMediaIds.size)
+            assertEquals(1, sec1.lastStartIndex)
+            assertEquals(h.engine.uiState.value.queueSnapshot.items.map { it.queueItemId }, sec1.currentMediaIds)
+
+            // Crossfade 2 (back-to-back): t2 (now primary = sec1) -> t3 (sec2)
+            sec1.setPosition(6_000L)
+            testScheduler.advanceTimeBy(250L)
+            testScheduler.runCurrent()
+            assertEquals(2, secondaries.size)
+            val sec2 = secondaries[1]
+            sec2.setPosition(3_880L)
+            sec1.setPosition(9_900L)
+            testScheduler.advanceTimeBy(40L)
+            testScheduler.runCurrent()
+
+            assertEquals(2, promotions.size)
+            assertEquals("t3", h.engine.uiState.value.currentSong?.id)
+            assertEquals(1, sec1.releaseCount)
+            assertEquals(0, sec2.releaseCount)
+            assertEquals(1, sec2.prepareCalls)
+            assertTrue(sec2.seekHistory.isEmpty())
+            assertEquals(3, sec2.currentMediaIds.size)
+            assertEquals(2, sec2.lastStartIndex)
+
+            // Sleep timer must still pause the promoted player (not the stale initial player)
+            h.engine.startSleepTimer(1)
+            testScheduler.advanceTimeBy(61_000L)
+            testScheduler.runCurrent()
+            assertFalse("Sleep timer must pause the promoted player", sec2.proxy.isPlaying)
+        } finally {
+            h.close()
+        }
+    }
+
     private fun rendererPlaybackError(periodUid: Any, cause: Throwable): PlaybackException {
         // The public factory calls Android TextUtils and SystemClock on this JVM.
         val constructor = ExoPlaybackException::class.java.declaredConstructors.single { it.parameterCount == 11 }
@@ -975,7 +1063,10 @@ class PlaybackEngineTest {
             mediaMetadataMapper = metadataMapper,
             persistenceRepository = persistence,
             serverRepository = servers,
-            sleepTimerController = SleepTimerController(scope = managerScope),
+            sleepTimerController = SleepTimerController(
+                scope = managerScope,
+                clockMs = { scheduler.currentTime },
+            ),
             audioEffectsManager = AudioEffectsManager(
                 sessionBroadcaster = object : AudioEffectSessionBroadcaster {
                     override fun openSession(audioSessionId: Int) = Unit
@@ -1039,6 +1130,7 @@ class PlaybackEngineTest {
             isScreenInteractive: () -> Boolean = { true },
             createSecondary: () -> RecordingExoPlayer = { RecordingExoPlayer() },
             onSecondaryPlayerReleased: () -> Unit = {},
+            onPrimaryPlayerPromoted: (PlayerAudioChain, PlayerAudioChain) -> Unit = { old, _ -> old.player.release() },
         ) {
             engine.attachServicePlayer(
                 primary = PlayerAudioChain(player.proxy, ReplayGainAudioProcessor()),
@@ -1046,6 +1138,7 @@ class PlaybackEngineTest {
                 decoderRetry = AudioDecoderRetryState(),
                 secondaryPlayerFactory = { PlayerAudioChain(createSecondary().proxy, ReplayGainAudioProcessor()) },
                 onSecondaryPlayerReleased = onSecondaryPlayerReleased,
+                onPrimaryPlayerPromoted = onPrimaryPlayerPromoted,
                 isScreenInteractive = isScreenInteractive,
                 onSessionLayoutChanged = { _, _ -> },
             )
@@ -1078,7 +1171,11 @@ class PlaybackEngineTest {
             override fun getUidOfPeriod(periodIndex: Int): Any = periodIndex
             override fun getIndexOfPeriod(uid: Any): Int = (uid as? Int)?.takeIf { it in items.indices } ?: C.INDEX_UNSET
             override fun getWindow(windowIndex: Int, window: Window, defaultPositionProjectionUs: Long): Window =
-                window.apply { mediaItem = items[windowIndex] }
+                window.apply {
+                    mediaItem = items[windowIndex]
+                    firstPeriodIndex = windowIndex
+                    lastPeriodIndex = windowIndex
+                }
             override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period =
                 period.set(null, if (setIds) periodIndex else null, periodIndex, androidx.media3.common.util.Util.msToUs(periodDurationMs), 0L)
         }
@@ -1160,6 +1257,16 @@ class PlaybackEngineTest {
             arrayOf(ExoPlayer::class.java),
         ) { _, method, args ->
             when (method.name) {
+                "setMediaItem" -> {
+                    val incoming = args[0] as MediaItem
+                    items.clear()
+                    items.add(incoming)
+                    lastStartIndex = 0
+                    lastStartPositionMs = 0L
+                    setMediaItemsCalls++
+                    loadedHistory += listOf(incoming.mediaId)
+                    Unit
+                }
                 "setMediaItems" -> {
                     @Suppress("UNCHECKED_CAST")
                     val incoming = args[0] as List<MediaItem>

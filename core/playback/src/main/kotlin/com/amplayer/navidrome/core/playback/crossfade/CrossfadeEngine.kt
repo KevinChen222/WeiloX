@@ -56,7 +56,7 @@ internal class CrossfadeEngine(
         nextMediaItem: () -> MediaItem,
         configureReplayGain: (ReplayGainAudioProcessor) -> Unit,
         configureDsp: (DspProcessorChain) -> Unit = {},
-        onCrossfadeComplete: (handoffPositionMs: Long) -> Unit,
+        onCrossfadeComplete: (promoted: PlayerAudioChain) -> Boolean,
     ) {
         if (failedTransition != transition) resetFailedTransition()
         if (effectiveCrossfadeSec <= 0 || failedTransition == transition) return
@@ -69,7 +69,9 @@ internal class CrossfadeEngine(
         cancelFades(primaryPlayer)
         val endPositionMs = primaryPlayer.currentPosition + remainingMs
         val fade = scope.launch(start = CoroutineStart.LAZY) {
-            val handoffPositionMs = try {
+            var promoted: PlayerAudioChain? = null
+            var restoredFullVolume = 1f
+            try {
                 val chain = createSecondaryPlayer().also { secondaryChain = it }
                 val secondary = chain.player
                 configureSecondaryGain = configureReplayGain
@@ -77,10 +79,11 @@ internal class CrossfadeEngine(
                 configureReplayGain(chain.replayGain)
                 secondary.playbackParameters = playbackParameters
                 secondary.volume = 0f
-                // The source tag records opens by the primary player only.
+                // Give the secondary player its own source observation so post-promotion telemetry,
+                // transcode-offset seek, and decoder retry work identically without sharing state.
                 val item = nextMediaItem()
                 val secondaryItem = if (item.localConfiguration?.tag is PlaybackAudioSourceObservation) {
-                    item.buildUpon().setTag(null).build()
+                    item.buildUpon().setTag(PlaybackAudioSourceObservation()).build()
                 } else {
                     item
                 }
@@ -111,8 +114,9 @@ internal class CrossfadeEngine(
                 }
                 val fadeStartPositionMs = primaryPlayer.currentPosition
                 val fadeDurationMs = (endPositionMs - fadeStartPositionMs -
-                    RAMP_STEP_MS * primaryPlayer.playbackParameters.speed).coerceAtLeast(1f)
+                    HANDOFF_LEAD_MS * primaryPlayer.playbackParameters.speed).coerceAtLeast(1f)
                 val fullVolume = primaryPlayer.volume
+                restoredFullVolume = fullVolume
                 primaryVolumeBeforeFade = fullVolume
                 while (isActive) {
                     if (!stillFading()) return@launch
@@ -128,7 +132,20 @@ internal class CrossfadeEngine(
                     delay(RAMP_STEP_MS)
                 }
                 if (!isActive || !stillFading()) return@launch
-                secondary.currentPosition.coerceAtLeast(0L)
+
+                // Keep secondary playing continuously at full volume and transfer ownership out
+                // before `finally` runs so it is never released or re-seeked.
+                primaryPlayer.volume = 0f
+                secondary.volume = fullVolume
+                removeSecondaryListener?.invoke()
+                removeSecondaryListener = null
+                promoted = secondaryChain
+                secondaryChain = null
+                configureSecondaryGain = null
+                primaryVolumeBeforeFade = null
+                if (fadeJob === coroutineContext[Job]) {
+                    fadeJob = null
+                }
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Exception) {
@@ -136,13 +153,22 @@ internal class CrossfadeEngine(
                 logPlaybackFailure("crossfade", error)
                 return@launch
             } finally {
-                // A cancelled coroutine must never release a newer attempt's secondary player.
-                if (fadeJob === coroutineContext[Job]) {
+                // A cancelled or failed crossfade restores the primary volume and releases secondary.
+                if (promoted == null && fadeJob === coroutineContext[Job]) {
                     fadeJob = null
                     finishCrossfade(primaryPlayer)
                 }
             }
-            if (isActive && isStillCurrent()) onCrossfadeComplete(handoffPositionMs)
+            val promotedChain = promoted ?: return@launch
+            val accepted = isActive && isStillCurrent() && onCrossfadeComplete(promotedChain)
+            if (!accepted) {
+                primaryPlayer.volume = restoredFullVolume
+                try {
+                    promotedChain.player.release()
+                } finally {
+                    onSecondaryPlayerReleased()
+                }
+            }
         }
         fadeJob = fade
         fade.start()
@@ -246,6 +272,7 @@ internal class CrossfadeEngine(
         const val TRANSIENT_FOCUS_FADE_IN_MS: Long = 400L
         private const val MIN_REMAINING_MS = 300L
         private const val RAMP_STEP_MS = 40L
+        private const val HANDOFF_LEAD_MS = 120L
         private const val FOCUS_FADE_MIN_VOLUME = 0.05f
     }
 }

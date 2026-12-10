@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Bundle
 import android.os.PowerManager
@@ -16,6 +17,8 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioOutput
+import androidx.media3.exoplayer.audio.AudioOutputProvider
 import androidx.media3.exoplayer.audio.AudioTrackAudioOutputProvider
 import androidx.media3.session.CommandButton
 import androidx.media3.session.LibraryResult
@@ -23,6 +26,7 @@ import androidx.media3.session.MediaLibraryService
 import androidx.media3.session.MediaSession
 import androidx.media3.session.SessionCommand
 import androidx.media3.session.SessionResult
+import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.RepeatMode
@@ -33,7 +37,10 @@ import com.amplayer.navidrome.core.playback.dsp.DspProcessorChain
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.output.AaudioAudioOutputProvider
 import com.amplayer.navidrome.core.playback.output.AaudioRoutingKey
+import com.amplayer.navidrome.core.playback.output.AaudioStreamInfo
 import com.amplayer.navidrome.core.playback.output.Android14MixerAttributeNegotiator
+import com.amplayer.navidrome.core.playback.output.MixerNegotiationResult
+import com.amplayer.navidrome.core.playback.output.UsbMixerNegotiator
 import com.amplayer.navidrome.core.playback.stream.SubsonicMediaSourceFactory
 import com.google.common.collect.ImmutableList
 import com.google.common.util.concurrent.Futures
@@ -75,12 +82,45 @@ class PlaybackService : MediaLibraryService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private class ManagedPlayerHandle(
+        @Volatile var isPrimary: Boolean,
+        var outputProvider: AaudioAudioOutputProvider? = null,
+        @Volatile var activeOutput: AudioOutput? = null,
+        @Volatile var activeMixer: MixerNegotiationResult? = null,
+        @Volatile var latestAaudioInfo: AaudioStreamInfo? = null,
+    )
+
+    private class GatedUsbMixerNegotiator(
+        private val delegate: UsbMixerNegotiator,
+        private val isPrimary: () -> Boolean,
+    ) : UsbMixerNegotiator {
+        override fun isAvailable(): Boolean = isPrimary() && delegate.isAvailable()
+
+        override fun negotiate(
+            generation: Long,
+            device: AudioDeviceInfo?,
+            config: AudioOutputProvider.OutputConfig,
+            routing: AaudioRoutingKey,
+        ): MixerNegotiationResult = if (isPrimary()) {
+            delegate.negotiate(generation, device, config, routing)
+        } else {
+            MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE)
+        }
+
+        override fun clear(generation: Long?): Boolean =
+            if (isPrimary()) delegate.clear(generation) else true
+
+        override fun onRouteChanged(deviceId: Int?, disconnectedIds: Set<Int>) {
+            if (isPrimary()) delegate.onRouteChanged(deviceId, disconnectedIds)
+        }
+    }
+
     private var screenReceiverRegistered: Boolean = false
     private var exoPlayer: ExoPlayer? = null
     private var mediaLibrarySession: MediaLibrarySession? = null
     private var mixerNegotiator: Android14MixerAttributeNegotiator? = null
-    private var primaryOutputProvider: AaudioAudioOutputProvider? = null
-    private var secondaryOutputProvider: AaudioAudioOutputProvider? = null
+    private var primaryHandle: ManagedPlayerHandle? = null
+    private var secondaryHandle: ManagedPlayerHandle? = null
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             val powerManager = context.getSystemService(PowerManager::class.java)
@@ -106,26 +146,24 @@ class PlaybackService : MediaLibraryService() {
         val audioManager = applicationContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         mixerNegotiator = Android14MixerAttributeNegotiator(audioManager)
         PlaybackOutputRoutes.start(applicationContext, audioManager) { deviceId, disconnectedIds ->
-            primaryOutputProvider?.onRouteChanged(deviceId, disconnectedIds)
-            secondaryOutputProvider?.onRouteChanged(deviceId, disconnectedIds)
+            primaryHandle?.outputProvider?.onRouteChanged(deviceId, disconnectedIds)
+            secondaryHandle?.outputProvider?.onRouteChanged(deviceId, disconnectedIds)
         }
         PlaybackOutputRoutes.bindDopRuntime(
             settingsProvider = { playbackEngine.currentPlaybackSettings },
             volumeProvider = { playbackEngine.currentPlayerVolume },
             onInvalidatedMidStream = { playbackEngine.onDopInvalidatedMidStream() },
-            isMixerBlockedForDevice = { deviceId -> primaryOutputProvider?.isMixerBlockedForDevice(deviceId) == true },
+            isMixerBlockedForDevice = { deviceId -> primaryHandle?.outputProvider?.isMixerBlockedForDevice(deviceId) == true },
         )
-        val audioAnalytics = PlaybackAudioAnalytics()
-        val decoderRetry = AudioDecoderRetryState()
+        val initialPrimaryHandle = ManagedPlayerHandle(isPrimary = true)
+        primaryHandle = initialPrimaryHandle
         val primary = buildConfiguredExoPlayer(
+            handle = initialPrimaryHandle,
             handleAudioFocus = true,
-            audioAnalytics = audioAnalytics,
-            decoderRetry = decoderRetry,
-            isPrimary = true,
         )
         playbackEngine.onOutputBackendConfigChanged = {
-            primaryOutputProvider?.invalidateRouting()
-            secondaryOutputProvider?.invalidateRouting()
+            primaryHandle?.outputProvider?.invalidateRouting()
+            secondaryHandle?.outputProvider?.invalidateRouting()
         }
         val primaryPlayer = primary.player
         exoPlayer = primaryPlayer
@@ -162,10 +200,11 @@ class PlaybackService : MediaLibraryService() {
         )
         playbackEngine.attachServicePlayer(
             primary = primary,
-            audioAnalytics = audioAnalytics,
-            decoderRetry = decoderRetry,
+            audioAnalytics = primary.audioAnalytics,
+            decoderRetry = requireNotNull(primary.decoderRetry),
             secondaryPlayerFactory = ::buildSecondaryPlayer,
             onSecondaryPlayerReleased = ::releaseSecondaryOutputProvider,
+            onPrimaryPlayerPromoted = ::onPrimaryPlayerPromoted,
             isScreenInteractive = { powerManager?.isInteractive != false },
             onSessionLayoutChanged = { isStarred, repeatMode ->
                 val buttons = buildCustomButtons(isStarred, repeatMode)
@@ -208,8 +247,9 @@ class PlaybackService : MediaLibraryService() {
             mediaLibrarySession = null
             exoPlayer?.release()
             exoPlayer = null
-            primaryOutputProvider?.release()
-            primaryOutputProvider = null
+            primaryHandle?.outputProvider?.release()
+            primaryHandle?.outputProvider = null
+            primaryHandle = null
             releaseSecondaryOutputProvider()
             mixerNegotiator?.clear()
             mixerNegotiator = null
@@ -220,36 +260,86 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    private fun buildSecondaryPlayer(): PlayerAudioChain = try {
-        buildConfiguredExoPlayer(handleAudioFocus = false)
-    } catch (error: Exception) {
-        releaseSecondaryOutputProvider()
-        throw error
+    private fun buildSecondaryPlayer(): PlayerAudioChain {
+        val handle = ManagedPlayerHandle(isPrimary = false)
+        secondaryHandle = handle
+        return try {
+            buildConfiguredExoPlayer(handle = handle, handleAudioFocus = false)
+        } catch (error: Exception) {
+            if (secondaryHandle === handle) {
+                secondaryHandle = null
+            }
+            handle.outputProvider?.release()
+            handle.outputProvider = null
+            throw error
+        }
     }
 
     private fun releaseSecondaryOutputProvider() {
-        val provider = secondaryOutputProvider
-        secondaryOutputProvider = null
-        provider?.release()
+        val handle = secondaryHandle ?: return
+        secondaryHandle = null
+        handle.outputProvider?.release()
+        handle.outputProvider = null
+    }
+
+    private fun onPrimaryPlayerPromoted(
+        oldPrimary: PlayerAudioChain,
+        newPrimary: PlayerAudioChain,
+    ) {
+        val oldHandle = primaryHandle
+        val newHandle = secondaryHandle
+        oldHandle?.isPrimary = false
+        mixerNegotiator?.clear()
+        if (newHandle != null) {
+            newHandle.isPrimary = true
+            primaryHandle = newHandle
+            secondaryHandle = null
+        }
+        exoPlayer = newPrimary.player
+
+        // Upgrade promoted player before releasing old primary so audio focus transfers cleanly
+        // and identical AudioAttributes skip AudioRenderer/AudioSink flush (zero stutter).
+        newPrimary.player.setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES, /* handleAudioFocus = */ true)
+        newPrimary.player.setHandleAudioBecomingNoisy(true)
+        newPrimary.player.setWakeMode(C.WAKE_MODE_LOCAL)
+
+        // Hot-swap MediaLibrarySession onto the already-playing promoted player.
+        mediaLibrarySession?.setPlayer(newPrimary.player)
+
+        // Replay promoted output telemetry into PlaybackOutputRoutes for Signal Path.
+        val promotedOutput = newHandle?.activeOutput
+        if (promotedOutput != null) {
+            PlaybackOutputRoutes.onOutputCreated(
+                promotedOutput,
+                newHandle.activeMixer ?: MixerNegotiationResult(MixerNegotiationStatus.NOT_APPLICABLE),
+            )
+            newHandle.latestAaudioInfo?.let(PlaybackOutputRoutes::onAaudioInfoUpdated)
+        }
+
+        // Demote and release the silent faded-out old primary player.
+        oldPrimary.player.setHandleAudioBecomingNoisy(false)
+        oldPrimary.player.setWakeMode(C.WAKE_MODE_NONE)
+        oldPrimary.player.release()
+        oldHandle?.outputProvider?.release()
+        oldHandle?.outputProvider = null
     }
 
     private fun buildConfiguredExoPlayer(
+        handle: ManagedPlayerHandle,
         handleAudioFocus: Boolean,
-        audioAnalytics: PlaybackAudioAnalytics? = null,
-        decoderRetry: AudioDecoderRetryState? = null,
-        isPrimary: Boolean = false,
     ): PlayerAudioChain {
         val dspChain = DspProcessorChain()
-        val audioAttributes = AudioAttributes.Builder()
-            .setUsage(C.USAGE_MEDIA)
-            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
-            .build()
+        val audioAnalytics = PlaybackAudioAnalytics()
+        val decoderRetry = AudioDecoderRetryState()
+        val gatedMixerNegotiator = mixerNegotiator?.let { delegate ->
+            GatedUsbMixerNegotiator(delegate = delegate, isPrimary = { handle.isPrimary })
+        }
 
         val outputStreamOffsetUs = AtomicLong(0L)
         val renderersFactory = AmRenderersFactory(
             context = applicationContext,
             dspChain = dspChain,
-            onDecodedPcmConfigured = audioAnalytics?.let { it::onDecodedPcmConfigured },
+            onDecodedPcmConfigured = audioAnalytics::onDecodedPcmConfigured,
             createAudioOutputProvider = { ctx ->
                 val audioTrackProvider = AudioTrackAudioOutputProvider.Builder(ctx)
                     .setMaxPlaybackSpeed(PlaybackSpeedConfig.MAX_SPEED)
@@ -265,24 +355,32 @@ class PlaybackService : MediaLibraryService() {
                             playbackSpeedActive = speedActive,
                         )
                     },
-                    mixerNegotiator = if (isPrimary) mixerNegotiator else null,
+                    mixerNegotiator = gatedMixerNegotiator,
                     routedDeviceProvider = PlaybackOutputRoutes::deviceForNewOutput,
                     onOutputCreated = { output, mixer ->
-                        if (isPrimary) PlaybackOutputRoutes.onOutputCreated(output, mixer)
+                        handle.activeOutput = output
+                        handle.activeMixer = mixer
+                        if (handle.isPrimary) PlaybackOutputRoutes.onOutputCreated(output, mixer)
                     },
-                    onOutputReleased = { output -> if (isPrimary) PlaybackOutputRoutes.onOutputReleased(output) },
-                    onAaudioStreamInfo = { info -> if (isPrimary) PlaybackOutputRoutes.onAaudioInfoUpdated(info) },
-                    onMixerInvalidated = { if (isPrimary) PlaybackOutputRoutes.onMixerInvalidated() },
+                    onOutputReleased = { output ->
+                        if (handle.activeOutput === output) {
+                            handle.activeOutput = null
+                            handle.activeMixer = null
+                            handle.latestAaudioInfo = null
+                        }
+                        if (handle.isPrimary) PlaybackOutputRoutes.onOutputReleased(output)
+                    },
+                    onAaudioStreamInfo = { info ->
+                        handle.latestAaudioInfo = info
+                        if (handle.isPrimary) PlaybackOutputRoutes.onAaudioInfoUpdated(info)
+                    },
+                    onMixerInvalidated = { if (handle.isPrimary) PlaybackOutputRoutes.onMixerInvalidated() },
                     streamOffsetUsProvider = outputStreamOffsetUs::get,
                     onOutputStalledFallback = { lostBufferedMs, resumePositionMs ->
-                        if (isPrimary) playbackEngine.onAudioOutputStallFallback(lostBufferedMs, resumePositionMs)
+                        if (handle.isPrimary) playbackEngine.onAudioOutputStallFallback(lostBufferedMs, resumePositionMs)
                     },
                 )
-                if (isPrimary) {
-                    primaryOutputProvider = provider
-                } else {
-                    secondaryOutputProvider = provider
-                }
+                handle.outputProvider = provider
                 provider
             },
             onOutputStreamOffsetChanged = outputStreamOffsetUs::set,
@@ -290,25 +388,26 @@ class PlaybackService : MediaLibraryService() {
 
         val bufferProfile = playbackEngine.currentPlaybackSettings.bufferProfile
         val player = ExoPlayer.Builder(applicationContext, renderersFactory)
-            .apply {
-                audioAnalytics?.let { setAnalyticsCollector(it) }
-                decoderRetry?.let { retry ->
-                    setTrackSelector(
-                        AudioDecoderRetryTrackSelector(
-                            context = applicationContext,
-                            retry = retry,
-                            directPlayback = { playbackEngine.currentPlaybackSettings.directBypass },
-                        ),
-                    )
-                }
-            }
+            .setAnalyticsCollector(audioAnalytics)
+            .setTrackSelector(
+                AudioDecoderRetryTrackSelector(
+                    context = applicationContext,
+                    retry = decoderRetry,
+                    directPlayback = { playbackEngine.currentPlaybackSettings.directBypass },
+                ),
+            )
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(AmLoadControlFactory.create(bufferProfile))
-            .setAudioAttributes(audioAttributes, handleAudioFocus)
+            .setAudioAttributes(MUSIC_AUDIO_ATTRIBUTES, handleAudioFocus)
             .setHandleAudioBecomingNoisy(handleAudioFocus)
-            .setWakeMode(if (isPrimary) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE)
+            .setWakeMode(if (handle.isPrimary) C.WAKE_MODE_LOCAL else C.WAKE_MODE_NONE)
             .build()
-        return PlayerAudioChain(player, dspChain)
+        return PlayerAudioChain(
+            player = player,
+            dspChain = dspChain,
+            audioAnalytics = audioAnalytics,
+            decoderRetry = decoderRetry,
+        )
     }
 
     private fun buildCustomButtons(
@@ -518,6 +617,11 @@ class PlaybackService : MediaLibraryService() {
     }
 
     companion object {
+        private val MUSIC_AUDIO_ATTRIBUTES: AudioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC)
+            .build()
+
         const val ACTION_TOGGLE_FAVORITE: String = "com.amplayer.navidrome.action.TOGGLE_FAVORITE"
         const val ACTION_CYCLE_REPEAT: String = "com.amplayer.navidrome.action.CYCLE_REPEAT"
 

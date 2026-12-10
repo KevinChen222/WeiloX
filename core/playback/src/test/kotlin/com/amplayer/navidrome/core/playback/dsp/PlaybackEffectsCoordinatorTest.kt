@@ -19,7 +19,9 @@ import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -42,7 +44,7 @@ class PlaybackEffectsCoordinatorTest {
         effects.attach(primary.chain, { secondary.chain.also { secondaryCreations++ } }, snapshot)
         fun startFade() {
             effects.maybeCrossfade(snapshot, 3_000, { MediaItem.Builder().setMediaId(it).build() }, { true }) { _, _ ->
-                error("Unexpected primary seek")
+                error("Unexpected primary promotion")
             }
             testScheduler.runCurrent()
         }
@@ -92,14 +94,15 @@ class PlaybackEffectsCoordinatorTest {
         var secondary = TestPlayer()
         var attempts = 0
         var current = true
-        val handoffs = mutableListOf<Pair<String, Long>>()
+        val promotions = mutableListOf<Pair<String, PlayerAudioChain>>()
         val snapshot = PlaybackQueueSnapshot(items = persistentListOf(item(0, -6.0), item(1, -12.0)), currentIndex = 0)
         effects.updateSettings(PlaybackSettings(crossfadeDurationSec = 4), snapshot)
         effects.attach(primary.chain, { secondary.chain.also { attempts++ } }, snapshot)
 
         fun start() {
-            effects.maybeCrossfade(snapshot, 3_000, { MediaItem.Builder().setMediaId(it).build() }, { current }) { transition, position ->
-                handoffs += transition.nextId to position
+            effects.maybeCrossfade(snapshot, 3_000, { MediaItem.Builder().setMediaId(it).build() }, { current }) { transition, promoted ->
+                promotions += transition.nextId to promoted
+                true
             }
             testScheduler.runCurrent()
         }
@@ -114,7 +117,7 @@ class PlaybackEffectsCoordinatorTest {
         assertTrue(primary.volume < 1f)
         current = false
         frame(3_000L)
-        assertTrue(handoffs.isEmpty())
+        assertTrue(promotions.isEmpty())
         assertTrue(secondary.released)
         assertEquals(1f, primary.volume, 0f)
 
@@ -139,7 +142,14 @@ class PlaybackEffectsCoordinatorTest {
         secondary.finishPreparing()
         testScheduler.runCurrent()
         frame(8_780L)
-        assertEquals(listOf("item-1" to 2_500L), handoffs)
+        assertEquals(1, promotions.size)
+        assertEquals("item-1", promotions.single().first)
+        assertSame(secondary.chain, promotions.single().second)
+        assertFalse("Promoted secondary must stay alive without release", secondary.released)
+        assertFalse("Secondary listener must be removed before promotion", secondary.hasListener)
+        assertEquals("Outgoing primary must stay silent at 0f on promotion", 0f, primary.volume, 0f)
+        assertEquals("Promoted secondary must reach full volume", 1f, secondary.volume, 0f)
+        effects.promotePrimary(promotions.single().second)
         effects.detach()
     }
 

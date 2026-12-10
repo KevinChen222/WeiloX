@@ -53,7 +53,6 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import kotlinx.coroutines.flow.Flow
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
-import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListStatusChip
 import ui.feice.mochi.theme.MochiTheme
@@ -227,7 +226,6 @@ internal fun NowPlayingMediaInfoDialog(
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .heightIn(max = 500.dp)
-                .mochiContainedScroll(overscroll)
                 .mochiScrollFadeMask(scrollState, extent = 16.dp)
                 .verticalScroll(scrollState, overscrollEffect = overscroll)
                 .padding(top = 12.dp, bottom = 6.dp),

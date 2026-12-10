@@ -44,6 +44,8 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
+import com.amplayer.navidrome.core.playback.cache.NextTrackPreloadContext
+import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadeTransition
@@ -140,6 +142,7 @@ internal class PlaybackEngine(
     private val artworkFetcher: suspend (Song) -> Pair<ByteArray?, String?> = mediaMetadataMapper::fetchBoundedArtworkBytes,
     private val isOplusNativeLyricsPlatform: Boolean = OplusNativeLyricsSupport.isSupported,
     recommendationStore: RecommendationListenStore? = null,
+    private val nextTrackPreloader: NextTrackStreamPreloader? = null,
 ) {
     private data class QueueRestoreRequest(
         val serverId: ServerId,
@@ -210,6 +213,9 @@ internal class PlaybackEngine(
     private var activeServerId: ServerId? = null
 
     private var player: ExoPlayer? = null
+    private var primaryChain: PlayerAudioChain? = null
+    private var attachGeneration: Long = 0L
+    private var onPrimaryPlayerPromotedCallback: ((oldPrimary: PlayerAudioChain, newPrimary: PlayerAudioChain) -> Unit)? = null
     private val effects = PlaybackEffectsCoordinator(mainScope, audioEffectsManager)
     private val initialSettingsApplied = CompletableDeferred<Unit>()
     private var attachJob: Job? = null
@@ -271,6 +277,7 @@ internal class PlaybackEngine(
         positionInterpolator.currentPositionMs(elapsedRealtimeNanosProvider())
 
     internal fun releaseForTesting() {
+        nextTrackPreloader?.cancel()
         mainScope.cancel()
         ioScope.cancel()
     }
@@ -428,6 +435,7 @@ internal class PlaybackEngine(
                 return
             }
             reportPlaybackFailure("playback", error, null)
+            nextTrackPreloader?.cancel()
             stopProgressTicker()
             effects.onPlaybackInterrupted()
             audioAnalytics?.clear()
@@ -545,8 +553,11 @@ internal class PlaybackEngine(
             networkStreamPolicy.hasNetwork.collectLatest { available ->
                 val changed = hasNetwork != available
                 hasNetwork = available
-                if (changed && (currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled)) {
-                    lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
+                if (changed) {
+                    if (currentSettings.statusBarLyricsEnabled || currentSettings.lockscreenLyricsEnabled) {
+                        lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
+                    }
+                    syncNextTrackPreload()
                 }
             }
         }
@@ -589,33 +600,58 @@ internal class PlaybackEngine(
         decoderRetry: AudioDecoderRetryState,
         secondaryPlayerFactory: () -> PlayerAudioChain,
         onSecondaryPlayerReleased: () -> Unit = {},
+        onPrimaryPlayerPromoted: (oldPrimary: PlayerAudioChain, newPrimary: PlayerAudioChain) -> Unit = { old, _ ->
+            old.player.release()
+        },
         isScreenInteractive: () -> Boolean = { true },
         onSessionLayoutChanged: (isStarred: Boolean, repeatMode: RepeatMode) -> Unit,
     ) {
         attachJob?.cancel()
         attachJob = mainScope.launch {
             initialSettingsApplied.await()
+            val generation = ++attachGeneration
             scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
+            nextTrackPreloader?.cancel()
             stopProgressTicker()
             cancelAutoplayFetch()
             player?.removeListener(playerListener)
             player?.removeAnalyticsListener(preloadErrorListener)
             this@PlaybackEngine.audioAnalytics?.onTelemetryChanged = null
-            val exoPlayer = primary.player
+            val resolvedAnalytics = audioAnalytics ?: primary.audioAnalytics
+            val resolvedDecoderRetry = primary.decoderRetry ?: decoderRetry
+            val normalizedPrimary = primary.copy(
+                audioAnalytics = resolvedAnalytics,
+                decoderRetry = resolvedDecoderRetry,
+            )
+            val exoPlayer = normalizedPrimary.player
+            primaryChain = normalizedPrimary
             player = exoPlayer
-            this@PlaybackEngine.audioAnalytics = audioAnalytics
-            audioAnalytics?.onTelemetryChanged = { refreshUiState() }
-            this@PlaybackEngine.decoderRetry = decoderRetry
+            onPrimaryPlayerPromotedCallback = onPrimaryPlayerPromoted
+            this@PlaybackEngine.audioAnalytics = resolvedAnalytics
+            resolvedAnalytics?.onTelemetryChanged = { refreshUiState() }
+            this@PlaybackEngine.decoderRetry = resolvedDecoderRetry
             sessionLayoutUpdater = onSessionLayoutChanged
             this@PlaybackEngine.isScreenInteractive = isScreenInteractive
-            effects.attach(primary, secondaryPlayerFactory, queueManager.currentSnapshot, onSecondaryPlayerReleased)
+            effects.attach(normalizedPrimary, secondaryPlayerFactory, queueManager.currentSnapshot, onSecondaryPlayerReleased)
             exoPlayer.addListener(playerListener)
             exoPlayer.addAnalyticsListener(preloadErrorListener)
             exoPlayer.repeatMode = queueManager.currentSnapshot.repeatMode.toMedia3RepeatMode()
 
             sleepTimerController.bindPlayerCallbacks(
-                setPlayerVolume = { volume -> mainScope.launch { if (player === exoPlayer) effects.setSleepTimerVolume(volume) } },
-                pausePlayback = { mainScope.launch { if (player === exoPlayer) exoPlayer.pause() } },
+                setPlayerVolume = { volume ->
+                    mainScope.launch {
+                        if (attachGeneration == generation && player != null) {
+                            effects.setSleepTimerVolume(volume)
+                        }
+                    }
+                },
+                pausePlayback = {
+                    mainScope.launch {
+                        if (attachGeneration == generation) {
+                            player?.pause()
+                        }
+                    }
+                },
             )
 
             var appliedAction = false
@@ -651,8 +687,10 @@ internal class PlaybackEngine(
     fun detachServicePlayer() {
         attachJob?.cancel()
         attachJob = null
+        attachGeneration++
         scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
         flushPositionAsync()
+        nextTrackPreloader?.cancel()
         stopProgressTicker()
         seekController.cancelPendingSeek()
         lyricsMetadataPublisher.resetAll()
@@ -665,7 +703,9 @@ internal class PlaybackEngine(
         audioAnalytics?.onTelemetryChanged = null
         audioAnalytics = null
         decoderRetry = null
+        primaryChain = null
         player = null
+        onPrimaryPlayerPromotedCallback = null
         isScreenInteractive = { true }
         sessionLayoutUpdater = null
         refreshUiState(forceSnapClock = true)
@@ -838,6 +878,7 @@ internal class PlaybackEngine(
 
             effects.cancelCrossfade()
             effects.resetCrossfadeAttempt()
+            nextTrackPreloader?.cancel()
             val exo = player ?: return@runQueueMutationWithPlayer
             val targetId = before.items[index].queueItemId
             val outgoingId = before.currentItem?.queueItemId
@@ -904,6 +945,7 @@ internal class PlaybackEngine(
 
     private fun stopAndClearQueueOnMain() {
         scrobbleRecommendationSync.onQueueCleared(player)
+        nextTrackPreloader?.cancel()
         effects.onPlaybackInterrupted()
         stopProgressTicker()
         lyricsMetadataPublisher.resetAll()
@@ -1220,10 +1262,14 @@ internal class PlaybackEngine(
     fun getOfflineDownloadsUsedBytes(): Long = streamCacheController.getOfflineDownloadsUsedBytes()
 
     fun clearStreamCache() {
+        nextTrackPreloader?.cancel()
         ioCoordinator.clearStreamCache()
     }
 
     fun updateStreamCacheQuotaMb(limitMb: Int) {
+        if (limitMb <= 0) {
+            nextTrackPreloader?.cancel()
+        }
         ioCoordinator.updateStreamCacheQuotaMb(limitMb)
     }
 
@@ -1448,6 +1494,7 @@ internal class PlaybackEngine(
         prepareImmediately: Boolean,
     ) {
         val exo = player ?: return
+        nextTrackPreloader?.cancel()
         effects.cancelCrossfade()
         effects.resetCrossfadeAttempt()
         seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
@@ -1539,6 +1586,7 @@ internal class PlaybackEngine(
         snapshot: PlaybackQueueSnapshot,
         recordHistory: Boolean,
     ) {
+        nextTrackPreloader?.cancel()
         val currentItem = snapshot.currentItem
         val currentId = currentItem?.queueItemId
         decoderRetry?.onCurrentItem(currentId)
@@ -1700,18 +1748,76 @@ internal class PlaybackEngine(
             remainingMs = periodEndMs - exo.currentPosition,
             mediaItemForId = { id -> exo.indexOfMediaId(id).takeIf { it >= 0 }?.let(exo::getMediaItemAt) },
             isStillCurrent = { targetIndex(it) != null },
-            onComplete = handoff@{ transition, handoffPositionMs ->
-                val index = targetIndex(transition) ?: return@handoff
+            onComplete = handoff@{ transition, promotedChain ->
+                val oldChain = primaryChain ?: return@handoff false
+                val oldExo = player?.takeIf { it === oldChain.player } ?: return@handoff false
+                if (targetIndex(transition) == null) return@handoff false
+                val promotedExo = promotedChain.player
                 val latest = queueManager.currentSnapshot
+
+                // 1. Settle outgoing track scrobble/recommendation before detaching old player.
+                scrobbleRecommendationSync.onPlayerStoppedOrEnded(oldExo)
+
+                // 2. Detach listeners & analytics from the silent outgoing player.
+                oldExo.removeListener(playerListener)
+                oldExo.removeAnalyticsListener(preloadErrorListener)
+                audioAnalytics?.onTelemetryChanged = null
+
+                // 3. Advance queue state to the already-playing promoted track.
+                val handoffPositionMs = promotedExo.currentPosition.coerceAtLeast(0L)
                 queueManager.skipToIndex(latest.currentIndex + 1)
                 val updated = queueManager.updatePositionMs(handoffPositionMs)
-                withInternalMutation {
-                    exo.seekTo(index, handoffPositionMs)
-                    exo.play()
+
+                // 4. Promote the live secondary chain to primary without seeking or re-preparing.
+                val normalizedPromoted = promotedChain.copy(
+                    decoderRetry = promotedChain.decoderRetry ?: AudioDecoderRetryState(),
+                )
+                primaryChain = normalizedPromoted
+                player = promotedExo
+                audioAnalytics = normalizedPromoted.audioAnalytics
+                audioAnalytics?.onTelemetryChanged = { refreshUiState() }
+                decoderRetry = normalizedPromoted.decoderRetry
+                effects.promotePrimary(normalizedPromoted)
+
+                // 5. Populate surrounding playlist windows around the live playing item at index 0.
+                val profile = activeTranscodeProfile()
+                val beforeItems = updated.items.subList(0, updated.currentIndex).map { item ->
+                    buildMediaItemForQueueItem(item = item, profile = profile, timeOffsetSec = null)
                 }
+                val afterItems = if (updated.currentIndex + 1 < updated.items.size) {
+                    updated.items.subList(updated.currentIndex + 1, updated.items.size).map { item ->
+                        buildMediaItemForQueueItem(item = item, profile = profile, timeOffsetSec = null)
+                    }
+                } else {
+                    emptyList()
+                }
+                isInternalMutation = true
+                try {
+                    promotedExo.repeatMode = updated.repeatMode.toMedia3RepeatMode()
+                    if (beforeItems.isNotEmpty()) {
+                        promotedExo.addMediaItems(0, beforeItems)
+                    }
+                    if (afterItems.isNotEmpty()) {
+                        promotedExo.addMediaItems(afterItems)
+                    }
+                } finally {
+                    isInternalMutation = false
+                    scrobbleRecommendationSync.syncPlayback(promotedExo, rebasePosition = true)
+                }
+
+                // 6. Attach listeners and hand off service/session/audio-focus ownership.
+                promotedExo.addListener(playerListener)
+                promotedExo.addAnalyticsListener(preloadErrorListener)
+                onPrimaryPlayerPromotedCallback?.invoke(oldChain, normalizedPromoted)
+
+                // 7. Notify track transition (metadata, lyrics, history, autoplay, next-track preload) & snap UI.
                 onActiveTrackBecameCurrent(updated, recordHistory = true)
                 persistSnapshotAsync(updated)
                 refreshUiState(forceSnapClock = true)
+                if (promotedExo.isPlaying) {
+                    startProgressTicker()
+                }
+                true
             },
         )
     }
@@ -1976,6 +2082,48 @@ internal class PlaybackEngine(
                 activeDeviceCategory = lastObservedDeviceCategory ?: PlaybackOutputRoutes.activeCategory.value,
             )
         }
+        syncNextTrackPreload()
+    }
+
+    private fun syncNextTrackPreload() {
+        val preloader = nextTrackPreloader ?: return
+        val exo = player
+        val snapshot = queueManager.currentSnapshot
+        val currentItem = snapshot.currentItem
+        val isReadyAndPlaying = exo != null &&
+            exo.playbackState == Player.STATE_READY &&
+            exo.isPlaying &&
+            exo.playerError == null &&
+            exo.currentMediaItem?.mediaId == currentItem?.queueItemId
+        val nextItem = if (isReadyAndPlaying) {
+            NextTrackStreamPreloader.resolveNextPlayableItem(snapshot)
+        } else {
+            null
+        }
+        val profile = activeTranscodeProfile()
+        val nextSong = nextItem?.song
+        val supportsTranscodeOffset = nextSong?.let {
+            serversById[it.serverId]?.capabilities?.supportsTranscodeOffset == true
+        } == true
+        val estimateContentLength = profile.estimateContentLength ||
+            TranscodeOffsetSeekController.shouldEstimateContentLength(
+                isTranscodedStream = !profile.isOriginalStream,
+                supportsTranscodeOffset = supportsTranscodeOffset,
+            )
+        preloader.updatePlaybackContext(
+            NextTrackPreloadContext(
+                isReadyAndPlaying = isReadyAndPlaying,
+                currentQueueItemId = currentItem?.queueItemId,
+                currentSong = currentItem?.song,
+                nextQueueItemId = nextItem?.queueItemId,
+                nextSong = nextSong,
+                transcodeProfile = profile,
+                estimateContentLength = estimateContentLength,
+                isOfflineMode = currentSettings.offlineMode,
+                hasNetwork = hasNetwork,
+                isStreamCacheEnabled = currentSettings.cacheSizeLimitMb > 0 && streamCacheController.isStreamCacheEnabled,
+            ),
+        )
     }
 
     private fun notifySessionCustomLayout(snapshot: PlaybackQueueSnapshot) {

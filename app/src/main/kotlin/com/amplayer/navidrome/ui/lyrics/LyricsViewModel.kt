@@ -17,30 +17,32 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.flatMapLatest
-import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.filterIsInstance
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Dedicated Hilt ViewModel for M5 Live Lyrics state, per-song timing offset persistence, and
  * optional external provider preferences — cleanly isolated from [com.amplayer.navidrome.ui.LibraryBrowseViewModel],
  * [com.amplayer.navidrome.ui.ServerSessionViewModel], and [com.amplayer.navidrome.ui.UiSettingsViewModel].
  */
-@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class LyricsViewModel internal constructor(
     private val playbackController: PlaybackController,
@@ -49,6 +51,7 @@ class LyricsViewModel internal constructor(
     playbackSettingsRepository: PlaybackSettingsRepository,
     networkStreamPolicy: NetworkStreamPolicy,
     scopeOverride: CoroutineScope?,
+    preloadDebounceMs: Long = LYRICS_PRELOAD_DEBOUNCE_MS,
 ) : ViewModel() {
 
     @Inject
@@ -65,6 +68,7 @@ class LyricsViewModel internal constructor(
         playbackSettingsRepository = playbackSettingsRepository,
         networkStreamPolicy = networkStreamPolicy,
         scopeOverride = null,
+        preloadDebounceMs = LYRICS_PRELOAD_DEBOUNCE_MS,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -88,17 +92,30 @@ class LyricsViewModel internal constructor(
         .onStart { emit(false) }
         .distinctUntilChanged()
 
+    private val playbackSignal = playbackController.playbackState
+        .map { playback ->
+            PlaybackLyricsSignal(
+                song = playback.currentSong,
+                isPlaybackActive = playback.isPlaying || playback.isBuffering,
+                statusBarEnabled = playback.statusBarLyricsEnabled,
+                offlineMode = playback.offlineMode,
+            )
+        }
+        .distinctUntilChanged()
+
     private val requests = combine(
-        playbackController.playbackState,
+        playbackSignal,
         panelVisible,
         remoteAvailable,
-    ) { playback, visible, remoteAllowed ->
-        playback.currentSong?.let { song ->
+    ) { signal, visible, remoteAllowed ->
+        signal.song?.let { song ->
             LyricsRequest.forPlayback(
                 song = song,
                 panelVisible = visible,
-                statusBarEnabled = playback.statusBarLyricsEnabled,
-                remoteAllowed = remoteAllowed && !playback.offlineMode,
+                statusBarEnabled = signal.statusBarEnabled,
+                remoteAllowed = remoteAllowed && !signal.offlineMode,
+                isPlaybackActive = signal.isPlaybackActive,
+                preloadDebounceMs = preloadDebounceMs,
             )
         }
     }
@@ -247,6 +264,13 @@ class LyricsViewModel internal constructor(
         }
     }
 
+    private data class PlaybackLyricsSignal(
+        val song: Song?,
+        val isPlaybackActive: Boolean,
+        val statusBarEnabled: Boolean,
+        val offlineMode: Boolean,
+    )
+
     private sealed interface OffsetCommand {
         val serverId: ServerId
         val songId: String
@@ -268,10 +292,13 @@ internal typealias LyricsSongKey = Pair<ServerId, String>
 
 internal fun Song.lyricsKey(): LyricsSongKey = serverId to id
 
+internal const val LYRICS_PRELOAD_DEBOUNCE_MS: Long = 200L
+
 internal data class LyricsRequest(
     val song: Song,
     val automaticMode: LyricsLookupMode,
     val refreshMode: LyricsLookupMode?,
+    val preloadDebounceMs: Long = 0L,
 ) {
     companion object {
         fun forPlayback(
@@ -279,54 +306,110 @@ internal data class LyricsRequest(
             panelVisible: Boolean?,
             statusBarEnabled: Boolean,
             remoteAllowed: Boolean,
+            isPlaybackActive: Boolean = false,
+            preloadDebounceMs: Long = LYRICS_PRELOAD_DEBOUNCE_MS,
         ): LyricsRequest {
             val mode = if (remoteAllowed) LyricsLookupMode.ONLINE else LyricsLookupMode.LOCAL_ONLY
+            val immediateDemand = panelVisible == true || statusBarEnabled
+            val shouldAutoLoad = immediateDemand || isPlaybackActive
             return LyricsRequest(
                 song = song,
-                automaticMode = if (panelVisible == true || statusBarEnabled) mode else LyricsLookupMode.CACHE_ONLY,
+                automaticMode = if (shouldAutoLoad) mode else LyricsLookupMode.CACHE_ONLY,
                 refreshMode = mode.takeUnless { panelVisible == false },
+                preloadDebounceMs = if (shouldAutoLoad && !immediateDemand) {
+                    preloadDebounceMs.coerceAtLeast(0L)
+                } else {
+                    0L
+                },
             )
         }
     }
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+private sealed interface LyricsRequestSlot {
+    data object Pending : LyricsRequestSlot
+    data class Value(val request: LyricsRequest?) : LyricsRequestSlot
+}
+
 internal fun observeRequestedLyrics(
     requests: Flow<LyricsRequest?>,
     refreshRequests: Flow<LyricsSongKey>,
     repository: LyricsRepository,
-): Flow<Pair<Song?, LyricsLoadResult>> = requests
-    .distinctUntilChanged { previous, next ->
-        previous?.song?.lyricsKey() == next?.song?.lyricsKey() &&
-            previous?.automaticMode == next?.automaticMode && previous?.refreshMode == next?.refreshMode
+): Flow<Pair<Song?, LyricsLoadResult>> = channelFlow {
+    val latestSlot = MutableStateFlow<LyricsRequestSlot>(LyricsRequestSlot.Pending)
+    launch(start = CoroutineStart.UNDISPATCHED) {
+        requests.collect { req ->
+            latestSlot.value = LyricsRequestSlot.Value(req)
+        }
     }
-    .flatMapLatest { request ->
-        if (request == null) {
-            flowOf<Pair<Song?, LyricsLoadResult>>(null to LyricsLoadResult())
-        } else {
-            channelFlow {
-                val refreshing = MutableStateFlow(false)
-                val song = request.song
-                request.refreshMode?.let { mode ->
-                    launch {
-                        var refreshJob: Job? = null
-                        refreshRequests.collect { key ->
-                            if (key == song.lyricsKey() && refreshJob?.isActive != true) {
-                                refreshJob = launch {
-                                    refreshing.value = true
-                                    try {
-                                        repository.refreshLyrics(song, mode)
-                                    } finally {
-                                        refreshing.value = false
-                                    }
+
+    val latestRequests = latestSlot
+        .filterIsInstance<LyricsRequestSlot.Value>()
+        .map { it.request }
+    val refreshing = MutableStateFlow(false)
+
+    // Manual retry pipeline: cancelled when song changes, panel closes, or online eligibility changes.
+    launch(start = CoroutineStart.UNDISPATCHED) {
+        latestRequests
+            .map { req -> req?.refreshMode?.let { mode -> req.song to mode } }
+            .distinctUntilChanged { prev, next ->
+                prev?.first?.lyricsKey() == next?.first?.lyricsKey() && prev?.second == next?.second
+            }
+            .collectLatest { target ->
+                refreshing.value = false
+                if (target == null) return@collectLatest
+                val (song, mode) = target
+                coroutineScope {
+                    var refreshJob: Job? = null
+                    refreshRequests.collect { key ->
+                        if (key == song.lyricsKey() && refreshJob?.isActive != true) {
+                            refreshJob = launch {
+                                refreshing.value = true
+                                try {
+                                    repository.refreshLyrics(song, mode)
+                                } finally {
+                                    refreshing.value = false
                                 }
                             }
                         }
                     }
                 }
-                combine(repository.observeLyrics(song, request.automaticMode), refreshing) { result, isRefreshing ->
-                    song to result.copy(isLoading = result.isLoading || isRefreshing)
-                }.collect { send(it) }
             }
-        }
     }
+
+    // Automatic lyrics pipeline: keyed ONLY by (songKey, automaticMode) so opening or closing the
+    // lyrics panel while a playback-triggered preload is in-flight or cached never cancels or
+    // duplicates the repository lookup.
+    latestRequests
+        .map { req -> req?.let { it.song to it.automaticMode } }
+        .distinctUntilChanged { prev, next ->
+            prev?.first?.lyricsKey() == next?.first?.lyricsKey() && prev?.second == next?.second
+        }
+        .collectLatest { target ->
+            if (target == null) {
+                send(null to LyricsLoadResult())
+                return@collectLatest
+            }
+            val (song, mode) = target
+            val debounceMs = (latestSlot.value as? LyricsRequestSlot.Value)
+                ?.request
+                ?.takeIf { it.song.lyricsKey() == song.lyricsKey() && it.automaticMode == mode }
+                ?.preloadDebounceMs
+                ?: 0L
+            if (debounceMs > 0L && mode != LyricsLookupMode.CACHE_ONLY) {
+                send(song to LyricsLoadResult(isLoading = refreshing.value))
+                // Wake up immediately if the user opens the lyrics panel during the debounce window.
+                withTimeoutOrNull(debounceMs) {
+                    latestRequests.first { req ->
+                        req != null &&
+                            req.song.lyricsKey() == song.lyricsKey() &&
+                            req.automaticMode == mode &&
+                            req.preloadDebounceMs == 0L
+                    }
+                }
+            }
+            combine(repository.observeLyrics(song, mode), refreshing) { result, isRefreshing ->
+                song to result.copy(isLoading = result.isLoading || isRefreshing)
+            }.collect { send(it) }
+        }
+}

@@ -89,7 +89,6 @@ import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.MochiBlurVisibility
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
-import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListStatusChip
 import ui.feice.mochi.theme.MochiTheme
@@ -167,7 +166,6 @@ internal fun HifiDspSheet(
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .heightIn(max = 500.dp)
-                .mochiContainedScroll(sheetOverscroll)
                 .mochiScrollFadeMask(sheetScrollState, extent = 16.dp)
                 .verticalScroll(sheetScrollState, overscrollEffect = sheetOverscroll)
                 .padding(top = 14.dp, bottom = 6.dp),

@@ -10,6 +10,8 @@ import com.amplayer.navidrome.core.playback.dsp.ReplayGainAudioProcessor
 internal data class PlayerAudioChain(
     val player: ExoPlayer,
     val dspChain: DspProcessorChain,
+    val audioAnalytics: PlaybackAudioAnalytics? = null,
+    val decoderRetry: AudioDecoderRetryState? = null,
 ) {
     constructor(player: ExoPlayer, replayGain: ReplayGainAudioProcessor) :
         this(player, DspProcessorChain(replayGain))

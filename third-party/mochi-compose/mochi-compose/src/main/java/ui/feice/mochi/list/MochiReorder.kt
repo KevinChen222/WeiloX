@@ -33,6 +33,7 @@ import androidx.compose.ui.node.DrawModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
@@ -209,20 +210,34 @@ public fun rememberMochiReorderState(onMove: (from: Int, to: Int) -> Unit): Moch
 /**
  * 让这一行可以长按拖动排序。同一个父布局里的所有行用同一个 [state]；[key] 要稳定（跟着数据走，不是下标），
  * [index] 是它现在的下标。[liftedColor] 是浮起时整行的底色（一般是卡片底色），浮起的行盖住下面的内容。
+ *
+ * [enabled] 控制是否启用长按拖动排序；需要按编辑态动态开关排序时保持本 modifier 常驻并切换 [enabled]，
+ * 可避免在已布局节点前动态插拔 `LayoutModifierNode` 导致内层 coordinator 残留旧偏移。
  */
-public fun Modifier.mochiReorderable(state: MochiReorderState, key: Any, index: Int, liftedColor: Color): Modifier =
-    this then ReorderElement(state, key, index, liftedColor)
+public fun Modifier.mochiReorderable(
+    state: MochiReorderState,
+    key: Any,
+    index: Int,
+    liftedColor: Color,
+    enabled: Boolean = true,
+): Modifier = this then ReorderElement(state, key, index, liftedColor, enabled)
 
-private class ReorderElement(val state: MochiReorderState, val key: Any, val index: Int, val liftedColor: Color) :
-    ModifierNodeElement<ReorderNode>() {
-    override fun create(): ReorderNode = ReorderNode(state, key, index, liftedColor)
+private class ReorderElement(
+    val state: MochiReorderState,
+    val key: Any,
+    val index: Int,
+    val liftedColor: Color,
+    val enabled: Boolean,
+) : ModifierNodeElement<ReorderNode>() {
+    override fun create(): ReorderNode = ReorderNode(state, key, index, liftedColor, enabled)
 
     override fun update(node: ReorderNode) {
         val oldState = node.state
         val oldKey = node.key
         val oldIndex = node.index
+        val wasEnabled = node.enabled
         val identityChanged = oldState !== state || oldKey != key
-        if (identityChanged) {
+        if (identityChanged || (wasEnabled && !enabled)) {
             if (oldState.draggingKey == oldKey) {
                 oldState.cancelDrag(oldKey)
             } else if (oldState.settleKey == oldKey) {
@@ -236,33 +251,48 @@ private class ReorderElement(val state: MochiReorderState, val key: Any, val ind
         node.key = key
         node.index = index
         node.liftedColor = liftedColor
-        val existing = state.geoms[key]
-        if (existing != null) {
-            existing.index = index
-        } else if (identityChanged && node.hasPlaced) {
-            state.geoms[key] = RowGeom(node.lastTop, node.lastHeight, index)
+        node.enabled = enabled
+        if (enabled) {
+            val existing = state.geoms[key]
+            if (existing != null) {
+                existing.index = index
+            } else if ((identityChanged || !wasEnabled) && node.hasPlaced) {
+                state.geoms[key] = RowGeom(node.lastTop, node.lastHeight, index)
+            }
         }
     }
 
     override fun equals(other: Any?): Boolean =
-        other is ReorderElement && other.state === state && other.key == key && other.index == index && other.liftedColor == liftedColor
+        other is ReorderElement &&
+            other.state === state &&
+            other.key == key &&
+            other.index == index &&
+            other.liftedColor == liftedColor &&
+            other.enabled == enabled
 
     override fun hashCode(): Int {
         var result = state.hashCode()
         result = 31 * result + key.hashCode()
         result = 31 * result + index
         result = 31 * result + liftedColor.hashCode()
+        result = 31 * result + enabled.hashCode()
         return result
     }
 }
 
-private class ReorderNode(initialState: MochiReorderState, var key: Any, initialIndex: Int, var liftedColor: Color) :
-    DelegatingNode(),
+private class ReorderNode(
+    initialState: MochiReorderState,
+    var key: Any,
+    initialIndex: Int,
+    var liftedColor: Color,
+    initialEnabled: Boolean,
+) : DelegatingNode(),
     LayoutModifierNode,
     DrawModifierNode,
     LayoutAwareModifierNode {
     var state by mutableStateOf(initialState)
     var index by mutableIntStateOf(initialIndex)
+    var enabled by mutableStateOf(initialEnabled)
     var hasPlaced = false
     var lastTop = 0f
     var lastHeight = 0f
@@ -274,7 +304,7 @@ private class ReorderNode(initialState: MochiReorderState, var key: Any, initial
     private var shiftActive by mutableStateOf(false)
 
     override fun ContentDrawScope.draw() {
-        if (state.draggingKey == key || state.settleKey == key) {
+        if (enabled && (state.draggingKey == key || state.settleKey == key)) {
             val r = 12.dp.toPx()
             drawRoundRect(liftedColor, cornerRadius = CornerRadius(r, r))
         }
@@ -282,8 +312,20 @@ private class ReorderNode(initialState: MochiReorderState, var key: Any, initial
     }
 
     override fun onAttach() {
+        // 动态插入时显式失效布局，确保内层 coordinator 重新执行 place(0, 0) 而非沿用旧外层位置
+        invalidatePlacement()
         coroutineScope.launch {
-            snapshotFlow { state.epoch to state.shiftOf(index) }.collect { (ep, target) ->
+            snapshotFlow {
+                if (!enabled) null else state.epoch to state.shiftOf(index)
+            }.collect { pair ->
+                if (pair == null) {
+                    shiftJob?.cancel()
+                    shiftJob = null
+                    if (shift.value != 0f) shift.snapTo(0f)
+                    shiftActive = false
+                    return@collect
+                }
+                val (ep, target) = pair
                 if (ep != shiftEpoch) {
                     // 松手那一帧：顺序已经换了，偏移直接归零
                     shiftEpoch = ep
@@ -326,6 +368,7 @@ private class ReorderNode(initialState: MochiReorderState, var key: Any, initial
         hasPlaced = true
         lastTop = top
         lastHeight = height
+        if (!enabled) return
         val g = state.geoms[key]
         if (g == null) {
             state.geoms[key] = RowGeom(top, height, index)
@@ -341,6 +384,7 @@ private class ReorderNode(initialState: MochiReorderState, var key: Any, initial
             SuspendingPointerInputModifierNode {
                 awaitEachGesture {
                     val down = awaitFirstDown(requireUnconsumed = false)
+                    if (!enabled) return@awaitEachGesture
                     val slop = viewConfiguration.touchSlop
                     // 等长按：期间手指挪远了、松开了就不算
                     // 超时 = 按住没动够久，算长按（返回 null）；中途挪远了、松开了返回 false
@@ -349,18 +393,19 @@ private class ReorderNode(initialState: MochiReorderState, var key: Any, initial
                         while (!gone) {
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
                             val ch = ev.changes.firstOrNull { it.id == down.id }
-                            gone = ch == null || !ch.pressed || (ch.position - down.position).getDistance() > slop
+                            gone = !enabled || ch == null || !ch.pressed || (ch.position - down.position).getDistance() > slop
                         }
                         false
                     }
-                    if (cancelled != null) return@awaitEachGesture
+                    if (cancelled != null || !enabled) return@awaitEachGesture
                     state.start(key)
                     state.haptics?.longPress()
                     coroutineScope.launch { state.lift.animateTo(1f, MochiMotionTokens.Control) }
                     try {
-                        while (true) {
+                        while (enabled) {
                             // 拖起来以后整个手势归排序：先于行自己的点按 / 高亮拿到事件并消费掉
                             val ev = awaitPointerEvent(PointerEventPass.Initial)
+                            if (!enabled) break
                             val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
                             if (!ch.pressed) break
                             val dy = ch.position.y - ch.previousPosition.y
@@ -369,7 +414,7 @@ private class ReorderNode(initialState: MochiReorderState, var key: Any, initial
                         }
                     } finally {
                         if (state.draggingKey == key) {
-                            if (isAttached) {
+                            if (isAttached && enabled) {
                                 coroutineScope.launch { state.release() }
                             } else {
                                 state.cancelDrag(key)
@@ -384,9 +429,9 @@ private class ReorderNode(initialState: MochiReorderState, var key: Any, initial
     override fun MeasureScope.measure(measurable: Measurable, constraints: Constraints): MeasureResult {
         val p = measurable.measure(constraints)
         return layout(p.width, p.height) {
-            val active = state.draggingKey == key || state.settleKey == key
-            // 静止态零硬件层：未拖动、未落位、未让位时直接 place(0, 0)
-            if (!active && !shiftActive) {
+            val active = enabled && (state.draggingKey == key || state.settleKey == key)
+            // 静止态零硬件层：未启用、未拖动、未落位、未让位时直接 place(0, 0)
+            if (!active && (!enabled || !shiftActive)) {
                 p.place(0, 0)
             } else {
                 p.placeWithLayer(0, 0, zIndex = if (active) 1f else 0f) {

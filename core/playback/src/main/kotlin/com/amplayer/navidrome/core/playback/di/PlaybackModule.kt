@@ -32,6 +32,7 @@ import com.amplayer.navidrome.core.playback.PlaybackTransportController
 import com.amplayer.navidrome.core.playback.auto.AndroidAutoMediaTree
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
+import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.download.DynamicLruCacheEvictor
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
@@ -245,6 +246,25 @@ internal object PlaybackModule {
 
     @Provides
     @Singleton
+    internal fun provideNextTrackStreamPreloader(
+        simpleCache: SimpleCache,
+        upstreamFactory: SubsonicResolvingDataSourceFactory,
+        @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
+        cacheKeyFactory: AudioCacheKeyFactory,
+        offlineDownloadManager: OfflineDownloadManager,
+        streamCacheController: StreamCacheController,
+    ): NextTrackStreamPreloader = NextTrackStreamPreloader(
+        cache = simpleCache,
+        backgroundUpstreamFactory = upstreamFactory.createBackgroundPreloadFactory(streamingOkHttpClient),
+        cacheKeyFactory = cacheKeyFactory,
+        offlineFileLookup = { serverId, songId ->
+            offlineDownloadManager.resolveCompletedOfflineFile(serverId, songId)
+        },
+        isStreamCacheEnabled = { streamCacheController.isStreamCacheEnabled },
+    )
+
+    @Provides
+    @Singleton
     fun provideSubsonicMediaSourceFactory(
         unifiedDataSourceFactory: UnifiedAudioDataSourceFactory,
     ): SubsonicMediaSourceFactory = SubsonicMediaSourceFactory(
@@ -390,6 +410,7 @@ internal object PlaybackModule {
         syncScheduler: OfflineSyncScheduler,
         externalLyricsSource: ExternalLyricsSource,
         recommendationStore: DailyRecommendationStore,
+        nextTrackPreloader: NextTrackStreamPreloader,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -423,6 +444,7 @@ internal object PlaybackModule {
             }
         },
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
+        nextTrackPreloader = nextTrackPreloader,
     )
 
     @Provides

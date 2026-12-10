@@ -54,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.paging.compose.LazyPagingItems
@@ -234,8 +235,19 @@ fun LibraryRootScreen(
     val normalizedOrder = remember(categoryOrder) {
         LibraryCategoryKey.normalizeOrder(categoryOrder.map { it.name })
     }
-    var workingCategoryOrder by remember(normalizedOrder, editMode) {
+    var workingCategoryOrder by remember {
         mutableStateOf(normalizedOrder.toList())
+    }
+    var pendingCommittedOrder by remember {
+        mutableStateOf<List<LibraryCategoryKey>?>(null)
+    }
+    LaunchedEffect(normalizedOrder, editMode) {
+        if (pendingCommittedOrder != null && normalizedOrder == pendingCommittedOrder) {
+            pendingCommittedOrder = null
+        }
+        if (!editMode && pendingCommittedOrder == null) {
+            workingCategoryOrder = normalizedOrder.toList()
+        }
     }
     val currentOnReorderCategories by rememberUpdatedState(onReorderCategories)
 
@@ -286,28 +298,25 @@ fun LibraryRootScreen(
         }
     }
 
-    val displayedCategories = (if (editMode) {
-        workingCategoryOrder
-    } else {
-        normalizedOrder.filterNot { it in hiddenCategories }
-    }).let { list ->
-        if (onOpenDownloads == null) list.filterNot { it == LibraryCategoryKey.DOWNLOADS } else list
-    }
+    val displayedCategories = resolveLibraryDisplayedCategories(
+        normalizedOrder = normalizedOrder,
+        workingOrder = workingCategoryOrder,
+        pendingCommittedOrder = pendingCommittedOrder,
+        hiddenCategories = hiddenCategories,
+        editMode = editMode,
+        showDownloads = onOpenDownloads != null,
+    )
     val currentDisplayedCategories by rememberUpdatedState(displayedCategories)
     val reorderState = rememberMochiReorderState { from, to ->
-        val visible = currentDisplayedCategories
-        val movedItem = visible.getOrNull(from) ?: return@rememberMochiReorderState
-        val targetItem = visible.getOrNull(to) ?: return@rememberMochiReorderState
-        if (movedItem == targetItem) return@rememberMochiReorderState
-        val updated = workingCategoryOrder.toMutableList()
-        val oldIndex = updated.indexOf(movedItem)
-        val newIndex = updated.indexOf(targetItem)
-        if (oldIndex >= 0 && newIndex >= 0 && oldIndex != newIndex) {
-            updated.removeAt(oldIndex)
-            updated.add(newIndex, movedItem)
-            workingCategoryOrder = updated
-            currentOnReorderCategories(updated)
-        }
+        val updated = reorderLibraryCategories(
+            workingOrder = workingCategoryOrder,
+            displayedOrder = currentDisplayedCategories,
+            fromIndex = from,
+            toIndex = to,
+        ) ?: return@rememberMochiReorderState
+        workingCategoryOrder = updated
+        pendingCommittedOrder = updated
+        currentOnReorderCategories(updated)
     }
 
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
@@ -409,6 +418,9 @@ fun LibraryRootScreen(
                                         indication = null,
                                     ) {
                                         haptics.tick()
+                                        if (!editMode) {
+                                            workingCategoryOrder = (pendingCommittedOrder ?: normalizedOrder).toList()
+                                        }
                                         editMode = !editMode
                                     }
                                     .padding(horizontal = 6.dp, vertical = 6.dp),
@@ -481,8 +493,7 @@ fun LibraryRootScreen(
                         animationSpec = editControlSpring,
                         label = "library_category_edit_progress",
                     )
-                    val dividerInset = if (editMode) 56.dp + LibraryEditCheckSlotWidth else 56.dp
-                    val rowDividerModifier = remember(dividerInset) { Modifier.mochiListDivider(dividerInset) }
+                    val dividerInset = resolveLibraryCategoryDividerInset(editMode)
                     val categoryCheckColors = remember(colors.brandPrimary, colors.onBrandPrimary, colors.labelTertiary) {
                         MochiCheckboxColors(
                             checked = colors.brandPrimary,
@@ -501,6 +512,10 @@ fun LibraryRootScreen(
                     ) {
                         displayedCategories.forEachIndexed { index, category ->
                             key("cat_${category.name}") {
+                                // 每行持有独立的 ListItemInfo，避免 MochiListCard 在布局阶段跨行互相覆写边距/圆角标记
+                                val rowDividerModifier = remember(dividerInset) {
+                                    Modifier.mochiListDivider(dividerInset)
+                                }
                                 val isVisible = category !in hiddenCategories
                                 val canToggleVisibility = !isVisible || visibleCategoryCount > 1
                                 val isDraggingThis = editMode && reorderState.draggingKey == category
@@ -547,17 +562,14 @@ fun LibraryRootScreen(
                                     isDragging = isDraggingThis,
                                     testTag = "library_cat_${category.name.lowercase()}",
                                     dragHandleTestTag = "library_cat_drag_${category.name.lowercase()}",
-                                    modifier = rowDividerModifier.then(
-                                        if (editMode) {
-                                            Modifier.mochiReorderable(
-                                                state = reorderState,
-                                                key = category,
-                                                index = index,
-                                                liftedColor = draggedRowContainerColor,
-                                            )
-                                        } else {
-                                            Modifier
-                                        },
+                                    // 保持 mochiReorderable 常驻并切换 enabled，避免进入编辑态时动态插入 LayoutModifierNode
+                                    // 导致原有外层 coordinator 残留旧行偏移（造成行 Y 坐标翻倍溢出卡片）
+                                    modifier = rowDividerModifier.mochiReorderable(
+                                        state = reorderState,
+                                        key = category,
+                                        index = index,
+                                        liftedColor = draggedRowContainerColor,
+                                        enabled = editMode,
                                     ),
                                     onClick = {
                                         if (reorderState.isDragging) return@LibraryCategoryRow
@@ -782,6 +794,44 @@ internal fun shouldCollectFullLibraryOverview(
     -> false
 }
 
+internal fun resolveLibraryDisplayedCategories(
+    normalizedOrder: List<LibraryCategoryKey>,
+    workingOrder: List<LibraryCategoryKey>,
+    pendingCommittedOrder: List<LibraryCategoryKey>?,
+    hiddenCategories: Set<LibraryCategoryKey>,
+    editMode: Boolean,
+    showDownloads: Boolean,
+): List<LibraryCategoryKey> {
+    val base = if (editMode) {
+        workingOrder
+    } else {
+        (pendingCommittedOrder ?: normalizedOrder).filterNot { it in hiddenCategories }
+    }
+    return if (showDownloads) base else base.filterNot { it == LibraryCategoryKey.DOWNLOADS }
+}
+
+internal fun reorderLibraryCategories(
+    workingOrder: List<LibraryCategoryKey>,
+    displayedOrder: List<LibraryCategoryKey>,
+    fromIndex: Int,
+    toIndex: Int,
+): List<LibraryCategoryKey>? {
+    if (fromIndex == toIndex) return null
+    val movedItem = displayedOrder.getOrNull(fromIndex) ?: return null
+    val targetItem = displayedOrder.getOrNull(toIndex) ?: return null
+    if (movedItem == targetItem) return null
+    val updated = workingOrder.toMutableList()
+    val oldIndex = updated.indexOf(movedItem)
+    val newIndex = updated.indexOf(targetItem)
+    if (oldIndex < 0 || newIndex < 0 || oldIndex == newIndex) return null
+    updated.removeAt(oldIndex)
+    updated.add(newIndex, movedItem)
+    return updated
+}
+
+internal fun resolveLibraryCategoryDividerInset(editMode: Boolean): Dp =
+    if (editMode) 56.dp + LibraryEditCheckSlotWidth else 56.dp
+
 internal fun <T : Any> LazyPagingItems<T>.safeGet(index: Int): T? =
     if (index in 0 until itemCount) this[index] else null
 
@@ -845,6 +895,7 @@ private fun LibraryCategoryRow(
         if (showEditSlots) {
             Box(
                 modifier = Modifier
+                    .clipToBounds()
                     .layout { measurable, constraints ->
                         val progress = editProgress().coerceIn(0f, 1f)
                         val w = (LibraryEditCheckSlotWidth.toPx() * progress).roundToInt().coerceAtLeast(0)
@@ -853,8 +904,7 @@ private fun LibraryCategoryRow(
                         layout(w, h) {
                             placeable.place(0, (h - placeable.height) / 2)
                         }
-                    }
-                    .clipToBounds(),
+                    },
                 contentAlignment = Alignment.CenterStart,
             ) {
                 MochiCheckbox(
@@ -924,6 +974,7 @@ private fun LibraryCategoryRow(
         if (showEditSlots) {
             Box(
                 modifier = Modifier
+                    .clipToBounds()
                     .layout { measurable, constraints ->
                         val progress = editProgress().coerceIn(0f, 1f)
                         val w = (LibraryEditDragHandleWidth.toPx() * progress).roundToInt().coerceAtLeast(0)
@@ -937,8 +988,7 @@ private fun LibraryCategoryRow(
                         layout(w, h) {
                             placeable.place(w - placeable.width, (h - placeable.height) / 2)
                         }
-                    }
-                    .clipToBounds(),
+                    },
                 contentAlignment = Alignment.CenterEnd,
             ) {
                 Box(

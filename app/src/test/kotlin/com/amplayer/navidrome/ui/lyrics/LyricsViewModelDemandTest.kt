@@ -24,6 +24,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,6 +38,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LyricsViewModelDemandTest {
@@ -95,7 +97,6 @@ class LyricsViewModelDemandTest {
 
             requests.value = request(firstSong, panel = null, online = false)
             assertEquals(firstSong, repo.cancelledRefresh.receive())
-            assertEquals(firstSong to LyricsLookupMode.CACHE_ONLY, repo.observations.receive())
             retrySubscriptions.receive()
             retries.emit(firstSong.lyricsKey())
             assertEquals(firstSong to LyricsLookupMode.LOCAL_ONLY, repo.refreshes.receive())
@@ -111,6 +112,122 @@ class LyricsViewModelDemandTest {
             assertEquals(firstSong to LyricsLookupMode.CACHE_ONLY, repo.observations.receive())
             assertNull(requests.value.refreshMode)
             collector.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun activePlaybackAutoPreloadsLyricsEvenWhenPanelAndStatusBarAreOff() = runBlocking {
+        withTimeout(5_000L) {
+            val repo = RecordingRepository()
+            withLyricsViewModel(repo, preloadDebounceMs = 40L) { viewModel, playbackState ->
+                // Paused restored track on cold start stays CACHE_ONLY (no network fetch).
+                viewModel.setLyricsPanelVisible(false)
+                playbackState.value = PlaybackUiState(currentSong = firstSong, isPlaying = false, isBuffering = false)
+                assertEquals(firstSong to LyricsLookupMode.CACHE_ONLY, repo.observations.receive())
+
+                // User taps play -> automatically preloads online lyrics even with panel hidden & status bar OFF.
+                playbackState.value = PlaybackUiState(currentSong = firstSong, isPlaying = true, statusBarLyricsEnabled = false)
+                assertEquals(firstSong to LyricsLookupMode.ONLINE, repo.observations.receive())
+
+                // Opening the lyrics panel while preload is already active/completed must NOT cancel or duplicate it.
+                viewModel.setLyricsPanelVisible(true)
+                delay(80L)
+                assertTrue("Opening panel must not cancel in-flight preload", repo.cancelledOnline.tryReceive().isFailure)
+                assertTrue("Opening panel must not duplicate observeLyrics", repo.observations.tryReceive().isFailure)
+            }
+        }
+    }
+
+    @Test
+    fun rapidSkippingCancelsIntermediatePreloadsAndOnlyFetchesSettledTrack() = runBlocking {
+        withTimeout(5_000L) {
+            val repo = RecordingRepository()
+            val requests = MutableStateFlow<LyricsRequest?>(null)
+            val collector = launch {
+                observeRequestedLyrics(requests, MutableSharedFlow(), repo).collect {}
+            }
+
+            val skippedTracks = (1..5).map { idx ->
+                firstSong.copy(id = "skip-$idx", title = "Skip $idx")
+            }
+            val finalTrack = firstSong.copy(id = "final-track", title = "Final")
+
+            for (track in skippedTracks) {
+                requests.value = LyricsRequest.forPlayback(
+                    song = track,
+                    panelVisible = false,
+                    statusBarEnabled = false,
+                    remoteAllowed = true,
+                    isPlaybackActive = true,
+                    preloadDebounceMs = 120L,
+                )
+                delay(15L)
+            }
+            requests.value = LyricsRequest.forPlayback(
+                song = finalTrack,
+                panelVisible = false,
+                statusBarEnabled = false,
+                remoteAllowed = true,
+                isPlaybackActive = true,
+                preloadDebounceMs = 120L,
+            )
+
+            assertEquals(finalTrack to LyricsLookupMode.ONLINE, repo.observations.receive())
+            assertTrue("No skipped tracks should have started lookup", repo.observations.tryReceive().isFailure)
+            collector.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun openingLyricsPanelDuringPreloadDebounceStartsLookupImmediately() = runBlocking {
+        withTimeout(5_000L) {
+            val repo = RecordingRepository()
+            val requests = MutableStateFlow<LyricsRequest?>(
+                LyricsRequest.forPlayback(
+                    song = firstSong,
+                    panelVisible = false,
+                    statusBarEnabled = false,
+                    remoteAllowed = true,
+                    isPlaybackActive = true,
+                    preloadDebounceMs = 3_000L,
+                ),
+            )
+            val collector = launch {
+                observeRequestedLyrics(requests, MutableSharedFlow(), repo).collect {}
+            }
+
+            delay(30L)
+            assertTrue("Should still be debouncing", repo.observations.tryReceive().isFailure)
+
+            // Opening the lyrics panel wakes up the debounce immediately without waiting 3s.
+            requests.value = LyricsRequest.forPlayback(
+                song = firstSong,
+                panelVisible = true,
+                statusBarEnabled = false,
+                remoteAllowed = true,
+                isPlaybackActive = true,
+                preloadDebounceMs = 3_000L,
+            )
+            withTimeout(500L) {
+                assertEquals(firstSong to LyricsLookupMode.ONLINE, repo.observations.receive())
+            }
+            collector.cancelAndJoin()
+        }
+    }
+
+    @Test
+    fun offlineModeAutoPreloadsLocalOnlyWithoutOnlineLookup() = runBlocking {
+        withTimeout(5_000L) {
+            val repo = RecordingRepository()
+            withLyricsViewModel(repo, preloadDebounceMs = 20L) { viewModel, playbackState ->
+                viewModel.setLyricsPanelVisible(false)
+                playbackState.value = PlaybackUiState(
+                    currentSong = firstSong,
+                    isBuffering = true,
+                    offlineMode = true,
+                )
+                assertEquals(firstSong to LyricsLookupMode.LOCAL_ONLY, repo.observations.receive())
+            }
         }
     }
 
@@ -262,6 +379,7 @@ class LyricsViewModelDemandTest {
 
     private suspend fun withLyricsViewModel(
         repository: LyricsRepository,
+        preloadDebounceMs: Long = LYRICS_PRELOAD_DEBOUNCE_MS,
         block: suspend (LyricsViewModel, MutableStateFlow<PlaybackUiState>) -> Unit,
     ) {
         val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
@@ -273,6 +391,7 @@ class LyricsViewModelDemandTest {
             playbackSettingsRepository = FakePlaybackSettingsRepository(),
             networkStreamPolicy = FakeNetworkStreamPolicy(),
             scopeOverride = vmScope,
+            preloadDebounceMs = preloadDebounceMs,
         )
         try {
             block(viewModel, playbackState)

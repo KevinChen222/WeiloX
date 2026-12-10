@@ -46,7 +46,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import ui.feice.mochi.effect.content.MochiCounterText
-import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.picker.MochiWheelPicker
 import ui.feice.mochi.picker.MochiWheelPickerDefaults
@@ -175,7 +174,6 @@ internal fun PlayerExtrasSheet(
                 .fillMaxWidth()
                 .weight(1f, fill = false)
                 .heightIn(max = 460.dp)
-                .mochiContainedScroll(sheetOverscroll)
                 .verticalScroll(sheetScrollState, overscrollEffect = sheetOverscroll)
                 .padding(top = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -303,7 +301,6 @@ internal fun PlayerExtrasSheet(
                             }
                         }
 
-                        val wheelOverscroll = rememberMochiOverscrollEffect()
                         val wheelColors = MochiWheelPickerDefaults.colors(
                             content = Color.White,
                             disabledContent = Color.White.copy(alpha = 0.30f),
@@ -314,9 +311,7 @@ internal fun PlayerExtrasSheet(
                             baseWheelTextStyle.tabularNumbers.copy(fontSize = 20.sp, lineHeight = 24.sp)
                         }
                         Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .mochiContainedScroll(wheelOverscroll),
+                            modifier = Modifier.fillMaxWidth(),
                             contentAlignment = Alignment.Center,
                         ) {
                             MochiWheelPicker(
@@ -328,13 +323,13 @@ internal fun PlayerExtrasSheet(
                                         .coerceIn(SLEEP_TIMER_MIN_MINUTES, SLEEP_TIMER_MAX_MINUTES)
                                 },
                                 cyclic = false,
-                                visibleCount = 5,
-                                itemHeight = 30.dp,
+                                visibleCount = 3,
+                                itemHeight = 32.dp,
                                 label = "分钟",
                                 colors = wheelColors,
                                 textStyle = wheelTextStyle,
                                 modifier = Modifier
-                                    .width(196.dp)
+                                    .width(168.dp)
                                     .testTag("sleep_timer_custom_wheel"),
                             )
                         }
