@@ -7,8 +7,12 @@ import androidx.compose.ui.graphics.vector.VectorPath
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
+import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.jelly.JellyOverlayTransitionContext
 import com.amplayer.navidrome.core.jelly.JellyTransitionPhase
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.ServerId
@@ -977,6 +981,70 @@ class NowPlayingIconsAndMetricsTest {
         assertFalse(NowPlayingGlassOverlayMath.shouldDrawGlassRim(0.005f))
         assertTrue(NowPlayingGlassOverlayMath.shouldDrawGlassRim(0.05f))
         assertTrue(NowPlayingGlassOverlayMath.shouldDrawGlassRim(1f))
+    }
+
+    @Test
+    fun `resolveNowPlayingLiquidGlassEnvironment forces dark glass polarity in Light theme and preserves Dark or OLED`() {
+        val hapticCallback = {}
+        val lightEnv = LiquidGlassEnvironment(
+            isDark = false,
+            isOled = false,
+            motionTimeScale = 0.5f,
+            onConfirmHaptic = hapticCallback,
+        )
+
+        val resolvedFromLight = resolveNowPlayingLiquidGlassEnvironment(lightEnv)
+        assertTrue(resolvedFromLight.isDark)
+        assertFalse(resolvedFromLight.isOled)
+        assertEquals(AmDarkColors.glassTintBar, resolvedFromLight.defaultSurfaceTint)
+        assertEquals(AmDarkColors.glassBorderHighlight, resolvedFromLight.defaultBorderHighlight)
+        assertEquals(lightEnv.defaultBrandAccent, resolvedFromLight.defaultBrandAccent)
+        assertEquals(lightEnv.defaultOnArtworkPillTint, resolvedFromLight.defaultOnArtworkPillTint)
+        assertEquals(0.5f, resolvedFromLight.motionTimeScale, 1e-6f)
+        assertSame(hapticCallback, resolvedFromLight.onConfirmHaptic)
+
+        // Overlay sheets & small glass surfaces inside Now Playing must never resolve LightRegular
+        assertEquals(
+            LiquidGlassFaceRecipe.DarkLarge,
+            LiquidGlassFaceRecipe.resolve(
+                isDark = resolvedFromLight.isDark,
+                isOled = resolvedFromLight.isOled,
+                isLarge = true,
+            ),
+        )
+        assertEquals(
+            LiquidGlassFaceRecipe.DarkSmall,
+            LiquidGlassFaceRecipe.resolve(
+                isDark = resolvedFromLight.isDark,
+                isOled = resolvedFromLight.isOled,
+                isLarge = false,
+            ),
+        )
+
+        val darkEnv = LiquidGlassEnvironment(
+            isDark = true,
+            isOled = false,
+            defaultSurfaceTint = AmDarkColors.glassTintBar,
+            defaultBorderHighlight = AmDarkColors.glassBorderHighlight,
+        )
+        assertSame(darkEnv, resolveNowPlayingLiquidGlassEnvironment(darkEnv))
+
+        val oledEnv = LiquidGlassEnvironment(
+            isDark = true,
+            isOled = true,
+            defaultSurfaceTint = AmOledBlackColors.glassTintBar,
+            defaultBorderHighlight = AmOledBlackColors.glassBorderHighlight,
+        )
+        assertSame(oledEnv, resolveNowPlayingLiquidGlassEnvironment(oledEnv))
+    }
+
+    @Test
+    fun `circular Now Playing header pills disable face brightening for Cover-Lyrics-Queue parity`() {
+        assertEquals(LiquidGlassFaceRecipe.Disabled, NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE)
+        assertFalse(NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE.enabled)
+        assertEquals(0f, NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE.black, 1e-6f)
+        assertEquals(0f, NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE.faceFillAlpha, 1e-6f)
+        assertEquals(0, NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE.quantizedHashKey())
     }
 
     private fun collectPaths(group: VectorGroup): List<VectorPath> {

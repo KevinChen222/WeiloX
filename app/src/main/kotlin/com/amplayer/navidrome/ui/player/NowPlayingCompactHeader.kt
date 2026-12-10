@@ -54,6 +54,7 @@ import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
@@ -66,6 +67,14 @@ internal val NOW_PLAYING_ARTWORK_HORIZONTAL_PADDING = 22.dp
 internal val NOW_PLAYING_HORIZONTAL_PADDING = 28.dp
 internal val NOW_PLAYING_CIRCLE_BUTTON_SIZE = 32.dp
 internal val NOW_PLAYING_CIRCLE_BUTTON_GAP = 14.dp
+
+/**
+ * Identity face recipe for circular Now Playing artwork pills (`★` Favorite and `•••` More).
+ * Preserves blur and lens refraction while preventing Glasmio face blackpoint/white-veil lift from
+ * brightening idle buttons when the internal fluid backdrop activates in Lyrics, Queue, or Wide views.
+ */
+internal val NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE: LiquidGlassFaceRecipe =
+    LiquidGlassFaceRecipe.Disabled
 
 /**
  * Compact `58dp` MeiloX-style top header shared by Queue (`M4.8`) and Live Lyrics (`M5`) views
@@ -266,6 +275,7 @@ internal fun CircularArtworkMenuTriggerButton(
                 refractionHeight = 6.dp,
                 refractionAmount = 12.dp,
                 dynamicRole = null,
+                faceRecipeOverride = NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE,
             ),
         contentAlignment = Alignment.Center,
     ) {
@@ -310,6 +320,7 @@ internal fun CircularArtworkPillButton(
                 refractionHeight = 6.dp,
                 refractionAmount = 12.dp,
                 dynamicRole = null,
+                faceRecipeOverride = NOW_PLAYING_CIRCULAR_PILL_FACE_RECIPE,
             ),
         contentAlignment = Alignment.Center,
     ) {

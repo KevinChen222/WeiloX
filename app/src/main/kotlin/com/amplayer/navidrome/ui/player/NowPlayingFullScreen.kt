@@ -76,6 +76,7 @@ import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkBackground
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
+import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -85,6 +86,8 @@ import com.amplayer.navidrome.core.liquidglass.components.onArtworkGlassPill
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.lyrics.share.CoverBitmapProvider
 import com.amplayer.navidrome.core.lyrics.share.LyricsShareCardSheet
@@ -163,6 +166,23 @@ internal fun resolveLyricsPanelVisible(
     isLyricsMode: Boolean,
     isHostStarted: Boolean,
 ): Boolean = isExpanded && isLyricsMode && isHostStarted
+
+/**
+ * Forces dark optical glass polarity inside the immersive [NowPlayingFullScreen] stage even when
+ * the app theme is Light, so backdrop-sampled controls, overlays, and press blooms never apply
+ * light-surface white lift over the dark fluid artwork backdrop.
+ */
+internal fun resolveNowPlayingLiquidGlassEnvironment(
+    base: LiquidGlassEnvironment,
+): LiquidGlassEnvironment = if (base.isDark) {
+    base
+} else {
+    base.copy(
+        isDark = true,
+        defaultSurfaceTint = AmDarkColors.glassTintBar,
+        defaultBorderHighlight = AmDarkColors.glassBorderHighlight,
+    )
+}
 
 /**
  * Thin coordinator for the full-screen Apple Music Now Playing experience (`M4` + `M5`):
@@ -797,7 +817,14 @@ fun NowPlayingFullScreen(
     )
     val isInternalBackdropNeeded = isMorphSettled &&
         (subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
-    CompositionLocalProvider(LocalLiquidGlassPalette provides glassPalette) {
+    val baseGlassEnv = LocalLiquidGlassEnvironment.current
+    val nowPlayingGlassEnv = remember(baseGlassEnv) {
+        resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
+    }
+    CompositionLocalProvider(
+        LocalLiquidGlassEnvironment provides nowPlayingGlassEnv,
+        LocalLiquidGlassPalette provides glassPalette,
+    ) {
     ProvideWeiloMochiBackdrop(nowPlayingMenuBackdrop) {
     Box(
         modifier = modifier
