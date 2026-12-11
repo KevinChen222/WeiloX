@@ -49,6 +49,10 @@ data class PluginJsEvalRequest(
     val argsJson: String = "[]",
     /** JSON-encoded map of per-plugin user variables exposed via `env.getUserVariables()`. */
     val userVariablesJson: String = "{}",
+    /** JSON-encoded per-plugin encrypted KV storage snapshot exposed via `env.storage`. */
+    val storageJson: String = "{}",
+    /** Active host UI language tag (`zh-CN`, `en`, etc.) exposed via `env.language` and `env.t()`. */
+    val language: String = "en",
     /** LX source platform key (e.g. `wy`, `kg`, `tx`, `kw`, `mg`, `local`). */
     val lxSourceKey: String? = null,
     /** LX action name (e.g. `musicUrl`, `lyric`, `pic`). */
@@ -66,6 +70,8 @@ data class PluginJsEvalResult(
     val resultJson: String? = null,
     val errorMessage: String? = null,
     val errorCode: String? = null,
+    /** Optional JSON patch (`{"set":{...},"remove":[...]}`) emitted by `env.storage` mutations. */
+    val storagePatchJson: String? = null,
 )
 
 open class PluginScriptException(

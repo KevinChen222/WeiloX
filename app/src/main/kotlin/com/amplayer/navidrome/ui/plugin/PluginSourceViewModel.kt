@@ -16,9 +16,12 @@ import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
+import com.amplayer.navidrome.core.source.PluginUpdateAvailability
+import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -45,10 +48,18 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class PluginImportOrigin {
+    STANDARD,
+    DEEP_LINK,
+}
+
 @Immutable
 data class PluginImportUiState(
     val isLoading: Boolean = false,
     val pendingPreview: PluginPreviewInfo? = null,
+    val pendingPermissionDiff: PluginPermissionDiff? = null,
+    val isPendingUpdate: Boolean = false,
+    val origin: PluginImportOrigin = PluginImportOrigin.STANDARD,
     val errorMessage: String? = null,
     val isConfirmingInstall: Boolean = false,
 )
@@ -127,6 +138,9 @@ class PluginSourceViewModel internal constructor(
     private val _updatingPluginIds = MutableStateFlow<Set<String>>(emptySet())
     val updatingPluginIds: StateFlow<Set<String>> = _updatingPluginIds.asStateFlow()
 
+    private val _isCheckingUpdates = MutableStateFlow(false)
+    val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates.asStateFlow()
+
     init {
         if (pluginManager != null) {
             viewModelScope.launch {
@@ -163,7 +177,10 @@ class PluginSourceViewModel internal constructor(
             return
         }
         viewModelScope.launch {
-            _importState.update { it.copy(isLoading = true, errorMessage = null, pendingPreview = null) }
+            _importState.value = PluginImportUiState(
+                isLoading = true,
+                origin = PluginImportOrigin.STANDARD,
+            )
             val bytesResult = withContext(Dispatchers.IO) { readUriBytes(uri) }
             val sourceCode = bytesResult.mapCatching { bytes ->
                 bytes.decodeToString(throwOnInvalidSequence = false)
@@ -206,22 +223,37 @@ class PluginSourceViewModel internal constructor(
         }
     }
 
-    fun previewScriptUrl(rawUrl: String) {
+    fun previewScriptUrl(
+        rawUrl: String,
+        origin: PluginImportOrigin = PluginImportOrigin.STANDARD,
+    ) {
         val manager = pluginManager
         if (manager == null) {
-            _importState.update { it.copy(errorMessage = "插件运行时不可用") }
+            _importState.value = PluginImportUiState(
+                origin = origin,
+                errorMessage = "插件运行时不可用",
+            )
             return
         }
         val cleanedUrl = rawUrl.trim()
         if (cleanedUrl.isEmpty()) return
         viewModelScope.launch {
-            _importState.update { it.copy(isLoading = true, errorMessage = null, pendingPreview = null) }
+            _importState.value = PluginImportUiState(
+                isLoading = true,
+                origin = origin,
+            )
             val previewResult = runCatchingCancellable {
                 manager.previewPluginFromUrl(cleanedUrl).getOrThrow()
             }
             previewResult.onSuccess { preview ->
                 _importState.update {
-                    it.copy(isLoading = false, pendingPreview = preview, errorMessage = null)
+                    it.copy(
+                        isLoading = false,
+                        pendingPreview = preview,
+                        pendingPermissionDiff = null,
+                        isPendingUpdate = false,
+                        errorMessage = null,
+                    )
                 }
             }.onFailure { err ->
                 _importState.update {
@@ -240,13 +272,18 @@ class PluginSourceViewModel internal constructor(
         onImported: (InstalledPlugin) -> Unit = {},
     ) {
         val manager = pluginManager ?: return
-        val preview = _importState.value.pendingPreview ?: return
-        if (_importState.value.isConfirmingInstall) return
+        val snapshot = _importState.value
+        val preview = snapshot.pendingPreview ?: return
+        if (snapshot.isConfirmingInstall) return
 
         viewModelScope.launch {
             _importState.update { it.copy(isConfirmingInstall = true, errorMessage = null) }
             val result = runCatchingCancellable {
-                manager.confirmInstallPlugin(preview).getOrThrow()
+                if (snapshot.isPendingUpdate) {
+                    manager.confirmPluginUpdate(preview).getOrThrow()
+                } else {
+                    manager.confirmInstallPlugin(preview).getOrThrow()
+                }
             }
             result.onSuccess { importResult ->
                 val installed = importResult.plugin
@@ -254,7 +291,7 @@ class PluginSourceViewModel internal constructor(
                     val hasActive = runCatchingCancellable {
                         serverRepository.activeServer.first() != null
                     }.getOrDefault(false)
-                    val shouldActivate = activateIfFirstSource && !hasActive
+                    val shouldActivate = !snapshot.isPendingUpdate && activateIfFirstSource && !hasActive
                     if (shouldActivate) {
                         sessionCoordinator.prepareSwitch(installed.serverId)
                     }
@@ -281,7 +318,7 @@ class PluginSourceViewModel internal constructor(
     }
 
     fun dismissImportPreview() {
-        _importState.update { it.copy(pendingPreview = null, errorMessage = null, isConfirmingInstall = false) }
+        _importState.value = PluginImportUiState()
     }
 
     fun clearImportError() {
@@ -311,6 +348,74 @@ class PluginSourceViewModel internal constructor(
                 }
             }.onFailure { err ->
                 err.message?.takeIf { it.isNotBlank() }?.let(onError)
+            }
+        }
+    }
+
+    fun checkPluginUpdateFromUrl(
+        pluginId: String,
+        onResult: (Result<PluginUpdateResult>) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        if (pluginId in _updatingPluginIds.value) return
+        viewModelScope.launch {
+            _updatingPluginIds.update { it + pluginId }
+            try {
+                val res = runCatchingCancellable {
+                    manager.checkPluginUpdateFromUrl(pluginId).getOrThrow()
+                }
+                res.onSuccess { updateResult ->
+                    when (updateResult) {
+                        is PluginUpdateResult.Updated -> {
+                            val updated = updateResult.plugin
+                            if (updated.isPrimarySource && updated.enabled) {
+                                runCatchingCancellable {
+                                    serverRepository.savePluginServer(
+                                        serverId = updated.serverId,
+                                        name = updated.name,
+                                        activateImmediately = false,
+                                    )
+                                }
+                            }
+                        }
+
+                        is PluginUpdateResult.RequiresConfirmation -> {
+                            _importState.value = PluginImportUiState(
+                                isLoading = false,
+                                pendingPreview = updateResult.preview,
+                                pendingPermissionDiff = updateResult.diff,
+                                isPendingUpdate = true,
+                                origin = PluginImportOrigin.STANDARD,
+                                errorMessage = null,
+                                isConfirmingInstall = false,
+                            )
+                        }
+
+                        PluginUpdateResult.UpToDate -> Unit
+                    }
+                }
+                onResult(res)
+            } finally {
+                _updatingPluginIds.update { it - pluginId }
+            }
+        }
+    }
+
+    fun checkPluginUpdates(
+        force: Boolean = false,
+        onCompleted: ((List<PluginUpdateAvailability>) -> Unit)? = null,
+    ) {
+        val manager = pluginManager ?: return
+        if (_isCheckingUpdates.value) return
+        viewModelScope.launch {
+            _isCheckingUpdates.value = true
+            try {
+                val results = runCatchingCancellable {
+                    manager.checkPluginUpdates(force = force)
+                }.getOrDefault(emptyList())
+                onCompleted?.invoke(results)
+            } finally {
+                _isCheckingUpdates.value = false
             }
         }
     }

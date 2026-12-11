@@ -91,6 +91,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
@@ -102,6 +103,7 @@ import com.amplayer.navidrome.ui.plugin.PLUGIN_SCRIPT_MIME_TYPES
 import com.amplayer.navidrome.ui.plugin.PluginAuthSheet
 import com.amplayer.navidrome.ui.plugin.PluginDetailScreen
 import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
+import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
@@ -301,6 +303,14 @@ fun ServerManagementScreen(
         ?: PluginImportUiState()
     val updatingPluginIds = pluginViewModel?.updatingPluginIds?.collectAsStateWithLifecycle()?.value
         ?: emptySet()
+    val isCheckingPluginUpdates = pluginViewModel?.isCheckingUpdates?.collectAsStateWithLifecycle()?.value
+        ?: false
+    val hasUrlInstalledPlugins = remember(installedPlugins) {
+        installedPlugins.any { !it.srcUrl.isNullOrBlank() }
+    }
+    LaunchedEffect(pluginViewModel) {
+        pluginViewModel?.checkPluginUpdates(force = false)
+    }
     val pluginsByServerId = remember(installedPlugins) {
         installedPlugins.associateBy { it.serverId }
     }
@@ -543,14 +553,26 @@ fun ServerManagementScreen(
                                         }
                                     },
                                     onUpdateFromUrl = {
-                                        pluginViewModel.updatePluginFromUrl(targetPlugin.pluginId) { res ->
-                                            res.onSuccess { updated ->
-                                                toastController.showSuccess(
-                                                    context.getString(
-                                                        R.string.plugin_detail_update_success,
-                                                        updated.plugin.version ?: "",
-                                                    ),
-                                                )
+                                        pluginViewModel.checkPluginUpdateFromUrl(targetPlugin.pluginId) { res ->
+                                            res.onSuccess { outcome ->
+                                                when (outcome) {
+                                                    PluginUpdateResult.UpToDate -> {
+                                                        toastController.showInfo(
+                                                            context.getString(R.string.plugin_detail_update_up_to_date),
+                                                        )
+                                                    }
+
+                                                    is PluginUpdateResult.Updated -> {
+                                                        toastController.showSuccess(
+                                                            context.getString(
+                                                                R.string.plugin_detail_update_success,
+                                                                outcome.plugin.version ?: "",
+                                                            ),
+                                                        )
+                                                    }
+
+                                                    is PluginUpdateResult.RequiresConfirmation -> Unit
+                                                }
                                             }.onFailure { err ->
                                                 toastController.showError(
                                                     err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName,
@@ -767,13 +789,59 @@ fun ServerManagementScreen(
                                     if (pluginViewModel != null) {
                                         item(key = "plugin_sources_section") {
                                             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                                MochiListSectionHeader(
-                                                    text = stringResource(R.string.plugin_section_header),
-                                                    color = colors.labelSecondary,
-                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                ) {
+                                                    MochiListSectionHeader(
+                                                        text = stringResource(R.string.plugin_section_header),
+                                                        color = colors.labelSecondary,
+                                                    )
+                                                    if (installedPlugins.isNotEmpty()) {
+                                                        WeiloMochiButton(
+                                                            onClick = {
+                                                                pluginViewModel.checkPluginUpdates(force = true) { updates ->
+                                                                    val availableCount = updates.count { it.hasUpdate }
+                                                                    if (availableCount > 0) {
+                                                                        toastController.showInfo(
+                                                                            context.getString(
+                                                                                R.string.plugin_updates_found_toast,
+                                                                                availableCount,
+                                                                            ),
+                                                                        )
+                                                                    } else {
+                                                                        toastController.showInfo(
+                                                                            context.getString(R.string.plugin_updates_none_toast),
+                                                                        )
+                                                                    }
+                                                                }
+                                                            },
+                                                            enabled = !isCheckingPluginUpdates && hasUrlInstalledPlugins,
+                                                            loading = isCheckingPluginUpdates,
+                                                            style = MochiButtonStyle.Tonal,
+                                                            minHeight = 30.dp,
+                                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                            modifier = Modifier.testTag("plugin_check_updates_btn"),
+                                                        ) {
+                                                            Text(
+                                                                text = stringResource(
+                                                                    if (isCheckingPluginUpdates) {
+                                                                        R.string.plugin_checking_updates
+                                                                    } else {
+                                                                        R.string.plugin_check_updates_action
+                                                                    },
+                                                                ),
+                                                                style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
+                                                                color = if (hasUrlInstalledPlugins) colors.brandText else colors.labelTertiary,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                }
                                                 PluginImportActionsCard(
-                                                    isParsing = pluginImportState.isLoading,
-                                                    errorMessage = pluginImportState.errorMessage,
+                                                    isParsing = pluginImportState.isLoading && pluginImportState.origin == PluginImportOrigin.STANDARD,
+                                                    errorMessage = pluginImportState.errorMessage.takeIf { pluginImportState.origin == PluginImportOrigin.STANDARD },
                                                     onImportFile = { pluginFilePicker.launch(PLUGIN_SCRIPT_MIME_TYPES) },
                                                     onImportUrl = {
                                                         pluginViewModel.clearImportError()
@@ -802,6 +870,11 @@ fun ServerManagementScreen(
                                                                     add(stringResource(R.string.plugin_not_logged_in_badge))
                                                                 }
                                                                 plugin.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
+                                                                if (plugin.hasAvailableUpdate) {
+                                                                    plugin.availableUpdateVersion?.let { nextVer ->
+                                                                        add("→ v$nextVer")
+                                                                    }
+                                                                }
                                                             }.joinToString(" · ")
                                                             WeiloMochiListRow(
                                                                 title = plugin.name,
@@ -818,6 +891,22 @@ fun ServerManagementScreen(
                                                                         tint = if (plugin.enabled) colors.brandPrimary else colors.labelTertiary,
                                                                         size = 18.dp,
                                                                     )
+                                                                },
+                                                                trailing = if (plugin.hasAvailableUpdate) {
+                                                                    {
+                                                                        Text(
+                                                                            text = stringResource(R.string.plugin_update_available_badge),
+                                                                            style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
+                                                                            color = colors.brandText,
+                                                                            modifier = Modifier
+                                                                                .testTag("plugin_update_badge_${plugin.pluginId}")
+                                                                                .clip(AmHardwareShapes.Capsule)
+                                                                                .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                                                                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                                                                        )
+                                                                    }
+                                                                } else {
+                                                                    null
                                                                 },
                                                                 onClick = { editPluginId = plugin.pluginId },
                                                                 modifier = Modifier.testTag("installed_plugin_row_${plugin.pluginId}"),
@@ -948,14 +1037,23 @@ fun ServerManagementScreen(
                     },
                 )
                 PluginImportConfirmDialog(
-                    preview = pluginImportState.pendingPreview,
+                    preview = pluginImportState.pendingPreview.takeIf { pluginImportState.origin == PluginImportOrigin.STANDARD },
                     isConfirming = pluginImportState.isConfirmingInstall,
-                    errorMessage = pluginImportState.errorMessage,
+                    errorMessage = pluginImportState.errorMessage.takeIf { pluginImportState.origin == PluginImportOrigin.STANDARD },
+                    permissionDiff = pluginImportState.pendingPermissionDiff,
+                    isUpdate = pluginImportState.isPendingUpdate,
                     onConfirm = {
+                        val wasUpdate = pluginImportState.isPendingUpdate
                         pluginViewModel.confirmPendingImport(activateIfFirstSource = true) { installed ->
-                            toastController.showSuccess(
-                                context.getString(R.string.plugin_import_success, installed.name),
-                            )
+                            if (wasUpdate) {
+                                toastController.showSuccess(
+                                    context.getString(R.string.plugin_detail_update_success, installed.version ?: ""),
+                                )
+                            } else {
+                                toastController.showSuccess(
+                                    context.getString(R.string.plugin_import_success, installed.name),
+                                )
+                            }
                         }
                     },
                     onDismiss = pluginViewModel::dismissImportPreview,
@@ -1129,6 +1227,18 @@ private fun ServerOverviewCard(
                         style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.brandText,
                         modifier = Modifier
+                            .clip(AmHardwareShapes.Capsule)
+                            .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                            .padding(horizontal = 7.dp, vertical = 2.dp),
+                    )
+                }
+                if (pluginMeta?.hasAvailableUpdate == true) {
+                    Text(
+                        text = stringResource(R.string.plugin_update_available_badge),
+                        style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandText,
+                        modifier = Modifier
+                            .testTag("server_card_plugin_update_badge_${pluginMeta.pluginId}")
                             .clip(AmHardwareShapes.Capsule)
                             .background(colors.brandContainer, AmHardwareShapes.Capsule)
                             .padding(horizontal = 7.dp, vertical = 2.dp),

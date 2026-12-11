@@ -476,10 +476,171 @@
       _userVariables = {};
     }
   };
+
+  // Persistent per-plugin encrypted KV storage (piggybacked on eval request/result: 0 extra IPC).
+  var STORAGE_MAX_KEYS = 128;
+  var STORAGE_MAX_KEY_BYTES = 65536;
+  var STORAGE_MAX_TOTAL_BYTES = 262144;
+  var _storageData = {};
+  var _storageDirtySet = {};
+  var _storageDirtyRemove = {};
+  var _storageDirty = false;
+
+  function cloneStorageValue(val) {
+    if (val === null || typeof val !== 'object') return val;
+    return JSON.parse(JSON.stringify(val));
+  }
+
+  function normalizeStorageKey(rawKey) {
+    var key = String(rawKey == null ? '' : rawKey).trim();
+    if (!key) throw new TypeError('env.storage key must be a non-empty string');
+    if (key.length > 256) throw new RangeError('env.storage key exceeds 256 characters');
+    return key;
+  }
+
+  global.__setStorage = function (jsonStr) {
+    _storageDirtySet = {};
+    _storageDirtyRemove = {};
+    _storageDirty = false;
+    try {
+      var parsed = JSON.parse(jsonStr || '{}');
+      _storageData = parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+    } catch (_) {
+      _storageData = {};
+    }
+  };
+
+  global.__drainStoragePatch = function () {
+    if (!_storageDirty) return null;
+    var removeKeys = Object.keys(_storageDirtyRemove);
+    var setKeys = Object.keys(_storageDirtySet);
+    if (removeKeys.length === 0 && setKeys.length === 0) return null;
+    return JSON.stringify({ set: _storageDirtySet, remove: removeKeys });
+  };
+
+  var _storageApi = {
+    get: function (rawKey) {
+      var key = String(rawKey == null ? '' : rawKey).trim();
+      if (!key || !Object.prototype.hasOwnProperty.call(_storageData, key)) return null;
+      return cloneStorageValue(_storageData[key]);
+    },
+    set: function (rawKey, value) {
+      var key = normalizeStorageKey(rawKey);
+      if (value === undefined) {
+        _storageApi.remove(key);
+        return;
+      }
+      var serialized = JSON.stringify(value);
+      if (serialized === undefined) {
+        throw new TypeError('env.storage value must be JSON-serializable');
+      }
+      if (utf8ToBytes(serialized).length > STORAGE_MAX_KEY_BYTES) {
+        throw new RangeError('env.storage value exceeds 64 KiB per-key limit');
+      }
+      var hadKey = Object.prototype.hasOwnProperty.call(_storageData, key);
+      var currentKeys = Object.keys(_storageData);
+      if (!hadKey && currentKeys.length >= STORAGE_MAX_KEYS) {
+        throw new RangeError('env.storage exceeds 128 max keys limit');
+      }
+      var normalizedVal = JSON.parse(serialized);
+      var prevVal = hadKey ? _storageData[key] : undefined;
+      _storageData[key] = normalizedVal;
+      var totalBytes = utf8ToBytes(JSON.stringify(_storageData)).length;
+      if (totalBytes > STORAGE_MAX_TOTAL_BYTES) {
+        if (hadKey) _storageData[key] = prevVal;
+        else delete _storageData[key];
+        throw new RangeError('env.storage exceeds 256 KiB total limit');
+      }
+      _storageDirtySet[key] = normalizedVal;
+      delete _storageDirtyRemove[key];
+      _storageDirty = true;
+    },
+    remove: function (rawKey) {
+      var key = String(rawKey == null ? '' : rawKey).trim();
+      if (!key) return;
+      delete _storageData[key];
+      delete _storageDirtySet[key];
+      _storageDirtyRemove[key] = true;
+      _storageDirty = true;
+    },
+    keys: function () {
+      return Object.keys(_storageData);
+    }
+  };
+
+  // Inline plugin i18n (`env.language` / `env.t(text)`).
+  var _language = 'en';
+  var _i18nCatalog = null;
+
+  function normalizeLanguageTag(raw) {
+    var s = String(raw || '').trim().replace(/_/g, '-');
+    if (!s) return 'en';
+    var lower = s.toLowerCase();
+    if (lower === 'zh' || lower.indexOf('zh-') === 0) {
+      if (lower.indexOf('tw') >= 0 || lower.indexOf('hk') >= 0 || lower.indexOf('hant') >= 0) {
+        return 'zh-TW';
+      }
+      return 'zh-CN';
+    }
+    if (lower === 'en' || lower.indexOf('en-') === 0) return 'en';
+    return s;
+  }
+
+  function findI18nDictionary(catalog, lang) {
+    if (!catalog || typeof catalog !== 'object') return null;
+    var normTarget = String(lang || 'en').toLowerCase().replace(/_/g, '-');
+    var baseTarget = normTarget.split('-')[0];
+    var keys = Object.keys(catalog);
+    var prefixMatch = null;
+    for (var i = 0; i < keys.length; i++) {
+      var k = keys[i];
+      var dict = catalog[k];
+      if (!dict || typeof dict !== 'object') continue;
+      var normKey = k.toLowerCase().replace(/_/g, '-');
+      if (normKey === normTarget) return dict;
+      if (normKey === baseTarget || normKey.split('-')[0] === baseTarget) {
+        if (!prefixMatch) prefixMatch = dict;
+      }
+    }
+    return prefixMatch;
+  }
+
+  function translateText(text, params, catalog) {
+    if (text == null) return '';
+    var key = String(text);
+    var dict = findI18nDictionary(catalog || _i18nCatalog, _language);
+    var out = (dict && typeof dict[key] === 'string') ? dict[key] : key;
+    if (params && typeof params === 'object') {
+      out = out.replace(/\{([A-Za-z0-9_.-]+)\}/g, function (m, pKey) {
+        return Object.prototype.hasOwnProperty.call(params, pKey) && params[pKey] != null
+          ? String(params[pKey])
+          : m;
+      });
+    }
+    return out;
+  }
+
+  global.__setLanguage = function (lang) {
+    _language = normalizeLanguageTag(lang);
+  };
+  global.__setI18nCatalog = function (catalog) {
+    _i18nCatalog = catalog && typeof catalog === 'object' ? catalog : null;
+  };
+  global.__translateText = function (text, catalog) {
+    return translateText(text, null, catalog);
+  };
+
   global.env = {
     os: 'android',
+    get language() {
+      return _language;
+    },
     getUserVariables: function () {
       return Object.assign({}, _userVariables);
+    },
+    storage: _storageApi,
+    t: function (text, params) {
+      return translateText(text, params, _i18nCatalog);
     }
   };
 
@@ -1311,8 +1472,17 @@
     var explicitCookie = findHeaderIgnoreCase(headers, 'cookie');
     var hasEmptyExplicitCookie = typeof explicitCookie === 'string' && explicitCookie.trim() === '';
     var sendCookies = cfg.withCredentials !== false && !hasEmptyExplicitCookie;
+    var reqId = 'ax_' + (_nextReqSeq++);
+    var signal = cfg.signal;
+    if (signal && signal.aborted) {
+      var preAbortErr = signal.reason instanceof Error ? signal.reason : createAbortError();
+      preAbortErr.isAxiosError = true;
+      preAbortErr.code = 'ERR_CANCELED';
+      throw preAbortErr;
+    }
+
     var reqPayload = {
-      requestId: 'ax_' + (_nextReqSeq++),
+      requestId: reqId,
       method: method,
       url: url,
       headers: headers,
@@ -1327,7 +1497,31 @@
       reqPayload.saveResponseCookies = cfg.saveResponseCookies;
     }
 
-    var rawRespJson = await __hostHttpRequest(JSON.stringify(reqPayload));
+    var rawRespJson;
+    if (signal && typeof signal.addEventListener === 'function') {
+      rawRespJson = await new Promise(function (resolve, reject) {
+        var settled = false;
+        function onAbort() {
+          if (settled) return;
+          settled = true;
+          try { __hostHttpCancel(reqId); } catch (_) {}
+          var abortErr = signal.reason instanceof Error ? signal.reason : createAbortError();
+          abortErr.isAxiosError = true;
+          abortErr.code = 'ERR_CANCELED';
+          reject(abortErr);
+        }
+        signal.addEventListener('abort', onAbort, { once: true });
+        Promise.resolve(__hostHttpRequest(JSON.stringify(reqPayload))).then(function (r) {
+          signal.removeEventListener('abort', onAbort);
+          if (!settled) { settled = true; resolve(r); }
+        }, function (err) {
+          signal.removeEventListener('abort', onAbort);
+          if (!settled) { settled = true; reject(err); }
+        });
+      });
+    } else {
+      rawRespJson = await __hostHttpRequest(JSON.stringify(reqPayload));
+    }
     var resp = JSON.parse(rawRespJson);
 
     if (resp.error && resp.status === 0) {
@@ -1410,6 +1604,415 @@
     return instance;
   }
   var axiosModule = createAxiosInstance();
+
+  // ==================== 11b. Web API Shims (Headers, Response, AbortController, fetch) ====================
+  function createAbortError(msg) {
+    var err = new Error(msg || 'The operation was aborted.');
+    err.name = 'AbortError';
+    return err;
+  }
+
+  class AbortSignal {
+    constructor() {
+      this.aborted = false;
+      this.reason = undefined;
+      this.onabort = null;
+      this._listeners = [];
+    }
+
+    addEventListener(type, listener, options) {
+      if (type !== 'abort' || typeof listener !== 'function') return;
+      var once = !!(options && (options === true || options.once));
+      if (this.aborted) {
+        try { listener.call(this, { type: 'abort', target: this }); } catch (_) {}
+        return;
+      }
+      this._listeners.push({ fn: listener, once: once });
+    }
+
+    removeEventListener(type, listener) {
+      if (type !== 'abort' || typeof listener !== 'function') return;
+      this._listeners = this._listeners.filter(function (entry) { return entry.fn !== listener; });
+    }
+
+    throwIfAborted() {
+      if (this.aborted) {
+        throw this.reason !== undefined ? this.reason : createAbortError();
+      }
+    }
+
+    _abort(reason) {
+      if (this.aborted) return;
+      this.aborted = true;
+      this.reason = reason !== undefined ? reason : createAbortError();
+      var ev = { type: 'abort', target: this };
+      if (typeof this.onabort === 'function') {
+        try { this.onabort.call(this, ev); } catch (_) {}
+      }
+      var snapshot = this._listeners.slice();
+      this._listeners = [];
+      for (var i = 0; i < snapshot.length; i++) {
+        try { snapshot[i].fn.call(this, ev); } catch (_) {}
+      }
+    }
+
+    static abort(reason) {
+      var s = new AbortSignal();
+      s._abort(reason);
+      return s;
+    }
+
+    static timeout(ms) {
+      var s = new AbortSignal();
+      var err = new Error('The operation timed out.');
+      err.name = 'TimeoutError';
+      global.setTimeout(function () { s._abort(err); }, Math.max(0, Number(ms) || 0));
+      return s;
+    }
+  }
+
+  class AbortController {
+    constructor() {
+      this.signal = new AbortSignal();
+    }
+    abort(reason) {
+      this.signal._abort(reason);
+    }
+  }
+
+  class Headers {
+    constructor(init) {
+      this._map = Object.create(null);
+      this._setCookies = [];
+      if (!init) return;
+      if (init instanceof Headers) {
+        var self = this;
+        init.forEach(function (value, key) { self.append(key, value); });
+        this._setCookies = init._setCookies.slice();
+      } else if (Array.isArray(init)) {
+        for (var i = 0; i < init.length; i++) {
+          if (Array.isArray(init[i]) && init[i].length >= 2) {
+            this.append(init[i][0], init[i][1]);
+          }
+        }
+      } else if (typeof init === 'object') {
+        var keys = Object.keys(init);
+        for (var i = 0; i < keys.length; i++) {
+          var k = keys[i];
+          var v = init[k];
+          if (v === undefined || v === null) continue;
+          if (Array.isArray(v)) {
+            for (var j = 0; j < v.length; j++) this.append(k, v[j]);
+          } else {
+            this.append(k, v);
+          }
+        }
+      }
+    }
+
+    append(name, value) {
+      var key = String(name).trim().toLowerCase();
+      if (!key) return;
+      var val = String(value);
+      if (key === 'set-cookie') {
+        this._setCookies.push(val);
+      }
+      if (Object.prototype.hasOwnProperty.call(this._map, key)) {
+        this._map[key] = this._map[key] + ', ' + val;
+      } else {
+        this._map[key] = val;
+      }
+    }
+
+    set(name, value) {
+      var key = String(name).trim().toLowerCase();
+      if (!key) return;
+      var val = String(value);
+      this._map[key] = val;
+      if (key === 'set-cookie') {
+        this._setCookies = [val];
+      }
+    }
+
+    get(name) {
+      var key = String(name).trim().toLowerCase();
+      return Object.prototype.hasOwnProperty.call(this._map, key) ? this._map[key] : null;
+    }
+
+    getSetCookie() {
+      return this._setCookies.slice();
+    }
+
+    has(name) {
+      var key = String(name).trim().toLowerCase();
+      return Object.prototype.hasOwnProperty.call(this._map, key);
+    }
+
+    delete(name) {
+      var key = String(name).trim().toLowerCase();
+      delete this._map[key];
+      if (key === 'set-cookie') this._setCookies = [];
+    }
+
+    forEach(cb, thisArg) {
+      var keys = Object.keys(this._map).sort();
+      for (var i = 0; i < keys.length; i++) {
+        cb.call(thisArg, this._map[keys[i]], keys[i], this);
+      }
+    }
+
+    entries() {
+      var keys = Object.keys(this._map).sort();
+      var self = this;
+      return keys.map(function (k) { return [k, self._map[k]]; })[Symbol.iterator]();
+    }
+
+    keys() {
+      return Object.keys(this._map).sort()[Symbol.iterator]();
+    }
+
+    values() {
+      var keys = Object.keys(this._map).sort();
+      var self = this;
+      return keys.map(function (k) { return self._map[k]; })[Symbol.iterator]();
+    }
+
+    [Symbol.iterator]() {
+      return this.entries();
+    }
+
+    _toPlainObject() {
+      var out = {};
+      var keys = Object.keys(this._map);
+      for (var i = 0; i < keys.length; i++) {
+        out[keys[i]] = this._map[keys[i]];
+      }
+      return out;
+    }
+  }
+
+  class Response {
+    constructor(body, init) {
+      var opts = init || {};
+      this.status = typeof opts.status === 'number' ? opts.status : 200;
+      this.statusText = opts.statusText != null ? String(opts.statusText) : '';
+      this.ok = this.status >= 200 && this.status < 300;
+      this.url = opts.url != null ? String(opts.url) : '';
+      this.redirected = !!opts.redirected;
+      this.type = opts.type || 'basic';
+      this.headers = opts.headers instanceof Headers ? opts.headers : new Headers(opts.headers);
+      this.bodyUsed = false;
+      this._bodyText = null;
+      this._bodyBase64 = null;
+      this._bodyBytes = null;
+
+      if (body && typeof body === 'object' && body.__weiloxRawBody) {
+        this._bodyText = body.bodyText != null ? String(body.bodyText) : null;
+        this._bodyBase64 = body.bodyBase64 != null ? String(body.bodyBase64) : null;
+      } else if (body instanceof ArrayBuffer) {
+        this._bodyBytes = new Uint8Array(body);
+      } else if (ArrayBuffer.isView(body)) {
+        this._bodyBytes = new Uint8Array(body.buffer, body.byteOffset, body.byteLength);
+      } else if (body != null) {
+        this._bodyText = String(body);
+      } else {
+        this._bodyText = '';
+      }
+    }
+
+    _consumeBody() {
+      if (this.bodyUsed) {
+        return Promise.reject(new TypeError('Body has already been consumed'));
+      }
+      this.bodyUsed = true;
+      return null;
+    }
+
+    text() {
+      var consumedErr = this._consumeBody();
+      if (consumedErr) return consumedErr;
+      if (this._bodyText !== null) return Promise.resolve(this._bodyText);
+      if (this._bodyBytes !== null) return Promise.resolve(bytesToUtf8(this._bodyBytes));
+      if (this._bodyBase64 !== null) return Promise.resolve(bytesToUtf8(base64ToBytes(this._bodyBase64)));
+      return Promise.resolve('');
+    }
+
+    json() {
+      return this.text().then(function (t) { return JSON.parse(t); });
+    }
+
+    arrayBuffer() {
+      var consumedErr = this._consumeBody();
+      if (consumedErr) return consumedErr;
+      if (this._bodyBytes !== null) {
+        var copy = new Uint8Array(this._bodyBytes.length);
+        copy.set(this._bodyBytes);
+        return Promise.resolve(copy.buffer);
+      }
+      if (this._bodyBase64 !== null) {
+        return Promise.resolve(base64ToBytes(this._bodyBase64).buffer);
+      }
+      if (this._bodyText !== null) {
+        return Promise.resolve(utf8ToBytes(this._bodyText).buffer);
+      }
+      return Promise.resolve(new ArrayBuffer(0));
+    }
+
+    bytes() {
+      return this.arrayBuffer().then(function (ab) { return new Uint8Array(ab); });
+    }
+
+    clone() {
+      if (this.bodyUsed) {
+        throw new TypeError('Cannot clone a Response whose body has already been used');
+      }
+      var bodySeed = this._bodyBytes !== null
+        ? new Uint8Array(this._bodyBytes)
+        : { __weiloxRawBody: true, bodyText: this._bodyText, bodyBase64: this._bodyBase64 };
+      return new Response(bodySeed, {
+        status: this.status,
+        statusText: this.statusText,
+        url: this.url,
+        redirected: this.redirected,
+        type: this.type,
+        headers: new Headers(this.headers)
+      });
+    }
+  }
+
+  function fetch(input, init) {
+    var reqUrl = '';
+    var reqDefaults = {};
+    if (typeof input === 'string') {
+      reqUrl = input;
+    } else if (input instanceof URL) {
+      reqUrl = input.href;
+    } else if (input && typeof input === 'object' && typeof input.url === 'string') {
+      reqUrl = input.url;
+      reqDefaults = input;
+    } else {
+      reqUrl = String(input || '');
+    }
+
+    var opts = Object.assign({}, reqDefaults, init || {});
+    var signal = opts.signal || null;
+    if (signal && signal.aborted) {
+      return Promise.reject(signal.reason !== undefined ? signal.reason : createAbortError());
+    }
+
+    var method = String(opts.method || 'GET').toUpperCase();
+    var headersObj = new Headers(opts.headers);
+    var plainHeaders = headersObj._toPlainObject();
+
+    var bodyText = null;
+    var bodyBase64 = null;
+    var rawBody = opts.body;
+    if (rawBody !== undefined && rawBody !== null && method !== 'GET' && method !== 'HEAD') {
+      if (typeof rawBody === 'string') {
+        bodyText = rawBody;
+      } else if (rawBody instanceof URLSearchParams) {
+        bodyText = rawBody.toString();
+        if (!headersObj.has('content-type')) {
+          plainHeaders['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+        }
+      } else if (rawBody instanceof ArrayBuffer) {
+        bodyBase64 = bytesToBase64(new Uint8Array(rawBody));
+      } else if (ArrayBuffer.isView(rawBody)) {
+        bodyBase64 = bytesToBase64(new Uint8Array(rawBody.buffer, rawBody.byteOffset, rawBody.byteLength));
+      } else {
+        bodyText = String(rawBody);
+      }
+    }
+
+    var cred = String(opts.credentials || '').toLowerCase();
+    var explicitCookie = headersObj.get('cookie');
+    var hasEmptyExplicitCookie = typeof explicitCookie === 'string' && explicitCookie.trim() === '';
+    var sendCookies = cred !== 'omit' && !hasEmptyExplicitCookie;
+    var saveResponseCookies = cred === 'omit' ? false : (cred === 'include' ? true : undefined);
+
+    var reqId = 'ft_' + (_nextReqSeq++);
+    var payload = {
+      requestId: reqId,
+      method: method,
+      url: reqUrl,
+      headers: plainHeaders,
+      bodyText: bodyText,
+      bodyBase64: bodyBase64,
+      responseType: 'auto',
+      timeoutMs: typeof opts.timeout === 'number' && opts.timeout > 0 ? opts.timeout : 10000,
+      followRedirects: String(opts.redirect || 'follow').toLowerCase() !== 'manual',
+      sendCookies: sendCookies
+    };
+    if (typeof saveResponseCookies === 'boolean') {
+      payload.saveResponseCookies = saveResponseCookies;
+    }
+
+    return new Promise(function (resolve, reject) {
+      var settled = false;
+      function onAbort() {
+        if (settled) return;
+        settled = true;
+        try { __hostHttpCancel(reqId); } catch (_) {}
+        reject(signal && signal.reason !== undefined ? signal.reason : createAbortError());
+      }
+      if (signal && typeof signal.addEventListener === 'function') {
+        signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      Promise.resolve(__hostHttpRequest(JSON.stringify(payload))).then(function (rawJson) {
+        if (signal && typeof signal.removeEventListener === 'function') {
+          signal.removeEventListener('abort', onAbort);
+        }
+        if (settled) return;
+        settled = true;
+        var resp = JSON.parse(rawJson);
+        if (resp.error && resp.status === 0) {
+          reject(new TypeError(resp.error));
+          return;
+        }
+        var respHeaders = new Headers();
+        if (resp.multiHeaders && typeof resp.multiHeaders === 'object') {
+          var mKeys = Object.keys(resp.multiHeaders);
+          for (var i = 0; i < mKeys.length; i++) {
+            var mk = mKeys[i];
+            var vals = resp.multiHeaders[mk];
+            if (Array.isArray(vals)) {
+              for (var j = 0; j < vals.length; j++) respHeaders.append(mk, vals[j]);
+            }
+          }
+        } else if (resp.headers && typeof resp.headers === 'object') {
+          var hKeys = Object.keys(resp.headers);
+          for (var i = 0; i < hKeys.length; i++) {
+            respHeaders.set(hKeys[i], resp.headers[hKeys[i]]);
+          }
+        }
+        var finalUrl = resp.url || reqUrl;
+        resolve(new Response(
+          { __weiloxRawBody: true, bodyText: resp.bodyText, bodyBase64: resp.bodyBase64 },
+          {
+            status: resp.status,
+            statusText: resp.statusText || '',
+            url: finalUrl,
+            redirected: finalUrl !== reqUrl,
+            headers: respHeaders
+          }
+        ));
+      }, function (err) {
+        if (signal && typeof signal.removeEventListener === 'function') {
+          signal.removeEventListener('abort', onAbort);
+        }
+        if (settled) return;
+        settled = true;
+        reject(err instanceof Error ? err : new TypeError(String(err)));
+      });
+    });
+  }
+
+  global.Headers = Headers;
+  global.Response = Response;
+  global.AbortSignal = AbortSignal;
+  global.AbortController = AbortController;
+  global.fetch = fetch;
 
   // ==================== 12. CommonJS require() ====================
   var BUILTIN_MODULES = {

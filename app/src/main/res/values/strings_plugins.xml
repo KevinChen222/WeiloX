@@ -144,4 +144,57 @@
     <string name="settings_backup_menu_export_v5">Export Full Backup (v5)</string>
     <string name="settings_backup_downgrade_export_v5">Export Full Backup (v5)</string>
     <string name="settings_backup_restore_plugins_suffix"> Also includes %1$d plugin metadata entries (re-import local scripts &amp; sign in again; secrets are never backed up).</string>
+
+    <!-- v2.0.32: Artist Full Discography Pagination -->
+    <string name="artist_albums_loaded_count">%1$d loaded</string>
+    <string name="artist_albums_total_count">%1$d albums</string>
+    <string name="artist_albums_loading_more">Loading more albums…</string>
+    <string name="artist_albums_load_more">Load More Albums</string>
+    <string name="artist_albums_retry_load_more">Retry Loading More</string>
+    <string name="artist_albums_all_loaded">Showing all %1$d albums</string>
+    <string name="artist_detail_load_failed">Could not load artist</string>
+
+    <!-- v2.0.32: P0-1 Network Policy & Update Permission-Diff -->
+    <string name="plugin_import_meta_network_policy">Network Policy</string>
+    <string name="plugin_update_confirm_title">Confirm Permission Changes</string>
+    <string name="plugin_update_confirm_action">Confirm Update</string>
+    <string name="plugin_update_diff_domains_added">This update requests access to new domains: %1$s</string>
+    <string name="plugin_update_diff_private_network">This update allows private / local network access. Only confirm if you trust a self-hosted service.</string>
+    <string name="plugin_detail_update_up_to_date">Plugin is already up to date</string>
+    <string name="plugin_detail_update_available_subtitle">Update available: v%1$s</string>
+
+    <!-- v2.0.32: P0-3 Typed Variables & Structured Error Remediation -->
+    <string name="plugin_var_select_placeholder">Select an option</string>
+    <string name="plugin_var_help_link">Configuration guide (%1$s)</string>
+    <string name="plugin_error_action_sign_in">Sign In</string>
+    <string name="plugin_error_action_configure">Configure Plugin</string>
+    <string name="plugin_error_auth_required">Sign in is required to load this content.</string>
+    <string name="plugin_error_auth_expired">Your session has expired. Please sign in again.</string>
+    <string name="plugin_error_setup_required">This plugin needs parameter configuration before use.</string>
+    <string name="plugin_error_rate_limited">Too many requests. Please try again shortly.</string>
+    <string name="plugin_home_error_title">Unable to Load Home</string>
+
+    <!-- v2.0.32: P1-3 minHostVersion -->
+    <string name="plugin_import_meta_min_host_version">Min WeiloX Version</string>
+    <string name="plugin_min_host_version_incompatible">Requires WeiloX v%1$s or newer (current: v%2$s). Please upgrade WeiloX first.</string>
+
+    <!-- v2.0.32: P2-1 Update Check & Deep Link -->
+    <string name="plugin_check_updates_action">Check Updates</string>
+    <string name="plugin_checking_updates">Checking…</string>
+    <string name="plugin_update_available_badge">Update</string>
+    <string name="plugin_updates_found_toast">%1$d plugin update(s) available</string>
+    <string name="plugin_updates_none_toast">All plugins are up to date</string>
+    <string name="plugin_deeplink_loading_title">Inspecting Plugin Link</string>
+    <string name="plugin_deeplink_invalid_url">Only valid HTTPS plugin links are supported.</string>
+    <string name="plugin_deeplink_error_title">Could Not Load Plugin Link</string>
+
+    <!-- v2.0.32: P2-2 Search Suggestions & Playlist Rename/Reorder -->
+    <string name="plugin_search_suggestions_label">Suggestions</string>
+    <string name="plugin_playlist_action_rename">Rename Playlist</string>
+    <string name="plugin_playlist_rename_title">Rename Playlist</string>
+    <string name="plugin_playlist_rename_placeholder">Playlist name</string>
+    <string name="plugin_playlist_rename_confirm">Save</string>
+    <string name="plugin_playlist_track_move_up">Move Up</string>
+    <string name="plugin_playlist_track_move_down">Move Down</string>
+    <string name="playlist_detail_load_failed">Could not load playlist</string>
 </resources>

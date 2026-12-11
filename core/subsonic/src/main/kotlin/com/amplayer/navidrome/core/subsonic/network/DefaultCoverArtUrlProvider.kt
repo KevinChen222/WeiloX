@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
+import com.amplayer.navidrome.core.subsonic.PluginCoverKeyNormalizer
 import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
@@ -55,7 +56,7 @@ internal class DefaultCoverArtUrlProvider(
             ?.takeIf { it.supports(serverId) }
             ?.resolveArtwork(serverId = serverId, coverArtId = coverArtId, sizePx = sizePx)
         if (resolved != null) {
-            val url = resolved.url.trim()
+            val url = PluginCoverKeyNormalizer.substituteSizeTemplate(resolved.url.trim(), sizePx)
             if (isSupportedPluginArtworkUrl(url)) {
                 return listOf(
                     ResolvedMediaUrl(
@@ -68,7 +69,7 @@ internal class DefaultCoverArtUrlProvider(
             }
             return emptyList()
         }
-        val directUrl = coverArtId.trim()
+        val directUrl = PluginCoverKeyNormalizer.substituteSizeTemplate(coverArtId.trim(), sizePx)
         if (isSupportedPluginArtworkUrl(directUrl)) {
             return listOf(
                 ResolvedMediaUrl(

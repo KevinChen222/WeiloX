@@ -1,6 +1,10 @@
 package com.amplayer.navidrome.ui.plugin
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,8 +17,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -31,6 +37,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -39,7 +47,10 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
+import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
@@ -50,6 +61,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressRing
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSheet
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTextField
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloSwitchGreenDark
@@ -57,6 +69,9 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloSwitchGreenLight
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAccountInfo
 import com.amplayer.navidrome.core.source.PluginAuthSpec
@@ -65,8 +80,14 @@ import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
+import com.amplayer.navidrome.core.source.PluginVariableType
 import com.amplayer.navidrome.ui.common.ArtworkSaveGuard
 import com.amplayer.navidrome.ui.common.saveArtworkToGallery
+import com.amplayer.navidrome.ui.settings.SettingsLiquidActionMenuRow
+import com.amplayer.navidrome.ui.settings.buildSettingsLiquidMenuActions
+import com.amplayer.navidrome.ui.settings.resolveSettingsLiquidMenuSelection
+import java.net.URI
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -415,9 +436,18 @@ internal fun PluginAuthSheet(
             )
         },
     ) {
+        val sheetMenuState = rememberAmContextMenuState()
+        val sheetBackdrop = rememberLiquidBackdrop()
+        CompositionLocalProvider(LocalLiquidBackdrop provides sheetBackdrop) {
+        ProvideWeiloMochiBackdrop(sheetBackdrop) {
+        AmContextMenuHost(state = sheetMenuState) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .liquidGlassSource(
+                    backdrop = sheetBackdrop,
+                    enabled = sheetMenuState.isOverlayActive,
+                )
                 .padding(horizontal = 18.dp, vertical = 12.dp)
                 .testTag("plugin_auth_sheet"),
             verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -600,7 +630,7 @@ internal fun PluginAuthSheet(
                                             varsFeedbackError = null
                                             try {
                                                 val payload = activePlugin.authSpec.userVariables.associate { spec ->
-                                                    spec.key to variableInputs[spec.key].orEmpty().trim()
+                                                    spec.key to normalizeVariableValueForSave(spec, variableInputs[spec.key])
                                                 }
                                                 val res = onSaveUserVariables(activePlugin.pluginId, payload)
                                                 res.onSuccess {
@@ -642,6 +672,9 @@ internal fun PluginAuthSheet(
                     }
                 }
             }
+        }
+        }
+        }
         }
     }
 
@@ -1166,7 +1199,10 @@ private fun PluginUserVariablesPane(
     onClear: () -> Unit,
 ) {
     val colors = AmTheme.colors
+    val context = LocalContext.current
     val scrollState = rememberScrollState()
+    val selectPlaceholder = stringResource(R.string.plugin_var_select_placeholder)
+    val checkmarkIcon = WeiloMochiIcons.checkmark()
 
     Column(
         modifier = Modifier
@@ -1196,20 +1232,181 @@ private fun PluginUserVariablesPane(
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     specs.forEach { spec ->
-                        val isMultiline = !spec.secret && isLikelyLongField(spec)
-                        WeiloMochiTextField(
-                            value = values[spec.key].orEmpty(),
-                            onValueChange = { next -> onValueChange(spec.key, next) },
-                            label = spec.name,
-                            placeholder = spec.hint.orEmpty(),
-                            secure = spec.secret,
-                            singleLine = !isMultiline,
-                            maxLines = if (isMultiline) 4 else 1,
-                            enabled = !isSaving,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("plugin_var_field_${spec.key}"),
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            when (spec.effectiveType) {
+                                PluginVariableType.BOOLEAN -> {
+                                    val checked = normalizeBooleanVariableValue(values[spec.key])
+                                    val toggleInteraction = remember(spec.key) { MutableInteractionSource() }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("plugin_var_switch_${spec.key}")
+                                            .toggleable(
+                                                value = checked,
+                                                enabled = !isSaving,
+                                                interactionSource = toggleInteraction,
+                                                indication = null,
+                                                role = Role.Switch,
+                                                onValueChange = { next ->
+                                                    onValueChange(spec.key, formatBooleanVariableValue(next))
+                                                },
+                                            )
+                                            .padding(vertical = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                        ) {
+                                            Text(
+                                                text = spec.name,
+                                                style = MochiTheme.textStyles.body,
+                                                color = colors.labelPrimary,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                            )
+                                            spec.hint?.takeIf { it.isNotBlank() }?.let { hintText ->
+                                                Text(
+                                                    text = hintText,
+                                                    style = AmTheme.typography.caption1,
+                                                    color = colors.labelSecondary,
+                                                    maxLines = 3,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
+                                        WeiloMochiSwitch(
+                                            checked = checked,
+                                            onCheckedChange = { next ->
+                                                onValueChange(spec.key, formatBooleanVariableValue(next))
+                                            },
+                                            enabled = !isSaving,
+                                            modifier = Modifier.clearAndSetSemantics {},
+                                        )
+                                    }
+                                }
+
+                                PluginVariableType.SELECT -> {
+                                    val rawValue = values[spec.key].orEmpty()
+                                    val matchedOption = remember(spec.options, rawValue) {
+                                        spec.options.firstOrNull { it.value == rawValue }
+                                    }
+                                    val displayValue = remember(spec, rawValue, selectPlaceholder) {
+                                        resolveSelectVariableRowValue(spec, rawValue, selectPlaceholder)
+                                    }
+                                    val menuActions = remember(spec.options, matchedOption, checkmarkIcon) {
+                                        buildSettingsLiquidMenuActions(
+                                            options = spec.options,
+                                            current = matchedOption,
+                                            label = { it?.label.orEmpty() },
+                                            optionTestTag = { opt -> "plugin_var_opt_${spec.key}_${opt?.value.orEmpty()}" },
+                                            selectedIcon = checkmarkIcon,
+                                        )
+                                    }
+                                    SettingsLiquidActionMenuRow(
+                                        title = spec.name,
+                                        currentValue = displayValue,
+                                        actions = menuActions,
+                                        onAction = { action ->
+                                            val chosen = resolveSettingsLiquidMenuSelection(spec.options, action.id)
+                                            if (chosen != null) {
+                                                onValueChange(spec.key, chosen.value)
+                                            }
+                                        },
+                                        rowTestTag = "plugin_var_select_${spec.key}",
+                                        triggerTestTag = "plugin_var_select_trigger_${spec.key}",
+                                        anchorId = "plugin_var_select_${spec.key}",
+                                        enabled = !isSaving,
+                                    )
+                                    spec.hint?.takeIf { it.isNotBlank() }?.let { hintText ->
+                                        Text(
+                                            text = hintText,
+                                            style = AmTheme.typography.caption1,
+                                            color = colors.labelSecondary,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
+
+                                PluginVariableType.PASSWORD -> {
+                                    WeiloMochiTextField(
+                                        value = values[spec.key].orEmpty(),
+                                        onValueChange = { next -> onValueChange(spec.key, next) },
+                                        label = spec.name,
+                                        placeholder = spec.hint.orEmpty(),
+                                        secure = true,
+                                        singleLine = true,
+                                        maxLines = 1,
+                                        enabled = !isSaving,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("plugin_var_field_${spec.key}"),
+                                    )
+                                }
+
+                                PluginVariableType.TEXT -> {
+                                    val isMultiline = isLikelyLongField(spec)
+                                    WeiloMochiTextField(
+                                        value = values[spec.key].orEmpty(),
+                                        onValueChange = { next -> onValueChange(spec.key, next) },
+                                        label = spec.name,
+                                        placeholder = spec.hint.orEmpty(),
+                                        secure = false,
+                                        singleLine = !isMultiline,
+                                        maxLines = if (isMultiline) 4 else 1,
+                                        enabled = !isSaving,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .testTag("plugin_var_field_${spec.key}"),
+                                    )
+                                }
+                            }
+
+                            spec.safeHelpUrl?.let { safeUrl ->
+                                val hostLabel = remember(safeUrl) { extractHelpLinkDisplayHost(safeUrl) }
+                                val helpInteraction = remember(spec.key, safeUrl) { MutableInteractionSource() }
+                                Row(
+                                    modifier = Modifier
+                                        .clip(MochiCapsule)
+                                        .clickable(
+                                            interactionSource = helpInteraction,
+                                            indication = null,
+                                            role = Role.Button,
+                                            onClick = {
+                                                runCatching {
+                                                    context.startActivity(
+                                                        Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)),
+                                                    )
+                                                }
+                                            },
+                                        )
+                                        .padding(vertical = 2.dp)
+                                        .testTag("plugin_var_help_${spec.key}"),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                ) {
+                                    WeiloMochiIcon(
+                                        spec = WeiloMochiIcons.Link,
+                                        tint = colors.brandText,
+                                        size = 13.dp,
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.plugin_var_help_link, hostLabel),
+                                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.brandText,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -1261,6 +1458,45 @@ private fun PluginUserVariablesPane(
             Spacer(modifier = Modifier.height(8.dp))
         }
     }
+}
+
+internal fun normalizeBooleanVariableValue(raw: String?): Boolean {
+    val cleaned = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
+    return cleaned == "true" || cleaned == "1" || cleaned == "yes" || cleaned == "on"
+}
+
+internal fun formatBooleanVariableValue(checked: Boolean): String =
+    if (checked) "true" else "false"
+
+internal fun normalizeVariableValueForSave(
+    spec: PluginUserVariableSpec,
+    raw: String?,
+): String = when (spec.effectiveType) {
+    PluginVariableType.BOOLEAN -> formatBooleanVariableValue(normalizeBooleanVariableValue(raw))
+    PluginVariableType.TEXT,
+    PluginVariableType.PASSWORD,
+    PluginVariableType.SELECT,
+    -> raw.orEmpty().trim()
+}
+
+internal fun resolveSelectVariableDisplayValue(
+    spec: PluginUserVariableSpec,
+    rawValue: String?,
+): String? {
+    val trimmed = rawValue?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    return spec.options.firstOrNull { it.value == trimmed }?.label ?: trimmed
+}
+
+internal fun resolveSelectVariableRowValue(
+    spec: PluginUserVariableSpec,
+    rawValue: String?,
+    placeholder: String,
+): String = resolveSelectVariableDisplayValue(spec, rawValue) ?: placeholder
+
+internal fun extractHelpLinkDisplayHost(safeUrl: String): String {
+    val host = runCatching { URI(safeUrl).host }.getOrNull()?.trim()
+    return if (!host.isNullOrBlank()) host else safeUrl.removePrefix("https://").substringBefore('/')
 }
 
 private fun isLikelyLongField(spec: PluginUserVariableSpec): Boolean {

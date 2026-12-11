@@ -12,8 +12,11 @@ import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
 import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
+import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
+import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
@@ -27,11 +30,14 @@ import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
+import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
@@ -42,6 +48,8 @@ import com.amplayer.navidrome.core.source.PluginQrStatus
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
+import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
+import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
@@ -49,8 +57,12 @@ import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginTopListGroup
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
+import com.amplayer.navidrome.core.source.PluginUpdateAvailability
+import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
+import com.amplayer.navidrome.core.source.PluginVariableOption
+import com.amplayer.navidrome.core.source.PluginVariableType
 import com.amplayer.navidrome.core.source.PluginWebAuthSpec
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
@@ -58,7 +70,6 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamUrlResolver
-import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.collections.immutable.ImmutableList
@@ -90,6 +101,9 @@ private data class PersistedUserVarDto(
     val name: String,
     val hint: String? = null,
     val secret: Boolean = false,
+    val type: String? = null,
+    val options: List<PluginVariableOption> = emptyList(),
+    val helpUrl: String? = null,
 )
 
 @Serializable
@@ -150,6 +164,9 @@ private data class PersistedCapabilitiesDto(
     val supportsPlaylistEditTracks: Boolean = false,
     val supportsPlaylistDelete: Boolean = false,
     val supportsQualityCatalog: Boolean = false,
+    val supportsSearchSuggestions: Boolean = false,
+    val supportsPlaylistRename: Boolean = false,
+    val supportsPlaylistReorder: Boolean = false,
 )
 
 @Serializable
@@ -174,10 +191,22 @@ private data class PersistedPluginRecordDto(
     val authSpec: PersistedAuthSpecDto = PersistedAuthSpecDto(),
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
     val defaultAudioByteCachePolicy: String = StreamCachePolicy.ALLOW.name,
+    val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
+    val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
+    val minHostVersion: String? = null,
+    val etag: String? = null,
+    val lastModified: String? = null,
+    val lastUpdateCheckMs: Long = 0L,
+    val availableUpdateVersion: String? = null,
     val attachedEnhancerId: String? = null,
     val lxInfo: PersistedLxInfoDto? = null,
     val installedAtEpochMs: Long = 0L,
     val updatedAtEpochMs: Long = 0L,
+)
+
+private data class PluginUpdateHttpMeta(
+    val etag: String? = null,
+    val lastModified: String? = null,
 )
 
 @Serializable
@@ -220,6 +249,7 @@ class DefaultPluginManager(
     private val lxEnhancerAdapter: LxEnhancerAdapter,
     private val authCoordinator: PluginAuthCoordinator,
     private val snapshotCacheStore: PluginSnapshotCacheStore? = null,
+    private val encryptedStorage: PluginEncryptedStorage? = null,
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : PluginManager,
     SourceRegistry,
@@ -234,6 +264,8 @@ class DefaultPluginManager(
 
     private val mutationMutex = Mutex()
     private val recordsById = LinkedHashMap<String, InstalledPlugin>()
+    private val updateHttpMetaById = ConcurrentHashMap<String, PluginUpdateHttpMeta>()
+    private val pendingUpdateMetaBySha = ConcurrentHashMap<String, PluginUpdateHttpMeta>()
     private val codeById = ConcurrentHashMap<String, String>()
     private val sourcesByServerId = ConcurrentHashMap<ServerId, MusicSource>()
     private val streamCache = ConcurrentHashMap<StreamCacheKey, ResolvedStreamMedia>()
@@ -277,6 +309,16 @@ class DefaultPluginManager(
     }
 
     override suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> = runCatching {
+        val (preview, meta) = fetchRemotePreviewWithMeta(url)
+        if (meta.etag != null || meta.lastModified != null) {
+            pendingUpdateMetaBySha[preview.sha256Digest] = meta
+        }
+        preview
+    }
+
+    private suspend fun fetchRemotePreviewWithMeta(
+        url: String,
+    ): Pair<PluginPreviewInfo, PluginUpdateHttpMeta> {
         val trimmedUrl = url.trim()
         require(trimmedUrl.startsWith("https://", ignoreCase = true) || trimmedUrl.startsWith("http://", ignoreCase = true)) {
             "Plugin URL must start with http:// or https://"
@@ -296,7 +338,12 @@ class DefaultPluginManager(
         }
         val body = response.bodyText?.takeIf { it.isNotBlank() }
             ?: error("Downloaded plugin script is empty")
-        previewPluginFromSource(body, srcUrl = trimmedUrl).getOrThrow()
+        val preview = previewPluginFromSource(body, srcUrl = trimmedUrl).getOrThrow()
+        val meta = PluginUpdateHttpMeta(
+            etag = response.headers["etag"]?.trim()?.takeIf { it.isNotEmpty() },
+            lastModified = response.headers["last-modified"]?.trim()?.takeIf { it.isNotEmpty() },
+        )
+        return preview to meta
     }
 
     override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = runCatching {
@@ -309,10 +356,15 @@ class DefaultPluginManager(
                 PluginAuthState()
             }
             val normalizedPolicy = preview.requestPolicy.normalized()
+            val normalizedNetworkPolicy = preview.networkPolicy.normalized()
             val effectiveCapabilities = if (preview.kind == PluginKind.PRIMARY) {
                 normalizedPolicy.applyTo(preview.capabilities)
             } else {
                 preview.capabilities
+            }
+            val pendingMeta = pendingUpdateMetaBySha.remove(preview.sha256Digest)
+            if (pendingMeta != null) {
+                updateHttpMetaById[preview.pluginId] = pendingMeta
             }
             val installed = InstalledPlugin(
                 pluginId = preview.pluginId,
@@ -331,6 +383,11 @@ class DefaultPluginManager(
                 authState = persistedAuth,
                 requestPolicy = normalizedPolicy,
                 defaultAudioByteCachePolicy = preview.defaultAudioByteCachePolicy,
+                networkPolicy = normalizedNetworkPolicy,
+                requestHeaders = preview.requestHeaders,
+                minHostVersion = preview.minHostVersion,
+                availableUpdateVersion = null,
+                lastUpdateCheckMs = if (existing != null && preview.srcUrl != null) now else (existing?.lastUpdateCheckMs ?: 0L),
                 attachedEnhancerId = existing?.attachedEnhancerId,
                 lxEnhancerInfo = preview.lxEnhancerInfo,
                 installedAtEpochMs = existing?.installedAtEpochMs ?: now,
@@ -341,6 +398,7 @@ class DefaultPluginManager(
             codeById[installed.pluginId] = preview.sourceCode
             recordsById[installed.pluginId] = installed
             httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
+            httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
             invalidateStreamsForServer(installed.serverId)
             cancelFlightsForServer(installed.serverId)
             persistRegistryLocked()
@@ -361,6 +419,264 @@ class DefaultPluginManager(
             ?: error("Plugin '${current.name}' has no update URL")
         val preview = previewPluginFromUrl(srcUrl).getOrThrow()
         confirmInstallPlugin(preview).getOrThrow()
+    }
+
+    override suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> = runCatching {
+        val (current, currentCode) = mutationMutex.withLock {
+            val rec = recordsById[pluginId] ?: error("Plugin '$pluginId' is not installed")
+            rec to codeById[pluginId].orEmpty()
+        }
+        val srcUrl = current.srcUrl?.takeIf { it.isNotBlank() }
+            ?: error("Plugin '${current.name}' has no update URL")
+        val (preview, remoteMeta) = fetchRemotePreviewWithMeta(srcUrl)
+        val currentDigest = MusicFreePluginAdapter.sha256Hex(currentCode.trim())
+        val now = clockMs()
+
+        if (preview.sha256Digest == currentDigest) {
+            mutationMutex.withLock {
+                if (remoteMeta.etag != null || remoteMeta.lastModified != null) {
+                    updateHttpMetaById[pluginId] = remoteMeta
+                }
+                recordsById[pluginId]?.let { latest ->
+                    recordsById[pluginId] = latest.copy(
+                        availableUpdateVersion = null,
+                        lastUpdateCheckMs = now,
+                    )
+                    persistRegistryLocked()
+                    rebuildPublishedStateLocked()
+                }
+            }
+            return@runCatching PluginUpdateResult.UpToDate
+        }
+
+        val diff = PluginPermissionDiff.compute(current, preview)
+        if (remoteMeta.etag != null || remoteMeta.lastModified != null) {
+            pendingUpdateMetaBySha[preview.sha256Digest] = remoteMeta
+        }
+
+        if (diff.requiresConfirmation) {
+            mutationMutex.withLock {
+                recordsById[pluginId]?.let { latest ->
+                    recordsById[pluginId] = latest.copy(
+                        availableUpdateVersion = preview.version?.takeIf { it.isNotBlank() }
+                            ?: preview.sha256Digest.take(8),
+                        lastUpdateCheckMs = now,
+                    )
+                    persistRegistryLocked()
+                    rebuildPublishedStateLocked()
+                }
+            }
+            PluginUpdateResult.RequiresConfirmation(preview = preview, diff = diff)
+        } else {
+            val imported = confirmInstallPlugin(preview).getOrThrow()
+            PluginUpdateResult.Updated(imported.plugin)
+        }
+    }
+
+    override suspend fun confirmPluginUpdate(preview: PluginPreviewInfo): Result<PluginImportResult> =
+        confirmInstallPlugin(preview)
+
+    override suspend fun checkPluginUpdates(force: Boolean): List<PluginUpdateAvailability> {
+        val candidates = mutationMutex.withLock {
+            recordsById.values.filter { !it.srcUrl.isNullOrBlank() }
+        }
+        if (candidates.isEmpty()) return emptyList()
+
+        val results = ArrayList<PluginUpdateAvailability>(candidates.size)
+        var registryDirty = false
+
+        for (plugin in candidates) {
+            val now = clockMs()
+            val srcUrl = plugin.srcUrl?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            if (!force && plugin.lastUpdateCheckMs > 0L && (now - plugin.lastUpdateCheckMs) < UPDATE_CHECK_INTERVAL_MS) {
+                results.add(
+                    PluginUpdateAvailability(
+                        pluginId = plugin.pluginId,
+                        currentVersion = plugin.version,
+                        availableVersion = plugin.availableUpdateVersion,
+                        hasUpdate = plugin.hasAvailableUpdate,
+                    ),
+                )
+                continue
+            }
+
+            val storedMeta = updateHttpMetaById[plugin.pluginId]
+            val condHeaders = LinkedHashMap<String, String>()
+            storedMeta?.etag?.let { condHeaders["If-None-Match"] = it }
+            storedMeta?.lastModified?.let { condHeaders["If-Modified-Since"] = it }
+
+            var notModified = false
+            var shouldFetchBody = true
+            if (condHeaders.isNotEmpty()) {
+                val headResp = httpProxy.execute(
+                    PluginHttpRequest(
+                        pluginId = "_updater",
+                        requestId = "upd_head_${plugin.pluginId}_$now",
+                        method = "HEAD",
+                        url = srcUrl,
+                        headers = condHeaders,
+                        responseType = "text",
+                        timeoutMs = 8_000L,
+                        sendCookies = false,
+                        saveResponseCookies = false,
+                    ),
+                )
+                when {
+                    headResp.status == 304 -> {
+                        notModified = true
+                        shouldFetchBody = false
+                    }
+                    headResp.status in 200..299 -> {
+                        val respEtag = headResp.headers["etag"]?.trim()?.takeIf { it.isNotEmpty() }
+                        val respLastMod = headResp.headers["last-modified"]?.trim()?.takeIf { it.isNotEmpty() }
+                        val etagMatches = storedMeta?.etag != null && respEtag != null && storedMeta.etag == respEtag
+                        val lastModMatches = storedMeta?.lastModified != null && respLastMod != null &&
+                            storedMeta.lastModified == respLastMod
+                        if (etagMatches || lastModMatches) {
+                            notModified = true
+                            shouldFetchBody = false
+                        }
+                    }
+                    headResp.error != null && headResp.status == 0 -> {
+                        // Transient network error: preserve previous availability without overwriting timestamp.
+                        results.add(
+                            PluginUpdateAvailability(
+                                pluginId = plugin.pluginId,
+                                currentVersion = plugin.version,
+                                availableVersion = plugin.availableUpdateVersion,
+                                hasUpdate = plugin.hasAvailableUpdate,
+                            ),
+                        )
+                        continue
+                    }
+                }
+            }
+
+            if (notModified) {
+                mutationMutex.withLock {
+                    recordsById[plugin.pluginId]?.let { latest ->
+                        recordsById[plugin.pluginId] = latest.copy(lastUpdateCheckMs = now)
+                        registryDirty = true
+                    }
+                }
+                results.add(
+                    PluginUpdateAvailability(
+                        pluginId = plugin.pluginId,
+                        currentVersion = plugin.version,
+                        availableVersion = plugin.availableUpdateVersion,
+                        hasUpdate = plugin.hasAvailableUpdate,
+                    ),
+                )
+                continue
+            }
+
+            if (!shouldFetchBody) continue
+
+            val getResp = httpProxy.execute(
+                PluginHttpRequest(
+                    pluginId = "_updater",
+                    requestId = "upd_get_${plugin.pluginId}_$now",
+                    method = "GET",
+                    url = srcUrl,
+                    headers = condHeaders,
+                    responseType = "text",
+                    timeoutMs = 10_000L,
+                    sendCookies = false,
+                    saveResponseCookies = false,
+                ),
+            )
+            if (getResp.status == 304) {
+                mutationMutex.withLock {
+                    recordsById[plugin.pluginId]?.let { latest ->
+                        recordsById[plugin.pluginId] = latest.copy(lastUpdateCheckMs = now)
+                        registryDirty = true
+                    }
+                }
+                results.add(
+                    PluginUpdateAvailability(
+                        pluginId = plugin.pluginId,
+                        currentVersion = plugin.version,
+                        availableVersion = plugin.availableUpdateVersion,
+                        hasUpdate = plugin.hasAvailableUpdate,
+                    ),
+                )
+                continue
+            }
+            if (getResp.error != null || getResp.status !in 200..299 || getResp.bodyText.isNullOrBlank()) {
+                results.add(
+                    PluginUpdateAvailability(
+                        pluginId = plugin.pluginId,
+                        currentVersion = plugin.version,
+                        availableVersion = plugin.availableUpdateVersion,
+                        hasUpdate = plugin.hasAvailableUpdate,
+                    ),
+                )
+                continue
+            }
+
+            val body = getResp.bodyText
+            val currentCode = codeById[plugin.pluginId].orEmpty()
+            val newSha = MusicFreePluginAdapter.sha256Hex(body.trim())
+            val oldSha = MusicFreePluginAdapter.sha256Hex(currentCode.trim())
+            val respMeta = PluginUpdateHttpMeta(
+                etag = getResp.headers["etag"]?.trim()?.takeIf { it.isNotEmpty() },
+                lastModified = getResp.headers["last-modified"]?.trim()?.takeIf { it.isNotEmpty() },
+            )
+
+            val availableVersion: String?
+            if (newSha == oldSha) {
+                if (respMeta.etag != null || respMeta.lastModified != null) {
+                    updateHttpMetaById[plugin.pluginId] = respMeta
+                }
+                availableVersion = null
+            } else {
+                val inspected = runCatching {
+                    musicFreeAdapter.inspectScript(
+                        sourceCode = body,
+                        srcUrl = srcUrl,
+                        enforceMinHostVersion = false,
+                    )
+                }.getOrNull()
+                val candidateVersion = inspected?.version?.trim()?.takeIf { it.isNotEmpty() }
+                availableVersion = when {
+                    candidateVersion != null -> {
+                        if (PluginHostVersionComparator.isNewerVersion(candidateVersion, plugin.version)) {
+                            candidateVersion
+                        } else {
+                            null
+                        }
+                    }
+                    inspected != null -> newSha.take(8)
+                    else -> null
+                }
+            }
+
+            mutationMutex.withLock {
+                recordsById[plugin.pluginId]?.let { latest ->
+                    recordsById[plugin.pluginId] = latest.copy(
+                        availableUpdateVersion = availableVersion,
+                        lastUpdateCheckMs = now,
+                    )
+                    registryDirty = true
+                }
+            }
+            results.add(
+                PluginUpdateAvailability(
+                    pluginId = plugin.pluginId,
+                    currentVersion = plugin.version,
+                    availableVersion = availableVersion,
+                    hasUpdate = !availableVersion.isNullOrBlank(),
+                ),
+            )
+        }
+
+        if (registryDirty) {
+            mutationMutex.withLock {
+                persistRegistryLocked()
+                rebuildPublishedStateLocked()
+            }
+        }
+        return results
     }
 
     override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit> = runCatching {
@@ -387,11 +703,14 @@ class DefaultPluginManager(
             val removed = recordsById.remove(pluginId) ?: return@withLock null
             jsEngine.cancelPluginTasks(pluginId)
             httpProxy.removePluginPolicy(pluginId)
+            httpProxy.removePluginNetworkPolicy(pluginId)
             invalidateStreamsForServer(removed.serverId)
             cancelFlightsForServer(removed.serverId)
             codeById.remove(pluginId)
+            updateHttpMetaById.remove(pluginId)
             fileStore.deletePlainFile(scriptRelativePath(pluginId))
             authCoordinator.clearAllAuthData(pluginId)
+            encryptedStorage?.clear(pluginId)
             fileStore.deletePluginDirectory(pluginId)
             snapshotCacheStore?.clearPlugin(pluginId)
 
@@ -757,7 +1076,7 @@ class DefaultPluginManager(
             return source.resolveArtwork(coverArtId, sizePx)
         }
         // Fallback for direct plugin HTTPS artwork URLs even if plugin was disabled while browsing cache.
-        return musicFreeAdapter.resolveArtwork(coverArtId)
+        return musicFreeAdapter.resolveArtwork(coverArtId, sizePx = sizePx)
     }
 
     // ==================== PluginLyricsResolver ====================
@@ -842,13 +1161,21 @@ class DefaultPluginManager(
 
         recordsById.clear()
         codeById.clear()
+        updateHttpMetaById.clear()
         for (dto in fileDto.plugins) {
             val code = fileStore.readPlainText(scriptRelativePath(dto.pluginId)) ?: continue
             val authState = authCoordinator.loadPersistedAuthState(dto.pluginId)
             val installed = dto.toDomain(authState)
             recordsById[installed.pluginId] = installed
             codeById[installed.pluginId] = code
+            if (dto.etag != null || dto.lastModified != null) {
+                updateHttpMetaById[installed.pluginId] = PluginUpdateHttpMeta(
+                    etag = dto.etag,
+                    lastModified = dto.lastModified,
+                )
+            }
             httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
+            httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
         }
         rebuildPublishedStateLocked()
 
@@ -880,7 +1207,11 @@ class DefaultPluginManager(
         var anyUpdated = false
         for ((pluginId, srcUrl, scriptCode) in candidates) {
             val preview = runCatching {
-                musicFreeAdapter.inspectScript(sourceCode = scriptCode, srcUrl = srcUrl)
+                musicFreeAdapter.inspectScript(
+                    sourceCode = scriptCode,
+                    srcUrl = srcUrl,
+                    enforceMinHostVersion = false,
+                )
             }.getOrNull()
             if (preview == null) {
                 allSucceeded = false
@@ -890,6 +1221,7 @@ class DefaultPluginManager(
                 val latest = recordsById[pluginId] ?: return@withLock
                 if (codeById[pluginId] != scriptCode) return@withLock
                 val normalizedPolicy = preview.requestPolicy.normalized()
+                val normalizedNetworkPolicy = preview.networkPolicy.normalized()
                 val effectiveCapabilities = if (preview.kind == PluginKind.PRIMARY) {
                     normalizedPolicy.applyTo(preview.capabilities)
                 } else {
@@ -908,6 +1240,9 @@ class DefaultPluginManager(
                     authSpec = preview.authSpec,
                     requestPolicy = normalizedPolicy,
                     defaultAudioByteCachePolicy = preview.defaultAudioByteCachePolicy,
+                    networkPolicy = normalizedNetworkPolicy,
+                    requestHeaders = preview.requestHeaders,
+                    minHostVersion = preview.minHostVersion,
                     lxEnhancerInfo = preview.lxEnhancerInfo?.copy(
                         pluginId = latest.pluginId,
                         enabled = latest.enabled,
@@ -915,6 +1250,7 @@ class DefaultPluginManager(
                     updatedAtEpochMs = clockMs(),
                 )
                 httpProxy.updatePluginPolicy(pluginId, normalizedPolicy)
+                httpProxy.updatePluginNetworkPolicy(pluginId, normalizedNetworkPolicy)
                 anyUpdated = true
             }
         }
@@ -933,7 +1269,9 @@ class DefaultPluginManager(
     private fun persistRegistryLocked(version: Int = CURRENT_REGISTRY_VERSION) {
         val dto = PluginRegistryFileDto(
             version = version,
-            plugins = recordsById.values.map(InstalledPlugin::toDto),
+            plugins = recordsById.values.map { plugin ->
+                plugin.toDto(updateHttpMetaById[plugin.pluginId])
+            },
         )
         fileStore.writePlainText(
             REGISTRY_RELATIVE_PATH,
@@ -1084,6 +1422,46 @@ class DefaultPluginManager(
             )
         }
 
+        override suspend fun getArtistAlbums(
+            artist: Artist,
+            page: Int,
+        ): Result<PluginCatalogPage<Album>> = runCatching {
+            musicFreeAdapter.getArtistAlbums(
+                pluginId = pluginSnapshot.pluginId,
+                serverId = serverId,
+                scriptCode = scriptCode,
+                userVariables = vars(),
+                artist = artist,
+                page = page,
+            )
+        }
+
+        override suspend fun getArtistSongs(
+            artist: Artist,
+            page: Int,
+        ): Result<PluginCatalogPage<Song>> = runCatching {
+            musicFreeAdapter.getArtistSongs(
+                pluginId = pluginSnapshot.pluginId,
+                serverId = serverId,
+                scriptCode = scriptCode,
+                userVariables = vars(),
+                artist = artist,
+                page = page,
+            )
+        }
+
+        override suspend fun getSearchSuggestions(query: String): Result<ImmutableList<String>> {
+            if (!capabilities.supportsSearchSuggestions) return super.getSearchSuggestions(query)
+            return runCatching {
+                musicFreeAdapter.getSearchSuggestions(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    query = query,
+                )
+            }
+        }
+
         override suspend fun getRecommendSheetTags(): Result<PluginRecommendTagGroups> = runCatching {
             musicFreeAdapter.getRecommendSheetTags(
                 pluginId = pluginSnapshot.pluginId,
@@ -1177,11 +1555,19 @@ class DefaultPluginManager(
                         defaultAudioByteCachePolicy = effectiveLxBytePolicy,
                     )
                 }.getOrNull()
-                if (enhanced != null) return enhanced
+                if (enhanced != null) {
+                    val enhancerRules = recordsById[enhancerInfo.pluginId]?.requestHeaders.orEmpty()
+                    val combinedRules = if (enhancerRules.isNotEmpty()) {
+                        pluginSnapshot.requestHeaders + enhancerRules
+                    } else {
+                        pluginSnapshot.requestHeaders
+                    }
+                    return mergeStreamRequestHeaders(enhanced, combinedRules)
+                }
             }
 
             // 2. Primary MusicFree plugin `getMediaSource`.
-            return runCatching {
+            val primaryStream = runCatching {
                 musicFreeAdapter.getMediaSource(
                     pluginId = pluginSnapshot.pluginId,
                     scriptCode = scriptCode,
@@ -1192,12 +1578,39 @@ class DefaultPluginManager(
                     audioByteCachePolicyDefault = primaryBytePolicy,
                 )
             }.getOrNull()
+            return primaryStream?.let { mergeStreamRequestHeaders(it, pluginSnapshot.requestHeaders) }
+        }
+
+        private fun mergeStreamRequestHeaders(
+            stream: ResolvedStreamMedia,
+            rules: List<PluginRequestHeaderRule>,
+        ): ResolvedStreamMedia {
+            if (rules.isEmpty()) return stream
+            val declarative = PluginRequestHeadersMatcher.resolveHeaders(
+                url = stream.uri,
+                kind = PluginRequestHeaderKind.AUDIO,
+                rules = rules,
+                userVariables = vars(),
+                storageLookup = { key -> encryptedStorage?.getString(pluginSnapshot.pluginId, key) },
+            )
+            if (declarative.isEmpty()) return stream
+            val merged = PluginRequestHeadersMatcher.mergeHeaders(
+                defaults = declarative,
+                overrides = stream.headers,
+            )
+            return stream.copy(headers = merged)
         }
 
         override suspend fun resolveArtwork(
             coverArtId: String,
             sizePx: Int?,
-        ): ResolvedArtworkMedia? = musicFreeAdapter.resolveArtwork(coverArtId)
+        ): ResolvedArtworkMedia? = musicFreeAdapter.resolveArtwork(
+            coverArtId = coverArtId,
+            sizePx = sizePx,
+            requestHeaders = pluginSnapshot.requestHeaders,
+            userVariables = vars(),
+            storageLookup = { key -> encryptedStorage?.getString(pluginSnapshot.pluginId, key) },
+        )
 
         override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? {
             if (capabilities.supportsLyrics) {
@@ -1459,6 +1872,40 @@ class DefaultPluginManager(
             }
         }
 
+        override suspend fun renamePlaylist(playlist: Playlist, newTitle: String): Result<Playlist> {
+            if (!capabilities.supportsPlaylistRename) return super.renamePlaylist(playlist, newTitle)
+            return runCatching {
+                musicFreeAdapter.renamePlaylist(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    playlist = playlist,
+                    newTitle = newTitle,
+                )
+            }
+        }
+
+        override suspend fun reorderPlaylistTracks(
+            playlist: Playlist,
+            fromIndex: Int,
+            toIndex: Int,
+        ): Result<Unit> {
+            if (!capabilities.supportsPlaylistReorder) {
+                return super.reorderPlaylistTracks(playlist, fromIndex, toIndex)
+            }
+            return runCatching {
+                musicFreeAdapter.reorderPlaylistTracks(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    playlist = playlist,
+                    fromIndex = fromIndex,
+                    toIndex = toIndex,
+                )
+            }
+        }
+
         override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runCatching {
             musicFreeAdapter.getAvailableQualities(
                 pluginId = pluginSnapshot.pluginId,
@@ -1476,14 +1923,15 @@ class DefaultPluginManager(
 
     private companion object {
         const val LEGACY_REGISTRY_VERSION = 1
-        const val CURRENT_REGISTRY_VERSION = 3
+        const val CURRENT_REGISTRY_VERSION = 4
+        const val UPDATE_CHECK_INTERVAL_MS: Long = 24L * 60L * 60L * 1_000L
         const val REGISTRY_RELATIVE_PATH = "registry.json"
 
         fun scriptRelativePath(pluginId: String): String = "scripts/$pluginId.js"
     }
 }
 
-private fun InstalledPlugin.toDto(): PersistedPluginRecordDto = PersistedPluginRecordDto(
+private fun InstalledPlugin.toDto(httpMeta: PluginUpdateHttpMeta? = null): PersistedPluginRecordDto = PersistedPluginRecordDto(
     pluginId = pluginId,
     name = name,
     author = author,
@@ -1523,12 +1971,23 @@ private fun InstalledPlugin.toDto(): PersistedPluginRecordDto = PersistedPluginR
         supportsPlaylistEditTracks = capabilities.supportsPlaylistEditTracks,
         supportsPlaylistDelete = capabilities.supportsPlaylistDelete,
         supportsQualityCatalog = capabilities.supportsQualityCatalog,
+        supportsSearchSuggestions = capabilities.supportsSearchSuggestions,
+        supportsPlaylistRename = capabilities.supportsPlaylistRename,
+        supportsPlaylistReorder = capabilities.supportsPlaylistReorder,
     ),
     supportedSearchTypes = supportedSearchTypes.map { it.name },
     declaredDomains = declaredDomains.toList(),
     authSpec = PersistedAuthSpecDto(
         userVariables = authSpec.userVariables.map {
-            PersistedUserVarDto(it.key, it.name, it.hint, it.secret)
+            PersistedUserVarDto(
+                key = it.key,
+                name = it.name,
+                hint = it.hint,
+                secret = it.secret,
+                type = it.type.wireKey,
+                options = it.options,
+                helpUrl = it.safeHelpUrl,
+            )
         },
         webAuth = authSpec.webAuth?.let {
             PersistedWebAuthDto(
@@ -1549,6 +2008,13 @@ private fun InstalledPlugin.toDto(): PersistedPluginRecordDto = PersistedPluginR
     ),
     requestPolicy = requestPolicy.normalized(),
     defaultAudioByteCachePolicy = defaultAudioByteCachePolicy.name,
+    networkPolicy = networkPolicy.normalized(),
+    requestHeaders = requestHeaders,
+    minHostVersion = minHostVersion,
+    etag = httpMeta?.etag,
+    lastModified = httpMeta?.lastModified,
+    lastUpdateCheckMs = lastUpdateCheckMs,
+    availableUpdateVersion = availableUpdateVersion,
     attachedEnhancerId = attachedEnhancerId,
     lxInfo = lxEnhancerInfo?.let { info ->
         PersistedLxInfoDto(
@@ -1598,11 +2064,31 @@ private fun PersistedPluginRecordDto.toDomain(authState: PluginAuthState): Insta
             supportsPlaylistEditTracks = capabilities.supportsPlaylistEditTracks,
             supportsPlaylistDelete = capabilities.supportsPlaylistDelete,
             supportsQualityCatalog = capabilities.supportsQualityCatalog,
+            supportsSearchSuggestions = capabilities.supportsSearchSuggestions,
+            supportsPlaylistRename = capabilities.supportsPlaylistRename,
+            supportsPlaylistReorder = capabilities.supportsPlaylistReorder,
         ),
     )
     val domainAuthSpec = PluginAuthSpec(
         userVariables = authSpec.userVariables.map {
-            PluginUserVariableSpec(it.key, it.name, it.hint, it.secret)
+            val parsedType = PluginVariableType.fromWireKey(it.type)
+            val effectiveSecret = it.secret || parsedType == PluginVariableType.PASSWORD
+            val resolvedType = when {
+                effectiveSecret -> PluginVariableType.PASSWORD
+                parsedType != null -> parsedType
+                else -> PluginVariableType.TEXT
+            }
+            PluginUserVariableSpec(
+                key = it.key,
+                name = it.name,
+                hint = it.hint,
+                secret = effectiveSecret,
+                type = resolvedType,
+                options = it.options,
+                helpUrl = it.helpUrl?.trim()?.takeIf { url ->
+                    url.startsWith("https://", ignoreCase = true) && url.length > "https://".length
+                },
+            )
         }.toImmutableList(),
         webAuth = authSpec.webAuth?.let {
             PluginWebAuthSpec(
@@ -1610,7 +2096,7 @@ private fun PersistedPluginRecordDto.toDomain(authState: PluginAuthState): Insta
                 userAgent = it.userAgent,
                 cookieDomains = it.cookieDomains.toImmutableList(),
                 requiredCookies = it.requiredCookies.toImmutableList(),
-                captureCookies = it.captureCookies.toImmutableList(),
+                captureCookies = it.captureCookies.toList().toImmutableList(),
                 targetCookieVariable = it.targetCookieVariable,
                 hint = it.hint,
             )
@@ -1662,6 +2148,11 @@ private fun PersistedPluginRecordDto.toDomain(authState: PluginAuthState): Insta
         requestPolicy = normalizedPolicy,
         defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(defaultAudioByteCachePolicy)
             ?: StreamCachePolicy.ALLOW,
+        networkPolicy = networkPolicy.normalized(),
+        requestHeaders = requestHeaders,
+        minHostVersion = minHostVersion,
+        availableUpdateVersion = availableUpdateVersion,
+        lastUpdateCheckMs = lastUpdateCheckMs,
         attachedEnhancerId = attachedEnhancerId,
         lxEnhancerInfo = domainLxInfo,
         installedAtEpochMs = installedAtEpochMs,

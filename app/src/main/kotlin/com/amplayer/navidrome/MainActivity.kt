@@ -1,5 +1,6 @@
 package com.amplayer.navidrome
 
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
@@ -13,11 +14,13 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.windowsizeclass.ExperimentalMaterial3WindowSizeClassApi
 import androidx.compose.material3.windowsizeclass.WindowWidthSizeClass
 import androidx.compose.material3.windowsizeclass.calculateWindowSizeClass
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTagsAsResourceId
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
@@ -28,10 +31,14 @@ import com.amplayer.navidrome.ui.UiSettingsViewModel
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
+import com.amplayer.navidrome.ui.plugin.PendingPluginDeepLink
+import com.amplayer.navidrome.ui.plugin.PluginDeepLinkParser
 import com.amplayer.navidrome.ui.requestHighestRefreshRateMode
 import com.amplayer.navidrome.ui.updateAdaptiveRefreshRateHint
 import dagger.hilt.android.AndroidEntryPoint
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
+import kotlinx.coroutines.flow.MutableStateFlow
 
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
@@ -45,6 +52,8 @@ class MainActivity : ComponentActivity() {
     private val uiSettingsViewModel: UiSettingsViewModel by viewModels()
     private val lyricsViewModel: LyricsViewModel by viewModels()
     private val downloadsViewModel: DownloadsViewModel by viewModels()
+    private val pendingPluginDeepLink = MutableStateFlow<PendingPluginDeepLink?>(null)
+    private val deepLinkTokenSeq = AtomicLong(0L)
 
     @OptIn(ExperimentalMaterial3WindowSizeClassApi::class, ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -52,11 +61,15 @@ class MainActivity : ComponentActivity() {
         requestHighestRefreshRateMode()
         enableEdgeToEdge()
         val launchShortcutAction = intent?.action
+        if (savedInstanceState == null) {
+            capturePluginDeepLink(intent)
+        }
         setContent {
             val windowSizeClass = calculateWindowSizeClass(this)
             val configuration = LocalConfiguration.current
             val isWideLayout = windowSizeClass.widthSizeClass == WindowWidthSizeClass.Expanded ||
                 configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+            val activeDeepLink by pendingPluginDeepLink.collectAsStateWithLifecycle()
 
             Box(
                 modifier = Modifier
@@ -71,6 +84,12 @@ class MainActivity : ComponentActivity() {
                     lyricsViewModel = lyricsViewModel,
                     downloadsViewModel = downloadsViewModel,
                     initialShortcutAction = launchShortcutAction,
+                    pendingPluginDeepLink = activeDeepLink,
+                    onConsumePluginDeepLink = { consumedToken ->
+                        if (pendingPluginDeepLink.value?.token == consumedToken) {
+                            pendingPluginDeepLink.value = null
+                        }
+                    },
                     isWideLayout = isWideLayout,
                     onDarkModeResolved = { isDark ->
                         val style = if (isDark) {
@@ -102,6 +121,22 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        capturePluginDeepLink(intent)
+    }
+
+    private fun capturePluginDeepLink(incoming: Intent?) {
+        if (incoming?.action != Intent.ACTION_VIEW) return
+        val dataUri = incoming.data ?: return
+        if (!PluginDeepLinkParser.isPluginInstallDeepLink(dataUri)) return
+        pendingPluginDeepLink.value = PendingPluginDeepLink(
+            rawUri = dataUri.toString(),
+            token = deepLinkTokenSeq.incrementAndGet(),
+        )
     }
 
     override fun onStart() {

@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -22,6 +23,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
@@ -34,7 +36,10 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginKind
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import java.net.URI
@@ -156,12 +161,21 @@ internal fun PluginImportConfirmDialog(
     errorMessage: String?,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit,
+    permissionDiff: PluginPermissionDiff? = null,
+    isUpdate: Boolean = false,
+    currentHostVersion: String = BuildConfig.VERSION_NAME,
 ) {
     var lastPreview by remember { mutableStateOf<PluginPreviewInfo?>(null) }
+    var lastDiff by remember { mutableStateOf<PluginPermissionDiff?>(null) }
+    var lastIsUpdate by remember { mutableStateOf(false) }
     if (preview != null) {
         lastPreview = preview
+        lastDiff = permissionDiff
+        lastIsUpdate = isUpdate
     }
     val shown = preview ?: lastPreview ?: return
+    val shownDiff = if (preview != null) permissionDiff else lastDiff
+    val shownIsUpdate = if (preview != null) isUpdate else lastIsUpdate
     val colors = AmTheme.colors
     val unknownText = stringResource(R.string.plugin_import_unknown)
     val noneDeclaredText = stringResource(R.string.plugin_import_meta_none)
@@ -169,6 +183,7 @@ internal fun PluginImportConfirmDialog(
     val capabilitiesSummary = remember(shown) {
         buildList {
             if (shown.capabilities.supportsSearch) add("搜索")
+            if (shown.capabilities.supportsSearchSuggestions) add("搜索联想")
             if (shown.capabilities.supportsHomeFeed || shown.capabilities.supportsRecommendSheets) add("首页推荐")
             if (shown.capabilities.supportsTopLists) add("榜单")
             if (shown.capabilities.supportsLyrics) add("歌词")
@@ -192,17 +207,40 @@ internal fun PluginImportConfirmDialog(
             .ifBlank { noneDeclaredText }
     }
 
+    val networkPolicySummary = remember(shown.networkPolicy) {
+        formatPluginNetworkPolicySummary(shown.networkPolicy)
+    }
+
     val requestPolicySummary = remember(shown.requestPolicy) {
         formatPluginRequestPolicySummary(shown.requestPolicy)
+    }
+
+    val isHostCompatible = remember(shown.minHostVersion, currentHostVersion) {
+        PluginHostVersionComparator.isHostCompatible(
+            minHostVersion = shown.minHostVersion,
+            currentHostVersion = currentHostVersion,
+        )
+    }
+
+    val hasPermissionExpansion = shownDiff?.requiresConfirmation == true
+    val dialogTitle = if (shownIsUpdate && hasPermissionExpansion) {
+        stringResource(R.string.plugin_update_confirm_title)
+    } else {
+        stringResource(R.string.plugin_import_confirm_title)
+    }
+    val confirmLabel = if (shownIsUpdate) {
+        stringResource(R.string.plugin_update_confirm_action)
+    } else {
+        stringResource(R.string.plugin_import_confirm_action)
     }
 
     WeiloMochiDialog(
         visible = preview != null,
         onDismissRequest = { if (!isConfirming) onDismiss() },
-        title = stringResource(R.string.plugin_import_confirm_title),
+        title = dialogTitle,
         icon = {
             WeiloMochiIcon(
-                spec = WeiloMochiIcons.ExtensionPuzzle,
+                spec = if (hasPermissionExpansion) WeiloMochiIcons.Warning else WeiloMochiIcons.ExtensionPuzzle,
                 selected = true,
                 tint = colors.brandPrimary,
                 size = 28.dp,
@@ -219,9 +257,9 @@ internal fun PluginImportConfirmDialog(
                 onClick = onDismiss,
             ),
             weiloDialogAction(
-                label = stringResource(R.string.plugin_import_confirm_action),
+                label = confirmLabel,
                 role = MochiDialogActionRole.Primary,
-                enabled = !isConfirming,
+                enabled = !isConfirming && isHostCompatible,
                 dismissOnClick = false,
                 onClick = onConfirm,
             ),
@@ -231,11 +269,46 @@ internal fun PluginImportConfirmDialog(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            WeiloMochiDialogScrollContent(maxHeight = 270.dp) {
+            WeiloMochiDialogScrollContent(maxHeight = 290.dp) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    if (shownDiff != null && shownDiff.requiresConfirmation) {
+                        val diffLines = buildList {
+                            if (shownDiff.addedDomains.isNotEmpty()) {
+                                add(
+                                    stringResource(
+                                        R.string.plugin_update_diff_domains_added,
+                                        shownDiff.addedDomains.joinToString(", "),
+                                    ),
+                                )
+                            }
+                            if (shownDiff.relaxedPrivateNetwork) {
+                                add(stringResource(R.string.plugin_update_diff_private_network))
+                            }
+                        }
+                        if (diffLines.isNotEmpty()) {
+                            WeiloMochiTipBanner(
+                                title = diffLines.joinToString("\n"),
+                                tone = WeiloTipBannerTone.Warning,
+                                modifier = Modifier.testTag("plugin_update_permission_diff_banner"),
+                            )
+                        }
+                    }
+
+                    if (!isHostCompatible && !shown.minHostVersion.isNullOrBlank()) {
+                        WeiloMochiTipBanner(
+                            title = stringResource(
+                                R.string.plugin_min_host_version_incompatible,
+                                shown.minHostVersion.orEmpty(),
+                                currentHostVersion,
+                            ),
+                            tone = WeiloTipBannerTone.Error,
+                            modifier = Modifier.testTag("plugin_min_host_version_banner"),
+                        )
+                    }
+
                     WeiloMochiListCard(
                         modifier = Modifier.fillMaxWidth(),
                         showDividers = false,
@@ -268,6 +341,12 @@ internal fun PluginImportConfirmDialog(
                                 label = stringResource(R.string.plugin_import_meta_version),
                                 value = shown.version?.takeIf { it.isNotBlank() } ?: unknownText,
                             )
+                            if (!shown.minHostVersion.isNullOrBlank()) {
+                                PreviewMetaRow(
+                                    label = stringResource(R.string.plugin_import_meta_min_host_version),
+                                    value = "v${shown.minHostVersion}",
+                                )
+                            }
                             PreviewMetaRow(
                                 label = stringResource(R.string.plugin_import_meta_capabilities),
                                 value = capabilitiesSummary,
@@ -282,6 +361,10 @@ internal fun PluginImportConfirmDialog(
                                     value = requestPolicySummary,
                                 )
                             }
+                            PreviewMetaRow(
+                                label = stringResource(R.string.plugin_import_meta_network_policy),
+                                value = networkPolicySummary,
+                            )
                             PreviewMetaRow(
                                 label = stringResource(R.string.plugin_import_meta_domains),
                                 value = domainsSummary,
@@ -349,6 +432,24 @@ private fun extractNormalizedHost(raw: String): String {
 }
 
 /**
+ * Concise summary of a plugin's enforced [PluginNetworkPolicy] (allowlist hosts + private-network
+ * SSRF policy) for import previews and detail screens.
+ */
+internal fun formatPluginNetworkPolicySummary(policy: PluginNetworkPolicy): String {
+    val normalized = policy.normalized()
+    val privateLabel = if (normalized.allowPrivateNetwork) "允许私网" else "禁止私网"
+    return if (normalized.isRestricted) {
+        val previewHosts = normalized.allowedHosts.take(4).joinToString(", ")
+        val suffix = if (normalized.allowedHosts.size > 4) " 等 ${normalized.allowedHosts.size} 项" else ""
+        "白名单域名：$previewHosts$suffix · $privateLabel"
+    } else if (normalized.allowPrivateNetwork) {
+        "公网及私网（已放宽私网限制）"
+    } else {
+        "兼容公网 · $privateLabel"
+    }
+}
+
+/**
  * Concise single-line summary for custom [PluginRequestPolicy] declarations (returns `null` when
  * the plugin relies on host defaults).
  */
@@ -387,15 +488,15 @@ private fun PreviewMetaRow(
             text = label,
             style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.Medium),
             color = colors.labelSecondary,
-            modifier = Modifier.weight(0.36f),
+            modifier = Modifier.width(104.dp),
         )
         Text(
             text = value,
             style = MochiTheme.textStyles.footnote,
             color = colors.labelPrimary,
-            maxLines = 3,
+            maxLines = 4,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(0.64f),
+            modifier = Modifier.weight(1f),
         )
     }
 }

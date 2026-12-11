@@ -3,20 +3,85 @@ package com.amplayer.navidrome.core.source
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.serialization.Serializable
 
 /**
- * Single configurable user variable declared by a plugin (e.g., manual cookie, token, or endpoint parameter).
+ * Input control kind for a plugin-declared [PluginUserVariableSpec].
+ * Underlying persisted values remain strings across all types (`"true"`/`"false"` for [BOOLEAN]).
+ */
+@Serializable
+enum class PluginVariableType(val wireKey: String) {
+    TEXT("text"),
+    PASSWORD("password"),
+    BOOLEAN("boolean"),
+    SELECT("select"),
+    ;
+
+    companion object {
+        fun fromWireKey(raw: String?): PluginVariableType? {
+            val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            return when (cleaned) {
+                "text", "string" -> TEXT
+                "password", "secret" -> PASSWORD
+                "boolean", "bool", "switch", "toggle" -> BOOLEAN
+                "select", "enum", "choice", "options" -> SELECT
+                else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
+            }
+        }
+    }
+}
+
+/**
+ * Single selectable option for a [PluginVariableType.SELECT] user variable.
+ */
+@Serializable
+data class PluginVariableOption(
+    val value: String,
+    val label: String,
+) {
+    init {
+        require(label.isNotBlank()) { "PluginVariableOption label must not be blank" }
+    }
+}
+
+/**
+ * Single configurable user variable declared by a plugin (e.g., manual cookie, token, toggle, or enum choice).
  */
 data class PluginUserVariableSpec(
     val key: String,
     val name: String,
     val hint: String? = null,
     val secret: Boolean = false,
+    val type: PluginVariableType = if (secret) PluginVariableType.PASSWORD else PluginVariableType.TEXT,
+    val options: List<PluginVariableOption> = emptyList(),
+    val helpUrl: String? = null,
 ) {
     init {
         require(key.isNotBlank()) { "PluginUserVariableSpec key must not be blank" }
         require(name.isNotBlank()) { "PluginUserVariableSpec name must not be blank" }
     }
+
+    /**
+     * Normalized control type for UI rendering:
+     * - `secret = true` always enforces [PluginVariableType.PASSWORD].
+     * - `SELECT` with empty [options] gracefully falls back to [PluginVariableType.TEXT].
+     */
+    val effectiveType: PluginVariableType
+        get() = when {
+            secret -> PluginVariableType.PASSWORD
+            type == PluginVariableType.SELECT && options.isEmpty() -> PluginVariableType.TEXT
+            else -> type
+        }
+
+    /** True when the variable carries sensitive input that must be masked in UI and logs. */
+    val isSecret: Boolean
+        get() = secret || effectiveType == PluginVariableType.PASSWORD
+
+    /** Validated HTTPS-only helper URL, or `null` if blank or non-HTTPS. */
+    val safeHelpUrl: String?
+        get() = helpUrl?.trim()?.takeIf { url ->
+            url.startsWith("https://", ignoreCase = true) && url.length > "https://".length
+        }
 }
 
 /**
@@ -136,6 +201,7 @@ data class PluginQrPollResult(
 enum class PluginErrorCode {
     AUTH_REQUIRED,
     AUTH_EXPIRED,
+    SETUP_REQUIRED,
     RATE_LIMITED,
     UNAVAILABLE,
     UNSUPPORTED,
@@ -149,7 +215,10 @@ enum class PluginErrorCode {
         fun fromWireKey(raw: String?): PluginErrorCode? {
             val cleaned = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')
                 ?.takeIf { it.isNotEmpty() } ?: return null
-            return entries.firstOrNull { it.name == cleaned }
+            return when (cleaned) {
+                "ERR_SETUP", "SETUP", "CONFIG_REQUIRED", "SETTINGS_REQUIRED" -> SETUP_REQUIRED
+                else -> entries.firstOrNull { it.name == cleaned }
+            }
         }
     }
 }

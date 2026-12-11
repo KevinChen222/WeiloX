@@ -59,7 +59,7 @@ class MusicFreeAndLxRuntimeTest {
         val fileStore = PluginEncryptedFileStore(tempDir, AesGcmJvmPluginSecretCipher())
         val cookieRegistry = PluginCookieJarRegistry(fileStore)
         val varsStore = PluginUserVariablesStore(fileStore)
-        httpProxy = OkHttpPluginHttpProxy(cookieRegistry)
+        httpProxy = OkHttpPluginHttpProxy(cookieRegistry, allowLoopbackForTests = true)
         engine = InProcessQuickJsEngine(httpProxy)
         val mfAdapter = MusicFreePluginAdapter(engine)
         val lxAdapter = LxEnhancerAdapter(engine)

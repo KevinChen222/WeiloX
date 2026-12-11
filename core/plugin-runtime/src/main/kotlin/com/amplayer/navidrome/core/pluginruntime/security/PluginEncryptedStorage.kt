@@ -6,6 +6,13 @@ import java.util.concurrent.ConcurrentHashMap
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
 import okhttp3.Cookie
 import okhttp3.CookieJar
 import okhttp3.HttpUrl
@@ -621,5 +628,172 @@ class PluginUserVariablesStore(
 
     private companion object {
         const val USER_VARS_FILE_NAME = "user_variables.enc"
+    }
+}
+
+/**
+ * Per-plugin AES-256-GCM encrypted general KV store (`kv_storage.enc`) exposed to sandboxed
+ * scripts as `env.storage.{get,set,remove,keys}()` and referenced by declarative `requestHeaders`
+ * via `{storage:<key>}`.
+ *
+ * Stored in `noBackupFilesDir/weilox_plugins/secrets/<pluginId>/kv_storage.enc` (never backed up,
+ * never exported in Backup v5, completely wiped on plugin uninstall).
+ *
+ * Enforces hard per-plugin quotas:
+ * - Total serialized UTF-8 size <= `256 KiB` ([MAX_TOTAL_BYTES])
+ * - Per-key serialized UTF-8 size <= `64 KiB` ([MAX_VALUE_BYTES])
+ * - Maximum keys <= `128` ([MAX_KEYS])
+ */
+class PluginEncryptedStorage(
+    private val store: PluginEncryptedFileStore,
+) {
+    private val lock = Any()
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+    private val cache = HashMap<String, LinkedHashMap<String, JsonElement>>()
+
+    fun getAll(pluginId: String): Map<String, JsonElement> = synchronized(lock) {
+        LinkedHashMap(loadLocked(pluginId))
+    }
+
+    fun getSnapshotJson(pluginId: String): String = synchronized(lock) {
+        val current = loadLocked(pluginId)
+        if (current.isEmpty()) return@synchronized "{}"
+        json.encodeToString(JsonObject.serializer(), JsonObject(current))
+    }
+
+    fun getString(pluginId: String, key: String): String? = synchronized(lock) {
+        val cleanedKey = key.trim()
+        if (cleanedKey.isEmpty()) return@synchronized null
+        val elem = loadLocked(pluginId)[cleanedKey] ?: return@synchronized null
+        when (elem) {
+            is JsonNull -> null
+            is JsonPrimitive -> elem.contentOrNull
+            else -> json.encodeToString(JsonElement.serializer(), elem)
+        }
+    }
+
+    fun set(pluginId: String, key: String, value: JsonElement) = synchronized(lock) {
+        val cleanedKey = key.trim()
+        require(cleanedKey.isNotEmpty()) { "Storage key must not be blank" }
+        require(cleanedKey.length <= MAX_KEY_LENGTH) { "Storage key exceeds $MAX_KEY_LENGTH characters" }
+        val encodedValue = json.encodeToString(JsonElement.serializer(), value)
+        require(encodedValue.toByteArray(Charsets.UTF_8).size <= MAX_VALUE_BYTES) {
+            "Storage value for '$cleanedKey' exceeds $MAX_VALUE_BYTES bytes limit"
+        }
+        val next = LinkedHashMap(loadLocked(pluginId))
+        if (cleanedKey !in next && next.size >= MAX_KEYS) {
+            throw IllegalArgumentException("Storage key limit ($MAX_KEYS) exceeded for plugin '$pluginId'")
+        }
+        next[cleanedKey] = value
+        persistValidatedLocked(pluginId, next)
+    }
+
+    fun remove(pluginId: String, key: String) = synchronized(lock) {
+        val cleanedKey = key.trim()
+        if (cleanedKey.isEmpty()) return@synchronized
+        val next = LinkedHashMap(loadLocked(pluginId))
+        if (next.remove(cleanedKey) != null) {
+            persistValidatedLocked(pluginId, next)
+        }
+    }
+
+    /**
+     * Atomically applies a dirty patch emitted by `sandbox_bootstrap.js` (`{"set":{...},"remove":[...]}`).
+     * Throws [IllegalArgumentException] without corrupting persisted data if any quota is exceeded.
+     */
+    fun applyPatchJson(pluginId: String, patchJson: String?) {
+        if (patchJson.isNullOrBlank()) return
+        val patchObj = runCatching { json.parseToJsonElement(patchJson).jsonObject }.getOrNull() ?: return
+        val setObj = patchObj["set"] as? JsonObject
+        val removeArr = patchObj["remove"] as? JsonArray
+        if ((setObj == null || setObj.isEmpty()) && (removeArr == null || removeArr.isEmpty())) return
+
+        synchronized(lock) {
+            val next = LinkedHashMap(loadLocked(pluginId))
+            var changed = false
+
+            if (removeArr != null) {
+                for (elem in removeArr) {
+                    val key = (elem as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                    if (key.isNotEmpty() && next.remove(key) != null) {
+                        changed = true
+                    }
+                }
+            }
+
+            if (setObj != null) {
+                for ((rawKey, value) in setObj) {
+                    val key = rawKey.trim()
+                    require(key.isNotEmpty() && key.length <= MAX_KEY_LENGTH) {
+                        "Invalid storage key length"
+                    }
+                    val valueBytes = json.encodeToString(JsonElement.serializer(), value)
+                        .toByteArray(Charsets.UTF_8).size
+                    require(valueBytes <= MAX_VALUE_BYTES) {
+                        "Storage value for '$key' exceeds $MAX_VALUE_BYTES bytes limit"
+                    }
+                    if (key !in next && next.size >= MAX_KEYS) {
+                        throw IllegalArgumentException("Storage key limit ($MAX_KEYS) exceeded for plugin '$pluginId'")
+                    }
+                    val prev = next[key]
+                    if (prev != value) {
+                        next[key] = value
+                        changed = true
+                    }
+                }
+            }
+
+            if (changed) {
+                persistValidatedLocked(pluginId, next)
+            }
+        }
+    }
+
+    fun clear(pluginId: String) = synchronized(lock) {
+        cache.remove(pluginId)
+        store.deleteFile(pluginId, KV_STORAGE_FILE_NAME)
+    }
+
+    private fun loadLocked(pluginId: String): LinkedHashMap<String, JsonElement> {
+        cache[pluginId]?.let { return it }
+        val raw = store.readDecryptedText(pluginId, KV_STORAGE_FILE_NAME)
+        val decoded = LinkedHashMap<String, JsonElement>()
+        if (!raw.isNullOrBlank()) {
+            val obj = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+            if (obj != null) {
+                for ((k, v) in obj) {
+                    if (decoded.size >= MAX_KEYS) break
+                    decoded[k] = v
+                }
+            }
+        }
+        cache[pluginId] = decoded
+        return decoded
+    }
+
+    private fun persistValidatedLocked(pluginId: String, next: LinkedHashMap<String, JsonElement>) {
+        require(next.size <= MAX_KEYS) { "Storage exceeds $MAX_KEYS max keys limit" }
+        val serialized = json.encodeToString(JsonObject.serializer(), JsonObject(next))
+        val byteLen = serialized.toByteArray(Charsets.UTF_8).size
+        require(byteLen <= MAX_TOTAL_BYTES) {
+            "Storage total size ($byteLen bytes) exceeds $MAX_TOTAL_BYTES bytes limit"
+        }
+        cache[pluginId] = next
+        if (next.isEmpty()) {
+            store.deleteFile(pluginId, KV_STORAGE_FILE_NAME)
+        } else {
+            store.writeEncryptedText(pluginId, KV_STORAGE_FILE_NAME, serialized)
+        }
+    }
+
+    companion object {
+        const val KV_STORAGE_FILE_NAME: String = "kv_storage.enc"
+        const val MAX_TOTAL_BYTES: Int = 256 * 1024
+        const val MAX_VALUE_BYTES: Int = 64 * 1024
+        const val MAX_KEYS: Int = 128
+        const val MAX_KEY_LENGTH: Int = 256
     }
 }

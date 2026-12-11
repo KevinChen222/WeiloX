@@ -24,6 +24,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -52,6 +54,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -75,9 +78,12 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
+import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
@@ -93,6 +99,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.list.MochiSwipeAction
 import ui.feice.mochi.list.MochiSwipeRow
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -113,6 +120,9 @@ import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 
@@ -141,6 +151,14 @@ fun PlaylistDetailScreen(
     onToggleSubscribePluginPlaylist: ((Playlist) -> Unit)? = null,
     canDeletePluginPlaylist: Boolean = false,
     onDeletePluginPlaylist: ((Playlist) -> Unit)? = null,
+    canRenamePluginPlaylist: Boolean = false,
+    onRenamePluginPlaylist: ((Playlist, String) -> Unit)? = null,
+    canReorderPluginPlaylistTracks: Boolean = false,
+    onReorderPluginPlaylistTrack: ((Playlist, Int, Int) -> Unit)? = null,
+    errorMessage: String? = null,
+    errorRemediation: PluginErrorRemediation? = null,
+    onRetry: (() -> Unit)? = null,
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -193,6 +211,8 @@ fun PlaylistDetailScreen(
     val hasCustomCover = playlist != null &&
         customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
     var showDeletePlaylistConfirm by remember(playlist?.id) { mutableStateOf(false) }
+    var showRenamePlaylistDialog by remember(playlist?.id) { mutableStateOf(false) }
+    var renameDraftText by remember(playlist?.id) { mutableStateOf("") }
     val launchCoverPicker = rememberCustomImagePicker { uri ->
         playlist?.let { target ->
             customArtworkController?.importPlaylistCover(target.serverId, target.id, uri)
@@ -202,12 +222,18 @@ fun PlaylistDetailScreen(
     val resetCoverLabel = stringResource(R.string.reset_playlist_cover_action)
     val subscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_subscribe)
     val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
+    val renamePlaylistLabel = stringResource(R.string.plugin_playlist_action_rename)
     val deletePlaylistLabel = stringResource(R.string.plugin_playlist_action_delete)
     val removeSongLabel = stringResource(R.string.plugin_playlist_remove_song)
+    val moveUpTrackLabel = stringResource(R.string.plugin_playlist_track_move_up)
+    val moveDownTrackLabel = stringResource(R.string.plugin_playlist_track_move_down)
     val moreContentDesc = stringResource(R.string.playlist_more_content_desc)
     val customCoverIcon = WeiloMochiIcons.image(selected = false)
     val resetCoverIcon = WeiloMochiIcons.refresh()
+    val renameIcon = rememberWeiloMochiIcon(WeiloMochiIcons.Edit, selected = false)
     val trashIcon = WeiloMochiIcons.trash(selected = false)
+    val moveUpIcon = WeiloMochiIcons.chevronUp()
+    val moveDownIcon = WeiloMochiIcons.chevronDown()
     val playlistMoreActions = remember(
         songs.isNotEmpty(),
         canCustomizeCover,
@@ -220,6 +246,9 @@ fun PlaylistDetailScreen(
         isPluginPlaylistSubscribed,
         subscribePlaylistLabel,
         unsubscribePlaylistLabel,
+        canRenamePluginPlaylist,
+        renamePlaylistLabel,
+        renameIcon,
         canDeletePluginPlaylist,
         deletePlaylistLabel,
         trashIcon,
@@ -238,6 +267,9 @@ fun PlaylistDetailScreen(
             subscribeLabel = subscribePlaylistLabel,
             unsubscribeLabel = unsubscribePlaylistLabel,
             accentColor = colors.brandPrimary,
+            canRenamePlaylist = canRenamePluginPlaylist && onRenamePluginPlaylist != null,
+            renameLabel = renamePlaylistLabel,
+            renameIcon = renameIcon,
             canDeletePlaylist = canDeletePluginPlaylist && onDeletePluginPlaylist != null,
             deleteLabel = deletePlaylistLabel,
             deleteIcon = trashIcon,
@@ -251,6 +283,11 @@ fun PlaylistDetailScreen(
                 playlist?.takeIf { songs.isNotEmpty() }?.let { onPlayPlaylist(it, songs, 0, true) }
             PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE ->
                 playlist?.let { onToggleSubscribePluginPlaylist?.invoke(it) }
+            PLAYLIST_MENU_ACTION_RENAME ->
+                if (playlist != null && canRenamePluginPlaylist) {
+                    renameDraftText = playlist.name
+                    showRenamePlaylistDialog = true
+                }
             PLAYLIST_MENU_ACTION_CUSTOM_COVER -> launchCoverPicker()
             PLAYLIST_MENU_ACTION_RESET_COVER ->
                 playlist?.let { customArtworkController?.resetPlaylistCover(it.serverId, it.id) }
@@ -494,6 +531,62 @@ fun PlaylistDetailScreen(
                             dividerStartIndent = 54.dp,
                         )
                     }
+                } else if (!errorMessage.isNullOrBlank() && songs.isEmpty()) {
+                    item(key = "playlist_error") {
+                        MochiEmptyState(
+                            title = stringResource(R.string.playlist_detail_load_failed),
+                            message = errorMessage,
+                            icon = {
+                                WeiloMochiIcon(
+                                    spec = WeiloMochiIcons.AlertCircle,
+                                    size = 36.dp,
+                                    tint = colors.labelTertiary,
+                                )
+                            },
+                            action = {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    if (errorRemediation != null && onOpenPluginAuth != null) {
+                                        val remediationLabel = when (errorRemediation) {
+                                            PluginErrorRemediation.SIGN_IN ->
+                                                stringResource(R.string.plugin_error_action_sign_in)
+                                            PluginErrorRemediation.CONFIGURE_VARS ->
+                                                stringResource(R.string.plugin_error_action_configure)
+                                        }
+                                        WeiloMochiButton(
+                                            onClick = { onOpenPluginAuth(errorRemediation.toInitialAuthTab()) },
+                                            style = MochiButtonStyle.Filled,
+                                            modifier = Modifier.testTag("playlist_detail_remediate_btn"),
+                                        ) {
+                                            Text(
+                                                text = remediationLabel,
+                                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.onBrandPrimary,
+                                            )
+                                        }
+                                    }
+                                    if (onRetry != null) {
+                                        WeiloMochiButton(
+                                            onClick = onRetry,
+                                            style = MochiButtonStyle.Tonal,
+                                            modifier = Modifier.testTag("playlist_detail_retry_btn"),
+                                        ) {
+                                            Text(
+                                                text = "重试",
+                                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.brandText,
+                                            )
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .padding(top = 24.dp)
+                                .testTag("playlist_detail_error_state"),
+                        )
+                    }
                 } else if (songs.isNotEmpty() && playlist != null) {
                     itemsIndexed(
                         items = songs,
@@ -524,23 +617,31 @@ fun PlaylistDetailScreen(
                                 onGoToAlbum = onGoToAlbum,
                                 onGoToArtists = onGoToArtists,
                                 onShowMediaInfo = onShowMediaInfo,
-                                leadingActions = if (canRemovePlaylistSongs) {
-                                    listOf(
-                                        AmContextMenuAction(
-                                            id = PLAYLIST_TRACK_ACTION_REMOVE,
-                                            label = removeSongLabel,
-                                            icon = trashIcon,
-                                            isDestructive = true,
-                                            groupId = -1,
-                                            testTag = "playlist_track_remove_${song.id}",
-                                        ),
-                                    )
-                                } else {
-                                    emptyList()
-                                },
+                                leadingActions = buildPlaylistTrackLeadingActions(
+                                    songId = song.id,
+                                    index = index,
+                                    totalCount = songs.size,
+                                    canReorder = canReorderPluginPlaylistTracks && onReorderPluginPlaylistTrack != null,
+                                    canRemove = canRemovePlaylistSongs,
+                                    moveUpLabel = moveUpTrackLabel,
+                                    moveDownLabel = moveDownTrackLabel,
+                                    removeLabel = removeSongLabel,
+                                    moveUpIcon = moveUpIcon,
+                                    moveDownIcon = moveDownIcon,
+                                    removeIcon = trashIcon,
+                                ),
                                 onLeadingAction = { action ->
-                                    if (action.id == PLAYLIST_TRACK_ACTION_REMOVE) {
-                                        onRemoveSongFromPlaylist?.invoke(playlist, song, index)
+                                    when (action.id) {
+                                        PLAYLIST_TRACK_ACTION_MOVE_UP ->
+                                            if (index > 0) {
+                                                onReorderPluginPlaylistTrack?.invoke(playlist, index, index - 1)
+                                            }
+                                        PLAYLIST_TRACK_ACTION_MOVE_DOWN ->
+                                            if (index < songs.lastIndex) {
+                                                onReorderPluginPlaylistTrack?.invoke(playlist, index, index + 1)
+                                            }
+                                        PLAYLIST_TRACK_ACTION_REMOVE ->
+                                            onRemoveSongFromPlaylist?.invoke(playlist, song, index)
                                     }
                                 },
                             )
@@ -723,6 +824,45 @@ fun PlaylistDetailScreen(
         )
     }
     if (playlist != null) {
+        val submitRename: () -> Unit = {
+            val trimmed = renameDraftText.trim()
+            if (trimmed.isNotEmpty()) {
+                showRenamePlaylistDialog = false
+                if (trimmed != playlist.name) {
+                    onRenamePluginPlaylist?.invoke(playlist, trimmed)
+                }
+            }
+        }
+        WeiloMochiDialog(
+            visible = showRenamePlaylistDialog,
+            onDismissRequest = { showRenamePlaylistDialog = false },
+            title = stringResource(R.string.plugin_playlist_rename_title),
+            modifier = Modifier.testTag("plugin_playlist_rename_dialog"),
+            actions = listOf(
+                weiloDialogAction(
+                    label = stringResource(R.string.server_settings_cancel),
+                    role = MochiDialogActionRole.Cancel,
+                    onClick = { showRenamePlaylistDialog = false },
+                ),
+                weiloDialogAction(
+                    label = stringResource(R.string.plugin_playlist_rename_confirm),
+                    role = MochiDialogActionRole.Primary,
+                    enabled = renameDraftText.trim().isNotEmpty(),
+                    onClick = submitRename,
+                ),
+            ),
+        ) {
+            WeiloMochiDialogTextField(
+                value = renameDraftText,
+                onValueChange = { renameDraftText = it },
+                placeholder = stringResource(R.string.plugin_playlist_rename_placeholder),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submitRename() }),
+                modifier = Modifier.testTag("plugin_playlist_rename_field"),
+            )
+        }
+
         WeiloMochiConfirmationDialog(
             visible = showDeletePlaylistConfirm,
             onDismissRequest = { showDeletePlaylistConfirm = false },
@@ -754,13 +894,67 @@ private class PlaylistTrackRowBoundsHolder {
 }
 
 private const val PLAYLIST_DETAIL_MORE_ANCHOR_ID = "playlist_detail_more_menu"
-private const val PLAYLIST_TRACK_ACTION_REMOVE = "playlist_track_remove"
+internal const val PLAYLIST_TRACK_ACTION_REMOVE = "playlist_track_remove"
+internal const val PLAYLIST_TRACK_ACTION_MOVE_UP = "playlist_track_move_up"
+internal const val PLAYLIST_TRACK_ACTION_MOVE_DOWN = "playlist_track_move_down"
 internal const val PLAYLIST_MENU_ACTION_PLAY = "playlist_action_play"
 internal const val PLAYLIST_MENU_ACTION_SHUFFLE = "playlist_action_shuffle"
 internal const val PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE = "playlist_action_toggle_subscribe"
+internal const val PLAYLIST_MENU_ACTION_RENAME = "playlist_action_rename"
 internal const val PLAYLIST_MENU_ACTION_CUSTOM_COVER = "playlist_action_custom_cover"
 internal const val PLAYLIST_MENU_ACTION_RESET_COVER = "playlist_action_reset_cover"
 internal const val PLAYLIST_MENU_ACTION_DELETE = "playlist_action_delete"
+
+internal fun buildPlaylistTrackLeadingActions(
+    songId: String,
+    index: Int,
+    totalCount: Int,
+    canReorder: Boolean,
+    canRemove: Boolean,
+    moveUpLabel: String = "上移一位",
+    moveDownLabel: String = "下移一位",
+    removeLabel: String = "从歌单移除",
+    moveUpIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    moveDownIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    removeIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+): List<AmContextMenuAction> = buildList {
+    if (canReorder && totalCount > 1) {
+        if (index > 0) {
+            add(
+                AmContextMenuAction(
+                    id = PLAYLIST_TRACK_ACTION_MOVE_UP,
+                    label = moveUpLabel,
+                    icon = moveUpIcon,
+                    groupId = -2,
+                    testTag = "playlist_track_move_up_$songId",
+                ),
+            )
+        }
+        if (index < totalCount - 1) {
+            add(
+                AmContextMenuAction(
+                    id = PLAYLIST_TRACK_ACTION_MOVE_DOWN,
+                    label = moveDownLabel,
+                    icon = moveDownIcon,
+                    groupId = -2,
+                    testTag = "playlist_track_move_down_$songId",
+                ),
+            )
+        }
+    }
+    if (canRemove) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_TRACK_ACTION_REMOVE,
+                label = removeLabel,
+                icon = removeIcon,
+                isDestructive = true,
+                groupId = -1,
+                testTag = "playlist_track_remove_$songId",
+            ),
+        )
+    }
+}
 
 internal fun buildPlaylistDetailMoreMenuActions(
     hasSongs: Boolean,
@@ -775,6 +969,9 @@ internal fun buildPlaylistDetailMoreMenuActions(
     subscribeLabel: String = "收藏歌单",
     unsubscribeLabel: String = "取消收藏歌单",
     accentColor: Color? = null,
+    canRenamePlaylist: Boolean = false,
+    renameLabel: String = "重命名歌单",
+    renameIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     canDeletePlaylist: Boolean = false,
     deleteLabel: String = "删除歌单",
     deleteIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
@@ -807,6 +1004,17 @@ internal fun buildPlaylistDetailMoreMenuActions(
                 activeTint = accentColor,
                 groupId = 1,
                 testTag = "playlist_menu_toggle_subscribe",
+            ),
+        )
+    }
+    if (canRenamePlaylist) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_RENAME,
+                label = renameLabel,
+                icon = renameIcon,
+                groupId = 1,
+                testTag = "playlist_menu_rename",
             ),
         )
     }

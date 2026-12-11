@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginRawLyrics
@@ -26,6 +27,7 @@ data class LxScriptHeader(
     val version: String? = null,
     val author: String? = null,
     val homepage: String? = null,
+    val minHostVersion: String? = null,
 )
 
 /**
@@ -39,6 +41,8 @@ class LxEnhancerAdapter(
     private val jsEngine: PluginJsEngine,
     private val limits: PluginWatchdogLimits = PluginWatchdogLimits(),
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val encryptedStorage: PluginEncryptedStorage? = null,
+    private val languageProvider: () -> String = { MusicFreePluginAdapter.currentHostLanguageTag() },
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -68,6 +72,8 @@ class LxEnhancerAdapter(
                 pluginId = enhancerInfo.pluginId,
                 mode = PluginEvalMode.CALL_LX_REQUEST,
                 scriptCode = scriptCode,
+                storageJson = encryptedStorage?.getSnapshotJson(enhancerInfo.pluginId) ?: "{}",
+                language = languageProvider(),
                 lxSourceKey = sourceKey,
                 lxAction = "musicUrl",
                 lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
@@ -75,6 +81,7 @@ class LxEnhancerAdapter(
                 limits = limits,
             ),
         )
+        runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
         if (!eval.ok || eval.resultJson.isNullOrBlank()) return null
 
         val parsed = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() ?: return null
@@ -157,6 +164,8 @@ class LxEnhancerAdapter(
                 pluginId = enhancerInfo.pluginId,
                 mode = PluginEvalMode.CALL_LX_REQUEST,
                 scriptCode = scriptCode,
+                storageJson = encryptedStorage?.getSnapshotJson(enhancerInfo.pluginId) ?: "{}",
+                language = languageProvider(),
                 lxSourceKey = sourceKey,
                 lxAction = "lyric",
                 lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
@@ -164,6 +173,7 @@ class LxEnhancerAdapter(
                 limits = limits,
             ),
         )
+        runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
         if (!eval.ok || eval.resultJson.isNullOrBlank()) return null
         val obj = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() as? JsonObject
             ?: return null
@@ -172,6 +182,7 @@ class LxEnhancerAdapter(
             translation = obj.str("tlyric") ?: obj.str("translation"),
             rawYrc = obj.str("lxlyric") ?: obj.str("rawYrc"),
             sourceLabel = enhancerInfo.name,
+            lines = MusicFreePluginAdapter.parseStructuredLyricLines(obj["lines"]),
         )
         return lyrics.takeUnless { it.isEmpty }
     }
@@ -287,6 +298,7 @@ class LxEnhancerAdapter(
                 version = map["version"],
                 author = map["author"],
                 homepage = map["homepage"],
+                minHostVersion = map["minhostversion"] ?: map["minappversion"],
             )
         }
     }

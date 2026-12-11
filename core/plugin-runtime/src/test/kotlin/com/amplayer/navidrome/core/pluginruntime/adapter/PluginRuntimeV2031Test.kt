@@ -79,7 +79,7 @@ class PluginRuntimeV2031Test {
         fileStore = PluginEncryptedFileStore(filesRootDir, cipher)
         cookieRegistry = PluginCookieJarRegistry(fileStore, clockMs = nowMs::get)
         varsStore = PluginUserVariablesStore(fileStore)
-        httpProxy = OkHttpPluginHttpProxy(cookieRegistry)
+        httpProxy = OkHttpPluginHttpProxy(cookieRegistry, allowLoopbackForTests = true)
         engine = InProcessQuickJsEngine(httpProxy)
         mfAdapter = MusicFreePluginAdapter(engine, clockMs = nowMs::get)
         lxAdapter = LxEnhancerAdapter(engine, clockMs = nowMs::get)
@@ -302,7 +302,7 @@ class PluginRuntimeV2031Test {
             assertEquals(StreamCachePolicy.ALLOW, migrated.defaultAudioByteCachePolicy)
             assertTrue("Auth state must stay logged in", migrated.authState.loggedIn)
             assertEquals("acct_one", varsStore.getVariables(installed.pluginId)["SESSION_ID"])
-            assertTrue(fileStore.readPlainText("registry.json").orEmpty().contains("\"version\":3"))
+            assertTrue(fileStore.readPlainText("registry.json").orEmpty().contains("\"version\":4"))
         }
 
     @Test
@@ -453,7 +453,7 @@ class PluginRuntimeV2031Test {
                 val restoreFileStore = PluginEncryptedFileStore(restoreFilesDir, cipher)
                 val restoreCookies = PluginCookieJarRegistry(restoreFileStore)
                 val restoreVars = PluginUserVariablesStore(restoreFileStore)
-                val restoreHttp = OkHttpPluginHttpProxy(restoreCookies)
+                val restoreHttp = OkHttpPluginHttpProxy(restoreCookies, allowLoopbackForTests = true)
                 val restoreEngine = InProcessQuickJsEngine(restoreHttp)
                 try {
                     val restoreMf = MusicFreePluginAdapter(restoreEngine)

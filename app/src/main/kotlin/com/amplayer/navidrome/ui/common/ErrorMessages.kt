@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.ui.common
 
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
 import com.amplayer.navidrome.core.subsonic.ConflictingCertificatePinException
 import com.amplayer.navidrome.core.subsonic.DuplicateServerUrlsException
@@ -26,6 +28,27 @@ internal object ErrorMessages {
         error: Throwable,
         getString: StringResourceResolver,
     ): String {
+        val pluginError = error.findCause<PluginSourceException>()
+        if (pluginError != null) {
+            val customMsg = pluginError.message
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals(pluginError.code.name, ignoreCase = true) }
+            return when (pluginError.code) {
+                PluginErrorCode.AUTH_REQUIRED ->
+                    customMsg ?: getString(R.string.plugin_error_auth_required, emptyArray())
+                PluginErrorCode.AUTH_EXPIRED ->
+                    customMsg ?: getString(R.string.plugin_error_auth_expired, emptyArray())
+                PluginErrorCode.SETUP_REQUIRED ->
+                    customMsg ?: getString(R.string.plugin_error_setup_required, emptyArray())
+                PluginErrorCode.RATE_LIMITED ->
+                    customMsg ?: getString(R.string.plugin_error_rate_limited, emptyArray())
+                PluginErrorCode.TIMEOUT ->
+                    customMsg ?: getString(R.string.detail_load_error_timeout, emptyArray())
+                PluginErrorCode.NETWORK ->
+                    customMsg ?: getString(R.string.detail_load_error_network, emptyArray())
+                else -> customMsg ?: getString(R.string.detail_load_error_generic, emptyArray())
+            }
+        }
         val apiError = error.findCause<SubsonicApiException>()
         return when {
             apiError?.isAuthenticationError == true ->

@@ -11,6 +11,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.serialization.Serializable
 
 /**
  * Entity categories supported by plugin search and artist-works queries.
@@ -146,12 +147,17 @@ data class PluginPlaylistDetail(
 }
 
 /**
- * Artist detail bundle returned on-demand by a plugin source.
+ * Artist detail bundle returned on-demand by a plugin source, including explicit pagination state
+ * for both discography albums and top/all songs so callers can load subsequent pages seamlessly.
  */
 data class PluginArtistDetail(
     val artist: Artist,
     val songs: PluginCatalogPage<Song> = PluginCatalogPage(),
     val albums: PluginCatalogPage<Album> = PluginCatalogPage(),
+    val albumsIsEnd: Boolean = albums.isEnd,
+    val songsIsEnd: Boolean = songs.isEnd,
+    val albumsNextPage: Int? = if (albumsIsEnd) null else albums.page + 1,
+    val songsNextPage: Int? = if (songsIsEnd) null else songs.page + 1,
 )
 
 /**
@@ -192,17 +198,45 @@ data class PluginTopListGroup(
 )
 
 /**
- * Raw unparsed lyric payloads returned by a plugin source so `:core:lyrics` can parse them with
- * its unified `LyricsParserRegistry` without coupling `:core:plugin-runtime` to Room or parsers.
+ * Single timed word/syllable span inside a [PluginStructuredLyricLine] (millisecond timestamps).
+ */
+@Serializable
+data class PluginStructuredLyricWord(
+    val startMs: Long,
+    val endMs: Long,
+    val text: String,
+)
+
+/**
+ * Single structured lyric line returned directly as JSON by a plugin's `getLyric` hook
+ * (`{ lines: [{ start, end, text, translation, words: [{ start, end, text }] }] }`).
+ */
+@Serializable
+data class PluginStructuredLyricLine(
+    val startMs: Long,
+    val endMs: Long = startMs,
+    val text: String = "",
+    val translation: String? = null,
+    val words: List<PluginStructuredLyricWord> = emptyList(),
+)
+
+/**
+ * Raw unparsed or structured lyric payloads returned by a plugin source so `:core:lyrics` can
+ * normalize them with its unified `LyricsParserRegistry` and `LyricsInterludeInjector` without
+ * coupling `:core:plugin-runtime` to Room or parsers.
  */
 data class PluginRawLyrics(
     val rawLrc: String? = null,
     val translation: String? = null,
     val rawYrc: String? = null,
     val sourceLabel: String? = null,
+    val lines: List<PluginStructuredLyricLine> = emptyList(),
 ) {
     val isEmpty: Boolean
-        get() = rawLrc.isNullOrBlank() && translation.isNullOrBlank() && rawYrc.isNullOrBlank()
+        get() = rawLrc.isNullOrBlank() &&
+            translation.isNullOrBlank() &&
+            rawYrc.isNullOrBlank() &&
+            lines.isEmpty()
 }
 
 /**

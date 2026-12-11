@@ -42,8 +42,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -96,14 +98,18 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiAlbumGridSkeleton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
+import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text as MochiText
 import ui.feice.mochi.effect.content.mochiBounce
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
@@ -142,6 +148,9 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
@@ -206,6 +215,14 @@ fun ArtistDetailScreen(
     listState: LazyListState = rememberLazyListState(),
     selectedSortOrderOverride: ArtistAlbumSortOrder? = null,
     onSelectedSortOrderChange: ((ArtistAlbumSortOrder) -> Unit)? = null,
+    hasMoreAlbums: Boolean = false,
+    isLoadingMoreAlbums: Boolean = false,
+    loadMoreAlbumsError: String? = null,
+    onLoadMoreAlbums: (() -> Unit)? = null,
+    errorMessage: String? = null,
+    errorRemediation: PluginErrorRemediation? = null,
+    onRetry: (() -> Unit)? = null,
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -271,17 +288,45 @@ fun ArtistDetailScreen(
         onSelectedSortOrderChange?.invoke(next)
     }
 
-    val defaultSortedAlbums = remember(artistDetail?.albums) {
+    val uniqueAlbums = remember(artistDetail?.albums) {
+        artistDetail?.albums.orEmpty().distinctBy { it.id }
+    }
+    val defaultSortedAlbums = remember(uniqueAlbums) {
         AlbumSortComparators.sortArtistAlbums(
-            albums = artistDetail?.albums.orEmpty(),
+            albums = uniqueAlbums,
             order = ArtistAlbumSortOrder.Default,
         )
     }
-    val sortedAlbums = remember(artistDetail?.albums, selectedSortOrder) {
+    val sortedAlbums = remember(uniqueAlbums, selectedSortOrder) {
         AlbumSortComparators.sortArtistAlbums(
-            albums = artistDetail?.albums.orEmpty(),
+            albums = uniqueAlbums,
             order = selectedSortOrder,
         )
+    }
+
+    val latestOnLoadMoreAlbums by rememberUpdatedState(onLoadMoreAlbums)
+    val latestHasMoreAlbums by rememberUpdatedState(hasMoreAlbums)
+    val latestIsLoadingMoreAlbums by rememberUpdatedState(isLoadingMoreAlbums)
+    val latestLoadMoreAlbumsError by rememberUpdatedState(loadMoreAlbumsError)
+    LaunchedEffect(listState, hasMoreAlbums, isLoadingMoreAlbums, loadMoreAlbumsError, sortedAlbums.size) {
+        if (!hasMoreAlbums || isLoadingMoreAlbums || loadMoreAlbumsError != null || onLoadMoreAlbums == null) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (
+                total > 0 &&
+                lastVisible >= total - 4 &&
+                latestHasMoreAlbums &&
+                !latestIsLoadingMoreAlbums &&
+                latestLoadMoreAlbumsError == null
+            ) {
+                latestOnLoadMoreAlbums?.invoke()
+            }
+        }
     }
     val heroFallbackAlbum = defaultSortedAlbums.firstOrNull()
     val heroCoverRequest = remember(artist?.serverId, artist?.coverArtId, heroFallbackAlbum) {
@@ -877,14 +922,7 @@ fun ArtistDetailScreen(
 
                 // Directly display the Albums section (no Top Songs / Singles / other sections)
                 item(key = "artist_albums_header") {
-                    Text(
-                        text = "专辑",
-                        style = AmTheme.typography.title2.copy(
-                            fontSize = 21.sp,
-                            lineHeight = 26.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = primaryInk,
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
@@ -893,7 +931,32 @@ fun ArtistDetailScreen(
                                 top = 18.dp,
                                 bottom = 14.dp,
                             ),
-                    )
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.Bottom,
+                    ) {
+                        Text(
+                            text = "专辑",
+                            style = AmTheme.typography.title2.copy(
+                                fontSize = 21.sp,
+                                lineHeight = 26.sp,
+                                fontWeight = FontWeight.Bold,
+                            ),
+                            color = primaryInk,
+                        )
+                        if (sortedAlbums.isNotEmpty()) {
+                            val countText = if (hasMoreAlbums) {
+                                stringResource(R.string.artist_albums_loaded_count, sortedAlbums.size)
+                            } else {
+                                stringResource(R.string.artist_albums_total_count, sortedAlbums.size)
+                            }
+                            Text(
+                                text = countText,
+                                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+                                color = secondaryInk,
+                                modifier = Modifier.testTag("artist_albums_count_label"),
+                            )
+                        }
+                    }
                 }
 
                 if (isLoading && sortedAlbums.isEmpty()) {
@@ -907,6 +970,76 @@ fun ArtistDetailScreen(
                             artworkShape = AmArtworkRadii.GridCardShape,
                             skeletonColor = skeletonColor,
                         )
+                    }
+                } else if (!errorMessage.isNullOrBlank() && sortedAlbums.isEmpty()) {
+                    item(key = "artist_albums_error") {
+                        val actionColors = weiloMochiButtonColors(style = MochiButtonStyle.Tonal).copy(
+                            container = secondaryCircleFill,
+                            content = primaryInk,
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING, vertical = 28.dp)
+                                .testTag("artist_detail_error_state"),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.artist_detail_load_failed),
+                                style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+                                color = primaryInk,
+                                textAlign = TextAlign.Center,
+                            )
+                            Text(
+                                text = errorMessage,
+                                style = AmTheme.typography.subhead,
+                                color = secondaryInk,
+                                textAlign = TextAlign.Center,
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                if (errorRemediation != null && onOpenPluginAuth != null) {
+                                    val remediationLabel = when (errorRemediation) {
+                                        PluginErrorRemediation.SIGN_IN ->
+                                            stringResource(R.string.plugin_error_action_sign_in)
+                                        PluginErrorRemediation.CONFIGURE_VARS ->
+                                            stringResource(R.string.plugin_error_action_configure)
+                                    }
+                                    WeiloMochiButton(
+                                        onClick = { onOpenPluginAuth(errorRemediation.toInitialAuthTab()) },
+                                        style = MochiButtonStyle.Filled,
+                                        minHeight = 38.dp,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                        modifier = Modifier.testTag("artist_detail_remediate_btn"),
+                                    ) {
+                                        Text(
+                                            text = remediationLabel,
+                                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                        )
+                                    }
+                                }
+                                if (onRetry != null) {
+                                    WeiloMochiButton(
+                                        onClick = onRetry,
+                                        style = MochiButtonStyle.Tonal,
+                                        colors = actionColors,
+                                        minHeight = 38.dp,
+                                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                        modifier = Modifier.testTag("artist_detail_retry_btn"),
+                                    ) {
+                                        Text(
+                                            text = "重试",
+                                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                            color = primaryInk,
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 } else if (sortedAlbums.isEmpty()) {
                     item(key = "artist_albums_empty") {
@@ -1054,6 +1187,82 @@ fun ArtistDetailScreen(
                             }
                             if (pair.size == 1) {
                                 Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+
+                    if (isLoadingMoreAlbums || (hasMoreAlbums && onLoadMoreAlbums != null) || sortedAlbums.size > 20) {
+                        item(key = "artist_albums_pagination_footer") {
+                            val footerButtonColors = weiloMochiButtonColors(style = MochiButtonStyle.Tonal).copy(
+                                container = secondaryCircleFill,
+                                content = primaryInk,
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING,
+                                        vertical = 10.dp,
+                                    )
+                                    .testTag("artist_albums_pagination_footer"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                when {
+                                    isLoadingMoreAlbums -> {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            WeiloMochiActivityIndicator(size = 16.dp, color = primaryInk)
+                                            Text(
+                                                text = stringResource(R.string.artist_albums_loading_more),
+                                                style = AmTheme.typography.caption1,
+                                                color = secondaryInk,
+                                            )
+                                        }
+                                    }
+
+                                    hasMoreAlbums && onLoadMoreAlbums != null -> {
+                                        if (!loadMoreAlbumsError.isNullOrBlank()) {
+                                            Text(
+                                                text = loadMoreAlbumsError,
+                                                style = AmTheme.typography.caption1,
+                                                color = secondaryInk,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                        WeiloMochiButton(
+                                            onClick = onLoadMoreAlbums,
+                                            style = MochiButtonStyle.Tonal,
+                                            colors = footerButtonColors,
+                                            yieldToScroll = true,
+                                            minHeight = 40.dp,
+                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("artist_load_more_albums_btn"),
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    if (!loadMoreAlbumsError.isNullOrBlank()) {
+                                                        R.string.artist_albums_retry_load_more
+                                                    } else {
+                                                        R.string.artist_albums_load_more
+                                                    },
+                                                ),
+                                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                                color = primaryInk,
+                                            )
+                                        }
+                                    }
+
+                                    !hasMoreAlbums && sortedAlbums.size > 20 -> {
+                                        Text(
+                                            text = stringResource(R.string.artist_albums_all_loaded, sortedAlbums.size),
+                                            style = AmTheme.typography.caption1,
+                                            color = secondaryInk,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }

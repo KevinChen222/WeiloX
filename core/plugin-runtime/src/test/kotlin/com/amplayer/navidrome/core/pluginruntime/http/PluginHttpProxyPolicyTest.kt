@@ -55,7 +55,7 @@ class PluginHttpProxyPolicyTest {
         server.start()
 
         val store = PluginEncryptedFileStore(tempDir, AesGcmJvmPluginSecretCipher())
-        val proxy = OkHttpPluginHttpProxy(PluginCookieJarRegistry(store))
+        val proxy = OkHttpPluginHttpProxy(PluginCookieJarRegistry(store), allowLoopbackForTests = true)
         proxy.updatePluginPolicy("p_conc", PluginRequestPolicy(maxConcurrentRequests = 2))
 
         val url = server.url("/slow").toString()
@@ -90,6 +90,7 @@ class PluginHttpProxyPolicyTest {
                 recordedDelays.add(ms)
                 virtualNow.addAndGet(ms)
             },
+            allowLoopbackForTests = true,
         )
         proxy.updatePluginPolicy(
             "p_pace",
@@ -136,6 +137,7 @@ class PluginHttpProxyPolicyTest {
                 recordedDelays.add(ms)
                 virtualNow.addAndGet(ms)
             },
+            allowLoopbackForTests = true,
         )
         proxy.updatePluginPolicy("p_a", PluginRequestPolicy(respectRetryAfter = true))
         proxy.updatePluginPolicy("p_b", PluginRequestPolicy(respectRetryAfter = true))
@@ -186,7 +188,7 @@ class PluginHttpProxyPolicyTest {
         cookieRegistry.cookieJarFor("p_anon").importCookies(
             cookiesByDomain = mapOf(server.hostName to mapOf("AUTH_TOKEN" to "existing_user_session")),
         )
-        val proxy = OkHttpPluginHttpProxy(cookieRegistry)
+        val proxy = OkHttpPluginHttpProxy(cookieRegistry, allowLoopbackForTests = true)
         val url = server.url("/qr/poll").toString()
 
         // 1. Default request sends persisted CookieJar cookie.

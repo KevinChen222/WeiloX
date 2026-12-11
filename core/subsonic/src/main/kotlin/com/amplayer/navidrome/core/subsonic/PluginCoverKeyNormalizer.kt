@@ -82,6 +82,22 @@ internal object PluginCoverKeyNormalizer {
         "x-oss-process",
     )
 
+    private val SIZE_TEMPLATE_REGEX = Regex("""(?i)(\{size\}|%7bsize%7d)""")
+
+    /**
+     * Substitutes `{size}` and percent-encoded `%7Bsize%7D` placeholders in a plugin cover URL
+     * with the target pixel dimension (defaulting to [CoverArtworkCache.DETAIL_SIZE_PX]).
+     */
+    fun substituteSizeTemplate(rawUrl: String, sizePx: Int?): String {
+        if (!containsSizeTemplate(rawUrl)) return rawUrl
+        val resolvedSize = (sizePx?.takeIf { it > 0 } ?: CoverArtworkCache.DETAIL_SIZE_PX).toString()
+        return SIZE_TEMPLATE_REGEX.replace(rawUrl, resolvedSize)
+    }
+
+    fun containsSizeTemplate(rawUrl: String): Boolean =
+        rawUrl.contains("{size}", ignoreCase = true) ||
+            rawUrl.contains("%7bsize%7d", ignoreCase = true)
+
     fun normalize(coverArtId: String): String {
         val trimmed = coverArtId.trim()
         if (trimmed.isEmpty()) return trimmed
@@ -111,9 +127,11 @@ internal object PluginCoverKeyNormalizer {
             val kept = ArrayList<Pair<String, String?>>(querySize)
             for (i in 0 until querySize) {
                 val rawName = parsed.queryParameterName(i)
+                val rawValue = parsed.queryParameterValue(i)
                 val lowerName = rawName.trim().lowercase(Locale.ROOT)
                 if (lowerName in RESIZE_PARAM_NAMES) continue
-                kept += rawName to parsed.queryParameterValue(i)
+                if (rawValue != null && containsSizeTemplate(rawValue)) continue
+                kept += rawName to rawValue
             }
             builder.query(null)
             kept
@@ -122,7 +140,15 @@ internal object PluginCoverKeyNormalizer {
                     builder.addQueryParameter(name, value)
                 }
         }
-        return builder.build().toString()
+        val built = builder.build().toString()
+        // Canonicalize percent-encoding casing for path-level `{size}` templates so `{size}`,
+        // `%7Bsize%7D`, and `%7bsize%7d` collapse to one key while CoverArtworkKey still partitions
+        // each requested `sizePx` and `original` (`sizePx == null`) separately.
+        return if (containsSizeTemplate(built)) {
+            SIZE_TEMPLATE_REGEX.replace(built, "%7Bsize%7D")
+        } else {
+            built
+        }
     }
 
     private fun isAuthOrSignatureParam(lowerName: String): Boolean {

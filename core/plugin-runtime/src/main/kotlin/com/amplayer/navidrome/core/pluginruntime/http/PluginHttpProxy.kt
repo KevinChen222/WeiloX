@@ -2,8 +2,12 @@ package com.amplayer.navidrome.core.pluginruntime.http
 
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
+import com.amplayer.navidrome.core.source.HostAccessDecision
+import com.amplayer.navidrome.core.source.HostAllowlistMatcher
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import java.io.IOException
+import java.net.InetAddress
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
 import java.util.Base64
@@ -23,6 +27,7 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaTypeOrNull
@@ -79,6 +84,8 @@ interface PluginHttpProxy {
     suspend fun execute(request: PluginHttpRequest): PluginHttpResponse
     fun updatePluginPolicy(pluginId: String, policy: PluginRequestPolicy) {}
     fun removePluginPolicy(pluginId: String) {}
+    fun updatePluginNetworkPolicy(pluginId: String, policy: PluginNetworkPolicy) {}
+    fun removePluginNetworkPolicy(pluginId: String) {}
     fun cancelRequest(requestId: String)
     fun cancelPlugin(pluginId: String)
     fun cancelAll()
@@ -95,6 +102,8 @@ class OkHttpPluginHttpProxy(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val delayFn: suspend (Long) -> Unit = { delay(it) },
     private val maxRetryAfterMs: Long = PluginRequestPolicy.DEFAULT_MAX_RETRY_AFTER_MS,
+    private val allowLoopbackForTests: Boolean = false,
+    private val dns: Dns = baseClient.dns,
 ) : PluginHttpProxy {
 
     private class PluginTrafficGate(
@@ -109,6 +118,7 @@ class OkHttpPluginHttpProxy(
     }
 
     private val trafficGates = ConcurrentHashMap<String, PluginTrafficGate>()
+    private val networkPolicies = ConcurrentHashMap<String, PluginNetworkPolicy>()
 
     override fun updatePluginPolicy(pluginId: String, policy: PluginRequestPolicy) {
         val key = pluginId.trim()
@@ -134,7 +144,27 @@ class OkHttpPluginHttpProxy(
         val key = pluginId.trim()
         if (key.isNotEmpty()) {
             trafficGates.remove(key)
+            networkPolicies.remove(key)
         }
+    }
+
+    override fun updatePluginNetworkPolicy(pluginId: String, policy: PluginNetworkPolicy) {
+        val key = pluginId.trim()
+        if (key.isEmpty()) return
+        networkPolicies[key] = policy.normalized()
+    }
+
+    override fun removePluginNetworkPolicy(pluginId: String) {
+        val key = pluginId.trim()
+        if (key.isNotEmpty()) {
+            networkPolicies.remove(key)
+        }
+    }
+
+    private fun networkPolicyFor(pluginId: String): PluginNetworkPolicy {
+        val key = pluginId.trim()
+        if (key.isEmpty()) return PluginNetworkPolicy.UNRESTRICTED
+        return networkPolicies[key] ?: PluginNetworkPolicy.UNRESTRICTED
     }
 
     override suspend fun execute(request: PluginHttpRequest): PluginHttpResponse = withContext(Dispatchers.IO) {
@@ -214,22 +244,34 @@ class OkHttpPluginHttpProxy(
             }
             else -> cookieJar
         }
+        val networkPolicy = networkPolicyFor(request.pluginId)
         val effectiveTimeoutMs = request.timeoutMs.coerceIn(
             PluginHttpRequest.MIN_TIMEOUT_MS,
             PluginHttpRequest.MAX_TIMEOUT_MS,
         )
 
-        val callClient = baseClient.newBuilder()
-            .cookieJar(effectiveCookieJar)
-            .followRedirects(request.followRedirects)
-            .followSslRedirects(request.followRedirects)
+        val guardedDns = Dns { hostname ->
+            val addresses = dns.lookup(hostname)
+            validateResolvedAddresses(hostname, addresses, networkPolicy)?.let { err ->
+                throw IOException(err)
+            }
+            addresses
+        }
+
+        val baseCallBuilder = baseClient.newBuilder()
+            .dns(guardedDns)
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(effectiveTimeoutMs, TimeUnit.MILLISECONDS)
             .readTimeout(effectiveTimeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(effectiveTimeoutMs, TimeUnit.MILLISECONDS)
             .callTimeout(effectiveTimeoutMs + 2_000L, TimeUnit.MILLISECONDS)
-            .build()
 
-        val okRequest = buildOkHttpRequest(
+        val initialClient = baseCallBuilder.cookieJar(effectiveCookieJar).build()
+        val crossHostClient = baseCallBuilder.cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+
+        var currentUrl = parsedUrl
+        var currentRequest = buildOkHttpRequest(
             parsedUrl = parsedUrl,
             method = normalizedMethod,
             request = request,
@@ -237,55 +279,186 @@ class OkHttpPluginHttpProxy(
             effectiveSendCookies = effectiveSendCookies,
             replaceCookieHeader = replaceCookieHeader,
         )
+        var crossedHost = false
 
-        val call = callClient.newCall(okRequest)
-        return try {
-            val response = call.awaitResponse()
-            response.use { res ->
-                if (res.code == HTTP_TOO_MANY_REQUESTS && gate.policy.respectRetryAfter) {
-                    val cooldownMs = parseRetryAfterMs(res.header("Retry-After"), clockMs())
-                        .coerceIn(0L, maxRetryAfterMs)
-                    val untilMs = clockMs() + cooldownMs
-                    if (untilMs > gate.cooldownUntilMs) {
-                        gate.cooldownUntilMs = untilMs
+        try {
+            var redirectCount = 0
+            while (true) {
+                validateTargetUrl(currentUrl, networkPolicy)?.let { blockedError ->
+                    return PluginHttpResponse(
+                        status = 0,
+                        url = currentUrl.toString(),
+                        error = blockedError,
+                    )
+                }
+
+                val hopClient = if (crossedHost) crossHostClient else initialClient
+                val response = hopClient.newCall(currentRequest).awaitResponse()
+
+                if (request.followRedirects && isRedirectStatus(response.code)) {
+                    val location = response.header("Location")?.trim()
+                    if (!location.isNullOrEmpty()) {
+                        val nextUrl = currentUrl.resolve(location)
+                        val redirectCode = response.code
+                        response.close()
+
+                        if (nextUrl == null) {
+                            return PluginHttpResponse(
+                                status = 0,
+                                url = currentUrl.toString(),
+                                error = "Invalid redirect Location: $location",
+                            )
+                        }
+                        if (nextUrl.scheme != "http" && nextUrl.scheme != "https") {
+                            return PluginHttpResponse(
+                                status = 0,
+                                url = nextUrl.toString(),
+                                error = "Blocked redirect to non-HTTP(S) scheme: ${nextUrl.scheme}",
+                            )
+                        }
+                        if (redirectCount >= MAX_REDIRECTS) {
+                            return PluginHttpResponse(
+                                status = 0,
+                                url = nextUrl.toString(),
+                                error = "Too many redirects (exceeded $MAX_REDIRECTS hops)",
+                            )
+                        }
+                        validateTargetUrl(nextUrl, networkPolicy)?.let { blockedError ->
+                            return PluginHttpResponse(
+                                status = 0,
+                                url = nextUrl.toString(),
+                                error = blockedError,
+                            )
+                        }
+
+                        val hopCrossedHost = !currentUrl.host.equals(nextUrl.host, ignoreCase = true)
+                        val schemeDowngraded = currentUrl.isHttps && !nextUrl.isHttps
+                        if (hopCrossedHost) {
+                            crossedHost = true
+                        }
+                        currentRequest = buildRedirectRequest(
+                            previous = currentRequest,
+                            nextUrl = nextUrl,
+                            statusCode = redirectCode,
+                            stripSensitiveHeaders = hopCrossedHost || schemeDowngraded,
+                        )
+                        currentUrl = nextUrl
+                        redirectCount++
+                        continue
                     }
                 }
 
-                val rawBytes = readBoundedResponseBytes(res)
-                val multiMap = LinkedHashMap<String, MutableList<String>>()
-                val singleMap = LinkedHashMap<String, String>()
-                for (i in 0 until res.headers.size) {
-                    val key = res.headers.name(i).lowercase(Locale.ROOT)
-                    val value = res.headers.value(i)
-                    multiMap.getOrPut(key) { mutableListOf() }.add(value)
-                }
-                for ((k, values) in multiMap) {
-                    singleMap[k] = if (k == "set-cookie") {
-                        values.joinToString("\n")
-                    } else {
-                        values.joinToString(", ")
+                return response.use { res ->
+                    if (res.code == HTTP_TOO_MANY_REQUESTS && gate.policy.respectRetryAfter) {
+                        val cooldownMs = parseRetryAfterMs(res.header("Retry-After"), clockMs())
+                            .coerceIn(0L, maxRetryAfterMs)
+                        val untilMs = clockMs() + cooldownMs
+                        if (untilMs > gate.cooldownUntilMs) {
+                            gate.cooldownUntilMs = untilMs
+                        }
                     }
-                }
 
-                val isBinary = request.responseType.equals("arraybuffer", ignoreCase = true)
-                PluginHttpResponse(
-                    status = res.code,
-                    statusText = res.message,
-                    url = res.request.url.toString(),
-                    headers = singleMap,
-                    multiHeaders = multiMap,
-                    bodyText = if (isBinary) null else rawBytes.toString(Charsets.UTF_8),
-                    bodyBase64 = if (isBinary) Base64.getEncoder().encodeToString(rawBytes) else null,
-                )
+                    val rawBytes = readBoundedResponseBytes(res)
+                    val multiMap = LinkedHashMap<String, MutableList<String>>()
+                    val singleMap = LinkedHashMap<String, String>()
+                    for (i in 0 until res.headers.size) {
+                        val key = res.headers.name(i).lowercase(Locale.ROOT)
+                        val value = res.headers.value(i)
+                        multiMap.getOrPut(key) { mutableListOf() }.add(value)
+                    }
+                    for ((k, values) in multiMap) {
+                        singleMap[k] = if (k == "set-cookie") {
+                            values.joinToString("\n")
+                        } else {
+                            values.joinToString(", ")
+                        }
+                    }
+
+                    val encodeAsBinary = when {
+                        request.responseType.equals("arraybuffer", ignoreCase = true) -> true
+                        request.responseType.equals("auto", ignoreCase = true) ->
+                            isBinaryContentType(singleMap["content-type"])
+                        else -> false
+                    }
+                    PluginHttpResponse(
+                        status = res.code,
+                        statusText = res.message,
+                        url = res.request.url.toString(),
+                        headers = singleMap,
+                        multiHeaders = multiMap,
+                        bodyText = if (encodeAsBinary) null else rawBytes.toString(Charsets.UTF_8),
+                        bodyBase64 = if (encodeAsBinary) Base64.getEncoder().encodeToString(rawBytes) else null,
+                    )
+                }
             }
         } catch (t: Throwable) {
             if (t is kotlinx.coroutines.CancellationException) throw t
-            PluginHttpResponse(
+            return PluginHttpResponse(
                 status = 0,
-                url = parsedUrl.toString(),
+                url = currentUrl.toString(),
                 error = t.message ?: t::class.java.simpleName,
             )
         }
+    }
+
+    private fun validateTargetUrl(url: HttpUrl, policy: PluginNetworkPolicy): String? {
+        val host = url.host
+        val effectivePolicy = if (allowLoopbackForTests && isLoopbackHostLiteral(host)) {
+            policy.copy(allowPrivateNetwork = true)
+        } else {
+            policy
+        }
+        return when (HostAllowlistMatcher.checkHostAccess(host, effectivePolicy)) {
+            HostAccessDecision.ALLOWED -> null
+            HostAccessDecision.BLOCKED_PRIVATE_NETWORK ->
+                "Blocked outbound request to private/local host '$host' (SSRF protection)"
+            HostAccessDecision.BLOCKED_NOT_IN_ALLOWLIST ->
+                "Blocked outbound request to '$host' (not permitted by plugin networkPolicy.allowedHosts)"
+            HostAccessDecision.INVALID_HOST ->
+                "Blocked outbound request to invalid host '$host'"
+        }
+    }
+
+    private fun validateResolvedAddresses(
+        hostname: String,
+        addresses: List<InetAddress>,
+        policy: PluginNetworkPolicy,
+    ): String? {
+        if (policy.allowPrivateNetwork) return null
+        for (addr in addresses) {
+            if (allowLoopbackForTests && addr.isLoopbackAddress) continue
+            if (HostAllowlistMatcher.isBlockedResolvedAddress(hostname, addr)) {
+                return "Blocked DNS resolution of '$hostname' to private/reserved address '${addr.hostAddress}' (SSRF protection)"
+            }
+        }
+        return null
+    }
+
+    private fun buildRedirectRequest(
+        previous: Request,
+        nextUrl: HttpUrl,
+        statusCode: Int,
+        stripSensitiveHeaders: Boolean,
+    ): Request {
+        val builder = previous.newBuilder().url(nextUrl)
+        if (stripSensitiveHeaders) {
+            builder.removeHeader("Authorization")
+            builder.removeHeader("Proxy-Authorization")
+            builder.removeHeader("Cookie")
+        }
+        val prevMethod = previous.method
+        val shouldSwitchToGet = when (statusCode) {
+            303 -> prevMethod != "GET" && prevMethod != "HEAD"
+            301, 302 -> prevMethod == "POST"
+            else -> false
+        }
+        if (shouldSwitchToGet) {
+            builder.removeHeader("Transfer-Encoding")
+            builder.removeHeader("Content-Length")
+            builder.removeHeader("Content-Type")
+            builder.method("GET", null)
+        }
+        return builder.build()
     }
 
     override fun cancelRequest(requestId: String) {
@@ -444,9 +617,32 @@ class OkHttpPluginHttpProxy(
         private const val HTTP_TOO_MANY_REQUESTS: Int = 429
         private const val DEFAULT_429_FALLBACK_COOLDOWN_MS: Long = 1_000L
         private const val MAX_RESPONSE_BYTES: Long = 8L * 1024L * 1024L
+        private const val MAX_REDIRECTS: Int = 10
         private const val DEFAULT_USER_AGENT: String =
             "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private val METHODS_REQUIRING_BODY = setOf("POST", "PUT", "PATCH")
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
+
+        private fun isRedirectStatus(code: Int): Boolean = code in REDIRECT_STATUS_CODES
+
+        private fun isLoopbackHostLiteral(host: String): Boolean {
+            val norm = HostAllowlistMatcher.normalizeHost(host) ?: return false
+            if (norm == "localhost" || norm == "ip6-localhost" || norm == "ip6-loopback" || norm == "::1") {
+                return true
+            }
+            return norm.startsWith("127.") && norm.split('.').size == 4
+        }
+
+        private fun isBinaryContentType(rawContentType: String?): Boolean {
+            val ct = rawContentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() } ?: return false
+            if (ct.startsWith("text/")) return false
+            if (ct == "application/json" || ct.endsWith("+json")) return false
+            if (ct == "application/xml" || ct.endsWith("+xml")) return false
+            if (ct == "application/javascript" || ct == "application/x-javascript") return false
+            if (ct == "application/x-www-form-urlencoded") return false
+            return true
+        }
 
         internal fun parseRetryAfterMs(headerValue: String?, nowMs: Long): Long {
             val raw = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return DEFAULT_429_FALLBACK_COOLDOWN_MS

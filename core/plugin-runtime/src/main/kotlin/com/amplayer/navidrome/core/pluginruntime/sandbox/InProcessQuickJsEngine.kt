@@ -68,6 +68,10 @@ class InProcessQuickJsEngine(
         }
     }
 
+    internal fun bytecodeCacheSnapshot(): BytecodeCacheStats = executor.bytecodeCacheSnapshot()
+
+    internal fun clearBytecodeCache() = executor.clearBytecodeCache()
+
     override fun close() {
         cancelAll()
         executor.shutdown()

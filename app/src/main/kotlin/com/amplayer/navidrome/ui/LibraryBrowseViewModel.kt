@@ -59,9 +59,14 @@ import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
+import com.amplayer.navidrome.ui.plugin.PluginArtistPaginationState
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
+import com.amplayer.navidrome.ui.plugin.PluginUiError
 import com.amplayer.navidrome.ui.plugin.isPluginAuthFailure
+import com.amplayer.navidrome.ui.plugin.isPluginSetupFailure
+import com.amplayer.navidrome.ui.plugin.movePlaylistTrack
+import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toHomeShelfItem
 import com.amplayer.navidrome.util.runCatchingCancellable
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -249,6 +254,7 @@ data class PluginMutationNotice(
     val message: String,
     val isError: Boolean = false,
     val requiresAuth: Boolean = false,
+    val requiresSetup: Boolean = false,
 )
 
 /**
@@ -342,6 +348,8 @@ class LibraryBrowseViewModel internal constructor(
     private var fullAlbumSyncJob: Job? = null
     private var pluginSearchJob: Job? = null
     private var pluginSnapshotHydrationJob: Job? = null
+    private val artistAlbumsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
+    private val artistSongsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
     private var pluginHomeAccountJob: Job? = null
     private var pluginPlaylistsJob: Job? = null
     private var pluginAlbumsJob: Job? = null
@@ -517,6 +525,12 @@ class LibraryBrowseViewModel internal constructor(
 
     private val _listenNowSections = MutableStateFlow(ListenNowSectionsState())
     val listenNowSections: StateFlow<ListenNowSectionsState> = _listenNowSections.asStateFlow()
+
+    private val _pluginHomeError = MutableStateFlow<PluginUiError?>(null)
+    val pluginHomeError: StateFlow<PluginUiError?> = _pluginHomeError.asStateFlow()
+
+    private val artistPaginationStates =
+        MutableStateFlow<Map<DetailRouteKey, PluginArtistPaginationState>>(emptyMap())
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = _albumPlaybackNotices.receiveAsFlow()
@@ -1089,10 +1103,12 @@ class LibraryBrowseViewModel internal constructor(
                     _pluginSearchState.value = PluginSearchUiState()
                     return@collectLatest
                 }
-                val supported = sourceRegistry?.getSource(pluginServerId)
+                val source = sourceRegistry?.getSource(pluginServerId)
+                val supported = source
                     ?.supportedSearchTypes
                     ?.takeIf { it.isNotEmpty() }
                     ?: PluginSearchUiState.DEFAULT_PLUGIN_SEARCH_TYPES
+                val supportsSuggestions = source?.capabilities?.supportsSearchSuggestions == true
                 val effectiveType = if (requestedType in supported) requestedType else supported.first()
                 val trimmed = rawQuery.trim()
                 if (trimmed.isEmpty()) {
@@ -1100,6 +1116,7 @@ class LibraryBrowseViewModel internal constructor(
                         query = "",
                         activeType = effectiveType,
                         supportedTypes = supported,
+                        supportsSuggestions = supportsSuggestions,
                     )
                     return@collectLatest
                 }
@@ -1109,8 +1126,10 @@ class LibraryBrowseViewModel internal constructor(
                     _pluginSearchState.value = current.copy(
                         activeType = effectiveType,
                         supportedTypes = supported,
+                        supportsSuggestions = supportsSuggestions,
                         isLoadingInitial = false,
                         errorMessage = null,
+                        errorRemediation = null,
                     )
                     return@collectLatest
                 }
@@ -1119,6 +1138,9 @@ class LibraryBrowseViewModel internal constructor(
                         query = trimmed,
                         activeType = effectiveType,
                         supportedTypes = supported,
+                        supportsSuggestions = supportsSuggestions,
+                        suggestions = if (current.suggestionsQuery == trimmed) current.suggestions else persistentListOf(),
+                        suggestionsQuery = if (current.suggestionsQuery == trimmed) current.suggestionsQuery else "",
                         isLoadingInitial = true,
                     )
                     delay(PLUGIN_SEARCH_DEBOUNCE_MS)
@@ -1126,9 +1148,11 @@ class LibraryBrowseViewModel internal constructor(
                     _pluginSearchState.value = current.copy(
                         activeType = effectiveType,
                         supportedTypes = supported,
+                        supportsSuggestions = supportsSuggestions,
                         isLoadingInitial = true,
                         isLoadingMore = false,
                         errorMessage = null,
+                        errorRemediation = null,
                     )
                 }
                 val epoch = sessionCoordinator.currentEpoch()
@@ -1160,10 +1184,65 @@ class LibraryBrowseViewModel internal constructor(
                                 isLoadingInitial = false,
                                 isLoadingMore = false,
                                 errorMessage = ErrorMessages.formatDetailLoadError(err, getString),
+                                errorRemediation = resolvePluginErrorRemediation(err),
                             )
                         } else {
                             state
                         }
+                    }
+                }
+            }
+        }
+
+        // Fast debounced search suggestions for plugins advertising `supportsSearchSuggestions`.
+        scope.launch {
+            combine(
+                activeServer.map { server -> server?.takeIf { it.isPlugin }?.id }.distinctUntilChanged(),
+                _searchQuery,
+            ) { pluginServerId, query ->
+                pluginServerId to query
+            }.collectLatest { (pluginServerId, rawQuery) ->
+                if (pluginServerId == null) return@collectLatest
+                val source = sourceRegistry?.getSource(pluginServerId)
+                val supportsSuggestions = source?.capabilities?.supportsSearchSuggestions == true
+                val trimmed = rawQuery.trim()
+                if (!supportsSuggestions || trimmed.isEmpty()) {
+                    _pluginSearchState.update { state ->
+                        state.copy(
+                            supportsSuggestions = supportsSuggestions,
+                            suggestions = persistentListOf(),
+                            suggestionsQuery = "",
+                            isLoadingSuggestions = false,
+                        )
+                    }
+                    return@collectLatest
+                }
+                _pluginSearchState.update { state ->
+                    state.copy(
+                        supportsSuggestions = true,
+                        isLoadingSuggestions = true,
+                    )
+                }
+                delay(PLUGIN_SEARCH_SUGGESTIONS_DEBOUNCE_MS)
+                val epoch = sessionCoordinator.currentEpoch()
+                val suggestions = runCatchingCancellable {
+                    sourceRegistry?.getSearchSuggestions(pluginServerId, trimmed)?.getOrNull()
+                }.getOrNull() ?: persistentListOf()
+                if (!sessionCoordinator.isSessionCurrent(epoch, pluginServerId) ||
+                    _searchQuery.value.trim() != trimmed
+                ) {
+                    return@collectLatest
+                }
+                _pluginSearchState.update { state ->
+                    if (state.query == trimmed || _searchQuery.value.trim() == trimmed) {
+                        state.copy(
+                            supportsSuggestions = true,
+                            suggestions = suggestions,
+                            suggestionsQuery = trimmed,
+                            isLoadingSuggestions = false,
+                        )
+                    } else {
+                        state
                     }
                 }
             }
@@ -1314,7 +1393,7 @@ class LibraryBrowseViewModel internal constructor(
         val nextPage = snapshot.pageFor(activeType) + 1
         val epoch = sessionCoordinator.currentEpoch()
         pluginSearchJob?.cancel()
-        _pluginSearchState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        _pluginSearchState.update { it.copy(isLoadingMore = true, errorMessage = null, errorRemediation = null) }
         pluginSearchJob = scope.launch {
             val result = runCatchingCancellable {
                 registry.search(
@@ -1339,6 +1418,7 @@ class LibraryBrowseViewModel internal constructor(
                         state.copy(
                             isLoadingMore = false,
                             errorMessage = ErrorMessages.formatDetailLoadError(err, getString),
+                            errorRemediation = resolvePluginErrorRemediation(err),
                         )
                     } else {
                         state
@@ -1415,6 +1495,114 @@ class LibraryBrowseViewModel internal constructor(
                 }
             },
         )
+    }
+
+    fun observePluginArtistPaginationState(
+        serverId: ServerId,
+        artistId: String,
+    ): StateFlow<PluginArtistPaginationState> {
+        val key = DetailRouteKey(serverId = serverId, entityId = artistId)
+        return artistPaginationStates.mapState { it[key] ?: PluginArtistPaginationState() }
+    }
+
+    fun loadMorePluginArtistAlbums(serverId: ServerId, artistId: String) {
+        if (!serverId.isPluginId) return
+        val registry = sourceRegistry ?: return
+        val key = DetailRouteKey(serverId = serverId, entityId = artistId)
+        val current = artistPaginationStates.value[key] ?: return
+        if (current.isLoadingMoreAlbums || !current.hasMoreAlbums) return
+        val nextPage = current.nextAlbumsPageToLoad ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        val artistSeed = artistDetailCache.snapshot(key, ArtistWithAlbums::artist).summary
+            ?: Artist(id = artistId, serverId = serverId, name = artistId)
+
+        artistAlbumsLoadMoreJobs[key]?.cancel()
+        updateArtistPaginationState(key) {
+            it.copy(isLoadingMoreAlbums = true, albumsLoadMoreError = null)
+        }
+        artistAlbumsLoadMoreJobs[key] = scope.launch {
+            val result = runCatchingCancellable {
+                registry.getArtistAlbums(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            result.onSuccess { pageResult ->
+                val existingDetail = artistDetailCache.snapshot(key, ArtistWithAlbums::artist).detail
+                val existingAlbums = existingDetail?.albums.orEmpty()
+                val latestPagination = artistPaginationStates.value[key] ?: current
+                val (mergedAlbums, nextPagination) = latestPagination.mergeAlbumsPageResult(
+                    existingAlbums = existingAlbums,
+                    pageResult = pageResult,
+                )
+                if (existingDetail != null) {
+                    artistDetailCache.putDetail(
+                        key = key,
+                        detail = existingDetail.copy(albums = mergedAlbums),
+                        extractSummary = ArtistWithAlbums::artist,
+                    )
+                } else {
+                    artistDetailCache.putDetail(
+                        key = key,
+                        detail = ArtistWithAlbums(artist = artistSeed, albums = mergedAlbums),
+                        extractSummary = ArtistWithAlbums::artist,
+                    )
+                }
+                updateArtistPaginationState(key) { nextPagination }
+            }.onFailure { err ->
+                updateArtistPaginationState(key) {
+                    it.copy(
+                        isLoadingMoreAlbums = false,
+                        albumsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
+                    )
+                }
+            }
+        }
+    }
+
+    fun loadMorePluginArtistSongs(serverId: ServerId, artistId: String) {
+        if (!serverId.isPluginId) return
+        val registry = sourceRegistry ?: return
+        val key = DetailRouteKey(serverId = serverId, entityId = artistId)
+        val current = artistPaginationStates.value[key] ?: return
+        if (current.isLoadingMoreSongs || !current.hasMoreSongs) return
+        val nextPage = current.nextSongsPageToLoad ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        val artistSeed = artistDetailCache.snapshot(key, ArtistWithAlbums::artist).summary
+            ?: Artist(id = artistId, serverId = serverId, name = artistId)
+
+        artistSongsLoadMoreJobs[key]?.cancel()
+        updateArtistPaginationState(key) {
+            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
+        }
+        artistSongsLoadMoreJobs[key] = scope.launch {
+            val result = runCatchingCancellable {
+                registry.getArtistSongs(serverId = serverId, artist = artistSeed, page = nextPage).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            result.onSuccess { pageResult ->
+                updateArtistPaginationState(key) { state ->
+                    state.mergeSongsPageResult(pageResult)
+                }
+            }.onFailure { err ->
+                updateArtistPaginationState(key) {
+                    it.copy(
+                        isLoadingMoreSongs = false,
+                        songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateArtistPaginationState(
+        key: DetailRouteKey,
+        transform: (PluginArtistPaginationState) -> PluginArtistPaginationState,
+    ) {
+        artistPaginationStates.update { map ->
+            val current = map[key] ?: PluginArtistPaginationState()
+            RouteDetailStateCache.putBounded(map, key, transform(current), DETAIL_CACHE_LIMIT)
+        }
     }
 
     fun observePlaylistRouteState(
@@ -2287,6 +2475,93 @@ class LibraryBrowseViewModel internal constructor(
         }
     }
 
+    fun renamePluginPlaylist(playlist: Playlist, newTitle: String) {
+        if (!playlist.serverId.isPluginId) return
+        val trimmedTitle = newTitle.trim()
+        if (trimmedTitle.isEmpty() || trimmedTitle == playlist.name) return
+        val source = sourceRegistry?.getSource(playlist.serverId)
+        val caps = source?.capabilities ?: _pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsPlaylistRename) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持重命名歌单"))
+            return
+        }
+        val snapshot = _pluginLibraryState.value
+        if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val previousName = playlist.name
+        val routeKey = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        val epoch = sessionCoordinator.currentEpoch()
+
+        fun applyNameLocally(name: String) {
+            _pluginLibraryState.update { state ->
+                if (state.serverId == playlist.serverId) {
+                    state.withCreatedPlaylistRenamed(playlist.id, name)
+                } else {
+                    state
+                }
+            }
+            playlistDetailCache.updateSummaryIfPresent(routeKey) { it.copy(name = name) }
+            playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
+                detail.copy(playlist = detail.playlist.copy(name = name))
+            }
+        }
+
+        applyNameLocally(trimmedTitle)
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.renamePlaylist(playlist, trimmedTitle).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
+            result.onSuccess { updated ->
+                val resolvedTitle = updated.name.trim().ifBlank { trimmedTitle }
+                applyNameLocally(resolvedTitle)
+                _pluginMutationNotices.trySend(PluginMutationNotice("已重命名为「$resolvedTitle」"))
+            }.onFailure { err ->
+                applyNameLocally(previousName)
+                emitPluginMutationFailure(err, fallback = "重命名歌单失败，请重试")
+            }
+        }
+    }
+
+    fun reorderPluginPlaylistTrack(playlist: Playlist, fromIndex: Int, toIndex: Int) {
+        if (!playlist.serverId.isPluginId) return
+        if (fromIndex == toIndex) return
+        val source = sourceRegistry?.getSource(playlist.serverId)
+        val caps = source?.capabilities ?: _pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsPlaylistReorder) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持调整歌单曲目顺序"))
+            return
+        }
+        val snapshot = _pluginLibraryState.value
+        if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val routeKey = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        val existingDetail = playlistDetailCache.snapshot(routeKey, PlaylistWithSongs::playlist).detail ?: return
+        val previousSongs = existingDetail.songs
+        val reorderedSongs = movePlaylistTrack(previousSongs, fromIndex, toIndex) ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+
+        playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
+            detail.copy(songs = reorderedSongs)
+        }
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.reorderPlaylistTracks(playlist, fromIndex, toIndex).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
+            result.onFailure { err ->
+                playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
+                    detail.copy(songs = previousSongs)
+                }
+                emitPluginMutationFailure(err, fallback = "调整曲目顺序失败，请重试")
+            }
+        }
+    }
+
     internal fun onPluginPlaylistCreated(playlist: Playlist) {
         _pluginLibraryState.update { state ->
             if (state.serverId == playlist.serverId) state.withCreatedPlaylistAdded(playlist) else state
@@ -2314,16 +2589,22 @@ class LibraryBrowseViewModel internal constructor(
 
     private fun emitPluginMutationFailure(err: Throwable, fallback: String) {
         val authFailure = isPluginAuthFailure(err)
-        val message = if (authFailure) {
-            "登录已过期，请重新登录"
-        } else {
-            err.message?.takeIf { it.isNotBlank() && it.length <= 60 } ?: fallback
+        val setupFailure = isPluginSetupFailure(err)
+        val message = when {
+            authFailure -> "登录已过期，请重新登录"
+            setupFailure -> "插件需要配置参数后使用"
+            else -> err.message?.takeIf { it.isNotBlank() && it.length <= 60 } ?: fallback
         }
         if (authFailure) {
             _pluginLibraryState.update { it.copy(authError = message) }
         }
         _pluginMutationNotices.trySend(
-            PluginMutationNotice(message = message, isError = true, requiresAuth = authFailure),
+            PluginMutationNotice(
+                message = message,
+                isError = true,
+                requiresAuth = authFailure,
+                requiresSetup = setupFailure,
+            ),
         )
     }
 
@@ -2399,6 +2680,14 @@ class LibraryBrowseViewModel internal constructor(
                     force = force,
                     updateSections = _listenNowSections::update,
                     onRefreshingChanged = { _isRefreshing.value = it },
+                    onError = { err ->
+                        _pluginHomeError.value = err?.let {
+                            PluginUiError(
+                                message = ErrorMessages.formatDetailLoadError(it, getString),
+                                remediation = resolvePluginErrorRemediation(it),
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -3142,6 +3431,7 @@ class LibraryBrowseViewModel internal constructor(
         albumDetailCache.clear()
         artistDetailCache.clear()
         playlistDetailCache.clear()
+        artistPaginationStates.value = emptyMap()
     }
 
     private fun clearSessionBrowseState() {
@@ -3155,9 +3445,11 @@ class LibraryBrowseViewModel internal constructor(
         _isRefreshing.value = false
         _localScanStatus.value = null
         _listenNowSections.value = ListenNowSectionsState()
+        _pluginHomeError.value = null
         _pluginLibraryState.value = PluginLibraryState()
         _pluginSearchState.value = PluginSearchUiState()
         _pluginSearchType.value = PluginSearchType.SONG
+        artistPaginationStates.value = emptyMap()
         synchronized(detailRefreshEngine.commitLock) {
             albumStarOverlay.clear()
             artistStarOverlay.clear()
@@ -3348,13 +3640,17 @@ class LibraryBrowseViewModel internal constructor(
                         null
                     }
                     val effectiveFollowed = checkedFollowed ?: (detail.artist.isStarred || isKnownFollowed)
+                    artistAlbumsLoadMoreJobs.remove(key)?.cancel()
+                    artistSongsLoadMoreJobs.remove(key)?.cancel()
+                    val initialPagination = PluginArtistPaginationState.fromInitialDetail(detail)
+                    updateArtistPaginationState(key) { initialPagination }
                     ArtistWithAlbums(
                         artist = if (effectiveFollowed != detail.artist.isStarred) {
                             detail.artist.copy(isStarred = effectiveFollowed)
                         } else {
                             detail.artist
                         },
-                        albums = detail.albums.items,
+                        albums = detail.albums.items.distinctBy { it.id }.toImmutableList(),
                     )
                 } ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
             } else {
@@ -3419,6 +3715,10 @@ class LibraryBrowseViewModel internal constructor(
 
     private fun cancelDetailRefreshJobs() {
         detailRefreshEngine.cancelAll()
+        artistAlbumsLoadMoreJobs.values.forEach { it.cancel() }
+        artistAlbumsLoadMoreJobs.clear()
+        artistSongsLoadMoreJobs.values.forEach { it.cancel() }
+        artistSongsLoadMoreJobs.clear()
     }
 
     private fun activateLocalFolderSession(server: ServerConfig, epoch: Long) {
@@ -3486,6 +3786,7 @@ class LibraryBrowseViewModel internal constructor(
         const val HOME_HERO_LIMIT: Int = ListenNowLoader.HOME_HERO_LIMIT
         private const val DETAIL_CACHE_LIMIT: Int = 16
         private const val PLUGIN_SEARCH_DEBOUNCE_MS: Long = 300L
+        private const val PLUGIN_SEARCH_SUGGESTIONS_DEBOUNCE_MS: Long = 180L
         internal const val FULL_CATALOG_SYNC_STARTUP_DELAY_MS: Long = 2_000L
 
         internal fun mergeStage1ListenNow(

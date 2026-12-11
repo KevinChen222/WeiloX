@@ -74,6 +74,7 @@ import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import dagger.hilt.EntryPoint
@@ -662,12 +663,15 @@ private fun ListenNowTabHost(
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
     val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
     val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
+    val pluginHomeError by libraryBrowseViewModel.pluginHomeError.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
     val pluginViewModel: PluginSourceViewModel = viewModel()
     val installedPlugins by pluginViewModel.installedPlugins.collectAsStateWithLifecycle()
+    var showPluginAuthSheet by rememberSaveable(activeServer.id.value) { mutableStateOf(false) }
+    var pluginAuthInitialTab by remember(activeServer.id.value) { mutableStateOf<PluginAuthTab?>(null) }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val dailyScope = activeServer.dailyRecommendationsRoute()
     val localManifest = activeServer.primaryUrl.takeIf { activeServer.isLocalFolder }
@@ -864,7 +868,30 @@ private fun ListenNowTabHost(
         onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
         onOpenServerManager = { navState.openServersFrom(AppShellModalOverlay.NONE) },
         reselectEvents = navState.tabReselectEvents,
+        pluginHomeError = if (activeServer.isPlugin) pluginHomeError else null,
+        onOpenPluginAuth = if (activeServer.isPlugin) {
+            { tab ->
+                pluginAuthInitialTab = tab
+                showPluginAuthSheet = true
+            }
+        } else {
+            null
+        },
     )
+
+    if (activeServer.isPlugin) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = activeServer.id,
+            pluginViewModel = pluginViewModel,
+            initialTab = pluginAuthInitialTab,
+            onDismissRequest = {
+                showPluginAuthSheet = false
+                pluginAuthInitialTab = null
+            },
+            onAuthChanged = libraryBrowseViewModel::refreshActiveLibrary,
+        )
+    }
 }
 
 @Composable
@@ -983,6 +1010,9 @@ private fun SearchTabHost(
     val searchState by libraryBrowseViewModel.searchState.collectAsStateWithLifecycle()
     val pluginSearchState by libraryBrowseViewModel.pluginSearchState.collectAsStateWithLifecycle()
     val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
+    val pluginViewModel: PluginSourceViewModel? = if (activeServer.isPlugin) viewModel() else null
+    var showPluginAuthSheet by rememberSaveable(activeServer.id.value) { mutableStateOf(false) }
+    var pluginAuthInitialTab by remember(activeServer.id.value) { mutableStateOf<PluginAuthTab?>(null) }
     val effectivePluginSearchState = remember(
         activeServer.id,
         activeServer.isPlugin,
@@ -1059,7 +1089,29 @@ private fun SearchTabHost(
         onSelectPluginSearchType = libraryBrowseViewModel::selectPluginSearchType,
         onLoadMorePluginSearch = libraryBrowseViewModel::loadMorePluginSearch,
         onOpenPlaylist = navigator::openPlaylist,
+        onOpenPluginAuth = if (activeServer.isPlugin) {
+            { tab ->
+                pluginAuthInitialTab = tab
+                showPluginAuthSheet = true
+            }
+        } else {
+            null
+        },
     )
+
+    if (activeServer.isPlugin && pluginViewModel != null) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = activeServer.id,
+            pluginViewModel = pluginViewModel,
+            initialTab = pluginAuthInitialTab,
+            onDismissRequest = {
+                showPluginAuthSheet = false
+                pluginAuthInitialTab = null
+            },
+            onAuthChanged = libraryBrowseViewModel::refreshSearch,
+        )
+    }
 }
 
 @Composable
@@ -1311,6 +1363,7 @@ private fun LibrarySubRouteHost(
                     onOpenPluginAuth = openPluginAuth,
                     onLoadMorePluginPlaylists = libraryBrowseViewModel::loadMorePluginPlaylists,
                     onUnsubscribePluginPlaylist = libraryBrowseViewModel::toggleSubscribePluginPlaylist,
+                    onRenamePluginPlaylist = libraryBrowseViewModel::renamePluginPlaylist,
                     onDeletePluginPlaylist = libraryBrowseViewModel::deletePluginPlaylist,
                 )
             } else {
@@ -1496,6 +1549,9 @@ private fun AlbumDetailRouteHost(
     } else {
         null
     }
+    val pluginViewModel: PluginSourceViewModel? = if (serverId.isPluginId) viewModel() else null
+    var showPluginAuthSheet by rememberSaveable(serverId.value, albumId) { mutableStateOf(false) }
+    var pluginAuthInitialTab by remember(serverId.value, albumId) { mutableStateOf<PluginAuthTab?>(null) }
     val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
     val effectiveAlbumDetail = remember(albumRouteState.detail, scopedPluginLibrary?.likedSongIds) {
         val detail = albumRouteState.detail ?: return@remember null
@@ -1521,7 +1577,16 @@ private fun AlbumDetailRouteHost(
         albumDetail = effectiveAlbumDetail,
         isLoading = albumRouteState.isLoading,
         errorMessage = albumRouteState.errorMessage,
+        errorRemediation = albumRouteState.errorRemediation,
         onRetry = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) },
+        onOpenPluginAuth = if (serverId.isPluginId) {
+            { tab ->
+                pluginAuthInitialTab = tab
+                showPluginAuthSheet = true
+            }
+        } else {
+            null
+        },
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
         onBack = onBack,
@@ -1543,6 +1608,20 @@ private fun AlbumDetailRouteHost(
         onHeroArtworkLocalBoundsChanged = onHeroArtworkLocalBoundsChanged,
         zoomController = zoomController,
     )
+
+    if (serverId.isPluginId && pluginViewModel != null) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = serverId,
+            pluginViewModel = pluginViewModel,
+            initialTab = pluginAuthInitialTab,
+            onDismissRequest = {
+                showPluginAuthSheet = false
+                pluginAuthInitialTab = null
+            },
+            onAuthChanged = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) },
+        )
+    }
 }
 
 @Composable
@@ -1560,11 +1639,18 @@ private fun ArtistDetailRouteHost(
         libraryBrowseViewModel.observeArtistRouteState(serverId, artistId)
     }
     val artistRouteState by artistStateFlow.collectAsStateWithLifecycle()
+    val artistPaginationFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+        libraryBrowseViewModel.observePluginArtistPaginationState(serverId, artistId)
+    }
+    val artistPagination by artistPaginationFlow.collectAsStateWithLifecycle()
     val pluginLibrary = if (serverId.isPluginId) {
         libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
     } else {
         null
     }
+    val pluginViewModel: PluginSourceViewModel? = if (serverId.isPluginId) viewModel() else null
+    var showPluginAuthSheet by rememberSaveable(serverId.value, artistId) { mutableStateOf(false) }
+    var pluginAuthInitialTab by remember(serverId.value, artistId) { mutableStateOf<PluginAuthTab?>(null) }
     val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
     val canFavoriteArtist = !serverId.isPluginId ||
         (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsCollectionSaveMutation)
@@ -1597,7 +1683,40 @@ private fun ArtistDetailRouteHost(
             detailScrollStates.updateArtistSortOrder(entryId, nextOrder)
             libraryBrowseViewModel.selectArtistAlbumSortOrder(nextOrder)
         },
+        hasMoreAlbums = serverId.isPluginId && artistPagination.hasMoreAlbums,
+        isLoadingMoreAlbums = serverId.isPluginId && artistPagination.isLoadingMoreAlbums,
+        loadMoreAlbumsError = if (serverId.isPluginId) artistPagination.albumsLoadMoreError else null,
+        onLoadMoreAlbums = if (serverId.isPluginId) {
+            { libraryBrowseViewModel.loadMorePluginArtistAlbums(serverId, artistId) }
+        } else {
+            null
+        },
+        errorMessage = artistRouteState.errorMessage,
+        errorRemediation = artistRouteState.errorRemediation,
+        onRetry = { libraryBrowseViewModel.refreshArtistRoute(serverId, artistId) },
+        onOpenPluginAuth = if (serverId.isPluginId) {
+            { tab ->
+                pluginAuthInitialTab = tab
+                showPluginAuthSheet = true
+            }
+        } else {
+            null
+        },
     )
+
+    if (serverId.isPluginId && pluginViewModel != null) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = serverId,
+            pluginViewModel = pluginViewModel,
+            initialTab = pluginAuthInitialTab,
+            onDismissRequest = {
+                showPluginAuthSheet = false
+                pluginAuthInitialTab = null
+            },
+            onAuthChanged = { libraryBrowseViewModel.refreshArtistRoute(serverId, artistId) },
+        )
+    }
 }
 
 @Composable
@@ -1617,6 +1736,9 @@ private fun PlaylistDetailRouteHost(
     } else {
         null
     }
+    val pluginViewModel: PluginSourceViewModel? = if (serverId.isPluginId) viewModel() else null
+    var showPluginAuthSheet by rememberSaveable(serverId.value, playlistId) { mutableStateOf(false) }
+    var pluginAuthInitialTab by remember(serverId.value, playlistId) { mutableStateOf<PluginAuthTab?>(null) }
     val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
     LaunchedEffect(serverId, playlistId, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.authRevision) {
         if (serverId.isPluginId && scopedPluginLibrary?.isLoggedIn == true) {
@@ -1649,6 +1771,15 @@ private fun PlaylistDetailRouteHost(
         scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
         isOwnedPluginPlaylist &&
         !isLikedPluginPlaylist
+    val canRenamePluginPlaylist = serverId.isPluginId &&
+        scopedPluginLibrary?.isLoggedIn == true &&
+        scopedPluginLibrary.capabilities.supportsPlaylistRename &&
+        isOwnedPluginPlaylist &&
+        !isLikedPluginPlaylist
+    val canReorderPluginPlaylistTracks = serverId.isPluginId &&
+        scopedPluginLibrary?.isLoggedIn == true &&
+        scopedPluginLibrary.capabilities.supportsPlaylistReorder &&
+        isWritablePluginPlaylist
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val playlistActions = LocalPlaylistActions.current
 
@@ -1678,9 +1809,46 @@ private fun PlaylistDetailRouteHost(
         } else {
             null
         },
+        canRenamePluginPlaylist = canRenamePluginPlaylist,
+        onRenamePluginPlaylist = if (canRenamePluginPlaylist) {
+            libraryBrowseViewModel::renamePluginPlaylist
+        } else {
+            null
+        },
+        canReorderPluginPlaylistTracks = canReorderPluginPlaylistTracks,
+        onReorderPluginPlaylistTrack = if (canReorderPluginPlaylistTracks) {
+            libraryBrowseViewModel::reorderPluginPlaylistTrack
+        } else {
+            null
+        },
+        errorMessage = playlistRouteState.errorMessage,
+        errorRemediation = playlistRouteState.errorRemediation,
+        onRetry = { libraryBrowseViewModel.refreshPlaylistRoute(serverId, playlistId) },
+        onOpenPluginAuth = if (serverId.isPluginId) {
+            { tab ->
+                pluginAuthInitialTab = tab
+                showPluginAuthSheet = true
+            }
+        } else {
+            null
+        },
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
     )
+
+    if (serverId.isPluginId && pluginViewModel != null) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = serverId,
+            pluginViewModel = pluginViewModel,
+            initialTab = pluginAuthInitialTab,
+            onDismissRequest = {
+                showPluginAuthSheet = false
+                pluginAuthInitialTab = null
+            },
+            onAuthChanged = { libraryBrowseViewModel.refreshPlaylistRoute(serverId, playlistId) },
+        )
+    }
 }
 
 @Composable

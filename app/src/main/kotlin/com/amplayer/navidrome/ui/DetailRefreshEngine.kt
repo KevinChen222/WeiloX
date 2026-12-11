@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.ui
 
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.util.runCatchingCancellable
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
@@ -24,6 +26,7 @@ internal class DetailRefreshEngine(
     private val sessionCoordinator: ServerSessionCoordinator,
     private val isOfflineMode: () -> Boolean,
     private val formatError: (Throwable) -> String,
+    private val classifyErrorRemediation: (Throwable) -> PluginErrorRemediation? = ::resolvePluginErrorRemediation,
     private val cacheLimit: Int,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
@@ -173,7 +176,11 @@ internal class DetailRefreshEngine(
                         currentCoroutineContext().ensureActive()
                         val detail = refreshResult.getOrElse { error ->
                             commitIfCurrent(extraGuard = !hasContent) {
-                                cache.markError(key, formatError(error))
+                                cache.markError(
+                                    key = key,
+                                    message = formatError(error),
+                                    remediation = classifyErrorRemediation(error),
+                                )
                             }
                             return
                         }

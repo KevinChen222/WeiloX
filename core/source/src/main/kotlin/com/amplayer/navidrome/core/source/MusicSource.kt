@@ -94,6 +94,33 @@ interface MusicSource {
     ): Result<PluginSearchResult> =
         Result.failure(UnsupportedOperationException("Artist works unsupported by ${serverId.value}"))
 
+    suspend fun getArtistAlbums(
+        artist: Artist,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Album>> =
+        getArtistWorks(artist = artist, type = PluginSearchType.ALBUM, page = page).map { result ->
+            PluginCatalogPage(
+                items = result.albums,
+                page = result.page,
+                isEnd = result.isEnd,
+            )
+        }
+
+    suspend fun getArtistSongs(
+        artist: Artist,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Song>> =
+        getArtistWorks(artist = artist, type = PluginSearchType.SONG, page = page).map { result ->
+            PluginCatalogPage(
+                items = result.songs,
+                page = result.page,
+                isEnd = result.isEnd,
+            )
+        }
+
+    suspend fun getSearchSuggestions(query: String): Result<ImmutableList<String>> =
+        Result.success(persistentListOf())
+
     suspend fun getRecommendSheetTags(): Result<PluginRecommendTagGroups> =
         Result.success(PluginRecommendTagGroups())
 
@@ -188,6 +215,16 @@ interface MusicSource {
     suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> =
         Result.failure(UnsupportedOperationException("Playlist track removal unsupported by ${serverId.value}"))
 
+    suspend fun renamePlaylist(playlist: Playlist, newTitle: String): Result<Playlist> =
+        Result.failure(UnsupportedOperationException("Playlist rename unsupported by ${serverId.value}"))
+
+    suspend fun reorderPlaylistTracks(
+        playlist: Playlist,
+        fromIndex: Int,
+        toIndex: Int,
+    ): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Playlist track reorder unsupported by ${serverId.value}"))
+
     // --- Optional Quality Candidate Query ---
 
     suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> =
@@ -252,6 +289,29 @@ interface SourceRegistry : PluginSessionIsolator {
         page: Int = 1,
     ): Result<PluginArtistDetail> =
         getSource(serverId)?.getArtistDetail(artist = artist, page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getArtistAlbums(
+        serverId: ServerId,
+        artist: Artist,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Album>> =
+        getSource(serverId)?.getArtistAlbums(artist = artist, page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getArtistSongs(
+        serverId: ServerId,
+        artist: Artist,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Song>> =
+        getSource(serverId)?.getArtistSongs(artist = artist, page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getSearchSuggestions(
+        serverId: ServerId,
+        query: String,
+    ): Result<ImmutableList<String>> =
+        getSource(serverId)?.getSearchSuggestions(query = query)
             ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
 
     suspend fun getUserPlaylists(
@@ -367,6 +427,26 @@ interface SourceRegistry : PluginSessionIsolator {
     ): Result<Unit> =
         getSource(serverId)?.removeSongsFromPlaylist(playlist = playlist, songs = songs)
             ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun renamePlaylist(
+        serverId: ServerId,
+        playlist: Playlist,
+        newTitle: String,
+    ): Result<Playlist> =
+        getSource(serverId)?.renamePlaylist(playlist = playlist, newTitle = newTitle)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun reorderPlaylistTracks(
+        serverId: ServerId,
+        playlist: Playlist,
+        fromIndex: Int,
+        toIndex: Int,
+    ): Result<Unit> =
+        getSource(serverId)?.reorderPlaylistTracks(
+            playlist = playlist,
+            fromIndex = fromIndex,
+            toIndex = toIndex,
+        ) ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
 
     suspend fun getAvailableQualities(
         serverId: ServerId,

@@ -70,6 +70,7 @@ import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PLUGIN_SCRIPT_MIME_TYPES
 import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
+import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
@@ -468,9 +469,11 @@ fun OnboardingServerScreen(
                 },
             )
             PluginImportConfirmDialog(
-                preview = pluginImportState.pendingPreview,
+                preview = pluginImportState.pendingPreview.takeIf { pluginImportState.origin == PluginImportOrigin.STANDARD },
                 isConfirming = pluginImportState.isConfirmingInstall,
-                errorMessage = pluginImportState.errorMessage,
+                errorMessage = pluginImportState.errorMessage.takeIf { pluginImportState.origin == PluginImportOrigin.STANDARD },
+                permissionDiff = pluginImportState.pendingPermissionDiff,
+                isUpdate = pluginImportState.isPendingUpdate,
                 onConfirm = {
                     pluginViewModel.confirmPendingImport(activateIfFirstSource = true) { installed ->
                         if (installed.isPrimarySource) {

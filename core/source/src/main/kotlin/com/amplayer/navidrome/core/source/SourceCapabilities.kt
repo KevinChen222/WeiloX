@@ -50,6 +50,10 @@ data class SourceCapabilities(
     val supportsPlaylistDelete: Boolean = false,
     // Audio quality catalog capability
     val supportsQualityCatalog: Boolean = false,
+    // Optional discovery & playlist management extensions
+    val supportsSearchSuggestions: Boolean = false,
+    val supportsPlaylistRename: Boolean = false,
+    val supportsPlaylistReorder: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM

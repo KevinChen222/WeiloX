@@ -53,7 +53,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
@@ -72,10 +75,13 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
+import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
@@ -836,6 +842,7 @@ internal fun LibraryPlaylistsScreen(
     onOpenPluginAuth: (() -> Unit)? = null,
     onLoadMorePluginPlaylists: () -> Unit = {},
     onUnsubscribePluginPlaylist: ((Playlist) -> Unit)? = null,
+    onRenamePluginPlaylist: ((Playlist, String) -> Unit)? = null,
     onDeletePluginPlaylist: ((Playlist) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
@@ -858,6 +865,8 @@ internal fun LibraryPlaylistsScreen(
     var pendingCoverServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCoverPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var pendingRenamePlaylist by remember { mutableStateOf<Playlist?>(null) }
+    var renameDraftText by remember { mutableStateOf("") }
     val launchPlaylistCoverPicker = rememberCustomImagePicker { uri ->
         val srvId = pendingCoverServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
         val plId = pendingCoverPlaylistId?.takeIf { it.isNotBlank() }
@@ -871,9 +880,11 @@ internal fun LibraryPlaylistsScreen(
     val resetPlaylistCoverLabel = stringResource(R.string.reset_playlist_cover_action)
     val subscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_subscribe)
     val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
+    val renamePlaylistLabel = stringResource(R.string.plugin_playlist_action_rename)
     val deletePlaylistLabel = stringResource(R.string.plugin_playlist_action_delete)
     val playlistCustomCoverIcon = WeiloMochiIcons.image(selected = false)
     val playlistResetCoverIcon = WeiloMochiIcons.refresh()
+    val playlistRenameIcon = rememberWeiloMochiIcon(WeiloMochiIcons.Edit, selected = false)
     val playlistDeleteIcon = WeiloMochiIcons.trash(selected = false)
     val likedHeartIcon = WeiloMochiIcons.heart(selected = true)
 
@@ -1069,6 +1080,8 @@ internal fun LibraryPlaylistsScreen(
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_created_${playlist.id}"
                                 val subtitle = "${playlist.songCount} 首曲目"
+                                val canRename = scopedPluginLibrary.capabilities.supportsPlaylistRename &&
+                                    onRenamePluginPlaylist != null
                                 val canDelete = scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
                                     onDeletePluginPlaylist != null
                                 LibraryPlaylistRow(
@@ -1103,6 +1116,13 @@ internal fun LibraryPlaylistsScreen(
                                             onPlayNext = onPlayPlaylistNext,
                                             onPlayLater = onPlayPlaylistLater,
                                             onOpenDetail = onOpenPlaylist,
+                                            canRename = canRename,
+                                            renameLabel = renamePlaylistLabel,
+                                            renameIcon = playlistRenameIcon,
+                                            onRename = { target ->
+                                                renameDraftText = target.name
+                                                pendingRenamePlaylist = target
+                                            },
                                             canDelete = canDelete,
                                             deleteLabel = deletePlaylistLabel,
                                             deleteIcon = playlistDeleteIcon,
@@ -1260,6 +1280,48 @@ internal fun LibraryPlaylistsScreen(
                     }
                 }
             }
+        }
+    }
+
+    val renameTarget = pendingRenamePlaylist
+    if (renameTarget != null) {
+        val submitRename: () -> Unit = {
+            val trimmed = renameDraftText.trim()
+            if (trimmed.isNotEmpty()) {
+                pendingRenamePlaylist = null
+                if (trimmed != renameTarget.name) {
+                    onRenamePluginPlaylist?.invoke(renameTarget, trimmed)
+                }
+            }
+        }
+        WeiloMochiDialog(
+            visible = true,
+            onDismissRequest = { pendingRenamePlaylist = null },
+            title = stringResource(R.string.plugin_playlist_rename_title),
+            modifier = Modifier.testTag("library_plugin_playlist_rename_dialog"),
+            actions = listOf(
+                weiloDialogAction(
+                    label = stringResource(R.string.server_settings_cancel),
+                    role = MochiDialogActionRole.Cancel,
+                    onClick = { pendingRenamePlaylist = null },
+                ),
+                weiloDialogAction(
+                    label = stringResource(R.string.plugin_playlist_rename_confirm),
+                    role = MochiDialogActionRole.Primary,
+                    enabled = renameDraftText.trim().isNotEmpty(),
+                    onClick = submitRename,
+                ),
+            ),
+        ) {
+            WeiloMochiDialogTextField(
+                value = renameDraftText,
+                onValueChange = { renameDraftText = it },
+                placeholder = stringResource(R.string.plugin_playlist_rename_placeholder),
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                keyboardActions = KeyboardActions(onDone = { submitRename() }),
+                modifier = Modifier.testTag("library_plugin_playlist_rename_field"),
+            )
         }
     }
 

@@ -524,6 +524,9 @@ internal fun buildPlaylistContextMenuActions(
     customCoverIcon: ImageVector? = null,
     resetCoverIcon: ImageVector? = null,
     canUnsubscribe: Boolean = false,
+    canRename: Boolean = false,
+    renameLabel: String? = null,
+    renameIcon: ImageVector? = null,
     canDelete: Boolean = false,
     deleteLabel: String? = null,
     deleteIcon: ImageVector? = null,
@@ -588,6 +591,17 @@ internal fun buildPlaylistContextMenuActions(
             groupId = 1,
         ),
     )
+    if (canRename && !renameLabel.isNullOrBlank()) {
+        add(
+            AmContextMenuAction(
+                id = "rename_playlist",
+                label = renameLabel,
+                icon = renameIcon,
+                groupId = 2,
+                testTag = "playlist_context_rename",
+            ),
+        )
+    }
     if (canCustomizeCover && !customCoverLabel.isNullOrBlank()) {
         add(
             AmContextMenuAction(
@@ -668,6 +682,10 @@ internal fun AmContextMenuState.showPlaylistMenu(
     canUnsubscribe: Boolean = false,
     unsubscribeLabel: String? = null,
     onUnsubscribe: ((Playlist) -> Unit)? = null,
+    canRename: Boolean = false,
+    renameLabel: String? = null,
+    renameIcon: ImageVector? = null,
+    onRename: ((Playlist) -> Unit)? = null,
     canDelete: Boolean = false,
     deleteLabel: String? = null,
     deleteIcon: ImageVector? = null,
@@ -689,6 +707,9 @@ internal fun AmContextMenuState.showPlaylistMenu(
         customCoverIcon = customCoverIcon,
         resetCoverIcon = resetCoverIcon,
         canUnsubscribe = canUnsubscribe && onUnsubscribe != null,
+        canRename = canRename && onRename != null,
+        renameLabel = renameLabel,
+        renameIcon = renameIcon,
         canDelete = canDelete && onDelete != null,
         deleteLabel = deleteLabel,
         deleteIcon = deleteIcon,
@@ -725,6 +746,7 @@ internal fun AmContextMenuState.showPlaylistMenu(
                 "open_playlist" -> onOpenDetail(playlist)
                 "custom_playlist_cover" -> onCustomizeCover?.invoke(playlist)
                 "reset_playlist_cover" -> onResetCover?.invoke(playlist)
+                "rename_playlist" -> onRename?.invoke(playlist)
                 "unsubscribe_playlist" -> onUnsubscribe?.invoke(playlist)
                 "delete_playlist" -> onDelete?.invoke(playlist)
             }

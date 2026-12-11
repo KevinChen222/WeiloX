@@ -10,25 +10,33 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.model.ServerId
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
@@ -118,6 +126,7 @@ internal fun PluginActiveAuthSheetHost(
     activeServerId: ServerId,
     pluginViewModel: PluginSourceViewModel,
     onDismissRequest: () -> Unit,
+    initialTab: PluginAuthTab? = null,
     onAuthChanged: () -> Unit = {},
 ) {
     if (!activeServerId.isPluginId) return
@@ -128,6 +137,7 @@ internal fun PluginActiveAuthSheetHost(
     PluginAuthSheet(
         visible = visible && plugin != null,
         plugin = plugin,
+        initialTab = initialTab,
         onDismissRequest = onDismissRequest,
         onStartQrLogin = pluginViewModel::startQrLogin,
         onPollQrLogin = pluginViewModel::pollQrLogin,
@@ -137,5 +147,116 @@ internal fun PluginActiveAuthSheetHost(
         onRefreshAuthStatus = pluginViewModel::refreshAuthStatus,
         onLogout = pluginViewModel::logoutPlugin,
         onAuthChanged = onAuthChanged,
+    )
+}
+
+/**
+ * Confirmation-gated host for `weilox://install-plugin?url=<https-url>` deep links.
+ *
+ * Strictly rejects non-HTTPS URLs, runs sandbox `previewPluginFromUrl`, and always presents
+ * [PluginImportConfirmDialog] with metadata, network policy, and clean-room disclaimer (never
+ * silent installs).
+ */
+@Composable
+internal fun PluginDeepLinkImportHost(
+    pendingDeepLink: PendingPluginDeepLink?,
+    onConsumeDeepLink: (Long) -> Unit,
+) {
+    val pluginViewModel: PluginSourceViewModel = viewModel()
+    val importState by pluginViewModel.importState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val toastController = LocalWeiloToastController.current
+    val colors = AmTheme.colors
+
+    LaunchedEffect(pendingDeepLink?.token) {
+        val link = pendingDeepLink ?: return@LaunchedEffect
+        onConsumeDeepLink(link.token)
+        val httpsUrl = PluginDeepLinkParser.extractPluginScriptUrl(link.rawUri)
+        if (httpsUrl == null) {
+            toastController.showError(context.getString(R.string.plugin_deeplink_invalid_url))
+        } else {
+            pluginViewModel.previewScriptUrl(
+                rawUrl = httpsUrl,
+                origin = PluginImportOrigin.DEEP_LINK,
+            )
+        }
+    }
+
+    if (importState.origin != PluginImportOrigin.DEEP_LINK) return
+
+    WeiloMochiDialog(
+        visible = importState.isLoading && importState.pendingPreview == null,
+        onDismissRequest = pluginViewModel::dismissImportPreview,
+        title = stringResource(R.string.plugin_deeplink_loading_title),
+        icon = {
+            WeiloMochiIcon(
+                spec = WeiloMochiIcons.Link,
+                tint = colors.brandPrimary,
+                size = 26.dp,
+            )
+        },
+        modifier = Modifier.testTag("plugin_deeplink_loading_dialog"),
+        actions = listOf(
+            weiloDialogAction(
+                label = stringResource(R.string.server_settings_cancel),
+                role = MochiDialogActionRole.Cancel,
+                onClick = pluginViewModel::dismissImportPreview,
+            ),
+        ),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 8.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WeiloMochiActivityIndicator(size = 18.dp, color = colors.brandPrimary)
+            Text(
+                text = stringResource(R.string.plugin_import_parsing),
+                style = MochiTheme.textStyles.footnote,
+                color = colors.labelSecondary,
+                modifier = Modifier.padding(start = 10.dp),
+            )
+        }
+    }
+
+    WeiloMochiDialog(
+        visible = !importState.isLoading && importState.pendingPreview == null && !importState.errorMessage.isNullOrBlank(),
+        onDismissRequest = pluginViewModel::dismissImportPreview,
+        title = stringResource(R.string.plugin_deeplink_error_title),
+        message = importState.errorMessage.orEmpty(),
+        icon = {
+            WeiloMochiIcon(
+                spec = WeiloMochiIcons.AlertCircle,
+                selected = true,
+                tint = colors.destructive,
+                size = 26.dp,
+            )
+        },
+        modifier = Modifier.testTag("plugin_deeplink_error_dialog"),
+        actions = listOf(
+            weiloDialogAction(
+                label = stringResource(R.string.plugin_auth_close),
+                role = MochiDialogActionRole.Cancel,
+                onClick = pluginViewModel::dismissImportPreview,
+            ),
+        ),
+    )
+
+    PluginImportConfirmDialog(
+        preview = importState.pendingPreview,
+        isConfirming = importState.isConfirmingInstall,
+        errorMessage = importState.errorMessage,
+        permissionDiff = importState.pendingPermissionDiff,
+        isUpdate = importState.isPendingUpdate,
+        onConfirm = {
+            pluginViewModel.confirmPendingImport(activateIfFirstSource = true) { installed ->
+                toastController.showSuccess(
+                    context.getString(R.string.plugin_import_success, installed.name),
+                )
+            }
+        },
+        onDismiss = pluginViewModel::dismissImportPreview,
     )
 }

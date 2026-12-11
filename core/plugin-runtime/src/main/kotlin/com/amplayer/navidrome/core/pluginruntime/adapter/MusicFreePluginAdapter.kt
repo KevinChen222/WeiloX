@@ -7,11 +7,13 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
@@ -22,8 +24,10 @@ import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginHomeShelfSection
+import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
@@ -32,14 +36,20 @@ import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroup
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
+import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
+import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
+import com.amplayer.navidrome.core.source.PluginStructuredLyricWord
 import com.amplayer.navidrome.core.source.PluginTopListGroup
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
+import com.amplayer.navidrome.core.source.PluginVariableOption
+import com.amplayer.navidrome.core.source.PluginVariableType
 import com.amplayer.navidrome.core.source.PluginWebAuthSpec
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
@@ -84,6 +94,9 @@ class MusicFreePluginAdapter(
     private val jsEngine: PluginJsEngine,
     private val limits: PluginWatchdogLimits = PluginWatchdogLimits(),
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val encryptedStorage: PluginEncryptedStorage? = null,
+    private val hostVersionProvider: () -> String = { DEFAULT_HOST_VERSION },
+    private val languageProvider: () -> String = { currentHostLanguageTag() },
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -98,17 +111,20 @@ class MusicFreePluginAdapter(
         sourceCode: String,
         srcUrl: String? = null,
         existingPluginIds: Set<String> = emptySet(),
+        enforceMinHostVersion: Boolean = true,
     ): PluginPreviewInfo {
         val trimmedCode = sourceCode.trim()
         require(trimmedCode.isNotEmpty()) { "Plugin source code is empty" }
         val sha256 = sha256Hex(trimmedCode)
         val lxHeader = LxEnhancerAdapter.parseHeader(trimmedCode)
+        val activeLanguage = languageProvider()
 
         val evalResult = jsEngine.evaluate(
             PluginJsEvalRequest(
                 pluginId = "inspect_${sha256.take(10)}",
                 mode = PluginEvalMode.INSPECT_PLUGIN,
                 scriptCode = trimmedCode,
+                language = activeLanguage,
                 lxScriptInfoJson = json.encodeToString(
                     buildJsonObject {
                         put("name", JsonPrimitive(lxHeader.name.orEmpty()))
@@ -137,6 +153,20 @@ class MusicFreePluginAdapter(
             val name = lxHeader.name?.takeIf { it.isNotBlank() } ?: "LX Enhancer (${sha256.take(6)})"
             val pluginId = buildDeterministicPluginId(prefix = "lx", rawName = name)
             val inited = root["lxInited"] as? JsonObject
+            val minHostVersion = (inited?.str("minHostVersion")
+                ?: inited?.str("minAppVersion")
+                ?: lxHeader.minHostVersion)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+            if (enforceMinHostVersion) {
+                assertHostVersionCompatible(minHostVersion, activeLanguage)
+            }
+            val networkPolicy = parseNetworkPolicy(inited?.get("networkPolicy") as? JsonObject)
+            val validatedRequestHeaders = PluginRequestHeadersMatcher.validateRules(
+                rawRules = parseRawRequestHeaders(inited?.get("requestHeaders") as? JsonArray),
+                declaredDomains = extractedDomains,
+                networkPolicy = networkPolicy,
+            )
             val sourcesObj = inited?.get("sources") as? JsonObject
             val sourceKeys = LinkedHashSet<String>()
             val qualitiesMap = LinkedHashMap<String, ImmutableList<AudioQualityTier>>()
@@ -168,6 +198,7 @@ class MusicFreePluginAdapter(
                 if (root["hasRequestHandler"]?.jsonPrimitive?.booleanOrNull != true) {
                     add("脚本未注册 lx.on(EVENT_NAMES.request) 处理函数")
                 }
+                addAll(validatedRequestHeaders.warnings)
             }.toImmutableList()
 
             val lxDefaultByteCachePolicy = StreamCachePolicy.fromWireKey(
@@ -194,11 +225,18 @@ class MusicFreePluginAdapter(
                 warnings = warnings,
                 replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
                 defaultAudioByteCachePolicy = lxDefaultByteCachePolicy,
+                networkPolicy = networkPolicy,
+                requestHeaders = validatedRequestHeaders.rules,
+                minHostVersion = minHostVersion,
             )
         }
 
         val platformName = root.str("platform")?.takeIf { it.isNotBlank() }
             ?: throw PluginScriptException("Plugin script must export a non-empty 'platform' name")
+        val minHostVersion = root.str("minHostVersion")?.trim()?.takeIf { it.isNotEmpty() }
+        if (enforceMinHostVersion) {
+            assertHostVersionCompatible(minHostVersion, activeLanguage)
+        }
         val pluginId = buildDeterministicPluginId(prefix = "mf", rawName = platformName)
         val methods = (root["methods"] as? JsonArray)
             ?.mapNotNull { it.jsonPrimitive.contentOrNull }
@@ -215,6 +253,12 @@ class MusicFreePluginAdapter(
 
         val authSpec = parseAuthSpec(root, methods)
         val requestPolicy = parseRequestPolicy(root["requestPolicy"] as? JsonObject)
+        val networkPolicy = parseNetworkPolicy(root["networkPolicy"] as? JsonObject)
+        val validatedRequestHeaders = PluginRequestHeadersMatcher.validateRules(
+            rawRules = parseRawRequestHeaders(root["requestHeaders"] as? JsonArray),
+            declaredDomains = extractedDomains,
+            networkPolicy = networkPolicy,
+        )
         val defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(
             root.str("audioByteCachePolicy"),
         ) ?: StreamCachePolicy.ALLOW
@@ -250,6 +294,9 @@ class MusicFreePluginAdapter(
             supportsPlaylistEditTracks = "addSongsToPlaylist" in methods || "removeSongsFromPlaylist" in methods,
             supportsPlaylistDelete = "deletePlaylist" in methods,
             supportsQualityCatalog = "getAvailableQualities" in methods,
+            supportsSearchSuggestions = "getSearchSuggestions" in methods,
+            supportsPlaylistRename = "renamePlaylist" in methods,
+            supportsPlaylistReorder = "reorderPlaylistTracks" in methods,
         )
         val capabilities = requestPolicy.applyTo(baseCapabilities).let { merged ->
             if (supportsStream) merged else merged.copy(supportsDownload = false, supportsPreload = false)
@@ -258,6 +305,7 @@ class MusicFreePluginAdapter(
         val warnings = buildList {
             if (!supportsStream) add("脚本未导出 getMediaSource，仅支持浏览或需配合 LX 增强器")
             if ("search" !in methods) add("脚本未导出 search 方法")
+            addAll(validatedRequestHeaders.warnings)
         }.toImmutableList()
 
         return PluginPreviewInfo(
@@ -274,11 +322,27 @@ class MusicFreePluginAdapter(
             authSpec = authSpec,
             requestPolicy = requestPolicy,
             defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
+            networkPolicy = networkPolicy,
+            requestHeaders = validatedRequestHeaders.rules,
+            minHostVersion = minHostVersion,
             sourceCode = trimmedCode,
             sha256Digest = sha256,
             warnings = warnings,
             replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
         )
+    }
+
+    private fun assertHostVersionCompatible(minHostVersion: String?, language: String) {
+        if (minHostVersion.isNullOrBlank()) return
+        val currentHost = hostVersionProvider()
+        if (!PluginHostVersionComparator.isHostCompatible(minHostVersion, currentHost)) {
+            val message = if (language.startsWith("zh", ignoreCase = true)) {
+                "该插件要求 WeiloX v$minHostVersion 及以上版本（当前宿主 v$currentHost），请先升级 WeiloX 后再安装。"
+            } else {
+                "This plugin requires WeiloX v$minHostVersion or newer (current host: v$currentHost). Please update WeiloX first."
+            }
+            throw PluginSourceException(code = PluginErrorCode.UNSUPPORTED, message = message)
+        }
     }
 
     suspend fun search(
@@ -425,11 +489,13 @@ class MusicFreePluginAdapter(
         val rawLrc = obj.str("rawLrc") ?: obj.str("lrc")
         val translation = obj.str("translation") ?: obj.str("tlyric")
         val rawYrc = obj.str("rawYrc") ?: obj.str("yrc")
+        val structuredLines = parseStructuredLyricLines(obj["lines"])
         val result = PluginRawLyrics(
             rawLrc = rawLrc,
             translation = translation,
             rawYrc = rawYrc,
             sourceLabel = sourceLabel,
+            lines = structuredLines,
         )
         return result.takeUnless { it.isEmpty }
     }
@@ -580,6 +646,7 @@ class MusicFreePluginAdapter(
         type: PluginSearchType,
         page: Int,
     ): PluginSearchResult {
+        val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
             pluginId = pluginId,
             scriptCode = scriptCode,
@@ -587,30 +654,86 @@ class MusicFreePluginAdapter(
             methodPath = "getArtistWorks",
             args = buildJsonArray {
                 add(restoreArtistPayload(artist))
-                add(JsonPrimitive(page.coerceAtLeast(1)))
+                add(JsonPrimitive(safePage))
                 add(JsonPrimitive(type.musicFreeKey))
             },
         )
         val obj = raw as? JsonObject
-            ?: return PluginSearchResult(query = artist.name, type = type, page = page, isEnd = true)
-        val isEnd = obj.bool("isEnd") ?: true
+            ?: return PluginSearchResult(query = artist.name, type = type, page = safePage, isEnd = true)
+        val declaredIsEnd = obj.bool("isEnd") ?: true
         val dataArray = (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
         return when (type) {
-            PluginSearchType.ALBUM -> PluginSearchResult(
-                query = artist.name,
-                type = type,
-                page = page,
-                isEnd = isEnd,
-                albums = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapAlbum(serverId, item) } }.toImmutableList(),
-            )
-            else -> PluginSearchResult(
-                query = artist.name,
-                type = PluginSearchType.SONG,
-                page = page,
-                isEnd = isEnd,
-                songs = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapSong(serverId, item) } }.toImmutableList(),
-            )
+            PluginSearchType.ALBUM -> {
+                val mappedAlbums = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapAlbum(serverId, item) } }
+                PluginSearchResult(
+                    query = artist.name,
+                    type = type,
+                    page = safePage,
+                    isEnd = declaredIsEnd || mappedAlbums.isEmpty(),
+                    albums = mappedAlbums.toImmutableList(),
+                )
+            }
+            else -> {
+                val mappedSongs = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapSong(serverId, item) } }
+                PluginSearchResult(
+                    query = artist.name,
+                    type = PluginSearchType.SONG,
+                    page = safePage,
+                    isEnd = declaredIsEnd || mappedSongs.isEmpty(),
+                    songs = mappedSongs.toImmutableList(),
+                )
+            }
         }
+    }
+
+    suspend fun getArtistAlbums(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        artist: Artist,
+        page: Int,
+    ): PluginCatalogPage<Album> {
+        val safePage = page.coerceAtLeast(1)
+        val result = getArtistWorks(
+            pluginId = pluginId,
+            serverId = serverId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            artist = artist,
+            type = PluginSearchType.ALBUM,
+            page = safePage,
+        )
+        return PluginCatalogPage(
+            items = result.albums,
+            page = safePage,
+            isEnd = result.isEnd,
+        )
+    }
+
+    suspend fun getArtistSongs(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        artist: Artist,
+        page: Int,
+    ): PluginCatalogPage<Song> {
+        val safePage = page.coerceAtLeast(1)
+        val result = getArtistWorks(
+            pluginId = pluginId,
+            serverId = serverId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            artist = artist,
+            type = PluginSearchType.SONG,
+            page = safePage,
+        )
+        return PluginCatalogPage(
+            items = result.songs,
+            page = safePage,
+            isEnd = result.isEnd,
+        )
     }
 
     suspend fun getArtistDetail(
@@ -621,29 +744,127 @@ class MusicFreePluginAdapter(
         artist: Artist,
         page: Int,
     ): PluginArtistDetail {
-        val songsResult = runCatching {
-            getArtistWorks(pluginId, serverId, scriptCode, userVariables, artist, PluginSearchType.SONG, page)
-        }.getOrNull()
-        val albumsResult = if (page == 1) {
+        val safePage = page.coerceAtLeast(1)
+        val songsPage = runCatching {
+            getArtistSongs(pluginId, serverId, scriptCode, userVariables, artist, safePage)
+        }.getOrDefault(PluginCatalogPage(page = safePage, isEnd = true))
+        val albumsPage = if (safePage == 1) {
             runCatching {
-                getArtistWorks(pluginId, serverId, scriptCode, userVariables, artist, PluginSearchType.ALBUM, 1)
-            }.getOrNull()
+                getArtistAlbums(pluginId, serverId, scriptCode, userVariables, artist, 1)
+            }.getOrDefault(PluginCatalogPage(page = 1, isEnd = true))
         } else {
-            null
+            PluginCatalogPage(page = 1, isEnd = true)
         }
+        val albumsIsEnd = albumsPage.isEnd
+        val songsIsEnd = songsPage.isEnd
         return PluginArtistDetail(
             artist = artist,
-            songs = PluginCatalogPage(
-                items = songsResult?.songs ?: persistentListOf(),
-                page = page,
-                isEnd = songsResult?.isEnd ?: true,
-            ),
-            albums = PluginCatalogPage(
-                items = albumsResult?.albums ?: persistentListOf(),
-                page = 1,
-                isEnd = albumsResult?.isEnd ?: true,
-            ),
+            songs = songsPage,
+            albums = albumsPage,
+            albumsIsEnd = albumsIsEnd,
+            songsIsEnd = songsIsEnd,
+            albumsNextPage = if (albumsIsEnd) null else albumsPage.page + 1,
+            songsNextPage = if (songsIsEnd) null else songsPage.page + 1,
         )
+    }
+
+    suspend fun getSearchSuggestions(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        query: String,
+    ): ImmutableList<String> {
+        val trimmed = query.trim()
+        if (trimmed.isEmpty()) return persistentListOf()
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getSearchSuggestions",
+            args = buildJsonArray { add(JsonPrimitive(trimmed)) },
+        )
+        val arr = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> (raw["data"] as? JsonArray)
+                ?: (raw["suggestions"] as? JsonArray)
+                ?: (raw["items"] as? JsonArray)
+            else -> null
+        } ?: return persistentListOf()
+        val out = LinkedHashSet<String>()
+        for (elem in arr) {
+            val candidate = when (elem) {
+                is JsonPrimitive -> elem.contentOrNull
+                is JsonObject -> elem.str("keyword") ?: elem.str("text") ?: elem.str("title") ?: elem.str("name")
+                else -> null
+            }?.trim()
+            if (!candidate.isNullOrEmpty() && candidate != "null" && candidate != "undefined") {
+                out.add(candidate)
+                if (out.size >= MAX_SEARCH_SUGGESTIONS) break
+            }
+        }
+        return out.toImmutableList()
+    }
+
+    suspend fun renamePlaylist(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        playlist: Playlist,
+        newTitle: String,
+    ): Playlist {
+        val trimmedTitle = newTitle.trim()
+        require(trimmedTitle.isNotEmpty()) { "New playlist title must not be blank" }
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "renamePlaylist",
+            args = buildJsonArray {
+                add(restorePlaylistPayload(playlist))
+                add(JsonPrimitive(trimmedTitle))
+            },
+        )
+        assertMutationSucceeded(raw, methodName = "renamePlaylist")
+        val updatedFallback = playlist.copy(name = trimmedTitle)
+        val obj = raw as? JsonObject ?: return updatedFallback
+        val sheetObj = (obj["playlist"] as? JsonObject) ?: (obj["sheetItem"] as? JsonObject) ?: obj
+        return if (sheetObj.str("id") != null || sheetObj.str("title") != null || sheetObj.str("name") != null) {
+            mapPlaylist(
+                serverId = serverId,
+                raw = sheetObj,
+                isTopList = playlist.isSmart,
+                isReadOnly = playlist.isReadOnly,
+                fallback = updatedFallback,
+            )?.copy(name = sheetObj.str("title") ?: sheetObj.str("name") ?: trimmedTitle)
+                ?: updatedFallback
+        } else {
+            updatedFallback
+        }
+    }
+
+    suspend fun reorderPlaylistTracks(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        playlist: Playlist,
+        fromIndex: Int,
+        toIndex: Int,
+    ) {
+        require(fromIndex >= 0 && toIndex >= 0) { "Track reorder indices must be >= 0" }
+        if (fromIndex == toIndex) return
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "reorderPlaylistTracks",
+            args = buildJsonArray {
+                add(restorePlaylistPayload(playlist))
+                add(JsonPrimitive(fromIndex))
+                add(JsonPrimitive(toIndex))
+            },
+        )
+        assertMutationSucceeded(raw, methodName = "reorderPlaylistTracks")
     }
 
     suspend fun getRecommendSheetTags(
@@ -1543,9 +1764,23 @@ class MusicFreePluginAdapter(
         )
     }
 
-    fun resolveArtwork(coverArtId: String): ResolvedArtworkMedia? {
-        val url = normalizeHttpUrl(coverArtId) ?: return null
-        return ResolvedArtworkMedia(url = url)
+    fun resolveArtwork(
+        coverArtId: String,
+        sizePx: Int? = null,
+        requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
+        userVariables: Map<String, String> = emptyMap(),
+        storageLookup: (String) -> String? = { null },
+    ): ResolvedArtworkMedia? {
+        val normalizedUrl = normalizeHttpUrl(coverArtId) ?: return null
+        val sizedUrl = PluginRequestHeadersMatcher.substituteArtworkSize(normalizedUrl, sizePx)
+        val matchedHeaders = PluginRequestHeadersMatcher.resolveHeaders(
+            url = sizedUrl,
+            kind = PluginRequestHeaderKind.IMAGE,
+            rules = requestHeaders,
+            userVariables = userVariables,
+            storageLookup = storageLookup,
+        )
+        return ResolvedArtworkMedia(url = sizedUrl, headers = matchedHeaders)
     }
 
     suspend fun callMethod(
@@ -1556,6 +1791,7 @@ class MusicFreePluginAdapter(
         args: JsonArray,
     ): JsonElement {
         val varsJson = json.encodeToString(userVariables)
+        val storageJson = encryptedStorage?.getSnapshotJson(pluginId) ?: "{}"
         val eval = jsEngine.evaluate(
             PluginJsEvalRequest(
                 pluginId = pluginId,
@@ -1564,9 +1800,24 @@ class MusicFreePluginAdapter(
                 methodPath = methodPath,
                 argsJson = json.encodeToString(JsonArray.serializer(), args),
                 userVariablesJson = varsJson,
+                storageJson = storageJson,
+                language = languageProvider(),
                 limits = limits,
             ),
         )
+        if (!eval.storagePatchJson.isNullOrBlank()) {
+            try {
+                encryptedStorage?.applyPatchJson(pluginId, eval.storagePatchJson)
+            } catch (quotaErr: IllegalArgumentException) {
+                if (eval.ok) {
+                    throw PluginScriptException(
+                        message = quotaErr.message ?: "Plugin storage quota exceeded",
+                        errorCode = "STORAGE_QUOTA_EXCEEDED",
+                        cause = quotaErr,
+                    )
+                }
+            }
+        }
         if (!eval.ok) {
             val msg = eval.errorMessage ?: "Plugin method '$methodPath' failed"
             val structuredCode = PluginErrorCode.fromWireKey(eval.errorCode)
@@ -1587,11 +1838,32 @@ class MusicFreePluginAdapter(
             val o = elem as? JsonObject ?: return@mapNotNull null
             val key = o.str("key")?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
             val name = o.str("name")?.takeIf { it.isNotBlank() } ?: key
+            val rawSecret = o.bool("secret") ?: false
+            val parsedType = PluginVariableType.fromWireKey(o.str("type"))
+            val effectiveSecret = rawSecret || parsedType == PluginVariableType.PASSWORD
+            val resolvedType = when {
+                effectiveSecret -> PluginVariableType.PASSWORD
+                parsedType != null -> parsedType
+                else -> PluginVariableType.TEXT
+            }
+            val options = (o["options"] as? JsonArray)?.mapNotNull { optElem ->
+                val optObj = optElem as? JsonObject ?: return@mapNotNull null
+                val optVal = optObj.str("value") ?: return@mapNotNull null
+                val optLabel = optObj.str("label")?.takeIf { it.isNotBlank() } ?: optVal.takeIf { it.isNotBlank() }
+                    ?: return@mapNotNull null
+                PluginVariableOption(value = optVal, label = optLabel)
+            }.orEmpty()
+            val safeHelpUrl = o.str("helpUrl")?.trim()?.takeIf { url ->
+                url.startsWith("https://", ignoreCase = true) && url.length > "https://".length
+            }
             PluginUserVariableSpec(
                 key = key,
                 name = name,
                 hint = o.str("hint"),
-                secret = o.bool("secret") ?: false,
+                secret = effectiveSecret,
+                type = resolvedType,
+                options = options,
+                helpUrl = safeHelpUrl,
             )
         }.orEmpty().toImmutableList()
 
@@ -1635,6 +1907,29 @@ class MusicFreePluginAdapter(
             allowPreload = obj.bool("allowPreload"),
             allowDownload = obj.bool("allowDownload"),
         )
+    }
+
+    private fun parseNetworkPolicy(obj: JsonObject?): PluginNetworkPolicy {
+        if (obj == null) return PluginNetworkPolicy.UNRESTRICTED
+        return PluginNetworkPolicy(
+            allowedHosts = obj.strList("allowedHosts"),
+            allowPrivateNetwork = obj.bool("allowPrivateNetwork") ?: false,
+        ).normalized()
+    }
+
+    private fun parseRawRequestHeaders(array: JsonArray?): List<PluginRequestHeaderRule> {
+        if (array == null || array.isEmpty()) return emptyList()
+        val out = ArrayList<PluginRequestHeaderRule>(array.size)
+        for (elem in array) {
+            val obj = elem as? JsonObject ?: continue
+            val hosts = obj.strList("hosts")
+            val kinds = obj.strList("kinds")
+                .mapNotNull { PluginRequestHeaderKind.fromWireKey(it) }
+                .toSet()
+            val headers = parseStringMap(obj["headers"] as? JsonObject)
+            out.add(PluginRequestHeaderRule(hosts = hosts, kinds = kinds, headers = headers))
+        }
+        return out
     }
 
     internal fun mapSong(
@@ -1746,7 +2041,7 @@ class MusicFreePluginAdapter(
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val name = (raw.str("name") ?: raw.str("title"))?.takeIf { it.isNotBlank() } ?: return null
         val artwork = normalizeHttpUrl(raw.str("avatar") ?: raw.str("artwork") ?: raw.str("picUrl"))
-        val albumCount = (raw.int("worksNum") ?: raw.int("albumCount") ?: 0).coerceAtLeast(0)
+        val albumCount = (raw.int("albumNum") ?: raw.int("albumCount") ?: raw.int("worksNum") ?: 0).coerceAtLeast(0)
         return Artist(
             id = id,
             serverId = serverId,
@@ -1883,12 +2178,74 @@ class MusicFreePluginAdapter(
     }.getOrNull()
 
     companion object {
+        const val DEFAULT_HOST_VERSION: String = "2.0.32"
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
         private const val MAX_SOURCE_PAYLOAD_CHARS: Int = 65_536
         private const val MAX_DECLARED_DOMAINS: Int = 24
+        private const val MAX_SEARCH_SUGGESTIONS: Int = 20
         private const val HERO_CARD_LIMIT: Int = 6
         private const val SHELF_ITEM_LIMIT: Int = 20
         private val URL_REGEX = Regex("""https?://[A-Za-z0-9._-]+(?::\d+)?(?:/[^\s"'`<>)]*)?""")
+
+        fun currentHostLanguageTag(locale: Locale = Locale.getDefault()): String {
+            val lang = locale.language.lowercase(Locale.ROOT)
+            val country = locale.country.uppercase(Locale.ROOT)
+            return when {
+                lang == "zh" && (country == "TW" || country == "HK" || country == "MO") -> "zh-TW"
+                lang == "zh" -> "zh-CN"
+                lang == "en" -> "en"
+                lang.isNotEmpty() && country.isNotEmpty() -> "$lang-$country"
+                lang.isNotEmpty() -> lang
+                else -> "en"
+            }
+        }
+
+        internal fun parseStructuredLyricLines(element: JsonElement?): List<PluginStructuredLyricLine> {
+            val array = element as? JsonArray ?: return emptyList()
+            val out = ArrayList<PluginStructuredLyricLine>(array.size)
+            for (elem in array) {
+                val obj = elem as? JsonObject ?: continue
+                val startMs = (obj.long("startMs") ?: obj.long("start") ?: obj.long("time") ?: continue)
+                    .coerceAtLeast(0L)
+                val rawWords = obj["words"] as? JsonArray
+                val parsedWords = ArrayList<PluginStructuredLyricWord>()
+                if (rawWords != null) {
+                    for (wElem in rawWords) {
+                        val wObj = wElem as? JsonObject ?: continue
+                        val wText = wObj.str("text") ?: wObj.str("word") ?: continue
+                        val wStart = (wObj.long("startMs") ?: wObj.long("start") ?: startMs).coerceAtLeast(0L)
+                        val wEnd = (
+                            wObj.long("endMs")
+                                ?: wObj.long("end")
+                                ?: wObj.long("duration")?.let { wStart + it }
+                                ?: wStart
+                            ).coerceAtLeast(wStart)
+                        parsedWords.add(PluginStructuredLyricWord(startMs = wStart, endMs = wEnd, text = wText))
+                    }
+                }
+                val explicitText = obj.str("text").orEmpty()
+                val effectiveText = explicitText.ifEmpty { parsedWords.joinToString("") { it.text } }
+                if (effectiveText.isBlank() && parsedWords.isEmpty()) continue
+                val endMs = (
+                    obj.long("endMs")
+                        ?: obj.long("end")
+                        ?: obj.long("duration")?.let { startMs + it }
+                        ?: parsedWords.lastOrNull()?.endMs
+                        ?: startMs
+                    ).coerceAtLeast(startMs)
+                val translation = (obj.str("translation") ?: obj.str("tlyric"))?.takeIf { it.isNotBlank() }
+                out.add(
+                    PluginStructuredLyricLine(
+                        startMs = startMs,
+                        endMs = endMs,
+                        text = effectiveText,
+                        translation = translation,
+                        words = parsedWords,
+                    ),
+                )
+            }
+            return out
+        }
 
         internal fun buildDeterministicPluginId(prefix: String, rawName: String): String {
             val normalized = rawName.trim().lowercase(Locale.ROOT)

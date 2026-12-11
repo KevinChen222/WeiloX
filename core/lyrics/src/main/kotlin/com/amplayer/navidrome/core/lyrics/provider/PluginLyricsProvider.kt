@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
 import kotlin.math.abs
 import kotlinx.collections.immutable.toImmutableList
 
@@ -17,9 +18,10 @@ import kotlinx.collections.immutable.toImmutableList
  * Priority-15 lyrics provider backed by the active plugin source's `getLyric` hook via
  * [PluginLyricsResolver].
  *
- * Parses word-by-word YRC (`[lineStart,lineDur](wordStart,wordDur,0)word`) when present,
- * standard LRC/ELRC/TTML via [LyricsParserRegistry], and merges optional bilingual translation
- * lines by nearest timestamp.
+ * Parses structured word-timed JSON (`PluginRawLyrics.lines`), word-by-word YRC
+ * (`[lineStart,lineDur](wordStart,wordDur,0)word`), and standard LRC/ELRC/TTML via
+ * [LyricsParserRegistry], then merges optional bilingual translation lines by nearest timestamp
+ * and runs [LyricsInterludeInjector].
  */
 class PluginLyricsProvider(
     private val pluginLyricsResolver: PluginLyricsResolver?,
@@ -50,13 +52,21 @@ class PluginLyricsProvider(
             injectInterludes = false,
         )
 
-        val primaryTrack = raw.rawYrc
-            ?.takeIf { it.isNotBlank() }
-            ?.let { parseYrcTrack(song, it) }
-            ?: raw.rawLrc
+        val structuredTrack = raw.lines
+            .takeIf { it.isNotEmpty() }
+            ?.let { parseStructuredTrack(song, it) }
+
+        val primaryTrack = when {
+            structuredTrack != null && structuredTrack.isWordByWord -> structuredTrack
+            else -> raw.rawYrc
                 ?.takeIf { it.isNotBlank() }
-                ?.let { parserRegistry.parse(it, baseContext) }
-            ?: return null
+                ?.let { parseYrcTrack(song, it) }
+                ?: structuredTrack
+                ?: raw.rawLrc
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { parserRegistry.parse(it, baseContext) }
+                ?: return null
+        }
 
         val translationLines = raw.translation
             ?.takeIf { it.isNotBlank() }
@@ -78,6 +88,90 @@ class PluginLyricsProvider(
         return primaryTrack.copy(
             source = LyricsSource.PLUGIN,
             lines = finalLines,
+        )
+    }
+
+    private fun parseStructuredTrack(
+        song: Song,
+        structuredLines: List<PluginStructuredLyricLine>,
+    ): LyricsTrack? {
+        val lines = ArrayList<LyricLine>(structuredLines.size)
+        for (srcLine in structuredLines) {
+            val lineStart = srcLine.startMs.coerceAtLeast(0L)
+            val words = ArrayList<LyricWord>(srcLine.words.size)
+            for (srcWord in srcLine.words) {
+                val rawToken = srcWord.text
+                if (rawToken.isEmpty()) continue
+                val hasLeadingSpace = rawToken.first().isWhitespace()
+                val hasTrailingSpace = rawToken.last().isWhitespace()
+                val trimmedToken = rawToken.trim()
+
+                if (trimmedToken.isEmpty()) {
+                    if (words.isNotEmpty()) {
+                        words[words.lastIndex] = words.last().copy(isTrailingSpace = true)
+                    }
+                    continue
+                }
+
+                if (hasLeadingSpace && words.isNotEmpty()) {
+                    words[words.lastIndex] = words.last().copy(isTrailingSpace = true)
+                }
+
+                val wordStart = srcWord.startMs.coerceAtLeast(0L)
+                val wordEnd = srcWord.endMs.coerceAtLeast(wordStart)
+                words.add(
+                    LyricWord(
+                        text = trimmedToken,
+                        startTimeMs = wordStart,
+                        endTimeMs = wordEnd,
+                        isTrailingSpace = hasTrailingSpace,
+                    ),
+                )
+            }
+            if (words.isNotEmpty() && words.last().isTrailingSpace) {
+                words[words.lastIndex] = words.last().copy(isTrailingSpace = false)
+            }
+
+            val fullText = srcLine.text.trim().ifEmpty {
+                if (words.isNotEmpty()) {
+                    buildString {
+                        words.forEachIndexed { idx, word ->
+                            append(word.text)
+                            if (word.isTrailingSpace && idx < words.lastIndex) append(' ')
+                        }
+                    }.trim()
+                } else {
+                    ""
+                }
+            }
+            if (fullText.isEmpty()) continue
+
+            val explicitEnd = srcLine.endMs.takeIf { it > lineStart }
+            val lastWordEnd = words.lastOrNull()?.endTimeMs
+            val computedEnd = listOfNotNull(explicitEnd, lastWordEnd)
+                .maxOrNull()
+                ?.coerceAtLeast(lineStart)
+
+            lines.add(
+                LyricLine(
+                    startTimeMs = lineStart,
+                    endTimeMs = computedEnd,
+                    text = fullText,
+                    words = words.toImmutableList(),
+                    translation = srcLine.translation?.trim()?.takeIf { it.isNotEmpty() },
+                ),
+            )
+        }
+        if (lines.isEmpty()) return null
+        lines.sortBy { it.startTimeMs }
+        return LyricsTrack(
+            songId = song.id,
+            serverId = song.serverId,
+            lines = lines.toImmutableList(),
+            source = LyricsSource.PLUGIN,
+            displayTitle = song.title,
+            displayArtist = song.displayArtist,
+            isSynced = true,
         )
     }
 

@@ -77,7 +77,7 @@ class PluginRuntimeV2030Test {
         fileStore = PluginEncryptedFileStore(tempDir, cipher)
         cookieRegistry = PluginCookieJarRegistry(fileStore)
         varsStore = PluginUserVariablesStore(fileStore)
-        httpProxy = OkHttpPluginHttpProxy(cookieRegistry)
+        httpProxy = OkHttpPluginHttpProxy(cookieRegistry, allowLoopbackForTests = true)
         engine = InProcessQuickJsEngine(httpProxy)
         mfAdapter = MusicFreePluginAdapter(engine)
         lxAdapter = LxEnhancerAdapter(engine)
@@ -491,7 +491,7 @@ class PluginRuntimeV2030Test {
             // Create a fresh DefaultPluginManager over the same directory (simulating v2.0.29 -> v2.0.30 app upgrade).
             val freshCookieRegistry = PluginCookieJarRegistry(fileStore)
             val freshVarsStore = PluginUserVariablesStore(fileStore)
-            val freshHttpProxy = OkHttpPluginHttpProxy(freshCookieRegistry)
+            val freshHttpProxy = OkHttpPluginHttpProxy(freshCookieRegistry, allowLoopbackForTests = true)
             val freshEngine = InProcessQuickJsEngine(freshHttpProxy)
             try {
                 val freshAdapter = MusicFreePluginAdapter(freshEngine)
@@ -524,9 +524,9 @@ class PluginRuntimeV2030Test {
                 assertEquals("persisted_secret_999", freshCookieRegistry.cookieJarFor(installed.pluginId).snapshotCookieMap()["SESSION_ID"])
                 assertEquals("persisted_secret_999", freshVarsStore.getVariables(installed.pluginId)["SESSION_ID"])
 
-                // Persisted registry.json is now upgraded to version 3.
+                // Persisted registry.json is now upgraded to version 4.
                 val persistedJson = fileStore.readPlainText("registry.json").orEmpty()
-                assertTrue("Expected registry.json bumped to version 3, got $persistedJson", persistedJson.contains("\"version\":3"))
+                assertTrue("Expected registry.json bumped to version 4, got $persistedJson", persistedJson.contains("\"version\":4"))
             } finally {
                 freshEngine.close()
             }

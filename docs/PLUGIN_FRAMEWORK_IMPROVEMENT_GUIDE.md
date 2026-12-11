@@ -2,7 +2,8 @@
 
 > [!IMPORTANT]
 > **净室声明与文档定位**
-> - 本文基于对开源项目 [`egoist/mygo-music`](https://github.com/egoist/mygo-music)（AGPL-3.0）仓库源码与公开生态结构特征的净室技术调研，对照 WeiloX `v2.0.31` 现有插件宿主架构（`:core:source`、`:core:plugin-runtime`、`docs/PLUGIN_DEVELOPMENT_GUIDE.md`），给出**直接兼容性可行性结论**与**可落地的插件框架改进路线图**。
+> - 本文基于对开源项目 [`egoist/mygo-music`](https://github.com/egoist/mygo-music)（AGPL-3.0）仓库源码与公开生态结构特征的净室技术调研，给出**直接兼容性可行性结论**、**P0/P1/P2 架构演进设计**与**长期不可突破的红线边界**。
+> - **落地状态（WeiloX `v2.0.32`）**：本文 §3 规划的全部 8 项改进（**P0-1** 强制 `networkPolicy` + 重定向复检/SSRF + 更新增权确认、**P0-2** 声明式 `requestHeaders` + `{size}` 封面模板、**P0-3** 类型化 `userVariables` + `SETUP_REQUIRED`、**P1-1** 加密 `env.storage` + QuickJS 字节码预编译缓存、**P1-2** `fetch`/`Headers`/`Response`/`AbortController` + 结构化逐字歌词 JSON、**P1-3** `minHostVersion` + [`docs/plugin-sdk/`](./plugin-sdk/demo-plugin.js) + `verifyPluginScript` 校验任务、**P2-1** 24h 节流更新检测 + `weilox://install-plugin` 确认流、**P2-2** 内联 `i18n` + `getSearchSuggestions`/`renamePlaylist`/`reorderPlaylistTracks`）均已在 WeiloX **`v2.0.32`** 落地。面向插件开发者的现行完整协议与 SDK 请直接参阅 [《WeiloX 音源插件开发指南》](./PLUGIN_DEVELOPMENT_GUIDE.md) 与 [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)。
 > - 本文严格遵循净室与版权边界：**仅讨论插件宿主架构、运行时模型、安全隔离、契约设计与开发者体验**，不包含任何第三方在线音乐平台接口、域名、密钥、签名算法或抓取脚本，亦不复用任何 AGPL 源码实现。
 
 ---

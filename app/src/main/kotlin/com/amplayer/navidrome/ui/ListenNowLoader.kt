@@ -47,6 +47,7 @@ internal class ListenNowLoader(
         force: Boolean = false,
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
         onRefreshingChanged: (Boolean) -> Unit,
+        onError: (Throwable?) -> Unit = {},
     ) {
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
         var hasCachedHome = false
@@ -81,6 +82,7 @@ internal class ListenNowLoader(
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             feedResult.onSuccess { feed ->
+                onError(null)
                 val next = feed.toListenNowSectionsState()
                 val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
                 if (hasNetworkContent || !hasCachedHome) {
@@ -93,6 +95,10 @@ internal class ListenNowLoader(
                             snapshotStorage.saveHomeFeedSnapshot(serverId, feed)
                         }
                     }
+                }
+            }.onFailure { err ->
+                if (!hasCachedHome) {
+                    onError(err)
                 }
             }
         } catch (ce: CancellationException) {

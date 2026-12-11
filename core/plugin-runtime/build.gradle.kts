@@ -1,4 +1,8 @@
+import java.io.File
 import java.util.Locale
+import org.gradle.api.GradleException
+import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.testing.Test
 
 plugins {
     id("amplayer.android.library")
@@ -88,4 +92,51 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.okhttp.mockwebserver)
+}
+
+tasks.register<JavaExec>("verifyPluginScript") {
+    group = "verification"
+    description = "Verifies a WeiloX plugin script inside the JVM QuickJS sandbox (capabilities, domains, networkPolicy, requestHeaders, requestPolicy, minHostVersion)."
+    dependsOn(extractQuickJsHostNative, "compileDebugUnitTestKotlin", "processDebugJavaRes")
+    mainClass.set("com.amplayer.navidrome.core.pluginruntime.verifier.PluginScriptVerifierCli")
+
+    val unitTestTask = tasks.named<Test>("testDebugUnitTest")
+    classpath = files(
+        unitTestTask.map { it.classpath },
+        layout.projectDirectory.dir("src/main/resources"),
+    )
+    systemProperty(
+        "com.dokar.quickjs.library.path",
+        extractedQuickJsNativeDir.get().asFile.absolutePath,
+    )
+    systemProperty("com.dokar.quickjs.library.name", hostNativeLibFileName)
+
+    doFirst {
+        val rawPath = project.findProperty("pluginFile")?.toString()?.trim().orEmpty()
+        if (rawPath.isEmpty()) {
+            throw GradleException(
+                "Missing -PpluginFile=<path>. Example: ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin.js",
+            )
+        }
+        val resolved = File(rawPath).let { candidate ->
+            when {
+                candidate.isAbsolute -> candidate
+                rootProject.file(rawPath).exists() -> rootProject.file(rawPath)
+                else -> project.file(rawPath)
+            }
+        }
+        if (!resolved.isFile) {
+            throw GradleException("Plugin script file not found: ${resolved.absolutePath}")
+        }
+        val cliArgs = mutableListOf(resolved.absolutePath)
+        project.findProperty("hostVersion")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            cliArgs.add("--host-version")
+            cliArgs.add(it)
+        }
+        project.findProperty("lang")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            cliArgs.add("--lang")
+            cliArgs.add(it)
+        }
+        args = cliArgs
+    }
 }

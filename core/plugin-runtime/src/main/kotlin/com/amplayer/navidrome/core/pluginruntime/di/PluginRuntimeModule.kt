@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.security.AndroidKeystorePluginSecretCipher
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.pluginruntime.security.PluginSecretCipher
 import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
@@ -64,6 +65,12 @@ internal object PluginRuntimeModule {
 
     @Provides
     @Singleton
+    fun providePluginEncryptedStorage(
+        fileStore: PluginEncryptedFileStore,
+    ): PluginEncryptedStorage = PluginEncryptedStorage(fileStore)
+
+    @Provides
+    @Singleton
     fun providePluginHttpProxy(
         cookieJarRegistry: PluginCookieJarRegistry,
     ): PluginHttpProxy = OkHttpPluginHttpProxy(cookieJarRegistry)
@@ -81,14 +88,24 @@ internal object PluginRuntimeModule {
     @Provides
     @Singleton
     fun provideMusicFreePluginAdapter(
+        @ApplicationContext context: Context,
         jsEngine: PluginJsEngine,
-    ): MusicFreePluginAdapter = MusicFreePluginAdapter(jsEngine)
+        encryptedStorage: PluginEncryptedStorage,
+    ): MusicFreePluginAdapter = MusicFreePluginAdapter(
+        jsEngine = jsEngine,
+        encryptedStorage = encryptedStorage,
+        hostVersionProvider = { resolveHostVersionName(context) },
+    )
 
     @Provides
     @Singleton
     fun provideLxEnhancerAdapter(
         jsEngine: PluginJsEngine,
-    ): LxEnhancerAdapter = LxEnhancerAdapter(jsEngine)
+        encryptedStorage: PluginEncryptedStorage,
+    ): LxEnhancerAdapter = LxEnhancerAdapter(
+        jsEngine = jsEngine,
+        encryptedStorage = encryptedStorage,
+    )
 
     @Provides
     @Singleton
@@ -122,6 +139,7 @@ internal object PluginRuntimeModule {
         lxEnhancerAdapter: LxEnhancerAdapter,
         authCoordinator: PluginAuthCoordinator,
         snapshotCacheStore: PluginSnapshotCacheStore,
+        encryptedStorage: PluginEncryptedStorage,
     ): DefaultPluginManager = DefaultPluginManager(
         fileStore = fileStore,
         jsEngine = jsEngine,
@@ -130,7 +148,17 @@ internal object PluginRuntimeModule {
         lxEnhancerAdapter = lxEnhancerAdapter,
         authCoordinator = authCoordinator,
         snapshotCacheStore = snapshotCacheStore,
+        encryptedStorage = encryptedStorage,
     )
+
+    @Suppress("DEPRECATION")
+    private fun resolveHostVersionName(context: Context): String = runCatching {
+        context.packageManager
+            .getPackageInfo(context.packageName, 0)
+            ?.versionName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }.getOrNull() ?: MusicFreePluginAdapter.DEFAULT_HOST_VERSION
 
     @Provides
     @Singleton

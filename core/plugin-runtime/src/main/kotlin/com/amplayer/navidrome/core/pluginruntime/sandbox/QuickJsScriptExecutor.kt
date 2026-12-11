@@ -8,6 +8,7 @@ import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.QuickJsException
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledExecutorService
 import java.util.concurrent.TimeUnit
@@ -33,6 +34,18 @@ interface SandboxHttpBridge {
 }
 
 /**
+ * Diagnostics snapshot for [QuickJsScriptExecutor]'s SHA-256 LRU compiled bytecode cache.
+ */
+internal data class BytecodeCacheStats(
+    val bootstrapCompiled: Boolean,
+    val bootstrapHits: Long,
+    val bootstrapMisses: Long,
+    val scriptCacheSize: Int,
+    val scriptHits: Long,
+    val scriptMisses: Long,
+)
+
+/**
  * Core QuickJS evaluation engine shared by [QuickJsSandboxService] (Android `:source_sandbox`
  * isolated process) and [InProcessQuickJsEngine] (JVM unit tests).
  *
@@ -40,14 +53,50 @@ interface SandboxHttpBridge {
  * - Hard heap limit (`32 MiB`) and JS call stack limit (`1 MiB`) on a `2 MiB` OS worker thread.
  * - Dual watchdog: single JS execution turn (`3s`) and total invocation wall-clock (`20s`).
  * - Complete clean-room MusicFree + LX Music v2.0+ shims (`sandbox_bootstrap.js`).
+ * - SHA-256 LRU compiled QuickJS bytecode cache (capacity `8` scripts + bootstrap) while still
+ *   instantiating a brand-new isolated [QuickJs] runtime per invocation (zero state leakage).
  */
 class QuickJsScriptExecutor(
     private val cryptoBridge: PluginCryptoBridge = PluginCryptoBridge(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val bytecodeCacheCapacity: Int = DEFAULT_BYTECODE_CACHE_CAPACITY,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+    }
+
+    private val bytecodeCacheLock = Any()
+    private var cachedBootstrapSha256: String? = null
+    private var cachedBootstrapBytecode: ByteArray? = null
+    private val scriptBytecodeLru = object : LinkedHashMap<String, ByteArray>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
+            size > bytecodeCacheCapacity.coerceAtLeast(1)
+    }
+    private val bootstrapCacheHits = AtomicLong(0L)
+    private val bootstrapCacheMisses = AtomicLong(0L)
+    private val scriptCacheHits = AtomicLong(0L)
+    private val scriptCacheMisses = AtomicLong(0L)
+
+    internal fun bytecodeCacheSnapshot(): BytecodeCacheStats = synchronized(bytecodeCacheLock) {
+        BytecodeCacheStats(
+            bootstrapCompiled = cachedBootstrapBytecode != null,
+            bootstrapHits = bootstrapCacheHits.get(),
+            bootstrapMisses = bootstrapCacheMisses.get(),
+            scriptCacheSize = scriptBytecodeLru.size,
+            scriptHits = scriptCacheHits.get(),
+            scriptMisses = scriptCacheMisses.get(),
+        )
+    }
+
+    internal fun clearBytecodeCache() = synchronized(bytecodeCacheLock) {
+        cachedBootstrapSha256 = null
+        cachedBootstrapBytecode = null
+        scriptBytecodeLru.clear()
+        bootstrapCacheHits.set(0L)
+        bootstrapCacheMisses.set(0L)
+        scriptCacheHits.set(0L)
+        scriptCacheMisses.set(0L)
     }
 
     private val watchdogScheduler: ScheduledExecutorService =
@@ -127,6 +176,7 @@ class QuickJsScriptExecutor(
                 val settledResultJson = AtomicReference<String?>(null)
                 val settledError = AtomicReference<String?>(null)
                 val settledErrorCode = AtomicReference<String?>(null)
+                val settledStoragePatchJson = AtomicReference<String?>(null)
                 val settled = AtomicBoolean(false)
 
                 bindHostPrimitives(
@@ -140,18 +190,34 @@ class QuickJsScriptExecutor(
                     settledResultJson = settledResultJson,
                     settledError = settledError,
                     settledErrorCode = settledErrorCode,
+                    settledStoragePatchJson = settledStoragePatchJson,
                     settled = settled,
                 )
 
                 val evalOutcome = runBlocking {
                     jsTurnStartNanos.set(System.nanoTime())
-                    qjs.evaluate<Any?>(loadBootstrapScript(), filename = "sandbox_bootstrap.js")
+                    val bootstrapBytecode = getOrCompileBootstrapBytecode(qjs)
+                    qjs.evaluate<Any?>(bootstrapBytecode)
 
+                    if (request.language.isNotBlank()) {
+                        val escapedLang = json.encodeToString(request.language)
+                        qjs.evaluate<Any?>(
+                            "globalThis.__setLanguage($escapedLang);",
+                            filename = "lang.js",
+                        )
+                    }
                     if (request.userVariablesJson.isNotBlank()) {
                         val escapedVars = json.encodeToString(request.userVariablesJson)
                         qjs.evaluate<Any?>(
                             "globalThis.__setUserVariables($escapedVars);",
                             filename = "vars.js",
+                        )
+                    }
+                    if (request.storageJson.isNotBlank()) {
+                        val escapedStorage = json.encodeToString(request.storageJson)
+                        qjs.evaluate<Any?>(
+                            "globalThis.__setStorage($escapedStorage);",
+                            filename = "storage.js",
                         )
                     }
                     if (!request.lxScriptInfoJson.isNullOrBlank()) {
@@ -162,20 +228,34 @@ class QuickJsScriptExecutor(
                         )
                     }
 
+                    jsTurnStartNanos.set(System.nanoTime())
+                    val pluginBytecode = getOrCompilePluginBytecode(qjs, request)
+                    qjs.evaluate<Any?>(pluginBytecode)
+
                     val runnerScript = buildRunnerScript(request)
                     jsTurnStartNanos.set(System.nanoTime())
                     qjs.evaluate<Any?>(runnerScript, filename = "${request.pluginId}.runner.js")
 
                     if (settled.get()) {
+                        val storagePatch = if (request.mode == PluginEvalMode.INSPECT_PLUGIN) {
+                            null
+                        } else {
+                            settledStoragePatchJson.get()?.takeIf { it.isNotBlank() }
+                        }
                         val err = settledError.get()
                         if (err != null) {
                             PluginJsEvalResult(
                                 ok = false,
                                 errorMessage = err,
                                 errorCode = settledErrorCode.get() ?: "JS_ERROR",
+                                storagePatchJson = storagePatch,
                             )
                         } else {
-                            PluginJsEvalResult(ok = true, resultJson = settledResultJson.get() ?: "null")
+                            PluginJsEvalResult(
+                                ok = true,
+                                resultJson = settledResultJson.get() ?: "null",
+                                storagePatchJson = storagePatch,
+                            )
                         }
                     } else {
                         PluginJsEvalResult(
@@ -244,6 +324,7 @@ class QuickJsScriptExecutor(
         settledResultJson: AtomicReference<String?>,
         settledError: AtomicReference<String?>,
         settledErrorCode: AtomicReference<String?>,
+        settledStoragePatchJson: AtomicReference<String?>,
         settled: AtomicBoolean,
     ) {
         qjs.asyncFunction("__hostHttpRequest") { args ->
@@ -346,6 +427,7 @@ class QuickJsScriptExecutor(
         qjs.function("__hostResolveResult") { args ->
             if (settled.compareAndSet(false, true)) {
                 settledResultJson.set(args.getOrNull(0)?.toString() ?: "null")
+                settledStoragePatchJson.set(args.getOrNull(1)?.toString()?.takeIf { it.isNotBlank() && it != "null" })
             }
             Unit
         }
@@ -354,39 +436,81 @@ class QuickJsScriptExecutor(
             if (settled.compareAndSet(false, true)) {
                 settledError.set(args.getOrNull(0)?.toString() ?: "Unknown JavaScript error")
                 settledErrorCode.set(args.getOrNull(1)?.toString()?.trim()?.takeIf { it.isNotEmpty() })
+                settledStoragePatchJson.set(args.getOrNull(2)?.toString()?.takeIf { it.isNotBlank() && it != "null" })
             }
             Unit
         }
     }
 
+    private fun getOrCompileBootstrapBytecode(qjs: QuickJs): ByteArray {
+        val bootstrapText = loadBootstrapScript()
+        val sha = sha256Hex(bootstrapText)
+        synchronized(bytecodeCacheLock) {
+            val cached = cachedBootstrapBytecode
+            if (cached != null && cachedBootstrapSha256 == sha) {
+                bootstrapCacheHits.incrementAndGet()
+                return cached
+            }
+        }
+        bootstrapCacheMisses.incrementAndGet()
+        val compiled = qjs.compile(bootstrapText, filename = "sandbox_bootstrap.js", asModule = false)
+        synchronized(bytecodeCacheLock) {
+            cachedBootstrapSha256 = sha
+            cachedBootstrapBytecode = compiled
+        }
+        return compiled
+    }
+
+    private fun getOrCompilePluginBytecode(qjs: QuickJs, request: PluginJsEvalRequest): ByteArray {
+        val isRaw = request.mode == PluginEvalMode.EVAL_RAW
+        val cleaned = request.scriptCode.removePrefix("\uFEFF")
+        val cacheKey = (if (isRaw) "raw:" else "cjs:") + sha256Hex(cleaned)
+        synchronized(bytecodeCacheLock) {
+            val cached = scriptBytecodeLru[cacheKey]
+            if (cached != null) {
+                scriptCacheHits.incrementAndGet()
+                return cached
+            }
+        }
+        scriptCacheMisses.incrementAndGet()
+        val wrapped = if (isRaw) {
+            "globalThis.__pluginEntry = function(require, env, process, Buffer, URL, URLSearchParams, lx, console) {\n$cleaned\n};"
+        } else {
+            "globalThis.__pluginEntry = function(module, exports, require, env, process, Buffer, URL, URLSearchParams, lx, console) {\n$cleaned\n};"
+        }
+        val filename = "${request.pluginId.ifBlank { "plugin" }}.js"
+        val compiled = qjs.compile(wrapped, filename = filename, asModule = false)
+        synchronized(bytecodeCacheLock) {
+            scriptBytecodeLru[cacheKey] = compiled
+        }
+        return compiled
+    }
+
     private fun buildRunnerScript(request: PluginJsEvalRequest): String {
-        val encodedScript = json.encodeToString(request.scriptCode)
         return when (request.mode) {
             PluginEvalMode.EVAL_RAW -> """
                 (function() {
-                  var __code = $encodedScript;
                   Promise.resolve()
                     .then(function() {
-                      var fn = new Function('require', 'env', 'process', 'Buffer', 'URL', 'URLSearchParams', 'lx', 'console', __code);
-                      return fn(globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
+                      return globalThis.__pluginEntry(globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
                     })
                     .then(function(res) {
-                      __hostResolveResult(JSON.stringify(res === undefined ? null : res));
+                      __hostResolveResult(JSON.stringify(res === undefined ? null : res), globalThis.__drainStoragePatch());
                     }, function(err) {
-                      __hostRejectResult(err && err.stack ? String(err.message || err) + '\n' + String(err.stack) : String(err));
+                      var msg = err && err.stack ? String(err.message || err) + '\n' + String(err.stack) : String(err);
+                      var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
+                      __hostRejectResult(msg, code, globalThis.__drainStoragePatch());
                     });
                 })();
             """.trimIndent()
 
             PluginEvalMode.INSPECT_PLUGIN -> """
                 (function() {
-                  var __code = $encodedScript;
                   Promise.resolve()
                     .then(async function() {
                       var module = { exports: {} };
                       var exports = module.exports;
-                      var fn = new Function('module', 'exports', 'require', 'env', 'process', 'Buffer', 'URL', 'URLSearchParams', 'lx', 'console', __code);
-                      fn(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
+                      globalThis.__pluginEntry(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
                       // Allow microtasks (e.g., async lx.send('inited', ...)) to flush.
                       await Promise.resolve();
                       var exported = module.exports && module.exports.default ? module.exports.default : module.exports;
@@ -400,6 +524,12 @@ class QuickJsScriptExecutor(
                         };
                       }
                       var p = exported && typeof exported === 'object' ? exported : {};
+                      if (p.i18n && typeof p.i18n === 'object') {
+                        globalThis.__setI18nCatalog(p.i18n);
+                      }
+                      var tr = function(val) {
+                        return typeof val === 'string' ? globalThis.__translateText(val, p.i18n) : null;
+                      };
                       var methods = [];
                       var candidates = [
                         'search', 'getMediaSource', 'getLyric', 'getAlbumInfo', 'getMusicSheetInfo',
@@ -411,7 +541,8 @@ class QuickJsScriptExecutor(
                         'getDailyRecommendSongs', 'getDailyRecommendPlaylists', 'getPersonalFm',
                         'setSongLiked', 'checkCollectionSaved', 'setCollectionSaved',
                         'createPlaylist', 'deletePlaylist', 'addSongsToPlaylist', 'removeSongsFromPlaylist',
-                        'getAvailableQualities'
+                        'getAvailableQualities',
+                        'getSearchSuggestions', 'renamePlaylist', 'reorderPlaylistTracks'
                       ];
                       for (var i = 0; i < candidates.length; i++) {
                         if (typeof p[candidates[i]] === 'function') methods.push(candidates[i]);
@@ -425,14 +556,14 @@ class QuickJsScriptExecutor(
                           requiredCookies: Array.isArray(p.webAuth.requiredCookies) ? p.webAuth.requiredCookies.map(String) : [],
                           captureCookies: Array.isArray(p.webAuth.captureCookies) ? p.webAuth.captureCookies.map(String) : [],
                           targetCookieVariable: typeof p.webAuth.targetCookieVariable === 'string' ? p.webAuth.targetCookieVariable : null,
-                          hint: typeof p.webAuth.hint === 'string' ? p.webAuth.hint : null
+                          hint: tr(p.webAuth.hint)
                         };
                       }
                       var qrAuth = null;
                       if (p.qrAuth && typeof p.qrAuth === 'object' && typeof p.qrAuth.createQr === 'function' && typeof p.qrAuth.pollQr === 'function') {
                         qrAuth = {
                           pollIntervalMs: typeof p.qrAuth.pollIntervalMs === 'number' ? p.qrAuth.pollIntervalMs : 2000,
-                          hint: typeof p.qrAuth.hint === 'string' ? p.qrAuth.hint : null
+                          hint: tr(p.qrAuth.hint)
                         };
                       }
                       var userVariables = [];
@@ -440,11 +571,28 @@ class QuickJsScriptExecutor(
                         for (var j = 0; j < p.userVariables.length; j++) {
                           var uv = p.userVariables[j];
                           if (uv && typeof uv.key === 'string' && uv.key.trim()) {
+                            var rawName = typeof uv.name === 'string' && uv.name.trim() ? uv.name.trim() : uv.key.trim();
+                            var opts = [];
+                            if (Array.isArray(uv.options)) {
+                              for (var oi = 0; oi < uv.options.length; oi++) {
+                                var opt = uv.options[oi];
+                                if (typeof opt === 'string') {
+                                  opts.push({ value: opt, label: tr(opt) || opt });
+                                } else if (opt && typeof opt === 'object' && opt.value != null) {
+                                  var oVal = String(opt.value);
+                                  var oLabel = typeof opt.label === 'string' && opt.label.trim() ? opt.label.trim() : oVal;
+                                  opts.push({ value: oVal, label: tr(oLabel) || oLabel });
+                                }
+                              }
+                            }
                             userVariables.push({
                               key: uv.key.trim(),
-                              name: typeof uv.name === 'string' && uv.name.trim() ? uv.name.trim() : uv.key.trim(),
-                              hint: typeof uv.hint === 'string' ? uv.hint : null,
-                              secret: !!uv.secret
+                              name: tr(rawName) || rawName,
+                              hint: tr(uv.hint),
+                              secret: !!uv.secret,
+                              type: typeof uv.type === 'string' ? uv.type : null,
+                              options: opts,
+                              helpUrl: typeof uv.helpUrl === 'string' ? uv.helpUrl : (typeof uv.link === 'string' ? uv.link : null)
                             });
                           }
                         }
@@ -459,27 +607,61 @@ class QuickJsScriptExecutor(
                           allowDownload: typeof p.requestPolicy.allowDownload === 'boolean' ? p.requestPolicy.allowDownload : null
                         };
                       }
+                      var networkPolicy = null;
+                      if (p.networkPolicy && typeof p.networkPolicy === 'object') {
+                        networkPolicy = {
+                          allowedHosts: Array.isArray(p.networkPolicy.allowedHosts) ? p.networkPolicy.allowedHosts.map(String) : [],
+                          allowPrivateNetwork: typeof p.networkPolicy.allowPrivateNetwork === 'boolean' ? p.networkPolicy.allowPrivateNetwork : false
+                        };
+                      }
+                      var requestHeaders = [];
+                      if (Array.isArray(p.requestHeaders)) {
+                        for (var r = 0; r < p.requestHeaders.length; r++) {
+                          var rule = p.requestHeaders[r];
+                          if (!rule || typeof rule !== 'object') continue;
+                          var rHeaders = {};
+                          if (rule.headers && typeof rule.headers === 'object') {
+                            var hk = Object.keys(rule.headers);
+                            for (var hi = 0; hi < hk.length; hi++) {
+                              var hv = rule.headers[hk[hi]];
+                              if (hv !== undefined && hv !== null) rHeaders[String(hk[hi])] = String(hv);
+                            }
+                          }
+                          requestHeaders.push({
+                            hosts: Array.isArray(rule.hosts) ? rule.hosts.map(String) : [],
+                            kinds: Array.isArray(rule.kinds) ? rule.kinds.map(String) : [],
+                            headers: rHeaders
+                          });
+                        }
+                      }
+                      var minHostVersion = typeof p.minHostVersion === 'string' ? p.minHostVersion
+                        : (typeof p.minAppVersion === 'string' ? p.minAppVersion : null);
+                      var i18nLocales = p.i18n && typeof p.i18n === 'object' ? Object.keys(p.i18n) : [];
                       return {
                         format: 'MUSICFREE',
                         platform: typeof p.platform === 'string' ? p.platform : null,
                         author: typeof p.author === 'string' ? p.author : null,
                         version: typeof p.version === 'string' ? p.version : (typeof p.appVersion === 'string' ? p.appVersion : null),
-                        description: typeof p.description === 'string' ? p.description : (typeof p.hint === 'string' ? p.hint : null),
+                        description: typeof p.description === 'string' ? tr(p.description) : (typeof p.hint === 'string' ? tr(p.hint) : null),
                         srcUrl: typeof p.srcUrl === 'string' ? p.srcUrl : null,
                         cacheControl: typeof p.cacheControl === 'string' ? p.cacheControl : null,
                         audioByteCachePolicy: typeof p.audioByteCachePolicy === 'string' ? p.audioByteCachePolicy : null,
+                        minHostVersion: minHostVersion,
                         supportedSearchType: Array.isArray(p.supportedSearchType) ? p.supportedSearchType.map(String) : [],
                         methods: methods,
                         userVariables: userVariables,
                         webAuth: webAuth,
                         qrAuth: qrAuth,
-                        requestPolicy: requestPolicy
+                        requestPolicy: requestPolicy,
+                        networkPolicy: networkPolicy,
+                        requestHeaders: requestHeaders,
+                        i18nLocales: i18nLocales
                       };
                     })
                     .then(function(res) {
-                      __hostResolveResult(JSON.stringify(res));
+                      __hostResolveResult(JSON.stringify(res), null);
                     }, function(err) {
-                      __hostRejectResult(err && err.message ? String(err.message) : String(err));
+                      __hostRejectResult(err && err.message ? String(err.message) : String(err), '', null);
                     });
                 })();
             """.trimIndent()
@@ -489,16 +671,17 @@ class QuickJsScriptExecutor(
                 val argsJsonLit = json.encodeToString(request.argsJson)
                 """
                 (function() {
-                  var __code = $encodedScript;
                   var __methodPath = $methodPathJson;
                   var __args = JSON.parse($argsJsonLit);
                   Promise.resolve()
                     .then(async function() {
                       var module = { exports: {} };
                       var exports = module.exports;
-                      var fn = new Function('module', 'exports', 'require', 'env', 'process', 'Buffer', 'URL', 'URLSearchParams', 'lx', 'console', __code);
-                      fn(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
+                      globalThis.__pluginEntry(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
                       var plugin = module.exports && module.exports.default ? module.exports.default : module.exports;
+                      if (plugin && plugin.i18n && typeof plugin.i18n === 'object') {
+                        globalThis.__setI18nCatalog(plugin.i18n);
+                      }
                       var parts = __methodPath.split('.');
                       var owner = plugin;
                       var target = plugin;
@@ -512,11 +695,11 @@ class QuickJsScriptExecutor(
                       return await target.apply(owner, Array.isArray(__args) ? __args : []);
                     })
                     .then(function(res) {
-                      __hostResolveResult(JSON.stringify(res === undefined ? null : res));
+                      __hostResolveResult(JSON.stringify(res === undefined ? null : res), globalThis.__drainStoragePatch());
                     }, function(err) {
                       var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
                       var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
-                      __hostRejectResult(msg, code);
+                      __hostRejectResult(msg, code, globalThis.__drainStoragePatch());
                     });
                 })();
                 """.trimIndent()
@@ -528,7 +711,6 @@ class QuickJsScriptExecutor(
                 val infoJsonLit = json.encodeToString(request.lxInfoJson ?: "{}")
                 """
                 (function() {
-                  var __code = $encodedScript;
                   var __source = $sourceKeyJson;
                   var __action = $actionJson;
                   var __info = JSON.parse($infoJsonLit);
@@ -536,17 +718,16 @@ class QuickJsScriptExecutor(
                     .then(async function() {
                       var module = { exports: {} };
                       var exports = module.exports;
-                      var fn = new Function('module', 'exports', 'require', 'env', 'process', 'Buffer', 'URL', 'URLSearchParams', 'lx', 'console', __code);
-                      fn(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
+                      globalThis.__pluginEntry(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
                       await Promise.resolve();
                       return await globalThis.__invokeLxRequest(__source, __action, __info);
                     })
                     .then(function(res) {
-                      __hostResolveResult(JSON.stringify(res === undefined ? null : res));
+                      __hostResolveResult(JSON.stringify(res === undefined ? null : res), globalThis.__drainStoragePatch());
                     }, function(err) {
                       var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
                       var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
-                      __hostRejectResult(msg, code);
+                      __hostRejectResult(msg, code, globalThis.__drainStoragePatch());
                     });
                 })();
                 """.trimIndent()
@@ -557,6 +738,7 @@ class QuickJsScriptExecutor(
     private companion object {
         const val WATCHDOG_POLL_MS: Long = 50L
         const val WORKER_OS_STACK_BYTES: Long = 2L * 1024L * 1024L
+        const val DEFAULT_BYTECODE_CACHE_CAPACITY: Int = 8
 
         @Volatile
         private var cachedBootstrap: String? = null
@@ -569,6 +751,11 @@ class QuickJsScriptExecutor(
             val text = stream.bufferedReader(Charsets.UTF_8).use { it.readText() }
             cachedBootstrap = text
             return text
+        }
+
+        fun sha256Hex(text: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
         }
     }
 }

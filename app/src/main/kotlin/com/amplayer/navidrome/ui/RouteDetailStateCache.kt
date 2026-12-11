@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +28,12 @@ data class RouteScopedDetailState<Summary, Detail>(
     val detail: Detail? = null,
     val isLoading: Boolean = false,
     val errorMessage: String? = null,
+    val errorRemediation: PluginErrorRemediation? = null,
+)
+
+private data class RouteDetailErrorEntry(
+    val message: String,
+    val remediation: PluginErrorRemediation? = null,
 )
 
 /**
@@ -39,7 +46,7 @@ internal class RouteDetailStateCache<Summary, Detail>(
     private val summaries = MutableStateFlow<Map<DetailRouteKey, Summary>>(emptyMap())
     private val details = MutableStateFlow<Map<DetailRouteKey, Detail>>(emptyMap())
     private val loadingGenerations = MutableStateFlow<Map<DetailRouteKey, Long>>(emptyMap())
-    private val errors = MutableStateFlow<Map<DetailRouteKey, String>>(emptyMap())
+    private val errors = MutableStateFlow<Map<DetailRouteKey, RouteDetailErrorEntry>>(emptyMap())
 
     private val flowLock = Any()
     private val observedFlows =
@@ -103,8 +110,14 @@ internal class RouteDetailStateCache<Summary, Detail>(
         }
     }
 
-    fun markError(key: DetailRouteKey, message: String) {
-        errors.update { current -> putBounded(current, key, message, maxEntries) }
+    fun markError(
+        key: DetailRouteKey,
+        message: String,
+        remediation: PluginErrorRemediation? = null,
+    ) {
+        errors.update { current ->
+            putBounded(current, key, RouteDetailErrorEntry(message, remediation), maxEntries)
+        }
     }
 
     fun clearError(key: DetailRouteKey) {
@@ -127,7 +140,8 @@ internal class RouteDetailStateCache<Summary, Detail>(
             summary = summary,
             detail = detail,
             isLoading = loading,
-            errorMessage = error,
+            errorMessage = error?.message,
+            errorRemediation = error?.remediation,
         )
     }
 
@@ -163,7 +177,8 @@ internal class RouteDetailStateCache<Summary, Detail>(
                 summary = summary ?: detail?.let(extractSummary),
                 detail = detail,
                 isLoading = loading,
-                errorMessage = error,
+                errorMessage = error?.message,
+                errorRemediation = error?.remediation,
             )
         }
             .distinctUntilChanged()

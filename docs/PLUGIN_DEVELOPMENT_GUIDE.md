@@ -3,7 +3,8 @@
 > [!IMPORTANT]
 > **项目定位与净室免责声明**
 > - **WeiloX 仅作为纯开源播放器宿主，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
-> - 本指南面向社区插件开发者，完整说明 WeiloX 隔离插件运行时的契约规范、沙箱限制、内置依赖垫片（Shims）、三态账号认证协议与调试排查清单。
+> - 本指南面向社区插件开发者，完整说明 WeiloX `v2.0.32` 隔离插件运行时的契约规范、安全沙箱与网络策略、内置依赖垫片（含 `fetch` / `AbortController` / `env.storage` / `i18n`）、三态账号认证协议与本地校验工具链。
+> - **官方净室 SDK**：TypeScript / JSDoc 类型定义见 [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)，全能力零网络可运行模板见 [`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 > - 文档中所有域名、端点与示例脚本均采用虚构占位地址（如 `https://api.example.com`），不指向任何真实在线音乐平台。开发者与用户应自行确保所编写或导入的脚本符合适用法律法规与相关服务条款。
 
 ---
@@ -41,7 +42,7 @@ flowchart LR
 | 约束维度 | 默认限额 / 策略 | 超限或违规行为 |
 | :--- | :--- | :--- |
 | **进程隔离** | Android `isolatedProcess="true"`（独立进程 `:source_sandbox`，`exported="false"`） | 内核级剥离网络、存储与跨应用权限；所有 HTTP 必须经宿主代理 |
-| **JS 引擎** | QuickJS（ES2020+，支持 `async/await`、`Promise`、`BigInt`、`Uint8Array`） | 每次调用均为独立纯净 VM，**模块级内存变量不会跨次调用保留** |
+| **JS 引擎与字节码缓存** | QuickJS（ES2020+，支持 `async/await`、`Promise`、`BigInt`、`Uint8Array`）；进程内按 SHA-256 缓存 `sandbox_bootstrap.js` 与最多 **8 份**插件源码的预编译字节码（LRU） | 每次调用仍创建独立纯净 VM 执行预编译字节码，**既消除重复词法/语法解析开销，又保证零跨次全局状态泄漏**；需跨调用持久化请使用 `env.storage` |
 | **单次 JS 同步执行看门狗** | **3,000 ms（3 秒）**（不含等待宿主 HTTP I/O 或 `setTimeout` 的挂起时间） | 立即取消在途请求、强制 `Process.killProcess` 终止沙箱进程并抛出 `WATCHDOG_SINGLE_CALL_TIMEOUT` |
 | **单次调用总墙钟超时** | **20,000 ms（20 秒）**（含多跳串行/并行 HTTP 请求，宿主另附 1.5 秒宽限） | 取消全部在途请求、终止沙箱进程并抛出 `WATCHDOG_TOTAL_TIMEOUT`；下次调用自动重连新沙箱进程 |
 | **JS 堆内存上限** | **32 MiB** | 抛出 `JS_OUT_OF_MEMORY` |
@@ -54,22 +55,24 @@ flowchart LR
 
 - **插件脚本 HTTP 代理（`OkHttpPluginHttpProxy`）**：
   - 使用独立 OkHttp 连接池（总并发上限 `32`，单主机上限 `8`，连接保活 3 分钟），**与 Navidrome / OpenSubsonic 的 4 并发预算和 TOFU TLS 指纹钉扎完全隔离**；同时按插件独立执行 `PluginRequestPolicy` 并发信号量（默认 **3 并发**，钳位 `1..8`）、最小发包间隔（`0..5000 ms`）与 HTTP `429` `Retry-After` 冷却退避（上限 `10,000 ms`，详见第 5 节）。
-  - 仅放行 `http://` 与 `https://` 协议，阻断 `file://`、`content://` 等非 HTTP Scheme。
+  - **强制网络白名单、逐跳重定向校验与 SSRF 防护（`networkPolicy`）**：仅放行 `http://` 与 `https://` 协议；对**首跳请求及每一跳 `301/302/303/307/308` 重定向目标主机**执行 `HostAllowlistMatcher` 校验（精确主机或 `*.domain`）与 DNS 解析后私网检测，默认拦截回环/私网/链路本地/RFC 6598 CGNAT/保留地址（`127.0.0.0/8`、`::1`、`10.0.0.0/8`、`172.16.0.0/12`、`192.168.0.0/16`、`169.254.0.0/16`、`fc00::/7`、`fe80::/10` 等），除非脚本显式声明 `allowPrivateNetwork: true` 并经用户确认（对公网域名的 TUN Fake-IP `198.18.0.0/15` DNS 解析结果兼容放行，直接访问字面量 IP 仍保持拦截）。跨主机/跨端口或 HTTPS 降级重定向时自动剥离 `Cookie`、`Authorization` 与 `Proxy-Authorization`。
   - 单次请求超时钳位在 **`500 ms – 15,000 ms`**（默认 `10,000 ms`，OkHttp 总 `callTimeout` 额外加 `2,000 ms`）；单次响应体上限 **`8 MiB`**。
   - `Content-Length`、`Host`、`Accept-Encoding` 由 OkHttp 自动安全托管（自动处理 gzip 解压）；未指定 `User-Agent` 时注入标准移动浏览器 UA。
   - **Cookie 自动合并、匿名隔离与域卫生**：每个插件独享独立的 RFC-6265 加密 `CookieJar`；服务端返回的 `Set-Cookie` 自动落盘，同时在响应 `headers['set-cookie']` 以数组返回。
-  - **常规请求**：若脚本显式传入非空 `Cookie` 请求头，宿主默认将其与持久化 `CookieJar` 合并（**显式请求头同名字段优先**）；若同时传入 `X-WeiloX-Replace-Cookie: "true"`（发出前由宿主剥离）或设置 `withCredentials: false`，则仅发送显式 `Cookie` 头而不合并旧 Cookie。
-  - **匿名请求隔离（如扫码接口）**：在 `axios` 或 `lx.request` 中设置 `withCredentials: false` 或显式传空 `headers: { Cookie: "" }` 时，宿主置 `sendCookies = false`，**不附带任何 `CookieJar` 中的历史 Cookie**，且默认不将响应 `Set-Cookie` 自动写入 `CookieJar`（可用 `saveResponseCookies: true` 显式开启），避免过期凭据污染匿名接口。
+  - **常规请求**：若脚本显式传入非空 `Cookie` 请求头，宿主默认将其与持久化 `CookieJar` 合并（**显式请求头同名字段优先**）；若同时传入 `X-WeiloX-Replace-Cookie: "true"`（发出前由宿主剥离）或设置 `withCredentials: false` / `credentials: "omit"`，则仅发送显式 `Cookie` 头而不合并旧 Cookie。
+  - **匿名请求隔离（如扫码接口）**：在 `axios`、`fetch` 或 `lx.request` 中设置 `withCredentials: false` / `credentials: "omit"` 或显式传空 `headers: { Cookie: "" }` 时，宿主置 `sendCookies = false`，**不附带任何 `CookieJar` 中的历史 Cookie**，且默认不将响应 `Set-Cookie` 自动写入 `CookieJar`（可用 `saveResponseCookies: true` / `credentials: "include"` 显式开启），避免过期凭据污染匿名接口。
   - **去重与父域收敛**：`PluginEncryptedCookieJar` 在出站时按 Cookie 名称去重（优先级：`hostOnly` > 更长域名 > 更长路径 > 最新写入时间），导入时自动折叠被父域覆盖的冗余子域记录，杜绝重复发送同名 Cookie。
-- **媒体流与封面独立连接池（`@PluginOkHttpClient`）与规范化封面缓存**：
-  - 播放音频流、离线下载与加载封面图均走独立 `@PluginOkHttpClient`（系统标准 TLS，超时 15s / 25s / 30s，原样透传插件返回的 `Referer`、`User-Agent`、`Cookie` 等自定义头）。
-  - **规范化插件封面缓存（Normalized Plugin Cover Caching）**：针对 `plugin:*` 封面 URL，`CoverArtworkCache` 在生成磁盘缓存键时会对无签名的纯尺寸变体自动归一化（如 `http://` 统一为 `https://`，并在**不含**鉴权/签名参数如 `token`/`sig`/`sign`/`expires`/`auth`/`key`/`policy` 时剥离常见纯缩放参数如 `param`/`imageView`/`thumbnail`/`w`/`h`/`size`），使搜索、主页、歌单、详情页及切源后的同一张封面稳定命中同一份磁盘缓存；封面占用按 `ServerId` 计入分源缓存明细，支持单源清理而不影响其他音源。
+- **媒体流与封面独立连接池（`@PluginOkHttpClient`）、声明式头注入与 `{size}` 封面模板**：
+  - 播放音频流、离线下载与加载封面图均走独立 `@PluginOkHttpClient`（系统标准 TLS，超时 15s / 25s / 30s，原样透传插件返回与声明式匹配的请求头，并在跨主机/跨端口/HTTPS 降级重定向时自动剥离 `Cookie`、`Authorization`、`Proxy-Authorization` 防凭据外泄）。
+  - **声明式 `requestHeaders` 与 `{size}` 封面缩放**：插件声明的 `requestHeaders`（按 `hosts` + `kinds: ["image" | "audio"]` 匹配，支持 `{var:<key>}` 与 `{storage:<key>}` 惰性占位符）会自动注入到封面抓取与音频流请求（音频流显式返回的 `headers` 优先级高于声明式默认头）；封面 URL 中的 `{size}` / `%7Bsize%7D` 占位符由宿主按渲染档位自动替换（钳位 `64..4096`，缺省 `640`）。
+  - **规范化插件封面缓存（Normalized Plugin Cover Caching）**：针对 `plugin:*` 封面 URL，`CoverArtworkCache` 与 `PluginCoverKeyNormalizer` 会严格隔离不同尺寸档位与原图档（`sizePx == null`），同时对同档位无签名的纯缩放变体归一化命中磁盘缓存；封面占用按 `ServerId` 计入分源缓存明细，支持单源清理而不影响其他音源。
 
 ### 1.3 加密存储、SWR 磁盘快照、隐私隔离与 Backup v5 规则
 
 - **本地目录与加密**：所有插件数据位于 `context.noBackupFilesDir/weilox_plugins/`（系统级排除 Android Auto Backup 与云端自动备份）。
-  - `registry.json`（v3，旧版升级时自动静默重检以解锁 `supportsStreamCache` 并 100% 保留已加密凭据）与 `scripts/<pluginId>.js` 仅存放脚本与公开元数据，**绝不包含任何凭据**。
-  - `secrets/<pluginId>/cookies.enc`、`user_variables.enc`、`auth_state.enc` 均通过 **Android Keystore AES-256-GCM**（随机 IV、128-bit 认证标签）原子落盘加密。
+  - `registry.json`（**v4**，旧版启动升级时自动静默重检以刷新新能力、网络策略与请求头声明并 100% 保留已加密凭据，同时记录远端更新探测的 `etag` / `lastModified` / `lastUpdateCheckMs` / `availableUpdateVersion`）与 `scripts/<pluginId>.js` 仅存放脚本与公开元数据，**绝不包含任何凭据**。
+  - `secrets/<pluginId>/cookies.enc`、`user_variables.enc`、`auth_state.enc` 与 **`kv_storage.enc`**（`env.storage` 加密 KV 存储）均通过 **Android Keystore AES-256-GCM**（随机 IV、128-bit 认证标签）原子落盘加密。
+  - **加密 `env.storage` 零额外 IPC 往返与硬配额**：单插件硬限额为**总容量 ≤ `256 KiB`**、**单键 ≤ `64 KiB`**、**最多 `128` 键**（键名 ≤ `256` 字符）；调用前随请求携带只读快照，沙箱内同步读写，调用结束时将脏变更补丁随返回结果一次性原子落盘。**绝不进入 Backup v5**，卸载插件时彻底删除。
 - **按 `(pluginId, accountScopeKey)` 隔离的轻量 SWR 磁盘快照（`PluginSnapshotCacheStore`）**：
   - 存放于 `context.cacheDir/plugin_snapshots/<pluginId>/<sha256(loggedIn+accountId)>/`，**严格隔离于 Room 数据库、`noBackupFilesDir` 与 Backup 备份之外**，落盘前自动剥离任何敏感凭据与原始流 URL 字段。
   - 持久化主页货架、官方每日推荐曲目（遵循本地 04:00 跨日边界）、用户歌单、收藏专辑 / 关注艺人 / 喜欢单曲首页、喜欢歌曲 ID 集合，以及最多 24 条去重后的「最近播放的专辑与歌单」。切换回插件源时可首帧即时呈现，同时遵循用户设置的缓存刷新策略在后台静默 SWR 刷新。
@@ -91,12 +94,16 @@ WeiloX 兼容 MusicFree 风格的 CommonJS 插件导出格式（支持 `module.e
 | `author` | `string` | 否 | 作者名称，展示在导入预览与插件详情页 |
 | `version` | `string` | 否 | 版本号（未提供时回退读取 `appVersion`） |
 | `description` | `string` | 否 | 插件简介（未提供时回退读取 `hint`） |
-| `srcUrl` | `string` | 否 | 远端脚本直链；若提供（或通过 URL 导入），插件详情页将展示「从 URL 更新脚本」入口 |
+| `srcUrl` | `string` | 否 | 远端脚本直链；若提供（或通过 URL 导入），将参与 24 小时节流自动检查更新，并在插件详情页展示「检查更新 / 从 URL 更新脚本」入口 |
+| `minHostVersion` | `string` | 否 | 最低兼容 WeiloX 宿主版本（SemVer，如 `"2.0.32"`，兼容别名 `minAppVersion`）；宿主版本不足时安装预检将拒绝并返回明确升级提示（`UNSUPPORTED`） |
 | `cacheControl` | `string` | 否 | 仅控制**短时效流 URL 的内存复用策略**（设为 `"no-store"` 表示不跨次复用临时签名 URL，超时或 403/410 即重新解析），**与音频字节磁盘缓存解耦，不再阻止完整曲目进入 `SimpleCache`** |
 | `audioByteCachePolicy` | `string` | 否 | 控制**完整非试听音频字节的 Media3 `SimpleCache` 磁盘缓存策略**：`"allow"`（**默认**）或 `"no-store"`（兼容 `"no_store"`）。默认 `"allow"` 时宿主派生 `supportsStreamCache = true`，跨音源切回可 0 网络直击缓存；设为 `"no-store"` 或单曲 `isPreview: true` 时强制绕过 `SimpleCache` |
+| `networkPolicy` | `Object` | 否 | 宿主强制执行的出站网络策略（`{ allowedHosts?: string[], allowPrivateNetwork?: boolean }`，详见第 2.7 节） |
+| `requestHeaders` | `Array` | 否 | 声明式媒体请求头规则数组（`[{ hosts, kinds: ["image" \| "audio"], headers }]`，支持 `{var:*}` / `{storage:*}` 占位符，详见第 2.7 节） |
 | `requestPolicy` | `Object` | 否 | 可选请求频率与能力策略（`maxConcurrentRequests`、`minRequestIntervalMs`、`respectRetryAfter`、`allowPreload`、`allowDownload`，详见第 5 节） |
 | `supportedSearchType` | `string[]` | 否 | 声明支持的搜索分类：`"music"`、`"album"`、`"artist"`、`"sheet"`（同时兼容别名 `"song"`/`"track"`、`"singer"`、`"playlist"`）。若未声明但导出了 `search` 方法，默认仅开启 `["music"]` |
-| `userVariables` | `Array` | 否 | 声明原生配置参数表单（详见第 3.1 节） |
+| `i18n` | `Object` | 否 | 内联多语言字典（`{ "zh-CN": {...}, "en": {...} }`），供 `env.t(text, params?)` 及导入预检期自动本地化插件描述、变量标签与登录提示（详见第 2.7 节） |
+| `userVariables` | `Array` | 否 | 声明类型化原生配置参数表单（`text`/`password`/`boolean`/`select` + `helpUrl`，详见第 3.1 节） |
 | `webAuth` | `Object` | 否 | 声明隔离 WebView 网页登录配置（详见第 3.2 节） |
 | `qrAuth` | `Object` | 否 | 声明扫码登录轮询配置与钩子（详见第 3.3 节） |
 
@@ -111,18 +118,18 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 - **回调原样还原**：当宿主后续调用 `getMediaSource`、`getLyric`、`getAlbumInfo`、`getMusicSheetInfo`、`getTopListDetail`、`getArtistWorks` 时，会先将 `sourcePayloadJson` 反序列化为完整 JS 对象传回插件，仅对缺失的标准字段补齐默认值。
 - **推荐做法**：把后续取流/取歌词/分页所需的私有字段（如 `mediaId`、`hash`、`albumMid`、`lxSource`、`signHint` 等）直接附在返回对象上即可，**不要依赖模块级全局变量暂存**。
 
-各实体标准字段映射规则如下（`|` 表示从左到右依次兼容的别名；图片 URL 若以 `//` 开头会自动补全 `https:`）：
+各实体标准字段映射规则如下（`|` 表示从左到右依次兼容的别名；图片 URL 若以 `//` 开头会自动补全 `https:`，且目录封面 URL 支持 `{size}` / `%7Bsize%7D` 像素占位符）：
 
 | 实体 | 必填字段 | 常用可选字段与映射规则 |
 | :--- | :--- | :--- |
-| **曲目 (`MusicItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`artists`（可选数组 `[{ id, name }]`，用于驱动多艺人「前往艺人」选择器）、`album`、`albumId`、`artwork \| coverImg \| picUrl`、`duration`（**数值 `> 36000` 视为毫秒，否则视为秒并乘以 `1000`**）、`trackNumber`、`year`、`qualities \| qualitys`（可选支持音质列表或映射，供宿主零网络提示可用音质） |
-| **专辑 (`AlbumItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`artists`（可选数组 `[{ id, name }]`）、`artwork \| coverImg \| picUrl`、`date`（取前 4 位年份）或 `year`、`worksNum \| songCount` |
-| **艺人 (`ArtistItem`)** | `id`, `name \| title` | `avatar \| artwork \| picUrl`、`worksNum \| albumCount` |
-| **歌单 / 榜单 (`SheetItem`)** | `id`, `title \| name` | `coverImg \| artwork \| picUrl`、`description \| copywriter`、`artist \| createUserName`（创建者）、`worksNum \| songCount`、`isPrivate`（可选布尔，用于自建歌单可见性） |
+| **曲目 (`MusicItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`artists`（可选数组 `[{ id, name }]`，用于驱动多艺人「前往艺人」选择器）、`album`、`albumId`、`artwork \| coverImg \| picUrl`（支持 `{size}` 模板）、`duration`（**数值 `> 36000` 视为毫秒，否则视为秒并乘以 `1000`**）、`trackNumber`、`year`、`qualities \| qualitys`（可选支持音质列表或映射，供宿主零网络提示可用音质） |
+| **专辑 (`AlbumItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`artists`（可选数组 `[{ id, name }]`）、`artwork \| coverImg \| picUrl`（支持 `{size}` 模板）、`date`（取前 4 位年份）或 `year`、`worksNum \| songCount` |
+| **艺人 (`ArtistItem`)** | `id`, `name \| title` | `avatar \| artwork \| picUrl`（支持 `{size}` 模板）、`albumNum \| albumCount \| worksNum`（优先读取专辑数 `albumNum`/`albumCount`，无则回退 `worksNum`） |
+| **歌单 / 榜单 (`SheetItem`)** | `id`, `title \| name` | `coverImg \| artwork \| picUrl`（支持 `{size}` 模板）、`description \| copywriter`、`artist \| createUserName`（创建者）、`worksNum \| songCount`、`isPrivate`（可选布尔，用于自建歌单可见性） |
 
 ### 2.3 基础方法契约清单
 
-导入检查（`INSPECT_PLUGIN`）会自动扫描多达 **31 个**导出方法（以下 14 个基础目录/取流/歌词/认证方法，加上第 2.5、2.6 节的 17 个账号资料库、官方每日推荐、双向写入与音质查询可选钩子）并派生 `SourceCapabilities`。宿主在 `registry.json` 升级（v2 → v3）时会对已安装插件静默重检能力（例如解锁音频字节缓存 `supportsStreamCache`），**无需用户重新导入，且 100% 保留已加密凭据**。
+导入检查（`INSPECT_PLUGIN`）会自动扫描多达 **34 个**导出方法（以下 14 个基础目录/取流/歌词/认证方法，加上第 2.5、2.6 节的 20 个账号资料库、官方每日推荐、双向写入、搜索联想、歌单重命名/排序与音质查询可选钩子）并派生 `SourceCapabilities`。宿主在 `registry.json` 升级（至 v4）时会对已安装插件静默重检能力，**无需用户重新导入，且 100% 保留已加密凭据与 `env.storage`**。
 
 #### 1) `search(query, page, type)`
 - **参数**：`query: string`、`page: number`（从 `1` 开始）、`type: "music" | "album" | "artist" | "sheet"`。
@@ -171,16 +178,34 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
   - **HTTP 403/410 自动单次刷新**：若音频 CDN 在起播、拖动进度或离线下载期间返回 **HTTP `403` 或 `410`**，宿主会自动清空该曲短时效 URL 缓存并以 `forceRefresh = true` **重新调用一次** `getMediaSource`（或已挂载的 LX 增强器）无缝续播/续传。
 
 #### 3) `getLyric(musicItem)`
-- **返回**：`{ rawLrc?, translation?, rawYrc? }`（兼容别名 `lrc`、`tlyric`、`yrc`）。
+- **返回**：`{ lines?, rawYrc?, rawLrc?, translation? }`（兼容别名 `yrc`、`lrc`、`tlyric`）。
 - **解析优先级与 120Hz 逐字渲染**：
   - `PluginLyricsProvider` 以 `priority = 15` 接入 `:core:lyrics`（在 OpenSubsonic `10` 之后、本地内嵌 `20` / AMLL `30` / LRCLIB `40` 之前），仅针对 `plugin:*` 曲目触发。
-  - **逐字 YRC（最高优先）**：当 `rawYrc` 非空时优先走逐字解析器，严格匹配行格式：
+  - **结构化逐字 JSON `lines`（最高优先，零文本往返）**：支持直接返回毫秒级结构化数组，免去手动拼装 YRC 字符串：
+    ```js
+    {
+      lines: [
+        {
+          startMs: 1000,       // 别名 start / time（毫秒）
+          endMs: 4200,         // 别名 end / duration（可省略，默认取末词 endMs）
+          text: "Glass light", // 可省略；为空时自动拼接 words[].text
+          translation: "琉璃微光", // 可选，别名 tlyric；亦可搭配外层 translation LRC 按 ±600ms 合并
+          words: [
+            { startMs: 1000, endMs: 1600, text: "Glass " }, // 别名 start/end/duration/word
+            { startMs: 1600, endMs: 4200, text: "light" }
+          ]
+        }
+      ]
+    }
+    ```
+    `:core:lyrics` 直接将其映射为 `LyricLine` / `LyricWord` 并自动通过 `LyricsInterludeInjector` 注入间奏点，120Hz 渲染零解析开销。
+  - **逐字 YRC（次优先）**：未提供 `lines` 且 `rawYrc` 非空时走逐字 YRC 解析器，严格匹配行格式：
     ```text
     [lineStartMs,lineDurationMs](wordStartMs,wordDurationMs,0)逐(wordStart2,dur2,0)字
     ```
     自动忽略 `{...}` JSON 元信息行，保留末尾空格标志（`isTrailingSpace`），直接驱动 WeiloX 120Hz 零重组逐字渲染与长音节辉光。
-  - **ELRC / LRC / TTML 自动识别**：未提供 `rawYrc` 时，`rawLrc` 交由 `LyricsParserRegistry` 依次支持 TTML、Enhanced LRC（`[mm:ss.xx]<mm:ss.xx>word`，含 `v1:` / `v2:` / `bg:` 多声部前缀）、标准 LRC（含 `[offset:ms]`、多时间戳展开与同时间戳双语合并）、SRT 与纯文本，并由 `LyricsInterludeInjector` 自动注入间奏动画点。
-  - **双语翻译毫秒对齐提示**：单独返回 `translation`（标准 LRC 格式）时，宿主会将其按最邻近时间戳合并至主歌词行，**最大匹配容差为 `±600 ms`**。若使用 `rawYrc` 搭配 `translation`，请确保译文行的时间戳与 `rawYrc` 对应行的 `lineStartMs` 偏差在 `600 ms` 以内，且过滤掉纯空行或制作人员信息行，避免错行吸附。
+  - **ELRC / LRC / TTML 自动识别**：未提供 `lines` 与 `rawYrc` 时，`rawLrc` 交由 `LyricsParserRegistry` 依次支持 TTML、Enhanced LRC（`[mm:ss.xx]<mm:ss.xx>word`，含 `v1:` / `v2:` / `bg:` 多声部前缀）、标准 LRC（含 `[offset:ms]`、多时间戳展开与同时间戳双语合并）、SRT 与纯文本，并由 `LyricsInterludeInjector` 自动注入间奏动画点。
+  - **双语翻译毫秒对齐提示**：单独返回 `translation`（标准 LRC 格式）时，宿主会将其按最邻近时间戳合并至主歌词行，**最大匹配容差为 `±600 ms`**。若使用 `lines`（行内未填 `translation`）或 `rawYrc` 搭配外层 `translation`，请确保译文行的时间戳与对应行 `startMs` 偏差在 `600 ms` 以内，且过滤掉纯空行或制作人员信息行，避免错行吸附。
 
 #### 4) 详情、榜单、推荐与链接导入方法
 
@@ -188,7 +213,7 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 | :--- | :--- | :--- |
 | `getAlbumInfo(albumItem, page)` | `{ isEnd?, albumItem?, musicList? \| data? }` | 专辑详情与分页曲目；返回 `albumItem` 可补充完整封面、年份与简介 |
 | `getMusicSheetInfo(sheetItem, page)` | `{ isEnd?, sheetItem?, musicList? \| data? }` | 歌单详情与分页曲目；返回 `sheetItem` 可更新歌单描述与曲目数 |
-| `getArtistWorks(artistItem, page, type)` | `{ isEnd?, data: Array }` | `type` 为 `"music"` 或 `"album"`；打开艺人详情页时，宿主会分别请求 `page=1` 的 `"music"` 与 `"album"` |
+| `getArtistWorks(artistItem, page, type)` | `{ isEnd?, data: Array }` | `type` 为 `"music"` 或 `"album"`，**支持全量多页分页（`page = 1, 2, 3...`）**。打开艺人详情页时宿主先请求第 1 页 `"music"` 与 `"album"`；当返回 `isEnd: false` 且 `data` 非空时，WeiloX 会在滚动接近专辑列表底部自动翻页加载并展示「加载更多专辑」兜底入口，直至 `isEnd: true`（或返回空页）。**务必准确计算 `isEnd` 并避免跨页重复 `id`**，以确保多产艺人的全部专辑完整呈现 |
 | `getTopLists()` | `Array<{ title: string, data: SheetItem[] }>` | 排行榜分组列表，每组下为榜单歌单条目 |
 | `getTopListDetail(topListItem, page)` | `{ isEnd?, topListItem?, musicList? \| data? }` | 榜单曲目详情；打开来自 `getTopLists` 的歌单时优先调用此方法，失败时自动回退至 `getMusicSheetInfo` |
 | `getRecommendSheetTags()` | `{ pinned?: Tag[], data?: Array<{ title: string, data: Tag[] }> }` | 推荐歌单分类目录，`Tag` 结构为 `{ id: string, title: string }` |
@@ -242,11 +267,14 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 | `deletePlaylist(sheetItem)` | `SheetItem`（含 `sourcePayloadJson`） | `boolean` 或 `{ ok?: boolean, message?: string }`；返回 `false` 或 `ok === false` 视为失败 | `supportsPlaylistDelete` |
 | `addSongsToPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }`；对应「添加到歌单」在线歌单写入 | `supportsPlaylistEditTracks` |
 | `removeSongsFromPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }`；对应自建歌单详情页左滑移除与菜单移除 | `supportsPlaylistEditTracks` |
+| `renamePlaylist(sheetItem, newTitle)` | `(SheetItem, string)` | `boolean`、`SheetItem` 或 `{ ok?: boolean, playlist \| sheetItem?: SheetItem, message?: string }`；对应自建歌单详情页「重命名歌单」 | `supportsPlaylistRename` |
+| `reorderPlaylistTracks(sheetItem, fromIndex, toIndex)` | `(SheetItem, number, number)` | `boolean` 或 `{ ok?: boolean, message?: string }`（0-based 索引）；对应自建歌单曲目顺序调整 | `supportsPlaylistReorder` |
+| `getSearchSuggestions(query)` | `string` | `string[]` 或 `{ data \| suggestions \| items: Array<string \| { keyword \| text \| title \| name }> }`（最多取 20 条去重）；驱动搜索页输入期防抖联想建议 | `supportsSearchSuggestions` |
 | `getAvailableQualities(musicItem)` | `MusicItem` | `string[]`（如 `["hires","lossless","high","standard"]`）、`{ qualities \| data: string[] }` 或键值对象 `{ hires: {...}, lossless: {...} }`；未导出或返回空时，宿主自动零网络读取 `musicItem.qualities` / `musicItem.qualitys` | `supportsQualityCatalog` |
 
 #### 标准结构化错误码（`PluginErrorCode`）
 
-在任何插件方法中遇到登录过期、未登录、限流或资源不可用等场景时，推荐抛出带 `code` 字符串属性的 `Error` 或普通对象，宿主沙箱会将其结构化映射为 `PluginSourceException(code, message)`，便于 UI 展示精准提示（如一键唤起重新登录）而非原始堆栈文本：
+在任何插件方法中遇到登录过期、未登录、缺少必填配置、限流或资源不可用等场景时，推荐抛出带 `code` 字符串属性的 `Error` 或普通对象，宿主沙箱会将其结构化映射为 `PluginSourceException(code, message)`，便于 UI 展示精准引导操作而非原始堆栈文本：
 
 ```js
 function createPluginError(code, message) {
@@ -255,23 +283,85 @@ function createPluginError(code, message) {
   return err;
 }
 
-// 示例：上游返回未登录或会话过期
+// 示例：上游返回未登录、会话过期或缺少必填参数
 if (data.code === 401) {
   throw createPluginError("AUTH_EXPIRED", "登录态已过期，请重新登录");
 }
+if (!env.getUserVariables().apiToken) {
+  throw createPluginError("SETUP_REQUIRED", "请先在插件参数中填写 API Token");
+}
 ```
 
-| 标准 `code`（大小写不敏感，`-` 自动归一化为 `_`） | 语义说明与宿主建议用法 |
+| 标准 `code`（大小写不敏感，`-` 自动归一化为 `_`） | 语义说明与宿主 UI 联动动作 |
 | :--- | :--- |
-| `"AUTH_REQUIRED"` | 接口需要登录但当前无账号会话（例如未登录调用日推或用户资料库） |
-| `"AUTH_EXPIRED"` | 既有 Cookie / Token 已失效，需提示用户重新登录并刷新会话 |
+| `"AUTH_REQUIRED"` | 接口需要登录但当前无账号会话；UI 展示「前往登录」主按钮直拉 `PluginAuthSheet` 登录标签 |
+| `"AUTH_EXPIRED"` | 既有 Cookie / Token 已失效；UI 展示「前往登录」主按钮引导重新登录并刷新会话 |
+| `"SETUP_REQUIRED"` | 插件缺少必填配置参数（兼容别名 `ERR_SETUP`、`SETUP`、`CONFIG_REQUIRED`、`SETTINGS_REQUIRED`）；UI 展示「配置插件参数」按钮直拉 `PluginAuthSheet` 参数标签 |
 | `"RATE_LIMITED"` | 触发上游风控或频控（HTTP 429 / 业务限流码） |
 | `"UNAVAILABLE"` | 目标资源版权下架、地区不可用或需要更高权限 |
-| `"UNSUPPORTED"` | 该插件或账号类型不支持当前操作 |
-| `"NETWORK"` | 上游网络不可达或连接异常 |
+| `"UNSUPPORTED"` | 该插件、账号类型或宿主版本（如不满足 `minHostVersion`）不支持当前操作 |
+| `"NETWORK"` | 上游网络不可达、被 `networkPolicy`/SSRF 拦截或连接异常 |
 | `"TIMEOUT"` | 上游接口响应超时 |
 | `"INVALID_RESPONSE"` | 上游返回了非预期结构、空数据或解包失败 |
 | `"SCRIPT_ERROR"` | 插件脚本内部逻辑异常 |
+
+### 2.7 安全网络策略（`networkPolicy`）、声明式请求头（`requestHeaders`）与内联多语言（`i18n`）
+
+#### 1) 强制网络白名单与 SSRF 防护（`networkPolicy`）
+
+```js
+networkPolicy: {
+  allowedHosts: ["api.example.com", "*.cdn.example.com", "img.example.com"],
+  allowPrivateNetwork: false // 默认 false：拦截回环/局域网/链路本地/CGNAT 地址及 DNS 重绑定
+}
+```
+
+- **逐跳校验**：`OkHttpPluginHttpProxy` 在首跳与每一跳 `301/302/303/307/308` 重定向均按 `HostAllowlistMatcher` 校验目标主机（支持精确主机与 `*.domain` 子域通配；`*.example.com` 仅匹配子域而不匹配 `example.com` 本身或 `evil-example.com`）。未声明 `allowedHosts` 时以旧版公网兼容模式运行，但仍默认强制拦截内网/回环地址（SSRF 防护）。
+- **更新增权确认**：通过 URL 更新脚本时，宿主对比前后 `declaredDomains` 与 `networkPolicy`；若新增了域名、将白名单放宽至 `*` 或将 `allowPrivateNetwork` 从 `false` 放宽为 `true`，宿主会暂停静默更新并在确认弹窗高亮展示新增权限，经用户手动确认后再落盘。
+
+#### 2) 声明式媒体请求头（`requestHeaders`）与 `{size}` 封面模板
+
+```js
+requestHeaders: [
+  {
+    hosts: ["img.example.com"],
+    kinds: ["image"],
+    headers: { Referer: "https://api.example.com/" }
+  },
+  {
+    hosts: ["cdn.example.com", "*.cdn.example.com"],
+    kinds: ["audio"],
+    headers: {
+      Referer: "https://api.example.com/",
+      Authorization: "Bearer {var:apiToken}",
+      "X-Device-Id": "{storage:deviceId}"
+    }
+  }
+]
+```
+
+- **加载期安全校验**：禁止使用裸 `*` 通配主机、禁止设置 `Host`/`Content-Length`/`Transfer-Encoding`/`Connection`/`Upgrade`/`TE`/`Trailer`/`Proxy-Connection` 与包含 CR/LF/NUL 的头值，且规则主机必须落在插件的 `networkPolicy` 或声明域名范围内。
+- **动态占位符惰性求值**：支持 `{var:<key>}`（读取加密 `userVariables`）与 `{storage:<key>}`（读取加密 `env.storage`）；占位符为空（如尚未登录）时宿主自动省略该请求头，绝不把凭据拼进 URL；音频流 `getMediaSource` 返回的显式 `headers` 优先级高于声明式规则；跨主机重定向自动剥离 `Cookie`/`Authorization`/`Proxy-Authorization`。
+- **`{size}` 封面按需缩放**：在曲目/专辑/艺人/歌单的封面 URL 中嵌入 `{size}` 或 `%7Bsize%7D`（例如 `https://img.example.com/cover.jpg?w={size}&h={size}`），宿主会按渲染档位替换为规范像素值（`64..4096`，缺省 `640`），减少列表缩略图流量与解码内存（注意：登录态 `account.avatarUrl` 由表单直接加载，建议使用具体尺寸如 `240`）。
+
+#### 3) 内联多语言（`i18n` + `env.language` / `env.t`）
+
+```js
+i18n: {
+  "zh-CN": {
+    "plugin.desc": "示例多语言插件",
+    "var.region.name": "线路区域",
+    "daily.sub": "当前语言：{lang}"
+  },
+  en: {
+    "plugin.desc": "Example multilingual plugin",
+    "var.region.name": "Region",
+    "daily.sub": "Locale: {lang}"
+  }
+}
+```
+
+- 宿主在导入预检与调用期注入规范化设备语言标签 `env.language`（`"zh-CN"` / `"zh-TW"` / `"en"` 等，支持精确匹配与主语言前缀回退），并自动翻译顶层 `description`/`hint`、`webAuth.hint`、`qrAuth.hint` 及 `userVariables` 的 `name`/`hint`/`options[].label`；脚本运行期可调用 `env.t(text, params?)` 完成动态文案翻译与 `{param}` 插值。
 
 ---
 
@@ -279,18 +369,40 @@ if (data.code === 401) {
 
 只要插件声明了 `qrAuth`、`webAuth`、`userVariables` 任意一种认证形态（或导出 `getAuthStatus`），WeiloX 会在「插件管理 → 账号与登录」中自动渲染 100% 原生 Mochi Compose 登录表单，按声明动态展示最多三个分段标签：**扫码登录 · 网页登录 · 参数 / 凭据**。
 
-### 3.1 形态一：`userVariables`（原生参数与凭据表单）
+### 3.1 形态一：`userVariables`（类型化原生参数与凭据表单）
 
 ```js
 userVariables: [
-  { key: "apiToken", name: "API Token", hint: "在示例服务设置页生成", secret: true },
-  { key: "cookie", name: "手动 Cookie", hint: "可选，粘贴完整 Cookie 字符串", secret: true },
-  { key: "region", name: "线路区域", hint: "例如 default / global", secret: false }
+  {
+    key: "apiToken",
+    name: "API Token",
+    hint: "在示例服务设置页生成",
+    type: "password",                           // "text" | "password" | "boolean" | "select"
+    secret: true,
+    helpUrl: "https://docs.example.com/tokens"  // 仅放行 https:// 帮助外链（兼容别名 link）
+  },
+  {
+    key: "region",
+    name: "线路区域",
+    hint: "选择首选接入节点",
+    type: "select",
+    options: [
+      { value: "global", label: "全球默认" },
+      { value: "east", label: "东亚节点" }
+    ]
+  },
+  {
+    key: "skipPreview",
+    name: "跳过试听片段",
+    hint: "开启后不返回受限试听流",
+    type: "boolean"
+  },
+  { key: "cookie", name: "手动 Cookie", hint: "可选，粘贴完整 Cookie 字符串", type: "password", secret: true }
 ]
 ```
 
-- `secret: true` 字段在表单中以密文掩码显示。
-- 脚本内通过 `env.getUserVariables()` 同步读取当前插件的键值对象（返回浅拷贝）。
+- **原生 Mochi 类型化渲染**：`PluginAuthSheet` 按 `type` 渲染对应控件——`"password"`（或 `secret: true`）渲染密文输入框，`"boolean"` 渲染 `WeiloMochiSwitch` 开关，`"select"` 渲染 Mochi 液态选项菜单（`options` 为空时优雅回退为文本输入），`"text"` 渲染标准文本输入；提供 `https://` `helpUrl`（别名 `link`）时在字段旁展示安全外链入口。`name`、`hint` 与 `options[].label` 均自动支持内联 `i18n` 翻译。
+- **统一字符串持久化**：所有类型底层仍统一加密保存为字符串（`"boolean"` 存 `"true"` / `"false"`），向后 100% 兼容存量脚本；脚本内通过 `env.getUserVariables()` 同步读取浅拷贝。
 - **自动联动 CookieJar**：若插件同时声明了 `webAuth.cookieDomains`，用户保存 `userVariables` 时，宿主会自动把 `webAuth.targetCookieVariable`（或键名为 `cookie` / `Cookie` 的变量）以及键名命中 `captureCookies` / `requiredCookies` 的字段一并导入加密 `CookieJar`，随后调用 `getAuthStatus()` 刷新状态。
 
 ### 3.2 形态二：`webAuth`（隔离 WebView Cookie 提取）
@@ -412,6 +524,7 @@ qrAuth: {
  * @version 1.0.0
  * @author Community Author
  * @homepage https://example.com/resolver
+ * @minHostVersion 2.0.32
  */
 ```
 
@@ -423,7 +536,7 @@ qrAuth: {
 | `lx.version` / `lx.env` | 固定为 `'2.0.0'` 与 `'mobile'` |
 | `lx.currentScriptInfo` | `{ name, description, version, author, homepage, rawScript }` |
 | `lx.on(eventName, handler)` | 注册 `'request'` 异步回调：`async ({ source, action, info }) => ...` |
-| `lx.send(eventName, data)` | 上报 `'inited'` 声明支持的源键、音质列表与可选默认音频字节缓存策略：`{ audioByteCachePolicy?: 'allow' \| 'no-store', sources: { [sourceKey]: { name, type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'flac24bit'] } } }` |
+| `lx.send(eventName, data)` | 上报 `'inited'` 声明支持的源键、音质列表与可选策略：`{ minHostVersion?, audioByteCachePolicy?: 'allow' \| 'no-store', networkPolicy?, requestHeaders?, sources: { [sourceKey]: { name, type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'flac24bit'] } } }` |
 | `lx.request(url, options, callback)` | 走宿主 OkHttp 代理发起请求；支持 `method`、`headers`、`form`、`body`、`timeout`、`follow_max: 0`；回调为 `(err, resp, body)`（`resp` 含 `statusCode`、`statusMessage`、`headers`、`body`、`raw`）；返回值是取消函数 `cancel()` |
 | `lx.utils.buffer` | `from(input, enc)`、`bufToString(buf, enc)` |
 | `lx.utils.crypto` | `aesEncrypt(buf, mode, key, iv)`（默认 `aes-128-cbc`/PKCS7）、`rsaEncrypt(buf, pemKey)`（支持 X.509 与 PKCS#1 PEM 公钥，默认无填充大数模幂）、`randomBytes(size)`、`md5(str)` |
@@ -437,7 +550,7 @@ qrAuth: {
 4. **`action: "musicUrl"` 传入载荷与返回格式**：
    - `info.musicInfo` 包含：`id`、`songmid`（取 payload `songmid`/`mid`/`bvid` 或回退 `song.id`）、`hash`、`strMediaMid`、`name`、`singer`、`albumName`、`albumId`、`interval`（`mm:ss`）、`source` 以及 `meta: { songId, albumName, picUrl?, rawPayload? }`。
    - 返回值可为纯 URL 字符串，或对象 `{ url, headers?, type?, quality?, expiresInSec?, isPreview?, audioByteCachePolicy?, mimeType?, bitrateBps?, sampleRateHz?, bitDepth? }`（短时效 URL 默认有效 10 分钟且默认不跨次复用 `cachePolicy = NO_STORE`；音频字节缓存 `audioByteCachePolicy` 默认 `"allow"`，非试听完整曲目可写入 `SimpleCache` 供跨源直击复用，设为 `"no-store"` 或 `isPreview: true` 时强制绕过；支持与主音源一致的音频遥测字段及别名）。
-5. **可选歌词回退（`action: "lyric"`）**：主音源未导出 `getLyric` 或返回为空时，宿主会尝试调用挂载增强器的 `action: "lyric"`，读取 `{ lyric | rawLrc, tlyric | translation, lxlyric | rawYrc }`。
+5. **可选歌词回退（`action: "lyric"`）**：主音源未导出 `getLyric` 或返回为空时，宿主会尝试调用挂载增强器的 `action: "lyric"`，读取 `{ lines?, lyric | rawLrc, tlyric | translation, lxlyric | rawYrc }`（同样支持结构化逐字歌词 `lines`）。
 6. **无感降级**：若增强器抛出异常、返回空值、被停用或卸载，宿主自动回退至主音源自身的 `getMediaSource`，不影响正常播放。
 
 ---
@@ -500,7 +613,7 @@ module.exports = {
 
 | 模块名（及支持子路径） | 底层实现 | 核心支持 API |
 | :--- | :--- | :--- |
-| `axios` | 宿主 `OkHttpPluginHttpProxy` | `axios(urlOrCfg, cfg?)`、`request`、`get`/`post`/`put`/`patch`/`delete`/`head`/`options`、`create(defaults)`、`defaults.headers`、`isAxiosError`；支持 `baseURL`、`params`（含 `URLSearchParams`）、`data`（string / JSON / `x-www-form-urlencoded` / `Uint8Array` / `ArrayBuffer`）、`responseType`（`json` / `text` / `arraybuffer`）、`timeout`、`maxRedirects: 0`、`validateStatus`、**`withCredentials`（`false` 时禁用 CookieJar 注入与落盘）**、**`saveResponseCookies`（显式控制响应 `Set-Cookie` 是否落盘）** 与 `headers["X-WeiloX-Replace-Cookie"]: "true"`（仅发显式 `Cookie` 不合并旧 Cookie，代理发出前自动剥离） |
+| `axios` | 宿主 `OkHttpPluginHttpProxy` | `axios(urlOrCfg, cfg?)`、`request`、`get`/`post`/`put`/`patch`/`delete`/`head`/`options`、`create(defaults)`、`defaults.headers`、`isAxiosError`；支持 `baseURL`、`params`（含 `URLSearchParams`）、`data`（string / JSON / `x-www-form-urlencoded` / `Uint8Array` / `ArrayBuffer`）、`responseType`（`json` / `text` / `arraybuffer`）、`timeout`、`maxRedirects: 0`、`validateStatus`、`signal`（`AbortSignal` 取消在途请求）、**`withCredentials`（`false` 时禁用 CookieJar 注入与落盘）**、**`saveResponseCookies`（显式控制响应 `Set-Cookie` 是否落盘）** 与 `headers["X-WeiloX-Replace-Cookie"]: "true"`（仅发显式 `Cookie` 不合并旧 Cookie，代理发出前自动剥离） |
 | `crypto-js` 及 19 个子路径 | 宿主 **Java JCA** 原生桥接 | 完整模块：`MD5`/`SHA1`/`SHA256`/`SHA384`/`SHA512`、`HmacMD5`/`HmacSHA1`/`HmacSHA256`/`HmacSHA384`/`HmacSHA512`、`PBKDF2`（`SHA1`/`SHA256`/`SHA512`，迭代上限 50 万）、`AES.encrypt`/`AES.decrypt`（支持 `CBC`/`ECB`/`CTR`/`CFB`/`OFB`/`GCM` 与 `Pkcs7`/`NoPadding`/`ZeroPadding`/`Iso10126`/`Iso97971`，支持字符串口令 OpenSSL EVP KDF 与 `WordArray` 密钥）、`enc.{Utf8, Hex, Base64, Base64url, Latin1}`、`format.{OpenSSL, Hex}`、`lib.{WordArray, CipherParams}`（含 `WordArray.random`）。<br/>支持精确子路径：`crypto-js/{md5, sha1, sha256, sha512, hmac-md5, hmac-sha1, hmac-sha256, hmac-sha512, aes, enc-utf8, enc-hex, enc-base64, enc-latin1, mode-cbc, mode-ecb, mode-ctr, pad-pkcs7, pad-nopadding, pad-zeropadding}` |
 | `cheerio` | 宿主 **Jsoup** DOM 桥接 | `cheerio.load(html)` 返回 `$`（单次会话最多缓存 32 份文档）；支持 `$(selector, context)`、`$.html`、`$.text`、`$.root`，选集方法覆盖 `find`、`children`、`parent`、`closest`、`next`、`prev`、`filter`、`not`、`eq`、`first`、`last`、`slice`、`text`、`html`、`attr`、`data`、`val`、`hasClass`、`is`、`each`、`map`、`toArray`、`get`、`length` 及索引访问 |
 | `qs` / `querystring` | 纯 JS 垫片 | `stringify(obj, { encode, delimiter, arrayFormat: 'indices'\|'brackets'\|'repeat'\|'comma', skipNulls, addQueryPrefix, allowDots })`、`parse(str, { delimiter, ignoreQueryPrefix })` |
@@ -524,7 +637,9 @@ module.exports = {
 | `URL` / `URLSearchParams` | 完整解析 `protocol`、`username`、`password`、`hostname`、`port`、`host`、`origin`、`pathname`、`search`、`searchParams`、`hash`、`href`（支持相对基准 `base`）；`URLSearchParams` 支持 `append`/`delete`/`get`/`getAll`/`has`/`set`/`forEach`/`entries`/`keys`/`values`/`toString` |
 | `atob` / `btoa` | 标准 Latin-1 Base64 编解码 |
 | `TextEncoder` / `TextDecoder` | `TextEncoder`（UTF-8）；`TextDecoder` 支持 `utf-8` 及 `latin1` / `iso-8859-1` / `windows-1252` |
-| `env` | `env.os`（`'android'`）、`env.getUserVariables()`（返回当前插件的加密变量浅拷贝） |
+| `env` | `env.os`（`'android'`）、`env.language`（规范化设备语言如 `'zh-CN'`/`'zh-TW'`/`'en'`）、`env.getUserVariables()`（返回加密变量浅拷贝）、**`env.storage`**（AES-256-GCM 加密 KV：`get(key)` 缺失返回 `null`、`set(key, jsonVal)` 传 `undefined` 等价删除、`remove(key)`、`keys()`；限额 128 键 / 单键 64 KiB / 总计 256 KiB，随 IPC 零额外往返落盘）、**`env.t(text, params?)`**（按 `module.exports.i18n` 与 `env.language` 翻译并支持 `{param}` 插值） |
+| `fetch` / `Headers` / `Response` | 标准轻量 Web Fetch API，复用宿主 `OkHttpPluginHttpProxy`（含 `networkPolicy`/SSRF、流控、429 冷却与加密 `CookieJar`）：`fetch(input, init)` 支持 `method`/`headers`/`body`（string/`URLSearchParams`/`ArrayBuffer`/`TypedArray`）/`credentials`（`'omit'` \| `'include'` \| `'same-origin'`）/`redirect`（`'follow'` \| `'manual'`）/`signal`/`timeout`；`Headers` 支持 `append`/`set`/`get`/`getSetCookie`/`has`/`delete`/`forEach`/迭代；`Response` 支持 `ok`/`status`/`statusText`/`url`/`redirected`/`headers`/`bodyUsed`/`text()`/`json()`/`arrayBuffer()`/`bytes()`/`clone()` |
+| `AbortController` / `AbortSignal` | 标准中断信号：`new AbortController()`、`controller.abort(reason?)`、`signal.aborted`/`reason`/`onabort`/`addEventListener`/`removeEventListener`/`throwIfAborted()`、`AbortSignal.abort(reason?)`、`AbortSignal.timeout(ms)`；接入 `fetch` 与 `axios` 的 `signal` 后可立即触发 `__hostHttpCancel` 取消在途 HTTP 请求 |
 | `process` | `process.env`（空对象 `{}`）、`process.version`（`'v18.0.0'`）、`process.platform`（`'android'`）、`process.nextTick(fn, ...args)` |
 | `setTimeout` / `clearTimeout` | 宿主异步延迟驱动；单次延迟钳位至 **`0 – 5,000 ms`**，单次调用最多 **64 个并发定时器** |
 | `console` | `log` / `info` / `warn` / `error` / `debug`（沙箱内最多保留最近 64 条、单条截断 512 字符） |
@@ -535,16 +650,21 @@ module.exports = {
 为保证隔离安全与确定性，以下 API **不存在或调用 `require()` 将直接抛错**：
 - **文件系统与系统调用**：`fs`、`path`、`os`、`child_process`、`cluster`、`vm`、`worker_threads`
 - **底层网络与原生加密模块**：`net`、`tls`、`http`、`https`、`dns`、`dgram`、Node 原生 `crypto`（请改用 `require('crypto-js')` 或 `lx.utils.crypto`）
-- **浏览器网络/DOM API**：`fetch`、`XMLHttpRequest`、`WebSocket`、`window`、`document`、`localStorage`（HTTP 请改用 `require('axios')` 或 `lx.request`，HTML 解析请改用 `require('cheerio')`）
+- **浏览器网络/DOM API**：`XMLHttpRequest`、`WebSocket`、`ReadableStream`、`window`、`document`、`localStorage`（HTTP 请使用全局 `fetch`、`require('axios')` 或 `lx.request`，持久化 KV 请使用 `env.storage`，HTML 解析请使用 `require('cheerio')`）
 - **周期定时器**：`setInterval` / `clearInterval`（禁止在单次调用中常驻轮询）
 
 ---
 
 ## 7. 最小可运行插件模板
 
+> [!TIP]
+> **官方净室 SDK 与零网络全能力模板**
+> - 类型定义（在 `.js` 顶行添加 `/** @type {import('./weilox-plugin').WeiloXPlugin} */` 即可获得零构建 IDE 补全）：[`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)
+> - 完整 34 钩子零网络可运行示例（可直接导入 WeiloX 或运行 `verifyPluginScript` 校验）：[`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)
+
 ### 7.1 一级独立音源插件模板（CommonJS）
 
-以下完整模板仅使用虚构的 `https://api.example.com` 接口，涵盖目录检索、主页推荐、账号资料库（喜欢/自建/收藏歌单、收藏专辑、关注艺人、最近播放）、官方每日推荐、双向收藏与歌单编辑、第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless`）流解析与音频遥测、逐字 YRC 歌词、结构化错误码与匿名三态认证，可直接作为新插件开发脚手架：
+以下完整模板仅使用虚构的 `https://api.example.com` 接口，涵盖 `minHostVersion`、`networkPolicy`、声明式 `requestHeaders`、`{size}` 封面模板、类型化 `userVariables`、内联 `i18n`、`env.storage`、多页 `getArtistWorks` 专辑分页、搜索联想、歌单重命名与排序、第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless`）流解析与音频遥测、结构化逐字歌词 `lines`、`SETUP_REQUIRED` 与匿名三态认证，可直接作为新插件开发脚手架：
 
 ```js
 "use strict";
@@ -627,25 +747,81 @@ function mapSheet(raw) {
   };
 }
 
+/** @type {import('./plugin-sdk/weilox-plugin').WeiloXPlugin} */
 module.exports = {
   platform: "Example Music",
   author: "Community Developer",
-  version: "2.0.0",
-  description: "符合 WeiloX 规范的净室示例音源模板（含账号资料库、官方日推与 Hi-Res 上限）",
+  version: "2.1.0",
+  description: "plugin.desc",
   srcUrl: "https://api.example.com/plugins/example-music.js",
+  minHostVersion: "2.0.32",
   cacheControl: "no-store",        // 临时签名流 URL 不跨会话复用
   audioByteCachePolicy: "allow",   // 允许完整非试听曲目的音频字节进入 SimpleCache 跨源复用
+  networkPolicy: {
+    allowedHosts: ["example.com", "api.example.com", "cdn.example.com", "img.example.com", "auth.example.com", "docs.example.com"],
+    allowPrivateNetwork: false
+  },
+  requestHeaders: [
+    {
+      hosts: ["img.example.com"],
+      kinds: ["image"],
+      headers: { Referer: "https://api.example.com/" }
+    },
+    {
+      hosts: ["cdn.example.com"],
+      kinds: ["audio"],
+      headers: {
+        Referer: "https://api.example.com/",
+        Authorization: "Bearer {var:apiToken}"
+      }
+    }
+  ],
   requestPolicy: {
     maxConcurrentRequests: 3,
     minRequestIntervalMs: 120,
     respectRetryAfter: true
   },
   supportedSearchType: ["music", "album", "artist", "sheet"],
+  i18n: {
+    "zh-CN": {
+      "plugin.desc": "符合 WeiloX v2.0.32 规范的净室示例音源模板",
+      "var.token.name": "API Token",
+      "var.token.hint": "可选，填入示例服务访问令牌",
+      "var.region.name": "线路区域",
+      "var.region.global": "全球默认",
+      "var.region.east": "东亚节点"
+    },
+    en: {
+      "plugin.desc": "Clean-room example plugin template for WeiloX v2.0.32",
+      "var.token.name": "API Token",
+      "var.token.hint": "Optional access token for Example Music",
+      "var.region.name": "Region",
+      "var.region.global": "Global",
+      "var.region.east": "East"
+    }
+  },
 
-  // ==================== 三态认证声明 ====================
+  // ==================== 三态认证与类型化参数声明 ====================
   userVariables: [
-    { key: "apiToken", name: "API Token", hint: "可选，填入示例服务访问令牌", secret: true },
-    { key: "cookie", name: "Cookie", hint: "网页登录或扫码登录后自动同步", secret: true }
+    {
+      key: "apiToken",
+      name: "var.token.name",
+      hint: "var.token.hint",
+      type: "password",
+      secret: true,
+      helpUrl: "https://docs.example.com/tokens"
+    },
+    {
+      key: "region",
+      name: "var.region.name",
+      type: "select",
+      options: [
+        { value: "global", label: "var.region.global" },
+        { value: "east", label: "var.region.east" }
+      ]
+    },
+    { key: "skipPreview", name: "跳过试听片段", type: "boolean" },
+    { key: "cookie", name: "Cookie", hint: "网页登录或扫码登录后自动同步", type: "password", secret: true }
   ],
 
   webAuth: {
@@ -755,6 +931,12 @@ module.exports = {
       return mapSheet(item);
     });
     return { isEnd: !data.hasMore, data: mapped };
+  },
+
+  async getSearchSuggestions(query) {
+    const client = createClient(false);
+    const { data } = await client.get("/search/suggest", { params: { q: query } });
+    return Array.isArray(data.suggestions) ? data.suggestions : [];
   },
 
   async getRecommendSheetTags() {
@@ -996,6 +1178,25 @@ module.exports = {
     return { ok: true };
   },
 
+  async renamePlaylist(sheetItem, newTitle) {
+    const client = createClient(false);
+    const resp = await client.patch("/me/playlists/" + encodeURIComponent(sheetItem.id), {
+      title: newTitle
+    }, { validateStatus: function (s) { return s < 500; } });
+    const data = assertAuthedResponse(resp);
+    return { ok: true, playlist: mapSheet(data.playlist || Object.assign({}, sheetItem, { title: newTitle })) };
+  },
+
+  async reorderPlaylistTracks(sheetItem, fromIndex, toIndex) {
+    const client = createClient(false);
+    const resp = await client.post("/me/playlists/" + encodeURIComponent(sheetItem.id) + "/reorder", {
+      fromIndex: fromIndex,
+      toIndex: toIndex
+    }, { validateStatus: function (s) { return s < 500; } });
+    assertAuthedResponse(resp);
+    return { ok: true };
+  },
+
   async getAvailableQualities(musicItem) {
     if (Array.isArray(musicItem.qualities) && musicItem.qualities.length > 0) {
       return musicItem.qualities;
@@ -1081,7 +1282,8 @@ module.exports = {
     const client = createClient(false);
     const { data } = await client.get("/lyrics/" + encodeURIComponent(musicItem.id));
     return {
-      // 若存在逐字 YRC，宿主优先解析 rawYrc，并与 translation 按 <=600ms 容差对齐合并
+      // 若存在结构化逐字 JSON lines，宿主以最高优先级零解析开销直连 120Hz 歌词渲染；其次为 rawYrc / rawLrc
+      lines: Array.isArray(data.lines) ? data.lines : undefined,
       rawYrc: data.yrc || undefined,
       rawLrc: data.lrc || undefined,
       translation: data.translationLrc || undefined
@@ -1099,6 +1301,7 @@ module.exports = {
  * @version 1.0.0
  * @author Community Developer
  * @homepage https://resolver.example.com/enhancer.js
+ * @minHostVersion 2.0.32
  */
 "use strict";
 
@@ -1146,6 +1349,11 @@ on(EVENT_NAMES.request, async function ({ source, action, info }) {
 
 send(EVENT_NAMES.inited, {
   openDevTools: false,
+  minHostVersion: "2.0.32",
+  networkPolicy: {
+    allowedHosts: ["resolver.example.com"],
+    allowPrivateNetwork: false
+  },
   sources: {
     example: {
       name: "Example Music",
@@ -1161,20 +1369,31 @@ send(EVENT_NAMES.inited, {
 
 ## 8. 导入、更新、测试与常见故障排查清单
 
-### 8.1 导入与更新流程
+### 8.1 导入、更新检测与确认式 Deep Link 流程
 
 1. **导入方式**：打开 WeiloX「音乐源管理」（点击顶部液态玻璃切源胶囊 → 管理音乐源），在「音源插件」区块选择：
    - **导入本地插件 (.js)**：通过系统文件选择器导入 UTF-8 `.js` 文件（上限 2 MiB）。
    - **从 URL 导入插件**：输入 `http(s)://` 直链下载脚本（超时 12 秒）。
-2. **沙箱预检与确认**：宿主在隔离沙箱内执行 `INSPECT_PLUGIN`，向用户展示名称、类型（一级独立音源 / 高音质流链接增强器）、作者、版本、支持能力、登录方式、声明域名及警告；用户确认后完成安装。
-3. **平滑更新**：
-   - 带 `srcUrl` 的插件可在详情页点击「从 URL 更新脚本」一键覆盖。
-   - 也可直接导入相同 `platform`（或相同 LX `@name`）的新脚本原地更新；已加密保存的 Cookie、`userVariables` 与增强器挂载配置会自动保留，同时自动清空旧流 URL 缓存。
+   - **确认式 Deep Link**：支持通过 `weilox://install-plugin?url=<https-url>`（仅接受 `https://` 链接）唤起导入预览确认弹窗，执行完整的 `INSPECT_PLUGIN` 沙箱预检、域名/网络策略披露与净室免责声明，**绝不静默安装**。
+2. **沙箱预检与版本门控**：宿主在隔离沙箱内执行 `INSPECT_PLUGIN`，自动校验 `minHostVersion`（宿主版本不足时拒绝并返回清晰升级提示），向用户展示名称、类型（一级独立音源 / 高音质流链接增强器）、作者、版本、支持能力、登录方式、`networkPolicy` 白名单与私网状态、声明域名及警告；用户确认后完成安装。
+3. **24 小时节流更新检测与增权确认更新**：
+   - 打开「音乐源管理」且距上次检查 ≥ 24 小时（或手动点击「检查更新」）时，宿主对带 `srcUrl` 的插件执行低优先级条件请求（`ETag` / `Last-Modified`），发现新版本后展示「可更新」标签。
+   - 更新时对比 `declaredDomains` 与 `networkPolicy`：若权限未扩张则平滑原地更新；若新增域名或放宽 `allowPrivateNetwork`，则弹出增权差异确认弹窗高亮展示新增权限，经用户确认后落盘。所有原地更新均 100% 保留已加密 Cookie、`userVariables`、`env.storage` 与增强器挂载配置，并自动清空旧流 URL 缓存。
 
-### 8.2 本地开发与自测建议
+### 8.2 本地开发、SDK 与 QuickJS 沙箱校验 CLI
 
-- **语法预检**：在导入真机前，先用 `node --check your-plugin.js` 确认零语法错误，且不引入第 6.3 节列出的受限 Node/浏览器 API。
-- **使用真实 QuickJS 沙箱回归测试**（参与 WeiloX 源码开发时）：在仓库根目录运行 `:core:plugin-runtime` 的 JVM 单元测试，即可在完全相同的 QuickJS 引擎与 `sandbox_bootstrap.js` 垫片下用 `MockWebServer` 验证脚本契约：
+- **社区插件 SDK（`docs/plugin-sdk/`）**：
+  - [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)：完整 TypeScript / JSDoc 类型声明，在 `.js` 中添加 `/** @type {import('./weilox-plugin').WeiloXPlugin} */` 即可获得零构建自动补全与类型检查。
+  - [`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)：100% 合成数据、零网络依赖的全能力示例插件，可直接导入 WeiloX 调试全部视图与交互。
+- **语法预检**：在导入真机前，先用 `node --check your-plugin.js` 确认零语法错误，且不引入第 6.3 节列出的受限 API。
+- **一键本地 QuickJS 沙箱校验任务（`verifyPluginScript`）**：使用 `:core:plugin-runtime` 内置的 JVM QuickJS 原生库，在本地数秒内完成沙箱加载、能力扫描、`minHostVersion` 检查、域名覆盖与 `networkPolicy` / `requestHeaders` / `requestPolicy` 审计：
+  ```bash
+  ./gradlew :core:plugin-runtime:verifyPluginScript \
+    -PpluginFile=docs/plugin-sdk/demo-plugin.js \
+    -PhostVersion=2.0.32 \
+    -Plang=zh-CN --no-daemon
+  ```
+- **运行完整插件运行时单元测试**：
   ```bash
   ./gradlew :core:plugin-runtime:testDebugUnitTest --no-daemon
   ```
@@ -1184,10 +1403,15 @@ send(EVENT_NAMES.inited, {
 | 现象 / 错误码 | 常见原因 | 排查与修复方案 |
 | :--- | :--- | :--- |
 | `WATCHDOG_SINGLE_CALL_TIMEOUT` | 单次同步 JS 计算超过 **3 秒**（如死循环、巨型正则回溯或大 HTML 纯 JS 遍历） | 使用 Jsoup 桥接的 `cheerio` 选择器替代复杂正则；避免在 JS 侧做重型纯软件加解密，改用 JCA 桥接的 `crypto-js` |
-| `WATCHDOG_TOTAL_TIMEOUT` | 整次调用（含串行多跳 HTTP）超过 **20 秒** | 合并冗余请求，对独立接口使用 `Promise.all` 并行拉取，并合理设置 `axios` `timeout` |
+| `WATCHDOG_TOTAL_TIMEOUT` | 整次调用（含串行多跳 HTTP）超过 **20 秒** | 合并冗余请求，对独立接口使用 `Promise.all` 并行拉取，并合理设置 `axios`/`fetch` `timeout` 或使用 `AbortSignal.timeout(ms)` |
 | `JS_OUT_OF_MEMORY` / `JS_STACK_OVERFLOW` | 单次响应体或中间字符串接近 **32 MiB** 堆上限，或递归过深超过 **1 MiB** 栈 | 避免拉取未分页的巨型 JSON；改用迭代替代深递归；单次 HTTP 响应需 ≤ 8 MiB |
 | `UNSETTLED_PROMISE` | 返回的 `Promise` 既未 `resolve` 也未 `reject`（例如 `lx.request` 回调漏调 `resolve`/`reject`） | 确保所有错误分支与超时分支都正确 `resolve` 或 `reject` |
-| 上一次调用存的变量下一次变成 `undefined` | 每次调用都在全新 QuickJS 实例中运行 | 凭据统一走加密 `CookieJar` / `userVariables`；曲目附加信息直接附在返回的曲目对象上（宿主经 `sourcePayloadJson` 透传） |
+| 请求被 `networkPolicy` 或 SSRF 防护拦截 | 目标主机（含 `301/302/307/308` 重定向目标）不在 `networkPolicy.allowedHosts` 中，或解析到私网/回环地址 | 使用 `verifyPluginScript` 核对 `Domains` 与 `allowedHosts` 完全覆盖（含子域 `*.cdn.example.com` 与重定向落点）；仅自建局域网服务才显式声明 `allowPrivateNetwork: true` |
+| 导入时提示宿主版本过低（`UNSUPPORTED`） | 脚本声明的 `minHostVersion` 高于当前已安装 WeiloX 版本 | 升级 WeiloX 至满足要求的版本，或检查脚本 `minHostVersion` 是否写得过高 |
+| `STORAGE_QUOTA_EXCEEDED` / `RangeError` | `env.storage` 超出硬限额（128 键 / 单键 64 KiB / 总计 256 KiB） | 仅在 `env.storage` 存放轻量状态（设备 ID、令牌、游标、少量自定义状态），切勿缓存整份歌单或媒体二进制 |
+| `SETUP_REQUIRED` | 插件依赖的必填配置尚未填写 | 在错误卡点击「配置插件参数」直达参数面板补全对应 `userVariables`；插件侧用 `err.code = "SETUP_REQUIRED"` 抛出精准提示 |
+| 上一次调用存的变量下一次变成 `undefined` | 每次调用都在全新 QuickJS 实例中运行 | 凭据统一走加密 `CookieJar` / `userVariables`，轻量持久化状态请改用 **`env.storage`**；曲目附加信息直接附在返回的曲目对象上（经 `sourcePayloadJson` 透传） |
+| 歌手详情页只显示第一页专辑或专辑数量偏大 | `getArtistWorks(artist, page, "album")` 提前返回 `isEnd: true`，或 `ArtistItem` 仅传了单曲总数 `worksNum` | 准确按分页返回 `isEnd: false`（`page = 1, 2, 3...`）并避免跨页重复 `id`；在 `ArtistItem` 提供准确的 `albumNum` / `albumCount` |
 | 播放时报 HTTP 403 / 410 或中途断流 | CDN 鉴权头缺失或防盗链 URL 过期 | 在 `getMediaSource` 返回正确的 `headers`（如 `Referer` / `User-Agent`）与准确的 `expiresInSec`；403/410 时宿主会自动触发一次重新取流 |
 | 接口频繁触发 HTTP 429 限流或风控验证 | 单插件瞬时并发偏高或后台预热触发连续取流 | 声明 `requestPolicy`（如 `maxConcurrentRequests: 2`、`minRequestIntervalMs: 150~300`、`respectRetryAfter: true`、`allowPreload: false`），并移除列表页的循环预取请求 |
 | 曲目时长显示为 0 或异常放大 1000 倍 | 混淆秒与毫秒 | `duration` 推荐统一传**秒**（如 `215`）；宿主仅在数值 `> 36000` 时按毫秒解析 |

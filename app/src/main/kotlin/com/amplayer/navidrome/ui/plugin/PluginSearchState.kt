@@ -44,6 +44,11 @@ data class PluginSearchUiState(
     val isLoadingInitial: Boolean = false,
     val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
+    val errorRemediation: PluginErrorRemediation? = null,
+    val supportsSuggestions: Boolean = false,
+    val suggestions: ImmutableList<String> = persistentListOf(),
+    val suggestionsQuery: String = "",
+    val isLoadingSuggestions: Boolean = false,
 ) {
     fun pageFor(type: PluginSearchType): Int = when (type) {
         PluginSearchType.SONG -> songsPage
@@ -82,6 +87,7 @@ data class PluginSearchUiState(
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
+                errorRemediation = null,
             )
         }
 
@@ -98,6 +104,7 @@ data class PluginSearchUiState(
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
+                errorRemediation = null,
             )
         }
 
@@ -114,6 +121,7 @@ data class PluginSearchUiState(
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
+                errorRemediation = null,
             )
         }
 
@@ -130,9 +138,21 @@ data class PluginSearchUiState(
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
+                errorRemediation = null,
             )
         }
     }
+
+    val displayedSuggestions: ImmutableList<String>
+        get() {
+            if (!supportsSuggestions) return persistentListOf()
+            val trimmedQuery = query.trim()
+            if (trimmedQuery.isEmpty()) return persistentListOf()
+            if (suggestionsQuery.isNotBlank() && !suggestionsQuery.trim().equals(trimmedQuery, ignoreCase = true)) {
+                return persistentListOf()
+            }
+            return filterPluginSearchSuggestions(query = trimmedQuery, suggestions = suggestions)
+        }
 
     companion object {
         val DEFAULT_PLUGIN_SEARCH_TYPES: ImmutableSet<PluginSearchType> = persistentSetOf(
@@ -142,6 +162,32 @@ data class PluginSearchUiState(
             PluginSearchType.PLAYLIST,
         )
     }
+}
+
+/**
+ * Normalizes and deduplicates plugin search suggestions, omitting blank entries and exact
+ * case-insensitive duplicates of the current [query].
+ */
+internal fun filterPluginSearchSuggestions(
+    query: String,
+    suggestions: List<String>,
+    maxCount: Int = 10,
+): ImmutableList<String> {
+    if (suggestions.isEmpty() || maxCount <= 0) return persistentListOf()
+    val normalizedQuery = query.trim().lowercase()
+    val seen = LinkedHashSet<String>()
+    val result = ArrayList<String>(minOf(suggestions.size, maxCount))
+    for (raw in suggestions) {
+        val cleaned = raw.trim()
+        if (cleaned.isEmpty()) continue
+        val key = cleaned.lowercase()
+        if (key == normalizedQuery) continue
+        if (seen.add(key)) {
+            result += cleaned
+            if (result.size >= maxCount) break
+        }
+    }
+    return result.toImmutableList()
 }
 
 /**

@@ -9,8 +9,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
-import com.amplayer.navidrome.core.source.PluginErrorCode
-import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.ui.HomeShelfItem
@@ -343,9 +341,45 @@ data class PluginLibraryState(
         createdPlaylists = createdPlaylists.filterNot { it.id == playlistId }.toImmutableList(),
     )
 
+    fun withCreatedPlaylistRenamed(playlistId: String, newTitle: String): PluginLibraryState {
+        val trimmed = newTitle.trim()
+        if (trimmed.isEmpty()) return this
+        val updatedCreated = createdPlaylists.map { pl ->
+            if (pl.id == playlistId) pl.copy(name = trimmed) else pl
+        }.toImmutableList()
+        val updatedRecent = recentlyPlayedItems.map { item ->
+            if (item is HomeShelfItem.Playlist && item.playlist.id == playlistId) {
+                item.copy(playlist = item.playlist.copy(name = trimmed))
+            } else {
+                item
+            }
+        }.toImmutableList()
+        return copy(
+            createdPlaylists = updatedCreated,
+            recentlyPlayedItems = updatedRecent,
+        )
+    }
+
     companion object {
         const val MAX_RECENTLY_PLAYED_ITEMS: Int = 24
     }
+}
+
+/**
+ * Pure helper moving an element from [fromIndex] to [toIndex] inside a playlist track list,
+ * returning `null` if either index is out of bounds or unchanged.
+ */
+internal fun <T> movePlaylistTrack(
+    items: List<T>,
+    fromIndex: Int,
+    toIndex: Int,
+): ImmutableList<T>? {
+    if (fromIndex == toIndex) return null
+    if (fromIndex !in items.indices || toIndex !in items.indices) return null
+    val mutable = items.toMutableList()
+    val moved = mutable.removeAt(fromIndex)
+    mutable.add(toIndex, moved)
+    return mutable.toImmutableList()
 }
 
 internal fun buildSortedArtistsAndIndex(
@@ -365,11 +399,8 @@ internal fun buildSortedArtistsAndIndex(
     return sorted to letterMap
 }
 
-internal fun isPluginAuthFailure(error: Throwable?): Boolean {
-    val pluginError = error as? PluginSourceException ?: return false
-    return pluginError.code == PluginErrorCode.AUTH_REQUIRED ||
-        pluginError.code == PluginErrorCode.AUTH_EXPIRED
-}
+internal fun isPluginAuthFailure(error: Throwable?): Boolean =
+    resolvePluginErrorRemediation(error) == PluginErrorRemediation.SIGN_IN
 
 /**
  * Applies the in-memory [likedSongIds] overlay to a list of plugin songs so red/filled star state

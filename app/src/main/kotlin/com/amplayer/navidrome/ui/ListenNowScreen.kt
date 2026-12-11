@@ -170,6 +170,10 @@ import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.PluginUiError
+import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
@@ -284,6 +288,8 @@ fun ListenNowScreen(
     reselectEvents: Flow<AmTabDestination>? = null,
     dailyRecommendationsHeroCard: (@Composable (bottomBlurEffect: RenderEffect?, placeholderIcon: ImageVector) -> Unit)? = null,
     recommendedHeroAlbums: ImmutableList<Album> = persistentListOf(),
+    pluginHomeError: PluginUiError? = null,
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -923,26 +929,56 @@ fun ListenNowScreen(
 
             if (activeServer.isPlugin && dailyRecommendationsHeroCard == null && displayedHeroItems.isEmpty() && displaySections.isEmpty() && !isRefreshing) {
                 item(key = "plugin_home_empty", contentType = "plugin_home_empty") {
+                    val homeError = pluginHomeError
                     MochiEmptyState(
-                        title = stringResource(R.string.plugin_home_empty_title),
-                        message = stringResource(R.string.plugin_home_empty_body),
+                        title = if (homeError != null) {
+                            stringResource(R.string.plugin_home_error_title)
+                        } else {
+                            stringResource(R.string.plugin_home_empty_title)
+                        },
+                        message = homeError?.message ?: stringResource(R.string.plugin_home_empty_body),
                         icon = {
                             WeiloMochiIcon(
-                                spec = WeiloMochiIcons.ExtensionPuzzle,
+                                spec = if (homeError != null) WeiloMochiIcons.AlertCircle else WeiloMochiIcons.ExtensionPuzzle,
                                 size = 40.dp,
                                 tint = colors.labelTertiary,
                             )
                         },
                         action = {
-                            WeiloMochiButton(
-                                onClick = onRefresh,
-                                style = MochiButtonStyle.Tonal,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = stringResource(R.string.plugin_home_retry),
-                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.brandText,
-                                )
+                                val remediation = homeError?.remediation
+                                if (remediation != null && onOpenPluginAuth != null) {
+                                    val actionLabel = when (remediation) {
+                                        PluginErrorRemediation.SIGN_IN ->
+                                            stringResource(R.string.plugin_error_action_sign_in)
+                                        PluginErrorRemediation.CONFIGURE_VARS ->
+                                            stringResource(R.string.plugin_error_action_configure)
+                                    }
+                                    WeiloMochiButton(
+                                        onClick = { onOpenPluginAuth(remediation.toInitialAuthTab()) },
+                                        style = MochiButtonStyle.Filled,
+                                        modifier = Modifier.testTag("plugin_home_remediate_btn"),
+                                    ) {
+                                        Text(
+                                            text = actionLabel,
+                                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.onBrandPrimary,
+                                        )
+                                    }
+                                }
+                                WeiloMochiButton(
+                                    onClick = onRefresh,
+                                    style = MochiButtonStyle.Tonal,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.plugin_home_retry),
+                                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.brandText,
+                                    )
+                                }
                             }
                         },
                         modifier = Modifier

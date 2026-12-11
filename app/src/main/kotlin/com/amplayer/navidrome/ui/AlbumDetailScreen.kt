@@ -167,6 +167,9 @@ import com.amplayer.navidrome.ui.player.NowPlayingIcons
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NoOpSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -194,7 +197,9 @@ fun AlbumDetailScreen(
     albumDetail: AlbumWithSongs?,
     isLoading: Boolean,
     errorMessage: String? = null,
+    errorRemediation: PluginErrorRemediation? = null,
     onRetry: (() -> Unit)? = null,
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
     currentPlayingSongId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
@@ -1118,11 +1123,25 @@ fun AlbumDetailScreen(
 
                     AlbumDetailTrackListState.EMPTY_ERROR -> {
                         item(key = "album_error") {
+                            val remediationLabel = when (errorRemediation) {
+                                PluginErrorRemediation.SIGN_IN ->
+                                    stringResource(R.string.plugin_error_action_sign_in)
+                                PluginErrorRemediation.CONFIGURE_VARS ->
+                                    stringResource(R.string.plugin_error_action_configure)
+                                null -> null
+                            }
                             AlbumDetailEmptyStatusBlock(
                                 title = "专辑曲目加载失败",
                                 message = errorMessage.orEmpty(),
                                 actionLabel = if (onRetry != null) "重试" else null,
                                 onAction = onRetry,
+                                primaryActionLabel = if (remediationLabel != null && onOpenPluginAuth != null) remediationLabel else null,
+                                onPrimaryAction = if (errorRemediation != null && onOpenPluginAuth != null) {
+                                    { onOpenPluginAuth(errorRemediation.toInitialAuthTab()) }
+                                } else {
+                                    null
+                                },
+                                primaryActionTestTag = "album_detail_remediate_button",
                                 primaryInk = primaryInk,
                                 secondaryInk = secondaryInk,
                                 buttonFill = actionCircleFill,
@@ -1938,6 +1957,9 @@ private fun AlbumDetailEmptyStatusBlock(
     buttonBorder: Color,
     containerTestTag: String,
     actionTestTag: String,
+    primaryActionLabel: String? = null,
+    onPrimaryAction: (() -> Unit)? = null,
+    primaryActionTestTag: String = "",
 ) {
     Column(
         modifier = Modifier
@@ -1963,30 +1985,57 @@ private fun AlbumDetailEmptyStatusBlock(
                 textAlign = TextAlign.Center,
             )
         }
-        if (!actionLabel.isNullOrBlank() && onAction != null) {
+        val hasPrimary = !primaryActionLabel.isNullOrBlank() && onPrimaryAction != null
+        val hasSecondary = !actionLabel.isNullOrBlank() && onAction != null
+        if (hasPrimary || hasSecondary) {
             Spacer(modifier = Modifier.height(6.dp))
-            val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
-            val actionColors = remember(baseTonal, buttonFill, primaryInk) {
-                baseTonal.copy(
-                    container = buttonFill,
-                    content = primaryInk,
-                    glow = primaryInk.copy(alpha = 0.22f),
-                )
-            }
-            WeiloMochiButton(
-                onClick = onAction,
-                style = MochiButtonStyle.Tonal,
-                yieldToScroll = true,
-                minHeight = 40.dp,
-                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
-                colors = actionColors,
-                modifier = Modifier.then(if (actionTestTag.isNotEmpty()) Modifier.testTag(actionTestTag) else Modifier),
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = actionLabel,
-                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = primaryInk,
-                )
+                if (hasPrimary) {
+                    WeiloMochiButton(
+                        onClick = onPrimaryAction!!,
+                        style = MochiButtonStyle.Filled,
+                        yieldToScroll = true,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 10.dp),
+                        modifier = Modifier.then(
+                            if (primaryActionTestTag.isNotEmpty()) Modifier.testTag(primaryActionTestTag) else Modifier,
+                        ),
+                    ) {
+                        Text(
+                            text = primaryActionLabel!!,
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                        )
+                    }
+                }
+                if (hasSecondary) {
+                    val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+                    val actionColors = remember(baseTonal, buttonFill, primaryInk) {
+                        baseTonal.copy(
+                            container = buttonFill,
+                            content = primaryInk,
+                            glow = primaryInk.copy(alpha = 0.22f),
+                        )
+                    }
+                    WeiloMochiButton(
+                        onClick = onAction!!,
+                        style = MochiButtonStyle.Tonal,
+                        yieldToScroll = true,
+                        minHeight = 40.dp,
+                        contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
+                        colors = actionColors,
+                        modifier = Modifier.then(if (actionTestTag.isNotEmpty()) Modifier.testTag(actionTestTag) else Modifier),
+                    ) {
+                        Text(
+                            text = actionLabel!!,
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                            color = primaryInk,
+                        )
+                    }
+                }
             }
         }
     }

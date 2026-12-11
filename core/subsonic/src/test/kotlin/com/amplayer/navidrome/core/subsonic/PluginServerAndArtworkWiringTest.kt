@@ -446,4 +446,263 @@ class PluginServerAndArtworkWiringTest {
             cache.close()
         }
     }
+
+    @Test
+    fun `PluginOkHttpClient strips Cookie Authorization and Proxy-Authorization on cross-host redirects while preserving same-origin`() {
+        MockWebServer().use { originServer ->
+            MockWebServer().use { otherServer ->
+                originServer.start()
+                otherServer.start()
+
+                val client = PluginOkHttpClientFactory.create(TEST_APP_VERSION_NAME)
+
+                // 1. Cross-origin redirects across all 301/302/303/307/308 status codes strip sensitive headers.
+                for (redirectCode in listOf(301, 302, 303, 307, 308)) {
+                    val targetUrl = otherServer.url("/cdn/asset-$redirectCode").toString()
+                    originServer.enqueue(
+                        MockResponse()
+                            .setResponseCode(redirectCode)
+                            .setHeader("Location", targetUrl),
+                    )
+                    otherServer.enqueue(MockResponse().setResponseCode(200).setBody("ok-$redirectCode"))
+
+                    client.newCall(
+                        Request.Builder()
+                            .url(originServer.url("/start-$redirectCode"))
+                            .header("Cookie", "SESSION=secret-cookie")
+                            .header("Authorization", "Bearer secret-token")
+                            .header("Proxy-Authorization", "Basic cHJveHk6c2VjcmV0")
+                            .header("Referer", "https://ref.example.test/")
+                            .header("User-Agent", "PluginAgent/1.0")
+                            .build(),
+                    ).execute().use { resp ->
+                        assertEquals(200, resp.code)
+                        assertEquals("ok-$redirectCode", resp.body.string())
+                    }
+
+                    val hop1 = requireNotNull(originServer.takeRequest(2, TimeUnit.SECONDS))
+                    assertEquals("SESSION=secret-cookie", hop1.getHeader("Cookie"))
+                    assertEquals("Bearer secret-token", hop1.getHeader("Authorization"))
+                    assertEquals("Basic cHJveHk6c2VjcmV0", hop1.getHeader("Proxy-Authorization"))
+
+                    val hop2 = requireNotNull(otherServer.takeRequest(2, TimeUnit.SECONDS))
+                    assertNull("Cookie must be stripped on HTTP $redirectCode cross-origin redirect", hop2.getHeader("Cookie"))
+                    assertNull("Authorization must be stripped on HTTP $redirectCode cross-origin redirect", hop2.getHeader("Authorization"))
+                    assertNull("Proxy-Authorization must be stripped on HTTP $redirectCode cross-origin redirect", hop2.getHeader("Proxy-Authorization"))
+                    assertEquals("https://ref.example.test/", hop2.getHeader("Referer"))
+                    assertEquals("PluginAgent/1.0", hop2.getHeader("User-Agent"))
+                }
+
+                // 2. Same-origin redirect preserves Cookie / Authorization / Proxy-Authorization.
+                originServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(302)
+                        .setHeader("Location", originServer.url("/same-origin-final").toString()),
+                )
+                originServer.enqueue(MockResponse().setResponseCode(200).setBody("same-ok"))
+
+                client.newCall(
+                    Request.Builder()
+                        .url(originServer.url("/same-origin-start"))
+                        .header("Cookie", "SESSION=keep-me")
+                        .header("Authorization", "Bearer keep-token")
+                        .header("Proxy-Authorization", "Basic a2VlcDp0b2tlbg==")
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                    assertEquals("same-ok", resp.body.string())
+                }
+                val sameHop1 = requireNotNull(originServer.takeRequest(2, TimeUnit.SECONDS))
+                val sameHop2 = requireNotNull(originServer.takeRequest(2, TimeUnit.SECONDS))
+                assertEquals("SESSION=keep-me", sameHop1.getHeader("Cookie"))
+                assertEquals("SESSION=keep-me", sameHop2.getHeader("Cookie"))
+                assertEquals("Bearer keep-token", sameHop2.getHeader("Authorization"))
+                assertEquals("Basic a2VlcDp0b2tlbg==", sameHop2.getHeader("Proxy-Authorization"))
+
+                // 3. Bounce redirect (origin -> other -> origin) must keep credentials stripped once boundary crossed.
+                originServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(302)
+                        .setHeader("Location", otherServer.url("/bounce-mid").toString()),
+                )
+                otherServer.enqueue(
+                    MockResponse()
+                        .setResponseCode(302)
+                        .setHeader("Location", originServer.url("/bounce-end").toString()),
+                )
+                originServer.enqueue(MockResponse().setResponseCode(200).setBody("bounce-ok"))
+
+                client.newCall(
+                    Request.Builder()
+                        .url(originServer.url("/bounce-start"))
+                        .header("Cookie", "SESSION=no-bounce")
+                        .header("Authorization", "Bearer no-bounce")
+                        .build(),
+                ).execute().use { resp ->
+                    assertEquals(200, resp.code)
+                    assertEquals("bounce-ok", resp.body.string())
+                }
+                requireNotNull(originServer.takeRequest(2, TimeUnit.SECONDS))
+                val bounceMid = requireNotNull(otherServer.takeRequest(2, TimeUnit.SECONDS))
+                val bounceEnd = requireNotNull(originServer.takeRequest(2, TimeUnit.SECONDS))
+                assertNull(bounceMid.getHeader("Cookie"))
+                assertNull(bounceMid.getHeader("Authorization"))
+                assertNull(bounceEnd.getHeader("Cookie"))
+                assertNull(bounceEnd.getHeader("Authorization"))
+            }
+        }
+    }
+
+    @Test
+    fun `size-templated plugin cover URLs preserve original art separately while enabling thumbnail reuse`() = runTest {
+        val pluginId = ServerId.forPlugin("size-tpl-plugin")
+
+        // Normalization collapses query `{size}` / `%7Bsize%7D` / concrete resize variants and path casing.
+        val tplQuery = CoverArtworkKey(pluginId, "https://img.example.invalid/album/88.jpg?param={size}y{size}", 640)
+        val encodedTplQuery = CoverArtworkKey(pluginId, "http://img.example.invalid/album/88.jpg?param=%7Bsize%7Dy%7Bsize%7D", 640)
+        val concreteQuery = CoverArtworkKey(pluginId, "https://img.example.invalid/album/88.jpg?param=400y400", 640)
+        val customSizeParam = CoverArtworkKey(pluginId, "https://img.example.invalid/album/88.jpg?dim={size}", 640)
+        val bareKey = CoverArtworkKey(pluginId, "https://img.example.invalid/album/88.jpg", 640)
+        assertEquals(bareKey.stableCacheKey, tplQuery.stableCacheKey)
+        assertEquals(bareKey.stableCacheKey, encodedTplQuery.stableCacheKey)
+        assertEquals(bareKey.stableCacheKey, concreteQuery.stableCacheKey)
+        assertEquals(bareKey.stableCacheKey, customSizeParam.stableCacheKey)
+
+        val pathRaw = CoverArtworkKey(pluginId, "https://img.example.invalid/art/{size}/88.jpg", 640)
+        val pathLower = CoverArtworkKey(pluginId, "http://img.example.invalid/art/%7bsize%7d/88.jpg", 640)
+        val pathUpper = CoverArtworkKey(pluginId, "https://img.example.invalid/art/%7Bsize%7D/88.jpg", 640)
+        assertEquals(pathUpper.stableCacheKey, pathRaw.stableCacheKey)
+        assertEquals(pathUpper.stableCacheKey, pathLower.stableCacheKey)
+
+        // Distinct requested sizes & original remain partitioned cleanly.
+        val key240 = CoverArtworkKey(pluginId, "https://img.example.invalid/album/88.jpg?param={size}y{size}", 240)
+        val key640 = CoverArtworkKey(pluginId, "https://img.example.invalid/album/88.jpg?param={size}y{size}", 640)
+        val keyOriginal = CoverArtworkKey.original(pluginId, "https://img.example.invalid/album/88.jpg?param={size}y{size}")
+        assertNotEquals(key240.stableCacheKey, key640.stableCacheKey)
+        assertNotEquals(key640.stableCacheKey, keyOriginal.stableCacheKey)
+        assertTrue(keyOriginal.stableCacheKey.endsWith(":original"))
+
+        MockWebServer().use { cdnServer ->
+            cdnServer.start()
+            val bytes640 = samplePng + byteArrayOf(6, 4, 0)
+            val bytesOrig = samplePng + byteArrayOf(9, 9, 9, 9, 9)
+            cdnServer.enqueue(
+                MockResponse().setResponseCode(200).setHeader("Content-Type", "image/png").setBody(Buffer().write(bytes640)),
+            )
+            cdnServer.enqueue(
+                MockResponse().setResponseCode(200).setHeader("Content-Type", "image/png").setBody(Buffer().write(bytesOrig)),
+            )
+
+            val templateUrl = "${cdnServer.url("/art/cover-88.png")}?param={size}y{size}"
+            val pluginClient = PluginOkHttpClientFactory.create(TEST_APP_VERSION_NAME)
+            val resolver = object : ArtworkUrlResolver {
+                override suspend fun resolveArtwork(
+                    serverId: ServerId,
+                    coverArtId: String,
+                    sizePx: Int?,
+                ): ResolvedArtworkMedia {
+                    val url = if (sizePx == null) {
+                        coverArtId.substringBefore("?") + "?full=1"
+                    } else {
+                        PluginCoverKeyNormalizer.substituteSizeTemplate(coverArtId, sizePx)
+                    }
+                    return ResolvedArtworkMedia(url = url)
+                }
+            }
+
+            val prefsFile = tempFolder.newFile("size_tpl_servers.preferences_pb")
+            val registry = TofuCertificateRegistry()
+            val endpointResolver = ServerEndpointResolver()
+            val repo = DataStoreServerRepository(
+                dataStore = PreferenceDataStoreFactory.create(scope = backgroundScope, produceFile = { prefsFile }),
+                credentialCipher = AesGcmJvmCredentialCipher(),
+                json = json,
+                certificateRegistry = registry,
+                endpointResolver = endpointResolver,
+                httpExecutor = SubsonicHttpExecutor(pluginClient, json, registry, endpointResolver),
+            )
+            val urlProvider = DefaultCoverArtUrlProvider(
+                serverRepository = repo,
+                endpointResolver = endpointResolver,
+                certificateRegistry = registry,
+                sharedOkHttpClient = pluginClient,
+                artworkUrlResolver = resolver,
+            )
+
+            val diskDir = tempFolder.newFolder("size_tpl_disk")
+            val cache = CoverArtworkCache(
+                disk = CoverArtworkDiskStore(diskDir) { 4L * 1024L * 1024L },
+                defaultPluginClient = pluginClient,
+            )
+            val album = CoverArtworkAlbum(albumId = "alb-88", albumTitle = "Template Album", albumArtist = "Artist")
+
+            // 1. Load 640px detail cover (substitutes `{size}` -> `640`).
+            val loaded640 = cache.load(
+                key = CoverArtworkKey(pluginId, templateUrl, 640),
+                client = pluginClient,
+                urlProvider = urlProvider,
+                album = album,
+            )
+            assertArrayEquals(bytes640, loaded640?.bytes)
+            assertEquals("640y640", cdnServer.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.queryParameter("param"))
+
+            // 2. Smaller thumbnail (240px) reuses cached 640px artwork with ZERO extra HTTP.
+            val reused240 = cache.load(
+                key = CoverArtworkKey(pluginId, templateUrl, 240),
+                client = pluginClient,
+                urlProvider = urlProvider,
+                cachedSizes = listOf(400, 640),
+                allowNetwork = false,
+                album = album,
+            )
+            assertArrayEquals(bytes640, reused240?.bytes)
+            assertEquals(1, cdnServer.requestCount)
+
+            // 3. Original request (sizePx == null) fetches full art separately and is NOT satisfied by 640px thumbnail.
+            val loadedOrig = cache.load(
+                key = CoverArtworkKey.original(pluginId, templateUrl),
+                client = pluginClient,
+                urlProvider = urlProvider,
+                cachedSizes = listOf(240, 400, 640),
+                album = album,
+            )
+            assertArrayEquals(bytesOrig, loadedOrig?.bytes)
+            assertEquals("1", cdnServer.takeRequest(2, TimeUnit.SECONDS)?.requestUrl?.queryParameter("full"))
+            assertEquals(2, cdnServer.requestCount)
+
+            // 4. Re-fetching thumbnail or concrete variant NEVER overwrites original artwork.
+            val concreteHit = cache.load(
+                key = CoverArtworkKey(pluginId, "${cdnServer.url("/art/cover-88.png")}?param=400y400", 640),
+                client = pluginClient,
+                urlProvider = urlProvider,
+                allowNetwork = false,
+            )
+            assertArrayEquals(bytes640, concreteHit?.bytes)
+            val origStillIntact = cache.load(
+                key = CoverArtworkKey.original(pluginId, templateUrl),
+                client = pluginClient,
+                urlProvider = urlProvider,
+                allowNetwork = false,
+            )
+            assertArrayEquals(bytesOrig, origStillIntact?.bytes)
+
+            // 5. Fallback direct URL provider (no ArtworkUrlResolver) also substitutes `{size}` / `%7Bsize%7D`.
+            val directProvider = DefaultCoverArtUrlProvider(
+                serverRepository = repo,
+                endpointResolver = endpointResolver,
+                certificateRegistry = registry,
+                sharedOkHttpClient = pluginClient,
+                artworkUrlResolver = null,
+            )
+            assertEquals(
+                "https://img.example.invalid/art/320/88.jpg",
+                directProvider.buildCoverArtUrl(pluginId, "https://img.example.invalid/art/{size}/88.jpg", 320),
+            )
+            assertEquals(
+                "https://img.example.invalid/art/640/88.jpg",
+                directProvider.buildCoverArtUrl(pluginId, "https://img.example.invalid/art/%7Bsize%7D/88.jpg", null),
+            )
+            cache.close()
+        }
+    }
 }

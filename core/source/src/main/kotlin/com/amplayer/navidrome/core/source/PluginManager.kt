@@ -69,6 +69,11 @@ data class InstalledPlugin(
     val updatedAtEpochMs: Long = 0L,
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
     val defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
+    val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
+    val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
+    val minHostVersion: String? = null,
+    val availableUpdateVersion: String? = null,
+    val lastUpdateCheckMs: Long = 0L,
 ) {
     init {
         require(pluginId.isNotBlank()) { "InstalledPlugin pluginId must not be blank" }
@@ -77,6 +82,7 @@ data class InstalledPlugin(
 
     val isPrimarySource: Boolean get() = kind == PluginKind.PRIMARY
     val isLxEnhancer: Boolean get() = kind == PluginKind.LX_ENHANCER
+    val hasAvailableUpdate: Boolean get() = !availableUpdateVersion.isNullOrBlank()
 }
 
 /**
@@ -101,11 +107,28 @@ data class PluginPreviewInfo(
     val replacesExistingPluginId: String? = null,
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
     val defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
+    val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
+    val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
+    val minHostVersion: String? = null,
 ) {
     init {
         require(pluginId.isNotBlank()) { "PluginPreviewInfo pluginId must not be blank" }
         require(name.isNotBlank()) { "PluginPreviewInfo name must not be blank" }
         require(sourceCode.isNotBlank()) { "PluginPreviewInfo sourceCode must not be blank" }
+    }
+}
+
+/**
+ * Result of checking remote update availability for a single URL-installed plugin.
+ */
+data class PluginUpdateAvailability(
+    val pluginId: String,
+    val currentVersion: String? = null,
+    val availableVersion: String? = null,
+    val hasUpdate: Boolean = false,
+) {
+    init {
+        require(pluginId.isNotBlank()) { "PluginUpdateAvailability pluginId must not be blank" }
     }
 }
 
@@ -162,6 +185,26 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
     suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult>
 
     suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult>
+
+    /**
+     * Checks a URL-installed plugin for remote updates and applies immediately when network
+     * permissions did not expand; returns [PluginUpdateResult.RequiresConfirmation] when newly
+     * added domains or relaxed private-network access require explicit user approval.
+     */
+    suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> =
+        updatePluginFromUrl(pluginId).map { result ->
+            PluginUpdateResult.Updated(result.plugin)
+        }
+
+    /** Commits a previously previewed update returned via [PluginUpdateResult.RequiresConfirmation]. */
+    suspend fun confirmPluginUpdate(preview: PluginPreviewInfo): Result<PluginImportResult> =
+        confirmInstallPlugin(preview)
+
+    /**
+     * Checks installed URL-backed plugins for newer versions (throttled to 24h unless [force] is `true`).
+     */
+    suspend fun checkPluginUpdates(force: Boolean = false): List<PluginUpdateAvailability> =
+        emptyList()
 
     suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit>
 

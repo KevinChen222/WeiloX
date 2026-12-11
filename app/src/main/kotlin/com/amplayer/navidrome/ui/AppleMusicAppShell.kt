@@ -98,6 +98,8 @@ import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorHost
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
 import com.amplayer.navidrome.ui.player.currentAudioTelemetry
+import com.amplayer.navidrome.ui.plugin.PendingPluginDeepLink
+import com.amplayer.navidrome.ui.plugin.PluginDeepLinkImportHost
 import kotlinx.collections.immutable.ImmutableList
 
 /**
@@ -130,6 +132,8 @@ fun AppleMusicAppShell(
     onDarkModeResolved: (Boolean) -> Unit,
     onSystemBarStylesResolved: ((darkStatusBar: Boolean, darkNavigationBar: Boolean) -> Unit)? = null,
     initialShortcutAction: String? = null,
+    pendingPluginDeepLink: PendingPluginDeepLink? = null,
+    onConsumePluginDeepLink: (Long) -> Unit = {},
     isWideLayout: Boolean = false,
 ) {
     val themeMode by uiSettingsViewModel.themeMode.collectAsStateWithLifecycle()
@@ -384,6 +388,10 @@ fun AppleMusicAppShell(
                     CustomArtworkFeedbackHost(uiSettingsViewModel)
                     AlbumPlaybackNoticeHost(libraryBrowseViewModel)
                     PluginMutationNoticeHost(libraryBrowseViewModel)
+                    PluginDeepLinkImportHost(
+                        pendingDeepLink = pendingPluginDeepLink,
+                        onConsumeDeepLink = onConsumePluginDeepLink,
+                    )
 
                     // Global dialogs
                     AppShellGlobalDialogsHost(

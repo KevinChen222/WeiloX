@@ -144,4 +144,57 @@
     <string name="settings_backup_menu_export_v5">导出完整备份（v5）</string>
     <string name="settings_backup_downgrade_export_v5">导出完整 v5 备份</string>
     <string name="settings_backup_restore_plugins_suffix">另含 %1$d 条插件元数据清单（本地脚本与登录态需重新导入/登录，绝不备份 Cookie 或密钥）。</string>
+
+    <!-- v2.0.32: Artist Full Discography Pagination -->
+    <string name="artist_albums_loaded_count">已加载 %1$d 张</string>
+    <string name="artist_albums_total_count">共 %1$d 张</string>
+    <string name="artist_albums_loading_more">正在加载更多专辑…</string>
+    <string name="artist_albums_load_more">加载更多专辑</string>
+    <string name="artist_albums_retry_load_more">重试加载更多专辑</string>
+    <string name="artist_albums_all_loaded">已显示全部 %1$d 张专辑</string>
+    <string name="artist_detail_load_failed">艺人信息加载失败</string>
+
+    <!-- v2.0.32: P0-1 Network Policy & Update Permission-Diff -->
+    <string name="plugin_import_meta_network_policy">网络策略</string>
+    <string name="plugin_update_confirm_title">确认更新权限变更</string>
+    <string name="plugin_update_confirm_action">确认更新</string>
+    <string name="plugin_update_diff_domains_added">本次更新新增外连域名：%1$s</string>
+    <string name="plugin_update_diff_private_network">本次更新放宽了私网 / 局域网访问限制，请仅在信任局域网自建服务时确认。</string>
+    <string name="plugin_detail_update_up_to_date">当前已是最新版本</string>
+    <string name="plugin_detail_update_available_subtitle">可更新至 v%1$s</string>
+
+    <!-- v2.0.32: P0-3 Typed Variables & Structured Error Remediation -->
+    <string name="plugin_var_select_placeholder">请选择</string>
+    <string name="plugin_var_help_link">查看配置说明（%1$s）</string>
+    <string name="plugin_error_action_sign_in">前往登录</string>
+    <string name="plugin_error_action_configure">配置插件参数</string>
+    <string name="plugin_error_auth_required">需要登录账号后才能加载该内容。</string>
+    <string name="plugin_error_auth_expired">登录状态已过期，请重新登录。</string>
+    <string name="plugin_error_setup_required">插件需要配置参数后才能使用。</string>
+    <string name="plugin_error_rate_limited">请求过于频繁，请稍后再试。</string>
+    <string name="plugin_home_error_title">主页加载失败</string>
+
+    <!-- v2.0.32: P1-3 minHostVersion -->
+    <string name="plugin_import_meta_min_host_version">最低宿主版本</string>
+    <string name="plugin_min_host_version_incompatible">此插件需要 WeiloX v%1$s 或更高版本（当前版本 v%2$s），请先升级应用。</string>
+
+    <!-- v2.0.32: P2-1 Update Check & Deep Link -->
+    <string name="plugin_check_updates_action">检查更新</string>
+    <string name="plugin_checking_updates">检查中…</string>
+    <string name="plugin_update_available_badge">可更新</string>
+    <string name="plugin_updates_found_toast">发现 %1$d 个插件可更新</string>
+    <string name="plugin_updates_none_toast">所有插件均为最新版本</string>
+    <string name="plugin_deeplink_loading_title">正在解析插件链接</string>
+    <string name="plugin_deeplink_invalid_url">仅支持有效的 HTTPS 插件导入链接。</string>
+    <string name="plugin_deeplink_error_title">无法加载插件链接</string>
+
+    <!-- v2.0.32: P2-2 Search Suggestions & Playlist Rename/Reorder -->
+    <string name="plugin_search_suggestions_label">搜索联想</string>
+    <string name="plugin_playlist_action_rename">重命名歌单</string>
+    <string name="plugin_playlist_rename_title">重命名歌单</string>
+    <string name="plugin_playlist_rename_placeholder">请输入新的歌单名称</string>
+    <string name="plugin_playlist_rename_confirm">保存</string>
+    <string name="plugin_playlist_track_move_up">上移一位</string>
+    <string name="plugin_playlist_track_move_down">下移一位</string>
+    <string name="playlist_detail_load_failed">歌单加载失败</string>
 </resources>

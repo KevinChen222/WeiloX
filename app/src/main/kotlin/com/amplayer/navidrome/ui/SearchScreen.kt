@@ -37,6 +37,8 @@ import androidx.compose.ui.res.stringResource
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
@@ -116,7 +118,10 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
+import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
 
@@ -182,6 +187,7 @@ fun SearchScreen(
     onSelectPluginSearchType: (PluginSearchType) -> Unit = {},
     onLoadMorePluginSearch: () -> Unit = {},
     onOpenPlaylist: (Playlist) -> Unit = {},
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val activeSearchListState = rememberLazyListState()
@@ -251,6 +257,7 @@ fun SearchScreen(
                     onSelectPluginSearchType = onSelectPluginSearchType,
                     onLoadMorePluginSearch = onLoadMorePluginSearch,
                     onOpenPlaylist = onOpenPlaylist,
+                    onOpenPluginAuth = onOpenPluginAuth,
                 )
             }
         }
@@ -414,6 +421,7 @@ private fun SearchActiveContent(
     onSelectPluginSearchType: (PluginSearchType) -> Unit,
     onLoadMorePluginSearch: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -689,6 +697,41 @@ private fun SearchActiveContent(
                 }
             }
 
+            val suggestions = pluginSearchState.displayedSuggestions
+            if (pluginSearchState.supportsSuggestions && suggestions.isNotEmpty()) {
+                item(key = "plugin_search_suggestions", contentType = "search_suggestions") {
+                    WeiloMochiChipGroup(
+                        wrap = false,
+                        contentPadding = PaddingValues(horizontal = 20.dp),
+                        spacing = 8.dp,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 6.dp, bottom = 6.dp)
+                            .testTag("plugin_search_suggestions_row"),
+                    ) {
+                        suggestions.forEachIndexed { idx, suggestion ->
+                            WeiloMochiChip(
+                                label = suggestion,
+                                selected = false,
+                                leadingIcon = {
+                                    WeiloMochiIcon(
+                                        spec = WeiloMochiIcons.Search,
+                                        size = 13.dp,
+                                        tint = colors.labelSecondary,
+                                    )
+                                },
+                                onClick = {
+                                    onSearchQueryChange(suggestion)
+                                    onCommitSearch(suggestion)
+                                    dismissKeyboard()
+                                },
+                                modifier = Modifier.testTag("plugin_search_suggestion_$idx"),
+                            )
+                        }
+                    }
+                }
+            }
+
             if (pluginSearchState.isLoadingInitial && pluginSearchState.isCurrentTabEmpty()) {
                 item(key = "plugin_search_loading", contentType = "search_status") {
                     WeiloMochiTrackListSkeleton(
@@ -721,15 +764,40 @@ private fun SearchActiveContent(
                             )
                         },
                         action = {
-                            WeiloMochiButton(
-                                onClick = { onSelectPluginSearchType(activeType) },
-                                style = MochiButtonStyle.Tonal,
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = stringResource(R.string.plugin_home_retry),
-                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.brandText,
-                                )
+                                val remediation = pluginSearchState.errorRemediation
+                                if (remediation != null && onOpenPluginAuth != null) {
+                                    val actionLabel = when (remediation) {
+                                        PluginErrorRemediation.SIGN_IN ->
+                                            stringResource(R.string.plugin_error_action_sign_in)
+                                        PluginErrorRemediation.CONFIGURE_VARS ->
+                                            stringResource(R.string.plugin_error_action_configure)
+                                    }
+                                    WeiloMochiButton(
+                                        onClick = { onOpenPluginAuth(remediation.toInitialAuthTab()) },
+                                        style = MochiButtonStyle.Filled,
+                                        modifier = Modifier.testTag("plugin_search_remediate_btn"),
+                                    ) {
+                                        Text(
+                                            text = actionLabel,
+                                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.onBrandPrimary,
+                                        )
+                                    }
+                                }
+                                WeiloMochiButton(
+                                    onClick = { onSelectPluginSearchType(activeType) },
+                                    style = MochiButtonStyle.Tonal,
+                                ) {
+                                    Text(
+                                        text = stringResource(R.string.plugin_home_retry),
+                                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                        color = colors.brandText,
+                                    )
+                                }
                             }
                         },
                         modifier = Modifier.padding(top = 24.dp),

@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
@@ -29,7 +30,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -51,6 +54,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -61,6 +65,7 @@ import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.list.MochiListDefaults
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
 
@@ -117,6 +122,15 @@ internal fun PluginDetailScreen(
     val attachedEnhancer = remember(plugin.attachedEnhancerId, availableEnhancers) {
         availableEnhancers.firstOrNull { it.pluginId == plugin.attachedEnhancerId }
     }
+    val isHostCompatible = remember(plugin.minHostVersion) {
+        PluginHostVersionComparator.isHostCompatible(
+            minHostVersion = plugin.minHostVersion,
+            currentHostVersion = BuildConfig.VERSION_NAME,
+        )
+    }
+    val networkPolicySummary = remember(plugin.networkPolicy) {
+        formatPluginNetworkPolicySummary(plugin.networkPolicy)
+    }
     val enhancerUpdatedToast = stringResource(R.string.plugin_detail_enhancer_updated)
     val tileShape = remember { MochiRoundedRectangle(7.dp) }
 
@@ -143,6 +157,20 @@ internal fun PluginDetailScreen(
             ),
             verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
         ) {
+            if (!isHostCompatible && !plugin.minHostVersion.isNullOrBlank()) {
+                item(key = "plugin_host_version_warning") {
+                    WeiloMochiTipBanner(
+                        title = stringResource(
+                            R.string.plugin_min_host_version_incompatible,
+                            plugin.minHostVersion.orEmpty(),
+                            BuildConfig.VERSION_NAME,
+                        ),
+                        tone = WeiloTipBannerTone.Error,
+                        modifier = Modifier.testTag("plugin_detail_min_host_warning"),
+                    )
+                }
+            }
+
             // Switch active source CTA for primary plugins
             if (plugin.isPrimarySource) {
                 item(key = "plugin_active_cta") {
@@ -301,13 +329,33 @@ internal fun PluginDetailScreen(
                             ),
                     )
                     if (!plugin.srcUrl.isNullOrBlank()) {
+                        val updateSubtitle = if (plugin.hasAvailableUpdate) {
+                            stringResource(
+                                R.string.plugin_detail_update_available_subtitle,
+                                plugin.availableUpdateVersion.orEmpty(),
+                            ) + " · " + plugin.srcUrl
+                        } else {
+                            plugin.srcUrl
+                        }
                         WeiloMochiListRow(
-                            title = stringResource(R.string.plugin_detail_update_url),
-                            subtitle = plugin.srcUrl,
+                            title = stringResource(R.string.plugin_check_updates_action),
+                            subtitle = updateSubtitle,
+                            value = if (plugin.hasAvailableUpdate) {
+                                stringResource(R.string.plugin_update_available_badge)
+                            } else {
+                                null
+                            },
                             loading = isUpdating,
                             enabled = !isUpdating,
                             chevron = !isUpdating,
                             onClick = onUpdateFromUrl,
+                            modifier = Modifier.testTag("plugin_detail_update_row"),
+                        )
+                    } else {
+                        WeiloMochiListRow(
+                            title = stringResource(R.string.plugin_check_updates_action),
+                            subtitle = stringResource(R.string.plugin_import_meta_none),
+                            enabled = false,
                             modifier = Modifier.testTag("plugin_detail_update_row"),
                         )
                     }
@@ -319,12 +367,24 @@ internal fun PluginDetailScreen(
                         title = stringResource(R.string.plugin_import_meta_version),
                         value = plugin.version?.takeIf { it.isNotBlank() } ?: unknownText,
                     )
+                    if (!plugin.minHostVersion.isNullOrBlank()) {
+                        WeiloMochiListRow(
+                            title = stringResource(R.string.plugin_import_meta_min_host_version),
+                            value = "v${plugin.minHostVersion}",
+                            modifier = Modifier.testTag("plugin_detail_min_host_row"),
+                        )
+                    }
+                    PluginDetailMultilineInfoRow(
+                        title = stringResource(R.string.plugin_import_meta_network_policy),
+                        subtitle = networkPolicySummary,
+                        modifier = Modifier.testTag("plugin_detail_network_policy_row"),
+                    )
                     if (plugin.declaredDomains.isNotEmpty()) {
                         val normalizedDomains = remember(plugin.declaredDomains) {
                             normalizeDeclaredPluginDomains(plugin.declaredDomains).joinToString(", ")
                         }
                         if (normalizedDomains.isNotEmpty()) {
-                            WeiloMochiListRow(
+                            PluginDetailMultilineInfoRow(
                                 title = stringResource(R.string.plugin_import_meta_domains),
                                 subtitle = normalizedDomains,
                             )
@@ -446,4 +506,38 @@ internal fun PluginDetailScreen(
             ),
         ),
     )
+}
+
+@Composable
+private fun PluginDetailMultilineInfoRow(
+    title: String,
+    subtitle: String,
+    modifier: Modifier = Modifier,
+    subtitleMaxLines: Int = 4,
+) {
+    val colors = AmTheme.colors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(
+                horizontal = MochiListDefaults.RowPadding,
+                vertical = 12.dp,
+            ),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(
+            text = title,
+            style = MochiTheme.textStyles.body,
+            color = colors.labelPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = subtitle,
+            style = MochiTheme.textStyles.subhead,
+            color = colors.labelSecondary,
+            maxLines = subtitleMaxLines,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
