@@ -176,7 +176,7 @@ internal class FreezableLayerBackdrop(
     }
 }
 
-private class BackdropInverseLayerScope : GraphicsLayerScope {
+internal class BackdropInverseLayerScope : GraphicsLayerScope {
     override var size: Size = Size.Unspecified
     override var density: Float = 1f
     override var fontScale: Float = 1f
@@ -226,7 +226,7 @@ private class BackdropInverseLayerScope : GraphicsLayerScope {
     }
 }
 
-private fun applyInverseLayerTransform(
+internal fun applyInverseLayerTransform(
     drawTransform: DrawTransform,
     scope: BackdropInverseLayerScope,
     density: Density,
@@ -238,23 +238,21 @@ private fun applyInverseLayerTransform(
     scope.fontScale = density.fontScale
     scope.layerBlock()
 
-    val tx = scope.translationX
-    val ty = scope.translationY
     val sx = scope.scaleX
     val sy = scope.scaleY
     val rz = scope.rotationZ
-    if (tx == 0f && ty == 0f && sx == 1f && sy == 1f && rz == 0f) return
+    if (sx == 1f && sy == 1f && rz == 0f) return
 
-    val pivotX = scope.transformOrigin.pivotFractionX * layerSize.width
-    val pivotY = scope.transformOrigin.pivotFractionY * layerSize.height
-    drawTransform.translate(pivotX, pivotY)
+    // `DrawBackdropNode` sits inside `Modifier.graphicsLayer(layerBlock)`, so
+    // `sourceCoords.localPositionOf(targetCoords, Offset.Zero)` already includes translation and
+    // transformOrigin pivot shift. Invert only the linear scale/rotation at top-left, matching
+    // `com.kyant.backdrop.InverseLayerScope.inverseTransformAtTopLeft`.
     if ((sx != 1f || sy != 1f) && abs(sx) > 1e-4f && abs(sy) > 1e-4f) {
         drawTransform.scale(1f / sx, 1f / sy, pivot = Offset.Zero)
     }
     if (rz != 0f) {
         drawTransform.rotate(-rz, pivot = Offset.Zero)
     }
-    drawTransform.translate(-pivotX - tx, -pivotY - ty)
 }
 
 internal class FreezableLayerBackdropElement(
@@ -524,6 +522,20 @@ class LiquidBackdrop internal constructor(
  * third-party UI framework imports.
  */
 fun LiquidBackdrop.asRawBackdrop(): Any = raw
+
+/**
+ * Returns `0L` while this backdrop is disabled, released, or has not yet recorded its first frame,
+ * and a positive monotonic draw epoch (`>= 1L`) once live pixels are ready to sample.
+ *
+ * Reads snapshot-backed readiness flags (`isSourceEnabled`, `hasRecorded`) so lazy overlay
+ * consumers automatically invalidate on the first recorded frame without triggering idle redraws.
+ */
+fun LiquidBackdrop.backdropEpoch(): Long =
+    if (canSampleFreezableBackdrop(raw.isSourceEnabled, raw.hasRecorded, raw.graphicsLayer.isReleased)) {
+        raw.layer0DrawEpoch + 1L
+    } else {
+        0L
+    }
 
 val LocalLiquidBackdrop: ProvidableCompositionLocal<LiquidBackdrop?> =
     staticCompositionLocalOf { null }

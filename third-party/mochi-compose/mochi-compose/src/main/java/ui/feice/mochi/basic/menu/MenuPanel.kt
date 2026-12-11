@@ -4,23 +4,17 @@
 package ui.feice.mochi.basic.menu
 
 import android.os.Build
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -210,51 +204,25 @@ internal fun LiquidPanelGlass(
     dark: (() -> Boolean)? = null,
     alpha: () -> Float,
 ) {
-    // Fixed resting-size GPU-transformed glass shell when rendering a single menu panel:
-    // avoids full-screen drawBackdrop offscreen allocation, keeps lens refraction scoped to the
-    // exact panel silhouette, and eliminates post-settle shape/highlight snaps.
+    // Single menu panel renders directly in overlay-local 1:1 screen coordinates: Stage 1 caches
+    // the untransformed blurred sweep ROI once while Stage 2 shades the live moving panel rect,
+    // SDF edge lens refraction, specular rim, and analytical drop shadow with zero background scaling.
     if (target != null && group == null) {
-        val density = LocalDensity.current
-        val currentTarget by rememberUpdatedState(target)
-        val restW = target.width.coerceAtLeast(1f)
-        val restH = target.height.coerceAtLeast(1f)
-        with(density) {
-            GlassSurface(
-                fill = glass,
-                cornerRadius = corner,
-                glow = null,
-                modifier = Modifier
-                    .offset { currentTarget.topLeft.round() }
-                    .size(restW.toDp(), restH.toDp()),
-                scaleX = {
-                    val t = currentTarget
-                    (frame().panel.width / t.width.coerceAtLeast(1f)).coerceAtLeast(0.05f)
-                },
-                scaleY = {
-                    val t = currentTarget
-                    (frame().panel.height / t.height.coerceAtLeast(1f)).coerceAtLeast(0.05f)
-                },
-                translationX = { frame().panel.center.x - currentTarget.center.x },
-                translationY = { frame().panel.center.y - currentTarget.center.y },
-                alpha = alpha,
-                cornerRadiusPx = {
-                    val f = frame()
-                    val t = currentTarget
-                    computeCompensatedCornerRadiusPx(
-                        liveWidthPx = f.panel.width,
-                        liveHeightPx = f.panel.height,
-                        restWidthPx = t.width,
-                        restHeightPx = t.height,
-                        targetRadiusPx = f.panelRadius,
-                    )
-                },
-                dark = dark,
-                recipeSide = recipeSide,
-                recipeThick = recipeThick,
-                shadowScale = shadowScale,
-                freezeBackdrop = freezeBackdrop,
-            )
-        }
+        GlassSurface(
+            fill = glass,
+            cornerRadius = corner,
+            glow = null,
+            modifier = Modifier.fillMaxSize(),
+            alpha = alpha,
+            cornerRadiusPx = { frame().panelRadius },
+            dark = dark,
+            hold = sweep,
+            recipeSide = recipeSide,
+            recipeThick = recipeThick,
+            shadowScale = shadowScale,
+            freezeBackdrop = freezeBackdrop,
+            liveRect = { frame().panel },
+        )
         return
     }
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -349,44 +317,31 @@ internal fun LiquidPanelGlass(
 }
 
 /**
- * 菜单面板的玻璃：按展开后的面板（[target]）排版一次，通过 GPU `layerBlock` 缩放与平移驱动开合形变，
- * 避免每帧重建离屏层，同时保证边缘透镜折射与连续曲率高光全程对齐面板轮廓、停稳零闪烁。
+ * 菜单 / 弹出层面板玻璃：在浮层 1:1 屏幕坐标空间直接渲染实时轮廓与边缘透镜折射，
+ * 背景仅按扫过范围（[sweep]）缓存一次模糊结果，展开/收起全程背景像素严格锁定屏幕坐标不随面板缩放。
  */
 @Composable
-internal fun BoxScope.PanelGlass(
+internal fun PanelGlass(
     glass: GlassFill,
-    target: Rect,
+    @Suppress("UNUSED_PARAMETER") target: Rect,
     frame: () -> DropdownFrame,
     corner: Dp,
-    @Suppress("UNUSED_PARAMETER") sweep: (() -> Rect)? = null,
+    sweep: (() -> Rect)? = null,
     freezeBackdrop: (() -> Boolean)? = null,
     dark: (() -> Boolean)? = null,
     alpha: () -> Float,
 ) {
-    val currentTarget by rememberUpdatedState(target)
     GlassSurface(
         fill = glass,
         cornerRadius = corner,
         glow = null,
-        modifier = Modifier.matchParentSize(),
-        scaleX = { (frame().panel.width / currentTarget.width.coerceAtLeast(1f)).coerceAtLeast(0.05f) },
-        scaleY = { (frame().panel.height / currentTarget.height.coerceAtLeast(1f)).coerceAtLeast(0.05f) },
-        translationX = { frame().panel.center.x - currentTarget.center.x },
-        translationY = { frame().panel.center.y - currentTarget.center.y },
+        modifier = Modifier.fillMaxSize(),
         alpha = alpha,
-        cornerRadiusPx = {
-            val f = frame()
-            val t = currentTarget
-            computeCompensatedCornerRadiusPx(
-                liveWidthPx = f.panel.width,
-                liveHeightPx = f.panel.height,
-                restWidthPx = t.width,
-                restHeightPx = t.height,
-                targetRadiusPx = f.panelRadius,
-            )
-        },
+        cornerRadiusPx = { frame().panelRadius },
         dark = dark,
+        hold = sweep,
         freezeBackdrop = freezeBackdrop,
+        liveRect = { frame().panel },
     )
 }
 

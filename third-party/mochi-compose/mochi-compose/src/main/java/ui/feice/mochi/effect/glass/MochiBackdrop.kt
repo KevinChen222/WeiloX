@@ -75,23 +75,38 @@ import ui.feice.mochi.theme.MochiDefaults
  * 玻璃引用这个图层，所以内容滚动时玻璃跟着变。
  */
 @Stable
-public class MochiBackdrop internal constructor(internal val layer: Backdrop) {
+public class MochiBackdrop internal constructor(
+    internal val layer: Backdrop,
+    internal val epochProvider: (() -> Long)? = null,
+) {
     /** 面色读的那份：和本体同一份 */
     internal val face: Backdrop get() = layer
 
     /** 稳定复用的背景源包装，避免每次重组新建实例击穿下游 remember(material, source) */
-    internal val source: GlassSource = GlassSource(layer, layer)
+    internal val source: GlassSource = GlassSource(layer, layer, epochProvider = epochProvider)
 }
 
 /**
  * Wraps an externally recorded `com.kyant.backdrop.Backdrop` handle (for example from a host app's
  * own backdrop capture layer) into a [MochiBackdrop] without allocating any duplicate `GraphicsLayer`
  * capture node. Returns `null` when [raw] is `null` or not a compatible `Backdrop` instance.
+ *
+ * Optional [epochProvider] reports `0L` while the external backdrop has not yet recorded its first
+ * frame and a positive monotonic epoch (`>= 1L`) as recorded content updates.
  */
-public fun mochiBackdropFromRaw(raw: Any?): MochiBackdrop? {
+public fun mochiBackdropFromRaw(
+    raw: Any?,
+    epochProvider: (() -> Long)? = null,
+): MochiBackdrop? {
     if (raw == null) return null
-    if (raw is MochiBackdrop) return raw
-    return if (raw is Backdrop) MochiBackdrop(raw) else null
+    if (raw is MochiBackdrop) {
+        return if (epochProvider == null || raw.epochProvider === epochProvider) {
+            raw
+        } else {
+            MochiBackdrop(raw.layer, epochProvider)
+        }
+    }
+    return if (raw is Backdrop) MochiBackdrop(raw, epochProvider) else null
 }
 
 /**
@@ -451,18 +466,16 @@ internal class MochiLayerBackdrop(private val background: () -> Color) :
                 val scope = reusableScope?.also { it.reset(density, size) }
                     ?: BackdropLayerScope(density, size).also { reusableScope = it }
                 scope.layerBlock()
-                val px = scope.transformOrigin.pivotFractionX * size.width
-                val py = scope.transformOrigin.pivotFractionY * size.height
-                if (scope.translationX != 0f || scope.translationY != 0f) {
-                    translate(-scope.translationX, -scope.translationY)
-                }
-                if (scope.rotationZ != 0f) {
-                    rotate(-scope.rotationZ, Offset(px, py))
-                }
+                // `DrawBackdropNode` sits inside `Modifier.graphicsLayer(layerBlock)`, so
+                // `offset` already includes translation and transformOrigin pivot shift.
+                // Invert only the linear scale/rotation at top-left.
                 val sx = scope.scaleX
                 val sy = scope.scaleY
-                if ((sx != 1f || sy != 1f) && sx != 0f && sy != 0f) {
-                    scale(1f / sx, 1f / sy, Offset(px, py))
+                if ((sx != 1f || sy != 1f) && kotlin.math.abs(sx) > 1e-4f && kotlin.math.abs(sy) > 1e-4f) {
+                    scale(1f / sx, 1f / sy, Offset.Zero)
+                }
+                if (scope.rotationZ != 0f) {
+                    rotate(-scope.rotationZ, Offset.Zero)
                 }
             }
             translate(-offset.x, -(offset.y - captureOffsetY))
@@ -843,14 +856,24 @@ public val LocalMochiBackdrop: androidx.compose.runtime.ProvidableCompositionLoc
 
 /** 玻璃取样用的两份背景：本体和降采样面色读的那份（见 [GlassBody]） */
 @Stable
-internal class GlassSource(val layer: Backdrop, val face: Backdrop, val demand: WindowBackdropDemand? = null) {
+internal class GlassSource(
+    val layer: Backdrop,
+    val face: Backdrop,
+    val demand: WindowBackdropDemand? = null,
+    val epochProvider: (() -> Long)? = null,
+) {
     override fun equals(other: Any?): Boolean =
-        other is GlassSource && layer == other.layer && face == other.face && demand === other.demand
+        other is GlassSource &&
+            layer == other.layer &&
+            face == other.face &&
+            demand === other.demand &&
+            epochProvider === other.epochProvider
 
     override fun hashCode(): Int {
         var result = layer.hashCode()
         result = 31 * result + face.hashCode()
         result = 31 * result + (demand?.hashCode() ?: 0)
+        result = 31 * result + (epochProvider?.hashCode() ?: 0)
         return result
     }
 }

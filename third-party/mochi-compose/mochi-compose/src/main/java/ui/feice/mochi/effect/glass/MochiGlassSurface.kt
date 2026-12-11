@@ -176,6 +176,7 @@ internal fun GlassSurface(
     shadowScale: () -> Float = DefaultGlassUnit,
     freezeBackdrop: (() -> Boolean)? = null,
     fillMerge: ((GlassMergeBuffer) -> Boolean)? = null,
+    liveRect: (() -> Rect)? = null,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -200,6 +201,8 @@ internal fun GlassSurface(
         shadowScale = shadowScale,
         freezeBackdrop = freezeBackdrop,
         fillMerge = fillMerge,
+        liveRect = liveRect,
+        backdropEpoch = fill.source.epochProvider,
     ) {
         Box(Modifier.matchParentSize(), contentAlignment, content = content)
     }

@@ -4,18 +4,26 @@
 package ui.feice.mochi.effect.glass
 
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import ui.feice.mochi.effect.glass.engine.GlassDampedSpring
 import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
+import ui.feice.mochi.effect.glass.engine.MOCHI_EXTERIOR_SHADOW_AGSL
 import ui.feice.mochi.effect.glass.engine.MOCHI_GLASMIO_FACE_AGSL
+import ui.feice.mochi.effect.glass.engine.MOCHI_LIVE_LENS_AGSL
+import ui.feice.mochi.effect.glass.engine.computeLiveGlassRectFromTransform
+import ui.feice.mochi.effect.glass.engine.computeScreenSpaceGlassRoi
 import ui.feice.mochi.effect.glass.engine.outlineReach
-import ui.feice.mochi.effect.glass.engine.shouldUseFrozenGlassCache
+import ui.feice.mochi.effect.glass.engine.resolveLiveGlassSamplingScale
+import ui.feice.mochi.effect.glass.engine.shouldRebakeScreenSpaceGlassBackdrop
+import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceGlass
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
 
@@ -98,10 +106,22 @@ class CleanRoomGlassEngineTest {
     }
 
     @Test
-    fun frozenGlassCacheGateEnablesStrictlyForSingleAnimatedFrozenSurfaces() {
+    fun liveScreenSpaceGlassGateEnablesForLiveRectAndFrozenAnimatedSurfacesOnly() {
         assertTrue(
-            "Animated frozen single-panel glass (MochiAnchoredMenuOverlay) must use single-bake cache",
-            shouldUseFrozenGlassCache(
+            "Explicit liveRect menus (MochiAnchoredMenuOverlay, DropdownOverlay, MochiPopover) must use live screen-space glass",
+            shouldUseLiveScreenSpaceGlass(
+                hasLiveRect = true,
+                hasFreezeBackdrop = false,
+                hasMerge = false,
+                hasGlow = false,
+                hasDynamicThickness = false,
+                isTransformAnimated = false,
+            ),
+        )
+        assertTrue(
+            "Frozen transform-animated glass (MochiRadialMenu) must use live screen-space glass",
+            shouldUseLiveScreenSpaceGlass(
+                hasLiveRect = false,
                 hasFreezeBackdrop = true,
                 hasMerge = false,
                 hasGlow = false,
@@ -110,24 +130,143 @@ class CleanRoomGlassEngineTest {
             ),
         )
         assertFalse(
-            "Unfrozen glass must not use frozen cache",
-            shouldUseFrozenGlassCache(false, false, false, false, true),
+            "Unfrozen non-liveRect glass stays on standard drawBackdrop",
+            shouldUseLiveScreenSpaceGlass(false, false, false, false, false, true),
         )
         assertFalse(
-            "Merged glass (e.g. MochiSheet / pill groups) must not use frozen cache",
-            shouldUseFrozenGlassCache(true, true, false, false, true),
+            "Merged glass (MochiSheet / button groups) must not bypass merge renderer",
+            shouldUseLiveScreenSpaceGlass(true, true, true, false, false, true),
         )
         assertFalse(
-            "Interactive glowing glass must not freeze glow updates",
-            shouldUseFrozenGlassCache(true, false, true, false, true),
+            "Interactive glowing glass must stay on interactive renderer",
+            shouldUseLiveScreenSpaceGlass(true, true, false, true, false, true),
         )
         assertFalse(
             "Dynamic thickness glass must stay live",
-            shouldUseFrozenGlassCache(true, false, false, true, true),
+            shouldUseLiveScreenSpaceGlass(true, true, false, false, true, true),
         )
         assertFalse(
-            "Static non-animated glass does not need offscreen transform wrapper",
-            shouldUseFrozenGlassCache(true, false, false, false, false),
+            "Static non-animated glass without liveRect does not need screen-space ROI cache",
+            shouldUseLiveScreenSpaceGlass(false, true, false, false, false, false),
+        )
+    }
+
+    @Test
+    fun liveScreenSpaceGlassRoiSamplingRebakeAndShadersMeetGuards() {
+        // Sampling scale: 0.5x for blur >= 8px without chromatic aberration, else 1.0x
+        assertEquals(0.5f, resolveLiveGlassSamplingScale(blurPx = 18f, chromaticAberration = false), 1e-5f)
+        assertEquals(0.5f, resolveLiveGlassSamplingScale(blurPx = 8f, chromaticAberration = false), 1e-5f)
+        assertEquals(1.0f, resolveLiveGlassSamplingScale(blurPx = 6f, chromaticAberration = false), 1e-5f)
+        assertEquals(1.0f, resolveLiveGlassSamplingScale(blurPx = 18f, chromaticAberration = true), 1e-5f)
+
+        // Grow-only ROI clamping & reuse across morph + rubberband expansion
+        val initialHint = Rect(600f, 120f, 1020f, 900f)
+        val roi1 = computeScreenSpaceGlassRoi(
+            liveRect = Rect(920f, 130f, 1010f, 220f),
+            hintRect = initialHint,
+            prevRoi = null,
+            containerW = 1080f,
+            containerH = 2400f,
+            effectPadPx = 40f,
+        )
+        assertTrue(roi1.left >= 0f && roi1.top >= 0f && roi1.right <= 1080f && roi1.bottom <= 2400f)
+        assertTrue(roi1.left <= 560f && roi1.top <= 80f && roi1.right >= 1060f && roi1.bottom >= 940f)
+
+        // Moving inside ROI reuses exact same instance (zero reallocation)
+        val roi2 = computeScreenSpaceGlassRoi(
+            liveRect = Rect(620f, 150f, 1000f, 880f),
+            hintRect = initialHint,
+            prevRoi = roi1,
+            containerW = 1080f,
+            containerH = 2400f,
+            effectPadPx = 40f,
+        )
+        assertSame("ROI must stay stable while liveRect remains enclosed", roi1, roi2)
+
+        // Rubberband overshoot past initial sweep expands grow-only ROI cleanly
+        val roi3 = computeScreenSpaceGlassRoi(
+            liveRect = Rect(620f, 150f, 1000f, 1060f),
+            hintRect = initialHint,
+            prevRoi = roi2,
+            containerW = 1080f,
+            containerH = 2400f,
+            effectPadPx = 40f,
+        )
+        assertTrue(roi3.left <= roi2.left && roi3.top <= roi2.top && roi3.right >= roi2.right)
+        assertTrue("Expanded ROI must cover overshot bottom + pad", roi3.bottom >= 1100f)
+
+        // Stage-1 rebake gate: never locks blank when epoch == 0L, zero mid-morph epoch re-blur, live settled refresh
+        assertFalse(
+            "Cold unrecorded backdrop (epoch=0) must never lock in a blank bake",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = false,
+                backdropEpoch = 0L,
+                lastBakedEpoch = Long.MIN_VALUE,
+                isActivelyMorphing = true,
+                geometryOrStyleChanged = true,
+            ),
+        )
+        assertTrue(
+            "First valid recorded epoch must trigger initial bake",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = false,
+                backdropEpoch = 1L,
+                lastBakedEpoch = Long.MIN_VALUE,
+                isActivelyMorphing = true,
+                geometryOrStyleChanged = true,
+            ),
+        )
+        assertFalse(
+            "Mid-morph epoch tick (Now Playing fluid bg) must not re-blur once ROI is baked",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = true,
+                backdropEpoch = 5L,
+                lastBakedEpoch = 1L,
+                isActivelyMorphing = true,
+                geometryOrStyleChanged = false,
+            ),
+        )
+        assertTrue(
+            "Settled menu refreshes when live backdrop epoch advances",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = true,
+                backdropEpoch = 5L,
+                lastBakedEpoch = 1L,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+            ),
+        )
+        assertFalse(
+            "Static settled screen stays at zero rebakes",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = true,
+                backdropEpoch = 5L,
+                lastBakedEpoch = 5L,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+            ),
+        )
+
+        // Centered transform rect derivation for radial menus
+        val transformed = computeLiveGlassRectFromTransform(
+            containerW = 400f,
+            containerH = 400f,
+            scaleX = 0.5f,
+            scaleY = 0.5f,
+            translationX = 20f,
+            translationY = -10f,
+        )
+        assertEquals(Rect(120f, 90f, 320f, 290f), transformed)
+
+        // AGSL syntax & UV clamp guards
+        for (shader in listOf(MOCHI_LIVE_LENS_AGSL, MOCHI_EXTERIOR_SHADOW_AGSL)) {
+            assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(shader))
+            assertFalse(Regex("""\b\d+\.\d+h\b""").containsMatchIn(shader))
+            assertTrue(shader.contains("half4 main(float2 coord)"))
+        }
+        assertTrue(
+            "Live lens shader must clamp UV sampling strictly inside ROI texture bounds",
+            MOCHI_LIVE_LENS_AGSL.contains("clamp(sampleCoord, float2(0.5), uTexBounds)"),
         )
     }
 }

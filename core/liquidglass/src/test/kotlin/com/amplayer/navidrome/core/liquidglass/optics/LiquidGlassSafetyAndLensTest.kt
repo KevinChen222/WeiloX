@@ -4,12 +4,18 @@ import androidx.compose.foundation.shape.AbsoluteRoundedCornerShape
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Matrix
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawTransform
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -1503,5 +1509,60 @@ class LiquidGlassSafetyAndLensTest {
             prevContour = contour
             prevHighlight = highlight
         }
+    }
+
+    @Test
+    fun `applyInverseLayerTransform inverts only linear scale and rotation at top-left without doubling translation or pivot`() {
+        val ops = mutableListOf<String>()
+        val recordingTransform = object : DrawTransform {
+            override val size: Size = Size(300f, 500f)
+            override fun inset(left: Float, top: Float, right: Float, bottom: Float) {}
+            override fun clipRect(left: Float, top: Float, right: Float, bottom: Float, clipOp: ClipOp) {}
+            override fun clipPath(path: Path, clipOp: ClipOp) {}
+            override fun translate(left: Float, top: Float) {
+                ops += "translate($left,$top)"
+            }
+            override fun rotate(degrees: Float, pivot: Offset) {
+                ops += "rotate($degrees,${pivot.x},${pivot.y})"
+            }
+            override fun scale(scaleX: Float, scaleY: Float, pivot: Offset) {
+                ops += "scale($scaleX,$scaleY,${pivot.x},${pivot.y})"
+            }
+            override fun transform(matrix: Matrix) {
+                ops += "matrix"
+            }
+        }
+        val scope = BackdropInverseLayerScope()
+        applyInverseLayerTransform(
+            drawTransform = recordingTransform,
+            scope = scope,
+            density = Density(3f),
+            layerBlock = {
+                translationX = 64f
+                translationY = -120f
+                scaleX = 0.5f
+                scaleY = 0.25f
+                rotationZ = 15f
+                transformOrigin = TransformOrigin(0.5f, 0.5f)
+            },
+        )
+        assertEquals(
+            listOf("scale(2.0,4.0,0.0,0.0)", "rotate(-15.0,0.0,0.0)"),
+            ops,
+        )
+
+        // Translation-only layerBlock needs zero extra inverse ops because localPositionOf already reflects translation.
+        ops.clear()
+        scope.reset()
+        applyInverseLayerTransform(
+            drawTransform = recordingTransform,
+            scope = scope,
+            density = Density(3f),
+            layerBlock = {
+                translationX = 180f
+                translationY = 48f
+            },
+        )
+        assertTrue("Translation-only layerBlock must emit zero extra inverse ops", ops.isEmpty())
     }
 }

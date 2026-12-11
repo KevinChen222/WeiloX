@@ -44,6 +44,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.core.model.EndpointRouteMode
@@ -100,7 +101,7 @@ internal fun QuickRoutePickerOverlay(
     val lockHintLabel = stringResource(R.string.quick_route_picker_lock_hint)
     val toastController = LocalWeiloToastController.current
     val externalBackdrop = remember(backdrop) {
-        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+        backdrop?.let { mochiBackdropFromRaw(it.asRawBackdrop()) { it.backdropEpoch() } }
     }
 
     val handleCommit: (String, () -> Unit) -> Unit = { target, dismissMenu ->

@@ -84,6 +84,7 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
@@ -846,7 +847,7 @@ private fun AddSourceChooserOverlay(
         resolveAmContextMenuSurfaceTokens(isDarkSurface = amColors.isDark, glassPalette = palette)
     }
     val externalBackdrop = remember(backdrop) {
-        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+        backdrop?.let { mochiBackdropFromRaw(it.asRawBackdrop()) { it.backdropEpoch() } }
     }
     val title = stringResource(R.string.server_settings_add_source)
     val commit: (String) -> Unit = { target ->

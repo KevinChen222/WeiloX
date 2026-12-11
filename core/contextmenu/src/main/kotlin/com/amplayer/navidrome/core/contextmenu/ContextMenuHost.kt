@@ -68,6 +68,7 @@ import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.effectiveLiquidStiffness
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuDragSession
@@ -372,7 +373,7 @@ fun AmContextMenuHost(
     }
     val menuBackdrop = active?.backdrop ?: LocalLiquidBackdrop.current
     val mochiExternalBackdrop = remember(menuBackdrop) {
-        mochiBackdropFromRaw(menuBackdrop?.asRawBackdrop())
+        menuBackdrop?.let { mochiBackdropFromRaw(it.asRawBackdrop()) { it.backdropEpoch() } }
     }
     val activeAnchorInWindow = remember(active?.anchorBoundsInRoot, rootToWindowOffset) {
         active?.anchorBoundsInRoot

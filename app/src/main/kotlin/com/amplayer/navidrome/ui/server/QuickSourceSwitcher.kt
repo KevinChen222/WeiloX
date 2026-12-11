@@ -58,6 +58,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -230,7 +231,7 @@ internal fun QuickSourceSwitcherOverlay(
     val localRouteLabel = stringResource(R.string.server_settings_local)
     val toastController = LocalWeiloToastController.current
     val externalBackdrop = remember(backdrop) {
-        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+        backdrop?.let { mochiBackdropFromRaw(it.asRawBackdrop()) { it.backdropEpoch() } }
     }
 
     LaunchedEffect(controller) {

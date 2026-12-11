@@ -28,6 +28,7 @@ import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassTuning
@@ -327,7 +328,7 @@ fun ProvideWeiloMochiBackdrop(
     content: @Composable () -> Unit,
 ) {
     val mochiBackdrop = remember(backdrop) {
-        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+        backdrop?.let { mochiBackdropFromRaw(it.asRawBackdrop()) { it.backdropEpoch() } }
     }
     ProvideMochiExternalBackdrop(
         backdrop = mochiBackdrop,

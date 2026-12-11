@@ -560,20 +560,16 @@ internal fun SubmenuSurface(
             }
         }
 
-        // 2b) 非液态玻璃的面板玻璃移出裁剪盒之外，避免切掉外投影与 G2 超圆肩部高光
+        // 2b) 非液态玻璃的面板玻璃移出裁剪盒之外，避免切掉外投影与边缘高光
         if (glass != null && !liquidGlass) {
-            with(density) {
-                Box(Modifier.offset { target.topLeft.round() }.size(target.width.toDp(), target.height.toDp())) {
-                    PanelGlass(
-                        glass,
-                        target,
-                        frame,
-                        style.panelCornerRadius,
-                        sweep = { sweep },
-                        freezeBackdrop = AlwaysFreezeBackdrop,
-                    ) { morphState.value.settled }
-                }
-            }
+            PanelGlass(
+                glass,
+                target,
+                frame,
+                style.panelCornerRadius,
+                sweep = { sweep },
+                freezeBackdrop = AlwaysFreezeBackdrop,
+            ) { morphState.value.settled }
         }
 
         // 3) 子菜单内容：裁切到当前水滴融球托盘轮廓，并保留按住滑选、滚动与回弹

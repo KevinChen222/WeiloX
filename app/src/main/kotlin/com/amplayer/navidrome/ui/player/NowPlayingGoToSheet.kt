@@ -47,6 +47,7 @@ import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.model.Album
@@ -447,7 +448,7 @@ internal fun NowPlayingGoToSheet(
     val haptics = rememberAmHaptics()
     val controller = rememberMochiAnchoredMenuController()
     val externalBackdrop = remember(backdrop) {
-        mochiBackdropFromRaw(backdrop?.asRawBackdrop())
+        backdrop?.let { mochiBackdropFromRaw(it.asRawBackdrop()) { it.backdropEpoch() } }
     }
 
     var hostVisible by remember { mutableStateOf(false) }

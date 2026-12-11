@@ -429,24 +429,20 @@ private fun PopoverOverlay(
         )
 
         val pivot = TransformOrigin(0.5f, if (upward) 1f else 0f)
-        // 面板玻璃移出内容 clip = true 裁剪盒之外，避免切掉液态玻璃外投影与 G2 超圆肩部高光
+        // 面板玻璃移出内容 clip = true 裁剪盒之外，避免切掉液态玻璃外投影与边缘高光
         if (glass != null && target.width >= 1f && target.height >= 1f) {
             val sweep = remember(anchor, target) {
                 anchor.unionWith(target).inflate(0.12f * max(target.width, target.height))
             }
-            with(density) {
-                Box(Modifier.offset { target.topLeft.round() }.size(target.width.toDp(), target.height.coerceAtLeast(1f).toDp())) {
-                    PanelGlass(
-                        glass,
-                        target,
-                        frame,
-                        style.panelCornerRadius,
-                        sweep = { sweep },
-                        freezeBackdrop = AlwaysFreezeBackdrop,
-                    ) {
-                        smoothstep(0f, 0.6f, progress.value)
-                    }
-                }
+            PanelGlass(
+                glass,
+                target,
+                frame,
+                style.panelCornerRadius,
+                sweep = { sweep },
+                freezeBackdrop = AlwaysFreezeBackdrop,
+            ) {
+                smoothstep(0f, 0.6f, progress.value)
             }
         }
         // 内容裁剪盒仅在开合动画期用 fast 硬件圆角，停稳后切回 G2 连续圆角与外层玻璃严格贴合
