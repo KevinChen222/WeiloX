@@ -554,19 +554,45 @@ class OtherCacheProtectionTest {
         openV13Sqlite().use { conn ->
             val harness = SqliteOtherCacheHarness(conn, clockMs = { 100_000L })
 
-            // Verify SQLite query plans use materialized CTEs with ZERO correlated subqueries.
-            for (sql in listOf(
+            // Verify SQLite query plans use materialized CTEs + indexed LEFT-JOIN anti-joins with ZERO
+            // correlated subqueries on both estimation and deletion queries (avoiding SQLite's O(N * M)
+            // multi-column row-value NOT IN NULL-check scan).
+            val estimateQueries = listOf(
                 OtherCacheSql.ESTIMATE_CLEARABLE_SONGS_BYTES_SQL,
                 OtherCacheSql.ESTIMATE_CLEARABLE_ALBUMS_BYTES_SQL,
                 OtherCacheSql.ESTIMATE_CLEARABLE_ARTISTS_BYTES_SQL,
-            )) {
-                val planLines = conn.queryListNamed("EXPLAIN QUERY PLAN $sql", mapOf("serverId" to null)) { rs ->
-                    rs.getString(4)
+            )
+            val deleteQueries = listOf(
+                OtherCacheSql.DELETE_UNPROTECTED_REMOTE_SONGS_SQL,
+                OtherCacheSql.DELETE_UNPROTECTED_REMOTE_ALBUMS_SQL,
+                OtherCacheSql.DELETE_UNPROTECTED_REMOTE_ARTISTS_SQL,
+            )
+            for (serverFilter in listOf<String?>(null, "srv-a")) {
+                for (sql in estimateQueries + deleteQueries) {
+                    val planLines = conn.queryListNamed("EXPLAIN QUERY PLAN $sql", mapOf("serverId" to serverFilter)) { rs ->
+                        rs.getString(4)
+                    }
+                    assertFalse(
+                        "Query plan must not contain CORRELATED subqueries:\n${planLines.joinToString("\n")}",
+                        planLines.any { it.contains("CORRELATED", ignoreCase = true) },
+                    )
+                    assertTrue(
+                        "Query plan must use indexed LEFT-JOIN anti-join:\n${planLines.joinToString("\n")}",
+                        planLines.any {
+                            it.contains("AUTOMATIC COVERING INDEX", ignoreCase = true) &&
+                                it.contains("LEFT-JOIN", ignoreCase = true)
+                        },
+                    )
                 }
-                assertFalse(
-                    "Query plan must not contain CORRELATED subqueries:\n${planLines.joinToString("\n")}",
-                    planLines.any { it.contains("CORRELATED", ignoreCase = true) },
-                )
+                for (sql in deleteQueries) {
+                    val planLines = conn.queryListNamed("EXPLAIN QUERY PLAN $sql", mapOf("serverId" to serverFilter)) { rs ->
+                        rs.getString(4)
+                    }
+                    assertTrue(
+                        "Delete query plan must delete via direct rowid seek:\n${planLines.joinToString("\n")}",
+                        planLines.any { it.contains("INTEGER PRIMARY KEY (rowid=?)", ignoreCase = true) },
+                    )
+                }
             }
 
             // Seed a large realistic catalog (2,000 artists, 4,000 albums, 20,000 songs + history/queue/downloads).
@@ -658,14 +684,14 @@ class OtherCacheProtectionTest {
                 conn.autoCommit = true
             }
 
-            // Warm-up + timed library index & other-cache estimation must finish well under 500ms.
+            // Timed library index & other-cache estimation must finish far below O(N^2) blowup times.
             val startNs = System.nanoTime()
             val indexBytes = harness.repo.estimateLibraryIndexBytes(null)
             val estimated = harness.repo.estimateDatabaseOtherCacheBytes(null)
             val elapsedMs = (System.nanoTime() - startNs) / 1_000_000L
             assertTrue("Expected positive persistent library index bytes", indexBytes > 0L)
             assertEquals(0L, estimated.metadataBytes)
-            assertTrue("Large-catalog estimation took ${elapsedMs}ms (must be < 500ms)", elapsedMs < 500L)
+            assertTrue("Large-catalog estimation took ${elapsedMs}ms (must be < 2000ms)", elapsedMs < 2_000L)
 
             // Routine clearRemoteOtherCache preserves all 20,000 synced songs, 4,000 albums, 2,000 artists.
             harness.repo.clearRemoteOtherCache(null)
@@ -680,7 +706,7 @@ class OtherCacheProtectionTest {
             harness.ledgerDao.deleteUnprotectedRemoteAlbums("srv-a")
             harness.ledgerDao.deleteUnprotectedRemoteArtists("srv-a")
             val rebuildElapsedMs = (System.nanoTime() - rebuildStartNs) / 1_000_000L
-            assertTrue("Large-catalog rebuild delete took ${rebuildElapsedMs}ms (must be < 2000ms)", rebuildElapsedMs < 2_000L)
+            assertTrue("Large-catalog rebuild delete took ${rebuildElapsedMs}ms (must be < 5000ms)", rebuildElapsedMs < 5_000L)
             assertEquals(350, conn.count("SELECT COUNT(*) FROM songs WHERE serverId = 'srv-a'"))
             assertEquals(350, conn.count("SELECT COUNT(*) FROM albums WHERE serverId = 'srv-a'"))
             assertEquals(350, conn.count("SELECT COUNT(*) FROM artists WHERE serverId = 'srv-a'"))

@@ -212,13 +212,23 @@ internal object OtherCacheSql {
           AND id NOT GLOB '$DEVICE_PLAYLIST_PREFIX*'
     """
 
+    // Use `rowid IN (SELECT ... LEFT JOIN ... IS NULL)` instead of row-value `(serverId, id) NOT IN (...)`:
+    // SQLite lacks NOT NULL guarantees on CTE columns, so multi-column row-value NOT IN falls back to a
+    // full linear scan of the ephemeral protected table on every unprotected row (O(N * M)), whereas the
+    // LEFT JOIN anti-join probes an automatic covering index in O(log M) and deletes via direct rowid seek.
     const val DELETE_UNPROTECTED_REMOTE_SONGS_SQL = """
         WITH
         $PROTECTED_SONGS_CTE
         DELETE FROM songs
-        WHERE $REMOTE_SERVER_FILTER
-          AND $OPTIONAL_SERVER_FILTER
-          AND (serverId, id) NOT IN (SELECT serverId, songId FROM protected_songs)
+        WHERE rowid IN (
+            SELECT s.rowid
+            FROM songs AS s
+            LEFT JOIN protected_songs AS ps
+                ON ps.serverId = s.serverId AND ps.songId = s.id
+            WHERE s.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND (:serverId IS NULL OR s.serverId = :serverId)
+              AND ps.songId IS NULL
+        )
     """
 
     const val DELETE_UNPROTECTED_REMOTE_ALBUMS_SQL = """
@@ -226,9 +236,15 @@ internal object OtherCacheSql {
         $PROTECTED_SONGS_CTE,
         $PROTECTED_ALBUMS_CTE
         DELETE FROM albums
-        WHERE $REMOTE_SERVER_FILTER
-          AND $OPTIONAL_SERVER_FILTER
-          AND (serverId, id) NOT IN (SELECT serverId, albumId FROM protected_albums)
+        WHERE rowid IN (
+            SELECT a.rowid
+            FROM albums AS a
+            LEFT JOIN protected_albums AS pa
+                ON pa.serverId = a.serverId AND pa.albumId = a.id
+            WHERE a.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND (:serverId IS NULL OR a.serverId = :serverId)
+              AND pa.albumId IS NULL
+        )
     """
 
     const val DELETE_UNPROTECTED_REMOTE_ARTISTS_SQL = """
@@ -237,9 +253,15 @@ internal object OtherCacheSql {
         $PROTECTED_ALBUMS_CTE,
         $PROTECTED_ARTISTS_CTE
         DELETE FROM artists
-        WHERE $REMOTE_SERVER_FILTER
-          AND $OPTIONAL_SERVER_FILTER
-          AND (serverId, id) NOT IN (SELECT serverId, artistId FROM protected_artists)
+        WHERE rowid IN (
+            SELECT a.rowid
+            FROM artists AS a
+            LEFT JOIN protected_artists AS pa
+                ON pa.serverId = a.serverId AND pa.artistId = a.id
+            WHERE a.serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+              AND (:serverId IS NULL OR a.serverId = :serverId)
+              AND pa.artistId IS NULL
+        )
     """
 
     const val DELETE_UNPROTECTED_SONGS_BY_IDS_SQL = """
