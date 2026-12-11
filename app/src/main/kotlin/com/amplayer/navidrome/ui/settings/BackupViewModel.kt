@@ -6,17 +6,20 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.backup.AmPlayerBackupPayload
+import com.amplayer.navidrome.backup.BackupExportCounts
 import com.amplayer.navidrome.backup.BackupManager
+import com.amplayer.navidrome.backup.BackupRestoreAvailability
 import com.amplayer.navidrome.backup.BackupRestoreException
 import com.amplayer.navidrome.backup.BackupRestoreStage
+import com.amplayer.navidrome.backup.BackupSectionSelection
 import com.amplayer.navidrome.backup.BackupTransfer
 import com.amplayer.navidrome.backup.V2DowngradeIssueKind
 import com.amplayer.navidrome.backup.V2ExportAssessment
 import com.amplayer.navidrome.backup.V2ServerDowngradeIssue
-import com.amplayer.navidrome.data.recommendations.DailyRecommendationSnapshotExporter
+import com.amplayer.navidrome.backup.computeRestoreAvailability
+import com.amplayer.navidrome.core.model.ServerKind
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
-import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -29,12 +32,23 @@ internal sealed interface BackupState {
     data object Idle : BackupState
     data object PickingFile : BackupState
     data class Working(val message: String) : BackupState
-    class ConfirmImport(val payload: AmPlayerBackupPayload) : BackupState
+    data class SelectingExport(
+        val counts: BackupExportCounts,
+        val selection: BackupSectionSelection = BackupSectionSelection.All,
+    ) : BackupState
+
+    class ConfirmImport(
+        val payload: AmPlayerBackupPayload,
+        val availability: BackupRestoreAvailability = payload.computeRestoreAvailability(),
+        val selection: BackupSectionSelection = availability.availableSelection,
+    ) : BackupState
+
     class ConfirmV2Downgrade(
         val fullPayload: AmPlayerBackupPayload,
         val primaryOnlyV2Payload: AmPlayerBackupPayload,
         val issues: List<V2ServerDowngradeIssue>,
     ) : BackupState
+
     data class Notice(val message: String, val isError: Boolean = false) : BackupState
 
     val canChooseFile: Boolean get() = this is Idle || this is Notice
@@ -44,7 +58,6 @@ internal sealed interface BackupState {
 internal class BackupViewModel @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val transfer: BackupTransfer,
-    private val snapshotExporter: DailyRecommendationSnapshotExporter,
 ) : ViewModel() {
     private val mutableState = MutableStateFlow<BackupState>(BackupState.Idle)
     val state = mutableState.asStateFlow()
@@ -52,9 +65,13 @@ internal class BackupViewModel @Inject constructor(
     @Volatile
     private var preparedExportPayload: AmPlayerBackupPayload? = null
 
+    @Volatile
+    private var pendingExportSelection: BackupSectionSelection = BackupSectionSelection.All
+
     fun chooseFile(launch: () -> Unit) {
         if (!state.value.canChooseFile) return
         preparedExportPayload = null
+        pendingExportSelection = BackupSectionSelection.All
         mutableState.value = BackupState.PickingFile
         try {
             launch()
@@ -63,9 +80,53 @@ internal class BackupViewModel @Inject constructor(
         }
     }
 
+    fun openExportOptions() {
+        if (!state.value.canChooseFile) return
+        preparedExportPayload = null
+        pendingExportSelection = BackupSectionSelection.All
+        mutableState.value = BackupState.Working("正在统计可导出内容…")
+        viewModelScope.launch {
+            val counts = try {
+                withContext(Dispatchers.IO) { transfer.inspectExportCounts() }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                BackupExportCounts()
+            }
+            mutableState.value = BackupState.SelectingExport(
+                counts = counts,
+                selection = BackupSectionSelection.All,
+            )
+        }
+    }
+
+    fun updateExportSelection(next: BackupSectionSelection) {
+        val current = state.value as? BackupState.SelectingExport ?: return
+        val normalized = if (!next.plugins || !current.counts.hasLocalOnlyPlugins) {
+            next.copy(includeLocalPluginScripts = false)
+        } else {
+            next
+        }
+        mutableState.value = current.copy(selection = normalized)
+    }
+
+    fun confirmExportSelection(launchCreateFile: (suggestedFileName: String) -> Unit) {
+        val current = state.value as? BackupState.SelectingExport ?: return
+        if (!current.selection.hasAnySelected) return
+        preparedExportPayload = null
+        pendingExportSelection = current.selection
+        mutableState.value = BackupState.PickingFile
+        try {
+            launchCreateFile("WeiloX_backup_v5.json")
+        } catch (_: Exception) {
+            mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
+        }
+    }
+
     fun requestV2Export(launchCreateFile: (suggestedFileName: String) -> Unit) {
         if (!state.value.canChooseFile) return
         preparedExportPayload = null
+        pendingExportSelection = BackupSectionSelection.All
         mutableState.value = BackupState.Working("正在检查 v2 兼容性…")
         viewModelScope.launch {
             val assessment = try {
@@ -115,64 +176,10 @@ internal class BackupViewModel @Inject constructor(
         }
     }
 
-    fun requestRecoSnapshotExport(launchCreateFile: (suggestedFileName: String) -> Unit) {
-        if (!state.value.canChooseFile) return
-        preparedExportPayload = null
-        mutableState.value = BackupState.Working(context.getString(R.string.settings_reco_snapshot_export_working))
-        viewModelScope.launch {
-            val suggestedName = try {
-                withContext(Dispatchers.IO) { snapshotExporter.suggestFileNameForActiveServer() }
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                null
-            }
-            if (suggestedName == null) {
-                mutableState.value = BackupState.Notice(
-                    context.getString(R.string.settings_reco_snapshot_export_no_server),
-                    isError = true,
-                )
-                return@launch
-            }
-            mutableState.value = BackupState.PickingFile
-            try {
-                launchCreateFile(suggestedName)
-            } catch (_: Exception) {
-                mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
-            }
-        }
-    }
-
-    fun exportRecoSnapshotTo(uri: Uri?) {
-        if (uri == null) return dismiss()
-        runOperation(
-            progress = context.getString(R.string.settings_reco_snapshot_export_working),
-            failure = context.getString(R.string.settings_reco_snapshot_export_failed),
-        ) {
-            var lastReported = 0
-            val summary = snapshotExporter.exportActiveServerToUri(context, uri) { written ->
-                if (written - lastReported >= SNAPSHOT_PROGRESS_STEP) {
-                    lastReported = written
-                    mutableState.value = BackupState.Working(
-                        context.getString(R.string.settings_reco_snapshot_export_progress, written),
-                    )
-                }
-            }
-            BackupState.Notice(
-                context.getString(
-                    R.string.settings_reco_snapshot_export_success,
-                    summary.serverName,
-                    summary.songCount,
-                    summary.listenEventCount,
-                    formatSnapshotByteSize(summary.compressedBytes),
-                ),
-            )
-        }
-    }
-
     fun dismiss() {
         if (state.value !is BackupState.Working) {
             preparedExportPayload = null
+            pendingExportSelection = BackupSectionSelection.All
             mutableState.value = BackupState.Idle
         }
     }
@@ -180,28 +187,58 @@ internal class BackupViewModel @Inject constructor(
     fun exportTo(uri: Uri?) {
         if (uri == null) return dismiss()
         val stagedPayload = preparedExportPayload
+        val stagedSelection = pendingExportSelection
         preparedExportPayload = null
+        pendingExportSelection = BackupSectionSelection.All
         runOperation("正在导出备份…", "导出失败。请检查服务器凭据和保存位置后重试。") {
-            val payload = stagedPayload ?: transfer.snapshot()
+            val payload = stagedPayload ?: transfer.snapshot(stagedSelection)
             BackupManager.writeToUri(context, uri, payload).getOrThrow()
             val versionTag = "v${payload.schemaVersion}"
-            BackupState.Notice("备份（$versionTag）已导出。请妥善保管含密码的文件。")
+            val includesRemoteServers = payload.servers.any { it.kindName == ServerKind.SUBSONIC.name }
+            val noticeText = if (includesRemoteServers) {
+                context.getString(R.string.backup_export_notice_with_credentials, versionTag)
+            } else {
+                context.getString(R.string.backup_export_notice_without_credentials, versionTag)
+            }
+            BackupState.Notice(noticeText)
         }
     }
 
     fun readFrom(uri: Uri?) {
         if (uri == null) return dismiss()
         runOperation("正在读取备份…", "无法读取此文件。请选择有效的 WeiloX JSON 备份。") {
-            BackupState.ConfirmImport(BackupManager.readFromUri(context, uri).getOrThrow())
+            val payload = BackupManager.readFromUri(context, uri).getOrThrow()
+            val availability = payload.computeRestoreAvailability()
+            BackupState.ConfirmImport(
+                payload = payload,
+                availability = availability,
+                selection = availability.availableSelection,
+            )
         }
+    }
+
+    fun updateRestoreSelection(next: BackupSectionSelection) {
+        val pending = state.value as? BackupState.ConfirmImport ?: return
+        val clamped = next.intersect(pending.availability.availableSelection)
+        mutableState.value = BackupState.ConfirmImport(
+            payload = pending.payload,
+            availability = pending.availability,
+            selection = clamped,
+        )
     }
 
     fun confirmRestore() {
         val pending = state.value as? BackupState.ConfirmImport ?: return
+        if (!pending.selection.hasAnySelected) return
         runOperation("正在恢复备份…", "恢复未完成，部分偏好可能已更新。请检查备份后重试。") {
             try {
-                transfer.restore(pending.payload)
-                BackupState.Notice(if (pending.payload.schemaVersion == 1) "已恢复旧版备份中的偏好。" else "备份已恢复。")
+                transfer.restore(pending.payload, pending.selection)
+                val noticeText = if (pending.payload.schemaVersion == 1) {
+                    context.getString(R.string.backup_restore_notice_v1_success)
+                } else {
+                    context.getString(R.string.backup_restore_notice_success)
+                }
+                BackupState.Notice(noticeText)
             } catch (error: BackupRestoreException) {
                 BackupState.Notice(formatBackupRestoreFailureMessage(error), isError = true)
             }
@@ -222,14 +259,6 @@ internal class BackupViewModel @Inject constructor(
             }
         }
     }
-}
-
-private const val SNAPSHOT_PROGRESS_STEP = 5_000
-
-internal fun formatSnapshotByteSize(bytes: Long): String = when {
-    bytes >= 1024L * 1024L -> String.format(Locale.ROOT, "%.1f MB", bytes / (1024.0 * 1024.0))
-    bytes >= 1024L -> String.format(Locale.ROOT, "%.1f KB", bytes / 1024.0)
-    else -> "$bytes B"
 }
 
 internal fun formatV2DowngradeWarningMessage(issues: List<V2ServerDowngradeIssue>): String = buildString {
@@ -256,6 +285,7 @@ internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): S
         BackupRestoreStage.APPEARANCE,
         BackupRestoreStage.LYRICS,
         BackupRestoreStage.SERVERS,
+        BackupRestoreStage.LOCAL_SCANNER,
         BackupRestoreStage.LISTENING_PROFILE,
         BackupRestoreStage.PLUGINS,
     )
@@ -271,6 +301,7 @@ private fun BackupRestoreStage.toDisplayLabel(): String = when (this) {
     BackupRestoreStage.APPEARANCE -> "外观主题"
     BackupRestoreStage.LYRICS -> "歌词偏好"
     BackupRestoreStage.SERVERS -> "服务器列表"
+    BackupRestoreStage.LOCAL_SCANNER -> "本地扫描规则"
     BackupRestoreStage.LISTENING_PROFILE -> "听歌偏好记录"
     BackupRestoreStage.PLUGINS -> "插件清单"
 }

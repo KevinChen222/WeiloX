@@ -498,6 +498,7 @@ internal fun DetailCornerBackButton(
     iconTint: Color,
     backdrop: LiquidBackdrop?,
     modifier: Modifier = Modifier,
+    enabled: Boolean = true,
     contentDescription: String = "返回",
     testTag: String = "detail_back",
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
@@ -522,7 +523,7 @@ internal fun DetailCornerBackButton(
             .testTag(testTag)
             .liquidButtonGesture(
                 state = buttonState,
-                enabled = true,
+                enabled = enabled,
                 allowVerticalScrollYield = false,
                 role = Role.Button,
                 contentDescription = contentDescription,
@@ -693,7 +694,7 @@ internal fun DetailCornerBackButton(
             Image(
                 painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
                 contentDescription = null,
-                colorFilter = ColorFilter.tint(iconTint),
+                colorFilter = ColorFilter.tint(if (enabled) iconTint else iconTint.copy(alpha = 0.38f)),
                 modifier = Modifier
                     .offset(x = DetailCornerChromeMetrics.BackIconOffsetX)
                     .size(DetailCornerChromeMetrics.BackIconSize),

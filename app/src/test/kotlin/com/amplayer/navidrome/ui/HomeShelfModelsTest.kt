@@ -4,8 +4,10 @@ import androidx.compose.foundation.lazy.LazyListState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -208,7 +210,6 @@ class HomeShelfModelsTest {
         val sections = resolveListenNowDisplaySections(
             listenNow = state,
             effectiveNewest = newest,
-            hasRecentHistory = true,
             favoritesTitle = "收藏",
         )
 
@@ -255,5 +256,109 @@ class HomeShelfModelsTest {
         assertSame(pluginShelfA, pluginShelfASecondLookup)
         assertNotSame(pluginShelfA, pluginShelfB)
         assertNotSame(pluginShelfA, scrollStates.newest)
+    }
+
+    @Test
+    fun `hero cards in slots 1 to N never display daily recommendation eyebrow or badge`() {
+        assertTrue(isDailyRecommendationHeroLabel("每日推荐"))
+        assertTrue(isDailyRecommendationHeroLabel("  官方日推  "))
+        assertTrue(isDailyRecommendationHeroLabel("Daily Recommendations"))
+        assertFalse(isDailyRecommendationHeroLabel("PLAYLIST"))
+        assertFalse(isDailyRecommendationHeroLabel("电子"))
+
+        val taintedPlaylist = HomeShelfItem.Playlist(
+            playlist = samplePlaylist("p-daily", name = "Private Radar", owner = "Curator", songCount = 25),
+            eyebrow = "每日推荐",
+        )
+        val taintedAlbum = HomeShelfItem.Album(
+            album = sampleAlbum("a-daily", title = "Morning Echo", artist = "Artist A"),
+            eyebrow = "官方日推",
+        )
+        val cleanPlaylist = HomeShelfItem.Playlist(
+            playlist = samplePlaylist("p-clean", name = "Top Chart", songCount = 40),
+            eyebrow = "CHART",
+        )
+
+        assertEquals("", taintedPlaylist.toHeroEditorialOverlay().genreLabel)
+        assertEquals("", taintedAlbum.toHeroEditorialOverlay().genreLabel)
+        assertEquals("CHART", cleanPlaylist.toHeroEditorialOverlay().genreLabel)
+
+        val resolved = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(
+                heroItems = persistentListOf(taintedPlaylist, taintedAlbum, cleanPlaylist),
+            ),
+            effectiveNewest = persistentListOf(),
+        )
+        assertEquals(listOf("", "", "CHART"), resolved.map { it.eyebrow })
+        assertTrue(resolved.none { isDailyRecommendationHeroLabel(it.eyebrow) })
+    }
+
+    @Test
+    fun `home recently played shelf strictly emits deduplicated album and playlist items with zero bare songs`() {
+        fun sampleSong(
+            id: String,
+            albumId: String?,
+            albumTitle: String?,
+            coverArtId: String?,
+        ) = Song(
+            id = id,
+            serverId = serverId,
+            title = "Track $id",
+            albumId = albumId,
+            albumTitle = albumTitle,
+            displayArtist = "Artist $id",
+            coverArtId = coverArtId,
+        )
+
+        val recordedPlaylist = HomeShelfItem.Playlist(
+            playlist = samplePlaylist("pl-rec", name = "Evening Mix", songCount = 20, coverArtId = "cov-pl-rec"),
+            eyebrow = "",
+        )
+        val recordedAlbum = HomeShelfItem.Album(sampleAlbum("al-rec", title = "Recorded Album"))
+        val serverRecentAlbum = sampleAlbum("al-srv", title = "Server Recent Album")
+
+        val synthesized = synthesizeRecentAlbumsFromSongs(
+            songs = listOf(
+                sampleSong("s1", albumId = "al-song-1", albumTitle = "Synthesized One", coverArtId = "cov-1"),
+                // Duplicate albumId should be deduplicated
+                sampleSong("s2", albumId = "al-song-1", albumTitle = "Synthesized One", coverArtId = "cov-1"),
+                // Missing albumId -> must be skipped (never emit loose song)
+                sampleSong("s3", albumId = null, albumTitle = "Loose Single", coverArtId = "cov-3"),
+                // Missing artwork -> must be skipped
+                sampleSong("s4", albumId = "al-no-art", albumTitle = "No Artwork", coverArtId = "   "),
+                // Missing album title -> must be skipped
+                sampleSong("s5", albumId = "al-no-title", albumTitle = "", coverArtId = "cov-5"),
+                sampleSong("s6", albumId = "al-song-2", albumTitle = "Synthesized Two", coverArtId = "cov-6"),
+            ),
+        )
+        assertEquals(listOf("album:al-song-1", "album:al-song-2"), synthesized.map { it.stableKey })
+
+        val accountPlaylistNoArt = samplePlaylist("pl-acct-1", name = "No Cover", coverArtId = null)
+        val accountPlaylistWithArt = samplePlaylist("pl-acct-2", name = "Subscribed Mix", coverArtId = "cov-acct-2")
+        val duplicateRecordedPlaylist = samplePlaylist("pl-rec", name = "Evening Mix", coverArtId = "cov-pl-rec")
+
+        val combined = buildHomeRecentlyPlayedShelfItems(
+            recordedRecentItems = listOf(recordedPlaylist, recordedAlbum),
+            recentAlbums = listOf(sampleAlbum("al-rec"), serverRecentAlbum),
+            recentSongs = listOf(
+                sampleSong("s1", albumId = "al-srv", albumTitle = "Server Recent Album", coverArtId = "cov-srv"),
+                sampleSong("s2", albumId = "al-song-1", albumTitle = "Synthesized One", coverArtId = "cov-1"),
+                sampleSong("s3", albumId = null, albumTitle = "Loose Song", coverArtId = "cov-loose"),
+            ),
+            accountPlaylists = listOf(duplicateRecordedPlaylist, accountPlaylistNoArt, accountPlaylistWithArt),
+        )
+
+        assertEquals(
+            listOf(
+                "playlist:pl-rec",
+                "album:al-rec",
+                "album:al-srv",
+                "album:al-song-1",
+                "playlist:pl-acct-2",
+                "playlist:pl-acct-1",
+            ),
+            combined.map { it.stableKey },
+        )
+        assertTrue(combined.all { it is HomeShelfItem.Album || it is HomeShelfItem.Playlist })
     }
 }

@@ -5,9 +5,12 @@ import android.net.Uri
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.recommendations.RecommendationListenEvent
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
+import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
@@ -29,6 +32,7 @@ import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
 import com.amplayer.navidrome.core.subsonic.validateServerBackup
+import com.amplayer.navidrome.local.LocalScannerConfig
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.util.Locale
@@ -76,6 +80,13 @@ data class AmPlayerBackupPayload(
     val directBypass: Boolean? = null,
     val listeningProfiles: List<BackupListeningProfile> = emptyList(),
     val plugins: List<PluginBackupEntry> = emptyList(),
+    val includedSections: Set<String>? = null,
+    val audioCacheLimitMb: Int? = null,
+    val outputBackendPreferenceName: String? = null,
+    val bufferProfileName: String? = null,
+    val dsdOutputModeName: String? = null,
+    val perDeviceProfilesEnabled: Boolean? = null,
+    val localScannerConfig: LocalScannerConfig? = null,
 ) {
     companion object {
         const val LEGACY_V1_SCHEMA_VERSION = 1
@@ -180,6 +191,7 @@ sealed interface V2ExportAssessment {
 object BackupManager {
     private const val LEGACY_SCHEMA_VERSION = AmPlayerBackupPayload.LEGACY_V1_SCHEMA_VERSION
     internal const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
+    internal const val MAX_PLUGIN_SCRIPT_CHARS = 2 * 1024 * 1024
     private val sha256HexRegex = Regex("[0-9A-F]{64}")
     private val validListenOutcomes = setOf(
         DailyRecommendationListenEventEntity.QUALIFIED,
@@ -228,8 +240,11 @@ object BackupManager {
             requireNotNull(versionField.intOrNull) { "Invalid backup schemaVersion" }
         }
         requireSupportedVersion(version)
-        require(document.keys.any { it in preferenceKeys }) { "Backup is missing WeiloX settings" }
-        if (version > LEGACY_SCHEMA_VERSION) {
+        val hasExplicitSections = "includedSections" in document
+        require(document.keys.any { it in preferenceKeys } || hasExplicitSections) {
+            "Backup is missing WeiloX settings"
+        }
+        if (version > LEGACY_SCHEMA_VERSION && !hasExplicitSections) {
             require("servers" in document) { "Backup is missing its server list" }
         }
         val payload = parseDocument { json.decodeFromJsonElement<AmPlayerBackupPayload>(document) }
@@ -252,6 +267,34 @@ object BackupManager {
         schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
         servers = repository.exportBackupServers().also(::validateServerBackup).map { it.toProfile() },
     )
+
+    internal fun filterAndNormalizeServersForBackup(
+        entries: List<ServerBackupEntry>,
+        includeSubsonic: Boolean,
+        includeLocalFolders: Boolean,
+        includePlugins: Boolean,
+    ): List<ServerBackupEntry> {
+        val filtered = entries.filter { entry ->
+            when (entry.config.kind) {
+                ServerKind.SUBSONIC -> includeSubsonic
+                ServerKind.LOCAL_FOLDER -> includeLocalFolders
+                ServerKind.PLUGIN -> includePlugins
+            }
+        }
+        if (filtered.isEmpty()) return emptyList()
+        val firstActiveIdx = filtered.indexOfFirst { it.config.isActive }.takeIf { it >= 0 } ?: 0
+        return filtered.mapIndexed { index, entry ->
+            val shouldBeActive = index == firstActiveIdx
+            if (entry.config.isActive == shouldBeActive) {
+                entry
+            } else {
+                entry.copy(config = entry.config.copy(isActive = shouldBeActive))
+            }
+        }
+    }
+
+    internal fun toBackupProfiles(entries: List<ServerBackupEntry>): List<BackupServerProfile> =
+        entries.also(::validateServerBackup).map { it.toProfile() }
 
     /**
      * Evaluates whether a v3 backup snapshot can be losslessly reduced to v2's single-pin and
@@ -310,6 +353,13 @@ object BackupManager {
             imageCacheLimitMb = null,
             listeningProfiles = emptyList(),
             plugins = emptyList(),
+            includedSections = null,
+            audioCacheLimitMb = null,
+            outputBackendPreferenceName = null,
+            bufferProfileName = null,
+            dsdOutputModeName = null,
+            perDeviceProfilesEnabled = null,
+            localScannerConfig = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -328,6 +378,10 @@ object BackupManager {
 
     internal fun prepareRestorePlan(payload: AmPlayerBackupPayload): ValidatedBackupRestorePlan {
         requireSupportedVersion(payload.schemaVersion)
+        payload.includedSections?.let { sections ->
+            require(sections.isNotEmpty()) { "Backup includedSections must not be empty" }
+            require(sections.all { it.isNotBlank() }) { "Backup includedSections must not contain blank entries" }
+        }
         val themeMode = decodeBackupThemeMode(payload.themeModeName)
         val wifiProfile = parseBackupTranscodeProfile(payload.wifiProfileKey)
         val cellularProfile = parseBackupTranscodeProfile(payload.cellularProfileKey)
@@ -352,6 +406,23 @@ object BackupManager {
         ) {
             "Backup crossfadeDurationSec is out of range"
         }
+        val audioCacheLimitMb = payload.audioCacheLimitMb?.also { limit ->
+            require(limit in PlaybackSettings.MIN_CACHE_SIZE_LIMIT_MB..PlaybackSettings.MAX_CACHE_SIZE_LIMIT_MB) {
+                "Backup audioCacheLimitMb is out of range"
+            }
+        }
+        val outputBackendPreference = payload.outputBackendPreferenceName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::decodeBackupOutputBackendPreference)
+        val bufferProfile = payload.bufferProfileName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::decodeBackupBufferProfile)
+        val dsdOutputMode = payload.dsdOutputModeName
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::decodeBackupDsdOutputMode)
         val otherCacheLimitMb = (payload.otherCacheLimitMb ?: payload.imageCacheLimitMb)?.also { limit ->
             require(limit in OtherCacheQuotaAllocation.MIN_LIMIT_MB..OtherCacheQuotaAllocation.MAX_LIMIT_MB) {
                 "Backup otherCacheLimitMb is out of range"
@@ -361,8 +432,11 @@ object BackupManager {
         val serverEntries = validatedEntries(payload)
         val listeningProfiles = validatedListeningProfiles(payload)
         val plugins = validatedPlugins(payload)
+        val availability = payload.computeRestoreAvailability()
         return ValidatedBackupRestorePlan(
             schemaVersion = payload.schemaVersion,
+            includedSections = payload.includedSections,
+            availableSelection = availability.availableSelection,
             themeMode = themeMode,
             glassTierName = payload.glassTierName,
             wifiProfile = wifiProfile,
@@ -372,6 +446,11 @@ object BackupManager {
             replayGainPreAmpDb = payload.replayGainPreAmpDb,
             crossfadeDurationSec = payload.crossfadeDurationSec,
             directBypass = payload.directBypass,
+            audioCacheLimitMb = audioCacheLimitMb,
+            outputBackendPreference = outputBackendPreference,
+            bufferProfile = bufferProfile,
+            dsdOutputMode = dsdOutputMode,
+            perDeviceProfilesEnabled = payload.perDeviceProfilesEnabled,
             lyricsShowTranslation = payload.lyricsShowTranslation,
             lyricsShowRomanization = payload.lyricsShowRomanization,
             lyricsEnableLrcLib = payload.lyricsEnableLrcLib,
@@ -379,6 +458,7 @@ object BackupManager {
             otherCacheLimitMb = otherCacheLimitMb,
             cacheRefreshPreset = cacheRefreshPreset,
             serverEntries = serverEntries,
+            localScannerConfig = payload.localScannerConfig,
             listeningProfiles = listeningProfiles,
             plugins = plugins,
         )
@@ -457,6 +537,12 @@ object BackupManager {
                     "Backup plugin srcUrl must use http:// or https://"
                 }
             }
+            val cleanLocalScript = entry.localScriptSource?.takeIf { it.isNotBlank() }
+            if (cleanLocalScript != null) {
+                require(cleanLocalScript.length <= MAX_PLUGIN_SCRIPT_CHARS) {
+                    "Backup plugin localScriptSource exceeds size limit"
+                }
+            }
             PluginBackupEntry(
                 pluginId = cleanId,
                 name = entry.name.trim(),
@@ -465,6 +551,7 @@ object BackupManager {
                 enabled = entry.enabled,
                 attachedEnhancerId = entry.attachedEnhancerId?.trim()?.takeIf { it.isNotEmpty() },
                 kind = entry.kind,
+                localScriptSource = cleanLocalScript,
             )
         }
     }
@@ -883,6 +970,8 @@ internal data class ValidatedListeningProfile(
 
 internal data class ValidatedBackupRestorePlan(
     val schemaVersion: Int,
+    val includedSections: Set<String>? = null,
+    val availableSelection: BackupSectionSelection = BackupSectionSelection.All,
     val themeMode: AmThemeMode,
     val glassTierName: String,
     val wifiProfile: TranscodeProfile,
@@ -892,6 +981,11 @@ internal data class ValidatedBackupRestorePlan(
     val replayGainPreAmpDb: Double,
     val crossfadeDurationSec: Int,
     val directBypass: Boolean?,
+    val audioCacheLimitMb: Int? = null,
+    val outputBackendPreference: AudioOutputBackendPreference? = null,
+    val bufferProfile: AudioBufferProfile? = null,
+    val dsdOutputMode: DsdOutputMode? = null,
+    val perDeviceProfilesEnabled: Boolean? = null,
     val lyricsShowTranslation: Boolean,
     val lyricsShowRomanization: Boolean,
     val lyricsEnableLrcLib: Boolean,
@@ -899,12 +993,34 @@ internal data class ValidatedBackupRestorePlan(
     val otherCacheLimitMb: Int? = null,
     val cacheRefreshPreset: CacheRefreshPreset? = null,
     val serverEntries: List<ServerBackupEntry>,
+    val localScannerConfig: LocalScannerConfig? = null,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
     val plugins: List<PluginBackupEntry> = emptyList(),
 ) {
     override fun toString(): String =
         "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size}, listeningProfileCount=${listeningProfiles.size}, pluginCount=${plugins.size})"
 }
+
+internal fun encodeBackupOutputBackendPreference(pref: AudioOutputBackendPreference): String = pref.name
+
+internal fun decodeBackupOutputBackendPreference(raw: String): AudioOutputBackendPreference =
+    requireNotNull(AudioOutputBackendPreference.entries.find { it.name == raw }) {
+        "Unsupported backup outputBackendPreferenceName"
+    }
+
+internal fun encodeBackupBufferProfile(profile: AudioBufferProfile): String = profile.name
+
+internal fun decodeBackupBufferProfile(raw: String): AudioBufferProfile =
+    requireNotNull(AudioBufferProfile.entries.find { it.name == raw }) {
+        "Unsupported backup bufferProfileName"
+    }
+
+internal fun encodeBackupDsdOutputMode(mode: DsdOutputMode): String = mode.name
+
+internal fun decodeBackupDsdOutputMode(raw: String): DsdOutputMode =
+    requireNotNull(DsdOutputMode.entries.find { it.name == raw }) {
+        "Unsupported backup dsdOutputModeName"
+    }
 
 /** Stable published wire codec for [ReplayGainMode] decoupled from Kotlin enum constant names. */
 internal fun encodeBackupReplayGainMode(mode: ReplayGainMode): String = when (mode) {

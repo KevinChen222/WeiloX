@@ -1,14 +1,17 @@
 package com.amplayer.navidrome.ui.settings
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,34 +21,125 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListDisclosure
-import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiLinearGauge
-import ui.feice.mochi.effect.content.MochiCounterText
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.OtherCacheCategory
 import com.amplayer.navidrome.core.model.OtherCacheUsageBreakdown
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.formatCacheTtlDuration
 import java.util.Locale
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiLinearGauge
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.effect.content.MochiCounterText
+import ui.feice.mochi.effect.glow.mochiPressGlow
+import ui.feice.mochi.effect.glow.rememberMochiGlowState
+import ui.feice.mochi.shape.MochiCapsule
 
 internal val audioCachePresets = listOf(256, 512, 1024, 2048)
 internal val otherCachePresets = listOf(128, 256, 512, 1024, 2048)
 internal val imageCachePresets = otherCachePresets
+
+internal const val CLEAR_ACTION_CURRENT_SOURCE = "clear_current_source"
+internal const val CLEAR_ACTION_ALL_SOURCES = "clear_all_sources"
+
+@Immutable
+data class SourceCacheUsageItem(
+    val serverId: ServerId,
+    val displayName: String,
+    val isActive: Boolean,
+    val isPlugin: Boolean,
+    val bytes: Long,
+)
+
+@Immutable
+data class PerSourceStorageUiState(
+    val streamUsageBySource: ImmutableList<SourceCacheUsageItem> = persistentListOf(),
+    val otherUsageBySource: ImmutableList<SourceCacheUsageItem> = persistentListOf(),
+    val totalStreamCacheBytes: Long = 0L,
+    val totalPluginSnapshotBytes: Long = 0L,
+    val activeSourceId: ServerId? = null,
+    val activeSourceName: String? = null,
+    val totalConfiguredSourceCount: Int = 0,
+    val isClearingStreamForSource: Boolean = false,
+    val isClearingOtherForSource: Boolean = false,
+    val lastScopedStreamFreedBytes: Long? = null,
+    val lastScopedStreamSourceName: String? = null,
+    val lastScopedOtherFreedBytes: Long? = null,
+    val lastScopedOtherSourceName: String? = null,
+    val generation: Long = 0L,
+) {
+    fun activeStreamBytes(): Long =
+        streamUsageBySource.firstOrNull { it.serverId == activeSourceId }?.bytes ?: 0L
+
+    fun activeOtherBytes(): Long =
+        otherUsageBySource.firstOrNull { it.serverId == activeSourceId }?.bytes ?: 0L
+}
+
+internal fun shouldShowScopedClearMenu(
+    activeSourceName: String?,
+    activeSourceUsedBytes: Long,
+    totalSourceCount: Int,
+    sourcesWithCacheCount: Int,
+): Boolean = !activeSourceName.isNullOrBlank() &&
+    (totalSourceCount > 1 || sourcesWithCacheCount > 1 || activeSourceUsedBytes > 0L)
+
+internal fun buildScopedCacheClearMenuActions(
+    clearCurrentLabel: String,
+    clearCurrentSubtitle: String,
+    clearAllLabel: String,
+    clearAllSubtitle: String,
+    clearTestTag: String,
+    trashIcon: ImageVector? = null,
+): ImmutableList<AmContextMenuAction> = persistentListOf(
+    AmContextMenuAction(
+        id = CLEAR_ACTION_CURRENT_SOURCE,
+        label = clearCurrentLabel,
+        subtitle = clearCurrentSubtitle,
+        icon = trashIcon,
+        groupId = 0,
+        testTag = "${clearTestTag}_current_source",
+    ),
+    AmContextMenuAction(
+        id = CLEAR_ACTION_ALL_SOURCES,
+        label = clearAllLabel,
+        subtitle = clearAllSubtitle,
+        icon = trashIcon,
+        isDestructive = true,
+        groupId = 1,
+        testTag = "${clearTestTag}_all_sources",
+    ),
+)
 
 internal fun quotaLabel(mb: Int): String = when {
     mb == 0 -> "关闭"
@@ -94,32 +188,56 @@ internal fun SettingsCacheQuotaBlock(
     onClear: () -> Unit,
     isClearing: Boolean = false,
     lastFreedBytes: Long? = null,
+    lastFreedScopeLabel: String? = null,
     usageSummarySuffix: String? = null,
+    activeSourceName: String? = null,
+    activeSourceUsedBytes: Long = 0L,
+    totalSourceCount: Int = 0,
+    sourcesWithCacheCount: Int = 0,
+    onClearCurrentSource: (() -> Unit)? = null,
     extraContent: (@Composable () -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
+    val contextMenu = LocalAmContextMenuState.current
+    val backdrop = LocalLiquidBackdrop.current
+    val view = LocalView.current
+    val reduceMotion = mochiReduceMotion()
     var clearRequested by remember { mutableStateOf(false) }
-    LaunchedEffect(isClearing, lastFreedBytes, clearRequested) {
+
+    LaunchedEffect(isClearing, lastFreedBytes, lastFreedScopeLabel, clearRequested) {
         if (clearRequested && !isClearing && lastFreedBytes != null) {
             clearRequested = false
             val cacheLabel = title.removeSuffix("上限")
+            val toastTitle = if (!lastFreedScopeLabel.isNullOrBlank()) {
+                "已清理$cacheLabel（$lastFreedScopeLabel）"
+            } else {
+                "已清理$cacheLabel"
+            }
             if (lastFreedBytes > 0L) {
                 toastController.showSuccess(
-                    title = "已清理$cacheLabel",
+                    title = toastTitle,
                     subtitle = "释放 ${cacheUsageLabel(lastFreedBytes)}",
                 )
             } else {
-                toastController.showInfo("已清理$cacheLabel")
+                toastController.showInfo(toastTitle)
             }
         }
     }
+
     val status = formatCacheQuotaStatusText(
         usedBytes = usedBytes,
         isClearing = isClearing,
         lastFreedBytes = lastFreedBytes,
         usageSummarySuffix = usageSummarySuffix,
     )
+    val scopedClearEligible = shouldShowScopedClearMenu(
+        activeSourceName = activeSourceName,
+        activeSourceUsedBytes = activeSourceUsedBytes,
+        totalSourceCount = totalSourceCount,
+        sourcesWithCacheCount = sourcesWithCacheCount,
+    )
+
     Column(Modifier.fillMaxWidth().testTag(blockTestTag).padding(horizontal = 16.dp, vertical = 4.dp)) {
         SettingsLiquidOptionMenuRow(
             title = title,
@@ -223,25 +341,139 @@ internal fun SettingsCacheQuotaBlock(
                     }
                 }
             }
-            WeiloMochiButton(
-                enabled = usedBytes > 0L && !isClearing,
-                style = MochiButtonStyle.Text,
-                minHeight = 36.dp,
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                yieldToScroll = true,
-                modifier = Modifier.testTag(clearTestTag),
-                onClick = {
-                    if (!isClearing) {
-                        clearRequested = true
-                        onClear()
+
+            val canClear = usedBytes > 0L && !isClearing
+            if (scopedClearEligible && activeSourceName != null && onClearCurrentSource != null && contextMenu != null) {
+                val trashIcon = WeiloMochiIcons.trash()
+                val clearCurrentLabel = stringResource(R.string.storage_clear_menu_current_source, activeSourceName)
+                val clearCurrentSubtitle = if (activeSourceUsedBytes > 0L) {
+                    stringResource(R.string.storage_clear_menu_current_subtitle, cacheUsageLabel(activeSourceUsedBytes))
+                } else {
+                    stringResource(R.string.storage_clear_menu_current_empty_subtitle)
+                }
+                val clearAllLabel = stringResource(R.string.storage_clear_menu_all_sources)
+                val clearAllSubtitle = stringResource(R.string.storage_clear_menu_all_subtitle, cacheUsageLabel(usedBytes))
+                val clearMenuActions = remember(
+                    clearCurrentLabel,
+                    clearCurrentSubtitle,
+                    clearAllLabel,
+                    clearAllSubtitle,
+                    clearTestTag,
+                    trashIcon,
+                ) {
+                    buildScopedCacheClearMenuActions(
+                        clearCurrentLabel = clearCurrentLabel,
+                        clearCurrentSubtitle = clearCurrentSubtitle,
+                        clearAllLabel = clearAllLabel,
+                        clearAllSubtitle = clearAllSubtitle,
+                        clearTestTag = clearTestTag,
+                        trashIcon = trashIcon,
+                    )
+                }
+                val glowState = rememberMochiGlowState()
+                val anchorId = "${blockTestTag}_clear_menu"
+
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .testTag(clearTestTag)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "清理$title"
+                        }
+                        .liquidMenuTrigger(
+                            enabled = canClear,
+                            isInScrollableContainer = true,
+                            bloomShape = MochiCapsule,
+                            bloomLiftScale = 1.06f,
+                            anchorId = anchorId,
+                            accessibilityActionLabel = "清理$title",
+                            onOpen = { bounds ->
+                                val rootHeight = view.height.coerceAtLeast(1).toFloat()
+                                val anchorYFraction = if (bounds.isEmpty || !bounds.center.y.isFinite()) {
+                                    0.5f
+                                } else {
+                                    (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+                                }
+                                contextMenu.show(
+                                    actions = clearMenuActions,
+                                    anchorYFraction = anchorYFraction,
+                                    anchorBoundsInRoot = bounds,
+                                    anchorId = anchorId,
+                                    backdrop = backdrop,
+                                    preferredWidthDp = 276f,
+                                    panelTestTag = "${clearTestTag}_menu_panel",
+                                    onAction = { action ->
+                                        if (!isClearing) {
+                                            when (action.id) {
+                                                CLEAR_ACTION_CURRENT_SOURCE -> {
+                                                    clearRequested = true
+                                                    onClearCurrentSource()
+                                                }
+                                                CLEAR_ACTION_ALL_SOURCES -> {
+                                                    clearRequested = true
+                                                    onClear()
+                                                }
+                                            }
+                                        }
+                                    },
+                                )
+                            },
+                        ),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 32.dp)
+                            .clip(MochiCapsule)
+                            .background(
+                                color = if (canClear) colors.brandPrimary.copy(alpha = 0.10f) else colors.surfaceElevated.copy(alpha = 0.55f),
+                                shape = MochiCapsule,
+                            )
+                            .then(
+                                if (canClear && !reduceMotion) {
+                                    Modifier.mochiPressGlow(state = glowState, shape = MochiCapsule)
+                                } else {
+                                    Modifier
+                                },
+                            )
+                            .border(
+                                width = 0.5.dp,
+                                color = if (canClear) colors.brandPrimary.copy(alpha = 0.22f) else colors.glassBorderHighlight,
+                                shape = MochiCapsule,
+                            )
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = "清理",
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                            color = if (canClear) colors.brandText else colors.labelTertiary,
+                            maxLines = 1,
+                        )
                     }
-                },
-            ) {
-                Text(
-                    text = "清理",
-                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                    color = if (usedBytes > 0L && !isClearing) colors.brandText else colors.labelTertiary,
-                )
+                }
+            } else {
+                WeiloMochiButton(
+                    enabled = canClear,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    yieldToScroll = true,
+                    modifier = Modifier.testTag(clearTestTag),
+                    onClick = {
+                        if (!isClearing) {
+                            clearRequested = true
+                            onClear()
+                        }
+                    },
+                ) {
+                    Text(
+                        text = "清理",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                        color = if (canClear) colors.brandText else colors.labelTertiary,
+                    )
+                }
             }
         }
         if (selectedQuotaMb > 0) {
@@ -270,9 +502,59 @@ internal fun SettingsCacheQuotaBlock(
 }
 
 @Composable
+internal fun AudioCacheBreakdownExpandable(
+    perSourceUsage: ImmutableList<SourceCacheUsageItem>,
+) {
+    val colors = AmTheme.colors
+    var expanded by rememberSaveable { mutableStateOf(false) }
+
+    WeiloMochiListDisclosure(
+        title = stringResource(R.string.storage_audio_breakdown_toggle),
+        expanded = expanded,
+        onExpandedChange = { expanded = it },
+        trailingLabel = if (expanded) "收起" else "展开",
+        modifier = Modifier
+            .testTag("setting_audio_cache_breakdown_toggle")
+            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
+                .clip(AmShapes.SearchField)
+                .background(colors.surfaceElevated, AmShapes.SearchField)
+                .testTag("setting_audio_cache_breakdown_panel")
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (perSourceUsage.isEmpty()) {
+                Text(
+                    text = stringResource(R.string.storage_audio_breakdown_empty),
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                )
+            } else {
+                perSourceUsage.forEach { item ->
+                    PerSourceCacheUsageRow(item = item)
+                }
+            }
+            AmHairlineDivider()
+            Text(
+                text = stringResource(R.string.storage_audio_shared_lru_note),
+                style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
+                color = colors.labelSecondary,
+                modifier = Modifier.testTag("setting_audio_cache_shared_lru_note"),
+            )
+        }
+    }
+}
+
+@Composable
 internal fun OtherCacheBreakdownExpandable(
     breakdown: OtherCacheUsageBreakdown,
     offlineDownloadsBytes: Long,
+    pluginSnapshotBytes: Long = 0L,
+    perSourceUsage: ImmutableList<SourceCacheUsageItem> = persistentListOf(),
 ) {
     val colors = AmTheme.colors
     var expanded by rememberSaveable { mutableStateOf(false) }
@@ -300,6 +582,12 @@ internal fun OtherCacheBreakdownExpandable(
                 label = OtherCacheCategory.ARTWORK.displayName,
                 bytes = breakdown.remoteArtworkBytes,
             )
+            if (pluginSnapshotBytes > 0L || perSourceUsage.any { it.isPlugin }) {
+                OtherCacheBreakdownRow(
+                    label = stringResource(R.string.storage_other_plugin_snapshots_label),
+                    bytes = pluginSnapshotBytes,
+                )
+            }
             OtherCacheBreakdownRow(
                 label = "刷新校验记录",
                 bytes = breakdown.metadataBytes,
@@ -312,6 +600,17 @@ internal fun OtherCacheBreakdownExpandable(
                 label = OtherCacheCategory.PROBE.displayName,
                 bytes = breakdown.probeBytes,
             )
+            if (perSourceUsage.isNotEmpty()) {
+                AmHairlineDivider()
+                Text(
+                    text = stringResource(R.string.storage_per_source_section_title),
+                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.labelSecondary,
+                )
+                perSourceUsage.forEach { item ->
+                    PerSourceCacheUsageRow(item = item)
+                }
+            }
             AmHairlineDivider()
             Text(
                 text = formatProtectedStorageNote(offlineDownloadsBytes),
@@ -320,6 +619,52 @@ internal fun OtherCacheBreakdownExpandable(
                 modifier = Modifier.testTag("setting_other_cache_protected_note"),
             )
         }
+    }
+}
+
+@Composable
+private fun PerSourceCacheUsageRow(
+    item: SourceCacheUsageItem,
+) {
+    val colors = AmTheme.colors
+    val activeBadge = stringResource(R.string.storage_source_active_badge)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("setting_cache_source_${item.serverId.value}"),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = item.displayName,
+                style = AmTheme.typography.caption1,
+                color = colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false),
+            )
+            if (item.isActive) {
+                Text(
+                    text = activeBadge,
+                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                    color = colors.brandText,
+                    maxLines = 1,
+                )
+            }
+        }
+        MochiCounterText(
+            value = item.bytes,
+            color = colors.labelSecondary,
+            style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Medium),
+            format = ::cacheUsageLabel,
+        )
     }
 }
 
@@ -420,9 +765,36 @@ internal fun SettingsCacheRefreshPolicyBlock(
                         format = ::formatCacheTtlDuration,
                     )
                 }
-                if (index < kinds.lastIndex) {
-                    AmHairlineDivider()
+                AmHairlineDivider()
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("setting_cache_ttl_plugin_snapshots"),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = stringResource(R.string.storage_refresh_plugin_snapshot_title),
+                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+                        color = colors.labelPrimary,
+                    )
+                    Text(
+                        text = stringResource(R.string.storage_refresh_plugin_snapshot_desc),
+                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
+                        color = colors.labelSecondary,
+                    )
                 }
+                MochiCounterText(
+                    value = CacheResourceKind.HOME_DYNAMIC_FEED.ttlMs(selectedPreset),
+                    color = colors.brandText,
+                    style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                    format = ::formatCacheTtlDuration,
+                )
             }
         }
     }

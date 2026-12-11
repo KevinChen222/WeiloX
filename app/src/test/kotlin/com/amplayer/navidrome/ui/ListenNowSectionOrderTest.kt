@@ -9,10 +9,9 @@ import org.junit.Test
 class ListenNowSectionOrderTest {
 
     @Test
-    fun `recently played albums appear directly before recently added`() {
+    fun `recently played items appear directly before recently added`() {
         val sections = resolveListenNowSectionOrder(
-            hasRecentAlbums = true,
-            hasRecentHistory = true,
+            hasRecentItems = true,
             hasNewestAlbums = true,
             hasFrequentAlbums = true,
             hasStarredAlbums = true,
@@ -32,31 +31,9 @@ class ListenNowSectionOrderTest {
     }
 
     @Test
-    fun `recent song history fallback also appears before recently added`() {
-        val sections = resolveListenNowSectionOrder(
-            hasRecentAlbums = false,
-            hasRecentHistory = true,
-            hasNewestAlbums = true,
-            hasFrequentAlbums = false,
-            hasStarredAlbums = true,
-            hasRandomAlbums = false,
-        )
-
-        assertEquals(
-            listOf(
-                ListenNowSection.RECENT_HISTORY,
-                ListenNowSection.NEWEST,
-                ListenNowSection.STARRED,
-            ),
-            sections,
-        )
-    }
-
-    @Test
     fun `recently added stays first when no recent playback exists`() {
         val sections = resolveListenNowSectionOrder(
-            hasRecentAlbums = false,
-            hasRecentHistory = false,
+            hasRecentItems = false,
             hasNewestAlbums = true,
             hasFrequentAlbums = true,
             hasStarredAlbums = false,
@@ -79,7 +56,17 @@ class ListenNowSectionOrderTest {
     }
 
     @Test
-    fun `recent song history fallback coexists with custom playlist sections when album shelves are empty`() {
+    fun `recently played shelf renders strictly album and playlist cards alongside custom playlist sections`() {
+        val recentPlaylist = HomeShelfItem.Playlist(
+            Playlist(
+                id = "pl-recent",
+                serverId = ServerId("plugin:demo"),
+                name = "Commute Mix",
+                songCount = 18,
+                coverArtId = "https://example.invalid/cover-recent.jpg",
+            ),
+            eyebrow = "",
+        )
         val playlistShelf = HomeSectionSpec(
             id = "plugin_daily_playlists",
             title = "精选歌单",
@@ -97,16 +84,17 @@ class ListenNowSectionOrderTest {
         val sections = resolveListenNowDisplaySections(
             listenNow = ListenNowSectionsState(customSections = persistentListOf(playlistShelf)),
             effectiveNewest = persistentListOf(),
-            hasRecentHistory = true,
             favoritesTitle = "收藏",
+            recentShelfItemsOverride = persistentListOf(recentPlaylist),
         )
 
         assertEquals(
-            listOf(
-                ListenNowDisplaySection.RecentSongs,
-                ListenNowDisplaySection.Shelf(playlistShelf),
-            ),
-            sections,
+            listOf("section_recent", "section_plugin_daily_playlists"),
+            sections.map { it.key },
         )
+        val recentShelf = (sections.first() as ListenNowDisplaySection.Shelf).spec
+        assertEquals("最近播放", recentShelf.title)
+        assertEquals(listOf("playlist:pl-recent"), recentShelf.items.map { it.stableKey })
+        assertEquals(ListenNowDisplaySection.Shelf(playlistShelf), sections[1])
     }
 }

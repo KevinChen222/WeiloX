@@ -4,7 +4,10 @@ import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumListType
+import com.amplayer.navidrome.core.model.CacheResourceKind
+import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
@@ -26,20 +29,52 @@ internal class ListenNowLoader(
     private val subsonicApiClient: SubsonicApiClient,
     private val sessionCoordinator: ServerSessionCoordinator,
     private val sourceRegistry: SourceRegistry? = null,
+    private val snapshotStorage: PluginSnapshotStorageController? = null,
+    private val clockMs: () -> Long = System::currentTimeMillis,
 ) {
     /**
      * Loads a plugin audio source's Home feed into existing [ListenNowSectionsState.heroItems] and
      * [ListenNowSectionsState.customSections] without touching Room catalog tables.
+     *
+     * Supports frame-1 SWR hydration from per-`(pluginId, accountId)` disk snapshots:
+     * - When `force == false`, immediately hydrates from [PluginSnapshotStorageController.loadHomeFeedSnapshot].
+     * - If the snapshot is fresh under [CacheRuntimePolicy] (`HOME_DYNAMIC_FEED`), skips network refresh.
+     * - If stale, keeps hydrated content visible with zero spinner and silently SWR-refreshes in background.
      */
     suspend fun loadPluginSections(
         serverId: ServerId,
         epoch: Long,
+        force: Boolean = false,
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
         onRefreshingChanged: (Boolean) -> Unit,
     ) {
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        var hasCachedHome = false
+        if (!force && snapshotStorage != null) {
+            val snapshot = runCatchingCancellable {
+                snapshotStorage.loadHomeFeedSnapshot(serverId)
+            }.getOrNull()
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            if (snapshot != null) {
+                val hydrated = snapshot.data.toListenNowSectionsState()
+                if (hydrated.heroItems.isNotEmpty() || hydrated.customSections.isNotEmpty()) {
+                    hasCachedHome = true
+                    updateSections { current ->
+                        val merged = hydrated.copy(recentItems = current.recentItems)
+                        if (merged == current) current else merged
+                    }
+                    val ttlMs = CacheRuntimePolicy.ttlMs(CacheResourceKind.HOME_DYNAMIC_FEED)
+                    if (snapshot.isFreshAt(clockMs(), ttlMs)) {
+                        return
+                    }
+                }
+            }
+        }
         val registry = sourceRegistry ?: return
-        onRefreshingChanged(true)
+        val showRefreshingIndicator = force || !hasCachedHome
+        if (showRefreshingIndicator) {
+            onRefreshingChanged(true)
+        }
         try {
             val feedResult = runCatchingCancellable {
                 registry.loadHomeFeed(serverId).getOrThrow()
@@ -47,14 +82,23 @@ internal class ListenNowLoader(
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             feedResult.onSuccess { feed ->
                 val next = feed.toListenNowSectionsState()
-                updateSections { current ->
-                    if (next == current) current else next
+                val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
+                if (hasNetworkContent || !hasCachedHome) {
+                    updateSections { current ->
+                        val merged = next.copy(recentItems = current.recentItems)
+                        if (merged == current) current else merged
+                    }
+                    if (snapshotStorage != null && hasNetworkContent) {
+                        runCatchingCancellable {
+                            snapshotStorage.saveHomeFeedSnapshot(serverId, feed)
+                        }
+                    }
                 }
             }
         } catch (ce: CancellationException) {
             throw ce
         } finally {
-            if (sessionCoordinator.isSessionCurrent(epoch, serverId)) {
+            if (showRefreshingIndicator && sessionCoordinator.isSessionCurrent(epoch, serverId)) {
                 onRefreshingChanged(false)
             }
         }
@@ -364,6 +408,7 @@ internal class ListenNowLoader(
                 frequentAlbums = if (frequent == current.frequentAlbums) current.frequentAlbums else frequent,
                 starredAlbums = if (starred == current.starredAlbums) current.starredAlbums else starred,
                 randomAlbums = if (random == current.randomAlbums) current.randomAlbums else random,
+                recentItems = current.recentItems,
             )
             return if (next == current) current else next
         }

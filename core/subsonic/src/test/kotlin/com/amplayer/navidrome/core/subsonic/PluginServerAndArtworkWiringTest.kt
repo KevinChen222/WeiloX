@@ -23,6 +23,7 @@ import okio.Buffer
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -263,6 +264,186 @@ class PluginServerAndArtworkWiringTest {
 
             val defaultReq = requireNotNull(server.takeRequest(2, TimeUnit.SECONDS))
             assertEquals("WeiloX/2.0.29 (Android)", defaultReq.getHeader("User-Agent"))
+        }
+    }
+
+    @Test
+    fun `plugin cover URL normalization collapses harmless CDN variations while preserving signed URLs and Subsonic keys`() {
+        val pluginId = ServerId.forPlugin("cdn-plugin")
+        val subsonicId = ServerId("srv-home")
+
+        val kHttpParam = CoverArtworkKey(pluginId, "http://img.example.invalid/album/42.jpg?param=200y200", 400)
+        val kHttpsImageView = CoverArtworkKey(pluginId, "https://img.example.invalid/album/42.jpg?imageView&thumbnail=400y400", 400)
+        val kWidthHeight = CoverArtworkKey(pluginId, "http://img.example.invalid:80/album/42.jpg?w=600&h=600&size=large#frag", 400)
+        val kBare = CoverArtworkKey(pluginId, "https://img.example.invalid/album/42.jpg", 400)
+
+        assertEquals(kBare.stableCacheKey, kHttpParam.stableCacheKey)
+        assertEquals(kBare.stableCacheKey, kHttpsImageView.stableCacheKey)
+        assertEquals(kBare.stableCacheKey, kWidthHeight.stableCacheKey)
+        assertEquals("cover:plugin:cdn-plugin:https://img.example.invalid/album/42.jpg:400", kBare.stableCacheKey)
+
+        // Non-resize query params are preserved & canonically ordered while resize params are stripped.
+        val kWithVersionA = CoverArtworkKey(pluginId, "http://img.example.invalid/a.jpg?b=2&param=300y300&a=1", 400)
+        val kWithVersionB = CoverArtworkKey(pluginId, "https://img.example.invalid/a.jpg?a=1&w=500&b=2", 400)
+        assertEquals(kWithVersionA.stableCacheKey, kWithVersionB.stableCacheKey)
+        assertEquals("cover:plugin:cdn-plugin:https://img.example.invalid/a.jpg?a=1&b=2:400", kWithVersionA.stableCacheKey)
+
+        // Signed / authenticated URLs MUST remain verbatim so signatures & scoped assets never collide.
+        for (signedParam in listOf("token=abc", "sig=s1", "sign=s2", "expires=9999", "auth=k1", "key=k2", "policy=p1")) {
+            val signedA = CoverArtworkKey(pluginId, "http://img.example.invalid/a.jpg?param=200y200&$signedParam", 400)
+            val signedB = CoverArtworkKey(pluginId, "https://img.example.invalid/a.jpg?param=400y400&$signedParam", 400)
+            assertNotEquals("Signed URL ($signedParam) must not collapse", signedA.stableCacheKey, signedB.stableCacheKey)
+            assertTrue(signedA.stableCacheKey.contains(signedParam))
+            assertTrue(signedA.stableCacheKey.contains("param=200y200"))
+        }
+
+        // Subsonic keys are completely untouched.
+        val subsonicKey = CoverArtworkKey(subsonicId, "http://img.example.invalid/a.jpg?param=200y200", 400)
+        assertEquals("cover:srv-home:http://img.example.invalid/a.jpg?param=200y200:400", subsonicKey.stableCacheKey)
+    }
+
+    @Test
+    fun `normalized plugin cover URLs hit single disk entry across screens and source switches with zero extra HTTP`() = runTest {
+        MockWebServer().use { cdnServer ->
+            cdnServer.start()
+            cdnServer.enqueue(
+                MockResponse()
+                    .setResponseCode(200)
+                    .setHeader("Content-Type", "image/png")
+                    .setBody(Buffer().write(samplePng)),
+            )
+
+            val pluginId = ServerId.forPlugin("media-norm")
+            val baseHttp = cdnServer.url("/art/cover-77.png").toString()
+            val searchVariant = "$baseHttp?param=200y200"
+            val homeVariant = "$baseHttp?imageView&thumbnail=400y400"
+            val playlistVariant = "$baseHttp?w=500&h=500&size=500"
+            val detailVariant = baseHttp
+
+            val pluginClient = PluginOkHttpClientFactory.create(TEST_APP_VERSION_NAME)
+            val urlProvider = object : CoverArtUrlProvider {
+                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String =
+                    coverArtId
+
+                override suspend fun buildStreamUrl(
+                    serverId: ServerId,
+                    songId: String,
+                    transcodeProfile: com.amplayer.navidrome.core.model.TranscodeProfile,
+                    timeOffsetSec: Int?,
+                    estimateContentLength: Boolean,
+                ): String? = null
+            }
+
+            val diskDir = tempFolder.newFolder("norm_cover_disk")
+            val store = CoverArtworkDiskStore(diskDir) { 2L * 1024L * 1024L }
+            val cache = CoverArtworkCache(disk = store, defaultPluginClient = pluginClient)
+
+            // 1. Initial load from search variant performs 1 HTTP request and writes 1 disk artwork entry.
+            val first = cache.load(
+                key = CoverArtworkKey(pluginId, searchVariant, 400),
+                client = pluginClient,
+                urlProvider = urlProvider,
+            )
+            assertNotNull(first)
+            assertArrayEquals(samplePng, first!!.bytes)
+            assertEquals(1, cdnServer.requestCount)
+
+            // 2. Home / playlist / detail variants hit memory with 0 network.
+            for (variant in listOf(homeVariant, playlistVariant, detailVariant)) {
+                val hit = cache.load(
+                    key = CoverArtworkKey(pluginId, variant, 400),
+                    client = pluginClient,
+                    urlProvider = urlProvider,
+                    allowNetwork = false,
+                )
+                assertNotNull("Expected memory hit for $variant", hit)
+                assertTrue(hit!!.fromMemory)
+                assertArrayEquals(samplePng, hit.bytes)
+            }
+
+            // 3. Cold CoverArtworkCache instance (simulating restart / source switch) hits the EXACT SAME disk entry!
+            val restarted = CoverArtworkCache(disk = store, defaultPluginClient = pluginClient)
+            val diskHit = restarted.load(
+                key = CoverArtworkKey(pluginId, playlistVariant, 400),
+                client = pluginClient,
+                urlProvider = urlProvider,
+                allowNetwork = false,
+            )
+            assertNotNull(diskHit)
+            assertTrue(diskHit!!.fromDisk)
+            assertArrayEquals(samplePng, diskHit.bytes)
+            assertEquals(1, cdnServer.requestCount)
+
+            cache.close()
+            restarted.close()
+        }
+    }
+
+    @Test
+    fun `cover cache tracks usage by server and clearForServer removes only the target server`() = runTest {
+        MockWebServer().use { server ->
+            server.start()
+            val subsonicBytes = samplePng + byteArrayOf(1, 2, 3, 4)
+            val pluginABytes = samplePng + ByteArray(64) { 7 }
+            val pluginBBytes = samplePng + ByteArray(32) { 9 }
+            server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "image/png").setBody(Buffer().write(subsonicBytes)))
+            server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "image/png").setBody(Buffer().write(pluginABytes)))
+            server.enqueue(MockResponse().setResponseCode(200).setHeader("Content-Type", "image/png").setBody(Buffer().write(pluginBBytes)))
+
+            val subsonicId = ServerId("srv-nas")
+            val pluginA = ServerId.forPlugin("alpha")
+            val pluginB = ServerId.forPlugin("beta")
+            val client = PluginOkHttpClientFactory.create(TEST_APP_VERSION_NAME)
+            val urlProvider = object : CoverArtUrlProvider {
+                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String =
+                    server.url("/cover/$coverArtId").toString()
+
+                override suspend fun buildStreamUrl(
+                    serverId: ServerId,
+                    songId: String,
+                    transcodeProfile: com.amplayer.navidrome.core.model.TranscodeProfile,
+                    timeOffsetSec: Int?,
+                    estimateContentLength: Boolean,
+                ): String? = null
+            }
+
+            val diskDir = tempFolder.newFolder("per_server_cover_disk")
+            val cache = CoverArtworkCache(
+                disk = CoverArtworkDiskStore(diskDir) { 4L * 1024L * 1024L },
+                defaultPluginClient = client,
+            )
+
+            val subsonicKey = CoverArtworkKey(subsonicId, "sub-1", 400)
+            val pluginAKey = CoverArtworkKey(pluginA, "https://cdn.example.invalid/a.png?param=400y400", 400)
+            val pluginBKey = CoverArtworkKey(pluginB, "https://cdn.example.invalid/b.png", 400)
+            val pluginAAlbum = CoverArtworkAlbum(albumId = "alb-a", albumTitle = "Alpha Album", albumArtist = "Alpha Artist")
+
+            assertArrayEquals(subsonicBytes, cache.load(subsonicKey, client, urlProvider)?.bytes)
+            assertArrayEquals(pluginABytes, cache.load(pluginAKey, client, urlProvider, album = pluginAAlbum)?.bytes)
+            assertArrayEquals(pluginBBytes, cache.load(pluginBKey, client, urlProvider)?.bytes)
+
+            val usageBefore = cache.getUsageByServer()
+            assertEquals(setOf(subsonicId, pluginA, pluginB), usageBefore.keys)
+            assertTrue(usageBefore.getValue(subsonicId) > subsonicBytes.size.toLong())
+            assertTrue(usageBefore.getValue(pluginA) > pluginABytes.size.toLong())
+            assertTrue(usageBefore.getValue(pluginB) > pluginBBytes.size.toLong())
+
+            // Clear ONLY plugin:alpha
+            val expectedFreed = usageBefore.getValue(pluginA)
+            val freed = cache.clearForServer(pluginA)
+            assertTrue("Expected at least artwork + meta + album index freed", freed >= expectedFreed)
+
+            val usageAfter = cache.getUsageByServer()
+            assertFalse(usageAfter.containsKey(pluginA))
+            assertEquals(usageBefore.getValue(subsonicId), usageAfter[subsonicId])
+            assertEquals(usageBefore.getValue(pluginB), usageAfter[pluginB])
+
+            // plugin:alpha is evicted from both memory and disk, while srv-nas & plugin:beta still hit with 0 network!
+            assertNull(cache.load(pluginAKey, client, urlProvider, allowNetwork = false))
+            assertArrayEquals(subsonicBytes, cache.load(subsonicKey, client, urlProvider, allowNetwork = false)?.bytes)
+            assertArrayEquals(pluginBBytes, cache.load(pluginBKey, client, urlProvider, allowNetwork = false)?.bytes)
+            assertEquals(3, server.requestCount)
+            cache.close()
         }
     }
 }

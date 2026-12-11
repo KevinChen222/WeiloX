@@ -115,10 +115,13 @@ internal class MediaMetadataMapper(
         } else {
             qualityTier
         }
+        // Plugin streams are keyed by qualityTier and never use Subsonic transcoding profiles;
+        // normalize profile to WiFiDefault (`raw:0`) so switching Wi-Fi <-> Cellular hits SimpleCache.
+        val effectiveProfile = if (song.serverId.isPluginId) TranscodeProfile.WiFiDefault else transcodeProfile
         return PlaybackStreamRequest(
             serverId = song.serverId,
             songId = song.id,
-            transcodeProfile = transcodeProfile,
+            transcodeProfile = effectiveProfile,
             timeOffsetSec = timeOffsetSec,
             estimateContentLength = estimateContentLength,
             durationMs = song.durationMs,

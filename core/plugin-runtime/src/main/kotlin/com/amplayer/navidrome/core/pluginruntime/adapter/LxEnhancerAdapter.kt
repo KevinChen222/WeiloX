@@ -50,6 +50,7 @@ class LxEnhancerAdapter(
         scriptCode: String,
         song: Song,
         qualityTier: AudioQualityTier,
+        defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
     ): ResolvedStreamMedia? {
         val payloadObj = parsePayload(song.sourcePayloadJson)
         val sourceKey = resolveTargetSourceKey(enhancerInfo, payloadObj) ?: return null
@@ -86,6 +87,7 @@ class LxEnhancerAdapter(
                     actualQuality = effectiveTier,
                     isPreview = false,
                     cachePolicy = StreamCachePolicy.NO_STORE,
+                    audioByteCachePolicy = defaultAudioByteCachePolicy,
                 )
             }
             is JsonObject -> {
@@ -106,17 +108,33 @@ class LxEnhancerAdapter(
                     ?.takeIf { it > 0 }
                 val bitDepth = (parsed.int("bitDepth") ?: parsed.int("bitsPerSample"))
                     ?.takeIf { it > 0 }
+                val isPreview = parsed.bool("isPreview") ?: false
+                val effectiveUrlPolicy = if (isPreview) {
+                    StreamCachePolicy.NO_STORE
+                } else {
+                    StreamCachePolicy.fromWireKey(
+                        parsed.str("cacheControl") ?: parsed.str("urlCachePolicy"),
+                    ) ?: StreamCachePolicy.NO_STORE
+                }
+                val effectiveAudioBytePolicy = if (isPreview) {
+                    StreamCachePolicy.NO_STORE
+                } else {
+                    StreamCachePolicy.fromWireKey(
+                        parsed.str("audioByteCachePolicy"),
+                    ) ?: defaultAudioByteCachePolicy
+                }
                 ResolvedStreamMedia(
                     uri = url,
                     headers = headers,
                     expiresAtMs = expiresAtMs,
                     actualQuality = actualTier,
-                    isPreview = parsed.bool("isPreview") ?: false,
-                    cachePolicy = StreamCachePolicy.NO_STORE,
+                    isPreview = isPreview,
+                    cachePolicy = effectiveUrlPolicy,
                     mimeType = parsed.str("mimeType"),
                     bitrateBps = bitrateBps,
                     sampleRateHz = sampleRateHz,
                     bitDepth = bitDepth,
+                    audioByteCachePolicy = effectiveAudioBytePolicy,
                 )
             }
             else -> null

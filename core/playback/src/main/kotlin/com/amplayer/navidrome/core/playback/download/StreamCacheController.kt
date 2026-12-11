@@ -7,6 +7,8 @@ import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.ContentMetadata
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -39,6 +41,24 @@ class StreamCacheController(
         computeDirectorySize(storageDirs.offlineDownloadsDir)
 
     /**
+     * Returns current `SimpleCache` byte usage grouped by owning [ServerId] (parsed from
+     * `audio:<serverId>:...` keys and summed across cached spans). Never includes `offline_downloads`.
+     */
+    fun getStreamCacheUsageByServer(): Map<ServerId, Long> {
+        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        if (keys.isEmpty()) return emptyMap()
+        val totals = LinkedHashMap<ServerId, Long>()
+        for (key in keys) {
+            val serverId = AudioCacheKeyFactory.extractServerId(key) ?: continue
+            val bytes = cachedBytesForKey(key)
+            if (bytes > 0L) {
+                totals[serverId] = (totals[serverId] ?: 0L) + bytes
+            }
+        }
+        return totals
+    }
+
+    /**
      * Clears only the ephemeral stream cache (`SimpleCache`).
      * Guaranteed never to touch `filesDir/offline_downloads/`.
      */
@@ -47,6 +67,44 @@ class StreamCacheController(
         keys.forEach { key ->
             runCatching { cache.removeResource(key) }
         }
+    }
+
+    /**
+     * Clears only `SimpleCache` entries belonging to [serverId] (`audio:<serverId>:*`) and returns
+     * total freed bytes. Guaranteed never to touch other sources or `filesDir/offline_downloads/`.
+     */
+    suspend fun clearStreamCacheForServer(serverId: ServerId): Long = withContext(Dispatchers.IO) {
+        val prefix = AudioCacheKeyFactory.keyPrefixForServer(serverId)
+        val keys = runCatching { cache.keys.toList() }.getOrDefault(emptyList())
+        var freedBytes = 0L
+        for (key in keys) {
+            if (!key.startsWith(prefix)) continue
+            val beforeBytes = cachedBytesForKey(key)
+            val removed = runCatching {
+                cache.removeResource(key)
+                true
+            }.getOrDefault(false)
+            if (removed) {
+                freedBytes += beforeBytes
+            }
+        }
+        freedBytes
+    }
+
+    private fun cachedBytesForKey(key: String): Long {
+        val spanSum = runCatching {
+            cache.getCachedSpans(key).sumOf { span ->
+                if (span.isCached && span.length > 0L) span.length else 0L
+            }
+        }.getOrDefault(0L)
+        if (spanSum > 0L) return spanSum
+        val contentLength = runCatching {
+            ContentMetadata.getContentLength(cache.getContentMetadata(key))
+        }.getOrDefault(C.LENGTH_UNSET.toLong())
+        if (contentLength > 0L && contentLength != C.LENGTH_UNSET.toLong()) {
+            return runCatching { cache.getCachedBytes(key, 0L, contentLength) }.getOrDefault(0L)
+        }
+        return runCatching { cache.getCachedBytes(key, 0L, Long.MAX_VALUE) }.getOrDefault(0L)
     }
 
     /**

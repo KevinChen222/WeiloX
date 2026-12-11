@@ -4,7 +4,6 @@ import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -14,22 +13,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,9 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -61,9 +56,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
-import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -75,28 +71,12 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import ui.feice.mochi.basic.MochiAlign
-import ui.feice.mochi.basic.MochiAnchoredMenuController
-import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
-import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiDialogActionRole
-import ui.feice.mochi.basic.MochiOpenMode
-import ui.feice.mochi.basic.menu.MochiReopenSuppression
-import ui.feice.mochi.basic.mochiMenuTarget
-import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
-import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
-import ui.feice.mochi.list.MochiListSectionHeader
-import com.amplayer.navidrome.core.source.InstalledPlugin
-import com.amplayer.navidrome.ui.plugin.PluginAuthSheet
-import com.amplayer.navidrome.ui.plugin.PluginDetailScreen
-import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
-import com.amplayer.navidrome.ui.plugin.PluginImportUiState
-import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
-import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
+import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
@@ -110,11 +90,21 @@ import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
+import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.plugin.PLUGIN_SCRIPT_MIME_TYPES
+import com.amplayer.navidrome.ui.plugin.PluginAuthSheet
+import com.amplayer.navidrome.ui.plugin.PluginDetailScreen
+import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
+import com.amplayer.navidrome.ui.plugin.PluginImportUiState
+import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
+import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
 import com.amplayer.navidrome.ui.server.LocalSourceDetailScreen
 import com.amplayer.navidrome.ui.server.QuickRoutePickerOverlay
 import com.amplayer.navidrome.ui.server.ServerRemovalImpact
@@ -122,9 +112,25 @@ import com.amplayer.navidrome.ui.server.formatRemoteOverviewSubtitle
 import com.amplayer.navidrome.ui.server.healthToneColor
 import com.amplayer.navidrome.ui.server.resolveServerHealthTone
 import com.amplayer.navidrome.ui.server.routeModeLabel
+import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
+import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
+import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import ui.feice.mochi.basic.MochiAlign
+import ui.feice.mochi.basic.MochiAnchoredMenuController
+import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.basic.menu.MochiReopenSuppression
+import ui.feice.mochi.basic.mochiMenuTarget
+import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
+import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
+import ui.feice.mochi.list.MochiListSectionHeader
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 @Immutable
 data class PendingTofuCertificate(
@@ -161,13 +167,78 @@ private const val AddSourceTargetPluginFile = "add_source_plugin_file"
 private const val AddSourceTargetPluginUrl = "add_source_plugin_url"
 private const val AddSourceTargetBackup = "add_source_backup"
 
-private val PLUGIN_SCRIPT_MIME_TYPES: Array<String> = arrayOf(
-    "application/javascript",
-    "text/javascript",
-    "application/x-javascript",
-    "text/plain",
-    "*/*",
-)
+@Immutable
+internal sealed interface ServerManagementSubPage {
+    val routeKey: String
+
+    data object Overview : ServerManagementSubPage {
+        override val routeKey: String = "overview"
+    }
+
+    data object AddRemoteServer : ServerManagementSubPage {
+        override val routeKey: String = "add_remote"
+    }
+
+    data class EditRemoteServer(val serverId: String) : ServerManagementSubPage {
+        override val routeKey: String = "edit_remote:$serverId"
+    }
+
+    data class LocalSourceDetail(val serverId: String) : ServerManagementSubPage {
+        override val routeKey: String = "local_detail:$serverId"
+    }
+
+    data class PluginDetail(val pluginId: String) : ServerManagementSubPage {
+        override val routeKey: String = "plugin_detail:$pluginId"
+    }
+}
+
+internal fun resolveServerManagementSubPage(
+    showAddServer: Boolean,
+    editServerId: String?,
+    editPluginId: String?,
+    servers: List<ServerConfig>,
+    installedPlugins: List<InstalledPlugin>,
+    hasPluginManager: Boolean,
+): ServerManagementSubPage {
+    val editingServer = editServerId?.let { id -> servers.firstOrNull { it.id.value == id } }
+    val resolvedPluginId = editPluginId ?: editingServer?.takeIf { it.isPlugin }?.id?.pluginIdOrNull
+    if (hasPluginManager && resolvedPluginId != null && installedPlugins.any { it.pluginId == resolvedPluginId }) {
+        return ServerManagementSubPage.PluginDetail(resolvedPluginId)
+    }
+    if (editingServer != null && editingServer.isSubsonic) {
+        return ServerManagementSubPage.EditRemoteServer(editingServer.id.value)
+    }
+    if (showAddServer) {
+        return ServerManagementSubPage.AddRemoteServer
+    }
+    if (editingServer != null && editingServer.isLocalFolder) {
+        return ServerManagementSubPage.LocalSourceDetail(editingServer.id.value)
+    }
+    return ServerManagementSubPage.Overview
+}
+
+internal fun resolveServerManagementNavForward(
+    from: ServerManagementSubPage,
+    to: ServerManagementSubPage,
+): Boolean = when {
+    from is ServerManagementSubPage.Overview && to !is ServerManagementSubPage.Overview -> true
+    from !is ServerManagementSubPage.Overview && to is ServerManagementSubPage.Overview -> false
+    else -> true
+}
+
+private class ServerSubPageDirectionTracker(
+    private var lastPage: ServerManagementSubPage,
+) {
+    private var isForward: Boolean = true
+
+    fun update(nextPage: ServerManagementSubPage): Boolean {
+        if (nextPage != lastPage) {
+            isForward = resolveServerManagementNavForward(lastPage, nextPage)
+            lastPage = nextPage
+        }
+        return isForward
+    }
+}
 
 @Composable
 fun ServerManagementScreen(
@@ -281,6 +352,24 @@ fun ServerManagementScreen(
             }
         }
     }
+    val activeSubPage = resolveServerManagementSubPage(
+        showAddServer = showAddServer,
+        editServerId = editId,
+        editPluginId = editPluginId,
+        servers = servers,
+        installedPlugins = installedPlugins,
+        hasPluginManager = pluginViewModel != null,
+    )
+    val directionTracker = remember { ServerSubPageDirectionTracker(activeSubPage) }
+    val subPageIsForward = directionTracker.update(activeSubPage)
+
+    // Snapshot caches keep outgoing sub-pages rendered cleanly during pop animations even if
+    // the server or plugin was just removed/uninstalled.
+    val cachedServers = remember { mutableMapOf<String, ServerConfig>() }
+    servers.forEach { cachedServers[it.id.value] = it }
+    val cachedPlugins = remember { mutableMapOf<String, InstalledPlugin>() }
+    installedPlugins.forEach { cachedPlugins[it.pluginId] = it }
+
     BackHandler(
         enabled = deleting == null &&
             resetting == null &&
@@ -289,7 +378,7 @@ fun ServerManagementScreen(
             !showPluginUrlDialog &&
             pluginImportState.pendingPreview == null &&
             quickAuthPlugin == null &&
-            editingPlugin == null,
+            activeSubPage !is ServerManagementSubPage.PluginDetail,
         onBack = goBack,
     )
 
@@ -322,122 +411,9 @@ fun ServerManagementScreen(
         folderPicker.launch(null)
     }
 
-    // Plugin Detail & Management page
-    if (editingPlugin != null && pluginViewModel != null) {
-        val pluginUninstalledMsg = stringResource(R.string.plugin_detail_uninstalled)
-        val pluginRouteLabel = stringResource(R.string.plugin_section_header)
-        PluginDetailScreen(
-            plugin = editingPlugin,
-            isActive = editingPlugin.serverId == activeServerId,
-            availableEnhancers = enhancerPlugins,
-            isUpdating = editingPlugin.pluginId in updatingPluginIds,
-            onBack = {
-                editPluginId = null
-                editId = null
-            },
-            onSelectAsActive = {
-                onSelectServer(editingPlugin.serverId)
-                toastController.showServerSwitch(
-                    serverName = editingPlugin.name,
-                    routeLabel = pluginRouteLabel,
-                )
-            },
-            onSetEnabled = { nextEnabled ->
-                pluginViewModel.setPluginEnabled(editingPlugin.pluginId, nextEnabled) { err ->
-                    toastController.showError(err)
-                }
-            },
-            onAttachEnhancer = { enhancerId ->
-                pluginViewModel.attachEnhancer(editingPlugin.pluginId, enhancerId) { res ->
-                    res.onFailure { err ->
-                        err.message?.takeIf { it.isNotBlank() }?.let(toastController::showError)
-                    }
-                }
-            },
-            onUpdateFromUrl = {
-                pluginViewModel.updatePluginFromUrl(editingPlugin.pluginId) { res ->
-                    res.onSuccess { updated ->
-                        toastController.showSuccess(
-                            context.getString(
-                                R.string.plugin_detail_update_success,
-                                updated.plugin.version ?: "",
-                            ),
-                        )
-                    }.onFailure { err ->
-                        toastController.showError(
-                            err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName,
-                        )
-                    }
-                }
-            },
-            onUninstall = {
-                pluginViewModel.uninstallPlugin(
-                    pluginId = editingPlugin.pluginId,
-                    onCompleted = {
-                        editPluginId = null
-                        editId = null
-                        toastController.showInfo(pluginUninstalledMsg)
-                    },
-                    onError = toastController::showError,
-                )
-            },
-            onStartQrLogin = pluginViewModel::startQrLogin,
-            onPollQrLogin = pluginViewModel::pollQrLogin,
-            onSubmitWebAuthCookies = pluginViewModel::submitWebAuthCookies,
-            onLoadUserVariables = pluginViewModel::getUserVariables,
-            onSaveUserVariables = pluginViewModel::saveUserVariables,
-            onRefreshAuthStatus = pluginViewModel::refreshAuthStatus,
-            onLogout = pluginViewModel::logoutPlugin,
-            onAuthChanged = { onPluginAuthChanged(editingPlugin.serverId) },
-            modifier = modifier,
-        )
-        return
-    }
-
-    // Remote Add / Detail & Multi-Route Management page
-    if (showAddServer || editing?.isSubsonic == true) {
-        val closeEditor: () -> Unit = {
-            showAddServer = false
-            editId = null
-        }
-        key(editing?.id?.value) {
-            AddServerScreen(
-                formState = formState,
-                onBack = goBack,
-                onSubmitDraft = { draft, folder ->
-                    onSubmitDraft(draft, folder, draft.id == null, closeEditor)
-                },
-                onConfirmTofuCert = {
-                    onConfirmTofuCert(closeEditor)
-                },
-                onDismissTofuCert = onDismissTofuCert,
-                modifier = modifier,
-                server = editing,
-                onTestDraft = onTestDraft,
-                onInputChanged = onFormInputChanged ?: onClearForm,
-                onDelete = {
-                    editing?.let { onDeleteServer(it.id) }
-                    editId = null
-                },
-                existingServerCount = servers.size,
-                runtimeState = editing?.let { routeRuntimeStates[it.id] },
-                isServerProbing = editing?.id in probingServerIds,
-                onSubmitDraftWithActivation = { draft, folder, activateImmediately ->
-                    onSubmitDraft(draft, folder, activateImmediately, closeEditor)
-                },
-                onUpdateRouteSelection = onUpdateRouteSelection,
-                onProbeServerEndpoints = onProbeServerEndpoints,
-                onProbeDraftEndpoints = onProbeDraftEndpoints,
-                onPromptEndpointTofu = onPromptEndpointTofu,
-                onRequestServerRemoval = onRequestServerRemoval,
-                onSetBackgroundCatalogSyncEnabled = onSetBackgroundCatalogSyncEnabled,
-            )
-        }
-        return
-    }
-
     val colors = AmTheme.colors
     val backdrop = rememberLiquidBackdrop()
+    val overviewTopBarBackdrop = rememberLiquidBackdrop()
     val addSourceController = rememberMochiAnchoredMenuController()
     val routePickerController = rememberMochiAnchoredMenuController()
     var addSourceAnchorBounds by remember { mutableStateOf<Rect?>(null) }
@@ -478,6 +454,14 @@ fun ServerManagementScreen(
     val otherServers = remember(servers, activeServerId) {
         servers.filterNot { it.id == activeServerId }
     }
+    val closeSubPage: () -> Unit = {
+        showAddServer = false
+        editId = null
+        editPluginId = null
+    }
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val overviewTopClearance = computeSettingsSubPageTopClearance(statusBarTop)
 
     ServerConfirmationHost(
         modifier = modifier.fillMaxSize(),
@@ -518,230 +502,400 @@ fun ServerManagementScreen(
                         freezeRecording = { !confirmationVisible && isCollapsingAnchoredMenu },
                     ),
             ) {
-                if (editing != null && editing.isLocalFolder) {
-                    val localFolders = localFoldersProvider(editing.id)
-                    LocalSourceDetailScreen(
-                        server = editing,
-                        isActive = editing.id == activeServerId,
-                        folders = localFolders,
-                        isScanning = isLocalScanning && editing.id == activeServerId,
-                        isSubmitting = formState.isSubmitting,
-                        errorMessage = formState.errorMessage,
-                        confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
-                        onBack = goBack,
-                        onSelectAsActive = { selectServerWithToast(editing) },
-                        onAddFolder = { folderUri -> onAppendLocalFolder(folderUri, editing.id) },
-                        onToggleFolderEnabled = { folderUri, next ->
-                            onToggleLocalFolderEnabled(editing.id, folderUri, next)
-                        },
-                        onRemoveFolder = { folderUri -> onRemoveLocalFolder(editing.id, folderUri) },
-                        onRescan = { onRescanLocalFolder(editing) },
-                        onRequestResetAllFolders = { resetId = editing.id.value },
-                        onRequestRemoveSource = {
-                            if (onRequestServerRemoval != null) {
-                                onRequestServerRemoval(editing.id)
-                            } else {
-                                deleteId = editing.id.value
+                IosParallaxNavHost(
+                    targetState = activeSubPage,
+                    isRootSwitch = false,
+                    isForward = subPageIsForward,
+                    contentKey = { it.routeKey },
+                    containerColor = colors.bgGroupedPrimary,
+                    modifier = Modifier.fillMaxSize(),
+                ) { subPage ->
+                    when (subPage) {
+                        is ServerManagementSubPage.PluginDetail -> {
+                            val targetPlugin = installedPlugins.firstOrNull { it.pluginId == subPage.pluginId }
+                                ?: cachedPlugins[subPage.pluginId]
+                            if (targetPlugin != null && pluginViewModel != null) {
+                                val pluginUninstalledMsg = stringResource(R.string.plugin_detail_uninstalled)
+                                val pluginRouteLabel = stringResource(R.string.plugin_section_header)
+                                PluginDetailScreen(
+                                    plugin = targetPlugin,
+                                    isActive = targetPlugin.serverId == activeServerId,
+                                    availableEnhancers = enhancerPlugins,
+                                    isUpdating = targetPlugin.pluginId in updatingPluginIds,
+                                    onBack = closeSubPage,
+                                    onSelectAsActive = {
+                                        onSelectServer(targetPlugin.serverId)
+                                        toastController.showServerSwitch(
+                                            serverName = targetPlugin.name,
+                                            routeLabel = pluginRouteLabel,
+                                        )
+                                    },
+                                    onSetEnabled = { nextEnabled ->
+                                        pluginViewModel.setPluginEnabled(targetPlugin.pluginId, nextEnabled) { err ->
+                                            toastController.showError(err)
+                                        }
+                                    },
+                                    onAttachEnhancer = { enhancerId ->
+                                        pluginViewModel.attachEnhancer(targetPlugin.pluginId, enhancerId) { res ->
+                                            res.onFailure { err ->
+                                                err.message?.takeIf { it.isNotBlank() }?.let(toastController::showError)
+                                            }
+                                        }
+                                    },
+                                    onUpdateFromUrl = {
+                                        pluginViewModel.updatePluginFromUrl(targetPlugin.pluginId) { res ->
+                                            res.onSuccess { updated ->
+                                                toastController.showSuccess(
+                                                    context.getString(
+                                                        R.string.plugin_detail_update_success,
+                                                        updated.plugin.version ?: "",
+                                                    ),
+                                                )
+                                            }.onFailure { err ->
+                                                toastController.showError(
+                                                    err.message?.takeIf { it.isNotBlank() } ?: err.javaClass.simpleName,
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onUninstall = {
+                                        pluginViewModel.uninstallPlugin(
+                                            pluginId = targetPlugin.pluginId,
+                                            onCompleted = {
+                                                closeSubPage()
+                                                toastController.showInfo(pluginUninstalledMsg)
+                                            },
+                                            onError = toastController::showError,
+                                        )
+                                    },
+                                    onStartQrLogin = pluginViewModel::startQrLogin,
+                                    onPollQrLogin = pluginViewModel::pollQrLogin,
+                                    onSubmitWebAuthCookies = pluginViewModel::submitWebAuthCookies,
+                                    onLoadUserVariables = pluginViewModel::getUserVariables,
+                                    onSaveUserVariables = pluginViewModel::saveUserVariables,
+                                    onRefreshAuthStatus = pluginViewModel::refreshAuthStatus,
+                                    onLogout = pluginViewModel::logoutPlugin,
+                                    onAuthChanged = { onPluginAuthChanged(targetPlugin.serverId) },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
                             }
-                        },
-                    )
-                } else {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(colors.bgGroupedPrimary)
-                            .statusBarsPadding()
-                            .navigationBarsPadding(),
-                    ) {
-                        ServerOverviewTopBar(
-                            title = stringResource(R.string.server_settings_title),
-                            onBack = goBack,
-                            backEnabled = !formState.isSubmitting,
-                            isAddSourceTriggerHidden = addSourceController.isTriggerHidden,
-                            onAddSourceBoundsChanged = { addSourceAnchorBounds = it },
-                            onAddSource = if (!formState.isSubmitting) {
-                                { anchor ->
-                                    if (!MochiReopenSuppression.isSuppressed(anchor)) {
-                                        addSourceAnchorBounds = anchor
-                                        showAddSourceMenu = true
+                        }
+
+                        ServerManagementSubPage.AddRemoteServer,
+                        is ServerManagementSubPage.EditRemoteServer,
+                        -> {
+                            val targetServer = (subPage as? ServerManagementSubPage.EditRemoteServer)?.let { edit ->
+                                servers.firstOrNull { it.id.value == edit.serverId }
+                                    ?: cachedServers[edit.serverId]
+                            }
+                            key(targetServer?.id?.value) {
+                                AddServerScreen(
+                                    formState = formState,
+                                    onBack = goBack,
+                                    onSubmitDraft = { draft, folder ->
+                                        onSubmitDraft(draft, folder, draft.id == null, closeSubPage)
+                                    },
+                                    onConfirmTofuCert = {
+                                        onConfirmTofuCert(closeSubPage)
+                                    },
+                                    onDismissTofuCert = onDismissTofuCert,
+                                    modifier = Modifier.fillMaxSize(),
+                                    server = targetServer,
+                                    onTestDraft = onTestDraft,
+                                    onInputChanged = onFormInputChanged ?: onClearForm,
+                                    onDelete = {
+                                        targetServer?.let { onDeleteServer(it.id) }
+                                        editId = null
+                                    },
+                                    existingServerCount = servers.size,
+                                    runtimeState = targetServer?.let { routeRuntimeStates[it.id] },
+                                    isServerProbing = targetServer?.id in probingServerIds,
+                                    onSubmitDraftWithActivation = { draft, folder, activateImmediately ->
+                                        onSubmitDraft(draft, folder, activateImmediately, closeSubPage)
+                                    },
+                                    onUpdateRouteSelection = onUpdateRouteSelection,
+                                    onProbeServerEndpoints = onProbeServerEndpoints,
+                                    onProbeDraftEndpoints = onProbeDraftEndpoints,
+                                    onPromptEndpointTofu = onPromptEndpointTofu,
+                                    onRequestServerRemoval = onRequestServerRemoval,
+                                    onSetBackgroundCatalogSyncEnabled = onSetBackgroundCatalogSyncEnabled,
+                                )
+                            }
+                        }
+
+                        is ServerManagementSubPage.LocalSourceDetail -> {
+                            val targetLocal = servers.firstOrNull { it.id.value == subPage.serverId }
+                                ?: cachedServers[subPage.serverId]
+                            if (targetLocal != null) {
+                                val localFolders = localFoldersProvider(targetLocal.id)
+                                LocalSourceDetailScreen(
+                                    server = targetLocal,
+                                    isActive = targetLocal.id == activeServerId,
+                                    folders = localFolders,
+                                    isScanning = isLocalScanning && targetLocal.id == activeServerId,
+                                    isSubmitting = formState.isSubmitting,
+                                    errorMessage = formState.errorMessage,
+                                    confirmedLocalFolderRemoval = confirmedLocalFolderRemoval,
+                                    onBack = goBack,
+                                    onSelectAsActive = { selectServerWithToast(targetLocal) },
+                                    onAddFolder = { folderUri -> onAppendLocalFolder(folderUri, targetLocal.id) },
+                                    onToggleFolderEnabled = { folderUri, next ->
+                                        onToggleLocalFolderEnabled(targetLocal.id, folderUri, next)
+                                    },
+                                    onRemoveFolder = { folderUri -> onRemoveLocalFolder(targetLocal.id, folderUri) },
+                                    onRescan = { onRescanLocalFolder(targetLocal) },
+                                    onRequestResetAllFolders = { resetId = targetLocal.id.value },
+                                    onRequestRemoveSource = {
+                                        if (onRequestServerRemoval != null) {
+                                            onRequestServerRemoval(targetLocal.id)
+                                        } else {
+                                            deleteId = targetLocal.id.value
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        }
+
+                        ServerManagementSubPage.Overview -> {
+                            val isNavTransitioning = LocalIsNavTransitioning.current
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(colors.bgGroupedPrimary),
+                            ) {
+                                LazyColumn(
+                                    state = listState,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .liquidGlassSource(
+                                            backdrop = overviewTopBarBackdrop,
+                                            enabled = true,
+                                            freezeRecording = { isNavTransitioning || confirmationVisible || hasOverlay },
+                                        )
+                                        .testTag("server_management_list"),
+                                    contentPadding = PaddingValues(
+                                        start = SettingsSubPageMetrics.HorizontalPadding,
+                                        end = SettingsSubPageMetrics.HorizontalPadding,
+                                        top = overviewTopClearance,
+                                        bottom = navBottom + SettingsSubPageMetrics.BottomClearanceExtra,
+                                    ),
+                                    verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
+                                ) {
+                                    if (backupStatusContent != null) {
+                                        item(key = "server_backup_status") {
+                                            backupStatusContent()
+                                        }
                                     }
-                                }
-                            } else {
-                                null
-                            },
-                        )
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.separatorHairline)
 
-                        LazyColumn(
-                            state = listState,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                                .testTag("server_management_list"),
-                            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp),
-                            verticalArrangement = Arrangement.spacedBy(16.dp),
-                        ) {
-                            if (backupStatusContent != null) {
-                                item(key = "server_backup_status") {
-                                    backupStatusContent()
-                                }
-                            }
-
-                            if (activeServer != null) {
-                                item(key = "active_source_header") {
-                                    MochiListSectionHeader(
-                                        text = stringResource(R.string.server_settings_section_active),
-                                        color = colors.labelSecondary,
-                                    )
-                                }
-                                item(key = "active_${activeServer.id.value}") {
-                                    val activePluginMeta = pluginsByServerId[activeServer.id]
-                                    ServerOverviewCard(
-                                        server = activeServer,
-                                        runtime = routeRuntimeStates[activeServer.id],
-                                        pluginMeta = activePluginMeta,
-                                        isActive = true,
-                                        enabled = !formState.isSubmitting,
-                                        isQuickRouteTriggerHidden = routePickerController.isTriggerHidden &&
-                                            routePickerServerId == activeServer.id.value,
-                                        onQuickRouteBoundsChanged = { routePickerAnchorBounds = it },
-                                        onOpenDetail = {
-                                            onClearForm()
-                                            if (activeServer.isPlugin && activePluginMeta != null) {
-                                                editPluginId = activePluginMeta.pluginId
-                                            } else {
-                                                editId = activeServer.id.value
-                                            }
-                                        },
-                                        onSwitchServer = {},
-                                        onQuickRoutePicker = { anchor ->
-                                            if (!MochiReopenSuppression.isSuppressed(anchor)) {
-                                                routePickerAnchorBounds = anchor
-                                                routePickerServerId = activeServer.id.value
-                                            }
-                                        },
-                                        onOpenPluginAuth = activePluginMeta
-                                            ?.takeIf { it.authSpec.hasAnyAuthMethod }
-                                            ?.let { meta -> { quickAuthPluginId = meta.pluginId } },
-                                    )
-                                }
-                            }
-
-                            if (otherServers.isNotEmpty()) {
-                                item(key = "other_sources_header") {
-                                    MochiListSectionHeader(
-                                        text = stringResource(R.string.server_settings_section_others),
-                                        color = colors.labelSecondary,
-                                    )
-                                }
-                                items(otherServers, key = { it.id.value }) { server ->
-                                    val pluginMeta = pluginsByServerId[server.id]
-                                    ServerOverviewCard(
-                                        server = server,
-                                        runtime = routeRuntimeStates[server.id],
-                                        pluginMeta = pluginMeta,
-                                        isActive = false,
-                                        enabled = !formState.isSubmitting,
-                                        onOpenDetail = {
-                                            onClearForm()
-                                            if (server.isPlugin && pluginMeta != null) {
-                                                editPluginId = pluginMeta.pluginId
-                                            } else {
-                                                editId = server.id.value
-                                            }
-                                        },
-                                        onSwitchServer = { selectServerWithToast(server) },
-                                        onQuickRoutePicker = {},
-                                    )
-                                }
-                            }
-
-                            if (pluginViewModel != null) {
-                                item(key = "plugin_sources_section_header") {
-                                    MochiListSectionHeader(
-                                        text = stringResource(R.string.plugin_section_header),
-                                        color = colors.labelSecondary,
-                                    )
-                                }
-                                item(key = "plugin_import_actions_card") {
-                                    PluginImportActionsCard(
-                                        isParsing = pluginImportState.isLoading,
-                                        errorMessage = pluginImportState.errorMessage,
-                                        onImportFile = { pluginFilePicker.launch(PLUGIN_SCRIPT_MIME_TYPES) },
-                                        onImportUrl = {
-                                            pluginViewModel.clearImportError()
-                                            showPluginUrlDialog = true
-                                        },
-                                        onDismissError = pluginViewModel::clearImportError,
-                                    )
-                                }
-                                if (installedPlugins.isNotEmpty()) {
-                                    item(key = "installed_plugins_card") {
-                                        WeiloMochiListCard(modifier = Modifier.fillMaxWidth()) {
-                                            installedPlugins.forEach { plugin ->
-                                                val badgeStatus = buildList {
-                                                    if (plugin.isLxEnhancer) {
-                                                        add(stringResource(R.string.plugin_enhancer_badge_label))
-                                                    } else if (!plugin.enabled) {
-                                                        add(stringResource(R.string.plugin_disabled_badge))
-                                                    } else if (plugin.authState.loggedIn) {
-                                                        val nick = plugin.authState.account?.nickname?.takeIf { it.isNotBlank() }
-                                                        add(
-                                                            if (nick != null) {
-                                                                stringResource(R.string.plugin_auth_status_signed_in, nick)
-                                                            } else {
-                                                                stringResource(R.string.plugin_logged_in_badge)
-                                                            },
-                                                        )
-                                                    } else {
-                                                        add(stringResource(R.string.plugin_not_logged_in_badge))
-                                                    }
-                                                    plugin.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
-                                                }.joinToString(" · ")
-                                                WeiloMochiListRow(
-                                                    title = plugin.name,
-                                                    subtitle = badgeStatus,
-                                                    chevron = true,
-                                                    leading = {
-                                                        WeiloMochiIcon(
-                                                            spec = if (plugin.isLxEnhancer) {
-                                                                WeiloMochiIcons.Sparkles
-                                                            } else {
-                                                                WeiloMochiIcons.ExtensionPuzzle
-                                                            },
-                                                            selected = plugin.enabled,
-                                                            tint = if (plugin.enabled) colors.brandPrimary else colors.labelTertiary,
-                                                            size = 18.dp,
-                                                        )
+                                    if (activeServer != null) {
+                                        item(key = "active_${activeServer.id.value}") {
+                                            val activePluginMeta = pluginsByServerId[activeServer.id]
+                                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                MochiListSectionHeader(
+                                                    text = stringResource(R.string.server_settings_section_active),
+                                                    color = colors.labelSecondary,
+                                                )
+                                                ServerOverviewCard(
+                                                    server = activeServer,
+                                                    runtime = routeRuntimeStates[activeServer.id],
+                                                    pluginMeta = activePluginMeta,
+                                                    isActive = true,
+                                                    enabled = !formState.isSubmitting,
+                                                    isQuickRouteTriggerHidden = routePickerController.isTriggerHidden &&
+                                                        routePickerServerId == activeServer.id.value,
+                                                    onQuickRouteBoundsChanged = { routePickerAnchorBounds = it },
+                                                    onOpenDetail = {
+                                                        onClearForm()
+                                                        if (activeServer.isPlugin && activePluginMeta != null) {
+                                                            editPluginId = activePluginMeta.pluginId
+                                                        } else {
+                                                            editId = activeServer.id.value
+                                                        }
                                                     },
-                                                    onClick = { editPluginId = plugin.pluginId },
-                                                    modifier = Modifier.testTag("installed_plugin_row_${plugin.pluginId}"),
+                                                    onSwitchServer = {},
+                                                    onQuickRoutePicker = { anchor ->
+                                                        if (!MochiReopenSuppression.isSuppressed(anchor)) {
+                                                            routePickerAnchorBounds = anchor
+                                                            routePickerServerId = activeServer.id.value
+                                                        }
+                                                    },
+                                                    onOpenPluginAuth = activePluginMeta
+                                                        ?.takeIf { it.authSpec.hasAnyAuthMethod }
+                                                        ?.let { meta -> { quickAuthPluginId = meta.pluginId } },
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
 
-                            if (servers.isEmpty()) {
-                                item(key = "empty_sources_card") {
-                                    ServerFormCard {
-                                        Text(
-                                            text = stringResource(R.string.server_settings_empty_title),
-                                            style = AmTheme.typography.headline,
-                                            color = colors.labelPrimary,
-                                        )
-                                        Text(
-                                            text = stringResource(R.string.server_settings_empty_body),
-                                            style = AmTheme.typography.subhead,
-                                            color = colors.labelSecondary,
-                                        )
+                                    if (otherServers.isNotEmpty()) {
+                                        itemsIndexed(otherServers, key = { _, it -> it.id.value }) { index, server ->
+                                            val pluginMeta = pluginsByServerId[server.id]
+                                            val card: @Composable () -> Unit = {
+                                                ServerOverviewCard(
+                                                    server = server,
+                                                    runtime = routeRuntimeStates[server.id],
+                                                    pluginMeta = pluginMeta,
+                                                    isActive = false,
+                                                    enabled = !formState.isSubmitting,
+                                                    onOpenDetail = {
+                                                        onClearForm()
+                                                        if (server.isPlugin && pluginMeta != null) {
+                                                            editPluginId = pluginMeta.pluginId
+                                                        } else {
+                                                            editId = server.id.value
+                                                        }
+                                                    },
+                                                    onSwitchServer = { selectServerWithToast(server) },
+                                                    onQuickRoutePicker = {},
+                                                )
+                                            }
+                                            if (index == 0) {
+                                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                    MochiListSectionHeader(
+                                                        text = stringResource(R.string.server_settings_section_others),
+                                                        color = colors.labelSecondary,
+                                                    )
+                                                    card()
+                                                }
+                                            } else {
+                                                card()
+                                            }
+                                        }
+                                    }
+
+                                    if (pluginViewModel != null) {
+                                        item(key = "plugin_sources_section") {
+                                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                                MochiListSectionHeader(
+                                                    text = stringResource(R.string.plugin_section_header),
+                                                    color = colors.labelSecondary,
+                                                )
+                                                PluginImportActionsCard(
+                                                    isParsing = pluginImportState.isLoading,
+                                                    errorMessage = pluginImportState.errorMessage,
+                                                    onImportFile = { pluginFilePicker.launch(PLUGIN_SCRIPT_MIME_TYPES) },
+                                                    onImportUrl = {
+                                                        pluginViewModel.clearImportError()
+                                                        showPluginUrlDialog = true
+                                                    },
+                                                    onDismissError = pluginViewModel::clearImportError,
+                                                )
+                                                if (installedPlugins.isNotEmpty()) {
+                                                    WeiloMochiListCard(modifier = Modifier.fillMaxWidth()) {
+                                                        installedPlugins.forEach { plugin ->
+                                                            val badgeStatus = buildList {
+                                                                if (plugin.isLxEnhancer) {
+                                                                    add(stringResource(R.string.plugin_enhancer_badge_label))
+                                                                } else if (!plugin.enabled) {
+                                                                    add(stringResource(R.string.plugin_disabled_badge))
+                                                                } else if (plugin.authState.loggedIn) {
+                                                                    val nick = plugin.authState.account?.nickname?.takeIf { it.isNotBlank() }
+                                                                    add(
+                                                                        if (nick != null) {
+                                                                            stringResource(R.string.plugin_auth_status_signed_in, nick)
+                                                                        } else {
+                                                                            stringResource(R.string.plugin_logged_in_badge)
+                                                                        },
+                                                                    )
+                                                                } else {
+                                                                    add(stringResource(R.string.plugin_not_logged_in_badge))
+                                                                }
+                                                                plugin.version?.takeIf { it.isNotBlank() }?.let { add("v$it") }
+                                                            }.joinToString(" · ")
+                                                            WeiloMochiListRow(
+                                                                title = plugin.name,
+                                                                subtitle = badgeStatus,
+                                                                chevron = true,
+                                                                leading = {
+                                                                    WeiloMochiIcon(
+                                                                        spec = if (plugin.isLxEnhancer) {
+                                                                            WeiloMochiIcons.Sparkles
+                                                                        } else {
+                                                                            WeiloMochiIcons.ExtensionPuzzle
+                                                                        },
+                                                                        selected = plugin.enabled,
+                                                                        tint = if (plugin.enabled) colors.brandPrimary else colors.labelTertiary,
+                                                                        size = 18.dp,
+                                                                    )
+                                                                },
+                                                                onClick = { editPluginId = plugin.pluginId },
+                                                                modifier = Modifier.testTag("installed_plugin_row_${plugin.pluginId}"),
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if (servers.isEmpty()) {
+                                        item(key = "empty_sources_card") {
+                                            ServerFormCard {
+                                                Text(
+                                                    text = stringResource(R.string.server_settings_empty_title),
+                                                    style = AmTheme.typography.headline,
+                                                    color = colors.labelPrimary,
+                                                )
+                                                Text(
+                                                    text = stringResource(R.string.server_settings_empty_body),
+                                                    style = AmTheme.typography.subhead,
+                                                    color = colors.labelSecondary,
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    formState.errorMessage?.let { message ->
+                                        item(key = "server_management_error") { ServerFormError(message) }
                                     }
                                 }
-                            }
 
-                            formState.errorMessage?.let { message ->
-                                item(key = "server_management_error") { ServerFormError(message) }
+                                SettingsSubPageFloatingHeader(
+                                    title = stringResource(R.string.server_settings_title),
+                                    onBack = goBack,
+                                    backTestTag = "server_back_button",
+                                    backEnabled = !formState.isSubmitting,
+                                    topBarBackdrop = overviewTopBarBackdrop,
+                                    canSampleBackdrop = { !isNavTransitioning && !confirmationVisible && !hasOverlay },
+                                    trailingAction = {
+                                        var latestAddBounds by remember { mutableStateOf<Rect?>(null) }
+                                        LiquidGlassCircleButton(
+                                            onClick = {
+                                                if (!MochiReopenSuppression.isSuppressed(latestAddBounds)) {
+                                                    addSourceAnchorBounds = latestAddBounds
+                                                    showAddSourceMenu = true
+                                                }
+                                            },
+                                            contentDescription = stringResource(R.string.server_settings_add_source),
+                                            size = DetailCornerChromeMetrics.ControlHeight,
+                                            enabled = !formState.isSubmitting,
+                                            style = if (colors.isDark) LiquidGlassStyle.ON_ARTWORK else LiquidGlassStyle.CLEAR,
+                                            backdrop = overviewTopBarBackdrop,
+                                            allowVerticalScrollYield = false,
+                                            canSampleBackdrop = { !isNavTransitioning && !confirmationVisible && !hasOverlay },
+                                            modifier = Modifier
+                                                .align(Alignment.CenterEnd)
+                                                .testTag("add_source_button")
+                                                .onGloballyPositioned { coords ->
+                                                    if (coords.isAttached) {
+                                                        val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
+                                                        latestAddBounds = rect
+                                                        addSourceAnchorBounds = rect
+                                                    }
+                                                }
+                                                .graphicsLayer {
+                                                    alpha = if (addSourceController.isTriggerHidden) 0f else 1f
+                                                },
+                                        ) {
+                                            WeiloMochiIcon(
+                                                spec = WeiloMochiIcons.Add,
+                                                tint = if (!formState.isSubmitting) colors.labelPrimary else colors.labelTertiary,
+                                                size = 21.dp,
+                                            )
+                                        }
+                                    },
+                                )
                             }
                         }
                     }
@@ -845,95 +999,11 @@ fun ServerManagementScreen(
     }
 }
 
-private val ServerCardShape = AmHardwareShapes.SettingsSectionCard
-
-@Composable
-private fun ServerOverviewTopBar(
-    title: String,
-    onBack: () -> Unit,
-    backEnabled: Boolean,
-    isAddSourceTriggerHidden: Boolean,
-    onAddSourceBoundsChanged: (Rect?) -> Unit,
-    onAddSource: ((Rect?) -> Unit)?,
-) {
-    val colors = AmTheme.colors
-    var addSourceBounds by remember { mutableStateOf<Rect?>(null) }
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .background(colors.surfaceCard)
-            .padding(horizontal = 16.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .height(48.dp)
-                .testTag("server_back_button")
-                .clickable(enabled = backEnabled, role = Role.Button, onClick = onBack)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            val backTint = if (backEnabled) colors.brandText else colors.labelTertiary
-            Image(
-                painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(backTint),
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = stringResource(R.string.server_settings_back),
-                style = AmTheme.typography.headline,
-                color = backTint,
-            )
-        }
-        Text(
-            text = title,
-            style = AmTheme.typography.navInlineTitle,
-            color = colors.labelPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 88.dp),
-        )
-        if (onAddSource != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .testTag("add_source_button")
-                    .onGloballyPositioned { coords ->
-                        if (coords.isAttached) {
-                            val rect = coords.boundsInWindow().takeIf { !it.isEmpty }
-                            addSourceBounds = rect
-                            onAddSourceBoundsChanged(rect)
-                        }
-                    }
-                    .graphicsLayer { alpha = if (isAddSourceTriggerHidden) 0f else 1f }
-                    .clip(AmHardwareShapes.Capsule)
-                    .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                    .clickable(role = Role.Button) { onAddSource(addSourceBounds) }
-                    .padding(horizontal = 11.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = stringResource(R.string.server_settings_add_source),
-                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandText,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
 /**
- * Emby-style music source card:
+ * Unified music source card:
  * - Tapping the card body directly opens the source's Detail & Route Management screen.
- * - Active remote server displays a clear "换线" quick-route capsule on the right.
+ * - Active remote server displays a clear "换线" quick-route action on the right.
  * - Inactive sources display an explicit "切换" button on the right.
- * - Zero hidden long-press gestures, zero protocol jargon, zero row-level delete buttons.
  */
 @Composable
 private fun ServerOverviewCard(
@@ -950,6 +1020,8 @@ private fun ServerOverviewCard(
     onOpenPluginAuth: (() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
+    val cardShape = remember { MochiRoundedRectangle(26.dp) }
+    val cardContainer = weiloMochiListColors().container
     var quickRouteBounds by remember { mutableStateOf<Rect?>(null) }
     val dotColor = healthToneColor(resolveServerHealthTone(server, runtime))
     val subtitle = when {
@@ -995,15 +1067,12 @@ private fun ServerOverviewCard(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(ServerCardShape)
-            .background(
-                if (isActive) colors.surfaceCard else colors.surfaceCard,
-                ServerCardShape,
-            )
+            .clip(cardShape)
+            .background(cardContainer, cardShape)
             .border(
                 width = if (isActive) 1.dp else 0.5.dp,
-                color = if (isActive) colors.brandPrimary.copy(alpha = 0.65f) else colors.glassBorderHighlight,
-                shape = ServerCardShape,
+                color = if (isActive) colors.brandPrimary.copy(alpha = 0.60f) else colors.glassBorderHighlight,
+                shape = cardShape,
             )
             .padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1077,14 +1146,14 @@ private fun ServerOverviewCard(
 
         when {
             !isActive -> {
-                Box(
-                    modifier = Modifier
-                        .testTag("server_switch_${server.id.value}")
-                        .clip(AmHardwareShapes.Capsule)
-                        .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                        .clickable(enabled = enabled, role = Role.Button, onClick = onSwitchServer)
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+                WeiloMochiButton(
+                    onClick = onSwitchServer,
+                    enabled = enabled,
+                    style = MochiButtonStyle.Tonal,
+                    minHeight = 34.dp,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                    yieldToScroll = true,
+                    modifier = Modifier.testTag("server_switch_${server.id.value}"),
                 ) {
                     Text(
                         text = stringResource(R.string.server_settings_switch),
@@ -1094,14 +1163,14 @@ private fun ServerOverviewCard(
                 }
             }
             server.isPlugin && onOpenPluginAuth != null -> {
-                Box(
-                    modifier = Modifier
-                        .testTag("server_plugin_auth_${server.id.value}")
-                        .clip(AmHardwareShapes.Capsule)
-                        .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                        .clickable(enabled = enabled, role = Role.Button, onClick = onOpenPluginAuth)
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+                WeiloMochiButton(
+                    onClick = onOpenPluginAuth,
+                    enabled = enabled,
+                    style = MochiButtonStyle.Tonal,
+                    minHeight = 34.dp,
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                    yieldToScroll = true,
+                    modifier = Modifier.testTag("server_plugin_auth_${server.id.value}"),
                 ) {
                     Text(
                         text = stringResource(R.string.plugin_detail_login_action),
@@ -1111,7 +1180,13 @@ private fun ServerOverviewCard(
                 }
             }
             server.isSubsonic -> {
-                Box(
+                WeiloMochiButton(
+                    onClick = { onQuickRoutePicker(quickRouteBounds) },
+                    enabled = enabled,
+                    style = MochiButtonStyle.Tonal,
+                    minHeight = 34.dp,
+                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                    yieldToScroll = true,
                     modifier = Modifier
                         .testTag("server_quick_route_${server.id.value}")
                         .onGloballyPositioned { coords ->
@@ -1121,14 +1196,7 @@ private fun ServerOverviewCard(
                                 onQuickRouteBoundsChanged?.invoke(rect)
                             }
                         }
-                        .graphicsLayer { alpha = if (isQuickRouteTriggerHidden) 0f else 1f }
-                        .clip(AmHardwareShapes.Capsule)
-                        .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                        .clickable(enabled = enabled, role = Role.Button) {
-                            onQuickRoutePicker(quickRouteBounds)
-                        }
-                        .padding(horizontal = 13.dp, vertical = 8.dp),
-                    contentAlignment = Alignment.Center,
+                        .graphicsLayer { alpha = if (isQuickRouteTriggerHidden) 0f else 1f },
                 ) {
                     Text(
                         text = stringResource(R.string.server_settings_switch_route),
@@ -1138,11 +1206,11 @@ private fun ServerOverviewCard(
                 }
             }
             else -> {
-                Icon(
-                    imageVector = AmIcons.ChevronRight,
-                    contentDescription = null,
+                WeiloMochiIcon(
+                    spec = WeiloMochiIcons.ChevronForward,
                     tint = colors.labelTertiary,
-                    modifier = Modifier.size(16.dp),
+                    size = 16.dp,
+                    modifier = Modifier.padding(end = 4.dp),
                 )
             }
         }
@@ -1318,9 +1386,9 @@ private fun AddSourceChooserOverlay(
                 textColor = tokens.labelPrimary,
                 onClick = commit,
             )
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp),
-                thickness = 0.5.dp,
+            AmHairlineDivider(
+                startIndent = 14.dp,
+                endIndent = 14.dp,
                 color = tokens.dividerColor,
             )
             AddSourceOptionRow(
@@ -1331,9 +1399,9 @@ private fun AddSourceChooserOverlay(
                 onClick = commit,
             )
             if (showPluginImport) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    thickness = 0.5.dp,
+                AmHairlineDivider(
+                    startIndent = 14.dp,
+                    endIndent = 14.dp,
                     color = tokens.dividerColor,
                 )
                 AddSourceOptionRow(
@@ -1343,9 +1411,9 @@ private fun AddSourceChooserOverlay(
                     textColor = tokens.labelPrimary,
                     onClick = commit,
                 )
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    thickness = 0.5.dp,
+                AmHairlineDivider(
+                    startIndent = 14.dp,
+                    endIndent = 14.dp,
                     color = tokens.dividerColor,
                 )
                 AddSourceOptionRow(
@@ -1357,9 +1425,9 @@ private fun AddSourceChooserOverlay(
                 )
             }
             if (showBackupImport) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp),
-                    thickness = 0.5.dp,
+                AmHairlineDivider(
+                    startIndent = 14.dp,
+                    endIndent = 14.dp,
                     color = tokens.dividerColor,
                 )
                 AddSourceOptionRow(
@@ -1585,72 +1653,4 @@ private fun ServerDestructiveDialog(
             ),
         ),
     )
-}
-
-@Composable
-internal fun ServerPageTopBar(
-    title: String,
-    onBack: () -> Unit,
-    backTag: String,
-    onAddServer: (() -> Unit)? = null,
-    backEnabled: Boolean = true,
-) {
-    val colors = AmTheme.colors
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(52.dp)
-            .background(colors.surfaceCard)
-            .padding(horizontal = 16.dp),
-    ) {
-        Row(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .height(48.dp)
-                .testTag(backTag)
-                .clickable(enabled = backEnabled, role = Role.Button, onClick = onBack)
-                .padding(horizontal = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp),
-        ) {
-            val backTint = if (backEnabled) colors.brandText else colors.labelTertiary
-            Image(
-                painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(backTint),
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = stringResource(R.string.server_settings_back),
-                style = AmTheme.typography.headline,
-                color = backTint,
-            )
-        }
-        Text(
-            text = title,
-            style = AmTheme.typography.navInlineTitle,
-            color = colors.labelPrimary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .padding(horizontal = 88.dp),
-        )
-        if (onAddServer != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .testTag("add_server_button")
-                    .clickable(role = Role.Button, onClick = onAddServer)
-                    .padding(8.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = WeiloMochiIcons.add(),
-                    contentDescription = stringResource(R.string.server_settings_add),
-                    tint = colors.brandPrimary,
-                )
-            }
-        }
-    }
 }

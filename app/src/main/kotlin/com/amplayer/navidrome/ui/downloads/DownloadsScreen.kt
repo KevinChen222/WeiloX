@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
@@ -20,7 +19,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -41,8 +39,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
-import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
-import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -59,28 +55,30 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
+import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.ui.ServerConfirmation
+import com.amplayer.navidrome.ui.ServerConfirmationHost
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
+import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
+import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
+import java.util.Locale
+import kotlin.math.roundToLong
+import kotlinx.collections.immutable.ImmutableList
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDownloadState
 import ui.feice.mochi.basic.MochiLinearGauge
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.MochiCounterText
 import ui.feice.mochi.list.LocalMochiListItemSpacing
 import ui.feice.mochi.list.MochiSwipeAction
 import ui.feice.mochi.list.MochiSwipeRow
 import ui.feice.mochi.list.mochiListSection
 import ui.feice.mochi.list.rows
-import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
-import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
-import com.amplayer.navidrome.core.playback.PlaybackSettings
-import com.amplayer.navidrome.ui.DetailCornerBackButton
-import com.amplayer.navidrome.ui.DetailCornerTopBar
-import com.amplayer.navidrome.ui.ServerConfirmation
-import com.amplayer.navidrome.ui.ServerConfirmationHost
-import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
-import java.util.Locale
-import kotlin.math.roundToLong
-import kotlinx.collections.immutable.ImmutableList
 
 private val CacheQuotaPresetsMb = listOf(0, 512, 2048, 5120, 10240)
 private val DownloadsListItemSpacing = 16.dp
@@ -113,13 +111,11 @@ fun DownloadsScreen(
     val toastController = LocalWeiloToastController.current
     val backdrop = rememberLiquidBackdrop()
     val topBarBackdrop = rememberLiquidBackdrop()
+    val isNavTransitioning = LocalIsNavTransitioning.current
     val collapseState = rememberLargeTitleCollapseState(listState)
-    val cornerGlassSpec = remember(colors.isDark) {
-        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
-    }
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
     var pendingClearAllServerId by rememberSaveable { mutableStateOf<String?>(null) }
     val pendingClearTarget = activeServerId?.takeIf {
         pendingClearAllServerId == it.value && downloads.isNotEmpty()
@@ -177,14 +173,14 @@ fun DownloadsScreen(
                     .liquidGlassSource(
                         backdrop = topBarBackdrop,
                         enabled = true,
-                        freezeRecording = { confirmationVisible },
+                        freezeRecording = { confirmationVisible || isNavTransitioning },
                     )
                     .testTag("downloads_list"),
                 contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
-                    top = topChromeClearance + 10.dp,
-                    bottom = navBottom + 24.dp,
+                    start = SettingsSubPageMetrics.HorizontalPadding,
+                    end = SettingsSubPageMetrics.HorizontalPadding,
+                    top = topContentClearance,
+                    bottom = navBottom + SettingsSubPageMetrics.BottomClearanceExtra,
                 ),
                 verticalArrangement = Arrangement.spacedBy(DownloadsListItemSpacing),
             ) {
@@ -231,7 +227,8 @@ fun DownloadsScreen(
                 // Offline Quality & Wi-Fi Only Card
                 item(key = "download_prefs_card") {
                     WeiloMochiListSection(
-                        header = "下载策略（filesDir/offline_downloads 独立隔离）",
+                        header = "下载策略",
+                        footer = "永久离线文件独立保存在本机，清理边听缓存不会删除已离线曲目。",
                         animateHeight = false,
                     ) {
                         WeiloMochiChipGroup(
@@ -281,7 +278,7 @@ fun DownloadsScreen(
                 // Stream Cache Quota Card
                 item(key = "stream_cache_card") {
                     WeiloMochiListSection(
-                        header = "边听边存缓存（SimpleCache LRU）",
+                        header = "边听边存缓存",
                         animateHeight = false,
                     ) {
                         Column(
@@ -499,41 +496,14 @@ fun DownloadsScreen(
             }
             }
 
-            AmTopProgressiveScrim(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(topChromeClearance + 18.dp),
-                baseColor = colors.bgGroupedPrimary,
-                backdrop = topBarBackdrop,
-                enableProgressiveBlur = true,
+            SettingsSubPageFloatingHeader(
+                title = "离线下载与缓存",
+                onBack = onBack,
+                backTestTag = "downloads_back",
+                topBarBackdrop = topBarBackdrop,
+                canSampleBackdrop = { !isNavTransitioning && !confirmationVisible },
+                titleAlphaProvider = { (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f) },
             )
-
-            DetailCornerTopBar(
-                modifier = Modifier.align(Alignment.TopCenter),
-            ) {
-                DetailCornerBackButton(
-                    onClick = onBack,
-                    spec = cornerGlassSpec,
-                    iconTint = colors.labelPrimary,
-                    backdrop = topBarBackdrop,
-                    canSampleBackdrop = { true },
-                    testTag = "downloads_back",
-                    modifier = Modifier.align(Alignment.CenterStart),
-                )
-                Text(
-                    text = "离线下载与缓存",
-                    style = AmTheme.typography.navInlineTitle,
-                    color = colors.labelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.Center)
-                        .graphicsLayer {
-                            alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
-                        },
-                )
-            }
         }
     }
 }

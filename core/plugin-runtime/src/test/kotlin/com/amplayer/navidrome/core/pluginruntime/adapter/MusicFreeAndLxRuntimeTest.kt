@@ -100,7 +100,8 @@ class MusicFreeAndLxRuntimeTest {
             assertTrue(preview.capabilities.supportsLyrics)
             assertTrue(preview.capabilities.supportsUserAuth)
             assertFalse(preview.capabilities.supportsFullCatalogSync)
-            assertFalse(preview.capabilities.supportsStreamCache) // cacheControl: no-store
+            assertTrue(preview.capabilities.supportsStreamCache) // decoupled from URL cacheControl: no-store
+            assertEquals(StreamCachePolicy.ALLOW, preview.defaultAudioByteCachePolicy)
             assertTrue(preview.authSpec.hasQrAuth)
             assertTrue(preview.authSpec.hasWebAuth)
             assertTrue(preview.authSpec.hasUserVariables)
@@ -145,6 +146,9 @@ class MusicFreeAndLxRuntimeTest {
             assertTrue(stream1!!.uri.contains("shard=opaque_shard_99"))
             assertEquals("SyntheticRef", stream1.headers["Referer"])
             assertEquals(StreamCachePolicy.NO_STORE, stream1.cachePolicy)
+            assertEquals(StreamCachePolicy.ALLOW, stream1.audioByteCachePolicy)
+            assertTrue(stream1.allowAudioByteCache)
+            assertFalse(stream1.allowUrlCache)
             assertEquals(1, streamResolveCalls.get())
 
             // Cached hit avoids re-calling JS

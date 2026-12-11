@@ -226,6 +226,7 @@ private fun OnboardingServerHost(
 ) {
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val formState by serverSessionViewModel.formState.collectAsStateWithLifecycle()
+    val pluginViewModel: PluginSourceViewModel = viewModel()
 
     OnboardingServerScreen(
         savedServers = servers,
@@ -245,6 +246,7 @@ private fun OnboardingServerHost(
         onInputChanged = serverSessionViewModel::onServerFormInputChanged,
         onProbeDraftEndpoints = serverSessionViewModel::probeDraftEndpoints,
         onPromptEndpointTofu = serverSessionViewModel::promptEndpointTofuConfirmation,
+        pluginViewModel = pluginViewModel,
     )
 }
 
@@ -727,6 +729,45 @@ private fun ListenNowTabHost(
         onOpenPlaylist = navigator::openPlaylist,
         onPlayPlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = false) },
         onShufflePlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = true) },
+        onPlayPlaylistNext = libraryBrowseViewModel::playPlaylistNextByFetch,
+        onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
+        canToggleSubscribePlaylist = { playlist ->
+            activeServer.isPlugin &&
+                scopedPluginLibrary != null &&
+                scopedPluginLibrary.isLoggedIn &&
+                scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
+                !scopedPluginLibrary.isPlaylistOwned(playlist.id)
+        },
+        isPlaylistSubscribed = { playlist ->
+            scopedPluginLibrary?.isPlaylistSubscribed(playlist.id) == true
+        },
+        onToggleSubscribePlaylist = if (activeServer.isPlugin) {
+            libraryBrowseViewModel::toggleSubscribePluginPlaylist
+        } else {
+            null
+        },
+        recentAccountPlaylists = remember(
+            activeServer.isPlugin,
+            scopedPluginLibrary?.createdPlaylists,
+            scopedPluginLibrary?.subscribedPlaylists,
+            scopedPluginLibrary?.likedPlaylist,
+        ) {
+            if (activeServer.isPlugin && scopedPluginLibrary != null) {
+                scopedPluginLibrary.recentAccountPlaylists
+            } else {
+                persistentListOf()
+            }
+        },
+        recentRecordedItems = remember(
+            activeServer.isPlugin,
+            scopedPluginLibrary?.recentlyPlayedItems,
+        ) {
+            if (activeServer.isPlugin && scopedPluginLibrary != null) {
+                scopedPluginLibrary.recentlyPlayedItems
+            } else {
+                persistentListOf()
+            }
+        },
         onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
         offlineMode = offlineMode,
         onOpenDownloads = {
@@ -1261,6 +1302,8 @@ private fun LibrarySubRouteHost(
                     onBack = navigator::popRoute,
                     onOpenPlaylist = navigator::openPlaylist,
                     onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+                    onPlayPlaylistNext = libraryBrowseViewModel::playPlaylistNextByFetch,
+                    onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
                     listState = scrollStates.playlistsListState,
@@ -1279,6 +1322,8 @@ private fun LibrarySubRouteHost(
                     onBack = navigator::popRoute,
                     onOpenPlaylist = navigator::openPlaylist,
                     onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+                    onPlayPlaylistNext = libraryBrowseViewModel::playPlaylistNextByFetch,
+                    onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
                     listState = scrollStates.playlistsListState,

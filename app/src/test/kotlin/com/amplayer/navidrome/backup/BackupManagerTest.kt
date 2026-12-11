@@ -1,7 +1,10 @@
 package com.amplayer.navidrome.backup
 
+import com.amplayer.navidrome.core.model.AudioBufferProfile
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
@@ -15,6 +18,7 @@ import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.local.LocalScannerConfig
 import java.io.ByteArrayInputStream
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -878,6 +882,145 @@ class BackupManagerTest {
             val badJson = BackupManager.encode(v5Payload.copy(plugins = bad))
             assertTrue("Invalid plugin manifest must fail validation: $bad", BackupManager.decode(badJson).isFailure)
         }
+    }
+
+    @Test
+    fun selectableSixCategoryPayloadRoundTripsAndPreservesV1ToV5NullIncludedSectionsCompatibility() {
+        val localScriptBody = "module.exports = { platform: 'demo-local', version: '1.0.0' };"
+        val customScanner = LocalScannerConfig(
+            artistSeparators = listOf("/", ";"),
+            tagEncoding = "UTF-8",
+            parseCue = false,
+        )
+        val fullPayload = AmPlayerBackupPayload(
+            schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 1_735_100_000_000L,
+            includedSections = BackupSectionSelection.ALL_SECTION_KEYS,
+            audioCacheLimitMb = 2048,
+            outputBackendPreferenceName = AudioOutputBackendPreference.ANDROID14_BIT_PERFECT.name,
+            bufferProfileName = AudioBufferProfile.HIRES_RESILIENT.name,
+            dsdOutputModeName = DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT.name,
+            perDeviceProfilesEnabled = true,
+            localScannerConfig = customScanner,
+            plugins = listOf(
+                PluginBackupEntry(
+                    pluginId = "local-demo",
+                    name = "Local Demo",
+                    srcUrl = null,
+                    version = "1.0.0",
+                    enabled = true,
+                    kind = PluginKind.PRIMARY,
+                    localScriptSource = localScriptBody,
+                ),
+            ),
+        )
+        val decoded = BackupManager.decode(BackupManager.encode(fullPayload)).getOrThrow()
+        val plan = BackupManager.prepareRestorePlan(decoded)
+        assertEquals(2048, plan.audioCacheLimitMb)
+        assertEquals(AudioOutputBackendPreference.ANDROID14_BIT_PERFECT, plan.outputBackendPreference)
+        assertEquals(AudioBufferProfile.HIRES_RESILIENT, plan.bufferProfile)
+        assertEquals(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT, plan.dsdOutputMode)
+        assertEquals(true, plan.perDeviceProfilesEnabled)
+        assertEquals(customScanner, plan.localScannerConfig)
+        assertEquals(localScriptBody, plan.plugins.single().localScriptSource)
+
+        val availability = decoded.computeRestoreAvailability()
+        assertTrue(availability.availableSelection.appearanceAndPrefs)
+        assertTrue(availability.availableSelection.audioAndHiFi)
+        assertFalse(availability.availableSelection.servers) // 0 remote servers in payload
+        assertTrue(availability.availableSelection.localFolders) // customScanner present
+        assertTrue(availability.availableSelection.plugins)
+        assertEquals(1, availability.embeddedLocalScriptCount)
+        assertFalse(availability.availableSelection.listeningProfiles)
+
+        // Partial includedSections marks only explicitly included categories as available
+        val partialPayload = fullPayload.copy(
+            includedSections = setOf(BackupSectionSelection.SECTION_PLUGINS),
+        )
+        val partialAvailability = BackupManager.decode(BackupManager.encode(partialPayload))
+            .getOrThrow()
+            .computeRestoreAvailability()
+        assertFalse(partialAvailability.availableSelection.appearanceAndPrefs)
+        assertFalse(partialAvailability.availableSelection.audioAndHiFi)
+        assertFalse(partialAvailability.availableSelection.localFolders)
+        assertTrue(partialAvailability.availableSelection.plugins)
+
+        // Empty includedSections is rejected
+        val emptySectionsJson = BackupManager.encode(fullPayload.copy(includedSections = emptySet()))
+        assertTrue(BackupManager.decode(emptySectionsJson).isFailure)
+
+        // V2 downgrade strips includedSections & v5+ fields cleanly
+        val v2 = (BackupManager.assessV2Export(fullPayload) as V2ExportAssessment.Lossless).payload
+        assertEquals(null, v2.includedSections)
+        assertEquals(null, v2.audioCacheLimitMb)
+        assertEquals(null, v2.outputBackendPreferenceName)
+        assertEquals(null, v2.localScannerConfig)
+        assertTrue(v2.plugins.isEmpty())
+
+        // Legacy payload with includedSections == null treats all populated sections as available
+        val legacyV5NoSections = fullPayload.copy(includedSections = null)
+        val legacyAvailability = legacyV5NoSections.computeRestoreAvailability()
+        assertTrue(legacyAvailability.availableSelection.appearanceAndPrefs)
+        assertTrue(legacyAvailability.availableSelection.audioAndHiFi)
+        assertTrue(legacyAvailability.availableSelection.localFolders)
+        assertTrue(legacyAvailability.availableSelection.plugins)
+    }
+
+    @Test
+    fun filterAndNormalizeServersForBackupMaintainsSingleActiveEntryAcrossSubsets() {
+        val remote = ServerBackupEntry(
+            config = ServerConfig(
+                id = ServerId("srv-1"),
+                name = "NAS",
+                primaryUrl = "https://nas.example.com",
+                username = "alice",
+                kind = ServerKind.SUBSONIC,
+                isActive = true,
+            ),
+            credential = "pw",
+        )
+        val local = ServerBackupEntry(
+            config = ServerConfig(
+                id = ServerId("local:main"),
+                name = "Local",
+                primaryUrl = "content://com.android.externalstorage.documents/tree/primary%3AMusic",
+                username = "本地音乐",
+                kind = ServerKind.LOCAL_FOLDER,
+                isActive = false,
+            ),
+            credential = null,
+        )
+        val plugin = ServerBackupEntry(
+            config = ServerConfig(
+                id = ServerId.forPlugin("demo"),
+                name = "Demo Plugin",
+                primaryUrl = "",
+                username = "",
+                kind = ServerKind.PLUGIN,
+                isActive = false,
+            ),
+            credential = null,
+        )
+        val all = listOf(remote, local, plugin)
+
+        val localOnly = BackupManager.filterAndNormalizeServersForBackup(
+            entries = all,
+            includeSubsonic = false,
+            includeLocalFolders = true,
+            includePlugins = false,
+        )
+        assertEquals(1, localOnly.size)
+        assertEquals(ServerKind.LOCAL_FOLDER, localOnly.single().config.kind)
+        assertTrue(localOnly.single().config.isActive)
+        assertEquals(1, BackupManager.toBackupProfiles(localOnly).size)
+
+        val none = BackupManager.filterAndNormalizeServersForBackup(
+            entries = all,
+            includeSubsonic = false,
+            includeLocalFolders = false,
+            includePlugins = false,
+        )
+        assertTrue(none.isEmpty())
     }
 
     private class TestServerRepository(private val entries: List<ServerBackupEntry> = emptyList()) : ServerRepository {

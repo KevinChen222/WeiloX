@@ -68,6 +68,7 @@ data class InstalledPlugin(
     val installedAtEpochMs: Long = 0L,
     val updatedAtEpochMs: Long = 0L,
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
+    val defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
 ) {
     init {
         require(pluginId.isNotBlank()) { "InstalledPlugin pluginId must not be blank" }
@@ -99,6 +100,7 @@ data class PluginPreviewInfo(
     val warnings: ImmutableList<String> = persistentListOf(),
     val replacesExistingPluginId: String? = null,
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
+    val defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
 ) {
     init {
         require(pluginId.isNotBlank()) { "PluginPreviewInfo pluginId must not be blank" }
@@ -119,6 +121,10 @@ data class PluginImportResult(
 /**
  * Portable, secret-free plugin manifest record included in Backup v5 exports.
  * Cookies, tokens, and `userVariables` are intentionally excluded by design.
+ *
+ * [localScriptSource] is populated only when the user explicitly opts in via
+ * `exportBackupManifest(includeLocalScripts = true)` for local-file-imported plugins
+ * (`srcUrl.isNullOrBlank()`), and never contains runtime credentials or cookies.
  */
 @Serializable
 data class PluginBackupEntry(
@@ -129,13 +135,14 @@ data class PluginBackupEntry(
     val enabled: Boolean = true,
     val attachedEnhancerId: String? = null,
     val kind: PluginKind = PluginKind.PRIMARY,
+    val localScriptSource: String? = null,
 )
 
 /**
- * Lifecycle, configuration, 3-state authentication, enhancer attachment, and metadata-only backup
- * coordinator for user-imported source plugins.
+ * Lifecycle, configuration, 3-state authentication, enhancer attachment, snapshot storage, and
+ * secret-free backup coordinator for user-imported source plugins.
  */
-interface PluginManager : PluginSessionIsolator {
+interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController {
     val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>>
 
     /**
@@ -189,7 +196,15 @@ interface PluginManager : PluginSessionIsolator {
 
     suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState>
 
-    suspend fun exportBackupManifest(): List<PluginBackupEntry>
+    /**
+     * Exports the secret-free plugin backup manifest.
+     *
+     * When [includeLocalScripts] is `true`, plugins without a remote [InstalledPlugin.srcUrl]
+     * include their raw `.js` script text in [PluginBackupEntry.localScriptSource] so users can
+     * restore local plugins across devices without re-importing files. Cookies, tokens, and
+     * `userVariables` are NEVER exported regardless of this flag.
+     */
+    suspend fun exportBackupManifest(includeLocalScripts: Boolean = false): List<PluginBackupEntry>
 
     suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int>
 }

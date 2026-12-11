@@ -329,17 +329,18 @@ internal class NextTrackStreamPreloader internal constructor(
                 return
             }
 
+            val effectiveProfile = if (nextSong.serverId.isPluginId) TranscodeProfile.WiFiDefault else transcodeProfile
             val targetBytes = estimatePreloadBytesForDuration(
                 song = nextSong,
                 durationSeconds = preloadDurationSeconds,
-                transcodeProfile = transcodeProfile,
+                transcodeProfile = effectiveProfile,
             )
             if (targetBytes <= 0L) return
 
             val request = PlaybackStreamRequest(
                 serverId = nextSong.serverId,
                 songId = nextSong.id,
-                transcodeProfile = transcodeProfile,
+                transcodeProfile = effectiveProfile,
                 timeOffsetSec = null,
                 estimateContentLength = estimateContentLength,
                 durationMs = nextSong.durationMs,

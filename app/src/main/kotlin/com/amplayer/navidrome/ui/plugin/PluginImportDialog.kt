@@ -43,6 +43,14 @@ import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.theme.MochiTheme
 
+internal val PLUGIN_SCRIPT_MIME_TYPES: Array<String> = arrayOf(
+    "application/javascript",
+    "text/javascript",
+    "application/x-javascript",
+    "text/plain",
+    "*/*",
+)
+
 /**
  * Pure Mochi dialog prompting the user for a manual plugin script URL.
  */

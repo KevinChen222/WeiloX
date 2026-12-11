@@ -48,15 +48,44 @@ class SourceContractsTest {
             cachePolicy = StreamCachePolicy.ALLOW,
             mimeType = "audio/flac",
         )
+        assertTrue(cacheable.allowUrlCache)
+        assertTrue(cacheable.allowAudioByteCache)
         assertTrue(cacheable.allowDiskCache)
+        assertEquals(StreamCachePolicy.ALLOW, cacheable.audioByteCachePolicy)
         assertFalse(cacheable.isExpiredAt(nowEpochMs = 89_999L, safetyWindowMs = 10_000L))
         assertTrue(cacheable.isExpiredAt(nowEpochMs = 90_000L, safetyWindowMs = 10_000L))
 
+        // Preview clips must bypass both URL reuse and SimpleCache audio byte caching.
         val preview = cacheable.copy(isPreview = true)
+        assertFalse(preview.allowUrlCache)
+        assertFalse(preview.allowAudioByteCache)
         assertFalse(preview.allowDiskCache)
 
-        val noStore = cacheable.copy(cachePolicy = StreamCachePolicy.NO_STORE)
-        assertFalse(noStore.allowDiskCache)
+        // Ephemeral URL NO_STORE is decoupled from audio byte SimpleCache ALLOW.
+        val ephemeralUrlOnly = cacheable.copy(
+            cachePolicy = StreamCachePolicy.NO_STORE,
+            audioByteCachePolicy = StreamCachePolicy.ALLOW,
+        )
+        assertFalse(ephemeralUrlOnly.allowUrlCache)
+        assertTrue(ephemeralUrlOnly.allowAudioByteCache)
+        assertTrue(ephemeralUrlOnly.allowDiskCache)
+
+        // Explicit audioByteCachePolicy = NO_STORE strictly disables SimpleCache even if URL cache is ALLOW.
+        val noByteStore = cacheable.copy(
+            cachePolicy = StreamCachePolicy.ALLOW,
+            audioByteCachePolicy = StreamCachePolicy.NO_STORE,
+        )
+        assertTrue(noByteStore.allowUrlCache)
+        assertFalse(noByteStore.allowAudioByteCache)
+        assertFalse(noByteStore.allowDiskCache)
+
+        // Wire key parsing
+        assertEquals(StreamCachePolicy.ALLOW, StreamCachePolicy.fromWireKey("allow"))
+        assertEquals(StreamCachePolicy.ALLOW, StreamCachePolicy.fromWireKey("  ALLOW "))
+        assertEquals(StreamCachePolicy.NO_STORE, StreamCachePolicy.fromWireKey("no-store"))
+        assertEquals(StreamCachePolicy.NO_STORE, StreamCachePolicy.fromWireKey("no_store"))
+        assertNull(StreamCachePolicy.fromWireKey("   "))
+        assertNull(StreamCachePolicy.fromWireKey("unknown-directive"))
 
         val neverExpiring = cacheable.copy(expiresAtMs = null)
         assertFalse(neverExpiring.isExpiredAt(nowEpochMs = Long.MAX_VALUE / 2))
@@ -393,5 +422,69 @@ class SourceContractsTest {
         val missingServerId = ServerId.forPlugin("missing")
         assertTrue(registry.getUserPlaylists(missingServerId).isFailure)
         assertTrue(registry.getAvailableQualities(missingServerId, song).isFailure)
+    }
+
+    @Test
+    fun v2031AudioByteCachePolicyLocalScriptBackupAndSnapshotContracts() = runBlocking {
+        val serverId = ServerId.forPlugin("demo-v2031")
+        val installed = InstalledPlugin(pluginId = "demo-v2031", serverId = serverId, name = "Demo v2031")
+        assertEquals(StreamCachePolicy.ALLOW, installed.defaultAudioByteCachePolicy)
+
+        val preview = PluginPreviewInfo(
+            pluginId = "demo-v2031",
+            name = "Demo v2031",
+            sourceCode = "module.exports = { platform: 'Demo' };",
+            sha256Digest = "abc123",
+        )
+        assertEquals(StreamCachePolicy.ALLOW, preview.defaultAudioByteCachePolicy)
+
+        // PluginBackupEntry localScriptSource defaults to null and round-trips cleanly.
+        val remoteEntry = PluginBackupEntry(
+            pluginId = "remote-demo",
+            name = "Remote Demo",
+            srcUrl = "https://plugins.example.invalid/remote.js",
+        )
+        assertNull(remoteEntry.localScriptSource)
+        assertEquals(remoteEntry, Json.decodeFromString<PluginBackupEntry>(Json.encodeToString(remoteEntry)))
+
+        val localEntry = PluginBackupEntry(
+            pluginId = "local-demo",
+            name = "Local Demo",
+            srcUrl = null,
+            localScriptSource = "module.exports = { platform: 'Local Demo' };",
+        )
+        assertEquals(localEntry, Json.decodeFromString<PluginBackupEntry>(Json.encodeToString(localEntry)))
+
+        // Per-source cache stats aggregation
+        val stats = PluginPerSourceCacheStats(
+            serverId = serverId,
+            streamCacheBytes = 4_000L,
+            coverCacheBytes = 1_500L,
+            databaseOtherCacheBytes = 300L,
+            snapshotCacheBytes = 200L,
+        )
+        assertEquals(2_000L, stats.otherCacheBytes)
+        assertEquals(6_000L, stats.totalBytes)
+
+        // Snapshot entry freshness & default no-op controller behavior
+        val snapshot = PluginSnapshotEntry(
+            data = PluginHomeShelfFeed(),
+            savedAtEpochMs = 1_000_000L,
+            accountScopeKey = "acct_hash_1",
+        )
+        assertTrue(snapshot.isFreshAt(nowEpochMs = 1_000_500L, ttlMs = 1_000L))
+        assertFalse(snapshot.isFreshAt(nowEpochMs = 1_001_000L, ttlMs = 1_000L))
+        assertFalse(snapshot.isFreshAt(nowEpochMs = 999_999L, ttlMs = 1_000L))
+
+        val noopController = object : PluginSnapshotStorageController {}
+        assertEquals(emptyMap<ServerId, Long>(), noopController.getSnapshotCacheUsageByServer())
+        assertEquals(0L, noopController.clearSnapshotCache(serverId))
+        assertNull(noopController.loadHomeFeedSnapshot(serverId))
+        assertNull(noopController.loadDailyRecommendSongsSnapshot(serverId))
+        assertNull(noopController.loadUserPlaylistsSnapshot(serverId))
+        assertNull(noopController.loadUserSavedAlbumsSnapshot(serverId))
+        assertNull(noopController.loadUserFollowedArtistsSnapshot(serverId))
+        assertNull(noopController.loadUserLikedSongsSnapshot(serverId))
+        assertNull(noopController.loadRecentlyPlayedItems(serverId))
     }
 }

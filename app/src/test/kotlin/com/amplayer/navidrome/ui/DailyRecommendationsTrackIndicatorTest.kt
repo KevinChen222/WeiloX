@@ -52,4 +52,15 @@ class DailyRecommendationsTrackIndicatorTest {
             ),
         )
     }
+
+    @Test
+    fun `daily recommendations corner glass spec adapts between light and dark themes`() {
+        val lightSpec = resolveDailyRecommendationsCornerGlassSpec(isDarkTheme = false)
+        assertEquals(DetailCornerGlassMode.LIGHT_TRANSLUCENT, lightSpec.mode)
+        assertEquals(true, lightSpec.isLightSurface)
+
+        val darkSpec = resolveDailyRecommendationsCornerGlassSpec(isDarkTheme = true)
+        assertEquals(DetailCornerGlassMode.DARK_TRANSLUCENT, darkSpec.mode)
+        assertEquals(false, darkSpec.isLightSurface)
+    }
 }

@@ -11,6 +11,7 @@
 ![Compose](https://img.shields.io/badge/Jetpack%20Compose-Mochi%20iOS%2026-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer%201.11.1-0F9D58?style=flat-square)
 ![License](https://img.shields.io/badge/License-GPLv3%2B-blue?style=flat-square)
+[![插件开发指南](https://img.shields.io/badge/%E6%8F%92%E4%BB%B6%E5%BC%80%E5%8F%91%E6%8C%87%E5%8D%97-Plugin%20Guide-FA243C?style=flat-square)](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)
 
 </div>
 
@@ -71,7 +72,7 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 ### 2. 离线优先曲库与可定制资料库
 - **Room v14 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
 - **可编辑分类与多视图浏览**：支持资料库分类自由排序与显隐（含「已下载与缓存」入口）、专辑网格/列表视图切换、常驻贴边字母快速索引条与本地文件夹目录树直览。
-- **双层缓存隔离**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，清理或限容时 100% 保护离线曲目、设备本地歌单与歌词偏移。
+- **双层缓存隔离与按音源精细管控**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，支持跨音源完整曲目字节缓存复用、按音源查看缓存占用明细及「仅清理当前音源 / 清理全部音源」按需清理，清理或限容时 100% 保护离线曲目、设备本地歌单与歌词偏移。
 
 ### 3. 本地无损曲库扫描器
 - **独立 0-Compose 扫描引擎**：支持多文件夹扫描、4 路并行元数据解析与增量缓存复用。
@@ -98,8 +99,8 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 - **账号资料库同步、官方日推与信号路径音质上限**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、HTTP 403/410 自动刷新与逐字 YRC 歌词）、可选 LX Music v2.0+ 高音质增强器挂载与原生 Mochi 三态登录（匿名扫码与相册保存 / 隔离 WebView / 加密参数表单）；支持纯内存零 Room 污染的账号资料库同步（我喜欢的音乐 / 自建与收藏歌单 / 收藏专辑 / 关注艺人 / 最近播放）、主页首卡官方每日推荐、可选双向收藏与歌单编辑，并在正在播放页「信号路径」顶置**液态玻璃音质上限菜单**（`Hi-Res` / 无损 / 极高 / 标准 / 流畅，与设置页 1:1 双向同步并支持原位无缝切流）。
 - **零泄漏安全存储**：插件 Cookie（自动去重与父域收敛）与变量按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。完整规范见 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
 
-### 8. 桌面小组件、四款图标切换与备份 v5
-- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的本地备份与恢复（**v5**：兼容 v1–v4，插件仅导出无凭据元数据清单）。
+### 8. 桌面小组件、四款图标切换与可选分项备份 v5
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**六大分类可选备份与恢复（v5）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地脚本文本，默认关闭） / 每日推荐与听歌画像」，完整兼容 v1–v4，且绝不导出任何插件 Cookie、Token 或变量凭据。
 
 ---
 
@@ -112,7 +113,7 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 
 - **[WeiloX 音源插件开发指南（`docs/PLUGIN_DEVELOPMENT_GUIDE.md`）](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)**
   - **沙箱边界与安全约束**：`:source_sandbox` 隔离进程、QuickJS 看门狗/内存限制、宿主 OkHttp 代理与 Keystore AES-256-GCM 凭据隔离。
-  - **MusicFree 一级音源契约（`IPluginDefine`）**：元数据字段、检索、主页货架映射、`getMediaSource` 第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless` 及音频遥测）与 HTTP 403/410 自动刷新、逐字 YRC 歌词与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
+  - **MusicFree 一级音源契约（`IPluginDefine`）**：元数据字段、检索、主页货架映射、`getMediaSource` 第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless` 及音频遥测）、`audioByteCachePolicy` 与短时效 URL `cacheControl` 解耦、跨源音频/规范化封面/SWR 快照缓存与 HTTP 403/410 自动刷新、逐字 YRC 歌词与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
   - **账号资料库、官方日推与双向写入契约（可选）**：`getUserPlaylists`（喜欢 / 自建 / 收藏分组）、`getUserLikedSongs` / `getUserLikedSongIds`、`getUserSavedAlbums`、`getUserFollowedArtists`、`getUserRecentSongs`、`getDailyRecommendSongs`、`getDailyRecommendPlaylists`、`getPersonalFm`、可选收藏/歌单编辑钩子与标准结构化错误码 `PluginErrorCode`。
   - **MeiloX 风格三态认证协议与 Cookie 卫生**：`userVariables`、`webAuth`（隔离 WebView）、`qrAuth`（纯本地 4 模块静区二维码与相册保存、前后台感知容错轮询）、匿名请求 `withCredentials: false` / 单一父域 `cookieDomains` 规范、`getAuthStatus` / `logout`。
   - **LX Music v2.0+ 增强器契约（`globalThis.lx`）**：支持的 `lx` API、挂载至主音源、音质自动向下兼容与无感回退。

@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Selectable Backup Export & Restore -->
+    <string name="backup_export_sheet_title">Export Backup</string>
+    <string name="backup_export_sheet_action">Export</string>
+    <string name="backup_export_sheet_cancel">Cancel</string>
+    <string name="backup_export_sheet_header">Select Content to Export</string>
+    <string name="backup_export_sheet_select_all">Select All</string>
+    <string name="backup_export_sheet_clear_all">Deselect All</string>
+    <string name="backup_export_sheet_empty_hint">Select at least one category to export.</string>
+    <string name="backup_export_summary_servers">%1$d servers</string>
+    <string name="backup_export_summary_local_folders">%1$d local libraries</string>
+    <string name="backup_export_summary_plugins">%1$d plugins</string>
+    <string name="backup_export_summary_listening">%1$d records</string>
+    <string name="backup_export_summary_empty_counts">Preferences only</string>
+
+    <string name="backup_section_appearance_title">Appearance &amp; Interface Preferences</string>
+    <string name="backup_section_appearance_desc">Theme mode, Liquid Glass, lyrics display &amp; external lyric providers, cache limits, and refresh cadence</string>
+    <string name="backup_section_audio_title">Audio, Quality &amp; Hi-Fi</string>
+    <string name="backup_section_audio_desc">Streaming/plugin quality ceiling, Wi-Fi/cellular profiles, ReplayGain, Crossfade, Direct bypass, and audio output preferences</string>
+    <string name="backup_section_servers_title">Music Server Configurations</string>
+    <string name="backup_section_servers_desc">Subsonic/Navidrome addresses, routes, TOFU pins, and sign-in credentials</string>
+    <string name="backup_section_servers_credential_warning">Includes server passwords or API keys in plaintext. Uncheck this option before sharing the backup file.</string>
+    <string name="backup_section_local_folders_title">Local Library &amp; Scan Rules</string>
+    <string name="backup_section_local_folders_desc">Local folder library entries and scanner separator/encoding rules</string>
+    <string name="backup_section_plugins_title">Installed Plugin Manifest</string>
+    <string name="backup_section_plugins_desc">Plugin metadata, source URLs, enabled states, and LX enhancer bindings — never includes cookies, tokens, or passwords</string>
+    <string name="backup_section_plugins_include_local_scripts_title">Include locally imported plugin script text</string>
+    <string name="backup_section_plugins_include_local_scripts_desc">Makes migrating local .js plugins to a new device effortless; still contains zero cookies, tokens, or credentials.</string>
+    <string name="backup_section_plugins_include_local_scripts_none">No locally imported plugin scripts installed.</string>
+    <string name="backup_section_listening_title">Daily Recommendations &amp; Listening Profile</string>
+    <string name="backup_section_listening_desc">Last 90 days of listening behavior and all permanent dislike records</string>
+
+    <string name="backup_section_count_servers">%1$d servers</string>
+    <string name="backup_section_count_servers_endpoints">%1$d servers · %2$d routes</string>
+    <string name="backup_section_count_local_folders">%1$d local libraries</string>
+    <string name="backup_section_count_plugins">%1$d plugins</string>
+    <string name="backup_section_count_plugins_with_scripts">%1$d plugins · %2$d local scripts</string>
+    <string name="backup_section_count_listening">%1$d records</string>
+
+    <string name="backup_restore_sheet_title">Restore Backup (v%1$d)</string>
+    <string name="backup_restore_sheet_header">Select Content to Restore</string>
+    <string name="backup_restore_sheet_subtitle">Unchecked categories remain completely untouched on this device.</string>
+    <string name="backup_restore_sheet_v1_note">Legacy v1 backup contains preferences only and no server credentials.</string>
+    <string name="backup_restore_sheet_local_regrant_note">Local folder entries may require re-granting folder access after reinstalling.</string>
+    <string name="backup_restore_sheet_action">Restore Selected</string>
+    <string name="backup_restore_sheet_empty_hint">Select at least one category to restore.</string>
+    <string name="backup_export_notice_with_credentials">Backup (%1$s) exported. Keep this file safe because it includes server credentials.</string>
+    <string name="backup_export_notice_without_credentials">Backup (%1$s) exported (no server credentials included).</string>
+    <string name="backup_restore_notice_success">Selected backup categories restored.</string>
+    <string name="backup_restore_notice_v1_success">Restored preferences from legacy v1 backup.</string>
+
+    <!-- Storage & Cache Per-Source UI -->
+    <string name="storage_offline_subtitle_default">Blocks all network requests; plays only permanently downloaded or cached tracks.</string>
+    <string name="storage_offline_subtitle_plugin">Blocks all network requests; plays permanently downloaded or cached plugin tracks.</string>
+    <string name="storage_audio_breakdown_toggle">View usage by source</string>
+    <string name="storage_audio_breakdown_empty">No cached audio streams yet</string>
+    <string name="storage_audio_shared_lru_note">Audio cache uses a shared global LRU quota across all sources and is never cleared when switching sources.</string>
+    <string name="storage_other_summary_suffix">Remote artwork, plugin page snapshots, remote lyrics, and track probes (shared LRU quota; preserved across source switches)</string>
+    <string name="storage_other_plugin_snapshots_label">Plugin Page Snapshots</string>
+    <string name="storage_per_source_section_title">Usage by Source</string>
+    <string name="storage_source_active_badge">Active</string>
+    <string name="storage_source_unknown_plugin">Plugin (%1$s)</string>
+    <string name="storage_source_local_fallback">Local Library</string>
+    <string name="storage_clear_menu_current_source">Clear Current Source Only (%1$s)</string>
+    <string name="storage_clear_menu_all_sources">Clear All Sources Cache</string>
+    <string name="storage_clear_menu_current_subtitle">Frees %1$s</string>
+    <string name="storage_clear_menu_current_empty_subtitle">No cached data for this source</string>
+    <string name="storage_clear_menu_all_subtitle">Frees all %1$s</string>
+    <string name="storage_clear_toast_scoped_title">Cleared %1$s (%2$s)</string>
+    <string name="storage_refresh_plugin_snapshot_title">Plugin Home &amp; Library Snapshots</string>
+    <string name="storage_refresh_plugin_snapshot_desc">Also governs background refresh cadence for plugin source snapshots</string>
+</resources>

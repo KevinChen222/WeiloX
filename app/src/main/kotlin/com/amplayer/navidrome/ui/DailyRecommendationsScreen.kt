@@ -7,33 +7,47 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.material3.Text
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -46,24 +60,45 @@ import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
-import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
+import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
+import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -71,23 +106,27 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
-import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
-import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text as MochiText
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 internal fun ServerConfig.dailyRecommendationsRoute() =
@@ -207,9 +246,9 @@ internal fun PluginDailyRecommendationsRouteHost(
     val playDescription = stringResource(R.string.daily_recommendations_play_label)
     val shuffleDescription = stringResource(R.string.daily_recommendations_shuffle_label)
 
-    val collapseState = rememberLargeTitleCollapseState(listState)
+    val colors = AmTheme.colors
+    val appMenuBackdrop = LocalLiquidBackdrop.current
     val deferColdArtwork = LocalIsNavTransitioning.current
-    val overscroll = rememberMochiOverscrollEffect()
     if (isExposed) BindDockScrollMinimization(listState, onScrollMinimizedChanged)
 
     val sourceContext = remember(activeServer.id, title) {
@@ -220,195 +259,157 @@ internal fun PluginDailyRecommendationsRouteHost(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(AmTheme.colors.bgCanvas)
-            .statusBarsPadding(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            WeiloMochiIconButton(
-                onClick = onBack,
-                contentDescription = stringResource(R.string.daily_recommendations_back),
-                size = 48.dp,
-                style = MochiButtonStyle.Text,
-                modifier = Modifier.testTag("daily_recommendations_back"),
-            ) {
-                DailyIcon(WeiloMochiIcons.chevronBack(), Modifier.size(22.dp))
+    DailyRecommendationsGlassScaffold(
+        title = title,
+        listState = listState,
+        onBack = onBack,
+        moreEnabled = isExposed && !pluginLibrary.isLoadingDailySongs,
+        moreContentDescription = overflowLabel,
+        onOpenMoreMenu = { anchorY, anchorBounds ->
+            if (contextMenu != null && !pluginLibrary.isLoadingDailySongs) {
+                contextMenu.show(
+                    actions = persistentListOf(
+                        AmContextMenuAction("plugin_daily_refresh", refreshLabel, refreshIcon),
+                    ),
+                    anchorYFraction = anchorY,
+                    anchorBoundsInRoot = anchorBounds,
+                    anchorId = DAILY_RECOMMENDATIONS_MORE_ANCHOR_ID,
+                    isDarkSurface = colors.isDark,
+                    backdrop = appMenuBackdrop,
+                    onAction = { libraryBrowseViewModel.refreshPluginDailyRecommendations() },
+                )
             }
-            Text(
-                text = if (collapseState.isPinned) title else "",
-                style = AmTheme.typography.navInlineTitle,
-                color = AmTheme.colors.labelPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            AmTrackMoreButton(
-                tint = AmTheme.colors.labelPrimary,
-                testTag = "daily_recommendations_more",
-                contentDescription = overflowLabel,
-                onClickLabel = overflowLabel,
-                enabled = isExposed && !pluginLibrary.isLoadingDailySongs,
-                isInScrollableContainer = false,
-                onOpenMenu = { anchorY, anchorBounds ->
-                    if (contextMenu != null && !pluginLibrary.isLoadingDailySongs) {
-                        contextMenu.show(
-                            actions = persistentListOf(
-                                AmContextMenuAction("plugin_daily_refresh", refreshLabel, refreshIcon),
-                            ),
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
-                            onAction = { libraryBrowseViewModel.refreshPluginDailyRecommendations() },
-                        )
-                    }
-                },
-            )
-        }
-        LazyColumn(
-            state = listState,
-            overscrollEffect = overscroll,
-            modifier = Modifier.fillMaxSize().testTag("daily_recommendations_detail"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = LocalAmBottomChromePadding.current + 20.dp),
-        ) {
-            item(key = "daily_header", contentType = "daily_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
-                    Text(title, style = AmTheme.typography.largeTitle, color = AmTheme.colors.labelPrimary)
-                    DailyCaption(activeServer.name)
-                    DailyCaption(subtitle)
-                    if (pluginLibrary.isLoadingDailySongs && songs.isNotEmpty()) {
-                        DailyCaption(stringResource(R.string.daily_recommendations_updating))
-                    }
-                    if (songs.isNotEmpty()) {
-                        WeiloMochiButtonGroup(
-                            modifier = Modifier.fillMaxWidth(),
-                            spacing = 8.dp,
-                        ) {
-                            WeiloMochiButton(
-                                onClick = {
-                                    libraryBrowseViewModel.playSongs(
-                                        songs = songs,
-                                        startIndex = 0,
-                                        sourceContext = sourceContext,
-                                        shuffle = false,
-                                    )
-                                },
-                                modifier = Modifier.weight(1f).testTag("daily_recommendations_play")
-                                    .semantics { contentDescription = playDescription },
-                                enabled = isExposed,
-                                style = MochiButtonStyle.Tonal,
-                                minHeight = 48.dp,
-                            ) {
-                                DailyIcon(AmIcons.Play, Modifier.size(14.dp))
-                                Text(playLabel)
-                            }
-                            WeiloMochiButton(
-                                onClick = {
-                                    libraryBrowseViewModel.playSongs(
-                                        songs = songs,
-                                        startIndex = 0,
-                                        sourceContext = sourceContext,
-                                        shuffle = true,
-                                    )
-                                },
-                                modifier = Modifier.weight(1f).testTag("daily_recommendations_shuffle")
-                                    .semantics { contentDescription = shuffleDescription },
-                                enabled = isExposed,
-                                style = MochiButtonStyle.Tonal,
-                                minHeight = 48.dp,
-                            ) {
-                                DailyIcon(AmIcons.Shuffle, Modifier.size(14.dp))
-                                Text(shuffleLabel)
-                            }
-                        }
-                    }
+        },
+    ) { collapseState ->
+        item(key = "daily_header", contentType = "daily_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+                MochiText(
+                    text = title,
+                    style = AmTheme.typography.largeTitle,
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    minFontScale = 0.85f,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                    },
+                )
+                DailyCaption(activeServer.name)
+                DailyCaption(subtitle)
+                if (pluginLibrary.isLoadingDailySongs && songs.isNotEmpty()) {
+                    DailyCaption(stringResource(R.string.daily_recommendations_updating))
                 }
-            }
-            if (songs.isEmpty() && pluginLibrary.isLoadingDailySongs) {
-                item(key = "daily_loading_skeleton", contentType = "daily_loading_skeleton") {
-                    WeiloMochiTrackListSkeleton(
-                        loading = true,
-                        rowCount = 6,
-                        showRankSlot = true,
-                        rankSlotWidth = DAILY_TRACK_RANK_SLOT_WIDTH,
-                        showArtwork = true,
-                        artworkSize = 40.dp,
-                        artworkShape = AmShapes.ArtworkThumb,
-                        showSubtitle = true,
-                        showTrailingActionSlot = true,
-                        rowMinHeight = 52.dp,
-                        horizontalPadding = 0.dp,
-                        verticalRowPadding = 6.dp,
-                        itemSpacing = 8.dp,
-                        dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
-                    )
-                }
-            } else if (songs.isEmpty()) {
-                item(key = "plugin_daily_empty") {
-                    DailyCaption(stringResource(R.string.daily_recommendations_empty))
-                }
-            } else {
-                itemsIndexed(
-                    items = songs,
-                    key = { _, song -> "plugin_daily_track:${song.serverId.value}:${song.id}" },
-                    contentType = { _, _ -> "daily_track" },
-                ) { index, song ->
-                    val sourceKey = "plugin_daily:${activeServer.id.value}:${song.id}"
-                    val artworkBounds = remember(sourceKey) { AlbumTileBoundsRef() }
-                    val cover = remember(song) { SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240) }
-                    val reason = reasons?.get(song.id)?.takeIf { it.isNotBlank() }
-                    val trackSubtitle = remember(song.displayArtist, reason) {
-                        if (reason != null) "${song.displayArtist} · $reason" else song.displayArtist
-                    }
-                    val openMenu: (Float, Rect) -> Unit = { anchorY, menuBounds ->
-                        contextMenu?.showSongMenu(
-                            song = song,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = menuBounds,
-                            showQueueActions = true,
-                            onPlayNext = songActions::playNext,
-                            onPlayLater = songActions::playLater,
-                            onToggleStar = songActions::toggleStar,
-                            onShare = { ShareMediaHelper.shareSong(context, it) },
-                            onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                            onGoToAlbum = { srv, albumId ->
-                                onOpenAlbum(srv, albumId, cover?.coverArtId, null)
-                            },
-                            onGoToArtists = songActions::goToArtists,
-                            onShowMediaInfo = songActions::showMediaInfo,
-                        )
-                    }
-                    val playbackIndicator = resolveDailyTrackIndicator(
-                        songId = song.id,
-                        activeTrack = trackIndicator,
-                        animateWhenPlaying = isExposed,
-                    )
-                    DailyRecommendationTrackRow(
-                        song = song,
-                        rank = index + 1,
-                        playbackIndicator = playbackIndicator,
-                        cover = cover,
-                        artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
-                        menuLabel = songMenuLabel,
+                if (songs.isNotEmpty()) {
+                    DailyRecommendationsActionRow(
                         playLabel = playLabel,
+                        shuffleLabel = shuffleLabel,
+                        playDescription = playDescription,
+                        shuffleDescription = shuffleDescription,
                         enabled = isExposed,
-                        deferColdArtwork = deferColdArtwork,
                         onPlay = {
                             libraryBrowseViewModel.playSongs(
                                 songs = songs,
-                                startIndex = index,
+                                startIndex = 0,
                                 sourceContext = sourceContext,
                                 shuffle = false,
                             )
                         },
-                        onOpenMenu = openMenu,
-                        subtitleOverride = trackSubtitle,
+                        onShuffle = {
+                            libraryBrowseViewModel.playSongs(
+                                songs = songs,
+                                startIndex = 0,
+                                sourceContext = sourceContext,
+                                shuffle = true,
+                            )
+                        },
                     )
-                    if (index < songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
                 }
+            }
+        }
+        if (songs.isEmpty() && pluginLibrary.isLoadingDailySongs) {
+            item(key = "daily_loading_skeleton", contentType = "daily_loading_skeleton") {
+                WeiloMochiTrackListSkeleton(
+                    loading = true,
+                    rowCount = 6,
+                    showRankSlot = true,
+                    rankSlotWidth = DAILY_TRACK_RANK_SLOT_WIDTH,
+                    showArtwork = true,
+                    artworkSize = 40.dp,
+                    artworkShape = AmShapes.ArtworkThumb,
+                    showSubtitle = true,
+                    showTrailingActionSlot = true,
+                    rowMinHeight = 52.dp,
+                    horizontalPadding = 0.dp,
+                    verticalRowPadding = 6.dp,
+                    itemSpacing = 8.dp,
+                    dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
+                )
+            }
+        } else if (songs.isEmpty()) {
+            item(key = "plugin_daily_empty") {
+                DailyCaption(stringResource(R.string.daily_recommendations_empty))
+            }
+        } else {
+            itemsIndexed(
+                items = songs,
+                key = { _, song -> "plugin_daily_track:${song.serverId.value}:${song.id}" },
+                contentType = { _, _ -> "daily_track" },
+            ) { index, song ->
+                val sourceKey = "plugin_daily:${activeServer.id.value}:${song.id}"
+                val artworkBounds = remember(sourceKey) { AlbumTileBoundsRef() }
+                val cover = remember(song) { SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240) }
+                val reason = reasons?.get(song.id)?.takeIf { it.isNotBlank() }
+                val trackSubtitle = remember(song.displayArtist, reason) {
+                    if (reason != null) "${song.displayArtist} · $reason" else song.displayArtist
+                }
+                val openMenu: (Float, Rect) -> Unit = { anchorY, menuBounds ->
+                    contextMenu?.showSongMenu(
+                        song = song,
+                        anchorYFraction = anchorY,
+                        anchorBoundsInRoot = menuBounds,
+                        isDarkSurface = colors.isDark,
+                        backdrop = appMenuBackdrop,
+                        accentColor = colors.brandPrimary,
+                        showQueueActions = true,
+                        onPlayNext = songActions::playNext,
+                        onPlayLater = songActions::playLater,
+                        onToggleStar = songActions::toggleStar,
+                        onShare = { ShareMediaHelper.shareSong(context, it) },
+                        onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                        onGoToAlbum = { srv, albumId ->
+                            onOpenAlbum(srv, albumId, cover?.coverArtId, null)
+                        },
+                        onGoToArtists = songActions::goToArtists,
+                        onShowMediaInfo = songActions::showMediaInfo,
+                    )
+                }
+                val playbackIndicator = resolveDailyTrackIndicator(
+                    songId = song.id,
+                    activeTrack = trackIndicator,
+                    animateWhenPlaying = isExposed,
+                )
+                DailyRecommendationTrackRow(
+                    song = song,
+                    rank = index + 1,
+                    playbackIndicator = playbackIndicator,
+                    cover = cover,
+                    artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
+                    menuLabel = songMenuLabel,
+                    playLabel = playLabel,
+                    enabled = isExposed,
+                    deferColdArtwork = deferColdArtwork,
+                    onPlay = {
+                        libraryBrowseViewModel.playSongs(
+                            songs = songs,
+                            startIndex = index,
+                            sourceContext = sourceContext,
+                            shuffle = false,
+                        )
+                    },
+                    onOpenMenu = openMenu,
+                    subtitleOverride = trackSubtitle,
+                )
+                if (index < songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
             }
         }
     }
@@ -487,203 +488,168 @@ internal fun DailyRecommendationsRouteHost(
             DailyRecommendationMessage.WAITING_FOR_CATALOG -> null
         }
     }
-    val collapseState = rememberLargeTitleCollapseState(listState)
+    val colors = AmTheme.colors
+    val appMenuBackdrop = LocalLiquidBackdrop.current
     val deferColdArtwork = LocalIsNavTransitioning.current
-    val overscroll = rememberMochiOverscrollEffect()
     if (isExposed) BindDockScrollMinimization(listState, onScrollMinimizedChanged)
-    Column(
-        modifier = Modifier.fillMaxSize().background(AmTheme.colors.bgCanvas).statusBarsPadding(),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            WeiloMochiIconButton(
-                onClick = onBack,
-                contentDescription = stringResource(R.string.daily_recommendations_back),
-                size = 48.dp,
-                style = MochiButtonStyle.Text,
-                modifier = Modifier.testTag("daily_recommendations_back"),
-            ) {
-                DailyIcon(WeiloMochiIcons.chevronBack(), Modifier.size(22.dp))
-            }
-            Text(
-                text = if (collapseState.isPinned) title else "",
-                style = AmTheme.typography.navInlineTitle,
-                color = AmTheme.colors.labelPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
-            AmTrackMoreButton(
-                tint = AmTheme.colors.labelPrimary,
-                testTag = "daily_recommendations_more",
-                contentDescription = overflowLabel,
-                onClickLabel = overflowLabel,
-                enabled = isExposed && state.isFor(route) && !state.refreshing,
-                isInScrollableContainer = false,
-                onOpenMenu = { anchorY, anchorBounds ->
-                    if (canActOnPage() && contextMenu != null && !dailyViewModel.state.value.refreshing) {
-                        contextMenu.show(
-                            actions = persistentListOf(
-                                AmContextMenuAction("daily_refresh", refreshLabel, refreshIcon),
-                            ),
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = anchorBounds,
-                            onAction = { if (canActOnPage()) dailyViewModel.refresh() },
-                        )
-                        menuOwner.request = contextMenu.currentRequest
-                    }
-                },
-            )
-        }
-        LazyColumn(
-            state = listState,
-            overscrollEffect = overscroll,
-            modifier = Modifier.fillMaxSize().testTag("daily_recommendations_detail"),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = LocalAmBottomChromePadding.current + 20.dp),
-        ) {
-            item(key = "daily_header", contentType = "daily_header") {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
-                    Text(title, style = AmTheme.typography.largeTitle, color = AmTheme.colors.labelPrimary)
-                    if (state.isFor(route)) DailyCaption(activeServer.name)
-                    status?.let { DailyCaption(it) }
-                    if (state.refreshing && state.songs.isNotEmpty()) {
-                        DailyCaption(stringResource(R.string.daily_recommendations_updating))
-                    }
-                    if (offlineMode && !activeServer.isLocalFolder) {
-                        DailyCaption(stringResource(R.string.daily_recommendations_offline))
-                    }
-                    feedback?.let { DailyCaption(it) }
-                    if (state.songs.isNotEmpty()) {
-                        WeiloMochiButtonGroup(
-                            modifier = Modifier.fillMaxWidth(),
-                            spacing = 8.dp,
-                        ) {
-                            WeiloMochiButton(
-                                onClick = { if (canActOnPage()) dailyViewModel.play(state, libraryBrowseViewModel) },
-                                modifier = Modifier.weight(1f).testTag("daily_recommendations_play")
-                                    .semantics { contentDescription = playDescription },
-                                enabled = isExposed,
-                                style = MochiButtonStyle.Tonal,
-                                minHeight = 48.dp,
-                            ) {
-                                DailyIcon(AmIcons.Play, Modifier.size(14.dp))
-                                Text(playLabel)
-                            }
-                            WeiloMochiButton(
-                                onClick = { if (canActOnPage()) dailyViewModel.play(state, libraryBrowseViewModel, shuffle = true) },
-                                modifier = Modifier.weight(1f).testTag("daily_recommendations_shuffle")
-                                    .semantics { contentDescription = shuffleDescription },
-                                enabled = isExposed,
-                                style = MochiButtonStyle.Tonal,
-                                minHeight = 48.dp,
-                            ) {
-                                DailyIcon(AmIcons.Shuffle, Modifier.size(14.dp))
-                                Text(shuffleLabel)
-                            }
-                        }
-                    }
-                }
-            }
-            val isColdLoading = state.songs.isEmpty() && (
-                state.refreshing ||
-                    (state.day == null && !state.ready && state.message == null)
+    DailyRecommendationsGlassScaffold(
+        title = title,
+        listState = listState,
+        onBack = onBack,
+        moreEnabled = isExposed && state.isFor(route) && !state.refreshing,
+        moreContentDescription = overflowLabel,
+        onOpenMoreMenu = { anchorY, anchorBounds ->
+            if (canActOnPage() && contextMenu != null && !dailyViewModel.state.value.refreshing) {
+                contextMenu.show(
+                    actions = persistentListOf(
+                        AmContextMenuAction("daily_refresh", refreshLabel, refreshIcon),
+                    ),
+                    anchorYFraction = anchorY,
+                    anchorBoundsInRoot = anchorBounds,
+                    anchorId = DAILY_RECOMMENDATIONS_MORE_ANCHOR_ID,
+                    isDarkSurface = colors.isDark,
+                    backdrop = appMenuBackdrop,
+                    onAction = { if (canActOnPage()) dailyViewModel.refresh() },
                 )
-            if (isColdLoading) {
-                item(key = "daily_loading_skeleton", contentType = "daily_loading_skeleton") {
-                    WeiloMochiTrackListSkeleton(
-                        loading = true,
-                        rowCount = 6,
-                        showRankSlot = true,
-                        rankSlotWidth = DAILY_TRACK_RANK_SLOT_WIDTH,
-                        showArtwork = true,
-                        artworkSize = 40.dp,
-                        artworkShape = AmShapes.ArtworkThumb,
-                        showSubtitle = true,
-                        showTrailingActionSlot = true,
-                        rowMinHeight = 52.dp,
-                        horizontalPadding = 0.dp,
-                        verticalRowPadding = 6.dp,
-                        itemSpacing = 8.dp,
-                        dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
+                menuOwner.request = contextMenu.currentRequest
+            }
+        },
+    ) { collapseState ->
+        item(key = "daily_header", contentType = "daily_header") {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+                MochiText(
+                    text = title,
+                    style = AmTheme.typography.largeTitle,
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    minFontScale = 0.85f,
+                    modifier = Modifier.graphicsLayer {
+                        alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
+                    },
+                )
+                if (state.isFor(route)) DailyCaption(activeServer.name)
+                status?.let { DailyCaption(it) }
+                if (state.refreshing && state.songs.isNotEmpty()) {
+                    DailyCaption(stringResource(R.string.daily_recommendations_updating))
+                }
+                if (offlineMode && !activeServer.isLocalFolder) {
+                    DailyCaption(stringResource(R.string.daily_recommendations_offline))
+                }
+                feedback?.let { DailyCaption(it) }
+                if (state.songs.isNotEmpty()) {
+                    DailyRecommendationsActionRow(
+                        playLabel = playLabel,
+                        shuffleLabel = shuffleLabel,
+                        playDescription = playDescription,
+                        shuffleDescription = shuffleDescription,
+                        enabled = isExposed,
+                        onPlay = { if (canActOnPage()) dailyViewModel.play(state, libraryBrowseViewModel) },
+                        onShuffle = { if (canActOnPage()) dailyViewModel.play(state, libraryBrowseViewModel, shuffle = true) },
                     )
                 }
             }
-            itemsIndexed(
-                items = state.songs,
-                key = { _, song -> "daily_track:${song.serverId.value}:${song.id}" },
-                contentType = { _, _ -> "daily_track" },
-            ) { index, song ->
-                val sourceKey = "daily:${route.serverId.value}:${route.folderKey}:${song.id}"
-                val artworkBounds = remember(sourceKey) { AlbumTileBoundsRef() }
-                val cover = remember(song) { SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240) }
-                val openMenu: (Float, Rect) -> Unit = { anchorY, menuBounds ->
-                    if (canActOnSong(song) && contextMenu != null) {
-                        contextMenu.showSongMenu(
-                            song = song,
-                            anchorYFraction = anchorY,
-                            anchorBoundsInRoot = menuBounds,
-                            showQueueActions = true,
-                            onPlayNext = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = true) },
-                            onPlayLater = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = false) },
-                            onToggleStar = { if (canActOnSong(it)) songActions.toggleStar(it) },
-                            onShare = { if (canActOnSong(it)) ShareMediaHelper.shareSong(context, it) },
-                            onAddToPlaylist = { if (canActOnSong(it)) playlistActions.add(listOf(it)) },
-                            onGoToAlbum = { serverId, albumId ->
-                                if (canActOnSong(song)) {
-                                    val currentSong = dailyViewModel.state.value.songs.firstOrNull { it.id == song.id }
-                                    val hasMatchingThumbnail = cover != null && currentSong?.coverArtId == cover.coverArtId &&
-                                        SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(cover.stableCacheKey)) != null
-                                    val anchor = if (hasMatchingThumbnail && artworkBounds.coordinates?.isAttached == true) {
-                                        artworkBounds.toAnchor(sourceKey, AmArtworkRadii.ListThumbDp)
-                                            ?.takeIf { it.visibleBoundsInRoot?.isEmpty == false }
-                                    } else null
-                                    onOpenAlbum(serverId, albumId, cover?.coverArtId, anchor)
-                                }
-                            },
-                            onGoToArtists = { serverId, refs -> if (canActOnSong(song)) songActions.goToArtists(serverId, refs) },
-                            onShowMediaInfo = { if (canActOnSong(it)) songActions.showMediaInfo(it) },
-                            leadingActions = listOf(
-                                AmContextMenuAction(
-                                    id = "daily_not_interested",
-                                    label = notInterestedLabel,
-                                    icon = notInterestedIcon,
-                                    isDestructive = true,
-                                    groupId = -1,
-                                    testTag = "daily_recommendations_not_interested",
-                                ),
-                            ),
-                            onLeadingAction = { action ->
-                                if (action.id == "daily_not_interested" && canActOnSong(song)) {
-                                    dailyViewModel.dislike(state, song)
-                                    (AppToastBridge.current ?: toastController).showInfo(notInterestedToast)
-                                }
-                            },
-                        )
-                        menuOwner.request = contextMenu.currentRequest
-                    }
-                }
-                val playbackIndicator = resolveDailyTrackIndicator(
-                    songId = song.id,
-                    activeTrack = trackIndicator,
-                    animateWhenPlaying = isExposed,
+        }
+        val isColdLoading = state.songs.isEmpty() && (
+            state.refreshing ||
+                (state.day == null && !state.ready && state.message == null)
+            )
+        if (isColdLoading) {
+            item(key = "daily_loading_skeleton", contentType = "daily_loading_skeleton") {
+                WeiloMochiTrackListSkeleton(
+                    loading = true,
+                    rowCount = 6,
+                    showRankSlot = true,
+                    rankSlotWidth = DAILY_TRACK_RANK_SLOT_WIDTH,
+                    showArtwork = true,
+                    artworkSize = 40.dp,
+                    artworkShape = AmShapes.ArtworkThumb,
+                    showSubtitle = true,
+                    showTrailingActionSlot = true,
+                    rowMinHeight = 52.dp,
+                    horizontalPadding = 0.dp,
+                    verticalRowPadding = 6.dp,
+                    itemSpacing = 8.dp,
+                    dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
                 )
-                DailyRecommendationTrackRow(
-                    song = song,
-                    rank = index + 1,
-                    playbackIndicator = playbackIndicator,
-                    cover = cover,
-                    artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
-                    menuLabel = songMenuLabel,
-                    playLabel = playLabel,
-                    enabled = isExposed,
-                    deferColdArtwork = deferColdArtwork,
-                    onPlay = { if (canActOnSong(song)) dailyViewModel.play(state, libraryBrowseViewModel, songId = song.id) },
-                    onOpenMenu = openMenu,
-                )
-                if (index < state.songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
             }
+        }
+        itemsIndexed(
+            items = state.songs,
+            key = { _, song -> "daily_track:${song.serverId.value}:${song.id}" },
+            contentType = { _, _ -> "daily_track" },
+        ) { index, song ->
+            val sourceKey = "daily:${route.serverId.value}:${route.folderKey}:${song.id}"
+            val artworkBounds = remember(sourceKey) { AlbumTileBoundsRef() }
+            val cover = remember(song) { SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240) }
+            val openMenu: (Float, Rect) -> Unit = { anchorY, menuBounds ->
+                if (canActOnSong(song) && contextMenu != null) {
+                    contextMenu.showSongMenu(
+                        song = song,
+                        anchorYFraction = anchorY,
+                        anchorBoundsInRoot = menuBounds,
+                        isDarkSurface = colors.isDark,
+                        backdrop = appMenuBackdrop,
+                        accentColor = colors.brandPrimary,
+                        showQueueActions = true,
+                        onPlayNext = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = true) },
+                        onPlayLater = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = false) },
+                        onToggleStar = { if (canActOnSong(it)) songActions.toggleStar(it) },
+                        onShare = { if (canActOnSong(it)) ShareMediaHelper.shareSong(context, it) },
+                        onAddToPlaylist = { if (canActOnSong(it)) playlistActions.add(listOf(it)) },
+                        onGoToAlbum = { serverId, albumId ->
+                            if (canActOnSong(song)) {
+                                val currentSong = dailyViewModel.state.value.songs.firstOrNull { it.id == song.id }
+                                val hasMatchingThumbnail = cover != null && currentSong?.coverArtId == cover.coverArtId &&
+                                    SingletonImageLoader.get(context).memoryCache?.get(MemoryCache.Key(cover.stableCacheKey)) != null
+                                val anchor = if (hasMatchingThumbnail && artworkBounds.coordinates?.isAttached == true) {
+                                    artworkBounds.toAnchor(sourceKey, AmArtworkRadii.ListThumbDp)
+                                        ?.takeIf { it.visibleBoundsInRoot?.isEmpty == false }
+                                } else null
+                                onOpenAlbum(serverId, albumId, cover?.coverArtId, anchor)
+                            }
+                        },
+                        onGoToArtists = { serverId, refs -> if (canActOnSong(song)) songActions.goToArtists(serverId, refs) },
+                        onShowMediaInfo = { if (canActOnSong(it)) songActions.showMediaInfo(it) },
+                        leadingActions = listOf(
+                            AmContextMenuAction(
+                                id = "daily_not_interested",
+                                label = notInterestedLabel,
+                                icon = notInterestedIcon,
+                                isDestructive = true,
+                                groupId = -1,
+                                testTag = "daily_recommendations_not_interested",
+                            ),
+                        ),
+                        onLeadingAction = { action ->
+                            if (action.id == "daily_not_interested" && canActOnSong(song)) {
+                                dailyViewModel.dislike(state, song)
+                                (AppToastBridge.current ?: toastController).showInfo(notInterestedToast)
+                            }
+                        },
+                    )
+                    menuOwner.request = contextMenu.currentRequest
+                }
+            }
+            val playbackIndicator = resolveDailyTrackIndicator(
+                songId = song.id,
+                activeTrack = trackIndicator,
+                animateWhenPlaying = isExposed,
+            )
+            DailyRecommendationTrackRow(
+                song = song,
+                rank = index + 1,
+                playbackIndicator = playbackIndicator,
+                cover = cover,
+                artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
+                menuLabel = songMenuLabel,
+                playLabel = playLabel,
+                enabled = isExposed,
+                deferColdArtwork = deferColdArtwork,
+                onPlay = { if (canActOnSong(song)) dailyViewModel.play(state, libraryBrowseViewModel, songId = song.id) },
+                onOpenMenu = openMenu,
+            )
+            if (index < state.songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
         }
     }
 }
@@ -704,8 +670,379 @@ internal fun resolveDailyTrackIndicator(
     else -> DailyTrackPlaybackIndicator.PAUSED
 }
 
+private const val DAILY_RECOMMENDATIONS_MORE_ANCHOR_ID = "daily_recommendations_more_menu"
 private val DAILY_TRACK_RANK_SLOT_WIDTH = 22.dp
 private val DAILY_TRACK_DIVIDER_START_INDENT = 70.dp
+
+internal fun resolveDailyRecommendationsCornerGlassSpec(
+    isDarkTheme: Boolean,
+): DetailCornerGlassSpec = resolveDetailCornerGlassSpec(isLightSurface = !isDarkTheme)
+
+@Composable
+private fun DailyRecommendationsGlassScaffold(
+    title: String,
+    listState: LazyListState,
+    onBack: () -> Unit,
+    moreEnabled: Boolean,
+    moreContentDescription: String,
+    onOpenMoreMenu: (Float, Rect) -> Unit,
+    content: LazyListScope.(collapseState: AmLargeTitleCollapseState) -> Unit,
+) {
+    val colors = AmTheme.colors
+    val glassTier = LocalLiquidGlassTier.current
+    val bottomClearance = LocalAmBottomChromePadding.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val albumZoomController = LocalAlbumZoomController.current
+    val isOccludedByAlbumZoom = albumZoomController != null &&
+        albumZoomController.isActive &&
+        albumZoomController.phase == JellyZoomPhase.SETTLED
+    val topBarBackdrop = rememberLiquidBackdrop()
+    val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
+    val dailyTopChromeKey = remember { AlbumZoomTopChromeKey() }
+    val cornerGlassSpec = remember(colors.isDark) {
+        resolveDailyRecommendationsCornerGlassSpec(colors.isDark)
+    }
+    val collapseState = rememberLargeTitleCollapseState(listState)
+    val overscroll = rememberMochiOverscrollEffect()
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val backLabel = stringResource(R.string.daily_recommendations_back)
+
+    CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides dailyTopChromeKey) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(colors.bgCanvas),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidGlassSource(
+                        backdrop = topBarBackdrop,
+                        enabled = topBarBackdropEnabled,
+                        freezeRecording = { isNavTransitioning },
+                        onDrawOverlay = if (albumZoomController?.isActive == true) {
+                            { backdropOriginInRoot ->
+                                albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                    key = dailyTopChromeKey,
+                                    backdropOriginInRoot = backdropOriginInRoot,
+                                    drawScope = this,
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                    )
+                    .background(colors.bgCanvas),
+            ) {
+                LazyColumn(
+                    state = listState,
+                    overscrollEffect = overscroll,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("daily_recommendations_detail"),
+                    contentPadding = PaddingValues(
+                        start = 20.dp,
+                        end = 20.dp,
+                        top = topChromeClearance + 10.dp,
+                        bottom = bottomClearance + 20.dp,
+                    ),
+                ) {
+                    content(collapseState)
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .albumZoomSourceTopChrome(dailyTopChromeKey),
+            ) {
+                AmTopProgressiveScrim(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topChromeClearance + 18.dp),
+                    baseColor = colors.bgCanvas,
+                    backdrop = topBarBackdrop,
+                    enableProgressiveBlur = topBarBackdropEnabled,
+                )
+
+                DetailCornerTopBar(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                ) {
+                    DetailCornerBackButton(
+                        onClick = onBack,
+                        spec = cornerGlassSpec,
+                        iconTint = cornerGlassSpec.iconTint,
+                        backdrop = topBarBackdrop,
+                        glassTier = glassTier,
+                        canSampleBackdrop = { topBarBackdropEnabled },
+                        contentDescription = backLabel,
+                        testTag = "daily_recommendations_back",
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                    MochiText(
+                        text = title,
+                        style = AmTheme.typography.navInlineTitle.copy(
+                            textAlign = TextAlign.Center,
+                        ),
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        minFontScale = 0.85f,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth(0.52f)
+                            .graphicsLayer {
+                                alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                            },
+                    )
+                    DailyCornerMoreButton(
+                        spec = cornerGlassSpec,
+                        iconTint = cornerGlassSpec.iconTint,
+                        backdrop = topBarBackdrop,
+                        glassTier = glassTier,
+                        canSampleBackdrop = { topBarBackdropEnabled },
+                        enabled = moreEnabled,
+                        contentDescription = moreContentDescription,
+                        anchorId = DAILY_RECOMMENDATIONS_MORE_ANCHOR_ID,
+                        testTag = "daily_recommendations_more",
+                        onOpenMenu = onOpenMoreMenu,
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DailyCornerMoreButton(
+    spec: DetailCornerGlassSpec,
+    iconTint: Color,
+    backdrop: LiquidBackdrop?,
+    glassTier: LiquidGlassTier,
+    canSampleBackdrop: () -> Boolean,
+    enabled: Boolean,
+    contentDescription: String,
+    anchorId: String,
+    testTag: String,
+    onOpenMenu: (Float, Rect) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val dragSession = LocalLiquidMenuDragSession.current
+    val glassEnv = LocalLiquidGlassEnvironment.current
+    val tuning = LocalLiquidGlassTuning.current
+    val pressHighlightTuning = tuning.pressHighlight
+    val buttonOptics = tuning.optics.buttonDefault
+    val lensSupported = remember { isLiquidGlassLensSupportedShape(CircleShape) }
+    val currentCanSample by rememberUpdatedState(canSampleBackdrop)
+
+    Box(
+        modifier = modifier
+            .size(DetailCornerChromeMetrics.ControlHeight)
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.TOP_CAPSULE,
+                alphaProvider = { if (dragSession?.isAnchorHidden(anchorId) == true) 0f else 1f },
+            )
+            .testTag(testTag)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDescription
+            }
+            .graphicsLayer {
+                alpha = when {
+                    dragSession?.isAnchorHidden(anchorId) == true -> 0f
+                    enabled -> 1f
+                    else -> 0.45f
+                }
+            }
+            .amContextMenuAnchorTrigger(
+                onTap = null,
+                enabled = enabled,
+                isInScrollableContainer = false,
+                bloomShape = CircleShape,
+                anchorId = anchorId,
+                onOpenMenuLabel = contentDescription,
+                onOpenMenu = onOpenMenu,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidBackdropSurface(
+                    backdrop = backdrop,
+                    shape = { CircleShape },
+                    glassTier = glassTier,
+                    effects = { _ ->
+                        val isHidden = dragSession?.isAnchorHidden(anchorId) == true
+                        if (isHidden || !currentCanSample()) {
+                            LiquidBackdropEffects.Disabled
+                        } else {
+                            LiquidBackdropEffects(
+                                blurRadiusPx = buttonOptics.blurRadius.toPx(),
+                                refractionHeightPx = buttonOptics.refractionHeight.toPx(),
+                                refractionAmountPx = buttonOptics.refractionAmount.toPx(),
+                                depthEffect = buttonOptics.depthEffect,
+                                chromaticAberration = buttonOptics.chromaticAberration,
+                                applyVibrancy = buttonOptics.vibrancy,
+                                faceRecipe = resolveDetailCornerFaceRecipe(
+                                    lightSurfaceWeight = spec.lightSurfaceWeight,
+                                    isOled = glassEnv.isOled,
+                                ),
+                            )
+                        }
+                    },
+                    highlight = {
+                        if (!lensSupported || !currentCanSample() || dragSession?.isAnchorHidden(anchorId) == true) {
+                            null
+                        } else {
+                            LiquidBackdropHighlight(
+                                width = 0.65.dp,
+                                blurRadius = 0.6.dp,
+                                alpha = computeDetailCornerPressHighlightAlpha(
+                                    lightSurfaceWeight = spec.lightSurfaceWeight,
+                                    boost = 0f,
+                                    tuning = pressHighlightTuning,
+                                ),
+                                color = Color.White.copy(
+                                    alpha = computeDetailCornerPressHighlightColorAlpha(
+                                        lightSurfaceWeight = spec.lightSurfaceWeight,
+                                        tuning = pressHighlightTuning,
+                                    ),
+                                ),
+                                angle = 45f,
+                                falloff = 1.15f,
+                            )
+                        }
+                    },
+                    shadow = {
+                        LiquidBackdropShadow(
+                            radius = 8.dp,
+                            color = Color.Black.copy(
+                                alpha = computeDetailCornerShadowAlpha(
+                                    spec = spec,
+                                    boost = 0f,
+                                ),
+                            ),
+                            alpha = 1f,
+                        )
+                    },
+                    canSampleBackdrop = {
+                        currentCanSample() && dragSession?.isAnchorHidden(anchorId) != true
+                    },
+                    onDrawSurface = {
+                        if (spec.secondaryScrim.alpha > 0.001f) {
+                            drawRect(color = spec.secondaryScrim)
+                        }
+                        if (spec.primaryFill.alpha > 0.001f) {
+                            drawRect(color = spec.primaryFill)
+                        }
+                    },
+                    onDrawFront = {
+                        drawDualContrastGlassContour(
+                            shape = CircleShape,
+                            isLightSurface = spec.isLightSurface,
+                            edgeBoost = 0f,
+                            tuning = pressHighlightTuning,
+                            lightSurfaceWeight = spec.lightSurfaceWeight,
+                        )
+                    },
+                    fallback = {
+                        this
+                            .clip(CircleShape)
+                            .drawWithContent {
+                                if (spec.fallbackSecondaryScrim.alpha > 0.001f) {
+                                    drawRect(color = spec.fallbackSecondaryScrim)
+                                }
+                                if (spec.fallbackPrimaryFill.alpha > 0.001f) {
+                                    drawRect(color = spec.fallbackPrimaryFill)
+                                }
+                                drawContent()
+                                drawDualContrastGlassContour(
+                                    shape = CircleShape,
+                                    isLightSurface = spec.isLightSurface,
+                                    edgeBoost = 0f,
+                                    tuning = pressHighlightTuning,
+                                    lightSurfaceWeight = spec.lightSurfaceWeight,
+                                )
+                            }
+                    },
+                ),
+        )
+        Image(
+            painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconTint),
+            modifier = Modifier.size(DetailCornerChromeMetrics.MoreIconSize),
+        )
+    }
+}
+
+@Composable
+private fun DailyRecommendationsActionRow(
+    playLabel: String,
+    shuffleLabel: String,
+    playDescription: String,
+    shuffleDescription: String,
+    enabled: Boolean,
+    onPlay: () -> Unit,
+    onShuffle: () -> Unit,
+) {
+    val colors = AmTheme.colors
+    val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
+    val shuffleColors = remember(
+        baseTonal,
+        colors.brandContainer,
+        colors.brandText,
+        colors.brandPrimary,
+    ) {
+        baseTonal.copy(
+            container = colors.brandContainer,
+            content = colors.brandText,
+            glow = colors.brandPrimary.copy(alpha = 0.22f),
+        )
+    }
+    val playInk = if (enabled) colors.onBrandPrimary else colors.labelTertiary
+    val shuffleInk = if (enabled) colors.brandText else colors.labelTertiary
+    WeiloMochiButtonGroup(
+        modifier = Modifier.fillMaxWidth(),
+        spacing = 12.dp,
+    ) {
+        WeiloMochiButton(
+            onClick = onPlay,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("daily_recommendations_play")
+                .semantics { contentDescription = playDescription },
+            enabled = enabled,
+            style = MochiButtonStyle.Filled,
+            yieldToScroll = true,
+            minHeight = 48.dp,
+        ) {
+            DailyIcon(AmIcons.Play, Modifier.size(16.dp), tint = playInk)
+            MochiText(text = playLabel, style = AmTheme.typography.headline, color = playInk)
+        }
+        WeiloMochiButton(
+            onClick = onShuffle,
+            modifier = Modifier
+                .weight(1f)
+                .testTag("daily_recommendations_shuffle")
+                .semantics { contentDescription = shuffleDescription },
+            enabled = enabled,
+            style = MochiButtonStyle.Tonal,
+            colors = shuffleColors,
+            yieldToScroll = true,
+            minHeight = 48.dp,
+        ) {
+            DailyIcon(AmIcons.Shuffle, Modifier.size(16.dp), tint = shuffleInk)
+            MochiText(text = shuffleLabel, style = AmTheme.typography.headline, color = shuffleInk)
+        }
+    }
+}
 
 @Composable
 private fun DailyRecommendationTrackRow(
@@ -757,7 +1094,7 @@ private fun DailyRecommendationTrackRow(
                             .testTag("now_playing_equalizer"),
                     )
                 } else {
-                    Text(
+                    MochiText(
                         text = "$rank",
                         style = AmTheme.typography.caption1.tabularNumbers,
                         color = colors.labelSecondary,
@@ -774,7 +1111,7 @@ private fun DailyRecommendationTrackRow(
                 modifier = artworkModifier.size(40.dp),
             )
             Column(modifier = Modifier.weight(1f)) {
-                Text(
+                MochiText(
                     text = song.title,
                     style = AmTheme.typography.body.copy(
                         fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
@@ -783,7 +1120,7 @@ private fun DailyRecommendationTrackRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                Text(
+                MochiText(
                     text = subtitleOverride ?: song.displayArtist,
                     style = AmTheme.typography.caption1,
                     color = colors.labelSecondary,
@@ -804,13 +1141,17 @@ private fun DailyRecommendationTrackRow(
 }
 
 @Composable
-private fun DailyIcon(icon: ImageVector, modifier: Modifier) {
-    Image(icon, contentDescription = null, modifier = modifier, colorFilter = ColorFilter.tint(AmTheme.colors.labelPrimary))
+private fun DailyIcon(
+    icon: ImageVector,
+    modifier: Modifier,
+    tint: Color = AmTheme.colors.labelPrimary,
+) {
+    Image(icon, contentDescription = null, modifier = modifier, colorFilter = ColorFilter.tint(tint))
 }
 
 @Composable
 private fun DailyCaption(text: String) {
-    Text(text, style = AmTheme.typography.subhead, color = AmTheme.colors.labelSecondary)
+    MochiText(text = text, style = AmTheme.typography.subhead, color = AmTheme.colors.labelSecondary)
 }
 
 @Composable

@@ -82,6 +82,9 @@ import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
@@ -277,14 +280,29 @@ public fun MochiSheet(
     SheetStatusBarEffect(state)
 
     val needsBackdrop = glassOn(GlassRole.Sheet)
+    val callerView = LocalView.current
+    val callerDensity = LocalDensity.current
+    val callerStatusTop = maxOf(
+        readSheetRootStatusBarTopPx(callerView),
+        WindowInsets.statusBars.getTop(callerDensity),
+        WindowInsets.statusBarsIgnoringVisibility.getTop(callerDensity),
+        WindowInsets.displayCutout.getTop(callerDensity),
+    )
+    val callerNavBottom = maxOf(
+        readSheetRootNavBarBottomPx(callerView),
+        WindowInsets.navigationBarsIgnoringVisibility.getBottom(callerDensity),
+    )
     InWindowOverlay(leaving = { !state.requested }, needsBackdrop = needsBackdrop) {
         val density = LocalDensity.current
+        val overlayView = LocalView.current
         val scope = rememberCoroutineScope()
         val reduceMotion = mochiReduceMotion()
         val corners = rememberMochiScreenCorners()
-        // 沉浸式（状态栏隐藏）时 statusBars 为 0：面板会顶进挖孔，顶边还落在系统下滑呼出状态栏的手势区里，
-        // 抓不住、拖不下来。按「隐藏也照算」的状态栏高度和挖孔高度取大值，显隐切换时停靠点也不跳。
+        // 沉浸式（状态栏隐藏）或新建 OverlayHost 首帧尚未分发 WindowInsets 时，Compose WindowInsets.statusBars 可能为 0：
+        // 结合宿主根窗口 insets、隐藏态状态栏与挖孔高度取最大值，保证首帧弹出就严守状态栏安全边界。
         val statusTop = maxOf(
+            callerStatusTop,
+            readSheetRootStatusBarTopPx(overlayView),
             WindowInsets.statusBars.getTop(density),
             WindowInsets.statusBarsIgnoringVisibility.getTop(density),
             WindowInsets.displayCutout.getTop(density),
@@ -293,7 +311,11 @@ public fun MochiSheet(
         val inset = with(density) { FloatInset.toPx() }
         val fallback = with(density) { 32.dp.toPx() }
         val topMaximum = with(density) { SheetTopCornerMaximum.toPx() }
-        val navigationBottom = WindowInsets.navigationBarsIgnoringVisibility.getBottom(density)
+        val navigationBottom = maxOf(
+            callerNavBottom,
+            readSheetRootNavBarBottomPx(overlayView),
+            WindowInsets.navigationBarsIgnoringVisibility.getBottom(density),
+        )
         state.screenCorners = corners
         state.fallbackCorner = with(density) { 24.dp.toPx() }
         // Insets 可能晚于首次测量到达；不能只在窗口尺寸变化时更新顶部停靠点。
@@ -572,8 +594,8 @@ public fun MochiSheet(
             snapshotFlow { state.height }.first { it > 0f }
             snapshotFlow { state.requested }.collectLatest { on ->
                 if (on) {
-                    val target = state.topOf(state.initial)
                     if (reduceMotion) {
+                        val target = state.topOf(state.initial)
                         state.pendingResetTop = false
                         state.back.snapTo(0f)
                         state.top.snapToSteady(target)
@@ -590,6 +612,7 @@ public fun MochiSheet(
                             // 先等面板组合、排版、画完、帧率回稳（新建浮层、第一次打开时最重），再开始弹出，开头不掉帧
                             awaitFrameSettle(framePeriod)
                         }
+                        val target = state.topOf(state.initial)
                         var curVel = 0f
                         val settled = interruptible {
                             state.top.animateToSteady(target, detentSpring(target), curVel, framePeriod) { curVel = it }
@@ -648,6 +671,21 @@ public fun MochiSheet(
                         state.composed = false
                         currentOnDismiss()
                     }
+                }
+            }
+        }
+        // 若状态栏/挖孔 insets 在开启动画期间或之后才到达，等停稳后及时下移顶部避免面板侵入状态栏
+        LaunchedEffect(state) {
+            snapshotFlow { Triple(state.largeTop, state.inMotion, state.requested) }.collect { (largeTop, inMotion, requested) ->
+                if (requested &&
+                    !inMotion &&
+                    !state.dragging &&
+                    !state.predictingBack &&
+                    largeTop > 0f &&
+                    state.top.value.isFinite() &&
+                    state.top.value < largeTop - 0.5f
+                ) {
+                    state.top.snapTo(largeTop)
                 }
             }
         }
@@ -1063,6 +1101,27 @@ public fun MochiSheet(
 private fun SheetStatusBarEffect(state: MochiSheetState) {
     val forceDark by remember(state) { derivedStateOf { state.largeness > SheetBackdropThreshold } }
     MochiForceDarkStatusBarsEffect(forceDark)
+}
+
+private fun readSheetRootStatusBarTopPx(view: android.view.View): Int {
+    val rootInsets = ViewCompat.getRootWindowInsets(view)
+        ?: view.rootView?.let(ViewCompat::getRootWindowInsets)
+        ?: return 0
+    return maxOf(
+        rootInsets.getInsets(WindowInsetsCompat.Type.statusBars()).top,
+        rootInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.statusBars()).top,
+        rootInsets.getInsets(WindowInsetsCompat.Type.displayCutout()).top,
+    )
+}
+
+private fun readSheetRootNavBarBottomPx(view: android.view.View): Int {
+    val rootInsets = ViewCompat.getRootWindowInsets(view)
+        ?: view.rootView?.let(ViewCompat::getRootWindowInsets)
+        ?: return 0
+    return maxOf(
+        rootInsets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom,
+        rootInsets.getInsetsIgnoringVisibility(WindowInsetsCompat.Type.navigationBars()).bottom,
+    )
 }
 
 @Composable

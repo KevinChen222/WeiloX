@@ -3,9 +3,6 @@ package com.amplayer.navidrome.ui
 import android.content.Intent
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -29,6 +26,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -64,7 +62,9 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.computeDockSearchImeLiftPx
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
@@ -590,8 +590,13 @@ internal fun AppShellModalOverlayHost(
     val downloadsListState = rememberLazyListState()
     val licensesListState = rememberLazyListState()
     val modalProgress = remember { Animatable(0f) }
+    val modalPresentSpring = rememberScaledMochiSpring(AmMotion.Present)
+    val modalDismissSpring = rememberScaledMochiSpring(AmMotion.Settle)
+    var settingsDragProgress by remember { mutableFloatStateOf(0f) }
+    val amColors = AmTheme.colors
 
     LaunchedEffect(navState.modalOverlay) {
+        settingsDragProgress = 0f
         if (navState.modalOverlay != AppShellModalOverlay.NONE) {
             val wasClosed = navState.renderedModalOverlay == AppShellModalOverlay.NONE
             navState.renderedModalOverlay = navState.modalOverlay
@@ -602,18 +607,12 @@ internal fun AppShellModalOverlayHost(
             }
             modalProgress.animateTo(
                 targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = 360,
-                    easing = CubicBezierEasing(0.18f, 0.96f, 0.28f, 1.0f),
-                ),
+                animationSpec = modalPresentSpring,
             )
         } else if (navState.renderedModalOverlay != AppShellModalOverlay.NONE) {
             modalProgress.animateTo(
                 targetValue = 0f,
-                animationSpec = tween(
-                    durationMillis = 280,
-                    easing = CubicBezierEasing(0.32f, 0.0f, 0.24f, 1.0f),
-                ),
+                animationSpec = modalDismissSpring,
             )
             navState.renderedModalOverlay = AppShellModalOverlay.NONE
         }
@@ -665,7 +664,10 @@ internal fun AppShellModalOverlayHost(
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
-                        alpha = (modalProgress.value.coerceIn(0f, 1f) * 0.24f)
+                        val baseScrim = if (amColors.isDark) 0.52f else 0.34f
+                        val dragFade = 1f - settingsDragProgress.coerceIn(0f, 1f) * 0.75f
+                        alpha = (modalProgress.value.coerceIn(0f, 1f) * baseScrim * dragFade)
+                            .coerceIn(0f, 1f)
                     }
                     .background(Color.Black),
             )
@@ -675,7 +677,7 @@ internal fun AppShellModalOverlayHost(
                     .fillMaxSize()
                     .graphicsLayer {
                         val p = modalProgress.value.coerceIn(0f, 1f)
-                        translationY = lerp(size.height * 0.08f, 0f, p)
+                        translationY = lerp(size.height * 0.065f, 0f, p)
                         alpha = (p * 1.6f).coerceIn(0f, 1f)
                     }
                     .then(modalDismissPointerGuard),
@@ -685,6 +687,7 @@ internal fun AppShellModalOverlayHost(
                     isRootSwitch = false,
                     isForward = navState.modalNavForward,
                     contentKey = { it.name },
+                    containerColor = Color.Transparent,
                 ) { modalScreen ->
                     when (modalScreen) {
                         AppShellModalOverlay.SETTINGS -> {
@@ -697,6 +700,7 @@ internal fun AppShellModalOverlayHost(
                                 navState = navState,
                                 listState = settingsListState,
                                 confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
+                                onDismissDragProgress = { settingsDragProgress = it },
                             )
                         }
 
@@ -794,6 +798,7 @@ private fun SettingsModalHost(
     navState: AppShellNavigationState,
     listState: LazyListState,
     confirmedLocalFolderRemoval: ConfirmedLocalFolderRemoval?,
+    onDismissDragProgress: (Float) -> Unit = {},
 ) {
     val activeServer by serverSessionViewModel.activeServer.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
@@ -875,6 +880,8 @@ private fun SettingsModalHost(
         onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
         onSetBackgroundCatalogSyncEnabled = serverSessionViewModel::setBackgroundCatalogSyncEnabled,
         onRebuildCatalogIndex = libraryBrowseViewModel::rebuildActiveServerCatalogIndex,
+        showBackdropScrim = false,
+        onDismissDragProgress = onDismissDragProgress,
     )
 }
 

@@ -467,6 +467,7 @@ class QuickJsScriptExecutor(
                         description: typeof p.description === 'string' ? p.description : (typeof p.hint === 'string' ? p.hint : null),
                         srcUrl: typeof p.srcUrl === 'string' ? p.srcUrl : null,
                         cacheControl: typeof p.cacheControl === 'string' ? p.cacheControl : null,
+                        audioByteCachePolicy: typeof p.audioByteCachePolicy === 'string' ? p.audioByteCachePolicy : null,
                         supportedSearchType: Array.isArray(p.supportedSearchType) ? p.supportedSearchType.map(String) : [],
                         methods: methods,
                         userVariables: userVariables,

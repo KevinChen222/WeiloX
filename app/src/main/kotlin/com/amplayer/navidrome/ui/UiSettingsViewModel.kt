@@ -1,8 +1,11 @@
 package com.amplayer.navidrome.ui
 
+import android.content.Context
 import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.SingletonImageLoader
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
@@ -18,11 +21,17 @@ import com.amplayer.navidrome.core.model.LibrarySongSortOrder
 import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.PlaybackCacheController
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.data.CustomArtworkKey
@@ -38,15 +47,24 @@ import com.amplayer.navidrome.data.CustomFontManager
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
+import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
+import com.amplayer.navidrome.ui.settings.SourceCacheUsageItem
+import com.amplayer.navidrome.util.runCatchingCancellable
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Optional
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -56,6 +74,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
@@ -77,15 +96,23 @@ class UiSettingsViewModel internal constructor(
     private val fontManager: CustomFontManager? = null,
     private val avatarManager: CustomAvatarManager? = null,
     private val artworkManager: CustomArtworkManager? = null,
+    private val storageDataSource: PerSourceStorageDataSource? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     @Inject
     constructor(
+        @ApplicationContext context: Context,
         uiPreferencesRepository: AppUiPreferencesRepository,
         playbackSettingsRepository: PlaybackSettingsRepository,
         fontManager: CustomFontManager,
         avatarManager: CustomAvatarManager,
         artworkManager: CustomArtworkManager,
+        serverRepository: ServerRepository,
+        playbackCacheController: PlaybackCacheController,
+        coverArtworkCache: CoverArtworkCache,
+        otherCacheRepository: OtherCacheRepository,
+        optionalPluginManager: Optional<PluginManager>,
     ) : this(
         uiPreferencesRepository = uiPreferencesRepository,
         playbackSettingsRepository = playbackSettingsRepository,
@@ -93,9 +120,21 @@ class UiSettingsViewModel internal constructor(
         fontManager = fontManager,
         avatarManager = avatarManager,
         artworkManager = artworkManager,
+        storageDataSource = DefaultPerSourceStorageDataSource(
+            context = context,
+            serverRepository = serverRepository,
+            playbackCacheController = playbackCacheController,
+            coverArtworkCache = coverArtworkCache,
+            otherCacheRepository = otherCacheRepository,
+            pluginManager = optionalPluginManager.orElse(null),
+        ),
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
+    private val scopedStreamClearInFlight = AtomicBoolean(false)
+    private val scopedOtherClearInFlight = AtomicBoolean(false)
+    private val _perSourceStorageStats = MutableStateFlow(PerSourceStorageUiState())
+    val perSourceStorageStats: StateFlow<PerSourceStorageUiState> = _perSourceStorageStats.asStateFlow()
     private val avatarOperations = CustomAvatarOperations(scope)
     internal val customAvatarOperation = avatarOperations.state
     private val artworkOperations = CustomArtworkOperations(scope)
@@ -479,6 +518,343 @@ class UiSettingsViewModel internal constructor(
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) {
         scope.launch { playbackSettingsRepository.updatePerDeviceProfile(profile) }
     }
+
+    // --- Per-Source Storage Breakdown & Scoped Cache Clearing ---
+
+    fun clearScopedStorageFeedback() {
+        _perSourceStorageStats.update { current ->
+            current.copy(
+                lastScopedStreamFreedBytes = if (current.isClearingStreamForSource) current.lastScopedStreamFreedBytes else null,
+                lastScopedStreamSourceName = if (current.isClearingStreamForSource) current.lastScopedStreamSourceName else null,
+                lastScopedOtherFreedBytes = if (current.isClearingOtherForSource) current.lastScopedOtherFreedBytes else null,
+                lastScopedOtherSourceName = if (current.isClearingOtherForSource) current.lastScopedOtherSourceName else null,
+            )
+        }
+    }
+
+    fun refreshPerSourceStorageStats() {
+        val dataSource = storageDataSource ?: return
+        scope.launch(ioDispatcher) {
+            val measured = measurePerSourceStorage(dataSource)
+            _perSourceStorageStats.update { current ->
+                current.copy(
+                    streamUsageBySource = measured.streamUsageBySource,
+                    otherUsageBySource = measured.otherUsageBySource,
+                    totalStreamCacheBytes = measured.totalStreamCacheBytes,
+                    totalPluginSnapshotBytes = measured.totalPluginSnapshotBytes,
+                    activeSourceId = measured.activeSourceId,
+                    activeSourceName = measured.activeSourceName,
+                    totalConfiguredSourceCount = measured.totalConfiguredSourceCount,
+                    generation = current.generation + 1L,
+                )
+            }
+        }
+    }
+
+    fun clearStreamCacheForServer(
+        serverId: ServerId,
+        displayName: String? = null,
+        onCompleted: () -> Unit = {},
+    ) {
+        val dataSource = storageDataSource ?: return
+        if (!scopedStreamClearInFlight.compareAndSet(false, true)) return
+        scope.launch(ioDispatcher) {
+            _perSourceStorageStats.update {
+                it.copy(
+                    isClearingStreamForSource = true,
+                    lastScopedStreamFreedBytes = null,
+                    lastScopedStreamSourceName = null,
+                )
+            }
+            try {
+                val beforeForServer = runCatchingCancellable {
+                    dataSource.getStreamCacheUsageByServer()[serverId] ?: 0L
+                }.getOrDefault(0L)
+                val reportedFreed = runCatchingCancellable {
+                    dataSource.clearStreamCacheForServer(serverId)
+                }.getOrDefault(0L).coerceAtLeast(0L)
+                val after = measurePerSourceStorage(dataSource)
+                val afterForServer = after.streamUsageBySource
+                    .firstOrNull { it.serverId == serverId }
+                    ?.bytes
+                    ?: 0L
+                val freed = maxOf(reportedFreed, (beforeForServer - afterForServer).coerceAtLeast(0L))
+                val resolvedLabel = displayName?.takeIf { it.isNotBlank() }
+                    ?: after.activeSourceName?.takeIf { after.activeSourceId == serverId }
+                    ?: serverId.value
+                _perSourceStorageStats.update { current ->
+                    current.copy(
+                        streamUsageBySource = after.streamUsageBySource,
+                        otherUsageBySource = after.otherUsageBySource,
+                        totalStreamCacheBytes = after.totalStreamCacheBytes,
+                        totalPluginSnapshotBytes = after.totalPluginSnapshotBytes,
+                        activeSourceId = after.activeSourceId,
+                        activeSourceName = after.activeSourceName,
+                        totalConfiguredSourceCount = after.totalConfiguredSourceCount,
+                        isClearingStreamForSource = false,
+                        lastScopedStreamFreedBytes = freed,
+                        lastScopedStreamSourceName = resolvedLabel,
+                        generation = current.generation + 1L,
+                    )
+                }
+                onCompleted()
+            } finally {
+                scopedStreamClearInFlight.set(false)
+                _perSourceStorageStats.update { current ->
+                    if (current.isClearingStreamForSource) current.copy(isClearingStreamForSource = false) else current
+                }
+            }
+        }
+    }
+
+    fun clearOtherCacheForServer(
+        serverId: ServerId,
+        displayName: String? = null,
+        onCompleted: () -> Unit = {},
+    ) {
+        val dataSource = storageDataSource ?: return
+        if (!scopedOtherClearInFlight.compareAndSet(false, true)) return
+        scope.launch(ioDispatcher) {
+            _perSourceStorageStats.update {
+                it.copy(
+                    isClearingOtherForSource = true,
+                    lastScopedOtherFreedBytes = null,
+                    lastScopedOtherSourceName = null,
+                )
+            }
+            try {
+                val beforeSnapshot = measurePerSourceStorage(dataSource)
+                val beforeForServer = beforeSnapshot.otherUsageBySource
+                    .firstOrNull { it.serverId == serverId }
+                    ?.bytes
+                    ?: 0L
+                val coverFreed = runCatchingCancellable {
+                    dataSource.clearCoverCacheForServer(serverId)
+                }.getOrDefault(0L).coerceAtLeast(0L)
+                runCatchingCancellable { dataSource.clearImageMemoryCache() }
+                val dbFreed = runCatchingCancellable {
+                    dataSource.clearDatabaseOtherCache(serverId)
+                }.getOrDefault(0L).coerceAtLeast(0L)
+                val snapshotFreed = runCatchingCancellable {
+                    dataSource.clearSnapshotCache(serverId)
+                }.getOrDefault(0L).coerceAtLeast(0L)
+
+                val after = measurePerSourceStorage(dataSource)
+                val afterForServer = after.otherUsageBySource
+                    .firstOrNull { it.serverId == serverId }
+                    ?.bytes
+                    ?: 0L
+                val measuredDelta = (beforeForServer - afterForServer).coerceAtLeast(0L)
+                val freed = maxOf(measuredDelta, coverFreed + dbFreed + snapshotFreed)
+                val resolvedLabel = displayName?.takeIf { it.isNotBlank() }
+                    ?: after.activeSourceName?.takeIf { after.activeSourceId == serverId }
+                    ?: serverId.value
+                _perSourceStorageStats.update { current ->
+                    current.copy(
+                        streamUsageBySource = after.streamUsageBySource,
+                        otherUsageBySource = after.otherUsageBySource,
+                        totalStreamCacheBytes = after.totalStreamCacheBytes,
+                        totalPluginSnapshotBytes = after.totalPluginSnapshotBytes,
+                        activeSourceId = after.activeSourceId,
+                        activeSourceName = after.activeSourceName,
+                        totalConfiguredSourceCount = after.totalConfiguredSourceCount,
+                        isClearingOtherForSource = false,
+                        lastScopedOtherFreedBytes = freed,
+                        lastScopedOtherSourceName = resolvedLabel,
+                        generation = current.generation + 1L,
+                    )
+                }
+                onCompleted()
+            } finally {
+                scopedOtherClearInFlight.set(false)
+                _perSourceStorageStats.update { current ->
+                    if (current.isClearingOtherForSource) current.copy(isClearingOtherForSource = false) else current
+                }
+            }
+        }
+    }
+
+    fun clearAllPluginSnapshotCache(onCompleted: () -> Unit = {}) {
+        val dataSource = storageDataSource ?: return
+        scope.launch(ioDispatcher) {
+            runCatchingCancellable { dataSource.clearSnapshotCache(serverId = null) }
+            val after = measurePerSourceStorage(dataSource)
+            _perSourceStorageStats.update { current ->
+                current.copy(
+                    streamUsageBySource = after.streamUsageBySource,
+                    otherUsageBySource = after.otherUsageBySource,
+                    totalStreamCacheBytes = after.totalStreamCacheBytes,
+                    totalPluginSnapshotBytes = after.totalPluginSnapshotBytes,
+                    activeSourceId = after.activeSourceId,
+                    activeSourceName = after.activeSourceName,
+                    totalConfiguredSourceCount = after.totalConfiguredSourceCount,
+                    generation = current.generation + 1L,
+                )
+            }
+            onCompleted()
+        }
+    }
+
+    private suspend fun measurePerSourceStorage(dataSource: PerSourceStorageDataSource): PerSourceStorageUiState {
+        val servers = runCatchingCancellable { dataSource.listServers() }.getOrDefault(emptyList())
+        val activeServer = runCatchingCancellable { dataSource.activeServer() }.getOrNull()
+        val plugins = runCatchingCancellable { dataSource.installedPlugins() }.getOrDefault(emptyList())
+        val streamByServer = runCatchingCancellable { dataSource.getStreamCacheUsageByServer() }.getOrDefault(emptyMap())
+        val totalStreamBytes = runCatchingCancellable { dataSource.getTotalStreamCacheBytes() }
+            .getOrElse { streamByServer.values.sum() }
+            .coerceAtLeast(0L)
+        val coverByServer = runCatchingCancellable { dataSource.getCoverCacheUsageByServer() }.getOrDefault(emptyMap())
+        val dbOtherByServer = runCatchingCancellable { dataSource.getDatabaseOtherCacheUsageByServer() }.getOrDefault(emptyMap())
+        val snapshotByServer = runCatchingCancellable { dataSource.getSnapshotCacheUsageByServer() }.getOrDefault(emptyMap())
+
+        val mergedOtherByServer = mergeOtherCacheUsageByServer(
+            coverByServer = coverByServer,
+            dbOtherByServerKey = dbOtherByServer,
+            snapshotByServer = snapshotByServer,
+        )
+        val activeId = activeServer?.id
+        return PerSourceStorageUiState(
+            streamUsageBySource = buildSourceCacheUsageItems(
+                bytesByServer = streamByServer,
+                servers = servers,
+                plugins = plugins,
+                activeServerId = activeId,
+            ),
+            otherUsageBySource = buildSourceCacheUsageItems(
+                bytesByServer = mergedOtherByServer,
+                servers = servers,
+                plugins = plugins,
+                activeServerId = activeId,
+            ),
+            totalStreamCacheBytes = maxOf(totalStreamBytes, streamByServer.values.sum().coerceAtLeast(0L)),
+            totalPluginSnapshotBytes = snapshotByServer.values.sum().coerceAtLeast(0L),
+            activeSourceId = activeId,
+            activeSourceName = activeServer?.name,
+            totalConfiguredSourceCount = servers.size,
+        )
+    }
+}
+
+internal interface PerSourceStorageDataSource {
+    suspend fun listServers(): List<ServerConfig>
+    suspend fun activeServer(): ServerConfig?
+    fun installedPlugins(): List<InstalledPlugin>
+    fun getTotalStreamCacheBytes(): Long
+    fun getStreamCacheUsageByServer(): Map<ServerId, Long>
+    suspend fun clearStreamCacheForServer(serverId: ServerId): Long
+    fun getCoverCacheUsageByServer(): Map<ServerId, Long>
+    fun clearCoverCacheForServer(serverId: ServerId): Long
+    suspend fun getDatabaseOtherCacheUsageByServer(): Map<String, Long>
+    suspend fun clearDatabaseOtherCache(serverId: ServerId?): Long
+    suspend fun getSnapshotCacheUsageByServer(): Map<ServerId, Long>
+    suspend fun clearSnapshotCache(serverId: ServerId?): Long
+    fun clearImageMemoryCache() = Unit
+}
+
+private class DefaultPerSourceStorageDataSource(
+    private val context: Context,
+    private val serverRepository: ServerRepository,
+    private val playbackCacheController: PlaybackCacheController,
+    private val coverArtworkCache: CoverArtworkCache,
+    private val otherCacheRepository: OtherCacheRepository,
+    private val pluginManager: PluginManager?,
+) : PerSourceStorageDataSource {
+    override suspend fun listServers(): List<ServerConfig> = serverRepository.servers.first()
+
+    override suspend fun activeServer(): ServerConfig? = serverRepository.activeServer.first()
+
+    override fun installedPlugins(): List<InstalledPlugin> =
+        pluginManager?.installedPlugins?.value.orEmpty()
+
+    override fun getTotalStreamCacheBytes(): Long =
+        playbackCacheController.getStreamCacheUsedBytes().coerceAtLeast(0L)
+
+    override fun getStreamCacheUsageByServer(): Map<ServerId, Long> =
+        playbackCacheController.getStreamCacheUsageByServer()
+
+    override suspend fun clearStreamCacheForServer(serverId: ServerId): Long =
+        playbackCacheController.clearStreamCacheForServer(serverId)
+
+    override fun getCoverCacheUsageByServer(): Map<ServerId, Long> =
+        coverArtworkCache.getUsageByServer()
+
+    override fun clearCoverCacheForServer(serverId: ServerId): Long =
+        coverArtworkCache.clearForServer(serverId)
+
+    override suspend fun getDatabaseOtherCacheUsageByServer(): Map<String, Long> =
+        otherCacheRepository.estimateDatabaseOtherCacheBytesByServer()
+
+    override suspend fun clearDatabaseOtherCache(serverId: ServerId?): Long =
+        otherCacheRepository.clearRemoteOtherCache(serverId)
+
+    override suspend fun getSnapshotCacheUsageByServer(): Map<ServerId, Long> =
+        pluginManager?.getSnapshotCacheUsageByServer().orEmpty()
+
+    override suspend fun clearSnapshotCache(serverId: ServerId?): Long =
+        pluginManager?.clearSnapshotCache(serverId) ?: 0L
+
+    override fun clearImageMemoryCache() {
+        runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
+    }
+}
+
+internal fun mergeOtherCacheUsageByServer(
+    coverByServer: Map<ServerId, Long>,
+    dbOtherByServerKey: Map<String, Long>,
+    snapshotByServer: Map<ServerId, Long>,
+): Map<ServerId, Long> {
+    val merged = LinkedHashMap<ServerId, Long>()
+    fun addBytes(id: ServerId, delta: Long) {
+        if (delta <= 0L) return
+        merged[id] = (merged[id] ?: 0L) + delta
+    }
+    coverByServer.forEach { (id, bytes) -> addBytes(id, bytes) }
+    dbOtherByServerKey.forEach { (rawId, bytes) ->
+        val trimmed = rawId.trim()
+        if (trimmed.isNotEmpty()) addBytes(ServerId(trimmed), bytes)
+    }
+    snapshotByServer.forEach { (id, bytes) -> addBytes(id, bytes) }
+    return merged
+}
+
+internal fun buildSourceCacheUsageItems(
+    bytesByServer: Map<ServerId, Long>,
+    servers: List<ServerConfig>,
+    plugins: List<InstalledPlugin>,
+    activeServerId: ServerId?,
+    unknownPluginName: (pluginId: String) -> String = { id -> "插件音源（$id）" },
+    localFallbackName: String = "本地音乐库",
+): ImmutableList<SourceCacheUsageItem> {
+    val nameByServerId = HashMap<ServerId, String>(servers.size + plugins.size)
+    plugins.forEach { plugin ->
+        if (plugin.name.isNotBlank()) nameByServerId[plugin.serverId] = plugin.name
+    }
+    servers.forEach { server ->
+        if (server.name.isNotBlank()) nameByServerId[server.id] = server.name
+    }
+    return bytesByServer.entries
+        .asSequence()
+        .filter { (_, bytes) -> bytes > 0L }
+        .map { (serverId, bytes) ->
+            val displayName = nameByServerId[serverId] ?: when {
+                serverId.isPluginId -> unknownPluginName(serverId.pluginIdOrNull ?: serverId.value)
+                serverId.isLocalFolderId -> localFallbackName
+                else -> serverId.value
+            }
+            SourceCacheUsageItem(
+                serverId = serverId,
+                displayName = displayName,
+                isActive = serverId == activeServerId,
+                isPlugin = serverId.isPluginId,
+                bytes = bytes,
+            )
+        }
+        .sortedWith(
+            compareByDescending<SourceCacheUsageItem> { it.bytes }
+                .thenByDescending { it.isActive }
+                .thenBy { it.displayName },
+        )
+        .toImmutableList()
 }
 
 internal enum class AvatarOperation { IMPORT, RESET }

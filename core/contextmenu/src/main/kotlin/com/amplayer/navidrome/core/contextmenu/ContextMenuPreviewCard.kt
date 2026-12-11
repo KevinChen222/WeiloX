@@ -52,8 +52,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
+import coil3.SingletonImageLoader
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
+import coil3.memory.MemoryCache
+import coil3.request.ImageRequest
+import coil3.request.crossfade
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
@@ -63,6 +67,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
 import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import java.io.File
 
 internal const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP: Float = 12f
 internal const val AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP: Float = 64f
@@ -217,10 +222,24 @@ internal fun ContextMenuAlbumPreviewCard(
     }
     val cardBorderColor = palette.glassBorderHighlight
 
+    val customCoverPath = preview.customCoverFilePath?.takeIf { it.isNotBlank() }
     val coverRequest: SubsonicCoverRequest? = preview.coverRequest
-    val syncCachedImage = remember(context, coverRequest) {
-        coverRequest?.let { req ->
-            runCatching { req.cachedHeroPreview(context) }.getOrNull()
+    val syncCachedImage = remember(context, customCoverPath, coverRequest) {
+        if (customCoverPath != null) {
+            runCatching {
+                val memCache = SingletonImageLoader.get(context).memoryCache
+                listOf(
+                    CoverArtTier.DETAIL_640,
+                    CoverArtTier.GRID_400,
+                    CoverArtTier.THUMBNAIL_240,
+                ).firstNotNullOfOrNull { tier ->
+                    memCache?.get(MemoryCache.Key("custom_artwork:${tier.name}:$customCoverPath"))?.image
+                }
+            }.getOrNull()
+        } else {
+            coverRequest?.let { req ->
+                runCatching { req.cachedHeroPreview(context) }.getOrNull()
+            }
         }
     }
     val syncPainter = remember(context, syncCachedImage) {
@@ -228,21 +247,36 @@ internal fun ContextMenuAlbumPreviewCard(
     }
 
     // Only mount a secondary AsyncImage when cold-cached or upgrading a small list thumbnail.
-    val needsSilentUpgrade = coverRequest != null && (
-        syncCachedImage == null ||
-            coverRequest.tier == CoverArtTier.THUMBNAIL_240
-        )
-    val upgradeCoilRequest = remember(context, coverRequest, needsSilentUpgrade) {
-        coverRequest?.takeIf { needsSilentUpgrade }?.let { req ->
-            val targetCover = if (req.tier == CoverArtTier.THUMBNAIL_240) {
-                req.copy(tier = CoverArtTier.GRID_400)
-            } else {
-                req
-            }
-            targetCover.toCoilImageRequest(
-                context = context,
-                crossfadeMillis = 0,
+    val needsSilentUpgrade = if (customCoverPath != null) {
+        syncCachedImage == null || coverRequest?.tier == CoverArtTier.THUMBNAIL_240
+    } else {
+        coverRequest != null && (
+            syncCachedImage == null ||
+                coverRequest.tier == CoverArtTier.THUMBNAIL_240
             )
+    }
+    val upgradeCoilRequest = remember(context, customCoverPath, coverRequest, needsSilentUpgrade) {
+        when {
+            !needsSilentUpgrade -> null
+            customCoverPath != null -> {
+                val cacheKey = "custom_artwork:${CoverArtTier.GRID_400.name}:$customCoverPath"
+                ImageRequest.Builder(context)
+                    .data(File(customCoverPath))
+                    .memoryCacheKey(cacheKey)
+                    .crossfade(0)
+                    .build()
+            }
+            else -> coverRequest?.let { req ->
+                val targetCover = if (req.tier == CoverArtTier.THUMBNAIL_240) {
+                    req.copy(tier = CoverArtTier.GRID_400)
+                } else {
+                    req
+                }
+                targetCover.toCoilImageRequest(
+                    context = context,
+                    crossfadeMillis = 0,
+                )
+            }
         }
     }
 

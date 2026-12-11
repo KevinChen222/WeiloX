@@ -32,6 +32,7 @@ import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -319,13 +320,14 @@ class PluginRuntimeV2030Test {
             ).getOrThrow()
             assertEquals(rev0 + 2L, manager.authRevision.value)
 
-            // 3. Logged-in home feed prepends daily recommend playlists (up to 6) with "每日推荐" eyebrow + shelf, deduped.
+            // 3. Logged-in home feed prepends daily recommend playlists (up to 6) WITHOUT "每日推荐" eyebrow on Hero 1..N.
             val loggedInFeed = manager.loadHomeFeed(serverId).getOrThrow()
             assertEquals(2, loggedInFeed.dailyRecommendPlaylists.size)
-            assertEquals("每日推荐", loggedInFeed.heroItems[0].eyebrow)
+            assertNull(loggedInFeed.heroItems[0].eyebrow)
             assertEquals("daily_pl_1", (loggedInFeed.heroItems[0] as PluginShelfItem.PlaylistItem).playlist.id)
-            assertEquals("每日推荐", loggedInFeed.heroItems[1].eyebrow)
+            assertNull(loggedInFeed.heroItems[1].eyebrow)
             assertEquals("精选推荐", loggedInFeed.heroItems[2].eyebrow)
+            assertTrue(loggedInFeed.heroItems.none { it.eyebrow?.contains("每日推荐") == true })
             assertEquals("plugin_daily_playlists", loggedInFeed.sections[0].id)
             assertEquals("每日推荐歌单", loggedInFeed.sections[0].title)
             val publicSection = loggedInFeed.sections.first { it.id == "plugin_recommend_sheets" }
@@ -522,9 +524,9 @@ class PluginRuntimeV2030Test {
                 assertEquals("persisted_secret_999", freshCookieRegistry.cookieJarFor(installed.pluginId).snapshotCookieMap()["SESSION_ID"])
                 assertEquals("persisted_secret_999", freshVarsStore.getVariables(installed.pluginId)["SESSION_ID"])
 
-                // Persisted registry.json is now upgraded to version 2.
+                // Persisted registry.json is now upgraded to version 3.
                 val persistedJson = fileStore.readPlainText("registry.json").orEmpty()
-                assertTrue("Expected registry.json bumped to version 2, got $persistedJson", persistedJson.contains("\"version\":2"))
+                assertTrue("Expected registry.json bumped to version 3, got $persistedJson", persistedJson.contains("\"version\":3"))
             } finally {
                 freshEngine.close()
             }

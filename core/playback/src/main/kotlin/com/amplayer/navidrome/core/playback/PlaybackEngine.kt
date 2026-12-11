@@ -1299,11 +1299,19 @@ internal class PlaybackEngine(
 
     fun getStreamCacheUsedBytes(): Long = streamCacheController.getStreamCacheUsedBytes()
 
+    fun getStreamCacheUsageByServer(): Map<ServerId, Long> =
+        streamCacheController.getStreamCacheUsageByServer()
+
     fun getOfflineDownloadsUsedBytes(): Long = streamCacheController.getOfflineDownloadsUsedBytes()
 
     fun clearStreamCache() {
         nextTrackPreloader?.cancel()
         ioCoordinator.clearStreamCache()
+    }
+
+    suspend fun clearStreamCacheForServer(serverId: ServerId): Long {
+        nextTrackPreloader?.cancel()
+        return streamCacheController.clearStreamCacheForServer(serverId)
     }
 
     fun updateStreamCacheQuotaMb(limitMb: Int) {

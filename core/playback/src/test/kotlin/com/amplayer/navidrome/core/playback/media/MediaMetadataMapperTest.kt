@@ -205,6 +205,12 @@ class MediaMetadataMapperTest {
         assertEquals(pluginSong, preparedSong)
         assertEquals(AudioQualityTier.HI_RES, hiResReq.qualityTier)
         assertEquals(AudioQualityTier.HI_RES, hiResReq.effectiveQualityTier)
+        assertEquals(
+            "Plugin requests normalize transcodeProfile to WiFiDefault so Wi-Fi/Cellular switches hit SimpleCache",
+            TranscodeProfile.WiFiDefault,
+            hiResReq.transcodeProfile,
+        )
+        assertEquals("audio:plugin:demo:trk-hires:raw:0:hires", hiResReq.cacheKey)
 
         val defaultPluginReq = mapper.buildStreamRequest(
             song = pluginSong,

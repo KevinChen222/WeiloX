@@ -8,15 +8,13 @@ import android.provider.DocumentsContract
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -34,7 +32,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -43,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -50,10 +48,11 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.local.LocalFolderScanStatus
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.kyant.capsule.ContinuousCapsule
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text
 
 private const val FolderChangeTimeoutMillis = 5_000L
 
@@ -120,7 +119,6 @@ fun LocalFolderManagerCard(
 ) {
     val context = LocalContext.current
     val colors = AmTheme.colors
-    val buttonShape = ContinuousRoundedRectangle(14.dp)
 
     val folderSnapshot = remember(folders) { ArrayList(folders.map { "${it.enabled}:${it.uri}" }) }
     val latestFolders by rememberUpdatedState(folders)
@@ -280,51 +278,55 @@ fun LocalFolderManagerCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("local_folder_add_button")
-                        .clip(buttonShape)
-                        .background(colors.brandContainer, buttonShape)
-                        .clickable(enabled = !busy) {
-                            if (pending == null && pickerSnapshot == null) {
-                                notice = null
-                                pickerSnapshot = folderSnapshot
-                                try {
-                                    addFolderLauncher.launch(null)
-                                } catch (_: ActivityNotFoundException) {
-                                    pickerSnapshot = null
-                                    notice = "无法打开系统文件夹选择器。"
-                                } catch (_: SecurityException) {
-                                    pickerSnapshot = null
-                                    notice = "无法打开系统文件夹选择器。"
-                                }
+                WeiloMochiButton(
+                    onClick = {
+                        if (pending == null && pickerSnapshot == null) {
+                            notice = null
+                            pickerSnapshot = folderSnapshot
+                            try {
+                                addFolderLauncher.launch(null)
+                            } catch (_: ActivityNotFoundException) {
+                                pickerSnapshot = null
+                                notice = "无法打开系统文件夹选择器。"
+                            } catch (_: SecurityException) {
+                                pickerSnapshot = null
+                                notice = "无法打开系统文件夹选择器。"
                             }
                         }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center,
+                    },
+                    enabled = !busy,
+                    style = MochiButtonStyle.Tonal,
+                    minHeight = 42.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    yieldToScroll = true,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("local_folder_add_button"),
                 ) {
                     Text(
                         text = if (folders.isEmpty()) "+ 添加音乐文件夹" else "+ 添加文件夹",
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = if (busy) colors.labelTertiary else colors.brandText,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
 
-                Box(
+                WeiloMochiButton(
+                    onClick = {
+                        if (pending == null && pickerSnapshot == null) {
+                            notice = null
+                            onRescan()
+                        }
+                    },
+                    enabled = canRescan,
+                    style = MochiButtonStyle.Outlined,
+                    minHeight = 42.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                    yieldToScroll = true,
                     modifier = Modifier
                         .weight(1f)
-                        .testTag("local_folder_rescan_button")
-                        .clip(buttonShape)
-                        .background(colors.surfaceElevated, buttonShape)
-                        .clickable(enabled = canRescan) {
-                            if (pending == null && pickerSnapshot == null) {
-                                notice = null
-                                onRescan()
-                            }
-                        }
-                        .padding(vertical = 11.dp),
-                    contentAlignment = Alignment.Center,
+                        .testTag("local_folder_rescan_button"),
                 ) {
                     if (isScanning) {
                         Row(
@@ -453,18 +455,15 @@ fun LocalFolderItemRow(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .testTag("local_folder_remove_${folder.uri}")
-                    .clip(ContinuousRoundedRectangle(6.dp))
-                    .clickable(
-                        enabled = actionsEnabled,
-                        role = Role.Button,
-                        onClick = onRemove,
-                    )
-                    .padding(end = 8.dp),
-                contentAlignment = Alignment.CenterStart,
+            WeiloMochiButton(
+                onClick = onRemove,
+                enabled = actionsEnabled,
+                style = MochiButtonStyle.Text,
+                destructive = true,
+                minHeight = 36.dp,
+                contentPadding = PaddingValues(horizontal = 0.dp, vertical = 4.dp),
+                yieldToScroll = true,
+                modifier = Modifier.testTag("local_folder_remove_${folder.uri}"),
             ) {
                 Text(
                     text = "移除此目录",

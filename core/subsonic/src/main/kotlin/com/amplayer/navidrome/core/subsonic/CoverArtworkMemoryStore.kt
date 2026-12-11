@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.core.subsonic
 
+import com.amplayer.navidrome.core.model.ServerId
+
 /** Stores one encoded payload per entry. Album lookups scan only the small, bounded hot set. */
 internal class CoverArtworkMemoryStore {
     private data class EntryKey(val exact: CoverArtworkKey?, val albumOnly: CoverArtworkAlbumKey?)
@@ -57,6 +59,30 @@ internal class CoverArtworkMemoryStore {
     fun rememberAlias(tags: CoverArtworkAlbumKey, alias: CoverArtworkAlbumAlias) {
         aliases[tags] = mergeAlbumAliases(aliases[tags], alias) ?: alias
         if (aliases.size > MAX_ALIASES) aliases.remove(aliases.keys.first())
+    }
+
+    @Synchronized
+    fun clearServer(serverId: ServerId) {
+        val entryIterator = entries.entries.iterator()
+        while (entryIterator.hasNext()) {
+            val (key, value) = entryIterator.next()
+            val matches = key.exact?.serverId == serverId ||
+                key.albumOnly?.serverId == serverId ||
+                value.album?.serverId == serverId
+            if (matches) {
+                bytes = (bytes - value.artwork.bytes.size).coerceAtLeast(0)
+                entryIterator.remove()
+            }
+        }
+        val aliasIterator = aliases.entries.iterator()
+        while (aliasIterator.hasNext()) {
+            val (tags, alias) = aliasIterator.next()
+            val matches = tags.serverId == serverId ||
+                (alias as? CoverArtworkAlbumAlias.Unique)?.album?.serverId == serverId
+            if (matches) {
+                aliasIterator.remove()
+            }
+        }
     }
 
     @Synchronized

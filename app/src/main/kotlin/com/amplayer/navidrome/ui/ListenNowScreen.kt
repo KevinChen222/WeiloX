@@ -7,6 +7,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -261,6 +262,13 @@ fun ListenNowScreen(
     onOpenPlaylist: (Playlist) -> Unit = {},
     onPlayPlaylistQuick: (Playlist) -> Unit = {},
     onShufflePlaylistQuick: (Playlist) -> Unit = onPlayPlaylistQuick,
+    onPlayPlaylistNext: ((Playlist) -> Unit)? = null,
+    onPlayPlaylistLater: ((Playlist) -> Unit)? = null,
+    canToggleSubscribePlaylist: (Playlist) -> Boolean = { false },
+    isPlaylistSubscribed: (Playlist) -> Boolean = { false },
+    onToggleSubscribePlaylist: ((Playlist) -> Unit)? = null,
+    recentAccountPlaylists: ImmutableList<Playlist> = persistentListOf(),
+    recentRecordedItems: ImmutableList<HomeShelfItem> = persistentListOf(),
     offlineMode: Boolean = false,
     onOpenDownloads: (() -> Unit)? = null,
     isRefreshing: Boolean = false,
@@ -324,40 +332,83 @@ fun ListenNowScreen(
             )
         }
     }
-    val openSongMenu: (Song, Float, Rect) -> Unit = remember(
+    val customArtworkState = LocalCustomArtworkState.current
+    val subscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_subscribe)
+    val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
+    val openPlaylistMenu: (
+        Playlist,
+        String,
+        String,
+        Float,
+        Rect,
+        Rect,
+        CoverArtTier,
+        Float,
+        (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
+    ) -> Unit = remember(
         contextMenu,
-        songActions,
-        playlistActions,
-    ) {
-        { song, anchorY, anchorBounds ->
-            contextMenu?.showSongMenu(
-                song = song,
-                anchorYFraction = anchorY,
-                anchorBoundsInRoot = anchorBounds,
-                onPlayNext = songActions::playNext,
-                onPlayLater = songActions::playLater,
-                showQueueActions = true,
-                onToggleStar = songActions::toggleStar,
-                onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                onGoToArtists = songActions::goToArtists,
-                onShowMediaInfo = songActions::showMediaInfo,
-            )
-        }
-    }
-    val openPlaylistMenu: (Playlist, Float, Rect) -> Unit = remember(
-        contextMenu,
+        colors.isDark,
+        colors.brandPrimary,
+        customArtworkState,
+        subscribePlaylistLabel,
+        unsubscribePlaylistLabel,
         onPlayPlaylistQuick,
         onShufflePlaylistQuick,
+        onPlayPlaylistNext,
+        onPlayPlaylistLater,
         onOpenPlaylist,
+        canToggleSubscribePlaylist,
+        isPlaylistSubscribed,
+        onToggleSubscribePlaylist,
     ) {
-        { playlist, anchorY, anchorBounds ->
+        { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, heroOverlay ->
+            val supportsSubscribe = canToggleSubscribePlaylist(playlist) && onToggleSubscribePlaylist != null
             contextMenu?.showPlaylistMenu(
                 playlist = playlist,
                 anchorYFraction = anchorY,
                 anchorBoundsInRoot = anchorBounds,
+                anchorId = sourceKey,
+                isDarkSurface = colors.isDark,
+                accentColor = colors.brandPrimary,
+                previewCard = AmContextMenuAlbumPreview(
+                    title = playlist.name,
+                    subtitle = previewSubtitle,
+                    coverRequest = SubsonicCoverRequest.from(playlist, coverArtTier),
+                    customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
+                    sourceArtworkBoundsInRoot = artworkBounds,
+                    sourceCornerRadiusDp = sourceCornerRadiusDp,
+                    openStartPressScale = if (heroOverlay != null) MochiPressDefaults.Scale else 1f,
+                    heroOverlayContent = heroOverlay,
+                    onPreviewClick = { _ ->
+                        onOpenPlaylist(playlist)
+                        false
+                    },
+                ),
                 onPlayNow = onPlayPlaylistQuick,
                 onShuffle = onShufflePlaylistQuick,
+                onPlayNext = onPlayPlaylistNext,
+                onPlayLater = onPlayPlaylistLater,
                 onOpenDetail = onOpenPlaylist,
+                canToggleSubscribe = supportsSubscribe,
+                isSubscribed = if (supportsSubscribe) isPlaylistSubscribed(playlist) else false,
+                subscribeLabel = subscribePlaylistLabel,
+                unsubscribeLabel = unsubscribePlaylistLabel,
+                onToggleSubscribe = onToggleSubscribePlaylist,
+            )
+        }
+    }
+    val openCarouselPlaylistMenu: (Playlist, String, String, Float, Rect, Rect) -> Unit = remember(openPlaylistMenu) {
+        { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds ->
+            openPlaylistMenu(
+                playlist,
+                sourceKey,
+                previewSubtitle,
+                anchorY,
+                anchorBounds,
+                artworkBounds,
+                CoverArtTier.GRID_400,
+                AmArtworkRadii.GridCardDp,
+                null,
             )
         }
     }
@@ -476,17 +527,37 @@ fun ListenNowScreen(
     }
 
     val favoritesTitle = stringResource(R.string.favorites_title)
+    val effectiveRecentShelfItems = remember(
+        recentRecordedItems,
+        listenNow.recentItems,
+        listenNow.recentAlbums,
+        recentHistory,
+        recentAccountPlaylists,
+    ) {
+        val combinedRecorded = when {
+            recentRecordedItems.isNotEmpty() && listenNow.recentItems.isNotEmpty() ->
+                (recentRecordedItems + listenNow.recentItems).distinctBy { it.stableKey }
+            recentRecordedItems.isNotEmpty() -> recentRecordedItems
+            else -> listenNow.recentItems
+        }
+        buildHomeRecentlyPlayedShelfItems(
+            recordedRecentItems = combinedRecorded,
+            recentAlbums = listenNow.recentAlbums,
+            recentSongs = recentHistory,
+            accountPlaylists = recentAccountPlaylists,
+        )
+    }
     val displaySections = remember(
         listenNow,
         effectiveNewest,
-        recentHistory.isNotEmpty(),
+        effectiveRecentShelfItems,
         favoritesTitle,
     ) {
         resolveListenNowDisplaySections(
             listenNow = listenNow,
             effectiveNewest = effectiveNewest,
-            hasRecentHistory = recentHistory.isNotEmpty(),
             favoritesTitle = favoritesTitle,
+            recentShelfItemsOverride = effectiveRecentShelfItems,
         )
     }
 
@@ -766,6 +837,8 @@ fun ListenNowScreen(
 
                                     is HomeShelfItem.Playlist -> {
                                         val playlist = item.playlist
+                                        val sourceKey = "listen_now_hero_playlist_${playlist.id}"
+                                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
                                         val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
                                         val onHeroClick = remember(playlist, onOpenPlaylist) {
                                             { onOpenPlaylist(playlist) }
@@ -773,9 +846,41 @@ fun ListenNowScreen(
                                         val onHeroPlay = remember(playlist, onPlayPlaylistQuick) {
                                             { onPlayPlaylistQuick(playlist) }
                                         }
-                                        val onHeroLongPress: (Float, Rect) -> Unit = remember(playlist, openPlaylistMenu) {
-                                            { anchorY, anchorBounds ->
-                                                openPlaylistMenu(playlist, anchorY, anchorBounds)
+                                        val onHeroLongPress: (Float, Rect) -> Unit = remember(
+                                            playlist,
+                                            sourceKey,
+                                            editorialOverlay,
+                                            heroBottomBlurEffect,
+                                            openPlaylistMenu,
+                                            boundsRef,
+                                        ) {
+                                            { anchorY: Float, anchorBounds: Rect ->
+                                                val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
+                                                openPlaylistMenu(
+                                                    playlist,
+                                                    sourceKey,
+                                                    editorialOverlay.subtitle,
+                                                    anchorY,
+                                                    anchorBounds,
+                                                    artworkBounds,
+                                                    CoverArtTier.DETAIL_640,
+                                                    AmArtworkRadii.HeroCardDp,
+                                                ) { painter, _, _ ->
+                                                    if (painter != null && heroBottomBlurEffect != null) {
+                                                        HeroAlbumCardBottomBlurBackdrop(
+                                                            painter = painter,
+                                                            blurEffect = heroBottomBlurEffect,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                    }
+                                                    HeroAlbumCardEditorialOverlay(
+                                                        overlay = editorialOverlay,
+                                                        onPlayClick = null,
+                                                        hasBlurBackdrop = heroBottomBlurEffect != null && painter != null,
+                                                        playContentDescription = "播放歌单",
+                                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                                    )
+                                                }
                                             }
                                         }
                                         HeroPlaylistCard(
@@ -783,6 +888,8 @@ fun ListenNowScreen(
                                             editorialOverlay = editorialOverlay,
                                             bottomBlurEffect = heroBottomBlurEffect,
                                             placeholderIcon = hoistedMusicalNotes,
+                                            sourceKey = sourceKey,
+                                            boundsRef = boundsRef,
                                             onClick = onHeroClick,
                                             onPlayClick = onHeroPlay,
                                             onLongPress = onHeroLongPress,
@@ -807,18 +914,7 @@ fun ListenNowScreen(
                                 onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
                                 onAlbumLongPress = openCarouselAlbumMenu,
                                 onOpenPlaylist = onOpenPlaylist,
-                                onPlaylistLongPress = openPlaylistMenu,
-                            )
-                        }
-                    }
-
-                    ListenNowDisplaySection.RecentSongs -> {
-                        item(key = section.key, contentType = "recent_songs_carousel") {
-                            RecentSongsCarousel(
-                                songs = recentHistory,
-                                rowState = scrollStates.recentHistory,
-                                onPlaySong = onPlaySong,
-                                onSongLongPress = openSongMenu,
+                                onPlaylistLongPress = openCarouselPlaylistMenu,
                             )
                         }
                     }
@@ -902,12 +998,11 @@ private fun ListenNowPinnedTopBar(
 
 /**
  * Ordered content carousels below "为你精选" on the Home ("主页") screen.
- * Recently Played (`RECENT_ALBUMS` or `RECENT_HISTORY` fallback) sits directly under the Hero
- * carousel, followed by Recently Added (`NEWEST`) and the remaining discovery shelves.
+ * Recently Played (`RECENT_ALBUMS`, containing strictly Albums & Playlists) sits directly under
+ * the Hero carousel, followed by Recently Added (`NEWEST`) and the remaining discovery shelves.
  */
 internal enum class ListenNowSection {
     RECENT_ALBUMS,
-    RECENT_HISTORY,
     NEWEST,
     FREQUENT,
     STARRED,
@@ -915,17 +1010,13 @@ internal enum class ListenNowSection {
 }
 
 internal fun resolveListenNowSectionOrder(
-    hasRecentAlbums: Boolean,
-    hasRecentHistory: Boolean,
+    hasRecentItems: Boolean,
     hasNewestAlbums: Boolean,
     hasFrequentAlbums: Boolean,
     hasStarredAlbums: Boolean,
     hasRandomAlbums: Boolean,
 ): List<ListenNowSection> = buildList(capacity = 5) {
-    when {
-        hasRecentAlbums -> add(ListenNowSection.RECENT_ALBUMS)
-        hasRecentHistory -> add(ListenNowSection.RECENT_HISTORY)
-    }
+    if (hasRecentItems) add(ListenNowSection.RECENT_ALBUMS)
     if (hasNewestAlbums) add(ListenNowSection.NEWEST)
     if (hasFrequentAlbums) add(ListenNowSection.FREQUENT)
     if (hasStarredAlbums) add(ListenNowSection.STARRED)
@@ -1270,6 +1361,8 @@ private fun HeroPlaylistCard(
     editorialOverlay: AlbumZoomEditorialOverlay,
     bottomBlurEffect: RenderEffect?,
     placeholderIcon: ImageVector,
+    sourceKey: String,
+    boundsRef: AlbumTileBoundsRef,
     onClick: () -> Unit,
     onPlayClick: () -> Unit,
     onLongPress: (Float, Rect) -> Unit,
@@ -1338,8 +1431,10 @@ private fun HeroPlaylistCard(
             .width(HERO_CARD_WIDTH_DP.dp)
             .height(HERO_CARD_HEIGHT_DP.dp)
             .testTag("hero_playlist_${playlist.id}")
+            .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
             .amContextMenuAnchorTrigger(
                 onTap = onClick,
+                anchorId = sourceKey,
                 onOpenMenu = onLongPress,
             )
             .weiloCardPressFeedback(shape = HeroCardShape, follow = 0.dp)
@@ -1562,11 +1657,13 @@ internal fun HeroAlbumCardEditorialOverlay(
                     .weight(1f)
                     .semantics(mergeDescendants = true) {},
             ) {
-                BasicText(
-                    text = overlay.genreLabel,
-                    style = genreStyle,
-                )
-                Spacer(modifier = Modifier.height(2.dp))
+                if (overlay.genreLabel.isNotBlank()) {
+                    BasicText(
+                        text = overlay.genreLabel,
+                        style = genreStyle,
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                }
                 BasicText(
                     text = overlay.title,
                     style = titleStyle,
@@ -1758,7 +1855,7 @@ private fun HomeShelfHorizontalCarousel(
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
     onAlbumLongPress: (Album, Float, Rect, Rect, (Rect) -> Boolean) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
-    onPlaylistLongPress: (Playlist, Float, Rect) -> Unit,
+    onPlaylistLongPress: (Playlist, String, String, Float, Rect, Rect) -> Unit,
 ) {
     val colors = AmTheme.colors
     val typography = AmTheme.typography
@@ -1918,24 +2015,40 @@ private fun HomeShelfHorizontalCarousel(
 
                     is HomeShelfItem.Playlist -> {
                         val playlist = item.playlist
-                        val cardTag = remember(section.testTagPrefix, playlist.id) {
+                        val sourceKey = remember(section.testTagPrefix, playlist.id) {
                             "${section.testTagPrefix}playlist_${playlist.id}"
                         }
+                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
                         val onTapPlaylist = remember(playlist, onOpenPlaylist) {
                             { onOpenPlaylist(playlist) }
                         }
-                        val onOpenPlaylistCardMenu = remember(playlist, onPlaylistLongPress) {
+                        val onOpenPlaylistCardMenu = remember(playlist, sourceKey, item.subtitle, onPlaylistLongPress, boundsRef) {
                             { anchorY: Float, anchorBounds: Rect ->
-                                onPlaylistLongPress(playlist, anchorY, anchorBounds)
+                                val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
+                                    ?: Rect(
+                                        anchorBounds.left,
+                                        anchorBounds.top,
+                                        anchorBounds.right,
+                                        anchorBounds.top + anchorBounds.width,
+                                    )
+                                onPlaylistLongPress(
+                                    playlist,
+                                    sourceKey,
+                                    item.subtitle,
+                                    anchorY,
+                                    anchorBounds,
+                                    artworkBounds,
+                                )
                             }
                         }
                         Column(
                             modifier = Modifier
                                 .width(cardMetrics.coverSize)
                                 .height(cardMetrics.rowHeight)
-                                .testTag(cardTag)
+                                .testTag(sourceKey)
                                 .amContextMenuAnchorTrigger(
                                     onTap = onTapPlaylist,
+                                    anchorId = sourceKey,
                                     mergeDescendants = true,
                                     onOpenMenu = onOpenPlaylistCardMenu,
                                 ),
@@ -1948,6 +2061,7 @@ private fun HomeShelfHorizontalCarousel(
                                 shape = HomeArtworkCardShape,
                                 modifier = Modifier
                                     .size(cardMetrics.coverSize)
+                                    .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
                                     .weiloCardPressFeedback(shape = HomeArtworkCardShape),
                                 placeholderContent = cardPlaceholder,
                             )
@@ -1963,111 +2077,6 @@ private fun HomeShelfHorizontalCarousel(
                             )
                         }
                     }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun RecentSongsCarousel(
-    songs: ImmutableList<Song>,
-    rowState: LazyListState,
-    onPlaySong: (Song) -> Unit,
-    onSongLongPress: (Song, Float, Rect) -> Unit,
-) {
-    val colors = AmTheme.colors
-    val typography = AmTheme.typography
-    val density = LocalDensity.current
-    val sectionTitleStyle = remember(typography, colors.labelPrimary) {
-        typography.title2.copy(color = colors.labelPrimary)
-    }
-    val cardTitleStyle = remember(typography, colors.labelPrimary) {
-        HomeCarouselCardSpec.resolveTitleTextStyle(typography.subhead, colors.labelPrimary)
-    }
-    val cardArtistStyle = remember(typography, colors.labelSecondary) {
-        HomeCarouselCardSpec.resolveArtistTextStyle(typography.caption1, colors.labelSecondary)
-    }
-    val cardMetrics = remember(density, cardTitleStyle.lineHeight, cardArtistStyle.lineHeight) {
-        HomeCarouselCardSpec.computeMetrics(
-            coverSize = HomeCarouselCardSpec.RecentSongCoverSize,
-            titleLineHeight = cardTitleStyle.lineHeight,
-            artistLineHeight = cardArtistStyle.lineHeight,
-            density = density,
-        )
-    }
-    val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
-    val cardPlaceholder: @Composable () -> Unit = remember(placeholderIcon, colors.labelTertiary) {
-        {
-            Image(
-                painter = rememberVectorPainter(placeholderIcon),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(colors.labelTertiary),
-                modifier = Modifier
-                    .size(24.dp)
-                    .clearAndSetSemantics {},
-            )
-        }
-    }
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BasicText(
-            text = "最近播放",
-            style = sectionTitleStyle,
-            modifier = Modifier.padding(horizontal = 20.dp),
-        )
-        val uniqueRecentSongs = remember(songs) { songs.distinctBy { it.id }.take(12) }
-        val rowOverscroll = rememberMochiOverscrollEffect()
-        LazyRow(
-            state = rowState,
-            overscrollEffect = rowOverscroll,
-            modifier = Modifier
-                .height(cardMetrics.rowHeight)
-                .mochiContainedScroll(rowOverscroll),
-            contentPadding = PaddingValues(horizontal = 20.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            items(
-                items = uniqueRecentSongs,
-                key = { "hist_${it.id}" },
-                contentType = { "recent_song_card" },
-            ) { song ->
-                val onTapSong = remember(song, onPlaySong) { { onPlaySong(song) } }
-                val onOpenSongMenu = remember(song, onSongLongPress) {
-                    { anchorY: Float, anchorBounds: Rect -> onSongLongPress(song, anchorY, anchorBounds) }
-                }
-                Column(
-                    modifier = Modifier
-                        .width(cardMetrics.coverSize)
-                        .height(cardMetrics.rowHeight)
-                        .amContextMenuAnchorTrigger(
-                            onTap = onTapSong,
-                            mergeDescendants = true,
-                            onOpenMenu = onOpenSongMenu,
-                        ),
-                    verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
-                ) {
-                    val songCoverRequest = remember(song) {
-                        SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240)
-                    }
-                    AmCoverArtwork(
-                        request = songCoverRequest,
-                        contentDescription = null,
-                        shape = HomeArtworkCardShape,
-                        modifier = Modifier
-                            .size(cardMetrics.coverSize)
-                            .weiloCardPressFeedback(shape = HomeArtworkCardShape),
-                        placeholderContent = cardPlaceholder,
-                    )
-                    HomeCarouselSingleLineText(
-                        text = song.title,
-                        style = cardTitleStyle,
-                        slotHeight = cardMetrics.titleSlotHeight,
-                    )
-                    HomeCarouselSingleLineText(
-                        text = song.displayArtist,
-                        style = cardArtistStyle,
-                        slotHeight = cardMetrics.artistSlotHeight,
-                    )
                 }
             }
         }

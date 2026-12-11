@@ -244,9 +244,15 @@ internal class DefaultPlaybackController(
 
     override fun getStreamCacheUsedBytes(): Long = playbackEngine.getStreamCacheUsedBytes()
 
+    override fun getStreamCacheUsageByServer(): Map<ServerId, Long> =
+        playbackEngine.getStreamCacheUsageByServer()
+
     override fun getOfflineDownloadsUsedBytes(): Long = playbackEngine.getOfflineDownloadsUsedBytes()
 
     override fun clearStreamCache() = playbackEngine.clearStreamCache()
+
+    override suspend fun clearStreamCacheForServer(serverId: ServerId): Long =
+        playbackEngine.clearStreamCacheForServer(serverId)
 
     override fun updateStreamCacheQuotaMb(limitMb: Int) =
         playbackEngine.updateStreamCacheQuotaMb(limitMb)

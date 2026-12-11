@@ -86,6 +86,7 @@ data class AmContextMenuAlbumPreview(
     val style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE,
     val artworkAspectRatio: Float = 1f,
     val openStartPressScale: Float = 1f,
+    val customCoverFilePath: String? = null,
     val heroOverlayContent: (
         @Composable BoxScope.(
             painter: Painter?,

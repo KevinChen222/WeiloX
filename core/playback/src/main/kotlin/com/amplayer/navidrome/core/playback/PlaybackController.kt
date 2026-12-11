@@ -177,7 +177,11 @@ interface PlaybackDownloadController {
 interface PlaybackCacheController {
     fun getStreamCacheUsedBytes(): Long
 
+    fun getStreamCacheUsageByServer(): Map<ServerId, Long> = emptyMap()
+
     fun clearStreamCache()
+
+    suspend fun clearStreamCacheForServer(serverId: ServerId): Long = 0L
 
     fun updateStreamCacheQuotaMb(limitMb: Int)
 }

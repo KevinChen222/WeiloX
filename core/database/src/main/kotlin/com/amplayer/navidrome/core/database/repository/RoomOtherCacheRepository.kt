@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.database.entity.CacheFreshnessLedgerEntity
 import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
+import com.amplayer.navidrome.core.model.LOCAL_SERVER_ID_PREFIX
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
@@ -51,6 +52,7 @@ class RoomOtherCacheRepository internal constructor(
     // Single-flight coalescing so concurrent callers share one estimation query instead of
     // piling up on SQLiteConnectionPool; maintenanceLock serializes clear/evict mutations.
     private val estimateCoalescer = FreshRequestCache<String, DatabaseOtherCacheBytes>(ttlMs = 0L)
+    private val estimateByServerCoalescer = FreshRequestCache<String, Map<String, Long>>(ttlMs = 0L)
     private val maintenanceLock = Mutex()
 
     override fun currentGeneration(): Long = _clearGeneration.value
@@ -195,6 +197,11 @@ class RoomOtherCacheRepository internal constructor(
         }
     }
 
+    override suspend fun estimateDatabaseOtherCacheBytesByServer(): Map<String, Long> =
+        estimateByServerCoalescer.load(ALL_SERVERS_ESTIMATE_KEY, force = true) {
+            estimateBytesByServerInternal()
+        }
+
     override suspend fun estimateLibraryIndexBytes(
         serverId: ServerId?,
     ): Long {
@@ -223,6 +230,7 @@ class RoomOtherCacheRepository internal constructor(
                 freedBytes = (before.totalBytes - after.totalBytes).coerceAtLeast(0L)
             }
             estimateCoalescer.invalidateAll()
+            estimateByServerCoalescer.invalidateAll()
             freedBytes
         }
     }
@@ -240,6 +248,7 @@ class RoomOtherCacheRepository internal constructor(
             freedBytes = (before.totalBytes - after.totalBytes).coerceAtLeast(0L)
         }
         estimateCoalescer.invalidateAll()
+        estimateByServerCoalescer.invalidateAll()
         freedBytes
     }
 
@@ -334,6 +343,23 @@ class RoomOtherCacheRepository internal constructor(
             lyricsBytes = lyricsBytes,
             probeBytes = probeBytes,
         )
+    }
+
+    private suspend fun estimateBytesByServerInternal(): Map<String, Long> {
+        val totals = LinkedHashMap<String, Long>()
+        fun accumulate(rows: List<com.amplayer.navidrome.core.database.dao.ServerCacheBytesRow>) {
+            for (row in rows) {
+                val sid = row.serverId
+                if (sid.isBlank() || sid.startsWith(LOCAL_SERVER_ID_PREFIX)) continue
+                val bytes = row.totalBytes.coerceAtLeast(0L)
+                if (bytes <= 0L) continue
+                totals[sid] = (totals[sid] ?: 0L) + bytes
+            }
+        }
+        accumulate(ledgerDao.estimateRemoteMetadataLedgerBytesByServer())
+        accumulate(ledgerDao.estimateRemoteLyricsBytesByServer())
+        accumulate(probeDao.estimateRemoteBytesByServer())
+        return totals
     }
 
     private suspend fun estimateMetadataBytesInternal(serverId: String?): Long =

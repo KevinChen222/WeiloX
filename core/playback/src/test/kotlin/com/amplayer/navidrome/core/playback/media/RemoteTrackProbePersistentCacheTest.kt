@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback.media
 import com.amplayer.navidrome.core.database.DatabaseOtherCacheBytes
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
+import com.amplayer.navidrome.core.database.dao.ServerCacheBytesRow
 import com.amplayer.navidrome.core.database.entity.RemoteTrackProbeEntity
 import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
@@ -275,6 +276,12 @@ class RemoteTrackProbePersistentCacheTest {
         override suspend fun estimateRemoteBytes(serverId: String?): Long =
             store.values.filter { !it.serverId.startsWith("local:") && (serverId == null || it.serverId == serverId) }
                 .sumOf { it.approxBytes }
+
+        override suspend fun estimateRemoteBytesByServer(): List<ServerCacheBytesRow> =
+            store.values
+                .filter { !it.serverId.startsWith("local:") }
+                .groupBy { it.serverId }
+                .map { (serverId, rows) -> ServerCacheBytesRow(serverId, rows.sumOf { it.approxBytes }) }
     }
 
     private class FakeOtherCacheRepository : OtherCacheRepository {

@@ -3,19 +3,20 @@ package com.amplayer.navidrome.ui
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -25,7 +26,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -36,7 +36,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicato
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
-import ui.feice.mochi.basic.MochiButtonStyle
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -48,10 +47,17 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.subsonic.ServerDraft
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.server.ServerEndpointDraft
 import com.amplayer.navidrome.ui.server.ServerEndpointDraftLogic
 import com.amplayer.navidrome.ui.server.ServerEndpointsEditorSection
 import com.amplayer.navidrome.ui.server.ServerStatusAndRoutingCard
+import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
+import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
+import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 @Composable
 internal fun AddServerScreen(
@@ -80,6 +86,11 @@ internal fun AddServerScreen(
     val colors = AmTheme.colors
     val focus = LocalFocusManager.current
     val backdrop = rememberLiquidBackdrop()
+    val topBarBackdrop = rememberLiquidBackdrop()
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
     val busy = formState.isSubmitting
     val enabled = ServerFormContract.isFormEnabled(formState)
     val errorVisibility = rememberServerFormErrorVisibility(formState.errorMessage, busy)
@@ -279,32 +290,31 @@ internal fun AddServerScreen(
             }
         },
     ) { confirmationVisible ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .liquidGlassSource(backdrop, enabled = confirmationVisible)
                 .background(colors.bgGroupedPrimary)
-                .statusBarsPadding()
-                .navigationBarsPadding()
                 .testTag("add_server_screen"),
         ) {
-            ServerPageTopBar(
-                title = stringResource(if (server == null) R.string.server_settings_add else R.string.server_settings_edit),
-                onBack = { focus.clearFocus(); onBack() },
-                backTag = "add_server_back_button",
-                backEnabled = !busy,
-            )
-            HorizontalDivider(thickness = 0.5.dp, color = colors.separatorHairline)
-
             Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
+                    .fillMaxSize()
+                    .liquidGlassSource(
+                        backdrop = topBarBackdrop,
+                        enabled = true,
+                        freezeRecording = { isNavTransitioning || confirmationVisible },
+                    )
                     .imePadding()
                     .verticalScroll(rememberScrollState())
                     .testTag("add_server_form_scroll")
-                    .padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .padding(
+                        start = SettingsSubPageMetrics.HorizontalPadding,
+                        end = SettingsSubPageMetrics.HorizontalPadding,
+                        top = topContentClearance,
+                        bottom = navBottom + SettingsSubPageMetrics.BottomClearanceExtra,
+                    ),
+                verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
             ) {
                 // 1. Top Status & Routing Panel (editing existing server)
                 if (server != null) {
@@ -619,51 +629,66 @@ internal fun AddServerScreen(
 
                 // 7. Bottom Safe Danger Zone (existing server only)
                 if (server != null) {
-                    Column(
+                    val dangerShape = remember { MochiRoundedRectangle(26.dp) }
+                    WeiloMochiListCard(
+                        showDividers = false,
+                        animateHeight = false,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(ServerFormCardShape)
-                            .background(colors.surfaceCard, ServerFormCardShape)
-                            .border(0.75.dp, colors.destructive.copy(alpha = 0.28f), ServerFormCardShape)
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                            .border(0.75.dp, colors.destructive.copy(alpha = 0.28f), dangerShape),
                     ) {
-                        Text(
-                            text = stringResource(R.string.server_settings_danger_zone_title),
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = colors.destructive,
-                        )
-                        Text(
-                            text = stringResource(R.string.server_settings_danger_zone_desc),
-                            style = AmTheme.typography.caption1,
-                            color = colors.labelSecondary,
-                        )
-                        WeiloMochiButton(
-                            onClick = {
-                                focus.clearFocus()
-                                if (onRequestServerRemoval != null) {
-                                    onRequestServerRemoval(server.id)
-                                } else {
-                                    pendingServerRemoval = true
-                                }
-                            },
-                            enabled = enabled,
-                            style = MochiButtonStyle.Text,
-                            destructive = true,
-                            yieldToScroll = true,
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("server_edit_delete_button"),
+                                .padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
-                                text = stringResource(R.string.server_settings_remove_server),
+                                text = stringResource(R.string.server_settings_danger_zone_title),
                                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                                color = if (enabled) colors.destructive else colors.destructive.copy(alpha = 0.45f),
+                                color = colors.destructive,
                             )
+                            Text(
+                                text = stringResource(R.string.server_settings_danger_zone_desc),
+                                style = AmTheme.typography.caption1,
+                                color = colors.labelSecondary,
+                            )
+                            WeiloMochiButton(
+                                onClick = {
+                                    focus.clearFocus()
+                                    if (onRequestServerRemoval != null) {
+                                        onRequestServerRemoval(server.id)
+                                    } else {
+                                        pendingServerRemoval = true
+                                    }
+                                },
+                                enabled = enabled,
+                                style = MochiButtonStyle.Text,
+                                destructive = true,
+                                yieldToScroll = true,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("server_edit_delete_button"),
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.server_settings_remove_server),
+                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                    color = if (enabled) colors.destructive else colors.destructive.copy(alpha = 0.45f),
+                                )
+                            }
                         }
                     }
                 }
             }
+
+            SettingsSubPageFloatingHeader(
+                title = stringResource(if (server == null) R.string.server_settings_add else R.string.server_settings_edit),
+                onBack = { focus.clearFocus(); onBack() },
+                backTestTag = "add_server_back_button",
+                backEnabled = !busy,
+                topBarBackdrop = topBarBackdrop,
+                canSampleBackdrop = { !isNavTransitioning && !confirmationVisible },
+            )
         }
     }
 }

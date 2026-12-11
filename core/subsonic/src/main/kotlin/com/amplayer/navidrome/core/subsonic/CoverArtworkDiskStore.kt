@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.OtherCacheQuotaAllocation
+import com.amplayer.navidrome.core.model.ServerId
 import java.io.File
 import java.io.IOException
 import java.nio.file.Files
@@ -68,6 +69,11 @@ internal data class ArtworkValidationMeta(
     val lastModified: String? = null,
 )
 
+private data class DiskMetaRecord(
+    val validation: ArtworkValidationMeta,
+    val serverId: String? = null,
+)
+
 internal class CoverArtworkDiskStore(
     private val directory: File,
     private val maxBytes: () -> Long,
@@ -78,13 +84,14 @@ internal class CoverArtworkDiskStore(
     fun read(key: CoverArtworkKey): ByteArray? = readEntry(key)?.bytes
 
     @Synchronized
-    fun readEntry(key: CoverArtworkKey): StoredArtwork? = readEntryFile(fileFor(key))
+    fun readEntry(key: CoverArtworkKey): StoredArtwork? =
+        readEntryFile(fileFor(key), fallbackServerId = key.serverId.value)
 
     @Synchronized
     fun readMeta(key: CoverArtworkKey): ArtworkValidationMeta? {
         val file = fileFor(key)
         if (!hasArtwork(file)) return null
-        return readMetaFile(metaFileFor(file))
+        return readMetaRecord(metaFileFor(file))?.validation
             ?: ArtworkValidationMeta(validatedAtEpochMs = file.lastModified().coerceAtLeast(0L))
     }
 
@@ -97,7 +104,7 @@ internal class CoverArtworkDiskStore(
         val indexFile = indexFileFor(album)
         val entry = loadIndex(indexFile) ?: return null
         if (entry.sizePx < minSizePx) return null
-        val stored = readEntryFile(directory.resolve(entry.artworkFile)) ?: run {
+        val stored = readEntryFile(directory.resolve(entry.artworkFile), fallbackServerId = album.serverId.value) ?: run {
             delete(indexFile)
             return null
         }
@@ -145,7 +152,7 @@ internal class CoverArtworkDiskStore(
         }
     }
 
-    private fun readEntryFile(file: File): StoredArtwork? {
+    private fun readEntryFile(file: File, fallbackServerId: String? = null): StoredArtwork? {
         if (!file.isFile) {
             metaFileFor(file).delete()
             return null
@@ -157,15 +164,23 @@ internal class CoverArtworkDiskStore(
         return try {
             val bytes = file.readBytes().takeIf { it.isNotEmpty() } ?: return null
             val metaFile = metaFileFor(file)
-            val existingMeta = readMetaFile(metaFile)
-            val meta = if (existingMeta != null) {
-                existingMeta
+            val existingRecord = readMetaRecord(metaFile)
+            val sanitizedFallbackServer = sanitizeMetaHeader(fallbackServerId)
+            val meta = if (existingRecord != null) {
+                if (existingRecord.serverId == null && sanitizedFallbackServer != null) {
+                    try {
+                        writeMetaRecord(metaFile, existingRecord.copy(serverId = sanitizedFallbackServer))
+                    } catch (_: IOException) {
+                        // Keep serving bytes if serverId metadata backfill fails.
+                    }
+                }
+                existingRecord.validation
             } else {
                 val legacyValidatedAt = file.lastModified().coerceAtLeast(0L)
                 ArtworkValidationMeta(validatedAtEpochMs = legacyValidatedAt).also { fallback ->
                     if (legacyValidatedAt > 0L) {
                         try {
-                            writeMetaFile(metaFile, fallback)
+                            writeMetaRecord(metaFile, DiskMetaRecord(fallback, sanitizedFallbackServer))
                         } catch (_: IOException) {
                             // Legacy file without .meta still serves bytes if backfill fails.
                         }
@@ -200,13 +215,16 @@ internal class CoverArtworkDiskStore(
         if (bytes.size !in 1..maxArtworkBytes(file) || bytes.size.toLong() > limit) return
         if (!directory.isDirectory && !directory.mkdirs()) return
         if (writeAtomically(file, bytes)) {
-            val meta = ArtworkValidationMeta(
-                validatedAtEpochMs = validatedAtEpochMs,
-                etag = sanitizeMetaHeader(etag),
-                lastModified = sanitizeMetaHeader(lastModified),
+            val record = DiskMetaRecord(
+                validation = ArtworkValidationMeta(
+                    validatedAtEpochMs = validatedAtEpochMs,
+                    etag = sanitizeMetaHeader(etag),
+                    lastModified = sanitizeMetaHeader(lastModified),
+                ),
+                serverId = sanitizeMetaHeader(key.serverId.value),
             )
             try {
-                writeMetaFile(metaFileFor(file), meta)
+                writeMetaRecord(metaFileFor(file), record)
             } catch (_: IOException) {
                 // Keep artwork payload even if companion metadata write fails.
             }
@@ -222,7 +240,13 @@ internal class CoverArtworkDiskStore(
         validatedAt: Long,
         etag: String? = null,
         lastModified: String? = null,
-    ): Boolean = refreshValidationForFile(fileFor(key), validatedAt, etag, lastModified)
+    ): Boolean = refreshValidationForFile(
+        file = fileFor(key),
+        validatedAt = validatedAt,
+        etag = etag,
+        lastModified = lastModified,
+        fallbackServerId = key.serverId.value,
+    )
 
     @Synchronized
     internal fun refreshValidationByFileName(
@@ -230,9 +254,16 @@ internal class CoverArtworkDiskStore(
         validatedAt: Long,
         etag: String? = null,
         lastModified: String? = null,
+        fallbackServerId: String? = null,
     ): Boolean {
         if (!artworkFilename.matches(artworkFileName)) return false
-        return refreshValidationForFile(directory.resolve(artworkFileName), validatedAt, etag, lastModified)
+        return refreshValidationForFile(
+            file = directory.resolve(artworkFileName),
+            validatedAt = validatedAt,
+            etag = etag,
+            lastModified = lastModified,
+            fallbackServerId = fallbackServerId,
+        )
     }
 
     private fun refreshValidationForFile(
@@ -240,20 +271,24 @@ internal class CoverArtworkDiskStore(
         validatedAt: Long,
         etag: String?,
         lastModified: String?,
+        fallbackServerId: String? = null,
     ): Boolean {
         if (!hasArtwork(file)) {
             deleteArtworkAndMeta(file)
             return false
         }
         val metaFile = metaFileFor(file)
-        val existing = readMetaFile(metaFile)
-        val resolved = ArtworkValidationMeta(
-            validatedAtEpochMs = validatedAt,
-            etag = sanitizeMetaHeader(etag) ?: existing?.etag,
-            lastModified = sanitizeMetaHeader(lastModified) ?: existing?.lastModified,
+        val existing = readMetaRecord(metaFile)
+        val resolved = DiskMetaRecord(
+            validation = ArtworkValidationMeta(
+                validatedAtEpochMs = validatedAt,
+                etag = sanitizeMetaHeader(etag) ?: existing?.validation?.etag,
+                lastModified = sanitizeMetaHeader(lastModified) ?: existing?.validation?.lastModified,
+            ),
+            serverId = existing?.serverId ?: sanitizeMetaHeader(fallbackServerId),
         )
         return try {
-            writeMetaFile(metaFile, resolved)
+            writeMetaRecord(metaFile, resolved)
         } catch (_: IOException) {
             false
         }
@@ -316,17 +351,20 @@ internal class CoverArtworkDiskStore(
         if (albumIndex.size > MAX_MEMORY_ALBUM_ENTRIES) albumIndex.remove(albumIndex.keys.first())
     }
 
-    private fun readMetaFile(metaFile: File): ArtworkValidationMeta? {
+    private fun readMetaRecord(metaFile: File): DiskMetaRecord? {
         if (!metaFile.isFile) return null
-        val meta = try {
+        val record = try {
             if (metaFile.length() in 1L..MAX_META_ENTRY_BYTES) {
                 val lines = metaFile.readText().split('\n')
                 val validatedAt = lines.getOrNull(0)?.trim()?.toLongOrNull()
                 if (validatedAt != null && validatedAt > 0L) {
-                    ArtworkValidationMeta(
-                        validatedAtEpochMs = validatedAt,
-                        etag = sanitizeMetaHeader(lines.getOrNull(1)),
-                        lastModified = sanitizeMetaHeader(lines.getOrNull(2)),
+                    DiskMetaRecord(
+                        validation = ArtworkValidationMeta(
+                            validatedAtEpochMs = validatedAt,
+                            etag = sanitizeMetaHeader(lines.getOrNull(1)),
+                            lastModified = sanitizeMetaHeader(lines.getOrNull(2)),
+                        ),
+                        serverId = sanitizeMetaHeader(lines.getOrNull(3)),
                     )
                 } else {
                     null
@@ -337,18 +375,20 @@ internal class CoverArtworkDiskStore(
         } catch (_: IOException) {
             null
         }
-        if (meta == null) metaFile.delete()
-        return meta
+        if (record == null) metaFile.delete()
+        return record
     }
 
-    private fun writeMetaFile(metaFile: File, meta: ArtworkValidationMeta): Boolean {
+    private fun writeMetaRecord(metaFile: File, record: DiskMetaRecord): Boolean {
         if (!directory.isDirectory && !directory.mkdirs()) return false
         val payload = buildString {
-            append(meta.validatedAtEpochMs)
+            append(record.validation.validatedAtEpochMs)
             append('\n')
-            append(meta.etag.orEmpty())
+            append(record.validation.etag.orEmpty())
             append('\n')
-            append(meta.lastModified.orEmpty())
+            append(record.validation.lastModified.orEmpty())
+            append('\n')
+            append(record.serverId.orEmpty())
         }
         return writeAtomically(metaFile, payload.encodeToByteArray())
     }
@@ -370,6 +410,111 @@ internal class CoverArtworkDiskStore(
     }
 
     fun usedBytes(): Long = directory.listFiles()?.sumOf { if (it.isFile) it.length() else 0L } ?: 0L
+
+    /**
+     * Scans companion `.meta` files and `.album` index files to compute disk usage grouped by
+     * owning [ServerId]. Legacy pre-v2.0.31 files lacking a recorded `serverId` are excluded until
+     * read/backfilled so they are never misattributed to an unrelated source.
+     */
+    @Synchronized
+    fun usageByServer(): Map<ServerId, Long> {
+        val allFiles = directory.listFiles()?.filter { it.isFile }.orEmpty()
+        if (allFiles.isEmpty()) return emptyMap()
+
+        val artworkOwnerByName = HashMap<String, ServerId>()
+        val totals = LinkedHashMap<ServerId, Long>()
+
+        for (file in allFiles) {
+            if (!isArtworkFileName(file.name)) continue
+            val metaFile = metaFileFor(file)
+            val ownerRaw = readMetaRecord(metaFile)?.serverId ?: continue
+            val owner = ServerId(ownerRaw)
+            artworkOwnerByName[file.name] = owner
+            val bytes = file.length() + (if (metaFile.isFile) metaFile.length() else 0L)
+            if (bytes > 0L) {
+                totals[owner] = (totals[owner] ?: 0L) + bytes
+            }
+        }
+
+        for (file in allFiles) {
+            if (!file.name.endsWith(ALBUM_SUFFIX) || file.name.endsWith(ALIAS_ALBUM_SUFFIX)) continue
+            val entry = loadIndex(file) ?: continue
+            val owner = artworkOwnerByName[entry.artworkFile] ?: continue
+            val bytes = file.length()
+            if (bytes > 0L) {
+                totals[owner] = (totals[owner] ?: 0L) + bytes
+            }
+        }
+
+        return totals.filterValues { it > 0L }
+    }
+
+    /**
+     * Removes only cached artwork, companion `.meta`, `.album`, and `.alias.album` files owned by
+     * [serverId], leaving all other sources untouched. Returns total freed bytes.
+     */
+    @Synchronized
+    fun clearForServer(serverId: ServerId): Long {
+        val allFiles = directory.listFiles()?.filter { it.isFile }.orEmpty()
+        if (allFiles.isEmpty()) return 0L
+
+        val target = serverId.value
+        var freedBytes = 0L
+        val deletedArtworkNames = HashSet<String>()
+
+        for (file in allFiles) {
+            if (!isArtworkFileName(file.name)) continue
+            val metaFile = metaFileFor(file)
+            val owner = readMetaRecord(metaFile)?.serverId ?: continue
+            if (owner != target) continue
+
+            val artworkLen = file.length()
+            if (delete(file)) {
+                freedBytes += artworkLen
+                deletedArtworkNames.add(file.name)
+            }
+            if (metaFile.isFile) {
+                val metaLen = metaFile.length()
+                if (metaFile.delete()) {
+                    freedBytes += metaLen
+                }
+            }
+        }
+
+        if (deletedArtworkNames.isEmpty()) return freedBytes
+
+        val deletedAlbumHashes = HashSet<String>()
+        for (file in allFiles) {
+            if (!file.name.endsWith(ALBUM_SUFFIX) || file.name.endsWith(ALIAS_ALBUM_SUFFIX)) continue
+            val entry = loadIndex(file) ?: continue
+            if (entry.artworkFile in deletedArtworkNames) {
+                val len = file.length()
+                if (delete(file)) {
+                    freedBytes += len
+                    deletedAlbumHashes.add(file.name.removeSuffix(ALBUM_SUFFIX))
+                }
+            }
+        }
+
+        if (deletedAlbumHashes.isNotEmpty()) {
+            for (file in allFiles) {
+                if (!file.name.endsWith(ALIAS_ALBUM_SUFFIX)) continue
+                val targetHash = try {
+                    if (file.length() in 1L..64L) file.readText() else null
+                } catch (_: IOException) {
+                    null
+                }
+                if (targetHash != null && targetHash in deletedAlbumHashes) {
+                    val len = file.length()
+                    if (delete(file)) {
+                        freedBytes += len
+                    }
+                }
+            }
+        }
+
+        return freedBytes
+    }
 
     @Synchronized
     fun trim(limitBytes: Long) {
@@ -437,10 +582,13 @@ internal class CoverArtworkDiskStore(
         return file.delete()
     }
 
+    private fun isArtworkFileName(name: String): Boolean =
+        artworkFilename.matches(name.removePrefix(ORIGINAL_PREFIX))
+
     private fun fileFor(key: CoverArtworkKey): File {
         val server = key.serverId.value
         // Album indexes accept bare hashes only. Keep the legacy thumbnail hashes unchanged.
-        val identity = "${server.length}:$server:${key.coverArtId}:${key.sizePx ?: "original"}"
+        val identity = "${server.length}:$server:${key.canonicalCoverArtId}:${key.sizePx ?: "original"}"
         val prefix = if (key.isOriginal) ORIGINAL_PREFIX else ""
         return directory.resolve(prefix + coverArtworkHash(identity))
     }
@@ -494,6 +642,7 @@ internal class CoverArtworkDiskStore(
         private const val MAX_META_HEADER_CHARS = 512
         private const val ORIGINAL_PREFIX = "original-"
         private const val ALBUM_SUFFIX = ".album"
+        private const val ALIAS_ALBUM_SUFFIX = ".alias.album"
         internal const val META_SUFFIX = ".meta"
         private const val AMBIGUOUS_ALIAS = "!"
         private val artworkFilename = Regex("[0-9a-f]{64}")

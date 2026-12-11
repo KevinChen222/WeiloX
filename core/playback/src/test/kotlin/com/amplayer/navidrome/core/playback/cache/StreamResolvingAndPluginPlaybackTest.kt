@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.cache
 
+import android.net.TestStringUri
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
@@ -72,12 +73,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
 import java.util.NavigableSet
 import java.util.TreeSet
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -412,54 +415,313 @@ class StreamResolvingAndPluginPlaybackTest {
         assertEquals(AudioRouteTarget.DIRECT_NETWORK, unified.resolvePlan(PlaybackStreamUri.encode(reqNoCap)).target)
         assertEquals(0, resolveCalls.get())
 
-        // 2. Source allows stream cache, but resolved stream returns NO_STORE -> bypasses SimpleCache!
+        // 1b. Source is DELEGATED_DRM -> DIRECT_NETWORK without invoking resolver!
+        capabilities = SourceCapabilities.DELEGATED_DRM_DEFAULT
+        assertEquals(AudioRouteTarget.DIRECT_NETWORK, unified.resolvePlan(PlaybackStreamUri.encode(reqNoCap)).target)
+        assertEquals(0, resolveCalls.get())
+
+        // 2. Source allows stream cache, ephemeral URL cachePolicy is NO_STORE, audioByteCachePolicy is ALLOW ->
+        //    decoupled! Non-preview track caches cleanly in SimpleCache!
         capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsStreamCache = true)
-        val reqNoStore = PlaybackStreamRequest(pluginServerId, "t-nostore", qualityTier = AudioQualityTier.HIGH)
+        val reqEphemeralUrlAllowBytes = PlaybackStreamRequest(pluginServerId, "t-ephemeral-url", qualityTier = AudioQualityTier.HIGH)
+        currentMedia = ResolvedStreamMedia(
+            uri = "https://cdn.example.test/ephemeral.mp3",
+            cachePolicy = StreamCachePolicy.NO_STORE,
+            audioByteCachePolicy = StreamCachePolicy.ALLOW,
+            isPreview = false,
+        )
+        assertEquals(
+            AudioRouteTarget.STREAM_CACHE_WITH_NETWORK,
+            unified.resolveEffectivePlan(PlaybackStreamUri.encode(reqEphemeralUrlAllowBytes)).target,
+        )
+        assertEquals(1, resolveCalls.get())
+
+        // 3. Explicit audioByteCachePolicy = NO_STORE (even with cachePolicy = ALLOW) -> bypasses SimpleCache!
+        val reqNoByteStore = PlaybackStreamRequest(pluginServerId, "t-nostore", qualityTier = AudioQualityTier.HIGH)
         currentMedia = ResolvedStreamMedia(
             uri = "https://cdn.example.test/nostore.mp3",
-            cachePolicy = StreamCachePolicy.NO_STORE,
+            cachePolicy = StreamCachePolicy.ALLOW,
+            audioByteCachePolicy = StreamCachePolicy.NO_STORE,
             isPreview = false,
         )
         assertEquals(
             AudioRouteTarget.DIRECT_NETWORK,
-            unified.resolveEffectivePlan(PlaybackStreamUri.encode(reqNoStore)).target,
+            unified.resolveEffectivePlan(PlaybackStreamUri.encode(reqNoByteStore)).target,
         )
-        assertEquals(1, resolveCalls.get())
+        assertEquals(2, resolveCalls.get())
 
-        // 3. Source allows stream cache, resolved stream returns ALLOW + isPreview = true -> bypasses SimpleCache!
+        // 4. Resolved stream isPreview = true (even with audioByteCachePolicy = ALLOW) -> bypasses SimpleCache!
         val reqPreview = PlaybackStreamRequest(pluginServerId, "t-preview", qualityTier = AudioQualityTier.HIGH)
         currentMedia = ResolvedStreamMedia(
             uri = "https://cdn.example.test/preview.mp3",
             cachePolicy = StreamCachePolicy.ALLOW,
+            audioByteCachePolicy = StreamCachePolicy.ALLOW,
             isPreview = true,
         )
         assertEquals(
             AudioRouteTarget.DIRECT_NETWORK,
             unified.resolveEffectivePlan(PlaybackStreamUri.encode(reqPreview)).target,
         )
-        assertEquals(2, resolveCalls.get())
-
-        // 4. Source allows stream cache, resolved stream returns ALLOW + isPreview = false -> uses SimpleCache!
-        val reqAllow = PlaybackStreamRequest(pluginServerId, "t-allow", qualityTier = AudioQualityTier.LOSSLESS)
-        currentMedia = ResolvedStreamMedia(
-            uri = "https://cdn.example.test/full.flac",
-            cachePolicy = StreamCachePolicy.ALLOW,
-            isPreview = false,
-        )
-        assertEquals(
-            AudioRouteTarget.STREAM_CACHE_WITH_NETWORK,
-            unified.resolveEffectivePlan(PlaybackStreamUri.encode(reqAllow)).target,
-        )
         assertEquals(3, resolveCalls.get())
 
         // 5. Already cached in SimpleCache -> skips StreamUrlResolver completely!
-        cache.cachedPrefixes[reqAllow.cacheKey] = 65_536L
+        cache.cachedPrefixes[reqEphemeralUrlAllowBytes.cacheKey] = 65_536L
         assertEquals(
             AudioRouteTarget.STREAM_CACHE_WITH_NETWORK,
-            unified.resolveEffectivePlan(PlaybackStreamUri.encode(reqAllow)).target,
+            unified.resolveEffectivePlan(PlaybackStreamUri.encode(reqEphemeralUrlAllowBytes)).target,
         )
         assertEquals(3, resolveCalls.get())
         composite.close()
+    }
+
+    @Test
+    fun crossSourceSwitch_pluginToSubsonicAndBack_hitsSimpleCacheWithZeroResolverAndZeroNetworkCalls() {
+        var now = 10_000_000L
+        val pluginResolveCalls = AtomicInteger(0)
+        val pluginUpstreamOpens = AtomicInteger(0)
+        val subsonicUpstreamOpens = AtomicInteger(0)
+        val offlineMode = AtomicBoolean(false)
+
+        val pluginA = ServerId.forPlugin("source-a")
+        val subsonicX = ServerId("srv-subsonic-x")
+        val fullTrackPayload = ByteArray(16_384) { idx -> ((idx * 31) and 0xFF).toByte() }
+        val previewPayload = ByteArray(4_096) { idx -> ((idx * 7) and 0xFF).toByte() }
+        val noStorePayload = ByteArray(4_096) { idx -> ((idx * 13) and 0xFF).toByte() }
+        val subsonicPayload = ByteArray(8_192) { idx -> ((idx * 17) and 0xFF).toByte() }
+
+        val resolver = object : StreamUrlResolver {
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia {
+                pluginResolveCalls.incrementAndGet()
+                return when (song.id) {
+                    "song-full", "song-ephemeral-expiry" -> ResolvedStreamMedia(
+                        uri = "https://cdn.example.invalid/full.flac",
+                        expiresAtMs = now + 120_000L,
+                        actualQuality = qualityTier,
+                        isPreview = false,
+                        // Ephemeral URL says no-store, audio bytes say allow!
+                        cachePolicy = StreamCachePolicy.NO_STORE,
+                        audioByteCachePolicy = StreamCachePolicy.ALLOW,
+                    )
+                    "song-preview" -> ResolvedStreamMedia(
+                        uri = "https://cdn.example.invalid/preview.mp3",
+                        expiresAtMs = now + 120_000L,
+                        actualQuality = qualityTier,
+                        isPreview = true,
+                        cachePolicy = StreamCachePolicy.ALLOW,
+                        audioByteCachePolicy = StreamCachePolicy.ALLOW,
+                    )
+                    else -> ResolvedStreamMedia(
+                        uri = "https://cdn.example.invalid/nostore.flac",
+                        expiresAtMs = now + 120_000L,
+                        actualQuality = qualityTier,
+                        isPreview = false,
+                        cachePolicy = StreamCachePolicy.ALLOW,
+                        audioByteCachePolicy = StreamCachePolicy.NO_STORE,
+                    )
+                }
+            }
+        }
+
+        val pluginUpstream = DataSource.Factory {
+            object : BaseDataSource(true) {
+                private var data: ByteArray = ByteArray(0)
+                private var offset = 0
+                private var uri: Uri? = null
+
+                override fun open(dataSpec: DataSpec): Long {
+                    pluginUpstreamOpens.incrementAndGet()
+                    uri = dataSpec.uri
+                    val url = dataSpec.uri.toString()
+                    data = when {
+                        url.contains("preview") -> previewPayload
+                        url.contains("nostore") -> noStorePayload
+                        else -> fullTrackPayload
+                    }
+                    offset = dataSpec.position.toInt().coerceIn(0, data.size)
+                    return (data.size - offset).toLong()
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (this.offset >= data.size) return C.RESULT_END_OF_INPUT
+                    val count = minOf(length, data.size - this.offset)
+                    System.arraycopy(data, this.offset, buffer, offset, count)
+                    this.offset += count
+                    return count
+                }
+
+                override fun getUri(): Uri? = uri
+                override fun close() = Unit
+            }
+        }
+
+        val subsonicUpstream = DataSource.Factory {
+            object : BaseDataSource(true) {
+                private var offset = 0
+                private var uri: Uri? = null
+
+                override fun open(dataSpec: DataSpec): Long {
+                    subsonicUpstreamOpens.incrementAndGet()
+                    uri = dataSpec.uri
+                    offset = dataSpec.position.toInt().coerceIn(0, subsonicPayload.size)
+                    return (subsonicPayload.size - offset).toLong()
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    if (this.offset >= subsonicPayload.size) return C.RESULT_END_OF_INPUT
+                    val count = minOf(length, subsonicPayload.size - this.offset)
+                    System.arraycopy(subsonicPayload, this.offset, buffer, offset, count)
+                    this.offset += count
+                    return count
+                }
+
+                override fun getUri(): Uri? = uri
+                override fun close() = Unit
+            }
+        }
+
+        val subsonicDispatcher = StandardTestDispatcher()
+        val subsonicScope = CoroutineScope(SupervisorJob() + subsonicDispatcher)
+        val subsonicRepo = FakeServerRepository(mapOf(subsonicX to "api-key-sub"))
+        val subsonicFactory = SubsonicResolvingDataSourceFactory(
+            upstreamFactory = subsonicUpstream,
+            coverArtUrlProvider = NoOpCoverArtUrlProvider,
+            serverRepository = subsonicRepo,
+            scope = subsonicScope,
+            uriParser = ::TestStringUri,
+        )
+        subsonicRepo.setServers(
+            listOf(
+                ServerConfig(
+                    id = subsonicX,
+                    name = "Subsonic X",
+                    primaryUrl = "https://subsonic.example.invalid",
+                    username = "tester",
+                    authMode = AuthMode.OPEN_SUBSONIC_API_KEY,
+                ),
+            ),
+        )
+        subsonicDispatcher.scheduler.runCurrent()
+        val composite = StreamResolvingDataSourceFactory(
+            subsonicFactory = subsonicFactory,
+            pluginUpstreamFactory = pluginUpstream,
+            streamUrlResolver = resolver,
+            sourceCapabilitiesLookup = { sid ->
+                if (sid == pluginA) SourceCapabilities.PLUGIN_DEFAULT.copy(supportsStreamCache = true) else null
+            },
+            nowMs = { now },
+            uriParser = ::TestStringUri,
+        )
+
+        val sharedCache = InMemorySimpleCache(tempFolder.newFolder("cross_source_simple_cache"))
+        val unified = UnifiedAudioDataSourceFactory(
+            simpleCache = sharedCache,
+            remoteUpstreamFactory = composite,
+            offlineFileLookup = { _, _ -> null },
+            isOfflineMode = { offlineMode.get() },
+            isStreamCacheEnabled = { true },
+            shouldBypassStreamCache = composite::shouldBypassStreamCache,
+            pluginStreamCacheCheck = composite::resolveAllowsDiskCacheBlocking,
+            onlineCacheFactoryOverride = sharedCache.createCachingDataSourceFactory(upstream = composite),
+            offlineOnlyCacheFactoryOverride = sharedCache.createCachingDataSourceFactory(upstream = null),
+        )
+
+        fun readAll(request: PlaybackStreamRequest): ByteArray {
+            val encoded = PlaybackStreamUri.encode(request)
+            val spec = DataSpec.Builder()
+                .setUri(TestStringUri(encoded))
+                .setKey(request.cacheKey)
+                .build()
+            val ds = unified.createDataSource()
+            return try {
+                ds.open(spec)
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(2048)
+                while (true) {
+                    val read = ds.read(buf, 0, buf.size)
+                    if (read == C.RESULT_END_OF_INPUT || read < 0) break
+                    if (read > 0) out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            } finally {
+                ds.close()
+            }
+        }
+
+        try {
+            val pluginFullReq = PlaybackStreamRequest(pluginA, "song-full", TranscodeProfile.WiFiDefault, qualityTier = AudioQualityTier.HI_RES)
+            val subsonicReq = PlaybackStreamRequest(subsonicX, "sub-1", TranscodeProfile.WiFiDefault)
+
+            // 1. First play on plugin:a -> resolves URL ONCE (handoff avoids duplicate call) and writes full track to SimpleCache.
+            val firstPlay = readAll(pluginFullReq)
+            assertArrayEquals(fullTrackPayload, firstPlay)
+            assertEquals("First cold play must invoke StreamUrlResolver exactly once", 1, pluginResolveCalls.get())
+            assertEquals("First cold play must open plugin upstream once", 1, pluginUpstreamOpens.get())
+            assertTrue("Complete plugin track must be cached in SimpleCache", sharedCache.keys.contains(pluginFullReq.cacheKey))
+            assertEquals(fullTrackPayload.size.toLong(), sharedCache.getCachedBytes(pluginFullReq.cacheKey, 0L, Long.MAX_VALUE))
+
+            // 2. Switch to subsonic:x (invalidating plugin:a's ephemeral URL cache + advancing clock 1 hour past URL expiry).
+            composite.invalidateCachedStreams(pluginA)
+            now += 3_600_000L
+            val subsonicPlay = readAll(subsonicReq)
+            assertArrayEquals(subsonicPayload, subsonicPlay)
+            assertEquals(1, subsonicUpstreamOpens.get())
+            assertTrue(sharedCache.keys.contains(subsonicReq.cacheKey))
+
+            // 3. Switch BACK to plugin:a and replay the SAME song + quality ceiling -> 0 StreamUrlResolver calls, 0 network!
+            val returnPlay = readAll(pluginFullReq)
+            assertArrayEquals(fullTrackPayload, returnPlay)
+            assertEquals(
+                "Cross-source return hit MUST invoke StreamUrlResolver 0 additional times",
+                1,
+                pluginResolveCalls.get(),
+            )
+            assertEquals(
+                "Cross-source return hit MUST open plugin upstream 0 additional times",
+                1,
+                pluginUpstreamOpens.get(),
+            )
+
+            // 4. Offline mode also plays the cached plugin track with 0 resolver / 0 network calls!
+            offlineMode.set(true)
+            val offlinePlay = readAll(pluginFullReq)
+            assertArrayEquals(fullTrackPayload, offlinePlay)
+            assertEquals(1, pluginResolveCalls.get())
+            assertEquals(1, pluginUpstreamOpens.get())
+            offlineMode.set(false)
+
+            // 5. Preview (isPreview = true) & audioByteCachePolicy = NO_STORE strictly bypass SimpleCache (0 bytes written!).
+            val previewReq = PlaybackStreamRequest(pluginA, "song-preview", TranscodeProfile.WiFiDefault, qualityTier = AudioQualityTier.STANDARD)
+            assertArrayEquals(previewPayload, readAll(previewReq))
+            assertFalse("Preview track must NEVER write into SimpleCache", sharedCache.keys.contains(previewReq.cacheKey))
+
+            val noStoreReq = PlaybackStreamRequest(pluginA, "song-nostore", TranscodeProfile.WiFiDefault, qualityTier = AudioQualityTier.LOSSLESS)
+            assertArrayEquals(noStorePayload, readAll(noStoreReq))
+            assertFalse("audioByteCachePolicy=NO_STORE must NEVER write into SimpleCache", sharedCache.keys.contains(noStoreReq.cacheKey))
+
+            // 6. Ephemeral URL with cachePolicy=NO_STORE expires quickly past handoff TTL (30s) when uncached.
+            val callsBeforeExpiry = pluginResolveCalls.get()
+            now += StreamResolvingDataSourceFactory.DEFAULT_NO_STORE_URL_HANDOFF_TTL_MS + 1_000L
+            val freshReq = PlaybackStreamRequest(pluginA, "song-ephemeral-expiry", TranscodeProfile.WiFiDefault, qualityTier = AudioQualityTier.HIGH)
+            runBlocking {
+                composite.resolvePluginStream(freshReq)
+                assertEquals(callsBeforeExpiry + 1, pluginResolveCalls.get())
+                // Within 30s handoff window: reuses resolved URL cleanly (no double JS call during open)
+                now += 5_000L
+                composite.resolvePluginStream(freshReq)
+                assertEquals(callsBeforeExpiry + 1, pluginResolveCalls.get())
+                // Past 30s handoff window: re-resolves fresh ephemeral URL
+                now += StreamResolvingDataSourceFactory.DEFAULT_NO_STORE_URL_HANDOFF_TTL_MS
+                composite.resolvePluginStream(freshReq)
+                assertEquals(callsBeforeExpiry + 2, pluginResolveCalls.get())
+            }
+        } finally {
+            composite.close()
+            subsonicScope.cancel()
+        }
     }
 
     // --- OfflineDownloadManager: capability gating, stub persistence, headers, 403 re-resolve ---
@@ -1002,5 +1264,190 @@ class StreamResolvingAndPluginPlaybackTest {
         }
         override fun applyContentMetadataMutations(key: String, mutations: ContentMetadataMutations) = Unit
         override fun getContentMetadata(key: String): ContentMetadata = DefaultContentMetadata.EMPTY
+    }
+
+    /** File-backed in-memory Media3 Cache implementation for pure-JVM cross-source cache tests. */
+    private class InMemorySimpleCache(
+        private val rootDir: File,
+    ) : Cache {
+        private val payloadByKey = LinkedHashMap<String, ByteArray>()
+        private val fileByKey = LinkedHashMap<String, File>()
+        private val keyByFile = LinkedHashMap<File, String>()
+        private val contentLengthByKey = LinkedHashMap<String, Long>()
+
+        /**
+         * Cache-first [DataSource.Factory] mirroring Media3 `CacheDataSource`:
+         * - Complete cache hit -> reads straight from [payloadByKey] with ZERO upstream `open()`!
+         * - Cache miss with non-null [upstream] -> opens upstream, streams bytes, and commits full
+         *   payload into this [InMemorySimpleCache] under `dataSpec.key`.
+         * - Cache miss with null [upstream] -> throws [IOException] (offline-only cache miss).
+         */
+        fun createCachingDataSourceFactory(upstream: DataSource.Factory?): DataSource.Factory = DataSource.Factory {
+            object : BaseDataSource(upstream != null) {
+                private var cachedData: ByteArray? = null
+                private var cachedOffset = 0
+                private var activeUpstream: DataSource? = null
+                private var writeKey: String? = null
+                private val writeBuffer = ByteArrayOutputStream()
+                private var activeUri: Uri? = null
+
+                override fun open(dataSpec: DataSpec): Long {
+                    activeUri = dataSpec.uri
+                    val key = dataSpec.key?.takeIf { it.isNotBlank() }
+                        ?: AudioCacheKeyFactory.buildCacheKeyFromUri(dataSpec.uri.toString())
+                    val existing = synchronized(this@InMemorySimpleCache) { payloadByKey[key] }
+                    if (existing != null && dataSpec.position < existing.size) {
+                        cachedData = existing
+                        cachedOffset = dataSpec.position.toInt().coerceAtLeast(0)
+                        return (existing.size - cachedOffset).toLong()
+                    }
+                    val upstreamFactory = upstream
+                        ?: throw IOException("Offline cache miss for $key")
+                    val delegate = upstreamFactory.createDataSource()
+                    val length = delegate.open(dataSpec)
+                    activeUpstream = delegate
+                    writeKey = if (dataSpec.position == 0L) key else null
+                    writeBuffer.reset()
+                    return length
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    val hit = cachedData
+                    if (hit != null) {
+                        if (cachedOffset >= hit.size) return C.RESULT_END_OF_INPUT
+                        val count = minOf(length, hit.size - cachedOffset)
+                        System.arraycopy(hit, cachedOffset, buffer, offset, count)
+                        cachedOffset += count
+                        return count
+                    }
+                    val delegate = activeUpstream ?: return C.RESULT_END_OF_INPUT
+                    val read = delegate.read(buffer, offset, length)
+                    if (read > 0 && writeKey != null) {
+                        writeBuffer.write(buffer, offset, read)
+                    }
+                    return read
+                }
+
+                override fun getUri(): Uri? = activeUpstream?.uri ?: activeUri
+
+                override fun close() {
+                    cachedData = null
+                    val delegate = activeUpstream
+                    activeUpstream = null
+                    val keyToCommit = writeKey
+                    writeKey = null
+                    try {
+                        delegate?.close()
+                    } finally {
+                        if (keyToCommit != null && writeBuffer.size() > 0) {
+                            val bytes = writeBuffer.toByteArray()
+                            val file = File(rootDir, "${keyToCommit.hashCode()}.cache").apply { writeBytes(bytes) }
+                            synchronized(this@InMemorySimpleCache) {
+                                payloadByKey[keyToCommit] = bytes
+                                fileByKey[keyToCommit] = file
+                                keyByFile[file] = keyToCommit
+                                contentLengthByKey[keyToCommit] = bytes.size.toLong()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        override fun getUid(): Long = 1L
+        override fun release() = Unit
+        override fun addListener(key: String, listener: Cache.Listener): NavigableSet<CacheSpan> = TreeSet()
+        override fun removeListener(key: String, listener: Cache.Listener) = Unit
+
+        @Synchronized
+        override fun getCachedSpans(key: String): NavigableSet<CacheSpan> {
+            val bytes = payloadByKey[key] ?: return TreeSet()
+            val file = fileByKey[key] ?: return TreeSet()
+            return TreeSet<CacheSpan>().apply {
+                add(CacheSpan(key, 0L, bytes.size.toLong(), 1L, file))
+            }
+        }
+
+        @Synchronized
+        override fun getKeys(): MutableSet<String> = payloadByKey.keys.toMutableSet()
+
+        @Synchronized
+        override fun getCacheSpace(): Long = payloadByKey.values.sumOf { it.size.toLong() }
+
+        @Synchronized
+        override fun startReadWrite(key: String, position: Long, length: Long): CacheSpan {
+            val bytes = payloadByKey[key]
+            val file = fileByKey[key]
+            return if (bytes != null && file != null && position < bytes.size) {
+                CacheSpan(key, position, bytes.size - position, 1L, file)
+            } else {
+                CacheSpan(key, position, C.LENGTH_UNSET.toLong(), C.TIME_UNSET, null)
+            }
+        }
+
+        override fun startReadWriteNonBlocking(key: String, position: Long, length: Long): CacheSpan? =
+            startReadWrite(key, position, length)
+
+        @Synchronized
+        override fun startFile(key: String, position: Long, length: Long): File =
+            File(rootDir, "${key.hashCode()}_$position.tmp").also { keyByFile[it] = key }
+
+        @Synchronized
+        override fun commitFile(file: File, length: Long) {
+            val key = keyByFile[file] ?: return
+            payloadByKey[key] = file.readBytes()
+            fileByKey[key] = file
+            contentLengthByKey[key] = length
+        }
+
+        override fun releaseHoleSpan(holeSpan: CacheSpan) = Unit
+
+        @Synchronized
+        override fun removeResource(key: String) {
+            payloadByKey.remove(key)
+            contentLengthByKey.remove(key)
+            fileByKey.remove(key)?.let { f ->
+                keyByFile.remove(f)
+                f.delete()
+            }
+        }
+
+        override fun removeSpan(span: CacheSpan) = Unit
+
+        @Synchronized
+        override fun isCached(key: String, position: Long, length: Long): Boolean {
+            val size = payloadByKey[key]?.size?.toLong() ?: return false
+            return position >= 0L && position + length <= size
+        }
+
+        @Synchronized
+        override fun getCachedLength(key: String, position: Long, length: Long): Long {
+            val size = payloadByKey[key]?.size?.toLong() ?: return -length
+            if (position >= size) return -length
+            return minOf(length, size - position)
+        }
+
+        @Synchronized
+        override fun getCachedBytes(key: String, position: Long, length: Long): Long {
+            val size = payloadByKey[key]?.size?.toLong() ?: return 0L
+            if (position >= size) return 0L
+            return minOf(length, size - position)
+        }
+
+        @Synchronized
+        override fun applyContentMetadataMutations(key: String, mutations: ContentMetadataMutations) {
+            val len = ContentMetadata.getContentLength(DefaultContentMetadata.EMPTY.copyWithMutationsApplied(mutations))
+            if (len > 0L && len != C.LENGTH_UNSET.toLong()) {
+                contentLengthByKey[key] = len
+            }
+        }
+
+        @Synchronized
+        override fun getContentMetadata(key: String): ContentMetadata {
+            val len = contentLengthByKey[key] ?: return DefaultContentMetadata.EMPTY
+            return DefaultContentMetadata.EMPTY.copyWithMutationsApplied(
+                ContentMetadataMutations.setContentLength(ContentMetadataMutations(), len),
+            )
+        }
     }
 }

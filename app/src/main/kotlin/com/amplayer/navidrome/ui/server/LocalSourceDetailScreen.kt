@@ -6,17 +6,17 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -29,21 +29,28 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import ui.feice.mochi.basic.MochiButtonStyle
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.ServerFormCard
-import com.amplayer.navidrome.ui.ServerFormCardShape
 import com.amplayer.navidrome.ui.ServerFormError
-import com.amplayer.navidrome.ui.ServerPageTopBar
 import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
+import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
+import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import com.kyant.capsule.ContinuousCapsule
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Consolidated detail screen for an on-device local music source:
@@ -70,6 +77,11 @@ internal fun LocalSourceDetailScreen(
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
+    val topBarBackdrop = rememberLiquidBackdrop()
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
     val mergedFolders = remember(server.primaryUrl, folders) {
         LocalFolderManifestCodec.mergeWithStats(
             rawPrimaryUrl = server.primaryUrl,
@@ -80,29 +92,28 @@ internal fun LocalSourceDetailScreen(
         LocalFolderManifestCodec.enabledFolders(server.primaryUrl).isNotEmpty()
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxSize()
             .background(colors.bgGroupedPrimary)
-            .statusBarsPadding()
-            .navigationBarsPadding()
             .testTag("local_source_detail_screen"),
     ) {
-        ServerPageTopBar(
-            title = stringResource(R.string.server_settings_local_edit),
-            onBack = onBack,
-            backTag = "local_source_back_button",
-            backEnabled = !isSubmitting,
-        )
-        HorizontalDivider(thickness = 0.5.dp, color = colors.separatorHairline)
-
         Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f)
+                .fillMaxSize()
+                .liquidGlassSource(
+                    backdrop = topBarBackdrop,
+                    enabled = true,
+                    freezeRecording = { isNavTransitioning },
+                )
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+                .padding(
+                    start = SettingsSubPageMetrics.HorizontalPadding,
+                    end = SettingsSubPageMetrics.HorizontalPadding,
+                    top = topContentClearance,
+                    bottom = navBottom + SettingsSubPageMetrics.BottomClearanceExtra,
+                ),
+            verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
         ) {
             // Summary & Switch card
             ServerFormCard {
@@ -187,62 +198,77 @@ internal fun LocalSourceDetailScreen(
             errorMessage?.let { ServerFormError(it) }
 
             // Bottom Safe Danger Zone
-            Column(
+            val dangerShape = remember { MochiRoundedRectangle(26.dp) }
+            WeiloMochiListCard(
+                showDividers = false,
+                animateHeight = false,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clip(ServerFormCardShape)
-                    .background(colors.surfaceCard, ServerFormCardShape)
-                    .border(0.75.dp, colors.destructive.copy(alpha = 0.28f), ServerFormCardShape)
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                    .border(0.75.dp, colors.destructive.copy(alpha = 0.28f), dangerShape),
             ) {
-                Text(
-                    text = stringResource(R.string.server_settings_danger_zone_title),
-                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.destructive,
-                )
-                Text(
-                    text = stringResource(R.string.server_settings_danger_zone_desc),
-                    style = AmTheme.typography.caption1,
-                    color = colors.labelSecondary,
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    WeiloMochiButton(
-                        onClick = onRequestResetAllFolders,
-                        enabled = !isSubmitting,
-                        style = MochiButtonStyle.Tonal,
-                        yieldToScroll = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("local_source_reset_button"),
+                    Text(
+                        text = stringResource(R.string.server_settings_danger_zone_title),
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.destructive,
+                    )
+                    Text(
+                        text = stringResource(R.string.server_settings_danger_zone_desc),
+                        style = AmTheme.typography.caption1,
+                        color = colors.labelSecondary,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            text = stringResource(R.string.server_settings_local_reset),
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
-                            color = if (!isSubmitting) colors.labelPrimary else colors.labelTertiary,
-                        )
-                    }
-                    WeiloMochiButton(
-                        onClick = onRequestRemoveSource,
-                        enabled = !isSubmitting,
-                        style = MochiButtonStyle.Text,
-                        destructive = true,
-                        yieldToScroll = true,
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("server_edit_delete_button"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.server_settings_remove_local_source),
-                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (!isSubmitting) colors.destructive else colors.labelTertiary,
-                        )
+                        WeiloMochiButton(
+                            onClick = onRequestResetAllFolders,
+                            enabled = !isSubmitting,
+                            style = MochiButtonStyle.Tonal,
+                            yieldToScroll = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("local_source_reset_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.server_settings_local_reset),
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                                color = if (!isSubmitting) colors.labelPrimary else colors.labelTertiary,
+                            )
+                        }
+                        WeiloMochiButton(
+                            onClick = onRequestRemoveSource,
+                            enabled = !isSubmitting,
+                            style = MochiButtonStyle.Text,
+                            destructive = true,
+                            yieldToScroll = true,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("server_edit_delete_button"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.server_settings_remove_local_source),
+                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                color = if (!isSubmitting) colors.destructive else colors.labelTertiary,
+                            )
+                        }
                     }
                 }
             }
         }
+
+        SettingsSubPageFloatingHeader(
+            title = stringResource(R.string.server_settings_local_edit),
+            onBack = onBack,
+            backTestTag = "local_source_back_button",
+            backEnabled = !isSubmitting,
+            topBarBackdrop = topBarBackdrop,
+            canSampleBackdrop = { !isNavTransitioning },
+        )
     }
 }

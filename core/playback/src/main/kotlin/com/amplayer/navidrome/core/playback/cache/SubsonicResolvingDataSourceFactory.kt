@@ -51,6 +51,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
     private val coverArtUrlProvider: CoverArtUrlProvider,
     private val serverRepository: ServerRepository? = null,
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+    private val uriParser: (String) -> Uri = Uri::parse,
 ) : DataSource.Factory, Closeable {
 
     private data class CachedServerAuth(
@@ -423,7 +424,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
             request: PlaybackStreamRequest,
             resolvedUrl: String,
         ): DataSpec {
-            val builder = original.buildUpon().setUri(Uri.parse(resolvedUrl))
+            val builder = original.buildUpon().setUri(uriParser(resolvedUrl))
             if (request.isOffsetStream) {
                 builder.setKey(null)
             } else if (original.key.isNullOrBlank()) {

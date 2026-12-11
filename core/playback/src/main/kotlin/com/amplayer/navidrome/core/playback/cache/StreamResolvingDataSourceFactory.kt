@@ -58,7 +58,9 @@ class StreamResolvingDataSourceFactory internal constructor(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val defaultShortTtlMs: Long = DEFAULT_SHORT_TTL_MS,
     private val maxShortTtlMs: Long = MAX_SHORT_TTL_MS,
+    private val noStoreUrlHandoffTtlMs: Long = DEFAULT_NO_STORE_URL_HANDOFF_TTL_MS,
     private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS,
+    private val uriParser: (String) -> Uri = Uri::parse,
 ) : DataSource.Factory, Closeable {
 
     constructor(
@@ -185,7 +187,11 @@ class StreamResolvingDataSourceFactory internal constructor(
     /**
      * Non-blocking check used during `UnifiedAudioDataSourceFactory.resolvePlan` to bypass
      * `SimpleCache` whenever a plugin source disables stream caching, uses delegated DRM, or
-     * has a cached resolution marked `NO_STORE` / preview.
+     * has a cached resolution marked `audioByteCachePolicy == NO_STORE` / preview.
+     *
+     * Note: Ephemeral stream URL `cachePolicy == NO_STORE` (plugin `cacheControl: "no-store"`)
+     * does NOT disable `SimpleCache` audio byte caching as long as `audioByteCachePolicy == ALLOW`
+     * and `isPreview == false`.
      */
     fun shouldBypassStreamCache(request: PlaybackStreamRequest): Boolean {
         if (!request.serverId.isPluginId) return false
@@ -196,7 +202,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         val cached = peekFreshCachedStream(
             StreamCacheKey(request.serverId, request.songId, request.effectiveQualityTier),
         )
-        return cached != null && !cached.allowDiskCache
+        return cached != null && !cached.allowAudioByteCache
     }
 
     /**
@@ -263,16 +269,16 @@ class StreamResolvingDataSourceFactory internal constructor(
     }
 
     /**
-     * Resolves the plugin stream (populating the short-TTL cache so the immediately following
-     * `open()` reuses it without a duplicate plugin call) and returns whether `SimpleCache`
-     * storage is allowed for this stream.
+     * Resolves the plugin stream (populating the short-TTL handoff cache so the immediately
+     * following `open()` reuses it without a duplicate plugin call) and returns whether
+     * `SimpleCache` audio-byte storage is allowed for this stream (`allowAudioByteCache`).
      */
     internal fun resolveAllowsDiskCacheBlocking(request: PlaybackStreamRequest): Boolean {
         if (!request.serverId.isPluginId) return true
         if (shouldBypassStreamCache(request)) return false
         val resolved = resolvePluginStreamBlocking(request, forceRefresh = false)
             ?: return false
-        return resolved.allowDiskCache
+        return resolved.allowAudioByteCache
     }
 
     /**
@@ -358,8 +364,17 @@ class StreamResolvingDataSourceFactory internal constructor(
 
     private fun cacheResolvedStream(key: StreamCacheKey, media: ResolvedStreamMedia) {
         val now = nowMs()
-        val maxExpiry = now + maxShortTtlMs.coerceAtLeast(1_000L)
-        val rawExpiry = media.expiresAtMs ?: (now + defaultShortTtlMs.coerceAtLeast(1_000L))
+        // Decouple ephemeral URL reuse (`cachePolicy`) from `SimpleCache` audio-byte caching:
+        // URLs with `cachePolicy == NO_STORE` are held only for a brief single-open handoff so
+        // `resolveEffectivePlan()` -> `open()` avoids duplicate JS calls without reusing stale URLs.
+        val ttlCeilingMs = if (media.allowUrlCache) {
+            maxShortTtlMs.coerceAtLeast(1_000L)
+        } else {
+            noStoreUrlHandoffTtlMs.coerceAtLeast(1_000L)
+        }
+        val maxExpiry = now + ttlCeilingMs
+        val defaultExpiry = now + minOf(defaultShortTtlMs.coerceAtLeast(1_000L), ttlCeilingMs)
+        val rawExpiry = media.expiresAtMs ?: defaultExpiry
         val effectiveExpiry = minOf(rawExpiry, maxExpiry)
         if (effectiveExpiry <= now || media.isExpiredAt(now)) return
         synchronized(streamCacheLock) {
@@ -448,9 +463,9 @@ class StreamResolvingDataSourceFactory internal constructor(
             mergedHeaders: Map<String, String>,
         ): DataSpec {
             val builder = original.buildUpon()
-                .setUri(Uri.parse(resolved.uri))
+                .setUri(uriParser(resolved.uri))
                 .setHttpRequestHeaders(mergedHeaders)
-            if (request.isOffsetStream || !resolved.allowDiskCache) {
+            if (request.isOffsetStream || !resolved.allowAudioByteCache) {
                 builder.setKey(null)
             } else if (original.key.isNullOrBlank()) {
                 builder.setKey(request.cacheKey)
@@ -462,6 +477,7 @@ class StreamResolvingDataSourceFactory internal constructor(
     companion object {
         const val DEFAULT_SHORT_TTL_MS: Long = 2 * 60_000L
         const val MAX_SHORT_TTL_MS: Long = 15 * 60_000L
+        const val DEFAULT_NO_STORE_URL_HANDOFF_TTL_MS: Long = 30_000L
         const val DEFAULT_RESOLVE_TIMEOUT_MS: Long = 20_000L
         private const val MAX_KNOWN_SONGS: Int = 512
         private const val MAX_CACHED_STREAMS: Int = 128

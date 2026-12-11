@@ -170,6 +170,9 @@ class MusicFreePluginAdapter(
                 }
             }.toImmutableList()
 
+            val lxDefaultByteCachePolicy = StreamCachePolicy.fromWireKey(
+                inited?.str("audioByteCachePolicy"),
+            ) ?: StreamCachePolicy.ALLOW
             return PluginPreviewInfo(
                 pluginId = pluginId,
                 name = name,
@@ -190,6 +193,7 @@ class MusicFreePluginAdapter(
                 sha256Digest = sha256,
                 warnings = warnings,
                 replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
+                defaultAudioByteCachePolicy = lxDefaultByteCachePolicy,
             )
         }
 
@@ -211,14 +215,18 @@ class MusicFreePluginAdapter(
 
         val authSpec = parseAuthSpec(root, methods)
         val requestPolicy = parseRequestPolicy(root["requestPolicy"] as? JsonObject)
-        val cacheControl = root.str("cacheControl")
+        val defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(
+            root.str("audioByteCachePolicy"),
+        ) ?: StreamCachePolicy.ALLOW
         val supportsStream = "getMediaSource" in methods
         val supportsTopLists = "getTopLists" in methods
         val supportsRecommend = "getRecommendSheetsByTag" in methods
         val supportsDailyRecommendPlaylists = "getDailyRecommendPlaylists" in methods
         val baseCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
             supportsDownload = supportsStream,
-            supportsStreamCache = supportsStream && !cacheControl.equals("no-store", ignoreCase = true),
+            // Decoupled from ephemeral URL `cacheControl`: audio byte caching defaults to ALLOW
+            // unless the plugin explicitly declares `audioByteCachePolicy: "no-store"`.
+            supportsStreamCache = supportsStream && defaultAudioByteCachePolicy == StreamCachePolicy.ALLOW,
             supportsPreload = supportsStream,
             supportsFullCatalogSync = false,
             supportsSearch = "search" in methods,
@@ -265,6 +273,7 @@ class MusicFreePluginAdapter(
             declaredDomains = extractedDomains.toImmutableList(),
             authSpec = authSpec,
             requestPolicy = requestPolicy,
+            defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
             sourceCode = trimmedCode,
             sha256Digest = sha256,
             warnings = warnings,
@@ -334,7 +343,8 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         song: Song,
         qualityTier: AudioQualityTier,
-        cachePolicyDefault: StreamCachePolicy,
+        cachePolicyDefault: StreamCachePolicy = StreamCachePolicy.NO_STORE,
+        audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW,
     ): ResolvedStreamMedia? {
         val itemJson = restoreSongPayload(song)
         val raw = callMethod(
@@ -372,7 +382,14 @@ class MusicFreePluginAdapter(
             ?.takeIf { it > 0 }
         val bitDepth = (obj.int("bitDepth") ?: obj.int("bitsPerSample"))
             ?.takeIf { it > 0 }
-        val effectiveCachePolicy = if (isPreview) StreamCachePolicy.NO_STORE else cachePolicyDefault
+        val parsedUrlPolicy = StreamCachePolicy.fromWireKey(
+            obj.str("cacheControl") ?: obj.str("urlCachePolicy"),
+        ) ?: cachePolicyDefault
+        val effectiveUrlCachePolicy = if (isPreview) StreamCachePolicy.NO_STORE else parsedUrlPolicy
+        val parsedBytePolicy = StreamCachePolicy.fromWireKey(
+            obj.str("audioByteCachePolicy"),
+        ) ?: audioByteCachePolicyDefault
+        val effectiveAudioByteCachePolicy = if (isPreview) StreamCachePolicy.NO_STORE else parsedBytePolicy
 
         return ResolvedStreamMedia(
             uri = url,
@@ -380,11 +397,12 @@ class MusicFreePluginAdapter(
             expiresAtMs = expiresAtMs,
             actualQuality = actualQuality,
             isPreview = isPreview,
-            cachePolicy = effectiveCachePolicy,
+            cachePolicy = effectiveUrlCachePolicy,
             mimeType = mimeType,
             bitrateBps = bitrateBps,
             sampleRateHz = sampleRateHz,
             bitDepth = bitDepth,
+            audioByteCachePolicy = effectiveAudioByteCachePolicy,
         )
     }
 
@@ -1438,7 +1456,7 @@ class MusicFreePluginAdapter(
                 heroItems.add(
                     PluginShelfItem.PlaylistItem(
                         playlist = sheet,
-                        eyebrow = "每日推荐",
+                        eyebrow = null,
                         subtitleOverride = sheet.comment?.takeIf { it.isNotBlank() }
                             ?: sheet.owner?.takeIf { it.isNotBlank() },
                     ),

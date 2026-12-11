@@ -80,19 +80,39 @@ enum class AudioQualityTier(
 }
 
 /**
- * Disk caching directive returned alongside a resolved stream URI.
+ * Caching directive used for both ephemeral stream URL reuse (`cachePolicy` / plugin `cacheControl`)
+ * and local audio byte caching in Media3's bounded `SimpleCache` (`audioByteCachePolicy`).
  */
 enum class StreamCachePolicy {
-    /** Stream bytes may be stored in Media3's bounded `SimpleCache`. */
+    /** Caching is permitted within host-enforced bounds. */
     ALLOW,
 
-    /** Stream bytes must bypass `SimpleCache` (e.g., short-lived tokens, previews, or source policy). */
+    /** Must not be stored or reused beyond immediate consumption. */
     NO_STORE,
+    ;
+
+    companion object {
+        fun fromWireKey(raw: String?): StreamCachePolicy? {
+            val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            return when (cleaned) {
+                "allow", "cache", "store", "default", "true" -> ALLOW
+                "no-store", "no_store", "nostore", "no-cache", "no_cache", "none", "false" -> NO_STORE
+                else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
+            }
+        }
+    }
 }
 
 /**
  * Ephemeral resolved media stream descriptor returned by [StreamUrlResolver].
  * Raw stream URIs must never be persisted to Room or playback queue snapshots.
+ *
+ * Caching is split into two independent axes:
+ * - [cachePolicy]: governs ephemeral stream URL reuse (mapped from plugin `cacheControl`).
+ * - [audioByteCachePolicy]: governs whether downloaded audio bytes may be stored in Media3's
+ *   bounded `SimpleCache` keyed by `audio:<serverId>:<songId>:<profile>:<qualityTier>`. Defaults
+ *   to [StreamCachePolicy.ALLOW] so non-preview tracks cache cleanly across source switches even
+ *   when ephemeral stream URLs are `NO_STORE`.
  */
 data class ResolvedStreamMedia(
     val uri: String,
@@ -105,13 +125,26 @@ data class ResolvedStreamMedia(
     val bitrateBps: Int? = null,
     val sampleRateHz: Int? = null,
     val bitDepth: Int? = null,
+    val audioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }
     }
 
-    val allowDiskCache: Boolean
+    /** Whether the ephemeral stream URL itself may be reused beyond immediate open. */
+    val allowUrlCache: Boolean
         get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview
+
+    /**
+     * Whether audio bytes may be persisted in Media3 `SimpleCache`. Preview clips are always
+     * excluded regardless of [audioByteCachePolicy].
+     */
+    val allowAudioByteCache: Boolean
+        get() = audioByteCachePolicy == StreamCachePolicy.ALLOW && !isPreview
+
+    /** Alias for [allowAudioByteCache] used by `SimpleCache` routing and preload checks. */
+    val allowDiskCache: Boolean
+        get() = allowAudioByteCache
 
     fun isExpiredAt(
         nowEpochMs: Long,

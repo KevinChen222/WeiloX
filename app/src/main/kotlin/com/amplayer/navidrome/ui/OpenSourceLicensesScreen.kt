@@ -2,159 +2,381 @@ package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
-import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
+import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
+import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
+import com.mikepenz.aboutlibraries.entity.Library
 import com.mikepenz.aboutlibraries.ui.compose.android.produceLibraries
-import com.mikepenz.aboutlibraries.ui.compose.m3.LibrariesContainer
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.list.LocalMochiListItemSpacing
+import ui.feice.mochi.list.mochiListSection
+import ui.feice.mochi.list.rows
 
+internal fun formatOpenSourceLibraryAuthorLine(
+    developerNames: List<String>,
+    organizationName: String?,
+): String? {
+    val cleanedDevs = developerNames.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.distinct()
+    if (cleanedDevs.isNotEmpty()) return cleanedDevs.joinToString(", ")
+    return organizationName?.trim()?.takeIf(String::isNotEmpty)
+}
+
+internal fun formatOpenSourceLibraryLicenseNames(
+    licenseNames: List<String>,
+): List<String> = licenseNames
+    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+    .distinct()
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun OpenSourceLicensesScreen(
     onBack: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
 ) {
-    BackHandler(onBack = onBack)
-
     val colors = AmTheme.colors
     val libraries by produceLibraries(R.raw.aboutlibraries)
     val topBarBackdrop = rememberLiquidBackdrop()
-    val cornerGlassSpec = remember(colors.isDark) {
-        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
-    }
+    val isNavTransitioning = LocalIsNavTransitioning.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
-    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val topContentClearance = computeSettingsSubPageTopClearance(statusBarTop)
+    val listColors = weiloMochiListColors()
+    var selectedLibrary by remember { mutableStateOf<Library?>(null) }
+
+    BackHandler(enabled = selectedLibrary == null, onBack = onBack)
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.bgGroupedPrimary),
+            .background(colors.bgGroupedPrimary)
+            .testTag("open_source_licenses_screen"),
+    ) {
+        val loadedLibraries = libraries?.libraries
+        CompositionLocalProvider(LocalMochiListItemSpacing provides SettingsSubPageMetrics.SectionSpacing) {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .liquidGlassSource(
+                        backdrop = topBarBackdrop,
+                        enabled = true,
+                        freezeRecording = { isNavTransitioning || selectedLibrary != null },
+                    )
+                    .testTag("about_libraries_list"),
+                contentPadding = PaddingValues(
+                    start = SettingsSubPageMetrics.HorizontalPadding,
+                    end = SettingsSubPageMetrics.HorizontalPadding,
+                    top = topContentClearance,
+                    bottom = navBottom + SettingsSubPageMetrics.BottomClearanceExtra,
+                ),
+                verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
+            ) {
+                item(key = "project_license_banner") {
+                    WeiloMochiListCard(
+                        showDividers = false,
+                        animateHeight = false,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.app_name),
+                                    style = AmTheme.typography.headline,
+                                    color = colors.labelPrimary,
+                                )
+                                Text(
+                                    text = "GPL-3.0-or-later",
+                                    style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.brandText,
+                                    modifier = Modifier
+                                        .clip(AmHardwareShapes.Capsule)
+                                        .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            Text(
+                                text = "以下第三方依赖清单由 AboutLibraries 在编译期自动收集生成；另见仓库根目录 LICENSE 与 NOTICE.md。",
+                                style = AmTheme.typography.subhead,
+                                color = colors.labelSecondary,
+                            )
+                        }
+                    }
+                }
+
+                if (loadedLibraries == null) {
+                    item(key = "licenses_loading") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            WeiloMochiActivityIndicator(size = 18.dp, color = colors.brandPrimary)
+                            Text(
+                                text = "正在读取开源依赖清单…",
+                                style = AmTheme.typography.subhead,
+                                color = colors.labelSecondary,
+                            )
+                        }
+                    }
+                } else if (loadedLibraries.isNotEmpty()) {
+                    mochiListSection(
+                        key = "third_party_licenses_section",
+                        header = "第三方开源组件 (${loadedLibraries.size})",
+                        colors = listColors,
+                    ) {
+                        rows(
+                            items = loadedLibraries,
+                            key = { "${it.uniqueId}:${it.artifactVersion.orEmpty()}" },
+                            contentType = { "open_source_library_row" },
+                        ) { library ->
+                            OpenSourceLibraryRow(
+                                library = library,
+                                onClick = { selectedLibrary = library },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        SettingsSubPageFloatingHeader(
+            title = "开源许可与致谢",
+            onBack = onBack,
+            backTestTag = "licenses_back",
+            topBarBackdrop = topBarBackdrop,
+            canSampleBackdrop = { !isNavTransitioning && selectedLibrary == null },
+        )
+    }
+
+    val activeLibrary = selectedLibrary
+    WeiloMochiDialog(
+        visible = activeLibrary != null,
+        onDismissRequest = { selectedLibrary = null },
+        title = activeLibrary?.name.orEmpty(),
+        modifier = Modifier.testTag("license_detail_dialog"),
+        actions = listOf(
+            weiloDialogAction(
+                label = "关闭",
+                role = MochiDialogActionRole.Cancel,
+                onClick = { selectedLibrary = null },
+            ),
+        ),
+    ) {
+        if (activeLibrary != null) {
+            OpenSourceLibraryDialogContent(library = activeLibrary)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OpenSourceLibraryRow(
+    library: Library,
+    onClick: () -> Unit,
+) {
+    val colors = AmTheme.colors
+    val authorLine = remember(library.developers, library.organization) {
+        formatOpenSourceLibraryAuthorLine(
+            developerNames = library.developers.mapNotNull { it.name },
+            organizationName = library.organization?.name,
+        )
+    }
+    val licenseNames = remember(library.licenses) {
+        formatOpenSourceLibraryLicenseNames(library.licenses.map { it.name })
+    }
+    val versionText = library.artifactVersion?.trim()?.takeIf(String::isNotEmpty)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(role = Role.Button, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassSource(topBarBackdrop, enabled = true)
-                .padding(top = topChromeClearance + 10.dp),
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            // Project license & compliance banner
-            WeiloMochiListCard(
-                showDividers = false,
-                animateHeight = false,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 8.dp),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = stringResource(R.string.app_name),
-                            style = AmTheme.typography.headline,
-                            color = colors.labelPrimary,
-                        )
-                        Text(
-                            text = "GPL-3.0-or-later",
-                            style = AmTheme.typography.caption1.copy(
-                                fontWeight = FontWeight.SemiBold,
-                            ),
-                            color = colors.brandText,
-                        )
-                    }
+                Text(
+                    text = library.name,
+                    style = AmTheme.typography.headline,
+                    color = colors.labelPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
+                )
+                if (versionText != null) {
                     Text(
-                        text = "以下第三方依赖清单由 AboutLibraries 在编译期自动收集生成；另见仓库根目录 LICENSE 与 NOTICE.md。",
-                        style = AmTheme.typography.subhead,
-                        color = colors.labelSecondary,
+                        text = versionText,
+                        style = AmTheme.typography.caption1.tabularNumbers,
+                        color = colors.labelTertiary,
+                        maxLines = 1,
                     )
                 }
             }
 
-            LibrariesContainer(
-                libraries = libraries,
-                lazyListState = listState,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-                    .testTag("about_libraries_list"),
-                contentPadding = PaddingValues(
-                    start = 12.dp,
-                    end = 12.dp,
-                    top = 4.dp,
-                    bottom = navBottom + 16.dp,
-                ),
-                showAuthor = true,
-                showVersion = true,
-                showLicenseBadges = true,
-            )
+            if (authorLine != null) {
+                Text(
+                    text = authorLine,
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            if (licenseNames.isNotEmpty()) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    licenseNames.forEach { licenseName ->
+                        Text(
+                            text = licenseName,
+                            style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.Medium),
+                            color = colors.brandText,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .clip(AmHardwareShapes.Capsule)
+                                .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                                .padding(horizontal = 8.dp, vertical = 2.dp),
+                        )
+                    }
+                }
+            }
         }
 
-        AmTopProgressiveScrim(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(topChromeClearance + 18.dp),
-            baseColor = colors.bgGroupedPrimary,
-            backdrop = topBarBackdrop,
-            enableProgressiveBlur = true,
+        WeiloMochiIcon(
+            spec = WeiloMochiIcons.ChevronForward,
+            tint = colors.labelTertiary,
+            size = 15.dp,
         )
+    }
+}
 
-        DetailCornerTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
-        ) {
-            DetailCornerBackButton(
-                onClick = onBack,
-                spec = cornerGlassSpec,
-                iconTint = colors.labelPrimary,
-                backdrop = topBarBackdrop,
-                testTag = "licenses_back",
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
-            Text(
-                text = "开源许可与致谢",
-                style = AmTheme.typography.navInlineTitle,
-                color = colors.labelPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.align(Alignment.Center),
-            )
+@Composable
+private fun OpenSourceLibraryDialogContent(library: Library) {
+    val colors = AmTheme.colors
+    val authorLine = remember(library.developers, library.organization) {
+        formatOpenSourceLibraryAuthorLine(
+            developerNames = library.developers.mapNotNull { it.name },
+            organizationName = library.organization?.name,
+        )
+    }
+    WeiloMochiDialogScrollContent(maxHeight = 360.dp) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            val metaLine = listOfNotNull(
+                library.artifactVersion?.trim()?.takeIf(String::isNotEmpty)?.let { "v$it" },
+                authorLine,
+            ).joinToString(" · ")
+            if (metaLine.isNotEmpty()) {
+                Text(
+                    text = metaLine,
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                )
+            }
+            library.description?.trim()?.takeIf(String::isNotEmpty)?.let { desc ->
+                Text(
+                    text = desc,
+                    style = AmTheme.typography.subhead,
+                    color = colors.labelPrimary,
+                )
+            }
+            library.website?.trim()?.takeIf(String::isNotEmpty)?.let { site ->
+                Text(
+                    text = site,
+                    style = AmTheme.typography.caption1.copy(fontFamily = FontFamily.Monospace),
+                    color = colors.brandText,
+                )
+            }
+            library.licenses.forEach { license ->
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = license.name,
+                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.labelPrimary,
+                    )
+                    val licenseBody = license.licenseContent?.trim()?.takeIf(String::isNotEmpty)
+                        ?: license.url?.trim()?.takeIf(String::isNotEmpty)
+                    if (licenseBody != null) {
+                        Text(
+                            text = licenseBody,
+                            style = AmTheme.typography.caption1,
+                            color = colors.labelSecondary,
+                        )
+                    }
+                }
+            }
         }
     }
 }

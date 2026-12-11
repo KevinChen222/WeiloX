@@ -18,8 +18,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,7 +51,9 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import ui.feice.mochi.basic.Text
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -368,9 +368,10 @@ internal fun QuickSourceSwitcherOverlay(
             }
 
             if (remoteServers.isNotEmpty()) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                    thickness = 0.5.dp,
+                AmHairlineDivider(
+                    modifier = Modifier.padding(vertical = 6.dp),
+                    startIndent = 14.dp,
+                    endIndent = 14.dp,
                     color = tokens.dividerColor,
                 )
                 Text(
@@ -409,9 +410,10 @@ internal fun QuickSourceSwitcherOverlay(
                 }
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                thickness = 0.5.dp,
+            AmHairlineDivider(
+                modifier = Modifier.padding(vertical = 6.dp),
+                startIndent = 14.dp,
+                endIndent = 14.dp,
                 color = tokens.dividerColor,
             )
 
@@ -463,9 +465,10 @@ internal fun QuickSourceSwitcherOverlay(
                 }
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
-                thickness = 0.5.dp,
+            AmHairlineDivider(
+                modifier = Modifier.padding(vertical = 6.dp),
+                startIndent = 14.dp,
+                endIndent = 14.dp,
                 color = tokens.dividerColor,
             )
 

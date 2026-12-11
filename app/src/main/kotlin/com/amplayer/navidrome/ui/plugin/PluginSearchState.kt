@@ -13,6 +13,7 @@ import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
+import com.amplayer.navidrome.ui.sanitizeHeroCardEyebrow
 import com.amplayer.navidrome.ui.toHomePlaylistShelfItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -170,7 +171,7 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsSt
                 HomeSectionSpec(
                     id = "plugin_daily_playlists",
                     title = "每日推荐歌单",
-                    items = dailyRecommendPlaylists.toHomePlaylistShelfItems(eyebrow = "每日推荐"),
+                    items = dailyRecommendPlaylists.toHomePlaylistShelfItems(eyebrow = ""),
                     testTagPrefix = "plugin_daily_playlists_",
                 ),
             )
@@ -186,7 +187,7 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsSt
             } else {
                 val dailyHero = dailyRecommendPlaylists
                     .take(ListenNowLoader.HOME_HERO_LIMIT)
-                    .toHomePlaylistShelfItems(eyebrow = "每日推荐")
+                    .toHomePlaylistShelfItems(eyebrow = "")
                 val existingKeys = explicitHero.mapTo(HashSet(explicitHero.size)) { it.stableKey }
                 val missingDaily = dailyHero.filterNot { it.stableKey in existingKeys }
                 if (missingDaily.isEmpty()) explicitHero else missingDaily + explicitHero
@@ -194,7 +195,7 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsSt
         }
         dailyRecommendPlaylists.isNotEmpty() -> {
             (
-                dailyRecommendPlaylists.take(ListenNowLoader.HOME_HERO_LIMIT).toHomePlaylistShelfItems(eyebrow = "每日推荐") +
+                dailyRecommendPlaylists.take(ListenNowLoader.HOME_HERO_LIMIT).toHomePlaylistShelfItems(eyebrow = "") +
                     mappedSections.asSequence().flatMap { it.items.asSequence() }
                 )
                 .distinctBy { it.stableKey }
@@ -220,15 +221,14 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsSt
 internal fun PluginShelfItem.toHomeShelfItem(): HomeShelfItem = when (this) {
     is PluginShelfItem.AlbumItem -> HomeShelfItem.Album(
         album = album,
-        eyebrow = eyebrow?.takeIf { it.isNotBlank() }
-            ?: album.primaryGenre?.uppercase()
-            ?: HomeShelfItem.DEFAULT_ALBUM_EYEBROW,
+        eyebrow = sanitizeHeroCardEyebrow(eyebrow).ifEmpty {
+            album.primaryGenre?.uppercase() ?: HomeShelfItem.DEFAULT_ALBUM_EYEBROW
+        },
     )
 
     is PluginShelfItem.PlaylistItem -> HomeShelfItem.Playlist(
         playlist = playlist,
-        eyebrow = eyebrow?.takeIf { it.isNotBlank() }
-            ?: HomeShelfItem.DEFAULT_PLAYLIST_EYEBROW,
+        eyebrow = sanitizeHeroCardEyebrow(eyebrow),
         subtitleOverride = subtitleOverride,
     )
 }

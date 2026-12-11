@@ -13,8 +13,6 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -37,6 +35,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -55,6 +54,7 @@ import ui.feice.mochi.basic.MochiAlign
 import ui.feice.mochi.basic.MochiAnchoredMenuController
 import ui.feice.mochi.basic.MochiAnchoredMenuOverlay
 import ui.feice.mochi.basic.MochiOpenMode
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.basic.mochiMenuTarget
 import ui.feice.mochi.basic.rememberMochiAnchoredMenuController
 import ui.feice.mochi.effect.glass.mochiBackdropFromRaw
@@ -170,9 +170,10 @@ internal fun QuickRoutePickerOverlay(
                 )
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                thickness = 0.5.dp,
+            AmHairlineDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                startIndent = 14.dp,
+                endIndent = 14.dp,
                 color = tokens.dividerColor,
             )
 
@@ -223,9 +224,10 @@ internal fun QuickRoutePickerOverlay(
                 }
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                thickness = 0.5.dp,
+            AmHairlineDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                startIndent = 14.dp,
+                endIndent = 14.dp,
                 color = tokens.dividerColor,
             )
 
@@ -333,9 +335,10 @@ internal fun QuickRoutePickerOverlay(
                 }
             }
 
-            HorizontalDivider(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
-                thickness = 0.5.dp,
+            AmHairlineDivider(
+                modifier = Modifier.padding(vertical = 4.dp),
+                startIndent = 14.dp,
+                endIndent = 14.dp,
                 color = tokens.dividerColor,
             )
 

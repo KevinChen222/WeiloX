@@ -309,6 +309,13 @@ internal object OtherCacheSql {
         WHERE $REMOTE_SERVER_FILTER AND $OPTIONAL_SERVER_FILTER
     """
 
+    const val ESTIMATE_REMOTE_LYRICS_BYTES_BY_SERVER_SQL = """
+        SELECT serverId, COALESCE(SUM(LENGTH(CAST(rawPayload AS BLOB)) + 160), 0) AS totalBytes
+        FROM song_lyrics_cache
+        WHERE $REMOTE_SERVER_FILTER
+        GROUP BY serverId
+    """
+
     const val ESTIMATE_CLEARABLE_SONGS_BYTES_SQL = """
         WITH
         $PROTECTED_SONGS_CTE
@@ -433,6 +440,19 @@ internal object OtherCacheSql {
               'REMOTE_TRACK_PROBE',
               'REMOTE_TRACK_PROBE_UNSUPPORTED'
           )
+    """
+
+    const val ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_BY_SERVER_SQL = """
+        SELECT serverId, COUNT(*) * 160 AS totalBytes
+        FROM cache_freshness_ledger
+        WHERE $REMOTE_SERVER_FILTER
+          AND resourceKind NOT IN (
+              'REMOTE_LYRICS',
+              'REMOTE_LYRICS_MISSING',
+              'REMOTE_TRACK_PROBE',
+              'REMOTE_TRACK_PROBE_UNSUPPORTED'
+          )
+        GROUP BY serverId
     """
 
     const val ESTIMATE_REMOTE_LIBRARY_INDEX_BYTES_SQL = """

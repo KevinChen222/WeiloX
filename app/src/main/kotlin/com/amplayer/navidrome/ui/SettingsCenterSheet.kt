@@ -42,17 +42,22 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.material3.Icon
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.LocalViewModelStoreOwner
+import androidx.lifecycle.viewmodel.compose.viewModel
+import com.amplayer.navidrome.R
+import dagger.hilt.internal.GeneratedComponentManagerHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -103,6 +108,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiMiniature
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiListSectionHeader
@@ -152,15 +158,19 @@ import com.amplayer.navidrome.ui.server.extractReadableHost
 import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.settings.AudioCacheBreakdownExpandable
 import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.LocalSettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.OtherCacheBreakdownExpandable
+import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
+import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
 import com.amplayer.navidrome.ui.settings.otherCachePresets
@@ -238,6 +248,8 @@ fun SettingsCenterScreen(
     onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
     onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit = { _, _ -> },
     onRebuildCatalogIndex: () -> Unit = {},
+    showBackdropScrim: Boolean = true,
+    onDismissDragProgress: ((Float) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -249,18 +261,40 @@ fun SettingsCenterScreen(
     // Hardware RoundedCornerShape fast path avoids 1440x3000 SW Path Mask rasterization per scroll frame.
     val sheetShape = AmHardwareShapes.SheetTop
     val backup = backupSection ?: rememberSettingsBackupSection()
+    val viewModelStoreOwner = LocalViewModelStoreOwner.current
+    val perSourceStorageViewModel: UiSettingsViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
+        viewModel()
+    } else {
+        null
+    }
+    val perSourceStats = perSourceStorageViewModel?.perSourceStorageStats?.collectAsStateWithLifecycle()?.value
+        ?: PerSourceStorageUiState()
+    var lastStreamClearWasScoped by remember { mutableStateOf(false) }
+    var lastOtherClearWasScoped by remember { mutableStateOf(false) }
+    var lastGlobalOtherSnapshotFreedBytes by remember { mutableStateOf(0L) }
+    LaunchedEffect(perSourceStorageViewModel) {
+        perSourceStorageViewModel?.clearScopedStorageFeedback()
+    }
+    LaunchedEffect(perSourceStorageViewModel, storageStats.statsGeneration, activeServer?.id) {
+        perSourceStorageViewModel?.refreshPerSourceStorageStats()
+    }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var subPageNavForward by remember { mutableStateOf(true) }
     val hifiDspListState = rememberLazyListState()
     var showRebuildIndexConfirm by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
+    val rootTopBarBackdrop = rememberLiquidBackdrop()
     val settingsPopoverBackdropTracker = remember { SettingsPopoverBackdropTracker() }
+    val isOuterNavTransitioning = LocalIsNavTransitioning.current
     val sheetOverscroll = rememberMochiOverscrollEffect()
     val dragOffsetPx = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
     val dismissThresholdPx = with(density) { 110.dp.toPx() }
     val maxScrimFadePx = with(density) { 320.dp.toPx() }.coerceAtLeast(1f)
+    LaunchedEffect(dragOffsetPx.value, onDismissDragProgress, maxScrimFadePx) {
+        onDismissDragProgress?.invoke((dragOffsetPx.value / maxScrimFadePx).coerceIn(0f, 1f))
+    }
     val sheetPullToDismissConnection = remember(listState, dragOffsetPx, dismissThresholdPx, dragScope, onBack) {
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
@@ -338,11 +372,17 @@ fun SettingsCenterScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .drawBehind {
-                        val dragProgress = (dragOffsetPx.value / maxScrimFadePx).coerceIn(0f, 1f)
-                        val scrimAlpha = (if (colors.isDark) 0.56f else 0.36f) * (1f - dragProgress * 0.75f)
-                        drawRect(Color.Black.copy(alpha = scrimAlpha))
-                    },
+                    .then(
+                        if (showBackdropScrim) {
+                            Modifier.drawBehind {
+                                val dragProgress = (dragOffsetPx.value / maxScrimFadePx).coerceIn(0f, 1f)
+                                val scrimAlpha = (if (colors.isDark) 0.56f else 0.36f) * (1f - dragProgress * 0.75f)
+                                drawRect(Color.Black.copy(alpha = scrimAlpha))
+                            }
+                        } else {
+                            Modifier
+                        },
+                    ),
             ) {
                 // Tapping the top revealed scrim band dismisses the sheet.
                 Box(
@@ -379,8 +419,16 @@ fun SettingsCenterScreen(
                         isRootSwitch = false,
                         isForward = subPageNavForward,
                         contentKey = { it.name },
+                        containerColor = colors.bgGroupedPrimary,
                         modifier = Modifier.fillMaxSize(),
                     ) { page ->
+                        val isInnerNavTransitioning = LocalIsNavTransitioning.current
+                        val freezeTopBlur = {
+                            isOuterNavTransitioning ||
+                                isInnerNavTransitioning ||
+                                settingsContextMenuState.isOverlayActive ||
+                                settingsPopoverBackdropTracker.isActive
+                        }
                         when (page) {
                             SettingsSubPage.ROOT -> {
                                 Box(
@@ -393,15 +441,20 @@ fun SettingsCenterScreen(
                                         overscrollEffect = sheetOverscroll,
                                         modifier = Modifier
                                             .fillMaxSize()
+                                            .liquidGlassSource(
+                                                backdrop = rootTopBarBackdrop,
+                                                enabled = true,
+                                                freezeRecording = freezeTopBlur,
+                                            )
                                             .nestedScroll(sheetPullToDismissConnection)
                                             .testTag("settings_center_list"),
                                         contentPadding = PaddingValues(
-                                            start = 20.dp,
-                                            end = 20.dp,
+                                            start = SettingsSubPageMetrics.HorizontalPadding,
+                                            end = SettingsSubPageMetrics.HorizontalPadding,
                                             top = 74.dp,
-                                            bottom = navBottomPadding + 28.dp,
+                                            bottom = navBottomPadding + SettingsSubPageMetrics.BottomClearanceExtra,
                                         ),
-                                        verticalArrangement = Arrangement.spacedBy(20.dp),
+                                        verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
                                     ) {
             item(key = "settings_account") {
                 SettingsMusicSources(
@@ -572,12 +625,39 @@ fun SettingsCenterScreen(
 
             // Storage & Cache (animateHeight = false avoids competing with nested WeiloMochiListDisclosure)
             item(key = "settings_offline") {
+                val effectiveSourceCount = maxOf(serverCount, perSourceStats.totalConfiguredSourceCount)
+                val activeSourceName = activeServer?.name?.takeIf { it.isNotBlank() } ?: perSourceStats.activeSourceName
+                val activeSourceId = activeServer?.id ?: perSourceStats.activeSourceId
+                val displayStreamBytes = if (perSourceStats.generation > 0L) {
+                    perSourceStats.totalStreamCacheBytes
+                } else {
+                    storageStats.streamCacheBytes
+                }
+                val displayOtherBytes = storageStats.otherCacheBytes + perSourceStats.totalPluginSnapshotBytes
+                val offlineSubtitle = if (activeServer?.isPlugin == true) {
+                    stringResource(R.string.storage_offline_subtitle_plugin)
+                } else {
+                    stringResource(R.string.storage_offline_subtitle_default)
+                }
+                val otherSummarySuffix = stringResource(R.string.storage_other_summary_suffix)
+                val activeStreamBytes = if (activeSourceId != null) {
+                    perSourceStats.streamUsageBySource.firstOrNull { it.serverId == activeSourceId }?.bytes ?: 0L
+                } else {
+                    0L
+                }
+                val activeOtherBytes = if (activeSourceId != null) {
+                    perSourceStats.otherUsageBySource.firstOrNull { it.serverId == activeSourceId }?.bytes ?: 0L
+                } else {
+                    0L
+                }
+
                 WeiloMochiListSection(
                     header = "存储与缓存",
                     animateHeight = false,
                 ) {
                     SettingsToggleRow(
                         title = "离线播放",
+                        subtitle = offlineSubtitle,
                         checked = playbackSettings.offlineMode,
                         testTag = "settings_offline_mode_switch",
                         onCheckedChange = {
@@ -587,44 +667,105 @@ fun SettingsCenterScreen(
                     )
                     SettingsCacheQuotaBlock(
                         title = "歌曲缓存上限",
-                        usedBytes = storageStats.streamCacheBytes,
+                        usedBytes = displayStreamBytes,
                         selectedQuotaMb = playbackSettings.cacheSizeLimitMb,
                         presets = audioCachePresets,
                         blockTestTag = "setting_audio_cache_quota",
                         clearTestTag = "setting_audio_cache_clear",
-                        isClearing = storageStats.isClearingStreamCache,
-                        lastFreedBytes = storageStats.lastStreamCacheFreedBytes,
+                        isClearing = storageStats.isClearingStreamCache || perSourceStats.isClearingStreamForSource,
+                        lastFreedBytes = if (lastStreamClearWasScoped) {
+                            perSourceStats.lastScopedStreamFreedBytes
+                        } else {
+                            storageStats.lastStreamCacheFreedBytes
+                        },
+                        lastFreedScopeLabel = if (lastStreamClearWasScoped) {
+                            perSourceStats.lastScopedStreamSourceName
+                        } else {
+                            null
+                        },
+                        activeSourceName = activeSourceName,
+                        activeSourceUsedBytes = activeStreamBytes,
+                        totalSourceCount = effectiveSourceCount,
+                        sourcesWithCacheCount = perSourceStats.streamUsageBySource.size,
                         onSelectQuotaMb = { quotaMb ->
                             DebugEventRecorder.log("SETTINGS", "AudioCacheQuotaMb -> $quotaMb")
                             onUpdateStreamCacheQuotaMb(quotaMb)
                         },
+                        onClearCurrentSource = if (activeSourceId != null && perSourceStorageViewModel != null) {
+                            {
+                                DebugEventRecorder.log("SETTINGS", "ClearAudioCacheForServer(${activeSourceId.value})")
+                                lastStreamClearWasScoped = true
+                                perSourceStorageViewModel.clearStreamCacheForServer(
+                                    serverId = activeSourceId,
+                                    displayName = activeSourceName,
+                                    onCompleted = onRefreshStorageStats,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         onClear = {
                             DebugEventRecorder.log("SETTINGS", "ClearAudioCache")
+                            lastStreamClearWasScoped = false
                             onClearStreamCache()
                         },
                     )
+                    AudioCacheBreakdownExpandable(
+                        perSourceUsage = perSourceStats.streamUsageBySource,
+                    )
                     SettingsCacheQuotaBlock(
                         title = "其他缓存上限",
-                        usedBytes = storageStats.otherCacheBytes,
+                        usedBytes = displayOtherBytes,
                         selectedQuotaMb = otherCacheLimitMb,
                         presets = otherCachePresets,
                         blockTestTag = "setting_other_cache_quota",
                         clearTestTag = "setting_other_cache_clear",
-                        isClearing = storageStats.isClearingOtherCache,
-                        lastFreedBytes = storageStats.lastOtherCacheFreedBytes,
-                        usageSummarySuffix = "远程封面、远程歌词与音轨规格探测（清理不会删除已同步的曲库索引、离线下载与本地曲库）",
+                        isClearing = storageStats.isClearingOtherCache || perSourceStats.isClearingOtherForSource,
+                        lastFreedBytes = if (lastOtherClearWasScoped) {
+                            perSourceStats.lastScopedOtherFreedBytes
+                        } else {
+                            storageStats.lastOtherCacheFreedBytes?.let { it + lastGlobalOtherSnapshotFreedBytes }
+                        },
+                        lastFreedScopeLabel = if (lastOtherClearWasScoped) {
+                            perSourceStats.lastScopedOtherSourceName
+                        } else {
+                            null
+                        },
+                        usageSummarySuffix = otherSummarySuffix,
+                        activeSourceName = activeSourceName,
+                        activeSourceUsedBytes = activeOtherBytes,
+                        totalSourceCount = effectiveSourceCount,
+                        sourcesWithCacheCount = perSourceStats.otherUsageBySource.size,
                         onSelectQuotaMb = { quotaMb ->
                             DebugEventRecorder.log("SETTINGS", "OtherCacheQuotaMb -> $quotaMb")
                             onUpdateOtherCacheQuotaMb(quotaMb)
                         },
+                        onClearCurrentSource = if (activeSourceId != null && perSourceStorageViewModel != null) {
+                            {
+                                DebugEventRecorder.log("SETTINGS", "ClearOtherCacheForServer(${activeSourceId.value})")
+                                lastOtherClearWasScoped = true
+                                perSourceStorageViewModel.clearOtherCacheForServer(
+                                    serverId = activeSourceId,
+                                    displayName = activeSourceName,
+                                    onCompleted = onRefreshStorageStats,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                         onClear = {
                             DebugEventRecorder.log("SETTINGS", "ClearOtherCache")
+                            lastOtherClearWasScoped = false
+                            lastGlobalOtherSnapshotFreedBytes = perSourceStats.totalPluginSnapshotBytes
+                            perSourceStorageViewModel?.clearAllPluginSnapshotCache()
                             onClearOtherCache()
                         },
                     )
                     OtherCacheBreakdownExpandable(
                         breakdown = storageStats.otherCacheBreakdown,
                         offlineDownloadsBytes = storageStats.offlineDownloadsBytes,
+                        pluginSnapshotBytes = perSourceStats.totalPluginSnapshotBytes,
+                        perSourceUsage = perSourceStats.otherUsageBySource,
                     )
                     SettingsCacheRefreshPolicyBlock(
                         selectedPreset = cacheRefreshPreset,
@@ -719,8 +860,8 @@ fun SettingsCenterScreen(
                         AmTopProgressiveScrim(
                             modifier = Modifier.matchParentSize(),
                             baseColor = colors.bgGroupedPrimary,
-                            backdrop = null,
-                            enableProgressiveBlur = false,
+                            backdrop = rootTopBarBackdrop,
+                            enableProgressiveBlur = true,
                         )
                         Column(
                             modifier = Modifier
@@ -753,7 +894,8 @@ fun SettingsCenterScreen(
                                     contentDescription = "完成",
                                     size = 36.dp,
                                     style = LiquidGlassStyle.CLEAR,
-                                    backdrop = null,
+                                    backdrop = rootTopBarBackdrop,
+                                    canSampleBackdrop = { !freezeTopBlur() },
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .testTag("settings_done_button"),
@@ -880,10 +1022,10 @@ private fun SettingsMusicSources(
                         .background(colors.brandContainer, leadingTileShape),
                     contentAlignment = Alignment.Center,
                 ) {
-                    Icon(
-                        imageVector = AmIcons.Library,
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.Library),
                         contentDescription = null,
-                        tint = colors.brandPrimary,
+                        colorFilter = ColorFilter.tint(colors.brandPrimary),
                         modifier = Modifier.size(16.dp),
                     )
                 }

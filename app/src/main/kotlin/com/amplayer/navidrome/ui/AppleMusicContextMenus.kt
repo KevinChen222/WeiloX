@@ -510,6 +510,13 @@ internal fun AmContextMenuState.showAlbumMenu(
 
 internal fun buildPlaylistContextMenuActions(
     playlist: Playlist,
+    includePlayNext: Boolean = false,
+    includePlayLater: Boolean = false,
+    canToggleSubscribe: Boolean = false,
+    isSubscribed: Boolean = false,
+    subscribeLabel: String = "收藏歌单",
+    unsubscribeLabel: String? = null,
+    accentColor: Color? = null,
     canCustomizeCover: Boolean = false,
     hasCustomCover: Boolean = false,
     customCoverLabel: String? = null,
@@ -517,7 +524,6 @@ internal fun buildPlaylistContextMenuActions(
     customCoverIcon: ImageVector? = null,
     resetCoverIcon: ImageVector? = null,
     canUnsubscribe: Boolean = false,
-    unsubscribeLabel: String? = null,
     canDelete: Boolean = false,
     deleteLabel: String? = null,
     deleteIcon: ImageVector? = null,
@@ -538,11 +544,45 @@ internal fun buildPlaylistContextMenuActions(
             groupId = 0,
         ),
     )
+    if (includePlayNext) {
+        add(
+            AmContextMenuAction(
+                id = "play_playlist_next",
+                label = "下一首播放",
+                icon = AmIcons.PlayNextQueue,
+                groupId = 0,
+            ),
+        )
+    }
+    if (includePlayLater) {
+        add(
+            AmContextMenuAction(
+                id = "play_playlist_later",
+                label = "添加到队列",
+                icon = AmIcons.PlayLaterQueue,
+                groupId = 0,
+            ),
+        )
+    }
+    if (canToggleSubscribe) {
+        val resolvedUnsubscribe = unsubscribeLabel?.takeIf { it.isNotBlank() } ?: "取消收藏歌单"
+        add(
+            AmContextMenuAction(
+                id = "toggle_subscribe_playlist",
+                label = if (isSubscribed) resolvedUnsubscribe else subscribeLabel,
+                icon = if (isSubscribed) AmIcons.StarFilled else AmIcons.StarOutline,
+                isActive = isSubscribed,
+                activeTint = accentColor,
+                groupId = 1,
+                testTag = "playlist_context_toggle_subscribe",
+            ),
+        )
+    }
     add(
         AmContextMenuAction(
             id = "open_playlist",
-            label = "打开歌单详情",
-            subtitle = "${playlist.songCount} 首曲目",
+            label = "查看歌单详情",
+            subtitle = if (playlist.songCount > 0) "${playlist.songCount} 首曲目" else null,
             icon = AmIcons.AlbumNote,
             showChevron = true,
             groupId = 1,
@@ -571,7 +611,7 @@ internal fun buildPlaylistContextMenuActions(
             ),
         )
     }
-    if (canUnsubscribe && !unsubscribeLabel.isNullOrBlank()) {
+    if (!canToggleSubscribe && canUnsubscribe && !unsubscribeLabel.isNullOrBlank()) {
         add(
             AmContextMenuAction(
                 id = "unsubscribe_playlist",
@@ -602,12 +642,21 @@ internal fun AmContextMenuState.showPlaylistMenu(
     anchorYFraction: Float = 0.45f,
     anchorBoundsInRoot: Rect? = null,
     anchorId: String? = null,
+    isDarkSurface: Boolean? = null,
     ambientPalette: ArtworkPalette? = null,
     backdrop: LiquidBackdrop? = null,
     transition: JellyOverlayTransition? = null,
+    accentColor: Color? = null,
+    previewCard: AmContextMenuAlbumPreview? = null,
     onPlayNow: (Playlist) -> Unit,
     onShuffle: (Playlist) -> Unit,
+    onPlayNext: ((Playlist) -> Unit)? = null,
+    onPlayLater: ((Playlist) -> Unit)? = null,
     onOpenDetail: (Playlist) -> Unit,
+    canToggleSubscribe: Boolean = false,
+    isSubscribed: Boolean = false,
+    subscribeLabel: String = "收藏歌单",
+    onToggleSubscribe: ((Playlist) -> Unit)? = null,
     canCustomizeCover: Boolean = false,
     hasCustomCover: Boolean = false,
     customCoverLabel: String? = null,
@@ -626,6 +675,13 @@ internal fun AmContextMenuState.showPlaylistMenu(
 ) {
     val actions = buildPlaylistContextMenuActions(
         playlist = playlist,
+        includePlayNext = onPlayNext != null,
+        includePlayLater = onPlayLater != null,
+        canToggleSubscribe = canToggleSubscribe && onToggleSubscribe != null,
+        isSubscribed = isSubscribed,
+        subscribeLabel = subscribeLabel,
+        unsubscribeLabel = unsubscribeLabel,
+        accentColor = accentColor,
         canCustomizeCover = canCustomizeCover && onCustomizeCover != null,
         hasCustomCover = hasCustomCover && onResetCover != null,
         customCoverLabel = customCoverLabel,
@@ -633,31 +689,39 @@ internal fun AmContextMenuState.showPlaylistMenu(
         customCoverIcon = customCoverIcon,
         resetCoverIcon = resetCoverIcon,
         canUnsubscribe = canUnsubscribe && onUnsubscribe != null,
-        unsubscribeLabel = unsubscribeLabel,
         canDelete = canDelete && onDelete != null,
         deleteLabel = deleteLabel,
         deleteIcon = deleteIcon,
     )
 
     show(
-        header = AmContextMenuHeader(
-            title = playlist.name,
-            subtitle = "${playlist.songCount} 首曲目",
-            coverRequest = playlist.coverArtId?.let {
-                SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.THUMBNAIL_240)
-            },
-        ),
+        header = if (previewCard != null) {
+            null
+        } else {
+            AmContextMenuHeader(
+                title = playlist.name,
+                subtitle = if (playlist.songCount > 0) "${playlist.songCount} 首曲目" else "",
+                coverRequest = playlist.coverArtId?.let {
+                    SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.THUMBNAIL_240)
+                },
+            )
+        },
         actions = actions,
         anchorYFraction = anchorYFraction,
         anchorBoundsInRoot = anchorBoundsInRoot,
         anchorId = anchorId,
+        isDarkSurface = isDarkSurface,
         ambientPalette = ambientPalette,
         backdrop = backdrop,
         transition = transition,
+        albumPreview = previewCard,
         onAction = { action ->
             when (action.id) {
                 "play_playlist" -> onPlayNow(playlist)
                 "shuffle_playlist" -> onShuffle(playlist)
+                "play_playlist_next" -> onPlayNext?.invoke(playlist)
+                "play_playlist_later" -> onPlayLater?.invoke(playlist)
+                "toggle_subscribe_playlist" -> onToggleSubscribe?.invoke(playlist)
                 "open_playlist" -> onOpenDetail(playlist)
                 "custom_playlist_cover" -> onCustomizeCover?.invoke(playlist)
                 "reset_playlist_cover" -> onResetCover?.invoke(playlist)

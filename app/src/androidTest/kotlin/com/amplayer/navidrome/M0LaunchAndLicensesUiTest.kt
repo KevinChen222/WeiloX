@@ -26,11 +26,18 @@ class M0LaunchAndLicensesUiTest {
         )
         composeRule.onNodeWithTag("onboarding_server_screen").assertIsDisplayed()
         composeRule.onNodeWithText(expectedWelcome).assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_connect_server_button").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_import_plugin_button").assertIsDisplayed()
         composeRule.onNodeWithTag("onboarding_local_folder_button").assertIsDisplayed()
         composeRule.onNodeWithTag("onboarding_backup_import").assertIsDisplayed()
+
+        // Entering Subsonic server setup reveals the shared server form cleanly
+        composeRule.onNodeWithTag("onboarding_connect_server_button").performClick()
         composeRule.onNodeWithTag("server_url_input").assertIsDisplayed()
         composeRule.onNodeWithTag("server_auth_password").assertIsDisplayed()
         composeRule.onNodeWithTag("server_auth_api_key").assertIsDisplayed()
+        composeRule.onNodeWithTag("onboarding_server_back_button").performClick()
+        composeRule.onNodeWithTag("onboarding_connect_server_button").assertIsDisplayed()
     }
 
     @Test
@@ -50,7 +57,7 @@ class M0LaunchAndLicensesUiTest {
                 .isNotEmpty()
         }
 
-        composeRule.onNodeWithText("‹ 返回").performClick()
+        composeRule.onNodeWithTag("licenses_back").performClick()
         composeRule.onNodeWithTag("onboarding_server_screen").assertIsDisplayed()
     }
 

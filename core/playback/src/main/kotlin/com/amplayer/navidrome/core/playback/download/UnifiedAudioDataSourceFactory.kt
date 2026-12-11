@@ -69,7 +69,7 @@ data class AudioRoutePlan(
  *    cache miss (or directly when `timeOffset > 0` / stream cache quota == 0 MB).
  */
 @UnstableApi
-class UnifiedAudioDataSourceFactory(
+class UnifiedAudioDataSourceFactory internal constructor(
     private val simpleCache: Cache,
     private val remoteUpstreamFactory: DataSource.Factory,
     private val cacheKeyFactory: CacheKeyFactory = AudioCacheKeyFactory(),
@@ -81,21 +81,53 @@ class UnifiedAudioDataSourceFactory(
     private val shouldBypassStreamCache: (PlaybackStreamRequest) -> Boolean = { false },
     private val pluginStreamCacheCheck: ((PlaybackStreamRequest) -> Boolean)? = null,
     private val pluginStreamTelemetryLookup: ((PlaybackStreamRequest) -> ResolvedPluginStreamTelemetry?)? = null,
+    onlineCacheFactoryOverride: DataSource.Factory? = null,
+    offlineOnlyCacheFactoryOverride: DataSource.Factory? = null,
 ) : DataSource.Factory {
+
+    constructor(
+        simpleCache: Cache,
+        remoteUpstreamFactory: DataSource.Factory,
+        cacheKeyFactory: CacheKeyFactory = AudioCacheKeyFactory(),
+        offlineFileLookup: (ServerId, String) -> File?,
+        isOfflineMode: () -> Boolean,
+        isStreamCacheEnabled: () -> Boolean = { true },
+        contentDataSourceFactory: DataSource.Factory? = null,
+        offlineFileIsOriginal: (ServerId, String, File) -> Boolean? = { _, _, _ -> null },
+        shouldBypassStreamCache: (PlaybackStreamRequest) -> Boolean = { false },
+        pluginStreamCacheCheck: ((PlaybackStreamRequest) -> Boolean)? = null,
+        pluginStreamTelemetryLookup: ((PlaybackStreamRequest) -> ResolvedPluginStreamTelemetry?)? = null,
+    ) : this(
+        simpleCache = simpleCache,
+        remoteUpstreamFactory = remoteUpstreamFactory,
+        cacheKeyFactory = cacheKeyFactory,
+        offlineFileLookup = offlineFileLookup,
+        isOfflineMode = isOfflineMode,
+        isStreamCacheEnabled = isStreamCacheEnabled,
+        contentDataSourceFactory = contentDataSourceFactory,
+        offlineFileIsOriginal = offlineFileIsOriginal,
+        shouldBypassStreamCache = shouldBypassStreamCache,
+        pluginStreamCacheCheck = pluginStreamCacheCheck,
+        pluginStreamTelemetryLookup = pluginStreamTelemetryLookup,
+        onlineCacheFactoryOverride = null,
+        offlineOnlyCacheFactoryOverride = null,
+    )
 
     private val offlineBlockedFactory = DataSource.Factory { OfflineBlockedDataSource() }
 
-    private val onlineCacheDataSourceFactory: DataSource.Factory = CacheDataSource.Factory()
-        .setCache(simpleCache)
-        .setUpstreamDataSourceFactory(remoteUpstreamFactory)
-        .setCacheKeyFactory(cacheKeyFactory)
-        .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    private val onlineCacheDataSourceFactory: DataSource.Factory = onlineCacheFactoryOverride
+        ?: CacheDataSource.Factory()
+            .setCache(simpleCache)
+            .setUpstreamDataSourceFactory(remoteUpstreamFactory)
+            .setCacheKeyFactory(cacheKeyFactory)
+            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
-    private val offlineOnlyCacheDataSourceFactory: DataSource.Factory = CacheDataSource.Factory()
-        .setCache(simpleCache)
-        .setUpstreamDataSourceFactory(offlineBlockedFactory)
-        .setCacheWriteDataSinkFactory(null)
-        .setCacheKeyFactory(cacheKeyFactory)
+    private val offlineOnlyCacheDataSourceFactory: DataSource.Factory = offlineOnlyCacheFactoryOverride
+        ?: CacheDataSource.Factory()
+            .setCache(simpleCache)
+            .setUpstreamDataSourceFactory(offlineBlockedFactory)
+            .setCacheWriteDataSinkFactory(null)
+            .setCacheKeyFactory(cacheKeyFactory)
 
     override fun createDataSource(): DataSource = createDataSource(onOpened = null)
 

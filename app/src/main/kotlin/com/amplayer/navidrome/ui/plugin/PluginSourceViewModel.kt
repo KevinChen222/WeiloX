@@ -5,9 +5,12 @@ import android.net.Uri
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import coil3.SingletonImageLoader
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.PlaybackCacheController
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginImportResult
@@ -16,6 +19,7 @@ import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.util.runCatchingCancellable
@@ -61,6 +65,10 @@ class PluginSourceViewModel internal constructor(
     private val sessionCoordinator: ServerSessionCoordinator,
     private val readUriBytes: suspend (Uri) -> Result<ByteArray>,
     private val getString: (Int, Array<out Any>) -> String,
+    private val clearStreamCacheForServer: suspend (ServerId) -> Long = { 0L },
+    private val clearCoverCacheForServer: (ServerId) -> Long = { 0L },
+    private val clearOtherCacheForServer: suspend (ServerId) -> Long = { 0L },
+    private val clearImageMemoryCache: () -> Unit = {},
 ) : ViewModel() {
 
     @Inject
@@ -69,6 +77,9 @@ class PluginSourceViewModel internal constructor(
         serverRepository: ServerRepository,
         libraryRepository: LibraryRepository,
         sessionCoordinator: ServerSessionCoordinator,
+        playbackCacheController: PlaybackCacheController,
+        coverArtworkCache: CoverArtworkCache,
+        otherCacheRepository: OtherCacheRepository,
         @ApplicationContext context: Context,
     ) : this(
         pluginManager = optionalPluginManager.orElse(null),
@@ -77,6 +88,10 @@ class PluginSourceViewModel internal constructor(
         sessionCoordinator = sessionCoordinator,
         readUriBytes = { uri -> readScriptBytesSafely(context, uri) },
         getString = { resId, args -> context.getString(resId, *args) },
+        clearStreamCacheForServer = playbackCacheController::clearStreamCacheForServer,
+        clearCoverCacheForServer = coverArtworkCache::clearForServer,
+        clearOtherCacheForServer = { serverId -> otherCacheRepository.clearRemoteOtherCache(serverId) },
+        clearImageMemoryCache = { clearCoilMemoryCache(context) },
     )
 
     val isPluginRuntimeAvailable: Boolean
@@ -360,7 +375,14 @@ class PluginSourceViewModel internal constructor(
                 manager.uninstallPlugin(pluginId).getOrThrow()
             }
             res.onSuccess {
-                runCatchingCancellable { libraryRepository.clearServerData(serverId) }
+                withContext(Dispatchers.IO) {
+                    runCatchingCancellable { libraryRepository.clearServerData(serverId) }
+                    runCatchingCancellable { clearStreamCacheForServer(serverId) }
+                    runCatchingCancellable { clearCoverCacheForServer(serverId) }
+                    runCatchingCancellable { clearOtherCacheForServer(serverId) }
+                    runCatchingCancellable { manager.clearSnapshotCache(serverId) }
+                    runCatchingCancellable { clearImageMemoryCache() }
+                }
                 onCompleted()
             }.onFailure { err ->
                 err.message?.takeIf { it.isNotBlank() }?.let(onError)
@@ -424,6 +446,10 @@ class PluginSourceViewModel internal constructor(
 
     companion object {
         private const val MAX_PLUGIN_SCRIPT_BYTES: Int = 2 * 1024 * 1024
+
+        private fun clearCoilMemoryCache(context: Context) {
+            runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
+        }
 
         private fun readScriptBytesSafely(context: Context, uri: Uri): Result<ByteArray> = runCatching {
             val stream = context.contentResolver.openInputStream(uri)

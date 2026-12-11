@@ -117,9 +117,11 @@ import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.local.localFolderBrowserItems
+import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
@@ -825,6 +827,8 @@ internal fun LibraryPlaylistsScreen(
     onBack: () -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onPlayPlaylistQuick: (Playlist, Boolean) -> Unit,
+    onPlayPlaylistNext: ((Playlist) -> Unit)? = null,
+    onPlayPlaylistLater: ((Playlist) -> Unit)? = null,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
@@ -838,6 +842,7 @@ internal fun LibraryPlaylistsScreen(
     val colors = AmTheme.colors
     val isNavTransitioning = LocalIsNavTransitioning.current
     val contextMenu = LocalAmContextMenuState.current
+    val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
     val customArtworkState = LocalCustomArtworkState.current
     val customArtworkController = LocalCustomArtworkController.current
@@ -864,6 +869,7 @@ internal fun LibraryPlaylistsScreen(
     }
     val customPlaylistCoverLabel = stringResource(R.string.custom_playlist_cover_action)
     val resetPlaylistCoverLabel = stringResource(R.string.reset_playlist_cover_action)
+    val subscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_subscribe)
     val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
     val deletePlaylistLabel = stringResource(R.string.plugin_playlist_action_delete)
     val playlistCustomCoverIcon = WeiloMochiIcons.image(selected = false)
@@ -999,6 +1005,7 @@ internal fun LibraryPlaylistsScreen(
                         val likedPlaylist = scopedPluginLibrary.likedPlaylist
                         if (likedPlaylist != null) {
                             item(key = "plugin_playlist_liked_${likedPlaylist.id}") {
+                                val sourceKey = "library_plugin_liked_${likedPlaylist.id}"
                                 val likedSubtitle = buildString {
                                     append(stringResource(R.string.plugin_playlists_liked_badge))
                                     if (likedPlaylist.songCount > 0) {
@@ -1007,17 +1014,36 @@ internal fun LibraryPlaylistsScreen(
                                 }
                                 LibraryPlaylistRow(
                                     playlist = likedPlaylist,
+                                    sourceKey = sourceKey,
                                     subtitleText = likedSubtitle,
                                     isNavTransitioning = isNavTransitioning,
                                     leadingBadgeIcon = likedHeartIcon,
                                     onTap = { onOpenPlaylist(likedPlaylist) },
-                                    onOpenMenu = { anchorY, anchorBounds ->
+                                    onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
                                         contextMenu?.showPlaylistMenu(
                                             playlist = likedPlaylist,
                                             anchorYFraction = anchorY,
                                             anchorBoundsInRoot = anchorBounds,
+                                            anchorId = sourceKey,
+                                            isDarkSurface = colors.isDark,
+                                            backdrop = appMenuBackdrop,
+                                            accentColor = colors.brandPrimary,
+                                            previewCard = AmContextMenuAlbumPreview(
+                                                title = likedPlaylist.name,
+                                                subtitle = likedSubtitle,
+                                                coverRequest = SubsonicCoverRequest.from(likedPlaylist, CoverArtTier.THUMBNAIL_240),
+                                                customCoverFilePath = customArtworkState.playlistCoverPath(likedPlaylist.serverId, likedPlaylist.id),
+                                                sourceArtworkBoundsInRoot = artworkBounds,
+                                                sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                                onPreviewClick = { _ ->
+                                                    onOpenPlaylist(likedPlaylist)
+                                                    false
+                                                },
+                                            ),
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
+                                            onPlayNext = onPlayPlaylistNext,
+                                            onPlayLater = onPlayPlaylistLater,
                                             onOpenDetail = onOpenPlaylist,
                                         )
                                     },
@@ -1041,20 +1067,41 @@ internal fun LibraryPlaylistsScreen(
                                 items = scopedPluginLibrary.createdPlaylists,
                                 key = { _, p -> "plugin_created_${p.id}" },
                             ) { index, playlist ->
+                                val sourceKey = "library_plugin_created_${playlist.id}"
+                                val subtitle = "${playlist.songCount} 首曲目"
                                 val canDelete = scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
                                     onDeletePluginPlaylist != null
                                 LibraryPlaylistRow(
                                     playlist = playlist,
-                                    subtitleText = "${playlist.songCount} 首曲目",
+                                    sourceKey = sourceKey,
+                                    subtitleText = subtitle,
                                     isNavTransitioning = isNavTransitioning,
                                     onTap = { onOpenPlaylist(playlist) },
-                                    onOpenMenu = { anchorY, anchorBounds ->
+                                    onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
                                         contextMenu?.showPlaylistMenu(
                                             playlist = playlist,
                                             anchorYFraction = anchorY,
                                             anchorBoundsInRoot = anchorBounds,
+                                            anchorId = sourceKey,
+                                            isDarkSurface = colors.isDark,
+                                            backdrop = appMenuBackdrop,
+                                            accentColor = colors.brandPrimary,
+                                            previewCard = AmContextMenuAlbumPreview(
+                                                title = playlist.name,
+                                                subtitle = subtitle,
+                                                coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
+                                                customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
+                                                sourceArtworkBoundsInRoot = artworkBounds,
+                                                sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                                onPreviewClick = { _ ->
+                                                    onOpenPlaylist(playlist)
+                                                    false
+                                                },
+                                            ),
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
+                                            onPlayNext = onPlayPlaylistNext,
+                                            onPlayLater = onPlayPlaylistLater,
                                             onOpenDetail = onOpenPlaylist,
                                             canDelete = canDelete,
                                             deleteLabel = deletePlaylistLabel,
@@ -1085,24 +1132,47 @@ internal fun LibraryPlaylistsScreen(
                                 items = scopedPluginLibrary.subscribedPlaylists,
                                 key = { _, p -> "plugin_subscribed_${p.id}" },
                             ) { index, playlist ->
+                                val sourceKey = "library_plugin_subscribed_${playlist.id}"
+                                val subtitle = "${playlist.songCount} 首曲目"
                                 val canUnsubscribe = scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
                                     onUnsubscribePluginPlaylist != null
                                 LibraryPlaylistRow(
                                     playlist = playlist,
-                                    subtitleText = "${playlist.songCount} 首曲目",
+                                    sourceKey = sourceKey,
+                                    subtitleText = subtitle,
                                     isNavTransitioning = isNavTransitioning,
                                     onTap = { onOpenPlaylist(playlist) },
-                                    onOpenMenu = { anchorY, anchorBounds ->
+                                    onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
                                         contextMenu?.showPlaylistMenu(
                                             playlist = playlist,
                                             anchorYFraction = anchorY,
                                             anchorBoundsInRoot = anchorBounds,
+                                            anchorId = sourceKey,
+                                            isDarkSurface = colors.isDark,
+                                            backdrop = appMenuBackdrop,
+                                            accentColor = colors.brandPrimary,
+                                            previewCard = AmContextMenuAlbumPreview(
+                                                title = playlist.name,
+                                                subtitle = subtitle,
+                                                coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
+                                                customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
+                                                sourceArtworkBoundsInRoot = artworkBounds,
+                                                sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                                onPreviewClick = { _ ->
+                                                    onOpenPlaylist(playlist)
+                                                    false
+                                                },
+                                            ),
                                             onPlayNow = { onPlayPlaylistQuick(it, false) },
                                             onShuffle = { onPlayPlaylistQuick(it, true) },
+                                            onPlayNext = onPlayPlaylistNext,
+                                            onPlayLater = onPlayPlaylistLater,
                                             onOpenDetail = onOpenPlaylist,
-                                            canUnsubscribe = canUnsubscribe,
+                                            canToggleSubscribe = canUnsubscribe,
+                                            isSubscribed = true,
+                                            subscribeLabel = subscribePlaylistLabel,
                                             unsubscribeLabel = unsubscribePlaylistLabel,
-                                            onUnsubscribe = onUnsubscribePluginPlaylist,
+                                            onToggleSubscribe = onUnsubscribePluginPlaylist,
                                         )
                                     },
                                 )
@@ -1131,21 +1201,42 @@ internal fun LibraryPlaylistsScreen(
                 }
             } else {
                 itemsIndexed(items = playlists, key = { _, p -> p.id }) { index, playlist ->
+                    val sourceKey = "library_playlist_${playlist.id}"
+                    val subtitle = "${playlist.storageLabel} · ${playlist.songCount} 首曲目"
                     val canCustomizeCover = customArtworkController != null &&
                         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
                     val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
                     LibraryPlaylistRow(
                         playlist = playlist,
-                        subtitleText = "${playlist.storageLabel} · ${playlist.songCount} 首曲目",
+                        sourceKey = sourceKey,
+                        subtitleText = subtitle,
                         isNavTransitioning = isNavTransitioning,
                         onTap = { onOpenPlaylist(playlist) },
-                        onOpenMenu = { anchorY, anchorBounds ->
+                        onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
                             contextMenu?.showPlaylistMenu(
                                 playlist = playlist,
                                 anchorYFraction = anchorY,
                                 anchorBoundsInRoot = anchorBounds,
+                                anchorId = sourceKey,
+                                isDarkSurface = colors.isDark,
+                                backdrop = appMenuBackdrop,
+                                accentColor = colors.brandPrimary,
+                                previewCard = AmContextMenuAlbumPreview(
+                                    title = playlist.name,
+                                    subtitle = subtitle,
+                                    coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
+                                    customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
+                                    sourceArtworkBoundsInRoot = artworkBounds,
+                                    sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                    onPreviewClick = { _ ->
+                                        onOpenPlaylist(playlist)
+                                        false
+                                    },
+                                ),
                                 onPlayNow = { onPlayPlaylistQuick(it, false) },
                                 onShuffle = { onPlayPlaylistQuick(it, true) },
+                                onPlayNext = onPlayPlaylistNext,
+                                onPlayLater = onPlayPlaylistLater,
                                 onOpenDetail = onOpenPlaylist,
                                 canCustomizeCover = canCustomizeCover,
                                 hasCustomCover = hasCustomCover,
@@ -1200,13 +1291,15 @@ internal fun LibraryPlaylistsScreen(
 @Composable
 private fun LibraryPlaylistRow(
     playlist: Playlist,
+    sourceKey: String,
     subtitleText: String,
     isNavTransitioning: Boolean,
     onTap: () -> Unit,
-    onOpenMenu: (Float, Rect) -> Unit,
+    onOpenMenu: (Float, Rect, Rect) -> Unit,
     leadingBadgeIcon: ImageVector? = null,
 ) {
     val colors = AmTheme.colors
+    val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1215,7 +1308,11 @@ private fun LibraryPlaylistRow(
             .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
             .amContextMenuAnchorTrigger(
                 onTap = onTap,
-                onOpenMenu = onOpenMenu,
+                anchorId = sourceKey,
+                onOpenMenu = { anchorY, anchorBounds ->
+                    val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
+                    onOpenMenu(anchorY, anchorBounds, artworkBounds)
+                },
             )
             .padding(vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -1227,7 +1324,9 @@ private fun LibraryPlaylistRow(
             contentDescription = playlist.name,
             shape = AmShapes.ArtworkThumb,
             deferColdLoad = isNavTransitioning,
-            modifier = Modifier.size(48.dp),
+            modifier = Modifier
+                .size(48.dp)
+                .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef),
             placeholderContent = {
                 Image(
                     painter = rememberVectorPainter(leadingBadgeIcon ?: AmIcons.MusicNote),

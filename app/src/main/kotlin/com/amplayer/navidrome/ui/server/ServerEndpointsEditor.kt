@@ -15,8 +15,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
@@ -39,6 +37,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -47,6 +46,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import androidx.compose.foundation.shape.RoundedCornerShape
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.mochiReorderable
 import ui.feice.mochi.list.rememberMochiReorderState
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
@@ -188,7 +188,7 @@ internal fun ServerStatusAndRoutingCard(
             )
         }
 
-        HorizontalDivider(thickness = 0.5.dp, color = colors.separatorHairline)
+        AmHairlineDivider()
 
         // 3-segment Route Mode control
         AmSegmentedControl(
@@ -215,7 +215,7 @@ internal fun ServerStatusAndRoutingCard(
         )
 
         // Server Capabilities section (relocated out of overview cards!)
-        HorizontalDivider(thickness = 0.5.dp, color = colors.separatorHairline)
+        AmHairlineDivider()
         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 text = stringResource(R.string.server_routes_capabilities_title),

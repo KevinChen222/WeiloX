@@ -314,7 +314,7 @@ internal object PlaybackModule {
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             onPluginSongPrepared = upstreamFactory::registerSong,
             pluginPreloadPolicyChecker = { request ->
-                upstreamFactory.resolvePluginStream(request)?.allowDiskCache == true
+                upstreamFactory.resolvePluginStream(request)?.allowAudioByteCache == true
             },
         )
     }

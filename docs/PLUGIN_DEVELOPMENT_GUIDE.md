@@ -61,16 +61,21 @@ flowchart LR
   - **常规请求**：若脚本显式传入非空 `Cookie` 请求头，宿主默认将其与持久化 `CookieJar` 合并（**显式请求头同名字段优先**）；若同时传入 `X-WeiloX-Replace-Cookie: "true"`（发出前由宿主剥离）或设置 `withCredentials: false`，则仅发送显式 `Cookie` 头而不合并旧 Cookie。
   - **匿名请求隔离（如扫码接口）**：在 `axios` 或 `lx.request` 中设置 `withCredentials: false` 或显式传空 `headers: { Cookie: "" }` 时，宿主置 `sendCookies = false`，**不附带任何 `CookieJar` 中的历史 Cookie**，且默认不将响应 `Set-Cookie` 自动写入 `CookieJar`（可用 `saveResponseCookies: true` 显式开启），避免过期凭据污染匿名接口。
   - **去重与父域收敛**：`PluginEncryptedCookieJar` 在出站时按 Cookie 名称去重（优先级：`hostOnly` > 更长域名 > 更长路径 > 最新写入时间），导入时自动折叠被父域覆盖的冗余子域记录，杜绝重复发送同名 Cookie。
-- **媒体流与封面独立连接池（`@PluginOkHttpClient`）**：
+- **媒体流与封面独立连接池（`@PluginOkHttpClient`）与规范化封面缓存**：
   - 播放音频流、离线下载与加载封面图均走独立 `@PluginOkHttpClient`（系统标准 TLS，超时 15s / 25s / 30s，原样透传插件返回的 `Referer`、`User-Agent`、`Cookie` 等自定义头）。
+  - **规范化插件封面缓存（Normalized Plugin Cover Caching）**：针对 `plugin:*` 封面 URL，`CoverArtworkCache` 在生成磁盘缓存键时会对无签名的纯尺寸变体自动归一化（如 `http://` 统一为 `https://`，并在**不含**鉴权/签名参数如 `token`/`sig`/`sign`/`expires`/`auth`/`key`/`policy` 时剥离常见纯缩放参数如 `param`/`imageView`/`thumbnail`/`w`/`h`/`size`），使搜索、主页、歌单、详情页及切源后的同一张封面稳定命中同一份磁盘缓存；封面占用按 `ServerId` 计入分源缓存明细，支持单源清理而不影响其他音源。
 
-### 1.3 加密存储、隐私隔离与 Backup v5 规则
+### 1.3 加密存储、SWR 磁盘快照、隐私隔离与 Backup v5 规则
 
 - **本地目录与加密**：所有插件数据位于 `context.noBackupFilesDir/weilox_plugins/`（系统级排除 Android Auto Backup 与云端自动备份）。
-  - `registry.json` 与 `scripts/<pluginId>.js` 仅存放脚本与公开元数据，**绝不包含任何凭据**。
+  - `registry.json`（v3，旧版升级时自动静默重检以解锁 `supportsStreamCache` 并 100% 保留已加密凭据）与 `scripts/<pluginId>.js` 仅存放脚本与公开元数据，**绝不包含任何凭据**。
   - `secrets/<pluginId>/cookies.enc`、`user_variables.enc`、`auth_state.enc` 均通过 **Android Keystore AES-256-GCM**（随机 IV、128-bit 认证标签）原子落盘加密。
-- **备份导出（Backup v5）**：WeiloX 导出备份时仅包含无敏感信息的元数据清单 `PluginBackupEntry`（`pluginId`、`name`、`srcUrl`、`version`、`enabled`、`attachedEnhancerId`、`kind`），**绝不导出 Cookie、Token、`userVariables` 或无 `srcUrl` 的本地脚本源码**。恢复备份时会自动优先重新拉取带 `srcUrl` 的增强器与主音源并还原挂载关系，登录态需用户重新认证。
-- **卸载彻底清理**：卸载插件时会原子删除脚本、加密目录、关联的增强器绑定与 Room 存根记录。
+- **按 `(pluginId, accountScopeKey)` 隔离的轻量 SWR 磁盘快照（`PluginSnapshotCacheStore`）**：
+  - 存放于 `context.cacheDir/plugin_snapshots/<pluginId>/<sha256(loggedIn+accountId)>/`，**严格隔离于 Room 数据库、`noBackupFilesDir` 与 Backup 备份之外**，落盘前自动剥离任何敏感凭据与原始流 URL 字段。
+  - 持久化主页货架、官方每日推荐曲目（遵循本地 04:00 跨日边界）、用户歌单、收藏专辑 / 关注艺人 / 喜欢单曲首页、喜欢歌曲 ID 集合，以及最多 24 条去重后的「最近播放的专辑与歌单」。切换回插件源时可首帧即时呈现，同时遵循用户设置的缓存刷新策略在后台静默 SWR 刷新。
+  - 按 `(loggedIn, accountId)` 哈希作用域隔离，切换账号或退出登录时自动失效清空；支持在「设置 → 存储与缓存」中查看按音源分组的占用并按当前音源或全部音源清理。
+- **可选分项备份（Backup v5）**：WeiloX Backup v5 支持 6 大分类按需勾选导出与恢复。勾选「已安装插件清单」时默认仅包含无敏感信息的元数据清单 `PluginBackupEntry`（`pluginId`、`name`、`srcUrl`、`version`、`enabled`、`attachedEnhancerId`、`kind`）；若用户主动打开嵌套的**默认关闭**选项「包含本地导入的插件脚本文本」（`includeLocalScripts = true`），宿主仅会为无远端直链（`srcUrl` 为空）的本地导入插件额外嵌入脚本源码 `localScriptSource`，以便换机恢复时自动经沙箱预检装回（优先恢复 LX 增强器并还原挂载关系与启用态）。**无论是否勾选本地脚本文本，Cookie、Token、`userVariables` 与登录态均绝不导出**，恢复后需用户重新认证。
+- **卸载彻底清理**：卸载插件时会原子删除脚本、加密目录、关联的增强器绑定、Room 存根记录，并通过 `PluginUninstallCleanupListener` 自动清理该 `plugin:<id>` 专属的音频字节缓存、封面缓存、Room 其他缓存与 SWR 快照，不影响其他音乐源。
 
 ---
 
@@ -87,7 +92,8 @@ WeiloX 兼容 MusicFree 风格的 CommonJS 插件导出格式（支持 `module.e
 | `version` | `string` | 否 | 版本号（未提供时回退读取 `appVersion`） |
 | `description` | `string` | 否 | 插件简介（未提供时回退读取 `hint`） |
 | `srcUrl` | `string` | 否 | 远端脚本直链；若提供（或通过 URL 导入），插件详情页将展示「从 URL 更新脚本」入口 |
-| `cacheControl` | `string` | 否 | 设为 `"no-store"` 时，宿主自动将 `supportsStreamCache` 置为 `false`，播放时完全绕过 Media3 `SimpleCache` 磁盘流缓存 |
+| `cacheControl` | `string` | 否 | 仅控制**短时效流 URL 的内存复用策略**（设为 `"no-store"` 表示不跨次复用临时签名 URL，超时或 403/410 即重新解析），**与音频字节磁盘缓存解耦，不再阻止完整曲目进入 `SimpleCache`** |
+| `audioByteCachePolicy` | `string` | 否 | 控制**完整非试听音频字节的 Media3 `SimpleCache` 磁盘缓存策略**：`"allow"`（**默认**）或 `"no-store"`（兼容 `"no_store"`）。默认 `"allow"` 时宿主派生 `supportsStreamCache = true`，跨音源切回可 0 网络直击缓存；设为 `"no-store"` 或单曲 `isPreview: true` 时强制绕过 `SimpleCache` |
 | `requestPolicy` | `Object` | 否 | 可选请求频率与能力策略（`maxConcurrentRequests`、`minRequestIntervalMs`、`respectRetryAfter`、`allowPreload`、`allowDownload`，详见第 5 节） |
 | `supportedSearchType` | `string[]` | 否 | 声明支持的搜索分类：`"music"`、`"album"`、`"artist"`、`"sheet"`（同时兼容别名 `"song"`/`"track"`、`"singer"`、`"playlist"`）。若未声明但导出了 `search` 方法，默认仅开启 `["music"]` |
 | `userVariables` | `Array` | 否 | 声明原生配置参数表单（详见第 3.1 节） |
@@ -116,7 +122,7 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 
 ### 2.3 基础方法契约清单
 
-导入检查（`INSPECT_PLUGIN`）会自动扫描多达 **31 个**导出方法（以下 14 个基础目录/取流/歌词/认证方法，加上第 2.5、2.6 节的 17 个账号资料库、官方每日推荐、双向写入与音质查询可选钩子）并派生 `SourceCapabilities`。宿主在 `registry.json` 升级至 v2 时会对已安装插件静默重检能力，**无需用户重新导入，且 100% 保留已加密凭据**。
+导入检查（`INSPECT_PLUGIN`）会自动扫描多达 **31 个**导出方法（以下 14 个基础目录/取流/歌词/认证方法，加上第 2.5、2.6 节的 17 个账号资料库、官方每日推荐、双向写入与音质查询可选钩子）并派生 `SourceCapabilities`。宿主在 `registry.json` 升级（v2 → v3）时会对已安装插件静默重检能力（例如解锁音频字节缓存 `supportsStreamCache`），**无需用户重新导入，且 100% 保留已加密凭据**。
 
 #### 1) `search(query, page, type)`
 - **参数**：`query: string`、`page: number`（从 `1` 开始）、`type: "music" | "album" | "artist" | "sheet"`。
@@ -146,8 +152,9 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
       Referer: "https://api.example.com/",
       "User-Agent": "ExampleClient/1.0"
     },
-    isPreview: false,           // 可选；为 true 时强制 NO_STORE 绕过磁盘流缓存
-    expiresInSec: 600,          // 可选（别名 expires）；流链接有效秒数，默认 600s
+    isPreview: false,                 // 可选；为 true（试听片段）时宿主强制绕过 SimpleCache 磁盘缓存
+    audioByteCachePolicy: "allow",    // 可选；"allow"（默认）允许完整曲目缓存音频字节，"no-store" 禁止落盘
+    expiresInSec: 600,                // 可选（别名 expires）；流链接有效秒数，默认 600s
     quality: "hires",           // 可选；实际下发音质键（low/standard/high/super/lossless/hires/128k/320k/flac/flac24bit）
     mimeType: "audio/flac",     // 可选（别名 contentType）
     bitrateBps: 2450000,        // 可选（别名 bitrate / br，或 bitrateKbps 自动乘 1000）；正整数，单位 bps
@@ -156,10 +163,12 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
   }
   ```
   - **可选音频遥测字段**：若接口已返回码率、采样率或位深（`bitrateBps` / `sampleRateHz` / `bitDepth`），WeiloX 会将其并入信号路径第 1 阶段遥测（`PlaybackAudioTelemetry`），在 Media3 完成深探前即可展示精准的音源规格与实际下发档位。
-- **短时效缓存与 HTTP 403/410 自动刷新**：
-  - 原始流链接**永不写入 Room 数据库或持久化队列**，Media3 仅持有逻辑 URI `amplayer://stream?serverId=plugin:...&songId=...&qualityTier=...`，起播时才惰性调用解析。
-  - `StreamResolvingDataSourceFactory` 将内存短时效缓存上限钳位至 **15 分钟**，并预留 **10 秒提前过期安全窗**；若 `cacheControl: "no-store"` 或 `isPreview: true`，则全程绕过 `SimpleCache` 磁盘缓存。
-  - 若音频 CDN 在起播、拖动进度或离线下载期间返回 **HTTP `403` 或 `410`**，宿主会自动清空该曲缓存并以 `forceRefresh = true` **重新调用一次** `getMediaSource`（或已挂载的 LX 增强器）无缝续播/续传。
+- **URL 复用与音频字节缓存解耦、跨源直击与 HTTP 403/410 自动刷新**：
+  - **两层独立策略**：
+    1. **短时效流 URL 层（`cacheControl` / `ResolvedStreamMedia.cachePolicy`）**：原始流链接**永不写入 Room 数据库或持久化队列**，Media3 仅持有逻辑 URI `amplayer://stream?serverId=plugin:...&songId=...&qualityTier=...`，起播时才惰性调用解析；`StreamResolvingDataSourceFactory` 将内存短时效缓存上限钳位至 **15 分钟**并预留 **10 秒提前过期安全窗**。
+    2. **音频字节磁盘缓存层（`audioByteCachePolicy` / `ResolvedStreamMedia.audioByteCachePolicy`）**：默认 `"allow"`，**与 `cacheControl: "no-store"` 完全解耦**。只要曲目满足 `!isPreview && audioByteCachePolicy == "allow" && supportsStreamCache`（且非 `DELEGATED_DRM`），完整曲目字节即按 `audio:<serverId>:<songId>:<profile>:<qualityTier>` 写入跨源共享的 `SimpleCache`。当用户从插件切换至其他音源（如 Subsonic/本地）后再切回该插件并以相同音质上限重播已完整缓存的歌曲时，宿主直接命中 `SimpleCache` 完成 **0 网络、0 `getMediaSource` 调用**瞬时播放。
+  - **试听零污染保证**：凡 `isPreview: true` 的试听片段、显式声明 `audioByteCachePolicy: "no-store"` 的插件/单曲或 `DELEGATED_DRM` 流，均强制绕过 `SimpleCache`（0 字节写入），杜绝试听片污染正式曲目缓存。
+  - **HTTP 403/410 自动单次刷新**：若音频 CDN 在起播、拖动进度或离线下载期间返回 **HTTP `403` 或 `410`**，宿主会自动清空该曲短时效 URL 缓存并以 `forceRefresh = true` **重新调用一次** `getMediaSource`（或已挂载的 LX 增强器）无缝续播/续传。
 
 #### 3) `getLyric(musicItem)`
 - **返回**：`{ rawLrc?, translation?, rawYrc? }`（兼容别名 `lrc`、`tlyric`、`yrc`）。
@@ -191,13 +200,13 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 
 插件无需编写任何 UI 代码，WeiloX 会将标准数据模型直接映射至现有界面并保持 120Hz 动效与**零 Room 曲库污染**：
 
-- **主页（Listen Now）**：`loadHomeFeed()` 在已登录且支持 `getDailyRecommendPlaylists` 时，优先把最多 6 个官方每日推荐歌单置入顶部大图精选卡片（`eyebrow = "每日推荐"`）并添加「每日推荐歌单」货架（`id = "plugin_daily_playlists"`）；随后依次补齐去重后的 `getRecommendSheetsByTag`（「推荐歌单」，每组最多 20 项）与 `getTopLists` 各排行榜分组货架。若未登录或遇 `AUTH_REQUIRED`，自动平滑回退至公开推荐与榜单。
+- **主页（Listen Now）**：`loadHomeFeed()` 在已登录且支持 `getDailyRecommendPlaylists` 时，优先把最多 6 个官方每日推荐歌单置入顶部大图精选卡片（Hero `1..N` **不添加 `eyebrow = "每日推荐"` 标签**，仅展示干净的歌单名与创作者/副标题；「每日推荐」标签专属于 Slot 0 官方日推）并添加「每日推荐歌单」货架（`id = "plugin_daily_playlists"`）；随后依次补齐去重后的 `getRecommendSheetsByTag`（「推荐歌单」，每组最多 20 项）与 `getTopLists` 各排行榜分组货架。主页「最近播放」统一只展示专辑与歌单卡片（聚合最近播放/打开记录、由 `getUserRecentSongs` 按 `albumId` 去重归并的专辑以及活跃的自建/收藏歌单），不展示散落单曲；所有歌单卡片长按与专辑一致，均弹出悬浮画框预览卡与 Detach 液态玻璃菜单。切回插件源时先从按 `(pluginId, accountScopeKey)` 隔离的 SWR 磁盘快照首帧渲染，并在后台按刷新策略静默更新；若未登录或遇 `AUTH_REQUIRED`，自动平滑回退至公开推荐与榜单。
 - **搜索页（Search）**：全程使用纯内存分页状态（`PluginSearchUiState`），按 `supportedSearchType` 呈现「单曲 / 专辑 / 艺人 / 歌单」切换胶囊，滚动到底部自动加载下一页并按 `id` 去重。
 - **详情页（Album / Playlist / Artist）**：实时拉取并复用原生沉浸式详情页、共享封面缩放转场与液态玻璃长按菜单；仅在实际播放、收藏或离线下载时写入轻量按需曲目存根（含 `sourcePayloadJson`），不执行全量曲库同步。
 
 ### 2.5 账号资料库与官方每日推荐契约（可选）
 
-若上游服务提供登录后的个人资料库与官方每日推荐，插件只需按需导出以下可选方法即可原生接管 WeiloX 的主页首卡（Slot 0）与资料库全部视图。所有账号数据均驻留在会话级纯内存状态（`PluginLibraryState`）中，**绝不写入 Room 目录表**；切换音源时自动清空，账号登录/退出或刷新凭据（`PluginManager.authRevision` 递增）时自动刷新。
+若上游服务提供登录后的个人资料库与官方每日推荐，插件只需按需导出以下可选方法即可原生接管 WeiloX 的主页首卡（Slot 0）与资料库全部视图。所有账号数据均驻留在会话级内存状态（`PluginLibraryState`）及按 `(pluginId, accountScopeKey)` 隔离的轻量 SWR 磁盘快照（`cacheDir/plugin_snapshots/`，切回音源首帧水合、后台静默更新，登出/卸载即清）中，**绝不写入 Room 目录表或 Backup 备份**；账号登录/退出或刷新凭据（`PluginManager.authRevision` 递增）时自动刷新。
 
 | 方法签名 | 参数 | 返回格式与兼容别名 | 派生能力标志 (`SourceCapabilities`) |
 | :--- | :--- | :--- | :--- |
@@ -213,8 +222,8 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 
 #### WeiloX 原生界面 1:1 复用规则
 
-- **主页 Slot 0 官方每日推荐**：当 `supportsDailyRecommendSongs` 为真且用户已登录时，主页首位自动挂载原生 `DailyRecommendationsHeroCard`；点击直接复用 `DailyRecommendationsScreen`（展示曲目列表、全部播放/随机播放、上下文菜单与逐曲 `reasonBySongId` / `recommendReason` 推荐理由），完全不依赖本地 Room `DailyRecommendationStore`。未登录或不支持时自动隐藏。
-- **主页「最近播放」与「每日推荐歌单」**：非空 `getUserRecentSongs` 会自动填充原生「最近播放」横向轮播；`getDailyRecommendPlaylists` 自动前置到主页 Hero 与「每日推荐歌单」货架。
+- **主页 Slot 0 官方每日推荐**：当 `supportsDailyRecommendSongs` 为真且用户已登录时，主页首位自动挂载原生 `DailyRecommendationsHeroCard`（全主页唯一带「每日推荐」标签的 Hero 卡片）；点击直接复用采用统一双色自适应液态玻璃顶栏的 `DailyRecommendationsScreen`（展示曲目列表、全部播放/随机播放、上下文菜单与逐曲 `reasonBySongId` / `recommendReason` 推荐理由），完全不依赖本地 Room `DailyRecommendationStore`。未登录或不支持时自动隐藏。
+- **主页「最近播放」与「每日推荐歌单」**：主页「最近播放」横向轮播仅渲染专辑与歌单卡片——优先展示最近播放/打开记录（按 `(pluginId, accountScopeKey)` 持久化最多 24 项），记录稀疏时自动由 `getUserRecentSongs` 去重归并有效封面的专辑并补齐活跃自建/收藏歌单；`getDailyRecommendPlaylists` 自动前置到主页 Hero（`1..N`，不附带「每日推荐」角标）与「每日推荐歌单」货架，且所有歌单卡片均支持长按弹出悬浮画框封面预览与 Detach 液态玻璃菜单。
 - **资料库根页（Library Root）**：在插件源下自动隐藏仅属于 Subsonic/本地的「流派」与「音乐文件夹」，按真实账号数量展示「播放列表 / 专辑 / 艺人 / 单曲 / 收藏 / 已下载」；底部双列网格直接复用 `LibraryGridAlbumCard` 展示「收藏专辑」。若插件支持登录但当前为游客态，仅渲染一张紧凑 Mochi 登录提示卡，一键唤起 `PluginAuthSheet`。
 - **资料库各子页与分页**：
   - **播放列表**：原生分为 3 段——置顶 `我喜欢的音乐`（当 `likedPlaylist` 存在）、**`自建歌单`**（当 `supportsPlaylistEditTracks` 为真时自动标记 `isReadOnly = false`，并在 `getMusicSheetInfo` 刷新时保留可编辑状态；`supportsPlaylistCreate` 为真时显示顶栏 `+` 新建按钮）与 **`收藏歌单`**。
@@ -414,7 +423,7 @@ qrAuth: {
 | `lx.version` / `lx.env` | 固定为 `'2.0.0'` 与 `'mobile'` |
 | `lx.currentScriptInfo` | `{ name, description, version, author, homepage, rawScript }` |
 | `lx.on(eventName, handler)` | 注册 `'request'` 异步回调：`async ({ source, action, info }) => ...` |
-| `lx.send(eventName, data)` | 上报 `'inited'` 声明支持的源键与音质列表：`{ sources: { [sourceKey]: { name, type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'flac24bit'] } } }` |
+| `lx.send(eventName, data)` | 上报 `'inited'` 声明支持的源键、音质列表与可选默认音频字节缓存策略：`{ audioByteCachePolicy?: 'allow' \| 'no-store', sources: { [sourceKey]: { name, type: 'music', actions: ['musicUrl'], qualitys: ['128k', '320k', 'flac', 'flac24bit'] } } }` |
 | `lx.request(url, options, callback)` | 走宿主 OkHttp 代理发起请求；支持 `method`、`headers`、`form`、`body`、`timeout`、`follow_max: 0`；回调为 `(err, resp, body)`（`resp` 含 `statusCode`、`statusMessage`、`headers`、`body`、`raw`）；返回值是取消函数 `cancel()` |
 | `lx.utils.buffer` | `from(input, enc)`、`bufToString(buf, enc)` |
 | `lx.utils.crypto` | `aesEncrypt(buf, mode, key, iv)`（默认 `aes-128-cbc`/PKCS7）、`rsaEncrypt(buf, pemKey)`（支持 X.509 与 PKCS#1 PEM 公钥，默认无填充大数模幂）、`randomBytes(size)`、`md5(str)` |
@@ -427,7 +436,7 @@ qrAuth: {
 3. **音质自动向下兼容**：若请求的 `type`（`128k` / `320k` / `flac` / `flac24bit`）不在增强器该源键的 `qualitys` 中，宿主自动沿 `flac24bit → flac → 320k → 128k` 向下回落至首个受支持档位。
 4. **`action: "musicUrl"` 传入载荷与返回格式**：
    - `info.musicInfo` 包含：`id`、`songmid`（取 payload `songmid`/`mid`/`bvid` 或回退 `song.id`）、`hash`、`strMediaMid`、`name`、`singer`、`albumName`、`albumId`、`interval`（`mm:ss`）、`source` 以及 `meta: { songId, albumName, picUrl?, rawPayload? }`。
-   - 返回值可为纯 URL 字符串，或对象 `{ url, headers?, type?, quality?, expiresInSec?, isPreview?, mimeType?, bitrateBps?, sampleRateHz?, bitDepth? }`（默认有效 10 分钟，默认 `NO_STORE` 不落盘流缓存；支持与主音源一致的音频遥测字段及别名）。
+   - 返回值可为纯 URL 字符串，或对象 `{ url, headers?, type?, quality?, expiresInSec?, isPreview?, audioByteCachePolicy?, mimeType?, bitrateBps?, sampleRateHz?, bitDepth? }`（短时效 URL 默认有效 10 分钟且默认不跨次复用 `cachePolicy = NO_STORE`；音频字节缓存 `audioByteCachePolicy` 默认 `"allow"`，非试听完整曲目可写入 `SimpleCache` 供跨源直击复用，设为 `"no-store"` 或 `isPreview: true` 时强制绕过；支持与主音源一致的音频遥测字段及别名）。
 5. **可选歌词回退（`action: "lyric"`）**：主音源未导出 `getLyric` 或返回为空时，宿主会尝试调用挂载增强器的 `action: "lyric"`，读取 `{ lyric | rawLrc, tlyric | translation, lxlyric | rawYrc }`。
 6. **无感降级**：若增强器抛出异常、返回空值、被停用或卸载，宿主自动回退至主音源自身的 `getMediaSource`，不影响正常播放。
 
@@ -624,7 +633,8 @@ module.exports = {
   version: "2.0.0",
   description: "符合 WeiloX 规范的净室示例音源模板（含账号资料库、官方日推与 Hi-Res 上限）",
   srcUrl: "https://api.example.com/plugins/example-music.js",
-  cacheControl: "no-store",
+  cacheControl: "no-store",        // 临时签名流 URL 不跨会话复用
+  audioByteCachePolicy: "allow",   // 允许完整非试听曲目的音频字节进入 SimpleCache 跨源复用
   requestPolicy: {
     maxConcurrentRequests: 3,
     minRequestIntervalMs: 120,
@@ -1058,6 +1068,7 @@ module.exports = {
       headers: { Referer: "https://api.example.com/" },
       quality: data.actualQuality || requestedTier,
       isPreview: !!data.isPreview,
+      audioByteCachePolicy: data.isPreview ? "no-store" : "allow",
       expiresInSec: Number(data.ttlSec || 300),
       mimeType: data.mimeType || undefined,
       bitrateBps: Number(data.bitrateBps || 0) || undefined,
@@ -1127,6 +1138,8 @@ on(EVENT_NAMES.request, async function ({ source, action, info }) {
     url: data.url,
     headers: data.headers || {},
     type: data.quality || info.type,
+    isPreview: !!data.isPreview,
+    audioByteCachePolicy: data.isPreview ? "no-store" : "allow",
     expiresInSec: Number(data.ttlSec || 300)
   };
 });
@@ -1183,4 +1196,5 @@ send(EVENT_NAMES.inited, {
 | 信号路径切到 `Hi-Res` 仍只拿到无损流 | 插件仅读取了第 2 参 `quality`（`"super"`），未读取第 3 参 `options.qualityTier` | 在 `getMediaSource(musicItem, quality, options)` 中优先读取 `(options && options.qualityTier) || quality`，区分 `"hires"` 与 `"lossless"` |
 | 登录插件后主页无官方日推或资料库无歌单 | 插件未导出 `getDailyRecommendSongs` / `getUserPlaylists`，或 `getAuthStatus()` 返回 `loggedIn: false` | 核对导出方法名与第 2.5 节一致，确保登录后 `getAuthStatus()` 返回 `{ loggedIn: true, account }`；会话失效时抛出带 `code: "AUTH_EXPIRED"` 的错误 |
 | `rawYrc` 逐字歌词正常但双语译文未显示 | 译文时间戳与 `rawYrc` 行首时间戳偏差超过 `600 ms`，或译文非标准 LRC 时间戳行 | 将译文整理为标准 `[mm:ss.xx]译文` 格式，确保与对应原文 `lineStartMs` 对齐在 `±600 ms` 内 |
+| 切源后重播已听过的完整曲目未命中缓存 | 曲目返回了 `isPreview: true`（试听片段永不缓存）、插件顶层/单曲返回了 `audioByteCachePolicy: "no-store"`，或切换了音质上限档位 | 确认非试听完整曲目返回 `isPreview: false` 且未设置 `audioByteCachePolicy: "no-store"`（可显式声明 `"allow"`）；`cacheControl: "no-store"` 不再阻止完整音频字节进入 `SimpleCache` |
 | 挂载 LX 增强器后未生效而回退主音源 | 主音源曲目未提供匹配的 `lxSource` / `songmid` / `hash`，或增强器内抛出未捕获异常 | 在主音源曲目对象中附带 `lxSource`（对应增强器 `sources` 中的键名）与所需 ID 字段；检查增强器是否对不支持的 `action` 正确处理 |

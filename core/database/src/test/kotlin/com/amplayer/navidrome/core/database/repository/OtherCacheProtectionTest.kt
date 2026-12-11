@@ -6,6 +6,7 @@ import com.amplayer.navidrome.core.database.dao.EvictableServerEntityId
 import com.amplayer.navidrome.core.database.dao.LyricsCacheDao
 import com.amplayer.navidrome.core.database.dao.OtherCacheSql
 import com.amplayer.navidrome.core.database.dao.RemoteTrackProbeDao
+import com.amplayer.navidrome.core.database.dao.ServerCacheBytesRow
 import com.amplayer.navidrome.core.database.entity.CacheFreshnessLedgerEntity
 import com.amplayer.navidrome.core.database.entity.RemoteTrackProbeEntity
 import com.amplayer.navidrome.core.database.entity.SongLyricsCacheEntity
@@ -767,6 +768,57 @@ class OtherCacheProtectionTest {
         }
     }
 
+    @Test
+    fun `estimateDatabaseOtherCacheBytesByServer groups lyrics probe and metadata per server and isolates plugin clear`() = runTest {
+        openV13Sqlite().use { conn ->
+            val pluginA = ServerId.forPlugin("alpha")
+            val pluginB = ServerId.forPlugin("beta")
+            val harness = SqliteOtherCacheHarness(conn, clockMs = { 200_000L })
+
+            // Local library must be excluded from breakdown and clearing
+            conn.seedLyricsCache("local:music", "loc-1", """{"lines":["local"]}""", 10_000L)
+            harness.repo.markValidated(localServer, CacheResourceKind.ALBUM_TRACKS, resourceId = "loc-alb")
+
+            // Subsonic server A: metadata + lyrics + probe
+            conn.seedLyricsCache(serverA.value, "s-a1", """{"lines":["subsonic-lyrics"]}""", 10_000L)
+            conn.seedProbe(serverA.value, "s-a1", "fp-a1", """[{"codec":"FLAC"}]""", true, 10_000L, 10_000L, 420L)
+            harness.repo.markValidated(serverA, CacheResourceKind.ALBUM_TRACKS, resourceId = "alb-a1")
+
+            // Plugin A: lyrics + probe + metadata
+            conn.seedLyricsCache(pluginA.value, "p-a1", """{"lines":["plugin-a-lyrics-123456"]}""", 10_000L)
+            conn.seedProbe(pluginA.value, "p-a1", "fp-pa1", """[{"codec":"FLAC"}]""", true, 10_000L, 10_000L, 640L)
+            harness.repo.markValidated(pluginA, CacheResourceKind.HOME_DYNAMIC_FEED, resourceId = "home")
+
+            // Plugin B: lyrics only
+            conn.seedLyricsCache(pluginB.value, "p-b1", """{"lines":["plugin-b"]}""", 10_000L)
+
+            val byServer = harness.repo.estimateDatabaseOtherCacheBytesByServer()
+            assertFalse("Local server must never appear in remote breakdown", byServer.containsKey(localServer.value))
+            assertEquals(setOf(serverA.value, pluginA.value, pluginB.value), byServer.keys)
+            assertEquals(harness.repo.estimateDatabaseOtherCacheBytes(serverA).totalBytes, byServer[serverA.value])
+            assertEquals(harness.repo.estimateDatabaseOtherCacheBytes(pluginA).totalBytes, byServer[pluginA.value])
+            assertEquals(harness.repo.estimateDatabaseOtherCacheBytes(pluginB).totalBytes, byServer[pluginB.value])
+            assertEquals(harness.repo.estimateDatabaseOtherCacheBytes(null).totalBytes, byServer.values.sum())
+
+            // Clearing plugin:alpha removes ONLY plugin:alpha (e.g. single-source clear or uninstall cleanup)
+            val expectedPluginAFreed = byServer.getValue(pluginA.value)
+            val freedPluginA = harness.repo.clearRemoteOtherCache(pluginA)
+            assertEquals(expectedPluginAFreed, freedPluginA)
+
+            val afterPluginAClear = harness.repo.estimateDatabaseOtherCacheBytesByServer()
+            assertFalse(afterPluginAClear.containsKey(pluginA.value))
+            assertEquals(byServer[serverA.value], afterPluginAClear[serverA.value])
+            assertEquals(byServer[pluginB.value], afterPluginAClear[pluginB.value])
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM song_lyrics_cache WHERE serverId = 'local:music'"))
+
+            // Clearing null wipes all remaining remote sources while preserving local:music
+            val freedAll = harness.repo.clearRemoteOtherCache(null)
+            assertEquals(afterPluginAClear.values.sum(), freedAll)
+            assertTrue(harness.repo.estimateDatabaseOtherCacheBytesByServer().isEmpty())
+            assertEquals(1, conn.count("SELECT COUNT(*) FROM song_lyrics_cache WHERE serverId = 'local:music'"))
+        }
+    }
+
     private class SqliteOtherCacheHarness(
         private val conn: Connection,
         clockMs: () -> Long,
@@ -1003,6 +1055,11 @@ class OtherCacheProtectionTest {
         override suspend fun estimateRemoteLyricsBytes(serverId: String?): Long =
             conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_LYRICS_BYTES_SQL, mapOf("serverId" to serverId))
 
+        override suspend fun estimateRemoteLyricsBytesByServer(): List<ServerCacheBytesRow> =
+            conn.queryListNamed(OtherCacheSql.ESTIMATE_REMOTE_LYRICS_BYTES_BY_SERVER_SQL, emptyMap()) { rs ->
+                ServerCacheBytesRow(rs.getString(1), rs.getLong(2))
+            }
+
         override suspend fun estimateClearableSongsBytes(serverId: String?): Long =
             conn.queryLongNamed(OtherCacheSql.ESTIMATE_CLEARABLE_SONGS_BYTES_SQL, mapOf("serverId" to serverId))
 
@@ -1032,6 +1089,11 @@ class OtherCacheProtectionTest {
 
         override suspend fun estimateRemoteMetadataLedgerBytes(serverId: String?): Long =
             conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_SQL, mapOf("serverId" to serverId))
+
+        override suspend fun estimateRemoteMetadataLedgerBytesByServer(): List<ServerCacheBytesRow> =
+            conn.queryListNamed(OtherCacheSql.ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_BY_SERVER_SQL, emptyMap()) { rs ->
+                ServerCacheBytesRow(rs.getString(1), rs.getLong(2))
+            }
 
         override suspend fun estimateRemoteLibraryIndexBytes(serverId: String?): Long =
             conn.queryLongNamed(OtherCacheSql.ESTIMATE_REMOTE_LIBRARY_INDEX_BYTES_SQL, mapOf("serverId" to serverId))
@@ -1131,6 +1193,27 @@ class OtherCacheProtectionTest {
             """.trimIndent(),
             mapOf("serverId" to serverId),
         )
+
+        override suspend fun estimateRemoteBytesByServer(): List<ServerCacheBytesRow> = conn.queryListNamed(
+            """
+            SELECT
+                serverId,
+                COALESCE(
+                    SUM(
+                        CASE WHEN approxBytes > 0 THEN approxBytes
+                        ELSE LENGTH(CAST(payloadJson AS BLOB)) + LENGTH(CAST(sourceFingerprint AS BLOB)) + 128
+                        END
+                    ),
+                    0
+                ) AS totalBytes
+            FROM remote_track_probe_cache
+            WHERE serverId NOT GLOB 'local:*'
+            GROUP BY serverId
+            """.trimIndent(),
+            emptyMap(),
+        ) { rs ->
+            ServerCacheBytesRow(rs.getString(1), rs.getLong(2))
+        }
     }
 
     private fun Connection.seedArtist(

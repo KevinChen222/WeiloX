@@ -74,6 +74,41 @@ class AudioCacheKeyFactory(
             return "$KEY_PREFIX:$serverId:$songId:$cacheKeySegment"
         }
 
+        /** Returns the exact `SimpleCache` key prefix matching only entries owned by [serverId]. */
+        fun keyPrefixForServer(serverId: ServerId): String = "$KEY_PREFIX:${serverId.value}:"
+
+        /**
+         * Extracts the owning [ServerId] from a `SimpleCache` key created by [createKey], handling
+         * colon-prefixed `plugin:<id>` and `local:<id>` server IDs as well as Subsonic server IDs
+         * (even when `songId` itself contains colons).
+         */
+        fun extractServerId(cacheKey: String): ServerId? {
+            val prefix = "$KEY_PREFIX:"
+            if (!cacheKey.startsWith(prefix)) return null
+            val rest = cacheKey.substring(prefix.length)
+            if (rest.isEmpty()) return null
+            val rawServerId = when {
+                rest.startsWith(ServerId.PLUGIN_PREFIX) -> {
+                    val afterPrefix = rest.substring(ServerId.PLUGIN_PREFIX.length)
+                    val nextColon = afterPrefix.indexOf(':')
+                    if (nextColon <= 0) return null
+                    "${ServerId.PLUGIN_PREFIX}${afterPrefix.substring(0, nextColon)}"
+                }
+                rest.startsWith(ServerId.LOCAL_PREFIX) -> {
+                    val afterPrefix = rest.substring(ServerId.LOCAL_PREFIX.length)
+                    val nextColon = afterPrefix.indexOf(':')
+                    if (nextColon <= 0) return null
+                    "${ServerId.LOCAL_PREFIX}${afterPrefix.substring(0, nextColon)}"
+                }
+                else -> {
+                    val nextColon = rest.indexOf(':')
+                    if (nextColon <= 0) return null
+                    rest.substring(0, nextColon)
+                }
+            }
+            return rawServerId.takeIf { it.isNotBlank() }?.let(::ServerId)
+        }
+
         /**
          * Derives a stable, salt-free cache key from either an internal `amplayer://stream` URI
          * or a raw Subsonic HTTP `/rest/stream` URL containing ephemeral `s`/`t`/`apiKey` params.

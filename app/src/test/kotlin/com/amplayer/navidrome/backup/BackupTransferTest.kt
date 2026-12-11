@@ -6,9 +6,12 @@ import com.amplayer.navidrome.core.database.recommendations.RecommendationListen
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferencesRepository
+import com.amplayer.navidrome.core.model.AudioBufferProfile
 import com.amplayer.navidrome.core.model.AudioFormat
+import com.amplayer.navidrome.core.model.AudioOutputBackendPreference
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
+import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.EndpointNetworkScope
 import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
@@ -21,6 +24,7 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
@@ -35,6 +39,7 @@ import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.ui.settings.formatBackupRestoreFailureMessage
 import com.amplayer.navidrome.ui.settings.formatV2DowngradeWarningMessage
 import java.io.File
@@ -646,16 +651,383 @@ class BackupTransferTest {
         }
     }
 
+    @Test
+    fun partialExportHonorsSixCategoriesExcludesSecretsAndGatesLocalPluginScripts() = withTempUiPrefs { sourceUiPrefs ->
+        sourceUiPrefs.setThemeModeName("OLED_BLACK")
+        sourceUiPrefs.setOtherCacheLimitMb(1024)
+        sourceUiPrefs.setCacheRefreshPreset(CacheRefreshPreset.FAST)
+
+        val nasSecret = "SUPER_SECRET_NAS_CREDENTIAL_XYZ"
+        val pluginCookieSecret = "SUPER_SECRET_PLUGIN_COOKIE_999"
+        val localScriptText = "module.exports = { platform: 'local-only-demo', version: '1.2.3' };"
+
+        val remoteServer = ServerConfig(
+            id = ServerId("srv-partial-1"),
+            name = "Home NAS",
+            primaryUrl = "https://nas.example.com:4533",
+            username = "alice",
+            kind = ServerKind.SUBSONIC,
+            isActive = true,
+        )
+        val localServer = ServerConfig(
+            id = ServerId("local:library"),
+            name = "On-Device FLAC",
+            primaryUrl = "content://com.android.externalstorage.documents/tree/primary%3AMusic",
+            username = "本地音乐",
+            kind = ServerKind.LOCAL_FOLDER,
+            isActive = false,
+        )
+        val listeningStore = InMemoryListeningProfileBackupStore(
+            initial = mapOf(
+                remoteServer.id to listOf(
+                    RecommendationListenEvent("ev-p1", "s-1", 1_735_000_000_000L, 180_000L, false, DailyRecommendationListenEventEntity.COMPLETED),
+                ),
+            ),
+        )
+        val sourcePlugins = InMemoryPluginManager(
+            manifest = listOf(
+                PluginBackupEntry(
+                    pluginId = "remote-plugin",
+                    name = "Remote Plugin",
+                    srcUrl = "https://plugins.example.com/remote.js",
+                    version = "1.0.0",
+                    enabled = true,
+                    kind = PluginKind.PRIMARY,
+                ),
+                PluginBackupEntry(
+                    pluginId = "local-plugin",
+                    name = "Local Plugin",
+                    srcUrl = null,
+                    version = "1.2.3",
+                    enabled = true,
+                    kind = PluginKind.PRIMARY,
+                ),
+            ),
+            localScriptSources = mapOf("local-plugin" to localScriptText),
+            secretValues = mapOf("cookie" to pluginCookieSecret),
+        )
+        val sourcePlayback = InMemoryPlaybackSettingsRepository(
+            PlaybackSettings(
+                wifiProfile = TranscodeProfile(AudioFormat.FLAC, 0),
+                streamingQualityCeiling = AudioQualityTier.LOSSLESS,
+                cacheSizeLimitMb = 2048,
+                directBypass = true,
+                outputBackendPreference = AudioOutputBackendPreference.ANDROID14_BIT_PERFECT,
+                bufferProfile = AudioBufferProfile.HIRES_RESILIENT,
+                dsdOutputMode = DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT,
+                perDeviceProfilesEnabled = true,
+            ),
+        )
+
+        val transfer = BackupTransfer(
+            uiPreferences = sourceUiPrefs,
+            playback = sourcePlayback,
+            lyrics = InMemoryLyricsPreferencesRepository(LyricsPreferences(showTranslation = false, enableLrcLib = true)),
+            servers = IdempotentServerRepository(
+                initial = listOf(
+                    ServerBackupEntry(remoteServer, nasSecret),
+                    ServerBackupEntry(localServer, null),
+                ),
+            ),
+            listeningStore = listeningStore,
+            nowMsProvider = { 1_735_000_000_000L },
+            pluginManager = sourcePlugins,
+        )
+
+        // Live counts reflect all installed categories accurately
+        val counts = transfer.inspectExportCounts()
+        assertEquals(1, counts.remoteServerCount)
+        assertEquals(1, counts.localFolderCount)
+        assertEquals(2, counts.pluginCount)
+        assertEquals(1, counts.localOnlyPluginCount)
+        assertEquals(1, counts.listeningEventCount)
+
+        // 1. Export ONLY appearance + plugins (includeLocalPluginScripts = false by default)
+        val noScriptsExport = transfer.snapshot(
+            BackupSectionSelection(
+                appearanceAndPrefs = true,
+                audioAndHiFi = false,
+                servers = false,
+                localFolders = false,
+                plugins = true,
+                includeLocalPluginScripts = false,
+                listeningProfiles = false,
+            ),
+        )
+        val noScriptsJson = BackupManager.encode(noScriptsExport)
+        assertEquals(
+            setOf(BackupSectionSelection.SECTION_APPEARANCE_AND_PREFS, BackupSectionSelection.SECTION_PLUGINS),
+            noScriptsExport.includedSections,
+        )
+        assertFalse("Unchecked servers must NEVER export server password", noScriptsJson.contains(nasSecret))
+        assertFalse("Unchecked servers must NEVER export Subsonic URL", noScriptsJson.contains("nas.example.com"))
+        assertFalse("Plugin secrets must NEVER export", noScriptsJson.contains(pluginCookieSecret))
+        assertFalse("Local plugin JS text must NOT export when toggle is OFF", noScriptsJson.contains("local-only-demo"))
+        assertTrue(noScriptsExport.plugins.all { it.localScriptSource == null })
+        assertTrue(noScriptsExport.listeningProfiles.isEmpty())
+        assertEquals(2048, noScriptsExport.audioCacheLimitMb)
+        assertEquals(null, noScriptsExport.streamingQualityCeilingKey)
+        assertEquals(null, noScriptsExport.directBypass)
+
+        // 2. Export plugins with includeLocalPluginScripts = true (STILL zero secrets!)
+        val withScriptsExport = transfer.snapshot(
+            BackupSectionSelection(
+                appearanceAndPrefs = false,
+                audioAndHiFi = false,
+                servers = false,
+                localFolders = false,
+                plugins = true,
+                includeLocalPluginScripts = true,
+                listeningProfiles = false,
+            ),
+        )
+        val withScriptsJson = BackupManager.encode(withScriptsExport)
+        assertFalse("Plugin secrets must STILL NEVER export", withScriptsJson.contains(pluginCookieSecret))
+        assertFalse("Unchecked servers must STILL NEVER export", withScriptsJson.contains(nasSecret))
+        val exportedLocal = withScriptsExport.plugins.single { it.pluginId == "local-plugin" }
+        val exportedRemote = withScriptsExport.plugins.single { it.pluginId == "remote-plugin" }
+        assertEquals(localScriptText, exportedLocal.localScriptSource)
+        assertEquals(null, exportedRemote.localScriptSource)
+        assertEquals(1, BackupManager.decode(withScriptsJson).getOrThrow().computeRestoreAvailability().embeddedLocalScriptCount)
+
+        // 3. Export ONLY listeningProfiles without exporting server credentials
+        val listeningOnlyExport = transfer.snapshot(
+            BackupSectionSelection(
+                appearanceAndPrefs = false,
+                audioAndHiFi = false,
+                servers = false,
+                localFolders = false,
+                plugins = false,
+                includeLocalPluginScripts = false,
+                listeningProfiles = true,
+            ),
+        )
+        val listeningOnlyJson = BackupManager.encode(listeningOnlyExport)
+        assertFalse(listeningOnlyJson.contains(nasSecret))
+        assertTrue(listeningOnlyExport.servers.isEmpty())
+        assertEquals(1, listeningOnlyExport.listeningProfiles.size)
+    }
+
+    @Test
+    fun partialRestoreLeavesUncheckedSettingsServersLocalFoldersPluginsAndProfilesUntouched() = withTempUiPrefs { sourceUiPrefs ->
+        sourceUiPrefs.setThemeModeName("OLED_BLACK")
+        sourceUiPrefs.setOtherCacheLimitMb(1024)
+        sourceUiPrefs.setCacheRefreshPreset(CacheRefreshPreset.FAST)
+
+        val backupRemote = ServerConfig(
+            id = ServerId("srv-from-backup"),
+            name = "Backup NAS",
+            primaryUrl = "https://backup-nas.example.com",
+            username = "bob",
+            kind = ServerKind.SUBSONIC,
+            isActive = true,
+        )
+        val backupLocal = ServerConfig(
+            id = ServerId("local:backup-dir"),
+            name = "Backup Local",
+            primaryUrl = "content://com.android.externalstorage.documents/tree/primary%3ABackupMusic",
+            username = "本地音乐",
+            kind = ServerKind.LOCAL_FOLDER,
+            isActive = false,
+        )
+        val localScriptText = "module.exports = { platform: 'restored-local' };"
+        val backupScannerConfig = LocalScannerConfig(
+            artistSeparators = listOf("/", ";"),
+            tagEncoding = "GB18030",
+            parseCue = false,
+        )
+        val sourceTransfer = BackupTransfer(
+            uiPreferences = sourceUiPrefs,
+            playback = InMemoryPlaybackSettingsRepository(
+                PlaybackSettings(
+                    wifiProfile = TranscodeProfile(AudioFormat.FLAC, 0),
+                    cellularProfile = TranscodeProfile(AudioFormat.OPUS, 96),
+                    streamingQualityCeiling = AudioQualityTier.LOSSLESS,
+                    replayGainMode = ReplayGainMode.TRACK,
+                    crossfadeDurationSec = 7,
+                    cacheSizeLimitMb = 2048,
+                    directBypass = true,
+                    outputBackendPreference = AudioOutputBackendPreference.AAUDIO_LOW_LATENCY,
+                    bufferProfile = AudioBufferProfile.HIRES_RESILIENT,
+                    dsdOutputMode = DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT,
+                    perDeviceProfilesEnabled = true,
+                ),
+            ),
+            lyrics = InMemoryLyricsPreferencesRepository(
+                LyricsPreferences(showTranslation = false, showRomanization = true, enableLrcLib = true, enableAmllTtmlDb = true),
+            ),
+            servers = IdempotentServerRepository(
+                initial = listOf(
+                    ServerBackupEntry(backupRemote, "backup-secret"),
+                    ServerBackupEntry(backupLocal, null),
+                ),
+            ),
+            listeningStore = InMemoryListeningProfileBackupStore(
+                initial = mapOf(
+                    backupRemote.id to listOf(
+                        RecommendationListenEvent("ev-backup", "s-99", 1_735_000_000_000L, 120_000L, false, DailyRecommendationListenEventEntity.DISLIKE),
+                    ),
+                ),
+            ),
+            pluginManager = InMemoryPluginManager(
+                manifest = listOf(
+                    PluginBackupEntry(
+                        pluginId = "restored-local",
+                        name = "Restored Local",
+                        srcUrl = null,
+                        version = "1.0.0",
+                        enabled = true,
+                        kind = PluginKind.PRIMARY,
+                    ),
+                ),
+                localScriptSources = mapOf("restored-local" to localScriptText),
+            ),
+            localScannerStore = InMemoryLocalScannerBackupStore(backupScannerConfig),
+        )
+        val fullBackup = BackupManager.decode(
+            BackupManager.encode(
+                sourceTransfer.snapshot(BackupSectionSelection.All.copy(includeLocalPluginScripts = true)),
+            ),
+        ).getOrThrow()
+
+        // Set up target device with distinct state across all 6 categories
+        runWithTempUiPrefs { targetUiPrefs ->
+            targetUiPrefs.setThemeModeName("LIGHT")
+            targetUiPrefs.setOtherCacheLimitMb(256)
+            targetUiPrefs.setCacheRefreshPreset(CacheRefreshPreset.DATA_SAVER)
+
+            val existingServer = ServerConfig(
+                id = ServerId("srv-keep-existing"),
+                name = "Existing Active NAS",
+                primaryUrl = "https://existing.example.com",
+                username = "alice",
+                kind = ServerKind.SUBSONIC,
+                isActive = true,
+            )
+            val targetPlayback = InMemoryPlaybackSettingsRepository(
+                PlaybackSettings(
+                    wifiProfile = TranscodeProfile(AudioFormat.RAW, 0),
+                    streamingQualityCeiling = AudioQualityTier.STANDARD,
+                    replayGainMode = ReplayGainMode.OFF,
+                    crossfadeDurationSec = 2,
+                    cacheSizeLimitMb = 512,
+                    directBypass = false,
+                ),
+            )
+            val targetLyrics = InMemoryLyricsPreferencesRepository(
+                LyricsPreferences(showTranslation = true, showRomanization = false, enableLrcLib = false, enableAmllTtmlDb = false),
+            )
+            val targetServers = IdempotentServerRepository(
+                initial = listOf(ServerBackupEntry(existingServer, "existing-secret")),
+            )
+            val targetListening = InMemoryListeningProfileBackupStore()
+            val targetPlugins = InMemoryPluginManager()
+            val targetScannerInitial = LocalScannerConfig(tagEncoding = "UTF-8", parseCue = true)
+            val targetScannerStore = InMemoryLocalScannerBackupStore(targetScannerInitial)
+            val targetTransfer = BackupTransfer(
+                uiPreferences = targetUiPrefs,
+                playback = targetPlayback,
+                lyrics = targetLyrics,
+                servers = targetServers,
+                listeningStore = targetListening,
+                pluginManager = targetPlugins,
+                localScannerStore = targetScannerStore,
+            )
+
+            // Step 1: Restore ONLY audioAndHiFi -> everything else MUST stay 100% untouched!
+            targetTransfer.restore(
+                payload = fullBackup,
+                selection = BackupSectionSelection.None.copy(audioAndHiFi = true),
+            )
+
+            val afterAudioOnly = targetPlayback.settings.first()
+            assertEquals(TranscodeProfile(AudioFormat.FLAC, 0), afterAudioOnly.wifiProfile)
+            assertEquals(AudioQualityTier.LOSSLESS, afterAudioOnly.streamingQualityCeiling)
+            assertEquals(ReplayGainMode.TRACK, afterAudioOnly.replayGainMode)
+            assertEquals(7, afterAudioOnly.crossfadeDurationSec)
+            assertTrue(afterAudioOnly.directBypass)
+            assertEquals(AudioOutputBackendPreference.AAUDIO_LOW_LATENCY, afterAudioOnly.outputBackendPreference)
+            assertEquals(AudioBufferProfile.HIRES_RESILIENT, afterAudioOnly.bufferProfile)
+            assertEquals(DsdOutputMode.DOP_WHEN_VERIFIED_BIT_PERFECT, afterAudioOnly.dsdOutputMode)
+            assertTrue(afterAudioOnly.perDeviceProfilesEnabled)
+            // Cache limit belongs to appearanceAndPrefs so it must NOT have changed!
+            assertEquals(512, afterAudioOnly.cacheSizeLimitMb)
+            assertEquals("LIGHT", targetUiPrefs.preferences.first().themeModeName)
+            assertEquals(256, targetUiPrefs.preferences.first().otherCacheLimitMb)
+            assertEquals(CacheRefreshPreset.DATA_SAVER, targetUiPrefs.preferences.first().cacheRefreshPreset)
+            assertTrue(targetLyrics.currentPreferences().showTranslation)
+            assertEquals(listOf(existingServer.id), targetServers.currentConfigs().map { it.id })
+            assertEquals(targetScannerInitial, targetScannerStore.current)
+            assertTrue(targetPlugins.restoredManifest.isEmpty())
+            assertTrue(targetListening.eventsFor(backupRemote.id).isEmpty())
+
+            // Step 2: Restore ONLY localFolders + plugins -> existing Subsonic server stays active & backup Subsonic NOT imported!
+            targetTransfer.restore(
+                payload = fullBackup,
+                selection = BackupSectionSelection.None.copy(localFolders = true, plugins = true),
+            )
+
+            assertEquals("LIGHT", targetUiPrefs.preferences.first().themeModeName)
+            assertEquals(existingServer.id, targetServers.activeServer.first()?.id)
+            assertFalse(
+                "Unchecked Subsonic servers must NOT be restored",
+                targetServers.currentConfigs().any { it.id == backupRemote.id },
+            )
+            assertTrue(
+                "Checked local folder must be restored",
+                targetServers.currentConfigs().any { it.id == backupLocal.id && it.isLocalFolder },
+            )
+            assertEquals(backupScannerConfig, targetScannerStore.current)
+            assertEquals(1, targetPlugins.restoredManifest.size)
+            assertEquals(localScriptText, targetPlugins.restoredManifest.single().localScriptSource)
+            assertTrue(
+                "Checked primary plugin must sync into ServerRepository",
+                targetServers.currentConfigs().any { it.id == ServerId.forPlugin("restored-local") },
+            )
+            assertTrue(targetListening.eventsFor(backupRemote.id).isEmpty())
+        }
+    }
+
+    private class InMemoryLocalScannerBackupStore(
+        var current: LocalScannerConfig = LocalScannerConfig(),
+    ) : LocalScannerBackupStore {
+        override suspend fun readConfig(): LocalScannerConfig = current
+        override suspend fun writeConfig(config: LocalScannerConfig) {
+            current = config
+        }
+    }
+
     private class InMemoryPluginManager(
         private val manifest: List<PluginBackupEntry> = emptyList(),
+        private val localScriptSources: Map<String, String> = emptyMap(),
         private val secretValues: Map<String, String> = emptyMap(),
     ) : PluginManager {
-        private val _installedPlugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(persistentListOf())
+        private val _installedPlugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(
+            manifest.map { entry ->
+                InstalledPlugin(
+                    pluginId = entry.pluginId,
+                    serverId = ServerId.forPlugin(entry.pluginId),
+                    name = entry.name.ifBlank { entry.pluginId },
+                    srcUrl = entry.srcUrl,
+                    version = entry.version,
+                    kind = entry.kind,
+                    enabled = entry.enabled,
+                    attachedEnhancerId = entry.attachedEnhancerId,
+                )
+            }.toImmutableList(),
+        )
         override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> = _installedPlugins
         var restoredManifest: List<PluginBackupEntry> = emptyList()
             private set
 
-        override suspend fun exportBackupManifest(): List<PluginBackupEntry> = manifest
+        override suspend fun exportBackupManifest(includeLocalScripts: Boolean): List<PluginBackupEntry> =
+            manifest.map { entry ->
+                if (includeLocalScripts && entry.srcUrl.isNullOrBlank()) {
+                    entry.copy(localScriptSource = localScriptSources[entry.pluginId])
+                } else {
+                    entry.copy(localScriptSource = null)
+                }
+            }
 
         override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> {
             restoredManifest = entries
@@ -841,7 +1213,14 @@ class BackupTransferTest {
             activeFlow.value = configs.firstOrNull { it.isActive }
             return Result.success(config)
         }
-        override suspend fun setActiveServer(serverId: ServerId) = error("unused")
+        override suspend fun setActiveServer(serverId: ServerId) {
+            entriesById.entries.forEach { (id, entry) ->
+                entriesById[id] = entry.copy(config = entry.config.copy(isActive = id == serverId))
+            }
+            val configs = entriesById.values.map { it.config }.toImmutableList()
+            serversFlow.value = configs
+            activeFlow.value = configs.firstOrNull { it.isActive }
+        }
         override suspend fun deleteServer(serverId: ServerId) = error("unused")
         override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = error("unused")
         override suspend fun getDecryptedSecret(serverId: ServerId): String? = entriesById[serverId]?.credential

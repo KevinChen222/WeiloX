@@ -76,4 +76,23 @@ interface RemoteTrackProbeDao {
         """,
     )
     suspend fun estimateRemoteBytes(serverId: String? = null): Long
+
+    @Query(
+        """
+        SELECT
+            serverId,
+            COALESCE(
+                SUM(
+                    CASE WHEN approxBytes > 0 THEN approxBytes
+                    ELSE LENGTH(CAST(payloadJson AS BLOB)) + LENGTH(CAST(sourceFingerprint AS BLOB)) + 128
+                    END
+                ),
+                0
+            ) AS totalBytes
+        FROM remote_track_probe_cache
+        WHERE serverId NOT GLOB '$LOCAL_SERVER_ID_PREFIX*'
+        GROUP BY serverId
+        """,
+    )
+    suspend fun estimateRemoteBytesByServer(): List<ServerCacheBytesRow>
 }

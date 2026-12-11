@@ -265,6 +265,7 @@ fun <T> IosParallaxNavHost(
     contentKey: (T) -> Any = { it as Any },
     outgoingOverrideState: T? = null,
     suppressOutgoingForOverride: Boolean = false,
+    containerColor: Color = AmTheme.colors.bgCanvas,
     onProgressProviderReady: (((() -> Float)?) -> Unit)? = null,
     onSuppressedTransitionEnded: (() -> Unit)? = null,
     content: @Composable (T) -> Unit,
@@ -415,13 +416,13 @@ fun <T> IosParallaxNavHost(
         )
     }
 
-    val canvasColor = AmTheme.colors.bgCanvas
+    val showContainerBackground = !isSuppressingOutgoing && containerColor.alpha > 0.001f
 
     CompositionLocalProvider(LocalIsNavTransitioning provides isTransitioning) {
         Box(
             modifier = modifier
                 .fillMaxSize()
-                .then(if (isSuppressingOutgoing) Modifier else Modifier.background(canvasColor))
+                .then(if (showContainerBackground) Modifier.background(containerColor) else Modifier)
                 .clipToBounds(),
         ) {
             // Unified keyed sibling loop preserves composition slots (e.g. LazyListState) across

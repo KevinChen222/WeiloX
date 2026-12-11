@@ -36,7 +36,22 @@ import okio.Buffer
 /** A request identity independent of endpoint choice, credentials, and authentication salt. */
 data class CoverArtworkKey(val serverId: ServerId, val coverArtId: String, val sizePx: Int?) {
     internal val isOriginal: Boolean get() = sizePx == null
-    val stableCacheKey: String get() = "cover:${serverId.value}:$coverArtId:${sizePx ?: "original"}"
+
+    /**
+     * Canonical cover ID used for memory/disk/Coil cache keying. For `plugin:*` sources, harmless
+     * unsigned CDN scheme/resize variations normalize to one canonical identity while Subsonic and
+     * signed URLs remain verbatim.
+     */
+    internal val canonicalCoverArtId: String
+        get() = if (serverId.isPluginId) PluginCoverKeyNormalizer.normalize(coverArtId) else coverArtId
+
+    internal fun normalizedForCache(): CoverArtworkKey {
+        if (!serverId.isPluginId) return this
+        val normalized = canonicalCoverArtId
+        return if (normalized == coverArtId) this else copy(coverArtId = normalized)
+    }
+
+    val stableCacheKey: String get() = "cover:${serverId.value}:$canonicalCoverArtId:${sizePx ?: "original"}"
 
     companion object {
         fun original(serverId: ServerId, coverArtId: String): CoverArtworkKey =
@@ -123,25 +138,27 @@ class CoverArtworkCache internal constructor(
             key.coverArtId.startsWith("local-art:") || (key.sizePx != null && key.sizePx <= 0)
         ) return null
         currentCoroutineContext().ensureActive()
+        val fetchCoverArtId = key.coverArtId
+        val cacheKey = key.normalizedForCache()
         val effectivePluginClient = pluginClient ?: attachedPluginClient
         val policy = LoadPolicy(readDisk, writeDisk, allowNetwork, readMemory, writeMemory, storageGeneration)
-        val thumbnailAlbum = album.takeUnless { key.isOriginal }
+        val thumbnailAlbum = album.takeUnless { cacheKey.isOriginal }
         val explicitId = !thumbnailAlbum?.albumId.isNullOrBlank()
-        val tags = thumbnailAlbum?.tagKeyFor(key.serverId)
+        val tags = thumbnailAlbum?.tagKeyFor(cacheKey.serverId)
         val alias = if (!explicitId && tags != null) resolveAlias(tags, policy) else null
         // Inferred IDs can only be read. A no-ID fetch must never publish bytes under an explicit ID.
-        val albumKey = if (explicitId) thumbnailAlbum.keyFor(key.serverId) else tags.takeIf { alias == null }
+        val albumKey = if (explicitId) thumbnailAlbum.keyFor(cacheKey.serverId) else tags.takeIf { alias == null }
         val group = albumKey?.let { AlbumFlightKey(it, policy) }
-        val request = FlightKey(key, policy, group, (alias as? CoverArtworkAlbumAlias.Unique)?.album)
+        val request = FlightKey(cacheKey, policy, group, (alias as? CoverArtworkAlbumAlias.Unique)?.album)
         val explicitTags = tags.takeIf { explicitId }
-        if (!key.isOriginal && (readDisk || readMemory) && cachedSizes.isNotEmpty()) {
+        if (!cacheKey.isOriginal && (readDisk || readMemory) && cachedSizes.isNotEmpty()) {
             val cached = withContext(Dispatchers.IO) {
-                readCached(request, explicitTags)?.let { return@withContext it }
+                readCached(request, explicitTags, fetchCoverArtId)?.let { return@withContext it }
                 for (size in cachedSizes) {
                     if (size <= 0) continue
-                    val alternate = key.copy(sizePx = size)
-                    val hit = readExactMemory(alternate, albumKey, explicitTags, policy)
-                        ?: readExactDisk(alternate, albumKey, explicitTags, policy)
+                    val alternate = cacheKey.copy(sizePx = size)
+                    val hit = readExactMemory(alternate, albumKey, explicitTags, policy, fetchCoverArtId)
+                        ?: readExactDisk(alternate, albumKey, explicitTags, policy, fetchCoverArtId)
                     if (hit != null) return@withContext hit
                 }
                 null
@@ -153,6 +170,7 @@ class CoverArtworkCache internal constructor(
         }
         val flight = acquireFlight(
             request = request,
+            fetchCoverArtId = fetchCoverArtId,
             client = client,
             pluginClient = effectivePluginClient,
             urlProvider = urlProvider,
@@ -167,6 +185,7 @@ class CoverArtworkCache internal constructor(
         return awaitFlight(
             acquireFlight(
                 request = request,
+                fetchCoverArtId = fetchCoverArtId,
                 client = client,
                 pluginClient = effectivePluginClient,
                 urlProvider = urlProvider,
@@ -194,6 +213,7 @@ class CoverArtworkCache internal constructor(
 
     private fun acquireFlight(
         request: FlightKey,
+        fetchCoverArtId: String,
         client: OkHttpClient,
         pluginClient: OkHttpClient?,
         urlProvider: CoverArtUrlProvider,
@@ -215,7 +235,7 @@ class CoverArtworkCache internal constructor(
         val created = Flight(request)
         created.result = scope.async(start = CoroutineStart.LAZY) {
             try {
-                loadOnce(request, client, pluginClient, urlProvider, readLegacy, explicitTags, onRevalidatedUpdated)
+                loadOnce(request, fetchCoverArtId, client, pluginClient, urlProvider, readLegacy, explicitTags, onRevalidatedUpdated)
             } finally {
                 synchronized(lock) { removeFlight(created) }
             }
@@ -247,6 +267,7 @@ class CoverArtworkCache internal constructor(
 
     private suspend fun loadOnce(
         request: FlightKey,
+        fetchCoverArtId: String,
         client: OkHttpClient,
         pluginClient: OkHttpClient?,
         urlProvider: CoverArtUrlProvider,
@@ -257,7 +278,7 @@ class CoverArtworkCache internal constructor(
         val key = request.key
         val policy = request.policy
         val album = request.group?.album
-        readCached(request, explicitTags)?.let { hit ->
+        readCached(request, explicitTags, fetchCoverArtId)?.let { hit ->
             maybeLaunchRevalidation(hit, policy, client, pluginClient, urlProvider, onRevalidatedUpdated)
             return hit.artwork
         }
@@ -272,8 +293,9 @@ class CoverArtworkCache internal constructor(
         }
         if (!policy.allowNetwork || isCoolingDown(key)) return null
 
+        val fetchKey = if (fetchCoverArtId == key.coverArtId) key else key.copy(coverArtId = fetchCoverArtId)
         val result = fetchCoverArtAcrossCandidates(
-            key = key,
+            key = fetchKey,
             client = client,
             pluginClient = pluginClient,
             urlProvider = urlProvider,
@@ -342,8 +364,9 @@ class CoverArtworkCache internal constructor(
         if (policy.generation != storageGeneration) return
         val key = hit.targetKey
         val sizePx = key.sizePx
+        val fetchKey = if (hit.fetchCoverArtId == key.coverArtId) key else key.copy(coverArtId = hit.fetchCoverArtId)
         val result = fetchCoverArtAcrossCandidates(
-            key = key,
+            key = fetchKey,
             client = client,
             pluginClient = pluginClient,
             urlProvider = urlProvider,
@@ -382,6 +405,7 @@ class CoverArtworkCache internal constructor(
                                     validatedAt = updatedMeta.validatedAtEpochMs,
                                     etag = updatedMeta.etag,
                                     lastModified = updatedMeta.lastModified,
+                                    fallbackServerId = key.serverId.value,
                                 )
                             }
                         } catch (_: IOException) {
@@ -527,13 +551,17 @@ class CoverArtworkCache internal constructor(
         }
     }
 
-    private fun readCached(request: FlightKey, explicitTags: CoverArtworkAlbumKey?): CachedHit? {
+    private fun readCached(
+        request: FlightKey,
+        explicitTags: CoverArtworkAlbumKey?,
+        fetchCoverArtId: String,
+    ): CachedHit? {
         val key = request.key
         val policy = request.policy
         val primary = request.group?.album
         val album = request.inferredAlbum ?: primary
-        readExactMemory(key, primary, explicitTags, policy)?.let { return it }
-        val sizePx = key.sizePx ?: return readExactDisk(key, album = null, explicitTags = null, policy = policy)
+        readExactMemory(key, primary, explicitTags, policy, fetchCoverArtId)?.let { return it }
+        val sizePx = key.sizePx ?: return readExactDisk(key, album = null, explicitTags = null, policy = policy, fetchCoverArtId = fetchCoverArtId)
         if (policy.readMemory && album != null) {
             val hit = synchronized(storageLock) {
                 val artwork = memory.readAlbum(album, sizePx) ?: return@synchronized null
@@ -542,6 +570,7 @@ class CoverArtworkCache internal constructor(
                 CachedHit(
                     artwork = artwork,
                     targetKey = key,
+                    fetchCoverArtId = fetchCoverArtId,
                     writeAlbum = primary,
                     refreshAlbum = album,
                     explicitTags = explicitTags,
@@ -555,7 +584,7 @@ class CoverArtworkCache internal constructor(
             }
         }
         if (!policy.readDisk) return null
-        readExactDisk(key, primary, explicitTags, policy)?.let { return it }
+        readExactDisk(key, primary, explicitTags, policy, fetchCoverArtId)?.let { return it }
         if (album == null) return null
         val diskHit = disk?.readAlbumEntry(album, sizePx) ?: return null
         val artwork = EncodedCoverArtwork(diskHit.bytes, null, fromDisk = true)
@@ -576,6 +605,7 @@ class CoverArtworkCache internal constructor(
         return CachedHit(
             artwork = artwork,
             targetKey = key,
+            fetchCoverArtId = fetchCoverArtId,
             writeAlbum = primary,
             refreshAlbum = album,
             explicitTags = explicitTags,
@@ -589,6 +619,7 @@ class CoverArtworkCache internal constructor(
         album: CoverArtworkAlbumKey?,
         explicitTags: CoverArtworkAlbumKey?,
         policy: LoadPolicy,
+        fetchCoverArtId: String,
     ): CachedHit? {
         if (!policy.readMemory) return null
         val pair = synchronized(storageLock) {
@@ -613,6 +644,7 @@ class CoverArtworkCache internal constructor(
         return CachedHit(
             artwork = artwork,
             targetKey = key,
+            fetchCoverArtId = fetchCoverArtId,
             writeAlbum = album,
             refreshAlbum = album,
             explicitTags = explicitTags,
@@ -626,6 +658,7 @@ class CoverArtworkCache internal constructor(
         album: CoverArtworkAlbumKey?,
         explicitTags: CoverArtworkAlbumKey?,
         policy: LoadPolicy,
+        fetchCoverArtId: String,
     ): CachedHit? {
         if (!policy.readDisk) return null
         val stored = disk?.readEntry(key) ?: return null
@@ -647,6 +680,7 @@ class CoverArtworkCache internal constructor(
         return CachedHit(
             artwork = artwork,
             targetKey = key,
+            fetchCoverArtId = fetchCoverArtId,
             writeAlbum = album,
             refreshAlbum = album,
             explicitTags = explicitTags,
@@ -777,6 +811,30 @@ class CoverArtworkCache internal constructor(
 
     fun diskUsedBytes(): Long = disk?.usedBytes() ?: 0L
 
+    /** Returns cached artwork disk usage in bytes grouped by [ServerId]. */
+    fun getUsageByServer(): Map<ServerId, Long> = synchronized(storageLock) {
+        disk?.usageByServer().orEmpty()
+    }
+
+    /**
+     * Clears in-memory and on-disk artwork entries owned by [serverId] without disturbing other
+     * servers. Returns total freed disk bytes.
+     */
+    fun clearForServer(serverId: ServerId): Long {
+        if (serverId.isLocalFolderId) return 0L
+        val freed = synchronized(storageLock) {
+            storageGeneration++
+            memory.clearServer(serverId)
+            exactMeta.keys.removeIf { it.serverId == serverId }
+            albumMeta.keys.removeIf { it.serverId == serverId }
+            disk?.clearForServer(serverId) ?: 0L
+        }
+        synchronized(lock) {
+            failures.keys.removeIf { it.serverId == serverId }
+        }
+        return freed
+    }
+
     fun trimDisk(quotaMb: Int) {
         disk?.trim(CoverArtworkStorage.remoteQuotaBytes(quotaMb))
     }
@@ -820,6 +878,7 @@ class CoverArtworkCache internal constructor(
     private data class CachedHit(
         val artwork: EncodedCoverArtwork,
         val targetKey: CoverArtworkKey,
+        val fetchCoverArtId: String,
         val writeAlbum: CoverArtworkAlbumKey?,
         val refreshAlbum: CoverArtworkAlbumKey?,
         val explicitTags: CoverArtworkAlbumKey?,

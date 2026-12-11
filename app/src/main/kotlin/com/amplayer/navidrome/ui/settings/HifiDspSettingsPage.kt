@@ -45,10 +45,13 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.player.EditableDeviceCategories
 import com.amplayer.navidrome.ui.player.HifiDspAcousticsSection
 import com.amplayer.navidrome.ui.player.HifiDspDirectBypassBanner
@@ -90,6 +93,10 @@ internal fun HifiDspSettingsPage(
     val colors = AmTheme.colors
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val pageOverscroll = rememberMochiOverscrollEffect()
+    val topBarBackdrop = rememberLiquidBackdrop()
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val popoverTracker = LocalSettingsPopoverBackdropTracker.current
+    val freezeTopBlur = { isNavTransitioning || popoverTracker?.isActive == true }
 
     var selectedCategory by remember(activeDeviceCategory) {
         mutableStateOf(
@@ -111,15 +118,20 @@ internal fun HifiDspSettingsPage(
             overscrollEffect = pageOverscroll,
             modifier = Modifier
                 .fillMaxSize()
+                .liquidGlassSource(
+                    backdrop = topBarBackdrop,
+                    enabled = true,
+                    freezeRecording = freezeTopBlur,
+                )
                 .mochiContainedScroll(pageOverscroll)
                 .testTag("settings_hifi_dsp_list"),
             contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
+                start = SettingsSubPageMetrics.HorizontalPadding,
+                end = SettingsSubPageMetrics.HorizontalPadding,
                 top = 74.dp,
-                bottom = navBottomPadding + 28.dp,
+                bottom = navBottomPadding + SettingsSubPageMetrics.BottomClearanceExtra,
             ),
-            verticalArrangement = Arrangement.spacedBy(20.dp),
+            verticalArrangement = Arrangement.spacedBy(SettingsSubPageMetrics.SectionSpacing),
         ) {
             item(key = "dsp_status_summary") {
                 HifiDspOverviewBannerCard(
@@ -218,8 +230,8 @@ internal fun HifiDspSettingsPage(
             AmTopProgressiveScrim(
                 modifier = Modifier.matchParentSize(),
                 baseColor = colors.bgGroupedPrimary,
-                backdrop = null,
-                enableProgressiveBlur = false,
+                backdrop = topBarBackdrop,
+                enableProgressiveBlur = true,
             )
             Column(
                 modifier = Modifier
@@ -246,7 +258,8 @@ internal fun HifiDspSettingsPage(
                         contentDescription = stringResource(R.string.hifi_dsp_back_to_settings),
                         size = 36.dp,
                         style = LiquidGlassStyle.CLEAR,
-                        backdrop = null,
+                        backdrop = topBarBackdrop,
+                        canSampleBackdrop = { !freezeTopBlur() },
                         modifier = Modifier
                             .align(Alignment.CenterStart)
                             .testTag("hifi_dsp_back_button"),
@@ -275,7 +288,8 @@ internal fun HifiDspSettingsPage(
                         contentDescription = stringResource(R.string.signal_done),
                         size = 36.dp,
                         style = LiquidGlassStyle.CLEAR,
-                        backdrop = null,
+                        backdrop = topBarBackdrop,
+                        canSampleBackdrop = { !freezeTopBlur() },
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .testTag("hifi_dsp_done"),

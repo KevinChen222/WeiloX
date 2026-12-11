@@ -17,6 +17,11 @@ data class EvictableServerEntityId(
     val id: String,
 )
 
+data class ServerCacheBytesRow(
+    val serverId: String,
+    val totalBytes: Long,
+)
+
 @Dao
 interface CacheFreshnessLedgerDao {
 
@@ -178,6 +183,9 @@ interface CacheFreshnessLedgerDao {
     @Query(OtherCacheSql.ESTIMATE_REMOTE_LYRICS_BYTES_SQL)
     suspend fun estimateRemoteLyricsBytes(serverId: String? = null): Long
 
+    @Query(OtherCacheSql.ESTIMATE_REMOTE_LYRICS_BYTES_BY_SERVER_SQL)
+    suspend fun estimateRemoteLyricsBytesByServer(): List<ServerCacheBytesRow>
+
     @Query(OtherCacheSql.ESTIMATE_CLEARABLE_SONGS_BYTES_SQL)
     suspend fun estimateClearableSongsBytes(serverId: String? = null): Long
 
@@ -207,6 +215,9 @@ interface CacheFreshnessLedgerDao {
 
     @Query(OtherCacheSql.ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_SQL)
     suspend fun estimateRemoteMetadataLedgerBytes(serverId: String? = null): Long
+
+    @Query(OtherCacheSql.ESTIMATE_REMOTE_METADATA_LEDGER_BYTES_BY_SERVER_SQL)
+    suspend fun estimateRemoteMetadataLedgerBytesByServer(): List<ServerCacheBytesRow>
 
     @Query(OtherCacheSql.ESTIMATE_REMOTE_LIBRARY_INDEX_BYTES_SQL)
     suspend fun estimateRemoteLibraryIndexBytes(serverId: String? = null): Long

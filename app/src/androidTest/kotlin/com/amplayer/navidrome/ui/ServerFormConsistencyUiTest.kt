@@ -146,6 +146,7 @@ class ServerFormConsistencyUiTest {
                     onDismissTofuCert = {},
                     onOpenLicenses = {},
                     backupImportContent = {},
+                    initialStep = OnboardingStep.SUBSONIC_SERVER,
                 )
             }
         }
@@ -193,6 +194,7 @@ class ServerFormConsistencyUiTest {
                     onDismissTofuCert = {},
                     onOpenLicenses = {},
                     backupImportContent = {},
+                    initialStep = OnboardingStep.SUBSONIC_SERVER,
                 )
             }
         }
@@ -272,6 +274,7 @@ class ServerFormConsistencyUiTest {
                         onDismissTofuCert = {},
                         onOpenLicenses = {},
                         backupImportContent = {},
+                        initialStep = OnboardingStep.SUBSONIC_SERVER,
                     )
                 }
             }
@@ -293,7 +296,7 @@ class ServerFormConsistencyUiTest {
         if (locale == Locale.US) {
             assertNoCjkText("onboarding_server_screen")
         }
-        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("onboarding_footer")
+        composeRule.onNodeWithTag("onboarding_server_screen").performScrollToKey("add_server_actions")
         composeRule.onNodeWithTag("server_allow_http_toggle").assertTextContains(expectedHttp, substring = true)
         if (locale == Locale.US) {
             assertNoCjkText("onboarding_server_screen")

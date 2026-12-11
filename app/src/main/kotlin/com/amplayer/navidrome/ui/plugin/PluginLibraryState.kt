@@ -6,12 +6,14 @@ import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isCacheTimestampFresh
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.ui.HomeShelfItem
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
@@ -57,14 +59,63 @@ data class PluginLibraryState(
     val isLoadingLikedSongs: Boolean = false,
     val hasLoadedLikedSongIds: Boolean = false,
     val recentSongs: ImmutableList<Song> = persistentListOf(),
+    val recentlyPlayedItems: ImmutableList<HomeShelfItem> = persistentListOf(),
     val hasLoadedRecent: Boolean = false,
     val isLoadingRecent: Boolean = false,
     val dailySongs: PluginDailyRecommendSongs? = null,
     val hasLoadedDailySongs: Boolean = false,
     val isLoadingDailySongs: Boolean = false,
+    val dailySongsSavedAtMs: Long = 0L,
+    val playlistsSavedAtMs: Long = 0L,
+    val savedAlbumsSavedAtMs: Long = 0L,
+    val followedArtistsSavedAtMs: Long = 0L,
+    val likedSongsSavedAtMs: Long = 0L,
     val playlistSavedOverrides: ImmutableMap<String, Boolean> = persistentMapOf(),
     val authError: String? = null,
 ) {
+    val recentAccountPlaylists: ImmutableList<Playlist>
+        get() = buildList {
+            addAll(createdPlaylists)
+            addAll(subscribedPlaylists)
+            likedPlaylist?.let { add(it) }
+        }.distinctBy { it.id }.toImmutableList()
+
+    fun isDailySongsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
+        dailySongs != null && isCacheTimestampFresh(dailySongsSavedAtMs, nowEpochMs, ttlMs)
+
+    fun isPlaylistsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
+        playlistsPage > 0 && isCacheTimestampFresh(playlistsSavedAtMs, nowEpochMs, ttlMs)
+
+    fun isSavedAlbumsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
+        albumsPage > 0 && isCacheTimestampFresh(savedAlbumsSavedAtMs, nowEpochMs, ttlMs)
+
+    fun isFollowedArtistsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
+        artistsPage > 0 && isCacheTimestampFresh(followedArtistsSavedAtMs, nowEpochMs, ttlMs)
+
+    fun isLikedSongsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
+        likedSongsPage > 0 && isCacheTimestampFresh(likedSongsSavedAtMs, nowEpochMs, ttlMs)
+
+    fun withRecentlyPlayedItem(
+        item: HomeShelfItem,
+        maxItems: Int = MAX_RECENTLY_PLAYED_ITEMS,
+    ): PluginLibraryState {
+        val merged = (listOf(item) + recentlyPlayedItems.filterNot { it.stableKey == item.stableKey })
+            .take(maxItems)
+            .toImmutableList()
+        return if (merged == recentlyPlayedItems) this else copy(recentlyPlayedItems = merged)
+    }
+
+    fun withRecentlyPlayedItems(
+        persistedItems: List<HomeShelfItem>,
+        maxItems: Int = MAX_RECENTLY_PLAYED_ITEMS,
+    ): PluginLibraryState {
+        if (persistedItems.isEmpty()) return this
+        val merged = (recentlyPlayedItems + persistedItems)
+            .distinctBy { it.stableKey }
+            .take(maxItems)
+            .toImmutableList()
+        return if (merged == recentlyPlayedItems) this else copy(recentlyPlayedItems = merged)
+    }
     val totalPlaylistCount: Int
         get() = (if (likedPlaylist != null) 1 else 0) + createdPlaylists.size + subscribedPlaylists.size
 
@@ -92,7 +143,10 @@ data class PluginLibraryState(
     fun isPlaylistSubscribed(playlistId: String): Boolean =
         playlistSavedOverrides[playlistId] ?: subscribedPlaylists.any { it.id == playlistId }
 
-    fun mergePlaylistsPage(pageResult: PluginUserPlaylistsPage): PluginLibraryState {
+    fun mergePlaylistsPage(
+        pageResult: PluginUserPlaylistsPage,
+        savedAtEpochMs: Long? = null,
+    ): PluginLibraryState {
         val nextLiked = if (pageResult.page <= 1) {
             pageResult.likedPlaylist
         } else {
@@ -130,11 +184,15 @@ data class PluginLibraryState(
             playlistsEnd = pageResult.isEnd ||
                 (pageResult.page > 1 && pageResult.created.isEmpty() && pageResult.subscribed.isEmpty()),
             isLoadingPlaylists = false,
+            playlistsSavedAtMs = savedAtEpochMs ?: playlistsSavedAtMs,
             authError = null,
         )
     }
 
-    fun mergeSavedAlbumsPage(pageResult: PluginCatalogPage<Album>): PluginLibraryState {
+    fun mergeSavedAlbumsPage(
+        pageResult: PluginCatalogPage<Album>,
+        savedAtEpochMs: Long? = null,
+    ): PluginLibraryState {
         val incoming = pageResult.items.map { if (it.isStarred) it else it.copy(isStarred = true) }
         val merged = if (pageResult.page <= 1) {
             incoming.distinctBy { it.id }.toImmutableList()
@@ -146,11 +204,15 @@ data class PluginLibraryState(
             albumsPage = pageResult.page,
             albumsEnd = pageResult.isEnd || (pageResult.page > 1 && pageResult.items.isEmpty()),
             isLoadingAlbums = false,
+            savedAlbumsSavedAtMs = savedAtEpochMs ?: savedAlbumsSavedAtMs,
             authError = null,
         )
     }
 
-    fun mergeFollowedArtistsPage(pageResult: PluginCatalogPage<Artist>): PluginLibraryState {
+    fun mergeFollowedArtistsPage(
+        pageResult: PluginCatalogPage<Artist>,
+        savedAtEpochMs: Long? = null,
+    ): PluginLibraryState {
         val incoming = pageResult.items.map { if (it.isStarred) it else it.copy(isStarred = true) }
         val merged = if (pageResult.page <= 1) {
             incoming.distinctBy { it.id }.toImmutableList()
@@ -165,11 +227,15 @@ data class PluginLibraryState(
             artistsPage = pageResult.page,
             artistsEnd = pageResult.isEnd || (pageResult.page > 1 && pageResult.items.isEmpty()),
             isLoadingArtists = false,
+            followedArtistsSavedAtMs = savedAtEpochMs ?: followedArtistsSavedAtMs,
             authError = null,
         )
     }
 
-    fun mergeLikedSongsPage(pageResult: PluginCatalogPage<Song>): PluginLibraryState {
+    fun mergeLikedSongsPage(
+        pageResult: PluginCatalogPage<Song>,
+        savedAtEpochMs: Long? = null,
+    ): PluginLibraryState {
         val incoming = pageResult.items.map { if (it.isStarred) it else it.copy(isStarred = true) }
         val merged = if (pageResult.page <= 1) {
             incoming.distinctBy { it.id }.toImmutableList()
@@ -183,6 +249,7 @@ data class PluginLibraryState(
             likedSongsPage = pageResult.page,
             likedSongsEnd = pageResult.isEnd || (pageResult.page > 1 && pageResult.items.isEmpty()),
             isLoadingLikedSongs = false,
+            likedSongsSavedAtMs = savedAtEpochMs ?: likedSongsSavedAtMs,
             authError = null,
         )
     }
@@ -275,6 +342,10 @@ data class PluginLibraryState(
     fun withCreatedPlaylistRemoved(playlistId: String): PluginLibraryState = copy(
         createdPlaylists = createdPlaylists.filterNot { it.id == playlistId }.toImmutableList(),
     )
+
+    companion object {
+        const val MAX_RECENTLY_PLAYED_ITEMS: Int = 24
+    }
 }
 
 internal fun buildSortedArtistsAndIndex(

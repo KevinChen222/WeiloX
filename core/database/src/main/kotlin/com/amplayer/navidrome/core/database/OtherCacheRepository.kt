@@ -78,6 +78,13 @@ interface OtherCacheRepository {
     ): DatabaseOtherCacheBytes
 
     /**
+     * Estimates clearable remote Room-backed "Other Cache" bytes (metadata freshness ledger +
+     * remote lyrics cache + track probe cache) grouped by `serverId`. Local libraries (`local:*`)
+     * and sources with zero cached bytes are omitted.
+     */
+    suspend fun estimateDatabaseOtherCacheBytesByServer(): Map<String, Long> = emptyMap()
+
+    /**
      * Fast `COUNT(*)`-based estimate of persistent synced remote catalog index bytes
      * (`songs`, `albums`, `artists`, `genres`, `remote_keys`). Excluded from "Other Cache"
      * quota eviction and routine clearing.
