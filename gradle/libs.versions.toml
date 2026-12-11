@@ -59,6 +59,10 @@ accompanistLyricsUi = "1.0.19"
 aboutlibraries = "13.2.1"
 leakcanary = "2.14"
 
+# Plugin Sandbox Runtime
+quickjsKt = "1.0.5"
+jsoup = "1.24.1"
+
 # Testing
 junit = "4.13.2"
 
@@ -158,6 +162,11 @@ accompanist-lyrics-ui = { group = "com.mocharealm.accompanist", name = "lyrics-u
 aboutlibraries-core = { group = "com.mikepenz", name = "aboutlibraries-core", version.ref = "aboutlibraries" }
 aboutlibraries-compose-m3 = { group = "com.mikepenz", name = "aboutlibraries-compose-m3", version.ref = "aboutlibraries" }
 leakcanary-android = { group = "com.squareup.leakcanary", name = "leakcanary-android", version.ref = "leakcanary" }
+
+# Plugin Sandbox Runtime
+quickjs-kt = { group = "io.github.dokar3", name = "quickjs-kt", version.ref = "quickjsKt" }
+quickjs-kt-jvm = { group = "io.github.dokar3", name = "quickjs-kt-jvm", version.ref = "quickjsKt" }
+jsoup = { group = "org.jsoup", name = "jsoup", version.ref = "jsoup" }
 
 # Testing
 junit = { group = "junit", name = "junit", version.ref = "junit" }

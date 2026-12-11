@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderScanSummary
@@ -71,7 +72,7 @@ class ServerSessionCoordinator internal constructor(
     ) : this(
         disconnectAllConnections = serverRepository::disconnectAllConnections,
         stopLocalWatching = localFolderLibraryManager::stopWatching,
-        currentPlaybackServerId = { playbackController.playbackState.value.currentSong?.serverId },
+        currentPlaybackServerId = { playbackController.playbackState.value.playbackQueueServerId() },
         stopAndClearPlaybackQueue = playbackController::stopAndClearQueue,
     )
 
@@ -184,3 +185,8 @@ class ServerSessionCoordinator internal constructor(
         disconnectAllConnections()
     }
 }
+
+internal fun PlaybackUiState.playbackQueueServerId(): ServerId? =
+    currentSong?.serverId
+        ?: queueSnapshot.currentItem?.song?.serverId
+        ?: queueSnapshot.items.firstOrNull()?.song?.serverId

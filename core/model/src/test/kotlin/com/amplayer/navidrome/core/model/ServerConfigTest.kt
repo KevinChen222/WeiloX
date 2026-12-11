@@ -98,11 +98,28 @@ class ServerConfigTest {
     fun localFolderServerIdAndKindAreIdentifiedProperly() {
         val remoteId = ServerId("home-nas")
         val localId = ServerId("${ServerId.LOCAL_PREFIX}folder-1")
+        val pluginId = ServerId.forPlugin("demo-source")
 
         assertEquals("local:", LOCAL_SERVER_ID_PREFIX)
         assertEquals(LOCAL_SERVER_ID_PREFIX, ServerId.LOCAL_PREFIX)
+        assertEquals("plugin:", PLUGIN_SERVER_ID_PREFIX)
+        assertEquals(PLUGIN_SERVER_ID_PREFIX, ServerId.PLUGIN_PREFIX)
+        assertEquals("plugin:demo-source", pluginId.value)
+        assertEquals("demo-source", pluginId.pluginIdOrNull)
+        assertEquals(null, remoteId.pluginIdOrNull)
+        assertEquals(null, localId.pluginIdOrNull)
+
         assertFalse(remoteId.isLocalFolderId)
+        assertFalse(remoteId.isPluginId)
+        assertTrue(remoteId.isSubsonicServerId)
+
         assertTrue(localId.isLocalFolderId)
+        assertFalse(localId.isPluginId)
+        assertFalse(localId.isSubsonicServerId)
+
+        assertFalse(pluginId.isLocalFolderId)
+        assertTrue(pluginId.isPluginId)
+        assertFalse(pluginId.isSubsonicServerId)
 
         val defaultRemote = ServerConfig(
             id = remoteId,
@@ -111,7 +128,9 @@ class ServerConfigTest {
             username = "user",
         )
         assertEquals(ServerKind.SUBSONIC, defaultRemote.kind)
+        assertTrue(defaultRemote.isSubsonic)
         assertFalse(defaultRemote.isLocalFolder)
+        assertFalse(defaultRemote.isPlugin)
 
         val localServer = ServerConfig(
             id = localId,
@@ -122,8 +141,23 @@ class ServerConfigTest {
             isActive = true,
         )
         assertEquals(ServerKind.LOCAL_FOLDER, localServer.kind)
+        assertFalse(localServer.isSubsonic)
         assertTrue(localServer.isLocalFolder)
+        assertFalse(localServer.isPlugin)
         assertTrue(localServer.resolvedEndpoints().isEmpty())
+
+        val pluginServer = ServerConfig(
+            id = pluginId,
+            name = "Demo Plugin Source",
+            kind = ServerKind.PLUGIN,
+        )
+        assertEquals(ServerKind.PLUGIN, pluginServer.kind)
+        assertFalse(pluginServer.isSubsonic)
+        assertFalse(pluginServer.isLocalFolder)
+        assertTrue(pluginServer.isPlugin)
+        assertEquals("", pluginServer.primaryUrl)
+        assertEquals("", pluginServer.username)
+        assertTrue(pluginServer.resolvedEndpoints().isEmpty())
     }
 
     @Test

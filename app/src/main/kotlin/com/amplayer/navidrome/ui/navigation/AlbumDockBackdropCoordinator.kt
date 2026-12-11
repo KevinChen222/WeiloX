@@ -35,6 +35,7 @@ internal data class AlbumDockBackdropSnapshot(
     val zoomPhase: JellyZoomPhase,
     val isZoomHandingOffToNavPush: Boolean,
     val extractedAlbumColor: Color?,
+    val isNavArtistRoute: Boolean = false,
 )
 
 /**
@@ -76,11 +77,19 @@ internal class AlbumDockBackdropCoordinator {
 
         val prevWasZoomAlbum = prev.isSignedIn && prev.isZoomActive && !prev.isZoomHandingOffToNavPush
         val prevWasNavAlbum = prev.isSignedIn && !prev.isZoomActive && prev.isNavAlbumRoute
-        val wasInAlbumSession = prevWasZoomAlbum || prevWasNavAlbum
+        val prevWasNavArtist = prev.isSignedIn && (
+            (!prev.isZoomActive && prev.isNavArtistRoute) ||
+                (prev.isZoomActive && prev.isZoomHandingOffToNavPush && prev.isNavArtistRoute)
+            )
+        val prevWasImmersiveNav = prevWasNavAlbum || prevWasNavArtist
+        val wasInAlbumSession = prevWasZoomAlbum || prevWasImmersiveNav
 
         val isZoomAlbumActive = current.isZoomActive && !current.isZoomHandingOffToNavPush
         val isNavAlbumActive = !current.isZoomActive && current.isNavAlbumRoute
-        val isInAlbumSession = isZoomAlbumActive || isNavAlbumActive
+        val isNavArtistActive = (!current.isZoomActive && current.isNavArtistRoute) ||
+            (current.isZoomActive && current.isZoomHandingOffToNavPush && current.isNavArtistRoute)
+        val isImmersiveNavActive = isNavAlbumActive || isNavArtistActive
+        val isInAlbumSession = isZoomAlbumActive || isImmersiveNavActive
 
         // Zoomed Album -> Artist parallax push handoff: drop Home snapshot so we never flash back.
         if (!prev.isZoomHandingOffToNavPush && current.isZoomHandingOffToNavPush) {
@@ -93,7 +102,7 @@ internal class AlbumDockBackdropCoordinator {
         }
 
         when {
-            // Entering AlbumDetail from a non-album screen
+            // Entering AlbumDetail / ArtistDetail from a non-immersive screen
             !wasInAlbumSession && isInAlbumSession -> {
                 if (isZoomAlbumActive || current.isForwardNav) {
                     if (!hasActiveParentSnapshot) {
@@ -101,8 +110,8 @@ internal class AlbumDockBackdropCoordinator {
                         hasActiveParentSnapshot = true
                     }
                 } else if (hasActiveParentSnapshot) {
-                    // Popping back into a promoted AlbumDetail from a child route (e.g. ArtistDetail):
-                    // previous screen was the child being popped, not the parent beneath AlbumDetail.
+                    // Popping back into a promoted detail route from a child route:
+                    // previous screen was the child being popped, not the parent beneath it.
                     sink.clearParentBackdropSnapshot()
                     hasActiveParentSnapshot = false
                 }
@@ -110,21 +119,28 @@ internal class AlbumDockBackdropCoordinator {
                 lastPreviewedColor = null
             }
 
-            // Switching directly to another album mid-session while keeping the same parent snapshot
+            // Switching directly between immersive detail sessions while keeping the parent snapshot
             wasInAlbumSession && isInAlbumSession -> {
+                val settlingZoomBackToUnderlyingImmersive =
+                    prevWasZoomAlbum &&
+                        prev.zoomPhase == JellyZoomPhase.CLOSING &&
+                        isImmersiveNavActive &&
+                        restoredForCurrentClose
                 val switchedAlbumSession =
                     (isZoomAlbumActive && prevWasZoomAlbum && current.zoomSessionId != prev.zoomSessionId) ||
-                        (isNavAlbumActive && prevWasNavAlbum && current.currentEntryId != prev.currentEntryId) ||
+                        (isImmersiveNavActive && prevWasImmersiveNav && current.currentEntryId != prev.currentEntryId) ||
                         (prevWasZoomAlbum != isZoomAlbumActive)
                 if (switchedAlbumSession) {
-                    lastPreviewedColor = null
-                    if (current.zoomPhase != JellyZoomPhase.CLOSING) {
+                    if (!settlingZoomBackToUnderlyingImmersive) {
+                        lastPreviewedColor = null
+                    }
+                    if (!isZoomAlbumActive || current.zoomPhase != JellyZoomPhase.CLOSING) {
                         restoredForCurrentClose = false
                     }
                 }
             }
 
-            // Exiting AlbumDetail back to a non-album route
+            // Exiting AlbumDetail / ArtistDetail back to a non-immersive route
             wasInAlbumSession && !isInAlbumSession -> {
                 val zoomDismissedToSameParent = prevWasZoomAlbum &&
                     !current.isZoomActive &&
@@ -133,8 +149,8 @@ internal class AlbumDockBackdropCoordinator {
                     !current.isModalOpen &&
                     current.selectedTab == prev.selectedTab &&
                     current.currentEntryId == prev.currentEntryId
-                val navPoppedToParent = prevWasNavAlbum &&
-                    !current.isNavAlbumRoute &&
+                val navPoppedToParent = prevWasImmersiveNav &&
+                    !isImmersiveNavActive &&
                     !current.isForwardNav &&
                     !current.isModalOpen &&
                     current.selectedTab == prev.selectedTab
@@ -155,11 +171,21 @@ internal class AlbumDockBackdropCoordinator {
         if (isZoomAlbumActive) {
             if (current.zoomPhase == JellyZoomPhase.CLOSING) {
                 if (!restoredForCurrentClose && !current.isModalOpen) {
-                    if (hasActiveParentSnapshot) {
+                    if (current.isNavArtistRoute || current.isNavAlbumRoute) {
+                        val underlyingColor = current.extractedAlbumColor
+                        if (underlyingColor != null) {
+                            sink.previewSolidBackdropColor(underlyingColor)
+                            lastPreviewedColor = underlyingColor
+                        } else {
+                            lastPreviewedColor = null
+                        }
+                    } else if (hasActiveParentSnapshot) {
                         sink.restoreParentBackdropPreview()
+                        lastPreviewedColor = null
+                    } else {
+                        lastPreviewedColor = null
                     }
                     restoredForCurrentClose = true
-                    lastPreviewedColor = null
                 }
             } else {
                 if (restoredForCurrentClose) {
@@ -176,7 +202,7 @@ internal class AlbumDockBackdropCoordinator {
                     }
                 }
             }
-        } else if (isNavAlbumActive && !current.isModalOpen) {
+        } else if (isImmersiveNavActive && !current.isModalOpen) {
             val color = current.extractedAlbumColor
             if (color != null && color != lastPreviewedColor) {
                 sink.previewSolidBackdropColor(color)

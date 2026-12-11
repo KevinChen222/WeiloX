@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Plugin sources general -->
+    <string name="plugin_section_header">音源插件</string>
+    <string name="plugin_enhancers_header">高音质解析增强器</string>
+    <string name="plugin_badge_label">插件</string>
+    <string name="plugin_enhancer_badge_label">增强器</string>
+    <string name="plugin_disabled_badge">已停用</string>
+    <string name="plugin_logged_in_badge">已登录</string>
+    <string name="plugin_not_logged_in_badge">未登录</string>
+
+    <!-- Add / Import -->
+    <string name="plugin_add_from_file">导入本地插件 (.js)</string>
+    <string name="plugin_add_from_url">从 URL 导入插件</string>
+    <string name="plugin_manage_or_import">管理或导入音源插件</string>
+    <string name="plugin_import_url_title">从 URL 导入插件</string>
+    <string name="plugin_import_url_message">请输入音频源 JavaScript 脚本的直链地址。</string>
+    <string name="plugin_import_url_placeholder">https://example.com/plugin.js</string>
+    <string name="plugin_import_url_action">获取并预览</string>
+    <string name="plugin_import_parsing">正在沙箱内解析插件信息…</string>
+    <string name="plugin_import_confirm_title">确认导入音源插件</string>
+    <string name="plugin_import_confirm_action">确认导入</string>
+    <string name="plugin_import_disclaimer">WeiloX 仅提供隔离脚本运行沙箱，不内置任何第三方平台曲库或接口。请仅导入来源可信的脚本，并遵守适用法律法规与相关服务条款。</string>
+    <string name="plugin_import_meta_name">名称</string>
+    <string name="plugin_import_meta_author">作者</string>
+    <string name="plugin_import_meta_version">版本</string>
+    <string name="plugin_import_meta_kind">类型</string>
+    <string name="plugin_import_meta_kind_primary">一级独立音源</string>
+    <string name="plugin_import_meta_kind_enhancer">高音质流链接增强器</string>
+    <string name="plugin_import_meta_capabilities">支持能力</string>
+    <string name="plugin_import_meta_domains">声明域名</string>
+    <string name="plugin_import_meta_auth_modes">登录方式</string>
+    <string name="plugin_import_meta_request_policy">并发与节流</string>
+    <string name="plugin_import_meta_none">未声明</string>
+    <string name="plugin_import_unknown">未知</string>
+    <string name="plugin_import_success">已导入插件：%1$s</string>
+    <string name="plugin_import_file_read_error">无法读取所选脚本文件。</string>
+    <string name="plugin_import_file_too_large">脚本文件超过安全体积上限。</string>
+
+    <!-- Plugin Detail & Management -->
+    <string name="plugin_detail_title">插件管理</string>
+    <string name="plugin_detail_switch_active">切换为活跃音源</string>
+    <string name="plugin_detail_active_now">当前活跃音源</string>
+    <string name="plugin_detail_account_section">账号与登录</string>
+    <string name="plugin_detail_login_action">登录 / 账号状态</string>
+    <string name="plugin_detail_configure_action">配置参数</string>
+    <string name="plugin_detail_enhancer_section">高音质流解析增强器</string>
+    <string name="plugin_detail_enhancer_row">挂载增强脚本</string>
+    <string name="plugin_detail_enhancer_none">未挂载</string>
+    <string name="plugin_detail_enhancer_picker_title">选择高音质增强脚本</string>
+    <string name="plugin_detail_enhancer_empty_hint">请先导入增强器脚本，再挂载到该音源以提升流解析音质。</string>
+    <string name="plugin_detail_enhancer_detach">取消挂载</string>
+    <string name="plugin_detail_enhancer_updated">增强脚本设置已更新</string>
+    <string name="plugin_detail_script_section">脚本与生命周期</string>
+    <string name="plugin_detail_enabled_title">启用该插件</string>
+    <string name="plugin_detail_enabled_subtitle">停用后将在快捷切源中隐藏且不参与流解析。</string>
+    <string name="plugin_detail_update_url">从 URL 更新脚本</string>
+    <string name="plugin_detail_update_success">插件已更新至 %1$s</string>
+    <string name="plugin_detail_uninstall">卸载插件</string>
+    <string name="plugin_detail_uninstall_title">卸载音源插件？</string>
+    <string name="plugin_detail_uninstall_body">将删除「%1$s」及其加密保存的本地凭据、Cookie 与缓存存根，此操作不可撤销。</string>
+    <string name="plugin_detail_uninstalled">已卸载插件</string>
+    <string name="plugin_detail_security_footer">凭据与 Cookie 仅经 Android Keystore 加密保存在本机，绝不导出至备份或上传。</string>
+
+    <!-- Mochi 3-State Login UI -->
+    <string name="plugin_auth_sheet_title">插件账号登录</string>
+    <string name="plugin_auth_close">关闭</string>
+    <string name="plugin_auth_done">完成</string>
+    <string name="plugin_auth_tab_qr">扫码登录</string>
+    <string name="plugin_auth_tab_web">网页登录</string>
+    <string name="plugin_auth_tab_vars">参数 / 凭据</string>
+    <string name="plugin_auth_status_signed_in">已登录 · %1$s</string>
+    <string name="plugin_auth_status_signed_in_generic">已登录</string>
+    <string name="plugin_auth_status_guest">未登录</string>
+    <string name="plugin_auth_status_guest_hint">登录后可同步账号歌单与完整曲目</string>
+    <string name="plugin_auth_refresh_status">校验状态</string>
+    <string name="plugin_auth_logout">退出登录</string>
+    <string name="plugin_auth_logout_confirm_title">确认退出登录？</string>
+    <string name="plugin_auth_logout_confirm_body">将清除「%1$s」在本机加密保存的 Cookie 与登录凭据。</string>
+    <string name="plugin_auth_logged_out">已退出登录</string>
+    <string name="plugin_auth_no_modes_title">无需登录</string>
+    <string name="plugin_auth_no_modes_message">该插件未声明登录方式或可配置参数。</string>
+
+    <!-- QR Auth -->
+    <string name="plugin_auth_qr_loading">正在生成二维码…</string>
+    <string name="plugin_auth_qr_waiting">请使用对应客户端扫描上方二维码</string>
+    <string name="plugin_auth_qr_scanned">已扫码，请在客户端确认登录</string>
+    <string name="plugin_auth_qr_expired">二维码已过期</string>
+    <string name="plugin_auth_qr_authorized">登录成功</string>
+    <string name="plugin_auth_qr_error">二维码登录失败</string>
+    <string name="plugin_auth_qr_refresh">刷新二维码</string>
+    <string name="plugin_auth_qr_security_note">登录 Cookie 按插件独立加密存放，与其他音源完全隔离。</string>
+
+    <!-- WebView Auth -->
+    <string name="plugin_auth_web_reload">刷新</string>
+    <string name="plugin_auth_web_capture">提取登录态</string>
+    <string name="plugin_auth_web_capturing">正在校验登录态…</string>
+    <string name="plugin_auth_web_captured">已成功提取登录态</string>
+    <string name="plugin_auth_web_missing_cookies">尚未检测到目标登录 Cookie，请先在网页中完成登录。</string>
+    <string name="plugin_auth_web_isolated_note">独立隔离 WebView 会话，仅提取当前插件声明的 Cookie</string>
+
+    <!-- User Variables Auth -->
+    <string name="plugin_auth_vars_save">保存配置</string>
+    <string name="plugin_auth_vars_clear">清空已存凭据</string>
+    <string name="plugin_auth_vars_saved">已加密保存至本机</string>
+    <string name="plugin_auth_vars_cleared">已清空保存的参数</string>
+    <string name="plugin_auth_vars_security_hint">经 Android Keystore 本地加密保存，绝不进入备份文件或云端同步。</string>
+
+    <!-- Search & Browse -->
+    <string name="search_scope_playlists">歌单</string>
+    <string name="search_source_plugin">插件检索</string>
+    <string name="search_load_more">加载更多</string>
+    <string name="search_loading_more">正在加载更多…</string>
+    <string name="search_no_more_results">已加载全部结果</string>
+    <string name="plugin_home_empty_title">开始探索</string>
+    <string name="plugin_home_empty_body">下拉刷新加载推荐内容，或前往搜索页检索单曲、专辑、艺人及歌单。</string>
+    <string name="plugin_home_retry">刷新</string>
+
+    <!-- Backup v5 -->
+    <string name="settings_backup_menu_export_v5">导出完整备份（v5）</string>
+    <string name="settings_backup_downgrade_export_v5">导出完整 v5 备份</string>
+    <string name="settings_backup_restore_plugins_suffix">另含 %1$d 条插件元数据清单（本地脚本与登录态需重新导入/登录，绝不备份 Cookie 或密钥）。</string>
+</resources>

@@ -339,7 +339,7 @@ internal class DailyRecommendationCloudSync internal constructor(
     )
 
     suspend fun fetchAccountPlaylists(server: ServerConfig): List<Playlist>? {
-        if (server.isLocalFolder || server.username.isBlank()) return null
+        if (!server.supportsSubsonicCloudSync() || server.username.isBlank()) return null
         return withTimeoutOrNull(PLAYLIST_LIST_TIMEOUT_MS) {
             runCatchingCancellable { api.getPlaylists(server.id, server.username) }.getOrNull()
         }
@@ -350,7 +350,7 @@ internal class DailyRecommendationCloudSync internal constructor(
      * `WeiloX·每日推荐` and appends it to `WeiloX·不推荐`.
      */
     suspend fun enqueueOfflineDislike(server: ServerConfig, songId: String) {
-        if (server.isLocalFolder || server.username.isBlank() || songId.isBlank()) return
+        if (!server.supportsSubsonicCloudSync() || server.username.isBlank() || songId.isBlank()) return
         pendingStore.addPendingDislike(server.id, songId)
     }
 
@@ -368,7 +368,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         nowMs: Long,
         zoneId: ZoneId,
     ) {
-        if (server.isLocalFolder || scope.local || server.username.isBlank()) return
+        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return
         val songIds = songs.asSequence()
             .filter { it.serverId == server.id && it.id.isNotBlank() }
             .map(Song::id)
@@ -399,7 +399,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         day: Long,
         nowMs: Long,
     ): Boolean {
-        if (server.isLocalFolder || scope.local || server.username.isBlank()) return false
+        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return false
         val hasDislikes = pendingStore.getPendingDislikes(server.id).isNotEmpty()
         val hasPublish = pendingStore.getPendingPublish(server.id, day)?.folderKey == scope.folderKey
         if (!hasDislikes && !hasPublish) return false
@@ -438,7 +438,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         forceSignalRefresh: Boolean = false,
         preloadedPlaylists: List<Playlist>? = null,
     ) {
-        if (server.isLocalFolder || server.username.isBlank()) return
+        if (!server.supportsSubsonicCloudSync() || server.username.isBlank()) return
         withTimeoutOrNull(SIGNAL_SYNC_TIMEOUT_MS) {
             runCatchingCancellable {
                 signalRefresher.refresh(server.id, forceSignalRefresh)
@@ -539,7 +539,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         preloadedPlaylists: List<Playlist>? = null,
         minAlgorithmVersion: Int = DAILY_RECOMMENDATIONS_ALGORITHM_VERSION,
     ): RemoteAdoptOutcome {
-        if (server.isLocalFolder || scope.local || server.username.isBlank()) return RemoteAdoptOutcome()
+        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return RemoteAdoptOutcome()
         return withTimeoutOrNull(ADOPT_TIMEOUT_MS) {
             runCatchingCancellable {
                 val playlists = preloadedPlaylists ?: api.getPlaylists(server.id, server.username)
@@ -692,7 +692,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         zoneId: ZoneId,
         existingPlaylistId: String? = null,
     ): PublishVerifyOutcome {
-        if (server.isLocalFolder || scope.local || server.username.isBlank()) return PublishVerifyOutcome.Skipped
+        if (!server.supportsSubsonicCloudSync() || scope.local || server.username.isBlank()) return PublishVerifyOutcome.Skipped
         val songIds = songs.asSequence()
             .filter { it.serverId == server.id && it.id.isNotBlank() }
             .map(Song::id)
@@ -835,7 +835,7 @@ internal class DailyRecommendationCloudSync internal constructor(
         server: ServerConfig,
         songId: String,
     ) {
-        if (server.isLocalFolder || server.username.isBlank() || songId.isBlank()) return
+        if (!server.supportsSubsonicCloudSync() || server.username.isBlank() || songId.isBlank()) return
         var privacyRefused = false
         val synced = withTimeoutOrNull(DISLIKE_SYNC_TIMEOUT_MS) {
             val attempt = runCatchingCancellable {
@@ -974,13 +974,16 @@ internal class DailyRecommendationCloudSync internal constructor(
             encodeDefaults = true
         }
 
+        private fun ServerConfig.supportsSubsonicCloudSync(): Boolean =
+            isSubsonic && id.isSubsonicServerId
+
         /**
          * Computes a cross-device stable account scope key from the server's normalized primary URL
          * (lowercase host, no trailing slash) and username, deliberately excluding the local device
          * UUID (`server.id`).
          */
         fun computeAccountScopeKey(server: ServerConfig): String? {
-            if (server.isLocalFolder) return null
+            if (!server.supportsSubsonicCloudSync()) return null
             val username = server.username.trim().lowercase(Locale.ROOT)
             if (username.isEmpty()) return null
             val rawUrl = server.primaryUrl.trim()

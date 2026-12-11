@@ -42,7 +42,7 @@ class ScrobbleTracker(
 
     fun onTrackSelected(song: Song) {
         onTrackEnded()
-        if (!song.serverId.isLocalFolderId) activeSession = TrackScrobbleSession(song)
+        if (song.serverId.isSubsonicServerId) activeSession = TrackScrobbleSession(song)
     }
 
     /** [wantsPlayback] stays true through rebuffering and seeks, but not through user/focus pause. */

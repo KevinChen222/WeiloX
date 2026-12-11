@@ -1,0 +1,446 @@
+package com.amplayer.navidrome.ui.plugin
+
+import android.content.Context
+import android.net.Uri
+import androidx.compose.runtime.Immutable
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginImportResult
+import com.amplayer.navidrome.core.source.PluginKind
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginPreviewInfo
+import com.amplayer.navidrome.core.source.PluginQrPollResult
+import com.amplayer.navidrome.core.source.PluginQrSession
+import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.util.runCatchingCancellable
+import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.ByteArrayOutputStream
+import java.util.Optional
+import javax.inject.Inject
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+@Immutable
+data class PluginImportUiState(
+    val isLoading: Boolean = false,
+    val pendingPreview: PluginPreviewInfo? = null,
+    val errorMessage: String? = null,
+    val isConfirmingInstall: Boolean = false,
+)
+
+/**
+ * Dedicated domain ViewModel managing audio-source plugin import, lifecycle, enhancer attachment,
+ * 3-state authentication delegation, and synchronization with [ServerRepository].
+ */
+@HiltViewModel
+class PluginSourceViewModel internal constructor(
+    private val pluginManager: PluginManager?,
+    private val serverRepository: ServerRepository,
+    private val libraryRepository: LibraryRepository,
+    private val sessionCoordinator: ServerSessionCoordinator,
+    private val readUriBytes: suspend (Uri) -> Result<ByteArray>,
+    private val getString: (Int, Array<out Any>) -> String,
+) : ViewModel() {
+
+    @Inject
+    constructor(
+        optionalPluginManager: Optional<PluginManager>,
+        serverRepository: ServerRepository,
+        libraryRepository: LibraryRepository,
+        sessionCoordinator: ServerSessionCoordinator,
+        @ApplicationContext context: Context,
+    ) : this(
+        pluginManager = optionalPluginManager.orElse(null),
+        serverRepository = serverRepository,
+        libraryRepository = libraryRepository,
+        sessionCoordinator = sessionCoordinator,
+        readUriBytes = { uri -> readScriptBytesSafely(context, uri) },
+        getString = { resId, args -> context.getString(resId, *args) },
+    )
+
+    val isPluginRuntimeAvailable: Boolean
+        get() = pluginManager != null
+
+    val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> =
+        (pluginManager?.installedPlugins ?: flowOf(persistentListOf()))
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.Eagerly,
+                initialValue = pluginManager?.installedPlugins?.value ?: persistentListOf(),
+            )
+
+    val primaryPlugins: StateFlow<ImmutableList<InstalledPlugin>> = installedPlugins
+        .map { list -> list.filter { it.isPrimarySource }.toImmutableList() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = persistentListOf(),
+        )
+
+    val enhancerPlugins: StateFlow<ImmutableList<InstalledPlugin>> = installedPlugins
+        .map { list -> list.filter { it.isLxEnhancer }.toImmutableList() }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.Eagerly,
+            initialValue = persistentListOf(),
+        )
+
+    private val _importState = MutableStateFlow(PluginImportUiState())
+    val importState: StateFlow<PluginImportUiState> = _importState.asStateFlow()
+
+    private val _updatingPluginIds = MutableStateFlow<Set<String>>(emptySet())
+    val updatingPluginIds: StateFlow<Set<String>> = _updatingPluginIds.asStateFlow()
+
+    init {
+        if (pluginManager != null) {
+            viewModelScope.launch {
+                pluginManager.installedPlugins.collect { plugins ->
+                    reconcileEnabledPrimaryPlugins(plugins)
+                }
+            }
+        }
+    }
+
+    private suspend fun reconcileEnabledPrimaryPlugins(plugins: List<InstalledPlugin>) {
+        val currentServers = runCatchingCancellable { serverRepository.servers.first() }
+            .getOrDefault(persistentListOf())
+        val existingById = currentServers.associateBy { it.id }
+        for (plugin in plugins) {
+            if (!plugin.isPrimarySource || !plugin.enabled) continue
+            val existing = existingById[plugin.serverId]
+            if (existing == null || existing.name != plugin.name) {
+                runCatchingCancellable {
+                    serverRepository.savePluginServer(
+                        serverId = plugin.serverId,
+                        name = plugin.name,
+                        activateImmediately = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun previewLocalScriptUri(uri: Uri) {
+        val manager = pluginManager
+        if (manager == null) {
+            _importState.update { it.copy(errorMessage = "插件运行时不可用") }
+            return
+        }
+        viewModelScope.launch {
+            _importState.update { it.copy(isLoading = true, errorMessage = null, pendingPreview = null) }
+            val bytesResult = withContext(Dispatchers.IO) { readUriBytes(uri) }
+            val sourceCode = bytesResult.mapCatching { bytes ->
+                bytes.decodeToString(throwOnInvalidSequence = false)
+            }.getOrElse { err ->
+                val message = when (err) {
+                    is ScriptTooLargeException -> getString(R.string.plugin_import_file_too_large, emptyArray())
+                    else -> err.message?.takeIf { it.isNotBlank() }
+                        ?: getString(R.string.plugin_import_file_read_error, emptyArray())
+                }
+                _importState.update { it.copy(isLoading = false, errorMessage = message) }
+                return@launch
+            }
+
+            if (sourceCode.isBlank()) {
+                _importState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = getString(R.string.plugin_import_file_read_error, emptyArray()),
+                    )
+                }
+                return@launch
+            }
+
+            val previewResult = runCatchingCancellable {
+                manager.previewPluginFromSource(sourceCode = sourceCode, srcUrl = null).getOrThrow()
+            }
+            previewResult.onSuccess { preview ->
+                _importState.update {
+                    it.copy(isLoading = false, pendingPreview = preview, errorMessage = null)
+                }
+            }.onFailure { err ->
+                _importState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() }
+                            ?: getString(R.string.plugin_import_file_read_error, emptyArray()),
+                    )
+                }
+            }
+        }
+    }
+
+    fun previewScriptUrl(rawUrl: String) {
+        val manager = pluginManager
+        if (manager == null) {
+            _importState.update { it.copy(errorMessage = "插件运行时不可用") }
+            return
+        }
+        val cleanedUrl = rawUrl.trim()
+        if (cleanedUrl.isEmpty()) return
+        viewModelScope.launch {
+            _importState.update { it.copy(isLoading = true, errorMessage = null, pendingPreview = null) }
+            val previewResult = runCatchingCancellable {
+                manager.previewPluginFromUrl(cleanedUrl).getOrThrow()
+            }
+            previewResult.onSuccess { preview ->
+                _importState.update {
+                    it.copy(isLoading = false, pendingPreview = preview, errorMessage = null)
+                }
+            }.onFailure { err ->
+                _importState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() }
+                            ?: err.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmPendingImport(
+        activateIfFirstSource: Boolean = true,
+        onImported: (InstalledPlugin) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        val preview = _importState.value.pendingPreview ?: return
+        if (_importState.value.isConfirmingInstall) return
+
+        viewModelScope.launch {
+            _importState.update { it.copy(isConfirmingInstall = true, errorMessage = null) }
+            val result = runCatchingCancellable {
+                manager.confirmInstallPlugin(preview).getOrThrow()
+            }
+            result.onSuccess { importResult ->
+                val installed = importResult.plugin
+                if (installed.kind == PluginKind.PRIMARY && installed.enabled) {
+                    val hasActive = runCatchingCancellable {
+                        serverRepository.activeServer.first() != null
+                    }.getOrDefault(false)
+                    val shouldActivate = activateIfFirstSource && !hasActive
+                    if (shouldActivate) {
+                        sessionCoordinator.prepareSwitch(installed.serverId)
+                    }
+                    runCatchingCancellable {
+                        serverRepository.savePluginServer(
+                            serverId = installed.serverId,
+                            name = installed.name,
+                            activateImmediately = shouldActivate,
+                        )
+                    }
+                }
+                _importState.value = PluginImportUiState()
+                onImported(installed)
+            }.onFailure { err ->
+                _importState.update {
+                    it.copy(
+                        isConfirmingInstall = false,
+                        errorMessage = err.message?.takeIf { m -> m.isNotBlank() }
+                            ?: err.javaClass.simpleName,
+                    )
+                }
+            }
+        }
+    }
+
+    fun dismissImportPreview() {
+        _importState.update { it.copy(pendingPreview = null, errorMessage = null, isConfirmingInstall = false) }
+    }
+
+    fun clearImportError() {
+        _importState.update { it.copy(errorMessage = null) }
+    }
+
+    fun setPluginEnabled(pluginId: String, enabled: Boolean, onError: (String) -> Unit = {}) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val target = installedPlugins.value.firstOrNull { it.pluginId == pluginId }
+            val result = runCatchingCancellable {
+                manager.setPluginEnabled(pluginId, enabled).getOrThrow()
+            }
+            result.onSuccess {
+                if (target != null && target.isPrimarySource) {
+                    if (enabled) {
+                        runCatchingCancellable {
+                            serverRepository.savePluginServer(
+                                serverId = target.serverId,
+                                name = target.name,
+                                activateImmediately = false,
+                            )
+                        }
+                    } else {
+                        detachPluginServerIfPresent(target.serverId)
+                    }
+                }
+            }.onFailure { err ->
+                err.message?.takeIf { it.isNotBlank() }?.let(onError)
+            }
+        }
+    }
+
+    fun updatePluginFromUrl(
+        pluginId: String,
+        onResult: (Result<PluginImportResult>) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        if (pluginId in _updatingPluginIds.value) return
+        viewModelScope.launch {
+            _updatingPluginIds.update { it + pluginId }
+            try {
+                val res = runCatchingCancellable {
+                    manager.updatePluginFromUrl(pluginId).getOrThrow()
+                }
+                res.onSuccess { updated ->
+                    if (updated.plugin.isPrimarySource && updated.plugin.enabled) {
+                        runCatchingCancellable {
+                            serverRepository.savePluginServer(
+                                serverId = updated.plugin.serverId,
+                                name = updated.plugin.name,
+                                activateImmediately = false,
+                            )
+                        }
+                    }
+                }
+                onResult(res)
+            } finally {
+                _updatingPluginIds.update { it - pluginId }
+            }
+        }
+    }
+
+    fun attachEnhancer(
+        primaryPluginId: String,
+        enhancerPluginId: String?,
+        onDone: (Result<Unit>) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val res = runCatchingCancellable {
+                manager.attachEnhancer(primaryPluginId, enhancerPluginId).getOrThrow()
+            }
+            onDone(res)
+        }
+    }
+
+    fun uninstallPlugin(
+        pluginId: String,
+        onCompleted: () -> Unit = {},
+        onError: (String) -> Unit = {},
+    ) {
+        val manager = pluginManager ?: return
+        viewModelScope.launch {
+            val target = installedPlugins.value.firstOrNull { it.pluginId == pluginId }
+            val serverId = target?.serverId ?: ServerId.forPlugin(pluginId)
+            if (target?.isPrimarySource != false) {
+                detachPluginServerIfPresent(serverId)
+            }
+            val res = runCatchingCancellable {
+                manager.uninstallPlugin(pluginId).getOrThrow()
+            }
+            res.onSuccess {
+                runCatchingCancellable { libraryRepository.clearServerData(serverId) }
+                onCompleted()
+            }.onFailure { err ->
+                err.message?.takeIf { it.isNotBlank() }?.let(onError)
+            }
+        }
+    }
+
+    private suspend fun detachPluginServerIfPresent(serverId: ServerId) {
+        val allServers = runCatchingCancellable { serverRepository.servers.first() }
+            .getOrDefault(persistentListOf())
+        if (allServers.none { it.id == serverId }) return
+        val activeId = runCatchingCancellable { serverRepository.activeServer.first()?.id }.getOrNull()
+        if (activeId == serverId) {
+            val fallback = allServers.firstOrNull { it.id != serverId }?.id
+            sessionCoordinator.prepareSwitch(fallback)
+        }
+        runCatchingCancellable { serverRepository.deleteServer(serverId) }
+    }
+
+    suspend fun startQrLogin(pluginId: String): Result<PluginQrSession> {
+        val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
+        return manager.startQrLogin(pluginId)
+    }
+
+    suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> {
+        val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
+        return manager.pollQrLogin(pluginId, key)
+    }
+
+    suspend fun submitWebAuthCookies(
+        pluginId: String,
+        cookiesByDomain: Map<String, Map<String, String>>,
+        rawCookieHeader: String?,
+    ): Result<PluginAuthState> {
+        val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
+        return manager.submitWebAuthCookies(pluginId, cookiesByDomain, rawCookieHeader)
+    }
+
+    suspend fun getUserVariables(pluginId: String): Map<String, String> =
+        pluginManager?.getUserVariables(pluginId).orEmpty()
+
+    suspend fun saveUserVariables(
+        pluginId: String,
+        values: Map<String, String>,
+    ): Result<PluginAuthState> {
+        val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
+        return manager.saveUserVariables(pluginId, values)
+    }
+
+    suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> {
+        val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
+        return manager.refreshAuthStatus(pluginId)
+    }
+
+    suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> {
+        val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
+        return manager.logoutPlugin(pluginId)
+    }
+
+    private class ScriptTooLargeException : IllegalArgumentException("Plugin script exceeds max size")
+
+    companion object {
+        private const val MAX_PLUGIN_SCRIPT_BYTES: Int = 2 * 1024 * 1024
+
+        private fun readScriptBytesSafely(context: Context, uri: Uri): Result<ByteArray> = runCatching {
+            val stream = context.contentResolver.openInputStream(uri)
+                ?: throw IllegalStateException("Unable to open selected document")
+            stream.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    if (out.size() + read > MAX_PLUGIN_SCRIPT_BYTES) {
+                        throw ScriptTooLargeException()
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toByteArray()
+            }
+        }
+    }
+}

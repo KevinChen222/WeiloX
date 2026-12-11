@@ -33,6 +33,7 @@ import com.amplayer.navidrome.core.playback.auto.AndroidAutoMediaTree
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
+import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.download.DynamicLruCacheEvictor
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
@@ -60,12 +61,16 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.core.source.StreamUrlResolver
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import com.amplayer.navidrome.core.subsonic.StreamingOkHttpClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import dagger.BindsOptionalOf
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -82,12 +87,23 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.io.Closeable
+import java.util.Optional
 import javax.inject.Qualifier
 import javax.inject.Singleton
 
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 internal annotation class PlaybackSettingsDataStore
+
+@Module
+@InstallIn(SingletonComponent::class)
+internal abstract class PlaybackOptionalBindingsModule {
+    @BindsOptionalOf
+    abstract fun bindOptionalStreamUrlResolver(): StreamUrlResolver
+
+    @BindsOptionalOf
+    abstract fun bindOptionalSourceRegistry(): SourceRegistry
+}
 
 internal class OfflineModeFlagHolder(
     settingsRepository: PlaybackSettingsRepository,
@@ -197,23 +213,51 @@ internal object PlaybackModule {
 
     @Provides
     @Singleton
+    fun provideStreamResolvingDataSourceFactory(
+        subsonicResolvingDataSourceFactory: SubsonicResolvingDataSourceFactory,
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
+        streamUrlResolver: Optional<StreamUrlResolver>,
+        sourceRegistry: Optional<SourceRegistry>,
+        downloadStore: OfflineDownloadStore,
+    ): StreamResolvingDataSourceFactory {
+        val registry = sourceRegistry.orElse(null)
+        return StreamResolvingDataSourceFactory(
+            subsonicFactory = subsonicResolvingDataSourceFactory,
+            pluginOkHttpClient = pluginOkHttpClient,
+            streamUrlResolver = streamUrlResolver.orElse(null),
+            sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
+            songLookup = downloadStore::getSong,
+        )
+    }
+
+    @Provides
+    @Singleton
     fun provideOfflineDownloadManager(
         downloadStore: OfflineDownloadStore,
         coverArtUrlProvider: CoverArtUrlProvider,
         @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         streamCacheController: StreamCacheController,
         storageDirs: OfflineStorageDirs,
         settingsRepository: PlaybackSettingsRepository,
         networkStreamPolicy: NetworkStreamPolicy,
-    ): OfflineDownloadManager = OfflineDownloadManager(
-        downloadStore = downloadStore,
-        coverArtUrlProvider = coverArtUrlProvider,
-        streamingOkHttpClient = streamingOkHttpClient,
-        streamCacheController = streamCacheController,
-        storageDirs = storageDirs,
-        settingsRepository = settingsRepository,
-        networkStreamPolicy = networkStreamPolicy,
-    )
+        streamUrlResolver: Optional<StreamUrlResolver>,
+        sourceRegistry: Optional<SourceRegistry>,
+    ): OfflineDownloadManager {
+        val registry = sourceRegistry.orElse(null)
+        return OfflineDownloadManager(
+            downloadStore = downloadStore,
+            coverArtUrlProvider = coverArtUrlProvider,
+            streamingOkHttpClient = streamingOkHttpClient,
+            streamCacheController = streamCacheController,
+            storageDirs = storageDirs,
+            settingsRepository = settingsRepository,
+            networkStreamPolicy = networkStreamPolicy,
+            streamUrlResolver = streamUrlResolver.orElse(null),
+            sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
+            pluginOkHttpClient = pluginOkHttpClient,
+        )
+    }
 
     @Provides
     @Singleton
@@ -226,7 +270,7 @@ internal object PlaybackModule {
     fun provideUnifiedAudioDataSourceFactory(
         @ApplicationContext context: Context,
         simpleCache: SimpleCache,
-        upstreamFactory: SubsonicResolvingDataSourceFactory,
+        upstreamFactory: StreamResolvingDataSourceFactory,
         cacheKeyFactory: AudioCacheKeyFactory,
         offlineDownloadManager: OfflineDownloadManager,
         streamCacheController: StreamCacheController,
@@ -242,26 +286,37 @@ internal object PlaybackModule {
         isStreamCacheEnabled = { streamCacheController.isStreamCacheEnabled },
         contentDataSourceFactory = DataSource.Factory { ContentDataSource(context) },
         offlineFileIsOriginal = offlineDownloadManager::completedFileIsSourceOriginal,
+        shouldBypassStreamCache = upstreamFactory::shouldBypassStreamCache,
+        pluginStreamCacheCheck = upstreamFactory::resolveAllowsDiskCacheBlocking,
     )
 
     @Provides
     @Singleton
     internal fun provideNextTrackStreamPreloader(
         simpleCache: SimpleCache,
-        upstreamFactory: SubsonicResolvingDataSourceFactory,
+        upstreamFactory: StreamResolvingDataSourceFactory,
         @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
         cacheKeyFactory: AudioCacheKeyFactory,
         offlineDownloadManager: OfflineDownloadManager,
         streamCacheController: StreamCacheController,
-    ): NextTrackStreamPreloader = NextTrackStreamPreloader(
-        cache = simpleCache,
-        backgroundUpstreamFactory = upstreamFactory.createBackgroundPreloadFactory(streamingOkHttpClient),
-        cacheKeyFactory = cacheKeyFactory,
-        offlineFileLookup = { serverId, songId ->
-            offlineDownloadManager.resolveCompletedOfflineFile(serverId, songId)
-        },
-        isStreamCacheEnabled = { streamCacheController.isStreamCacheEnabled },
-    )
+        sourceRegistry: Optional<SourceRegistry>,
+    ): NextTrackStreamPreloader {
+        val registry = sourceRegistry.orElse(null)
+        return NextTrackStreamPreloader(
+            cache = simpleCache,
+            backgroundUpstreamFactory = upstreamFactory.createBackgroundPreloadFactory(streamingOkHttpClient),
+            cacheKeyFactory = cacheKeyFactory,
+            offlineFileLookup = { serverId, songId ->
+                offlineDownloadManager.resolveCompletedOfflineFile(serverId, songId)
+            },
+            isStreamCacheEnabled = { streamCacheController.isStreamCacheEnabled },
+            sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
+            onPluginSongPrepared = upstreamFactory::registerSong,
+            pluginPreloadPolicyChecker = { request ->
+                upstreamFactory.resolvePluginStream(request)?.allowDiskCache == true
+            },
+        )
+    }
 
     @Provides
     @Singleton
@@ -381,13 +436,17 @@ internal object PlaybackModule {
     internal fun provideMediaMetadataMapper(
         @ApplicationContext context: Context,
         @SharedOkHttpClient okHttpClient: OkHttpClient,
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         coverArtUrlProvider: CoverArtUrlProvider,
         coverArtworkCache: CoverArtworkCache,
+        streamResolvingFactory: StreamResolvingDataSourceFactory,
     ): MediaMetadataMapper = MediaMetadataMapper(
         okHttpClient = okHttpClient,
         coverArtUrlProvider = coverArtUrlProvider,
         coverArtworkCache = coverArtworkCache,
         context = context,
+        pluginOkHttpClient = pluginOkHttpClient,
+        onPluginSongPrepared = streamResolvingFactory::registerSong,
     )
 
     @Provides
@@ -411,6 +470,7 @@ internal object PlaybackModule {
         externalLyricsSource: ExternalLyricsSource,
         recommendationStore: DailyRecommendationStore,
         nextTrackPreloader: NextTrackStreamPreloader,
+        streamResolvingFactory: StreamResolvingDataSourceFactory,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -445,6 +505,11 @@ internal object PlaybackModule {
         },
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
         nextTrackPreloader = nextTrackPreloader,
+        onSourceSwitched = { previous ->
+            if (previous != null && previous.isPluginId) {
+                streamResolvingFactory.invalidateCachedStreams(previous)
+            }
+        },
     )
 
     @Provides

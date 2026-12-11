@@ -2,55 +2,78 @@ package com.amplayer.navidrome
 
 import android.app.Application
 import android.content.ComponentCallbacks2
+import android.os.Process
 import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
+import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
+import com.amplayer.navidrome.ui.ServerSessionCoordinator
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import com.amplayer.navidrome.widget.GlanceWidgetSync
+import dagger.hilt.EntryPoint
+import dagger.hilt.InstallIn
+import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.android.HiltAndroidApp
+import dagger.hilt.components.SingletonComponent
+import java.util.Optional
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import ui.feice.mochi.icons.MochiIonicons
-import javax.inject.Inject
 
 @HiltAndroidApp
 class AmPlayerApp : Application(), SingletonImageLoader.Factory {
 
-    private val appIoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @EntryPoint
+    @InstallIn(SingletonComponent::class)
+    interface AppEntryPoint {
+        fun imageLoaderFactory(): AmImageLoaderFactory
+        fun offlineSyncScheduler(): OfflineSyncScheduler
+        fun glanceWidgetSync(): GlanceWidgetSync
+        fun serverSessionCoordinator(): ServerSessionCoordinator
+        fun optionalPluginSessionIsolator(): Optional<PluginSessionIsolator>
+    }
 
-    @Inject
-    lateinit var imageLoaderFactory: AmImageLoaderFactory
+    private val appIoScope by lazy(LazyThreadSafetyMode.NONE) {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    }
 
-    @Inject
-    lateinit var offlineSyncScheduler: OfflineSyncScheduler
-
-    @Inject
-    lateinit var glanceWidgetSync: GlanceWidgetSync
+    private fun entryPoint(): AppEntryPoint =
+        EntryPointAccessors.fromApplication(this, AppEntryPoint::class.java)
 
     override fun onCreate() {
         super.onCreate()
+        // The QuickJS plugin sandbox runs with android:isolatedProcess="true", where
+        // SharedPreferences, disk caches, and system services are forbidden. Keep Application
+        // startup strictly no-op in isolated processes.
+        if (Process.isIsolated()) return
+
         AppUiPreferencesRepository.syncRuntimePolicyFromSharedPrefs(this)
         DebugEventRecorder.install(this)
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)
-        offlineSyncScheduler.startRecovery()
-        glanceWidgetSync.start()
+        val deps = entryPoint()
+        deps.serverSessionCoordinator().registerIsolationListener { nextServerId ->
+            deps.optionalPluginSessionIsolator().ifPresent { it.onActiveSourceSwitched(nextServerId) }
+        }
+        deps.offlineSyncScheduler().startRecovery()
+        deps.glanceWidgetSync().start()
         appIoScope.launch {
             runCatching { MochiIonicons.preload(this@AmPlayerApp) }
         }
     }
 
     override fun newImageLoader(context: PlatformContext): ImageLoader =
-        imageLoaderFactory.create(context)
+        entryPoint().imageLoaderFactory().create(context)
 
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (Process.isIsolated()) return
         if (level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
@@ -61,6 +84,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
 
     override fun onLowMemory() {
         super.onLowMemory()
+        if (Process.isIsolated()) return
         SingletonImageLoader.get(this).memoryCache?.clear()
     }
 }

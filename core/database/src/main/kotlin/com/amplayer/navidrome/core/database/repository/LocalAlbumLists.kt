@@ -7,7 +7,7 @@ import com.amplayer.navidrome.core.database.paging.AlbumRemoteMediator
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.model.AlbumListType
 import kotlinx.collections.immutable.toImmutableList
 import kotlin.random.Random
 

@@ -4,6 +4,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import com.amplayer.navidrome.core.lyrics.parser.LyricsTimestampUtil
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.VoiceAgent
 import com.amplayer.navidrome.core.subsonic.CredentialCipher
@@ -598,6 +599,36 @@ class OpenSubsonicCueLineLyricsTest {
         assertTrue(err is SubsonicHttpStatusException && err.statusCode == 503)
         assertEquals(1, server.requestCount - before503)
         assertEquals("/music/rest/getLyricsBySongId", server.takeRequest().requestUrl?.encodedPath)
+    }
+
+    @Test
+    fun providerSkipsPluginAndLocalServerIdsWithZeroApiCalls() = runTest {
+        val (_, apiClient) = registerServer(
+            scope = backgroundScope,
+            extensionsJson = """[{"name":"songLyrics","versions":[1,2]}]""",
+            fileName = "skip_non_subsonic.preferences_pb",
+        )
+        val requestsBefore = server.requestCount
+        val provider = OpenSubsonicLyricsProvider(apiClient)
+
+        val pluginSong = Song(
+            id = "p-track-1",
+            serverId = ServerId("${ServerId.PLUGIN_PREFIX}demo"),
+            title = "Plugin Track",
+            displayArtist = "Plugin Artist",
+            durationMs = 180_000L,
+        )
+        val localSong = Song(
+            id = "l-track-1",
+            serverId = ServerId("${ServerId.LOCAL_PREFIX}music"),
+            title = "Local Track",
+            displayArtist = "Local Artist",
+            durationMs = 180_000L,
+        )
+
+        assertNull(provider.fetch(pluginSong, LyricsFetchOptions()))
+        assertNull(provider.fetch(localSong, LyricsFetchOptions()))
+        assertEquals(requestsBefore, server.requestCount)
     }
 
     private suspend fun registerServer(

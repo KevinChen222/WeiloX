@@ -16,10 +16,20 @@ import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginBackupEntry
+import com.amplayer.navidrome.core.source.PluginImportResult
+import com.amplayer.navidrome.core.source.PluginKind
+import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginPreviewInfo
+import com.amplayer.navidrome.core.source.PluginQrPollResult
+import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
@@ -29,6 +39,7 @@ import com.amplayer.navidrome.ui.settings.formatBackupRestoreFailureMessage
 import com.amplayer.navidrome.ui.settings.formatV2DowngradeWarningMessage
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,6 +47,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.runBlocking
@@ -435,7 +447,7 @@ class BackupTransferTest {
         )
 
         val exported = sourceTransfer.snapshot()
-        assertEquals(4, exported.schemaVersion)
+        assertEquals(5, exported.schemaVersion)
         assertEquals(768, exported.otherCacheLimitMb)
         assertEquals("DATA_SAVER", exported.cacheRefreshPresetName)
 
@@ -514,7 +526,7 @@ class BackupTransferTest {
         )
 
         val exported = sourceTransfer.snapshot()
-        assertEquals(4, exported.schemaVersion)
+        assertEquals(5, exported.schemaVersion)
         assertEquals(1, exported.listeningProfiles.size)
         assertEquals(2, exported.listeningProfiles.single().events.size)
 
@@ -561,6 +573,126 @@ class BackupTransferTest {
                 mergedEvents.map { it.eventId }.toSet(),
             )
         }
+    }
+
+    @Test
+    fun v5SnapshotAndRestorePluginManifestExcludesSecretsAndSyncsPluginServers() = withTempUiPrefs { sourceUiPrefs ->
+        val sourceServer = ServerConfig(
+            id = ServerId("srv-v5-transfer"),
+            name = "Main NAS",
+            primaryUrl = "https://music.example.com:4533",
+            username = "alice",
+            isActive = true,
+        )
+        val sourcePlugins = InMemoryPluginManager(
+            manifest = listOf(
+                PluginBackupEntry(
+                    pluginId = "demo-source",
+                    name = "Demo Source",
+                    srcUrl = "https://plugins.example.com/demo-source.js",
+                    version = "1.0.0",
+                    enabled = true,
+                    attachedEnhancerId = "demo-enhancer",
+                    kind = PluginKind.PRIMARY,
+                ),
+                PluginBackupEntry(
+                    pluginId = "demo-enhancer",
+                    name = "Demo Enhancer",
+                    srcUrl = "https://plugins.example.com/demo-enhancer.js",
+                    version = "2.0.0",
+                    enabled = true,
+                    kind = PluginKind.LX_ENHANCER,
+                ),
+            ),
+            secretValues = mapOf("cookie" to "SUPER_SECRET_SESSION_COOKIE_VALUE"),
+        )
+        val sourceTransfer = BackupTransfer(
+            uiPreferences = sourceUiPrefs,
+            playback = InMemoryPlaybackSettingsRepository(),
+            lyrics = InMemoryLyricsPreferencesRepository(),
+            servers = IdempotentServerRepository(listOf(ServerBackupEntry(sourceServer, "nas-secret"))),
+            pluginManager = sourcePlugins,
+        )
+
+        val exported = sourceTransfer.snapshot()
+        assertEquals(5, exported.schemaVersion)
+        assertEquals(2, exported.plugins.size)
+        val encoded = BackupManager.encode(exported)
+        assertFalse("Plugin secrets must NEVER appear in exported JSON", encoded.contains("SUPER_SECRET_SESSION_COOKIE_VALUE"))
+
+        runWithTempUiPrefs { targetUiPrefs ->
+            val targetServerRepo = IdempotentServerRepository()
+            val targetPluginManager = InMemoryPluginManager()
+            val targetTransfer = BackupTransfer(
+                uiPreferences = targetUiPrefs,
+                playback = InMemoryPlaybackSettingsRepository(),
+                lyrics = InMemoryLyricsPreferencesRepository(),
+                servers = targetServerRepo,
+                pluginManager = targetPluginManager,
+            )
+
+            val decoded = BackupManager.decode(encoded).getOrThrow()
+            targetTransfer.restore(decoded)
+
+            assertEquals(exported.plugins, targetPluginManager.restoredManifest)
+            assertTrue(
+                "Restored enabled primary plugin must be synced to ServerRepository",
+                targetServerRepo.currentConfigs().any { it.id == ServerId.forPlugin("demo-source") && it.isPlugin },
+            )
+            assertFalse(
+                "Enhancer plugin must NOT be added as a primary ServerConfig",
+                targetServerRepo.currentConfigs().any { it.id == ServerId.forPlugin("demo-enhancer") },
+            )
+        }
+    }
+
+    private class InMemoryPluginManager(
+        private val manifest: List<PluginBackupEntry> = emptyList(),
+        private val secretValues: Map<String, String> = emptyMap(),
+    ) : PluginManager {
+        private val _installedPlugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(persistentListOf())
+        override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> = _installedPlugins
+        var restoredManifest: List<PluginBackupEntry> = emptyList()
+            private set
+
+        override suspend fun exportBackupManifest(): List<PluginBackupEntry> = manifest
+
+        override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> {
+            restoredManifest = entries
+            _installedPlugins.value = entries.map { entry ->
+                InstalledPlugin(
+                    pluginId = entry.pluginId,
+                    serverId = ServerId.forPlugin(entry.pluginId),
+                    name = entry.name.ifBlank { entry.pluginId },
+                    srcUrl = entry.srcUrl,
+                    version = entry.version,
+                    kind = entry.kind,
+                    enabled = entry.enabled,
+                    attachedEnhancerId = entry.attachedEnhancerId,
+                )
+            }.toImmutableList()
+            return Result.success(entries.size)
+        }
+
+        override suspend fun getUserVariables(pluginId: String): Map<String, String> = secretValues
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+        override suspend fun previewPluginFromSource(sourceCode: String, srcUrl: String?): Result<PluginPreviewInfo> = error("unused")
+        override suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> = error("unused")
+        override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = error("unused")
+        override suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> = error("unused")
+        override suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit> = error("unused")
+        override suspend fun uninstallPlugin(pluginId: String): Result<Unit> = error("unused")
+        override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?): Result<Unit> = error("unused")
+        override suspend fun saveUserVariables(pluginId: String, values: Map<String, String>): Result<PluginAuthState> = error("unused")
+        override suspend fun startQrLogin(pluginId: String): Result<PluginQrSession> = error("unused")
+        override suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> = error("unused")
+        override suspend fun submitWebAuthCookies(
+            pluginId: String,
+            cookiesByDomain: Map<String, Map<String, String>>,
+            rawCookieHeader: String?,
+        ): Result<PluginAuthState> = error("unused")
+        override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = error("unused")
+        override suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> = error("unused")
     }
 
     private class InMemoryListeningProfileBackupStore(
@@ -689,6 +821,26 @@ class BackupTransferTest {
 
         override suspend fun testAndSaveServer(draft: ServerDraft): Result<ServerConfig> = error("unused")
         override suspend fun saveLocalFolderServer(name: String, folderUri: String, existingId: ServerId?): Result<ServerConfig> = error("unused")
+        override suspend fun savePluginServer(
+            serverId: ServerId,
+            name: String,
+            activateImmediately: Boolean,
+        ): Result<ServerConfig> {
+            val config = ServerConfig(
+                id = serverId,
+                name = name,
+                primaryUrl = "",
+                username = "",
+                kind = ServerKind.PLUGIN,
+                isActive = activateImmediately || entriesById.isEmpty(),
+                backgroundCatalogSyncEnabled = false,
+            )
+            entriesById[serverId] = ServerBackupEntry(config, null)
+            val configs = entriesById.values.map { it.config }.toImmutableList()
+            serversFlow.value = configs
+            activeFlow.value = configs.firstOrNull { it.isActive }
+            return Result.success(config)
+        }
         override suspend fun setActiveServer(serverId: ServerId) = error("unused")
         override suspend fun deleteServer(serverId: ServerId) = error("unused")
         override suspend fun updateMusicFolder(serverId: ServerId, folderId: String?) = error("unused")

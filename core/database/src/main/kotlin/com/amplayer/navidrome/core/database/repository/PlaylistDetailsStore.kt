@@ -10,7 +10,7 @@ import com.amplayer.navidrome.core.database.mapper.toEntity
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import java.util.UUID
 import kotlinx.collections.immutable.toImmutableList
 

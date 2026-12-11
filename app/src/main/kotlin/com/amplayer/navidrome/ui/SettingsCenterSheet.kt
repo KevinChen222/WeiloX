@@ -633,7 +633,7 @@ fun SettingsCenterScreen(
                         testTag = "settings_open_downloads",
                         onClick = onOpenDownloads,
                     )
-                    if (activeServer != null && !activeServer.isLocalFolder) {
+                    if (activeServer != null && activeServer.isSubsonic) {
                         SettingsNavigationRow(
                             title = "重建当前服务器曲库索引",
                             titleColor = colors.labelPrimary,
@@ -790,12 +790,12 @@ fun SettingsCenterScreen(
         }
     }
 
-    val rebuildDialogVisible = showRebuildIndexConfirm && activeServer != null && !activeServer.isLocalFolder
+    val rebuildDialogVisible = showRebuildIndexConfirm && activeServer != null && activeServer.isSubsonic
     var lastRebuildServer by remember { mutableStateOf<ServerConfig?>(null) }
     if (rebuildDialogVisible) {
         lastRebuildServer = activeServer
     }
-    val rebuildTarget = activeServer?.takeIf { !it.isLocalFolder } ?: lastRebuildServer
+    val rebuildTarget = activeServer?.takeIf { it.isSubsonic } ?: lastRebuildServer
     if (rebuildTarget != null) {
         WeiloMochiDialog(
             visible = rebuildDialogVisible,
@@ -843,6 +843,10 @@ private fun SettingsMusicSources(
             val count = LocalFolderManifestCodec.decode(activeServer.primaryUrl).size
             "本机音乐 · ${activeServer.name} · 共 $count 个目录"
         }
+        activeServer.isPlugin -> {
+            val countSuffix = if (serverCount > 1) " · 共 $serverCount 个来源" else ""
+            "音源插件 · ${activeServer.name}$countSuffix"
+        }
         else -> {
             val activeEp = resolveActiveEndpoint(activeServer, activeRouteRuntime)
             val epLabel = activeEp?.effectiveLabel?.ifBlank { extractReadableHost(activeServer.primaryUrl) }
@@ -880,7 +884,7 @@ private fun SettingsMusicSources(
             onClick = onOpenServerManager,
             modifier = Modifier.testTag("settings_manage_servers"),
         )
-        if (activeServer != null && !activeServer.isLocalFolder) {
+        if (activeServer != null && activeServer.isSubsonic) {
             SettingsToggleRow(
                 title = "后台曲库同步",
                 subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",

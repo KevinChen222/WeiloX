@@ -24,13 +24,17 @@ import com.amplayer.navidrome.core.database.isDevicePlaylistId
 import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
 import com.amplayer.navidrome.core.database.mapper.toDomain
 import com.amplayer.navidrome.core.database.mapper.toEntity
+import com.amplayer.navidrome.core.database.mapper.toGenreCrossRefs
 import com.amplayer.navidrome.core.database.paging.AlbumReleaseYearRemoteMediator
 import com.amplayer.navidrome.core.database.paging.AlbumRemoteMediator
 import com.amplayer.navidrome.core.database.paging.cacheResourceKind
 import com.amplayer.navidrome.core.database.search.FtsQuerySanitizer
 import com.amplayer.navidrome.core.database.search.SearchCoordinator
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.AlbumListType
+import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.model.CacheCompleteness
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.Genre
@@ -40,17 +44,14 @@ import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.SearchResults
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
-import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.subsonic.model.SearchResults
-import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -269,7 +270,7 @@ class OfflineFirstLibraryRepository internal constructor(
         limit: Int,
     ): ImmutableList<Album> {
         if (limit <= 0) return persistentListOf()
-        val folder = if (serverId.isLocalFolderId) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val folder = if (!serverId.isSubsonicServerId) null else musicFolderId?.takeIf { it.isNotBlank() }
         return albumDao.getAlbumsForList(
             serverId = serverId.value,
             listType = type.name,
@@ -287,9 +288,9 @@ class OfflineFirstLibraryRepository internal constructor(
         force: Boolean,
     ): Result<ImmutableList<Album>> = runSuspendCatching {
         if (limit <= 0) return@runSuspendCatching persistentListOf()
-        val folder = if (serverId.isLocalFolderId) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val folder = if (!serverId.isSubsonicServerId) null else musicFolderId?.takeIf { it.isNotBlank() }
         val cachedBefore = loadCachedHomeAlbums(serverId, type, folder, limit)
-        if (serverId.isLocalFolderId) return@runSuspendCatching cachedBefore
+        if (!serverId.isSubsonicServerId) return@runSuspendCatching cachedBefore
 
         val kind = type.cacheResourceKind()
         val resourceId = homeListResourceId(type)
@@ -392,7 +393,7 @@ class OfflineFirstLibraryRepository internal constructor(
         section: LibraryDirectorySection,
         musicFolderId: String?,
     ): Result<Unit> = runSuspendCatching {
-        if (serverId.isLocalFolderId) return@runSuspendCatching
+        if (!serverId.isSubsonicServerId) return@runSuspendCatching
         val folder = if (section == LibraryDirectorySection.ARTISTS) {
             effectiveFolder(serverId, musicFolderId)
         } else {
@@ -449,8 +450,8 @@ class OfflineFirstLibraryRepository internal constructor(
         genre: String?,
         musicFolderId: String?,
     ): Flow<PagingData<Album>> {
-        val isLocal = serverId.isLocalFolderId
-        val normalizedFolder = if (isLocal) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val isSubsonic = serverId.isSubsonicServerId
+        val normalizedFolder = if (!isSubsonic) null else musicFolderId?.takeIf { it.isNotBlank() }
         val filterKey = AlbumRemoteMediator.buildFilterKey(
             genre = genre,
             musicFolderId = normalizedFolder,
@@ -462,7 +463,7 @@ class OfflineFirstLibraryRepository internal constructor(
                 prefetchDistance = PREFETCH_DISTANCE,
                 enablePlaceholders = false,
             ),
-            remoteMediator = if (isLocal) {
+            remoteMediator = if (!isSubsonic) {
                 null
             } else if (type == AlbumListType.NEWEST && genre == null) {
                 newestMediator(BrowseScope(serverId, normalizedFolder)).forNewestPager()
@@ -508,8 +509,8 @@ class OfflineFirstLibraryRepository internal constructor(
         descending: Boolean,
         musicFolderId: String?,
     ): Flow<PagingData<Album>> {
-        val isLocal = serverId.isLocalFolderId
-        val effectiveFolderId = if (isLocal) null else musicFolderId?.takeIf { it.isNotBlank() }
+        val isSubsonic = serverId.isSubsonicServerId
+        val effectiveFolderId = if (!isSubsonic) null else musicFolderId?.takeIf { it.isNotBlank() }
         return Pager(
             config = PagingConfig(
                 pageSize = AlbumRemoteMediator.DEFAULT_PAGE_SIZE,
@@ -517,7 +518,7 @@ class OfflineFirstLibraryRepository internal constructor(
                 prefetchDistance = PREFETCH_DISTANCE,
                 enablePlaceholders = false,
             ),
-            remoteMediator = if (isLocal) {
+            remoteMediator = if (!isSubsonic) {
                 null
             } else {
                 AlbumReleaseYearRemoteMediator(
@@ -588,7 +589,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         albumId: String,
     ): Boolean {
-        if (serverId.isLocalFolderId) return true
+        if (!serverId.isSubsonicServerId) return true
         // Never treat a remote album with 0 cached tracks as fresh so opening it always fetches.
         if (songDao.getSongsByAlbum(serverId = serverId.value, albumId = albumId).isEmpty()) {
             return false
@@ -612,7 +613,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         albumId: String,
     ): Result<AlbumWithSongs> = runSuspendCatching {
-        if (serverId.isLocalFolderId) {
+        if (!serverId.isSubsonicServerId) {
             val album = albumDao.getAlbum(serverId = serverId.value, albumId = albumId)?.toDomain()
                 ?: throw NoSuchElementException("Local album not found: $albumId")
             val songs = songDao.getSongsByAlbum(serverId = serverId.value, albumId = albumId)
@@ -686,7 +687,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         musicFolderId: String?,
     ): Result<Unit> = runSuspendCatching {
-        if (serverId.isLocalFolderId) return@runSuspendCatching
+        if (!serverId.isSubsonicServerId) return@runSuspendCatching
         val normalizedFolder = musicFolderId?.takeIf { it.isNotBlank() }
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
@@ -716,6 +717,8 @@ class OfflineFirstLibraryRepository internal constructor(
                             ?: if (mergedStarred) existing.starredAtEpochMs else null,
                         artistImageUrl = entity.artistImageUrl?.takeIf { it.isNotBlank() }
                             ?: existing.artistImageUrl,
+                        sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() }
+                            ?: existing.sourcePayloadJson,
                     )
                 }
                 artistDao.upsertArtists(mergedEntities)
@@ -769,7 +772,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         artistId: String,
     ): Boolean {
-        if (serverId.isLocalFolderId) return true
+        if (!serverId.isSubsonicServerId) return true
         val fresh = otherCacheRepository.isFresh(
             serverId = serverId,
             kind = CacheResourceKind.ARTIST_ALBUMS,
@@ -789,7 +792,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         artistId: String,
     ): Result<ArtistWithAlbums> = runSuspendCatching {
-        if (serverId.isLocalFolderId) {
+        if (!serverId.isSubsonicServerId) {
             val artist = artistDao.getArtist(serverId = serverId.value, artistId = artistId)?.toDomain()
                 ?: throw NoSuchElementException("Local artist not found: $artistId")
             val albums = albumDao.getAlbumsByArtist(serverId = serverId.value, artistId = artistId)
@@ -828,6 +831,8 @@ class OfflineFirstLibraryRepository internal constructor(
                             ?: if (mergedStarred) existingArtist.starredAtEpochMs else null,
                         artistImageUrl = incoming.artistImageUrl?.takeIf { it.isNotBlank() }
                             ?: existingArtist.artistImageUrl,
+                        sourcePayloadJson = incoming.sourcePayloadJson?.takeIf { it.isNotBlank() }
+                            ?: existingArtist.sourcePayloadJson,
                     )
                 }
             }
@@ -854,7 +859,7 @@ class OfflineFirstLibraryRepository internal constructor(
             .map { it.toImmutableList() }
 
     override suspend fun refreshPlaylists(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (!serverId.isLocalFolderId) onlinePlaylistSync.refreshList(serverId)
+        if (serverId.isSubsonicServerId) onlinePlaylistSync.refreshList(serverId)
     }
 
     override fun observePlaylistDetail(
@@ -871,7 +876,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         playlistId: String,
     ): Boolean {
-        if (serverId.isLocalFolderId || playlistId.isDevicePlaylistId()) return true
+        if (!serverId.isSubsonicServerId || playlistId.isDevicePlaylistId()) return true
         val fresh = otherCacheRepository.isFresh(
             serverId = serverId,
             kind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
@@ -891,7 +896,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         playlistId: String,
     ): Result<PlaylistWithSongs> = runSuspendCatching {
-        if (serverId.isLocalFolderId || playlistId.isDevicePlaylistId()) {
+        if (!serverId.isSubsonicServerId || playlistId.isDevicePlaylistId()) {
             playlistStore.getDetail(serverId, playlistId)
                 ?: throw NoSuchElementException("Playlist not found: $playlistId")
         } else {
@@ -947,7 +952,7 @@ class OfflineFirstLibraryRepository internal constructor(
         }
 
     override suspend fun refreshGenres(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (serverId.isLocalFolderId) return@runSuspendCatching
+        if (!serverId.isSubsonicServerId) return@runSuspendCatching
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
         val genres = apiClient.getGenres(serverId = serverId)
@@ -1022,7 +1027,7 @@ class OfflineFirstLibraryRepository internal constructor(
         force: Boolean,
         afterQueueDrain: Boolean,
     ): Result<Unit> = runSuspendCatching {
-        if (serverId.isLocalFolderId) return@runSuspendCatching
+        if (!serverId.isSubsonicServerId) return@runSuspendCatching
         val folder = effectiveFolder(serverId, musicFolderId)
         val folderScope = folder.orEmpty()
         val scope = BrowseScope(serverId, folder)
@@ -1114,6 +1119,8 @@ class OfflineFirstLibraryRepository internal constructor(
                         artistImageUrl = entity.artistImageUrl?.takeIf { it.isNotBlank() } ?: existing.artistImageUrl,
                         albumCount = if (entity.albumCount > 0) entity.albumCount else existing.albumCount,
                         starredAtEpochMs = entity.starredAtEpochMs ?: existing.starredAtEpochMs,
+                        sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() }
+                            ?: existing.sourcePayloadJson,
                     )
                 }
                 artistDao.upsertArtists(mergedStarredArtists)
@@ -1159,7 +1166,7 @@ class OfflineFirstLibraryRepository internal constructor(
         }
 
     override suspend fun refreshMusicFolders(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (serverId.isLocalFolderId) return@runSuspendCatching
+        if (!serverId.isSubsonicServerId) return@runSuspendCatching
         val startGen = otherCacheRepository.currentGeneration()
         val startCatalogGen = catalogGeneration(serverId)
         val folders = apiClient.getMusicFolders(serverId = serverId)
@@ -1193,7 +1200,7 @@ class OfflineFirstLibraryRepository internal constructor(
     ): Flow<SearchUiResult> = searchCoordinator.search(
         queryFlow = queryFlow,
         scope = SearchCoordinator.Scope(serverId, musicFolderId),
-        offlineOnly = offlineOnly || serverId.isLocalFolderId,
+        offlineOnly = offlineOnly || !serverId.isSubsonicServerId,
         onlineSearch = { query ->
             apiClient.search3(
                 serverId = serverId,
@@ -1214,7 +1221,7 @@ class OfflineFirstLibraryRepository internal constructor(
             searchOfflineLocal(
                 serverId = serverId,
                 rawQuery = query,
-                musicFolderId = if (serverId.isLocalFolderId) null else musicFolderId,
+                musicFolderId = if (!serverId.isSubsonicServerId) null else musicFolderId,
                 allowLikeFallback = true,
             )
         },
@@ -1222,7 +1229,7 @@ class OfflineFirstLibraryRepository internal constructor(
             searchOfflineLocal(
                 serverId = serverId,
                 rawQuery = query,
-                musicFolderId = if (serverId.isLocalFolderId) null else musicFolderId,
+                musicFolderId = if (!serverId.isSubsonicServerId) null else musicFolderId,
                 allowLikeFallback = false,
             )
         },
@@ -1241,15 +1248,15 @@ class OfflineFirstLibraryRepository internal constructor(
         homeListRefreshes.invalidate { it.serverId == serverId }
         recoSignalLastRefreshedAtMs.remove(serverId)
         newestMediators.keys.removeIf { it.serverId == serverId }
-        if (serverId.isLocalFolderId) {
-            clearServerDataInRoom(serverId)
-        } else {
+        if (serverId.isSubsonicServerId) {
             onlinePlaylistSync.withServerLock(serverId) { clearServerDataInRoom(serverId) }
+        } else {
+            clearServerDataInRoom(serverId)
         }
     }
 
     override suspend fun rebuildServerCatalogIndex(serverId: ServerId): Result<Unit> = runSuspendCatching {
-        if (serverId.isLocalFolderId) return@runSuspendCatching
+        if (!serverId.isSubsonicServerId) return@runSuspendCatching
         bumpCatalogGeneration(serverId)
         searchCoordinator.invalidate(serverId)
         directoryRefreshes.invalidate { it.scope.serverId == serverId }
@@ -1646,7 +1653,7 @@ class OfflineFirstLibraryRepository internal constructor(
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> {
-        if (serverId.isLocalFolderId) return albumDao.observeCountByServer(serverId.value, null)
+        if (!serverId.isSubsonicServerId) return albumDao.observeCountByServer(serverId.value, null)
         val folder = musicFolderId?.takeIf { it.isNotBlank() }.orEmpty()
         return remoteKeyDao.observeKey(
             serverId = serverId.value,
@@ -1671,7 +1678,7 @@ class OfflineFirstLibraryRepository internal constructor(
         maxSongs: Int,
         resetProgress: Boolean,
     ): Result<Int> = runSuspendCatching {
-        if (serverId.isLocalFolderId) {
+        if (!serverId.isSubsonicServerId) {
             return@runSuspendCatching songDao.countByServer(serverId.value)
         }
         val folder = effectiveFolder(serverId, musicFolderId)
@@ -1745,7 +1752,7 @@ class OfflineFirstLibraryRepository internal constructor(
         musicFolderId: String?,
         maxAlbums: Int,
     ): Result<Int> = runSuspendCatching {
-        if (serverId.isLocalFolderId) {
+        if (!serverId.isSubsonicServerId) {
             return@runSuspendCatching albumDao.countByServer(serverId.value)
         }
         val folder = effectiveFolder(serverId, musicFolderId)
@@ -1926,7 +1933,7 @@ class OfflineFirstLibraryRepository internal constructor(
     ) = songDao.persistSongs(serverId, songs, preserveExistingMetadata = preserveExistingMetadata)
 
     private suspend fun persistRecommendationMembership(serverId: ServerId, rawSongs: List<Song>) {
-        if (serverId.isLocalFolderId) return
+        if (!serverId.isSubsonicServerId) return
         // Use the raw response, never the catalog copy with a synthesized request folder.
         val membership = rawSongs.asSequence().filter { it.serverId == serverId }.mapNotNull { song ->
             song.musicFolderId?.takeIf(String::isNotBlank)?.let {
@@ -1969,7 +1976,7 @@ class OfflineFirstLibraryRepository internal constructor(
         serverId: ServerId,
         force: Boolean,
     ): Int {
-        if (serverId.isLocalFolderId) return 0
+        if (!serverId.isSubsonicServerId) return 0
         val lock = recoSignalRefreshLocks.computeIfAbsent(serverId) { Mutex() }
         return lock.withLock {
             val nowMs = nowMsProvider()
@@ -2076,6 +2083,27 @@ class OfflineFirstLibraryRepository internal constructor(
             }
             committedCount
         }
+    }
+
+    override suspend fun ensureSongStubs(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val groupedByServer = songs.groupBy { it.serverId }
+        database.withTransaction {
+            groupedByServer.forEach { (serverId, serverSongs) ->
+                val uniqueSongs = serverSongs.distinctBy { it.id }
+                songDao.insertMissingSongsWithRefs(
+                    serverId = serverId.value,
+                    songs = uniqueSongs.map { it.toEntity() },
+                    artistRefs = uniqueSongs.flatMap { it.toArtistCrossRefs() },
+                    genreRefs = uniqueSongs.flatMap { it.toGenreCrossRefs() },
+                )
+            }
+        }
+    }
+
+    override suspend fun getSong(serverId: ServerId, songId: String): Song? {
+        if (songId.isBlank()) return null
+        return songDao.getSong(serverId = serverId.value, songId = songId)?.toDomain()
     }
 
     private fun directoryLedgerTarget(section: LibraryDirectorySection): Pair<CacheResourceKind, String> =

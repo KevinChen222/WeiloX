@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
+import com.amplayer.navidrome.core.model.DolbyAtmosCodecProfile
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
@@ -86,27 +87,42 @@ internal object AlbumMetadataFormatter {
     private val GENERIC_CONTAINER_LABELS = setOf("M4A", "MP4")
 
     /**
+     * Returns true when [song] is an ISO BMFF container (`.m4a`/`.mp4`/`.m4b`) whose internal
+     * elementary-stream codec (ALAC / AAC / Dolby Atmos) is not yet known from metadata alone.
+     */
+    fun isOpaqueIsoContainer(song: Song): Boolean {
+        if (song.sourceQualityBadge is AudioQualityBadge.DolbyAtmos || song.sourceQualityBadge.isLossless) {
+            return false
+        }
+        if (AudioFormat.extractCodecsParam(song.contentType) != null) return false
+        val ext = song.suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
+            ?: AudioFormat.extractExtensionFromPath(song.path)
+        val baseMime = song.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+        return (ext != null && ext in ISO_PROBE_SUFFIXES) || (baseMime != null && baseMime in ISO_PROBE_MIMES)
+    }
+
+    /**
      * Picks at most one representative track from [songs] that benefits from audio-track probing
      * (ISO BMFF `.m4a`/`.mp4` containers whose internal codec/audio bitrate cannot be distinguished
-     * from `audio/mp4`, or local lossy files whose cached bitrate may need track-level confirmation).
-     * Returns `null` when album quality is already conclusively Dolby Atmos or Hi-Res Lossless.
+     * from `audio/mp4`, prioritizing the highest known sample rate, or local lossy files whose
+     * cached bitrate may need track-level confirmation).
+     * Returns `null` when album quality is already conclusively all-Dolby Atmos or Hi-Res Lossless.
      */
     fun selectSongForQualityProbe(songs: List<Song>): Song? {
         if (songs.isEmpty()) return null
-        if (songs.any { it.sourceQualityBadge is AudioQualityBadge.DolbyAtmos || it.sourceQualityBadge is AudioQualityBadge.HiResLossless }) {
+        if (songs.all { it.sourceQualityBadge is AudioQualityBadge.DolbyAtmos } ||
+            songs.any { it.sourceQualityBadge is AudioQualityBadge.HiResLossless }
+        ) {
             return null
         }
-        val isoCandidate = songs.firstOrNull { song ->
-            val ext = song.suffix?.trim()?.lowercase(Locale.ROOT)?.removePrefix(".")
-                ?: AudioFormat.extractExtensionFromPath(song.path)
-            val baseMime = song.contentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
-            (ext != null && ext in ISO_PROBE_SUFFIXES) || (baseMime != null && baseMime in ISO_PROBE_MIMES)
+        val isoCandidates = songs.filter(::isOpaqueIsoContainer)
+        if (isoCandidates.isNotEmpty()) {
+            return isoCandidates.maxByOrNull { it.samplingRateHz ?: -1 }
         }
-        if (isoCandidate != null) return isoCandidate
 
-        return songs.firstOrNull { song ->
-            song.serverId.isLocalFolderId && !song.sourceQualityBadge.isLossless
-        }
+        return songs
+            .filter { song -> song.serverId.isLocalFolderId && !song.sourceQualityBadge.isLossless }
+            .maxByOrNull { it.samplingRateHz ?: -1 }
     }
 
     fun selectPrimaryProbedTrack(tracks: List<AudioTrackInfo>): AudioTrackInfo? =
@@ -115,36 +131,60 @@ internal object AlbumMetadataFormatter {
             ?: tracks.firstOrNull()
 
     /**
-     * Resolves a single song's [AudioQualityBadge], preferring probed audio-track codec, bit depth,
+     * Resolves a single song's [AudioQualityBadge], preferring probed audio-track codec,
      * sample rate, Atmos signaling, and audio-only bitrate over library container/file estimates.
      */
     fun resolveSongQualityBadge(
         song: Song,
         probedTrack: AudioTrackInfo? = null,
+        allowDolbyAtmos: Boolean = true,
     ): AudioQualityBadge {
-        if (probedTrack == null) return song.sourceQualityBadge
-
         val effectiveSuffix = song.suffix?.takeIf { it.isNotBlank() }
             ?: AudioFormat.extractExtensionFromPath(song.path)
+        if (probedTrack == null) {
+            val base = song.sourceQualityBadge
+            if (allowDolbyAtmos || base !is AudioQualityBadge.DolbyAtmos) {
+                return base
+            }
+            val detectedAtmos = DolbyAtmosCodecMatcher.detect(
+                suffix = effectiveSuffix,
+                contentType = song.contentType,
+            )
+            val fallbackLabel = when (detectedAtmos) {
+                DolbyAtmosCodecProfile.EAC3_JOC -> "EAC-3"
+                DolbyAtmosCodecProfile.AC4_IMS, DolbyAtmosCodecProfile.AC4_A_JOC -> "AC-4"
+                null -> AudioFormat.resolveKnownCodecLabel(effectiveSuffix, song.contentType)
+            }
+            return AudioQualityBadge.Lossy(
+                format = song.audioFormat,
+                bitRateKbps = song.bitRateKbps,
+                codecLabel = fallbackLabel,
+            )
+        }
+
         val isAtmos = probedTrack.dolbyAtmos == true ||
             probedTrack.profile in ATMOS_TRACK_PROFILES ||
             DolbyAtmosCodecMatcher.isDolbyAtmos(
                 suffix = effectiveSuffix,
                 contentType = probedTrack.sampleMimeType ?: song.contentType,
             )
-        if (isAtmos) return AudioQualityBadge.DolbyAtmos
+        if (allowDolbyAtmos && isAtmos) return AudioQualityBadge.DolbyAtmos
 
         val audioBitRateKbps = AudioFormat.bpsToRoundedKbps(probedTrack.averageBitrateBps)
             ?: song.bitRateKbps?.takeIf { it > 0 }
         val bitDepth = probedTrack.bitDepth?.takeIf { it > 0 } ?: song.bitDepth
         val sampleRateHz = probedTrack.sampleRateHz?.takeIf { it > 0 } ?: song.samplingRateHz
 
+        val isDsdSource = probedTrack.codec == AudioCodec.DSD ||
+            probedTrack.codec == AudioCodec.DST ||
+            song.isDsdAudio
         val (sourceFormat, isLosslessSource, codecLabel) = when (probedTrack.codec) {
             AudioCodec.FLAC -> Triple(AudioFormat.FLAC, true, null)
             AudioCodec.ALAC -> Triple(AudioFormat.ALAC, true, null)
             AudioCodec.PCM -> Triple(AudioFormat.WAV, true, null)
-            AudioCodec.DSD, AudioCodec.DST, AudioCodec.APE, AudioCodec.TRUEHD ->
-                Triple(AudioFormat.UNKNOWN, true, null)
+            AudioCodec.DSD, AudioCodec.DST -> Triple(AudioFormat.UNKNOWN, true, "DSD")
+            AudioCodec.APE -> Triple(AudioFormat.UNKNOWN, true, "APE")
+            AudioCodec.TRUEHD -> Triple(AudioFormat.UNKNOWN, true, "TrueHD")
             AudioCodec.AAC -> Triple(AudioFormat.AAC, false, null)
             AudioCodec.MP3 -> Triple(AudioFormat.MP3, false, null)
             AudioCodec.OPUS -> Triple(AudioFormat.OPUS, false, null)
@@ -157,7 +197,11 @@ internal object AlbumMetadataFormatter {
             AudioCodec.MP2 -> Triple(AudioFormat.UNKNOWN, false, "MP2")
             AudioCodec.AMR_NB, AudioCodec.AMR_WB -> Triple(AudioFormat.UNKNOWN, false, "AMR")
             AudioCodec.UNKNOWN -> {
-                val base = song.sourceQualityBadge
+                val base = resolveSongQualityBadge(
+                    song = song,
+                    probedTrack = null,
+                    allowDolbyAtmos = allowDolbyAtmos,
+                )
                 return if (base is AudioQualityBadge.Lossy && audioBitRateKbps != null) {
                     base.copy(bitRateKbps = audioBitRateKbps)
                 } else {
@@ -173,47 +217,120 @@ internal object AlbumMetadataFormatter {
             isDolbyAtmos = false,
             codecLabel = codecLabel,
             isLosslessSource = isLosslessSource,
+            isDsdSource = isDsdSource,
         )
     }
 
+    private data class ResolvedAlbumTrack(
+        val song: Song,
+        val probedTrack: AudioTrackInfo?,
+        val badge: AudioQualityBadge,
+        val effectiveSampleRateHz: Int,
+        val effectiveBitRateKbps: Int,
+    )
+
+    private fun isUnknownPlaceholder(badge: AudioQualityBadge): Boolean =
+        badge is AudioQualityBadge.Lossy &&
+            badge.format == AudioFormat.UNKNOWN &&
+            badge.codecLabel.isNullOrBlank()
+
+    private fun isGenericContainer(badge: AudioQualityBadge): Boolean =
+        badge is AudioQualityBadge.Lossy &&
+            badge.format == AudioFormat.UNKNOWN &&
+            badge.codecLabel in GENERIC_CONTAINER_LABELS
+
     /**
-     * Resolves the representative audio quality badge for an album's tracks, preferring
-     * Dolby Atmos > Hi-Res Lossless > Lossless > first concrete lossy codec > generic container,
-     * and ignoring unknown placeholders so generic `"Audio"` is never shown when codec is absent.
+     * Resolves the representative audio quality badge for an album's tracks:
+     * - Dolby Atmos is shown **only** when every track in the album is Dolby Atmos.
+     * - Otherwise determined by the highest-sample-rate track (bit-depth independent):
+     *   qualifying lossless tracks (`>= 88.2 kHz` or DSD -> Hi-Res Lossless; `>= 44.1 kHz` or
+     *   unknown-rate lossless -> Lossless) take precedence over lossy tracks, and among lossy
+     *   tracks the highest-sample-rate concrete codec wins (ignoring unknown `"Audio"` placeholders).
      */
     fun resolveAlbumQualityBadge(
         songs: List<Song>,
         probedTracksBySongId: Map<String, AudioTrackInfo> = emptyMap(),
     ): AudioQualityBadge? {
         if (songs.isEmpty()) return null
-        var bestHiRes: AudioQualityBadge? = null
-        var bestLossless: AudioQualityBadge? = null
-        var firstConcreteLossy: AudioQualityBadge? = null
-        var firstContainerLossy: AudioQualityBadge? = null
-        for (song in songs) {
-            when (val badge = resolveSongQualityBadge(song, probedTracksBySongId[song.id])) {
-                is AudioQualityBadge.DolbyAtmos -> return badge
-                is AudioQualityBadge.HiResLossless -> if (bestHiRes == null) bestHiRes = badge
-                is AudioQualityBadge.Lossless -> if (bestLossless == null) bestLossless = badge
-                is AudioQualityBadge.Lossy -> {
-                    val isUnknownPlaceholder =
-                        badge.format == AudioFormat.UNKNOWN && badge.codecLabel.isNullOrBlank()
-                    if (!isUnknownPlaceholder) {
-                        val isGenericContainer =
-                            badge.format == AudioFormat.UNKNOWN && badge.codecLabel in GENERIC_CONTAINER_LABELS
-                        if (isGenericContainer) {
-                            if (firstContainerLossy == null) firstContainerLossy = badge
-                        } else if (firstConcreteLossy == null) {
-                            firstConcreteLossy = badge
-                        }
-                    }
-                }
-                is AudioQualityBadge.Transcoded -> {
-                    if (firstConcreteLossy == null) firstConcreteLossy = badge
+        val resolved = songs.map { song ->
+            val probed = probedTracksBySongId[song.id]
+            val badge = resolveSongQualityBadge(song, probed)
+            val sampleRateHz = probed?.sampleRateHz?.takeIf { it > 0 }
+                ?: song.samplingRateHz?.takeIf { it > 0 }
+                ?: 0
+            val bitRateKbps = AudioFormat.bpsToRoundedKbps(probed?.averageBitrateBps)
+                ?: song.bitRateKbps?.takeIf { it > 0 }
+                ?: 0
+            ResolvedAlbumTrack(
+                song = song,
+                probedTrack = probed,
+                badge = badge,
+                effectiveSampleRateHz = sampleRateHz,
+                effectiveBitRateKbps = bitRateKbps,
+            )
+        }
+
+        if (resolved.all { it.badge is AudioQualityBadge.DolbyAtmos }) {
+            return AudioQualityBadge.DolbyAtmos
+        }
+
+        val nonDolby = resolved.filter { it.badge !is AudioQualityBadge.DolbyAtmos }
+
+        val losslessCandidates = nonDolby.filter { it.badge.isLossless }
+        if (losslessCandidates.isNotEmpty()) {
+            var best = losslessCandidates.first()
+            for (i in 1 until losslessCandidates.size) {
+                val cand = losslessCandidates[i]
+                val candIsHiRes = cand.badge is AudioQualityBadge.HiResLossless
+                val bestIsHiRes = best.badge is AudioQualityBadge.HiResLossless
+                if ((candIsHiRes && !bestIsHiRes) ||
+                    (candIsHiRes == bestIsHiRes && cand.effectiveSampleRateHz > best.effectiveSampleRateHz)
+                ) {
+                    best = cand
                 }
             }
+            return best.badge
         }
-        return bestHiRes ?: bestLossless ?: firstConcreteLossy ?: firstContainerLossy
+
+        fun pickBestLossy(candidates: List<ResolvedAlbumTrack>): AudioQualityBadge? {
+            var best: ResolvedAlbumTrack? = null
+            for (cand in candidates) {
+                if (isUnknownPlaceholder(cand.badge)) continue
+                val current = best
+                if (current == null) {
+                    best = cand
+                    continue
+                }
+                val better = when {
+                    cand.effectiveSampleRateHz != current.effectiveSampleRateHz ->
+                        cand.effectiveSampleRateHz > current.effectiveSampleRateHz
+                    isGenericContainer(cand.badge) != isGenericContainer(current.badge) ->
+                        !isGenericContainer(cand.badge)
+                    cand.effectiveBitRateKbps != current.effectiveBitRateKbps ->
+                        cand.effectiveBitRateKbps > current.effectiveBitRateKbps
+                    else -> false
+                }
+                if (better) best = cand
+            }
+            return best?.badge
+        }
+
+        pickBestLossy(nonDolby)?.let { return it }
+
+        // If every non-Dolby track lacked codec metadata, fall back to the Dolby tracks' underlying
+        // lossy codec + bitrate so a partial-Dolby album never displays Dolby Atmos.
+        val dolbyAsNonAtmos = resolved
+            .filter { it.badge is AudioQualityBadge.DolbyAtmos }
+            .map { track ->
+                track.copy(
+                    badge = resolveSongQualityBadge(
+                        song = track.song,
+                        probedTrack = track.probedTrack,
+                        allowDolbyAtmos = false,
+                    ),
+                )
+            }
+        return pickBestLossy(dolbyAsNonAtmos)
     }
 
     /**

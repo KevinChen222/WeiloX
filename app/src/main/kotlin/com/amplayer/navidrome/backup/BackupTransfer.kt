@@ -8,8 +8,10 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import java.util.Optional
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.first
@@ -21,6 +23,7 @@ internal enum class BackupRestoreStage {
     LYRICS,
     SERVERS,
     LISTENING_PROFILE,
+    PLUGINS,
 }
 
 /**
@@ -61,6 +64,7 @@ internal class BackupTransfer internal constructor(
     private val servers: ServerRepository,
     private val listeningStore: ListeningProfileBackupStore = ListeningProfileBackupStore.NoOp,
     private val nowMsProvider: () -> Long = System::currentTimeMillis,
+    private val pluginManager: PluginManager? = null,
 ) {
     @Inject
     constructor(
@@ -69,6 +73,7 @@ internal class BackupTransfer internal constructor(
         lyrics: LyricsPreferencesRepository,
         servers: ServerRepository,
         recommendationStore: DailyRecommendationStore,
+        optionalPluginManager: Optional<PluginManager>,
     ) : this(
         uiPreferences = uiPreferences,
         playback = playback,
@@ -83,6 +88,7 @@ internal class BackupTransfer internal constructor(
                 events: List<RecommendationListenEvent>,
             ): Int = recommendationStore.importListeningEvents(serverId, events)
         },
+        pluginManager = optionalPluginManager.orElse(null),
     )
 
     suspend fun snapshot(): AmPlayerBackupPayload {
@@ -142,7 +148,11 @@ internal class BackupTransfer internal constructor(
                 )
             }
         }
-        return baseWithServers.copy(listeningProfiles = listeningProfiles)
+        val plugins = pluginManager?.exportBackupManifest().orEmpty()
+        return baseWithServers.copy(
+            listeningProfiles = listeningProfiles,
+            plugins = plugins,
+        )
     }
 
     suspend fun prepareV2Export(): V2ExportAssessment =
@@ -202,6 +212,23 @@ internal class BackupTransfer internal constructor(
                 }
             }
             applied += BackupRestoreStage.LISTENING_PROFILE
+        }
+
+        val manager = pluginManager
+        if (plan.plugins.isNotEmpty() && manager != null) {
+            runStage(BackupRestoreStage.PLUGINS, applied) {
+                manager.restoreBackupManifest(plan.plugins).getOrThrow()
+                manager.installedPlugins.value
+                    .filter { it.isPrimarySource && it.enabled }
+                    .forEach { plugin ->
+                        servers.savePluginServer(
+                            serverId = plugin.serverId,
+                            name = plugin.name,
+                            activateImmediately = false,
+                        )
+                    }
+            }
+            applied += BackupRestoreStage.PLUGINS
         }
     }
 

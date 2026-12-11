@@ -1,6 +1,12 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.model.PlaybackQueueItem
+import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
+import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -266,5 +272,67 @@ class ServerSessionCoordinatorTest {
         coordinator.prepareSwitch(null)
         assertNull(coordinator.currentServerId())
         assertEquals(1, listenerCalls) // unregistered listener was not invoked again
+    }
+
+    @Test
+    fun `server switch and sign-out stop stale non-empty queue even when currentSong is null`() {
+        val srvA = ServerId("srv-a")
+        val srvB = ServerId("srv-b")
+        val staleSong = Song(
+            id = "stale-1",
+            serverId = srvA,
+            title = "Stale Track",
+            displayArtist = "Artist",
+            durationMs = 180_000L,
+        )
+        val staleQueueState = PlaybackUiState(
+            currentSong = null,
+            queueSnapshot = PlaybackQueueSnapshot(
+                items = persistentListOf(
+                    PlaybackQueueItem(
+                        queueItemId = "q-stale-1",
+                        song = staleSong,
+                        section = QueueSection.CONTINUATION,
+                        originalIndex = 0,
+                        addedAtEpochMs = 1_000L,
+                    ),
+                ),
+                currentIndex = -1,
+            ),
+        )
+        assertEquals(srvA, staleQueueState.playbackQueueServerId())
+        assertNull(PlaybackUiState().playbackQueueServerId())
+
+        var playbackState = staleQueueState
+        var stopPlaybackCount = 0
+        val coordinator = ServerSessionCoordinator(
+            disconnectAllConnections = {},
+            stopLocalWatching = {},
+            currentPlaybackServerId = { playbackState.playbackQueueServerId() },
+            stopAndClearPlaybackQueue = {
+                stopPlaybackCount++
+                playbackState = PlaybackUiState()
+            },
+        )
+
+        coordinator.activateServerSession(srvA, isLocalFolder = false, onSameServerRefreshReset = {})
+        assertEquals(0, stopPlaybackCount)
+
+        // Switching srvA -> srvB with currentSong == null and non-empty srvA queue must stop & clear.
+        coordinator.prepareSwitch(srvB)
+        assertEquals(1, stopPlaybackCount)
+        assertFalse(playbackState.hasQueue)
+
+        // Re-seed stale srvA queue and sign out (srvB -> null): must also stop & clear.
+        playbackState = staleQueueState
+        coordinator.prepareSwitch(null)
+        assertEquals(2, stopPlaybackCount)
+        assertFalse(playbackState.hasQueue)
+
+        // Cold attach to srvB while a stale srvA queue (currentSong == null) is present must clear it.
+        playbackState = staleQueueState
+        coordinator.activateServerSession(srvB, isLocalFolder = false, onSameServerRefreshReset = {})
+        assertEquals(3, stopPlaybackCount)
+        assertFalse(playbackState.hasQueue)
     }
 }

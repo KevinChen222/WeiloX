@@ -37,7 +37,7 @@ class StarSyncManager(
 
     suspend fun setStarred(serverId: ServerId, targetType: StarTargetType, targetId: String, isStarred: Boolean) {
         val state = servers.computeIfAbsent(serverId) { ServerState() }
-        if (serverId.isLocalFolderId) {
+        if (!serverId.isSubsonicServerId) {
             state.queue.withLock {
                 setLocalStarred(serverId, targetType, targetId, isStarred, clockMs())
             }
@@ -65,6 +65,7 @@ class StarSyncManager(
     }
 
     internal suspend fun replayStarPage(serverId: ServerId, canSend: suspend () -> Boolean): Outcome {
+        if (!serverId.isSubsonicServerId) return Outcome.COMPLETE
         val state = servers.computeIfAbsent(serverId) { ServerState() }
         return state.replay.withLock { replayLocked(serverId, state, STAR_PAGE_SIZE, canSend) }
     }

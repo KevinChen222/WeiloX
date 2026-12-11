@@ -16,9 +16,11 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
+import com.amplayer.navidrome.core.playback.cache.toPluginQualityTier
 import com.amplayer.navidrome.core.playback.lyrics.ColorOsLyricInfoFormatter
 import com.amplayer.navidrome.core.playback.media.ape.LOCAL_APE_MIME
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApe
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
@@ -44,6 +46,8 @@ internal class MediaMetadataMapper(
     private val coverArtUrlProvider: CoverArtUrlProvider,
     private val coverArtworkCache: CoverArtworkCache,
     private val context: Context? = null,
+    private val pluginOkHttpClient: OkHttpClient? = null,
+    private val onPluginSongPrepared: ((Song) -> Unit)? = null,
 ) {
 
     fun buildMediaItem(
@@ -53,6 +57,7 @@ internal class MediaMetadataMapper(
         estimateContentLength: Boolean = transcodeProfile.estimateContentLength,
         artworkBytes: ByteArray? = null,
         artworkUri: String? = null,
+        qualityTier: AudioQualityTier? = null,
     ): MediaItem {
         val song = queueItem.song
         val metadata = buildSongMetadata(
@@ -77,6 +82,12 @@ internal class MediaMetadataMapper(
                 .build()
         }
 
+        val effectiveQualityTier = if (song.serverId.isPluginId) {
+            onPluginSongPrepared?.invoke(song)
+            qualityTier ?: transcodeProfile.toPluginQualityTier()
+        } else {
+            qualityTier
+        }
         val request = PlaybackStreamRequest(
             serverId = song.serverId,
             songId = song.id,
@@ -84,6 +95,7 @@ internal class MediaMetadataMapper(
             timeOffsetSec = timeOffsetSec,
             estimateContentLength = estimateContentLength,
             durationMs = song.durationMs,
+            qualityTier = effectiveQualityTier,
         )
         val streamUri = PlaybackStreamUri.encode(request)
 
@@ -183,6 +195,7 @@ internal class MediaMetadataMapper(
                 client = okHttpClient,
                 urlProvider = coverArtUrlProvider,
                 album = CoverArtworkAlbum.from(song),
+                pluginClient = pluginOkHttpClient,
             ) ?: return null to null
             withContext(Dispatchers.IO) {
                 downscaleToMaxDimension(encoded.bytes, MAX_ARTWORK_DIMENSION_PX)

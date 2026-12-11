@@ -91,6 +91,7 @@ import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -225,6 +226,7 @@ fun LibraryRootScreen(
     onSelectServer: (ServerId) -> Unit = {},
     onAddLocalFolder: (String) -> Unit = {},
     reselectEvents: Flow<AmTabDestination>? = null,
+    installedPlugins: ImmutableList<InstalledPlugin> = persistentListOf(),
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -769,6 +771,7 @@ fun LibraryRootScreen(
             onAddLocalFolder = onAddLocalFolder,
             onManageSources = onOpenServers,
             onDismiss = { showSourceSwitcher = false },
+            installedPlugins = installedPlugins,
             controller = switcherController,
         )
     }

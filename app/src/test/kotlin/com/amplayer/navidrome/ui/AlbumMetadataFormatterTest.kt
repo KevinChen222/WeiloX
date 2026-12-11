@@ -306,18 +306,62 @@ class AlbumMetadataFormatterTest {
     }
 
     @Test
-    fun `selectSongForQualityProbe picks m4a container or local lossy and skips conclusive hi-res or atmos`() {
-        val m4aSong = sampleSong(id = "m4a", suffix = "m4a", contentType = "audio/mp4", bitRateKbps = 258)
-        val flacHiRes = sampleSong(id = "hires", suffix = "flac", bitDepth = 24, samplingRateHz = 96_000)
-        val atmosSong = sampleSong(id = "atmos", suffix = "eac3joc", bitRateKbps = 768)
+    fun `selectSongForQualityProbe picks highest-rate m4a container or local lossy and skips conclusive hi-res or all-atmos`() {
+        val m4a44 = sampleSong(id = "m4a-44", suffix = "m4a", contentType = "audio/mp4", samplingRateHz = 44_100, bitRateKbps = 258)
+        val m4a96 = sampleSong(id = "m4a-96", suffix = "m4a", contentType = "audio/mp4", samplingRateHz = 96_000, bitRateKbps = 2400)
+        val flacHiRes = sampleSong(id = "hires", suffix = "flac", bitDepth = 16, samplingRateHz = 96_000)
+        val atmosSong1 = sampleSong(id = "atmos-1", suffix = "eac3joc", bitRateKbps = 768)
+        val atmosSong2 = sampleSong(id = "atmos-2", suffix = "ac4ims", bitRateKbps = 768)
         val onlineMp3 = sampleSong(id = "mp3", suffix = "mp3", bitRateKbps = 320)
         val localMp3 = onlineMp3.copy(id = "local-mp3", serverId = ServerId("${ServerId.LOCAL_PREFIX}music"))
 
-        assertEquals(m4aSong, AlbumMetadataFormatter.selectSongForQualityProbe(listOf(onlineMp3, m4aSong)))
-        assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(flacHiRes, m4aSong)))
-        assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(atmosSong, m4aSong)))
+        assertEquals(m4a44, AlbumMetadataFormatter.selectSongForQualityProbe(listOf(onlineMp3, m4a44)))
+        assertEquals(m4a96, AlbumMetadataFormatter.selectSongForQualityProbe(listOf(m4a44, m4a96)))
+        assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(flacHiRes, m4a44)))
+        // Partial Atmos + opaque M4A must still probe the M4A to determine whether the whole album is Atmos
+        assertEquals(m4a44, AlbumMetadataFormatter.selectSongForQualityProbe(listOf(atmosSong1, m4a44)))
+        assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(atmosSong1, atmosSong2)))
         assertNull(AlbumMetadataFormatter.selectSongForQualityProbe(listOf(onlineMp3)))
         assertEquals(localMp3, AlbumMetadataFormatter.selectSongForQualityProbe(listOf(localMp3)))
+    }
+
+    @Test
+    fun `album badge requires all tracks Dolby Atmos and selects by highest sample rate independent of bit depth`() {
+        val atmos1 = sampleSong(id = "a1", suffix = "eac3joc", samplingRateHz = 48_000, bitRateKbps = 768)
+        val atmos2 = sampleSong(id = "a2", suffix = "ac4ims", samplingRateHz = 48_000, bitRateKbps = 768)
+        val flac16_44 = sampleSong(id = "f44", suffix = "flac", bitDepth = 16, samplingRateHz = 44_100)
+        val flac24_48 = sampleSong(id = "f48", suffix = "flac", bitDepth = 24, samplingRateHz = 48_000)
+        val flac16_88 = sampleSong(id = "f88", suffix = "flac", bitDepth = 16, samplingRateHz = 88_200)
+        val wav32 = sampleSong(id = "w32", suffix = "wav", bitDepth = 16, samplingRateHz = 32_000, bitRateKbps = 512)
+        val mp3_44 = sampleSong(id = "mp3", suffix = "mp3", samplingRateHz = 44_100, bitRateKbps = 320)
+        val aac_48 = sampleSong(id = "aac", suffix = "aac", samplingRateHz = 48_000, bitRateKbps = 256)
+        val unknown = sampleSong(id = "unk", suffix = null, bitRateKbps = null)
+
+        // All-Dolby album -> Dolby Atmos
+        assertEquals(AudioQualityBadge.DolbyAtmos, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(atmos1, atmos2)))
+
+        // Partial-Dolby albums NEVER display Dolby Atmos
+        assertEquals(AudioQualityBadge.Lossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(atmos1, flac16_44)))
+        assertEquals(AudioQualityBadge.HiResLossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(atmos1, flac16_88)))
+        assertEquals(
+            "AAC 256kbps",
+            AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(atmos1, aac_48))),
+        )
+        assertEquals(
+            "EAC-3 768kbps",
+            AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(atmos1, unknown))),
+        )
+
+        // Bit-depth independent sample-rate thresholds
+        assertEquals(AudioQualityBadge.HiResLossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(flac24_48, flac16_88)))
+        assertEquals(AudioQualityBadge.Lossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(flac16_44, flac24_48)))
+        assertEquals("WAV 512kbps", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(wav32))))
+
+        // Lossy-only album picks the highest-sample-rate track
+        assertEquals(
+            "AAC 256kbps",
+            AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(mp3_44, aac_48))),
+        )
     }
 
     @Test

@@ -33,10 +33,18 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
+import androidx.compose.ui.res.stringResource
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.effect.content.MochiBlurText
 import ui.feice.mochi.effect.content.MochiBlurTransitions
 import androidx.compose.runtime.Composable
@@ -97,14 +105,18 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
 
@@ -114,6 +126,13 @@ private enum class SearchScopeFilter(val label: String) {
     ALBUMS("专辑"),
     SONGS("歌曲"),
 }
+
+private val PluginSearchTypeOrder: List<PluginSearchType> = listOf(
+    PluginSearchType.SONG,
+    PluginSearchType.ALBUM,
+    PluginSearchType.ARTIST,
+    PluginSearchType.PLAYLIST,
+)
 
 private val GenreGradientPalettes: List<Pair<Color, Color>> = listOf(
     Color(0xFFFA233B) to Color(0xFFFF6A5B),
@@ -159,6 +178,10 @@ fun SearchScreen(
     onPlayLaterSong: (Song) -> Unit = LocalSongActions.current::playLater,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
+    pluginSearchState: PluginSearchUiState = PluginSearchUiState(),
+    onSelectPluginSearchType: (PluginSearchType) -> Unit = {},
+    onLoadMorePluginSearch: () -> Unit = {},
+    onOpenPlaylist: (Playlist) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val activeSearchListState = rememberLazyListState()
@@ -224,6 +247,10 @@ fun SearchScreen(
                     onPlayAlbumQuick = onPlayAlbumQuick,
                     onPlayNextSong = onPlayNextSong,
                     onPlayLaterSong = onPlayLaterSong,
+                    pluginSearchState = pluginSearchState,
+                    onSelectPluginSearchType = onSelectPluginSearchType,
+                    onLoadMorePluginSearch = onLoadMorePluginSearch,
+                    onOpenPlaylist = onOpenPlaylist,
                 )
             }
         }
@@ -283,7 +310,8 @@ private fun SearchBrowseContent(
                     trailingContent = if (activeServer != null && onOpenSettings != null) {
                         {
                             UserAvatarButton(
-                                initial = activeServer.username.take(1).uppercase().ifBlank { "A" },
+                                initial = activeServer.username.take(1).uppercase()
+                                    .ifBlank { activeServer.name.take(1).uppercase().ifBlank { "A" } },
                                 onClick = onOpenSettings,
                             )
                         }
@@ -300,6 +328,23 @@ private fun SearchBrowseContent(
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                }
+            } else if (activeServer.isPlugin) {
+                item(key = "search_plugin_browse_hint") {
+                    MochiEmptyState(
+                        title = activeServer.name,
+                        message = stringResource(R.string.plugin_home_empty_body),
+                        icon = {
+                            WeiloMochiIcon(
+                                spec = WeiloMochiIcons.ExtensionPuzzle,
+                                size = 40.dp,
+                                tint = colors.labelTertiary,
+                            )
+                        },
+                        modifier = Modifier
+                            .padding(top = 48.dp)
+                            .testTag("search_plugin_browse_hint"),
                     )
                 }
             } else {
@@ -365,6 +410,10 @@ private fun SearchActiveContent(
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
     onPlayNextSong: (Song) -> Unit,
     onPlayLaterSong: (Song) -> Unit,
+    pluginSearchState: PluginSearchUiState,
+    onSelectPluginSearchType: (PluginSearchType) -> Unit,
+    onLoadMorePluginSearch: () -> Unit,
+    onOpenPlaylist: (Playlist) -> Unit,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -392,6 +441,30 @@ private fun SearchActiveContent(
                     dismissKeyboard()
                 }
             }
+    }
+
+    val isPluginSearch = activeServer?.isPlugin == true && searchQuery.isNotBlank()
+    val latestOnLoadMorePluginSearch by rememberUpdatedState(onLoadMorePluginSearch)
+    val latestPluginState by rememberUpdatedState(pluginSearchState)
+    LaunchedEffect(listState, isPluginSearch) {
+        if (!isPluginSearch) return@LaunchedEffect
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            val state = latestPluginState
+            if (
+                total > 0 &&
+                lastVisible >= total - 4 &&
+                !state.isLoadingInitial &&
+                !state.isLoadingMore &&
+                !state.isEndFor(state.activeType) &&
+                state.hasLoadedCurrentTab()
+            ) {
+                latestOnLoadMorePluginSearch()
+            }
+        }
     }
 
     LazyColumn(
@@ -540,11 +613,485 @@ private fun SearchActiveContent(
             } else {
                 item(key = "recent_searches_empty", contentType = "search_status") {
                     Text(
-                        text = "输入艺人、歌曲、专辑或流派名称开始搜索",
+                        text = if (activeServer.isPlugin) {
+                            "输入关键词搜索单曲、专辑、艺人或歌单"
+                        } else {
+                            "输入艺人、歌曲、专辑或流派名称开始搜索"
+                        },
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
                     )
+                }
+            }
+        } else if (activeServer.isPlugin) {
+            val orderedTabs = PluginSearchTypeOrder.filter { it in pluginSearchState.supportedTypes }
+                .ifEmpty { PluginSearchTypeOrder }
+            val activeType = pluginSearchState.activeType.takeIf { it in orderedTabs }
+                ?: orderedTabs.first()
+
+            item(key = "plugin_search_filters_and_source", contentType = "search_filters") {
+                val playlistsTabLabel = stringResource(R.string.search_scope_playlists)
+                val pluginSourceLabel = stringResource(R.string.search_source_plugin)
+                val tabLabels = remember(orderedTabs, playlistsTabLabel) {
+                    orderedTabs.map { type ->
+                        when (type) {
+                            PluginSearchType.SONG -> "歌曲"
+                            PluginSearchType.ALBUM -> "专辑"
+                            PluginSearchType.ARTIST -> "艺人"
+                            PluginSearchType.PLAYLIST -> playlistsTabLabel
+                        }
+                    }
+                }
+                val selectedTabIndex = orderedTabs.indexOf(activeType).coerceAtLeast(0)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 20.dp, end = 20.dp, bottom = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    WeiloMochiSegmentedControl(
+                        items = tabLabels,
+                        selectedIndex = selectedTabIndex,
+                        onSelect = { idx ->
+                            orderedTabs.getOrNull(idx)?.let(onSelectPluginSearchType)
+                        },
+                        height = 34.dp,
+                        optionTestTag = { idx ->
+                            "plugin_search_tab_${orderedTabs[idx].name.lowercase()}"
+                        },
+                        modifier = Modifier.weight(1f),
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    val statusLabel = if (pluginSearchState.isLoadingInitial || pluginSearchState.isLoadingMore) {
+                        "检索中…"
+                    } else {
+                        pluginSourceLabel
+                    }
+                    Box(
+                        modifier = Modifier
+                            .testTag("search_source_badge")
+                            .clip(AmHardwareShapes.Capsule)
+                            .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                            .padding(horizontal = 11.dp, vertical = 4.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        MochiBlurText(
+                            text = statusLabel,
+                            color = colors.brandText,
+                            style = AmTheme.typography.badgeMicro,
+                            maxLines = 1,
+                            transition = MochiBlurTransitions.Subtle,
+                            contentAlignment = Alignment.Center,
+                        )
+                    }
+                }
+            }
+
+            if (pluginSearchState.isLoadingInitial && pluginSearchState.isCurrentTabEmpty()) {
+                item(key = "plugin_search_loading", contentType = "search_status") {
+                    WeiloMochiTrackListSkeleton(
+                        loading = true,
+                        rowCount = 6,
+                        showRankSlot = false,
+                        showArtwork = true,
+                        artworkSize = 46.dp,
+                        artworkShape = if (activeType == PluginSearchType.ARTIST) CircleShape else AmShapes.ArtworkThumb,
+                        firstRowCircularArtwork = false,
+                        showSubtitle = true,
+                        showTrailingActionSlot = false,
+                        rowMinHeight = 62.dp,
+                        horizontalPadding = 20.dp,
+                        verticalRowPadding = 8.dp,
+                        itemSpacing = 12.dp,
+                        dividerStartIndent = 78.dp,
+                    )
+                }
+            } else if (pluginSearchState.errorMessage != null && pluginSearchState.isCurrentTabEmpty()) {
+                item(key = "plugin_search_error", contentType = "search_status") {
+                    MochiEmptyState(
+                        title = stringResource(R.string.search_source_plugin),
+                        message = pluginSearchState.errorMessage,
+                        icon = {
+                            WeiloMochiIcon(
+                                spec = WeiloMochiIcons.AlertCircle,
+                                size = 36.dp,
+                                tint = colors.labelTertiary,
+                            )
+                        },
+                        action = {
+                            WeiloMochiButton(
+                                onClick = { onSelectPluginSearchType(activeType) },
+                                style = MochiButtonStyle.Tonal,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.plugin_home_retry),
+                                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.brandText,
+                                )
+                            }
+                        },
+                        modifier = Modifier.padding(top = 24.dp),
+                    )
+                }
+            } else if (pluginSearchState.hasLoadedCurrentTab() && pluginSearchState.isCurrentTabEmpty()) {
+                item(key = "plugin_search_empty", contentType = "search_status") {
+                    Text(
+                        text = "未找到匹配「${pluginSearchState.query.ifBlank { searchQuery }}」的结果",
+                        style = AmTheme.typography.subhead,
+                        color = colors.labelSecondary,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
+                    )
+                }
+            } else {
+                when (activeType) {
+                    PluginSearchType.SONG -> {
+                        itemsIndexed(
+                            items = pluginSearchState.songs,
+                            key = { idx, s -> "psr_sg_${idx}_${s.id}" },
+                            contentType = { _, _ -> "search_song_row" },
+                        ) { index, song ->
+                            val isCurrent = song.id == currentPlayingSongId
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weiloTrackRowPressFeedback()
+                                    .amContextMenuAnchorTrigger(
+                                        onTap = {
+                                            dismissKeyboard()
+                                            onCommitSearch(searchQuery)
+                                            onPlaySong(song)
+                                        },
+                                        onOpenMenu = { anchorY, anchorBounds ->
+                                            contextMenu?.showSongMenu(
+                                                song = song,
+                                                anchorYFraction = anchorY,
+                                                anchorBoundsInRoot = anchorBounds,
+                                                onPlayNext = onPlayNextSong,
+                                                onPlayLater = onPlayLaterSong,
+                                                showQueueActions = true,
+                                                onToggleStar = songActions::toggleStar,
+                                                onAddToPlaylist = { target ->
+                                                    dismissKeyboard()
+                                                    playlistActions.add(listOf(target))
+                                                },
+                                                onGoToAlbum = songActions::goToAlbum,
+                                                onGoToArtists = songActions::goToArtists,
+                                                onShowMediaInfo = songActions::showMediaInfo,
+                                            )
+                                        },
+                                    )
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                AmCoverArtwork(
+                                    request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                                    contentDescription = song.title,
+                                    shape = AmShapes.ArtworkThumb,
+                                    modifier = Modifier.size(44.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = song.title,
+                                        style = AmTheme.typography.body.copy(
+                                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                                        ),
+                                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    val sub = buildString {
+                                        append(song.displayArtist)
+                                        val albumName = song.albumTitle?.trim().orEmpty()
+                                        if (albumName.isNotEmpty()) {
+                                            if (isNotEmpty()) append(" · ")
+                                            append(albumName)
+                                        }
+                                    }.ifBlank { "歌曲" }
+                                    Text(
+                                        text = sub,
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                if (isCurrent) {
+                                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                                }
+                            }
+                            if (index < pluginSearchState.songs.lastIndex) {
+                                AmHairlineDivider(startIndent = 76.dp)
+                            }
+                        }
+                    }
+
+                    PluginSearchType.ALBUM -> {
+                        itemsIndexed(
+                            items = pluginSearchState.albums,
+                            key = { idx, al -> "psr_al_${idx}_${al.id}" },
+                            contentType = { _, _ -> "search_album_row" },
+                        ) { index, album ->
+                            val coverCoordsRef = remember(album.id) { arrayOfNulls<LayoutCoordinates>(1) }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weiloTrackRowPressFeedback()
+                                    .amContextMenuAnchorTrigger(
+                                        onTap = {
+                                            dismissKeyboard()
+                                            onCommitSearch(searchQuery)
+                                            onOpenAlbum(album)
+                                        },
+                                        onOpenMenu = { anchorY, anchorBounds ->
+                                            val artworkBounds = coverCoordsRef[0]
+                                                ?.takeIf { it.isAttached }
+                                                ?.unclippedBoundsInRoot()
+                                                ?.takeIf { !it.isEmpty }
+                                                ?: anchorBounds
+                                            contextMenu?.showAlbumMenu(
+                                                album = album,
+                                                anchorYFraction = anchorY,
+                                                anchorBoundsInRoot = anchorBounds,
+                                                previewCard = AmContextMenuAlbumPreview(
+                                                    title = album.title,
+                                                    subtitle = album.displayArtist,
+                                                    coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
+                                                    sourceArtworkBoundsInRoot = artworkBounds,
+                                                    sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                                    onPreviewClick = { _ ->
+                                                        dismissKeyboard()
+                                                        onCommitSearch(searchQuery)
+                                                        onOpenAlbum(album)
+                                                        false
+                                                    },
+                                                ),
+                                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                                onOpenDetail = onOpenAlbum,
+                                                onToggleFavorite = songActions::toggleStarAlbum,
+                                                onAddToPlaylist = { target ->
+                                                    dismissKeyboard()
+                                                    playlistActions.addAlbum(target)
+                                                },
+                                                onGoToArtists = songActions::goToArtists,
+                                            )
+                                        },
+                                    )
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                AmCoverArtwork(
+                                    request = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
+                                    contentDescription = album.title,
+                                    shape = AmShapes.ArtworkThumb,
+                                    modifier = Modifier
+                                        .size(46.dp)
+                                        .onPlaced { coords ->
+                                            if (coords.isAttached) {
+                                                coverCoordsRef[0] = coords
+                                            }
+                                        },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = album.title,
+                                        style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = "专辑 · ${album.displayArtist}",
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            if (index < pluginSearchState.albums.lastIndex) {
+                                AmHairlineDivider(startIndent = 78.dp)
+                            }
+                        }
+                    }
+
+                    PluginSearchType.ARTIST -> {
+                        itemsIndexed(
+                            items = pluginSearchState.artists,
+                            key = { idx, a -> "psr_ar_${idx}_${a.id}" },
+                            contentType = { _, _ -> "search_artist_row" },
+                        ) { index, artist ->
+                            val artistRowInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weiloTrackRowPressFeedback(
+                                        interactionSource = artistRowInteraction,
+                                    )
+                                    .clickable(
+                                        interactionSource = artistRowInteraction,
+                                        indication = null,
+                                    ) {
+                                        dismissKeyboard()
+                                        onCommitSearch(searchQuery)
+                                        onOpenArtist(artist)
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                ArtistAvatarArtwork(
+                                    artist = artist,
+                                    tier = CoverArtTier.THUMBNAIL_240,
+                                    contentDescription = artist.name,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(44.dp),
+                                    placeholderContent = {
+                                        Text(
+                                            text = artist.name.take(1).uppercase(),
+                                            style = AmTheme.typography.headline,
+                                            color = colors.brandText,
+                                        )
+                                    },
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = artist.name,
+                                        style = AmTheme.typography.body,
+                                        color = colors.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = if (artist.albumCount > 0) {
+                                            "艺人 · ${artist.albumCount} 张专辑"
+                                        } else {
+                                            "艺人"
+                                        },
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                    )
+                                }
+                            }
+                            if (index < pluginSearchState.artists.lastIndex) {
+                                AmHairlineDivider(startIndent = 76.dp)
+                            }
+                        }
+                    }
+
+                    PluginSearchType.PLAYLIST -> {
+                        itemsIndexed(
+                            items = pluginSearchState.playlists,
+                            key = { idx, pl -> "psr_pl_${idx}_${pl.id}" },
+                            contentType = { _, _ -> "search_playlist_row" },
+                        ) { index, playlist ->
+                            val playlistRowInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weiloTrackRowPressFeedback(
+                                        interactionSource = playlistRowInteraction,
+                                    )
+                                    .clickable(
+                                        interactionSource = playlistRowInteraction,
+                                        indication = null,
+                                    ) {
+                                        dismissKeyboard()
+                                        onCommitSearch(searchQuery)
+                                        onOpenPlaylist(playlist)
+                                    }
+                                    .padding(horizontal = 20.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                PlaylistCoverArtwork(
+                                    playlist = playlist,
+                                    tier = CoverArtTier.THUMBNAIL_240,
+                                    contentDescription = playlist.name,
+                                    cornerRadius = AmArtworkRadii.ListThumbDp.dp,
+                                    modifier = Modifier.size(46.dp),
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = playlist.name,
+                                        style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.labelPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = HomeShelfItem.formatPlaylistShelfSubtitle(playlist),
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Image(
+                                    painter = rememberVectorPainter(AmIcons.ChevronRight),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(colors.labelTertiary),
+                                    modifier = Modifier.size(14.dp),
+                                )
+                            }
+                            if (index < pluginSearchState.playlists.lastIndex) {
+                                AmHairlineDivider(startIndent = 78.dp)
+                            }
+                        }
+                    }
+                }
+
+                if (!pluginSearchState.isCurrentTabEmpty()) {
+                    item(key = "plugin_search_pagination_footer", contentType = "search_pagination_footer") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            when {
+                                pluginSearchState.isLoadingMore -> {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        WeiloMochiActivityIndicator(size = 18.dp, color = colors.labelSecondary)
+                                        Text(
+                                            text = stringResource(R.string.search_loading_more),
+                                            style = AmTheme.typography.caption1,
+                                            color = colors.labelSecondary,
+                                        )
+                                    }
+                                }
+
+                                !pluginSearchState.isEndFor(activeType) -> {
+                                    WeiloMochiButton(
+                                        onClick = onLoadMorePluginSearch,
+                                        style = MochiButtonStyle.Tonal,
+                                        modifier = Modifier.testTag("plugin_search_load_more"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.search_load_more),
+                                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                            color = colors.brandText,
+                                        )
+                                    }
+                                }
+
+                                else -> {
+                                    Text(
+                                        text = stringResource(R.string.search_no_more_results),
+                                        style = AmTheme.typography.caption1,
+                                        color = colors.labelTertiary,
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         } else {

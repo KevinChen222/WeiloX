@@ -706,6 +706,14 @@ class PlaybackPersistenceSongOwnershipSqlTest {
         override suspend fun getSong(serverId: String, songId: String): SongWithRelations? =
             getSongsByIds(serverId, listOf(songId)).singleOrNull()
 
+        override suspend fun backfillSourcePayloadIfMissing(
+            serverId: String,
+            songId: String,
+            sourcePayloadJson: String,
+        ) {
+            // v7 schema test fixture does not include the v14 sourcePayloadJson column.
+        }
+
         override suspend fun getSongsByIds(serverId: String, songIds: List<String>): List<SongWithRelations> {
             if (songIds.isEmpty()) return emptyList()
             val placeholders = songIds.joinToString(",") { "?" }

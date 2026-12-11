@@ -1,0 +1,259 @@
+package com.amplayer.navidrome.ui
+
+import androidx.compose.foundation.lazy.LazyListState
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerId
+import kotlinx.collections.immutable.persistentListOf
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotSame
+import org.junit.Assert.assertSame
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class HomeShelfModelsTest {
+
+    private val serverId = ServerId("srv-home")
+
+    private fun sampleAlbum(
+        id: String,
+        title: String = "Album $id",
+        artist: String = "Artist $id",
+        genres: List<String> = emptyList(),
+        year: Int? = null,
+    ) = Album(
+        id = id,
+        serverId = serverId,
+        title = title,
+        displayArtist = artist,
+        coverArtId = "al-$id",
+        genres = kotlinx.collections.immutable.persistentListOf(*genres.toTypedArray()),
+        year = year,
+    )
+
+    private fun samplePlaylist(
+        id: String,
+        name: String = "Playlist $id",
+        owner: String? = null,
+        comment: String? = null,
+        songCount: Int = 0,
+        coverArtId: String? = "pl-$id",
+    ) = Playlist(
+        id = id,
+        serverId = serverId,
+        name = name,
+        owner = owner,
+        comment = comment,
+        songCount = songCount,
+        coverArtId = coverArtId,
+    )
+
+    @Test
+    fun `album shelf item preserves metadata and hero editorial overlay formatting`() {
+        val rockAlbum = sampleAlbum(
+            id = "a1",
+            title = "Discovery",
+            artist = "Daft Punk",
+            genres = listOf("Electronic"),
+            year = 2001,
+        )
+        val rockItem = HomeShelfItem.Album(rockAlbum)
+
+        assertEquals("album:a1", rockItem.stableKey)
+        assertEquals("a1", rockItem.id)
+        assertEquals(serverId, rockItem.serverId)
+        assertEquals("Discovery", rockItem.title)
+        assertEquals("Daft Punk", rockItem.subtitle)
+        assertEquals("ELECTRONIC", rockItem.eyebrow)
+
+        val rockOverlay = rockItem.toHeroEditorialOverlay()
+        assertEquals("ELECTRONIC", rockOverlay.genreLabel)
+        assertEquals("Discovery", rockOverlay.title)
+        assertEquals("Daft Punk · 2001", rockOverlay.subtitle)
+
+        val untaggedAlbum = sampleAlbum(id = "a2", title = "Untitled", artist = "Unknown")
+        val untaggedItem = HomeShelfItem.Album(untaggedAlbum)
+        assertEquals(HomeShelfItem.DEFAULT_ALBUM_EYEBROW, untaggedItem.eyebrow)
+        assertEquals("Unknown", untaggedItem.toHeroEditorialOverlay().subtitle)
+    }
+
+    @Test
+    fun `playlist shelf item formats subtitle fallbacks and supports overrides`() {
+        val ownedWithCount = HomeShelfItem.Playlist(
+            samplePlaylist(id = "p1", name = "Night Drive", owner = "WeiloX", songCount = 24),
+        )
+        assertEquals("playlist:p1", ownedWithCount.stableKey)
+        assertEquals("PLAYLIST", ownedWithCount.eyebrow)
+        assertEquals("Night Drive", ownedWithCount.title)
+        assertEquals("WeiloX · 24 首曲目", ownedWithCount.subtitle)
+        assertEquals("WeiloX · 24 首曲目", ownedWithCount.toHeroEditorialOverlay().subtitle)
+
+        val countOnly = HomeShelfItem.Playlist(
+            samplePlaylist(id = "p2", name = "Chill Mix", songCount = 18),
+        )
+        assertEquals("18 首曲目", countOnly.subtitle)
+
+        val ownerOnly = HomeShelfItem.Playlist(
+            samplePlaylist(id = "p3", name = "Curated", owner = "Editorial"),
+        )
+        assertEquals("Editorial", ownerOnly.subtitle)
+
+        val commentOnly = HomeShelfItem.Playlist(
+            samplePlaylist(id = "p4", name = "Focus", comment = "Lo-fi study beats"),
+        )
+        assertEquals("Lo-fi study beats", commentOnly.subtitle)
+
+        val barePlaylist = HomeShelfItem.Playlist(
+            samplePlaylist(id = "p5", name = "Empty Mix"),
+        )
+        assertEquals("歌单", barePlaylist.subtitle)
+
+        val customOverride = HomeShelfItem.Playlist(
+            playlist = samplePlaylist(id = "p6", name = "Hot 100", songCount = 100),
+            eyebrow = "CHART",
+            subtitleOverride = "本周热度飙升",
+        )
+        val overlay = customOverride.toHeroEditorialOverlay()
+        assertEquals("CHART", overlay.genreLabel)
+        assertEquals("Hot 100", overlay.title)
+        assertEquals("本周热度飙升", overlay.subtitle)
+    }
+
+    @Test
+    fun `hero item resolution prioritizes explicit mixed heroItems and preserves Subsonic and Local fallback chain`() {
+        val newest = persistentListOf(
+            sampleAlbum("n1"),
+            sampleAlbum("n2"),
+            sampleAlbum("n3"),
+            sampleAlbum("n4"),
+            sampleAlbum("n5"),
+            sampleAlbum("n6"),
+            sampleAlbum("n7"),
+        )
+        val heroAlbums = persistentListOf(sampleAlbum("h1"), sampleAlbum("h2"))
+        val recommended = persistentListOf(sampleAlbum("rec1"))
+        val mixedHero = persistentListOf<HomeShelfItem>(
+            HomeShelfItem.Playlist(samplePlaylist("pl1", name = "Top Picks", songCount = 30)),
+            HomeShelfItem.Album(sampleAlbum("h1")),
+        )
+
+        // 1. Explicit mixed heroItems wins when populated
+        val fromMixed = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(heroAlbums = heroAlbums, heroItems = mixedHero),
+            effectiveNewest = newest,
+            recommendedHeroAlbums = recommended,
+        )
+        assertSame(mixedHero, fromMixed)
+        assertTrue(fromMixed[0] is HomeShelfItem.Playlist)
+        assertTrue(fromMixed[1] is HomeShelfItem.Album)
+
+        // 2. Personalized recommendedHeroAlbums wins over heroAlbums when heroItems is empty
+        val fromRecommended = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(heroAlbums = heroAlbums),
+            effectiveNewest = newest,
+            recommendedHeroAlbums = recommended,
+        )
+        assertEquals(listOf("album:rec1"), fromRecommended.map { it.stableKey })
+
+        // 3. Staged heroAlbums wins over newest fallback
+        val fromHeroAlbums = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(heroAlbums = heroAlbums),
+            effectiveNewest = newest,
+        )
+        assertEquals(listOf("album:h1", "album:h2"), fromHeroAlbums.map { it.stableKey })
+
+        // 4. Fallback caps effectiveNewest at HOME_HERO_LIMIT (6)
+        val fromNewest = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(),
+            effectiveNewest = newest,
+        )
+        assertEquals(ListenNowLoader.HOME_HERO_LIMIT, fromNewest.size)
+        assertEquals(
+            listOf("album:n1", "album:n2", "album:n3", "album:n4", "album:n5", "album:n6"),
+            fromNewest.map { it.stableKey },
+        )
+    }
+
+    @Test
+    fun `display section resolution preserves Subsonic and Local section order and appends custom playlist shelves`() {
+        val recent = persistentListOf(sampleAlbum("r1"))
+        val newest = persistentListOf(sampleAlbum("n1"))
+        val frequent = persistentListOf(sampleAlbum("f1"))
+        val starred = persistentListOf(sampleAlbum("s1"))
+        val random = persistentListOf(sampleAlbum("x1"))
+        val customPlaylists = HomeSectionSpec(
+            id = "featured_playlists",
+            title = "推荐歌单",
+            items = listOf(
+                samplePlaylist("pl-1", name = "Indie Mornings", songCount = 15),
+                samplePlaylist("pl-2", name = "Acoustic Chill", songCount = 20),
+            ).toHomePlaylistShelfItems(),
+        )
+        val emptyCustom = HomeSectionSpec(id = "empty_shelf", title = "Empty", items = persistentListOf())
+        val duplicateIdCustom = HomeSectionSpec(
+            id = ListenNowSectionIds.NEWEST,
+            title = "Duplicate",
+            items = persistentListOf(HomeShelfItem.Album(sampleAlbum("dup"))),
+        )
+
+        val state = ListenNowSectionsState(
+            recentAlbums = recent,
+            newestAlbums = newest,
+            frequentAlbums = frequent,
+            starredAlbums = starred,
+            randomAlbums = random,
+            customSections = persistentListOf(emptyCustom, customPlaylists, duplicateIdCustom),
+        )
+
+        val sections = resolveListenNowDisplaySections(
+            listenNow = state,
+            effectiveNewest = newest,
+            hasRecentHistory = true,
+            favoritesTitle = "收藏",
+        )
+
+        assertEquals(
+            listOf(
+                "section_recent",
+                "section_newest",
+                "section_frequent",
+                "section_starred",
+                "section_random",
+                "section_featured_playlists",
+            ),
+            sections.map { it.key },
+        )
+        val shelves = sections.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
+        assertEquals(listOf("最近播放", "最近添加", "常听精选", "收藏", "随机漫游", "推荐歌单"), shelves.map { it.title })
+        assertEquals(
+            listOf("recent_album_", "album_card_", "frequent_album_", "starred_album_", "random_album_", "featured_playlists_"),
+            shelves.map { it.testTagPrefix },
+        )
+        assertEquals(listOf("playlist:pl-1", "playlist:pl-2"), shelves.last().items.map { it.stableKey })
+    }
+
+    @Test
+    fun `scroll states retain pre-seeded standard sections and lazily cache dynamic custom sections`() {
+        val newest = LazyListState()
+        val recent = LazyListState()
+        val scrollStates = ListenNowScrollStates(
+            initialSections = mapOf(
+                ListenNowSectionIds.NEWEST to newest,
+                ListenNowSectionIds.RECENT to recent,
+            ),
+        )
+
+        assertSame(newest, scrollStates.newest)
+        assertSame(newest, scrollStates.sectionState(ListenNowSectionIds.NEWEST))
+        assertSame(recent, scrollStates.recent)
+        assertSame(recent, scrollStates.sectionState(ListenNowSectionIds.RECENT))
+
+        val pluginShelfA = scrollStates.sectionState("plugin_hot_playlists")
+        val pluginShelfASecondLookup = scrollStates.sectionState("plugin_hot_playlists")
+        val pluginShelfB = scrollStates.sectionState("plugin_charts")
+
+        assertSame(pluginShelfA, pluginShelfASecondLookup)
+        assertNotSame(pluginShelfA, pluginShelfB)
+        assertNotSame(pluginShelfA, scrollStates.newest)
+    }
+}

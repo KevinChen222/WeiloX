@@ -13,52 +13,36 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
 
     private val density = 3f
     private val touchSlopPx = 8f * density // 24px
-    private val directDragOpenPx = LiquidMenuTriggerGesturePolicy.DIRECT_DRAG_OPEN_DP * density // 30px
-    private val scrollableDragOpenPx = LiquidMenuTriggerGesturePolicy.SCROLLABLE_DRAG_OPEN_DP * density // 24px
 
     @Test
-    fun holdingStillNeverAutoOpensAndLongStationaryLiftCancelsWithoutOpening() {
-        // Non-scrollable trigger: stationary move with 0..6dp jitter keeps holding indefinitely
+    fun holdingStillKeepsHoldingAndLongStationaryLiftCancelsWithoutOpening() {
+        // Stationary moves with 0..6dp jitter keep holding while awaiting tap-up or hold timeout
         assertEquals(
             TriggerGestureDecision.KEEP_HOLDING,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = false,
-                pastScrollYieldWindow = true,
                 movedDistancePx = 0f,
                 touchSlopPx = touchSlopPx,
                 isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
             ),
         )
         assertEquals(
             TriggerGestureDecision.KEEP_HOLDING,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = false,
-                pastScrollYieldWindow = true,
                 movedDistancePx = 6f * density,
                 touchSlopPx = touchSlopPx,
                 isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
             ),
         )
-
-        // Scrollable trigger after 110ms yield window: still KEEP_HOLDING when stationary!
         assertEquals(
             TriggerGestureDecision.KEEP_HOLDING,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = true,
-                pastScrollYieldWindow = true,
-                movedDistancePx = 3f * density,
+                movedDistancePx = touchSlopPx,
                 touchSlopPx = touchSlopPx,
                 isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
             ),
         )
 
-        // Lifting after >= 380ms stationary hold WITHOUT dragging cancels (does NOT open!)
+        // Lifting after >= 380ms stationary hold WITHOUT hold-open cancels (does NOT quick-tap open)
         assertEquals(
             TriggerGestureDecision.CANCEL,
             LiquidMenuTriggerGesturePolicy.evaluatePointerUp(
@@ -121,58 +105,50 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
     }
 
     @Test
-    fun pressPlusDragOpensImmediatelyOnNonScrollableAndAfterYieldOnScrollable() {
-        // Non-scrollable trigger opens as soon as drag >= 10dp
-        assertEquals(
-            TriggerGestureDecision.DRAG_OPEN,
-            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = false,
-                pastScrollYieldWindow = true,
-                movedDistancePx = directDragOpenPx,
-                touchSlopPx = touchSlopPx,
-                isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
-            ),
-        )
-
-        // Scrollable trigger BEFORE 110ms yields immediately to LazyColumn scroll on movement > slop or consumed
+    fun preHoldDragCancelsWithoutOpeningAndOnlyHoldTimeoutAutoOpens() {
+        // Moving past touchSlop before hold timeout always cancels cleanly (no instant drag-to-open!)
         assertEquals(
             TriggerGestureDecision.CANCEL,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = true,
-                pastScrollYieldWindow = false,
                 movedDistancePx = touchSlopPx + 1f,
                 touchSlopPx = touchSlopPx,
                 isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
             ),
         )
         assertEquals(
             TriggerGestureDecision.CANCEL,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = true,
-                pastScrollYieldWindow = false,
-                movedDistancePx = 2f,
+                movedDistancePx = 10f * density,
                 touchSlopPx = touchSlopPx,
-                isConsumed = true,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
+                isConsumed = false,
             ),
         )
 
-        // Scrollable trigger AFTER 110ms stationary press opens as soon as user drags >= 8dp
+        // Consumed or non-finite moves always cancel cleanly
         assertEquals(
-            TriggerGestureDecision.DRAG_OPEN,
+            TriggerGestureDecision.CANCEL,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = true,
-                pastScrollYieldWindow = true,
-                movedDistancePx = scrollableDragOpenPx,
+                movedDistancePx = 2f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = true,
+            ),
+        )
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                movedDistancePx = Float.NaN,
                 touchSlopPx = touchSlopPx,
                 isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+
+        // Holding stationary within touchSlop until hold timeout auto-opens for post-hold drag-select
+        assertEquals(
+            TriggerGestureDecision.HOLD_AUTO_OPEN,
+            LiquidMenuTriggerGesturePolicy.evaluateHoldTimeout(
+                movedDistancePx = 6f * density,
+                touchSlopPx = touchSlopPx,
+                isConsumed = false,
             ),
         )
     }

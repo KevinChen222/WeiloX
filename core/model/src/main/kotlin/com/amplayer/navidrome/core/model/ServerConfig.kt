@@ -6,6 +6,7 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentMapOf
 
 const val LOCAL_SERVER_ID_PREFIX: String = "local:"
+const val PLUGIN_SERVER_ID_PREFIX: String = "plugin:"
 
 /**
  * Strongly typed identifier for a configured Navidrome / OpenSubsonic server instance
@@ -20,17 +21,35 @@ value class ServerId(val value: String) {
     val isLocalFolderId: Boolean
         get() = value.startsWith(LOCAL_PREFIX)
 
+    val isPluginId: Boolean
+        get() = value.startsWith(PLUGIN_PREFIX)
+
+    val isSubsonicServerId: Boolean
+        get() = !isLocalFolderId && !isPluginId
+
+    val pluginIdOrNull: String?
+        get() = if (isPluginId) value.removePrefix(PLUGIN_PREFIX).takeIf { it.isNotBlank() } else null
+
     companion object {
         const val LOCAL_PREFIX: String = LOCAL_SERVER_ID_PREFIX
+        const val PLUGIN_PREFIX: String = PLUGIN_SERVER_ID_PREFIX
+
+        fun forPlugin(pluginId: String): ServerId {
+            val trimmed = pluginId.trim()
+            require(trimmed.isNotEmpty()) { "Plugin id must not be blank" }
+            return ServerId("$PLUGIN_PREFIX$trimmed")
+        }
     }
 }
 
 /**
- * Distinguishes remote Navidrome / OpenSubsonic servers from on-device local folder libraries.
+ * Distinguishes remote Navidrome / OpenSubsonic servers, on-device local folder libraries,
+ * and dynamically imported plugin audio sources.
  */
 enum class ServerKind {
     SUBSONIC,
     LOCAL_FOLDER,
+    PLUGIN,
 }
 
 /**
@@ -188,10 +207,10 @@ data class ServerRouteRuntimeState(
 data class ServerConfig(
     val id: ServerId,
     val name: String,
-    val primaryUrl: String,
+    val primaryUrl: String = "",
     /** Legacy single fallback. Use [endpoints] (or legacy [fallbackUrls]) for routing and editing. */
     val fallbackUrl: String? = null,
-    val username: String,
+    val username: String = "",
     val authMode: AuthMode = AuthMode.SUBSONIC_TOKEN_SALT,
     val isActive: Boolean = false,
     val allowInsecureHttp: Boolean = false,
@@ -207,8 +226,10 @@ data class ServerConfig(
 ) {
     init {
         require(name.isNotBlank()) { "Server name must not be blank" }
-        require(primaryUrl.isNotBlank()) { "Primary server URL must not be blank" }
-        require(username.isNotBlank()) { "Username must not be blank" }
+        if (kind != ServerKind.PLUGIN) {
+            require(primaryUrl.isNotBlank()) { "Primary server URL must not be blank" }
+            require(username.isNotBlank()) { "Username must not be blank" }
+        }
         require(fallbackUrl == null || fallbackUrl.isNotBlank()) {
             "Fallback server URL must be null or non-blank"
         }
@@ -227,8 +248,14 @@ data class ServerConfig(
         }
     }
 
+    val isSubsonic: Boolean
+        get() = kind == ServerKind.SUBSONIC
+
     val isLocalFolder: Boolean
         get() = kind == ServerKind.LOCAL_FOLDER
+
+    val isPlugin: Boolean
+        get() = kind == ServerKind.PLUGIN
 
     val hasFallbackUrl: Boolean
         get() = fallbackUrls.isNotEmpty() || endpoints.size > 1
@@ -243,7 +270,7 @@ data class ServerConfig(
      */
     fun resolvedEndpoints(): List<ServerEndpoint> {
         if (endpoints.isNotEmpty()) return endpoints
-        if (isLocalFolder) return emptyList()
+        if (!isSubsonic) return emptyList()
         val rawFallbacks = fallbackUrls.ifEmpty { listOfNotNull(fallbackUrl) }
             .filter { it.isNotBlank() }
         val orderedUrls = (listOf(primaryUrl) + rawFallbacks).distinct()

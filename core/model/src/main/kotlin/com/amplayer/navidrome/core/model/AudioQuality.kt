@@ -474,10 +474,21 @@ sealed interface AudioQualityBadge {
     }
 
     companion object {
-        const val HI_RES_MIN_SAMPLING_RATE_HZ = 48_001
+        const val LOSSLESS_MIN_SAMPLING_RATE_HZ = 44_100
+        const val HI_RES_MIN_SAMPLING_RATE_HZ = 88_200
         const val HI_RES_MIN_BIT_DEPTH = 24
         const val DSD_HI_RES_MIN_SAMPLING_RATE_HZ = 2_800_000
 
+        /**
+         * Resolves a single track's [AudioQualityBadge] independently of bit depth:
+         * - Non-original lossy transcodes resolve to [Transcoded] / [Lossy].
+         * - Dolby Atmos resolves to [DolbyAtmos].
+         * - Lossless formats resolve to [HiResLossless] at `>= 88.2 kHz` (or DSD),
+         *   [Lossless] at `>= 44.1 kHz` (or when lossless sample rate metadata is absent),
+         *   and [Lossy] (codec + bitrate) when an explicit sample rate is below `44.1 kHz`.
+         * - Non-lossless formats always resolve to [Lossy] (codec + bitrate).
+         */
+        @Suppress("UNUSED_PARAMETER")
         fun resolve(
             sourceFormat: AudioFormat,
             bitRateKbps: Int? = null,
@@ -487,6 +498,7 @@ sealed interface AudioQualityBadge {
             isDolbyAtmos: Boolean = false,
             codecLabel: String? = null,
             isLosslessSource: Boolean = sourceFormat.isLossless,
+            isDsdSource: Boolean = false,
         ): AudioQualityBadge {
             if (activeTranscodeProfile != null && !activeTranscodeProfile.isOriginalStream) {
                 val targetFormat = activeTranscodeProfile.format
@@ -506,14 +518,17 @@ sealed interface AudioQualityBadge {
             }
 
             if (isLosslessSource) {
-                val rate = samplingRateHz ?: 0
-                val isDsdHighRate = bitDepth == 1 && rate >= DSD_HI_RES_MIN_SAMPLING_RATE_HZ
-                val isHighSampleRate = rate >= HI_RES_MIN_SAMPLING_RATE_HZ
-                val isHighBitDepth = (bitDepth ?: 0) >= HI_RES_MIN_BIT_DEPTH
-                return if (isDsdHighRate || (isHighSampleRate && (bitDepth == null || isHighBitDepth))) {
-                    HiResLossless
-                } else {
-                    Lossless
+                val rate = samplingRateHz?.takeIf { it > 0 }
+                return when {
+                    isDsdSource && (rate == null || rate >= HI_RES_MIN_SAMPLING_RATE_HZ) -> HiResLossless
+                    rate == null -> Lossless
+                    rate >= HI_RES_MIN_SAMPLING_RATE_HZ -> HiResLossless
+                    rate >= LOSSLESS_MIN_SAMPLING_RATE_HZ -> Lossless
+                    else -> Lossy(
+                        format = sourceFormat,
+                        bitRateKbps = bitRateKbps,
+                        codecLabel = codecLabel,
+                    )
                 }
             }
 

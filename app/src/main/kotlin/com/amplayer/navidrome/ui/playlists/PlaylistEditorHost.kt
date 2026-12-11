@@ -36,6 +36,7 @@ internal val Playlist.storageLabel: String
     get() = when {
         isDevicePlaylist -> "仅本设备"
         serverId.isLocalFolderId -> "M3U · 只读"
+        serverId.isPluginId -> "插件歌单"
         isPublic -> "服务端公开"
         else -> "服务端"
     }

@@ -355,6 +355,50 @@ class PlaybackEngineTest {
     }
 
     @Test
+    fun serverSwitchAndSignOut_withNullCurrentSongAndNonEmptyQueue_stopsAndClearsStaleQueue() = runTest {
+        val staleUnstartedA = snapshot(
+            serverId = serverA.id,
+            songIds = listOf("stale-1", "stale-2"),
+            currentIndex = -1,
+            positionMs = 0L,
+        )
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            onLoad = { _, serverId -> if (serverId == serverA.id) staleUnstartedA else null },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            assertNull(harness.engine.uiState.value.currentSong)
+            assertEquals(
+                listOf("stale-1", "stale-2"),
+                harness.engine.uiState.value.queueSnapshot.items.map { it.song.id },
+            )
+
+            // Sign out (serverA -> null) while currentItem == null must still stop and clear stale queue.
+            harness.servers.setActive(null)
+            testScheduler.advanceUntilIdle()
+            assertTrue(harness.engine.uiState.value.queueSnapshot.items.isEmpty())
+            assertTrue(harness.player.currentMediaIds.isEmpty())
+
+            // Re-activate serverA so stale unstarted queue restores, then switch serverA -> serverB.
+            harness.servers.setActive(serverA)
+            testScheduler.advanceUntilIdle()
+            assertNull(harness.engine.uiState.value.currentSong)
+            assertEquals(2, harness.engine.uiState.value.queueSnapshot.items.size)
+
+            harness.servers.setActive(serverB)
+            testScheduler.advanceUntilIdle()
+            assertTrue(harness.engine.uiState.value.queueSnapshot.items.isEmpty())
+            assertTrue(harness.player.currentMediaIds.isEmpty())
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
     fun manualPlayBeforePlayerAttach_whileRestoreSuspended_winsOverDelayedRestore() = runTest {
         val loadEntered = CompletableDeferred<Unit>()
         val loadGate = CompletableDeferred<Unit>()

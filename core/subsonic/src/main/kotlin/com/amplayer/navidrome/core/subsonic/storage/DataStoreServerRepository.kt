@@ -94,9 +94,9 @@ private data class PersistedEndpointRecord(
 private data class PersistedServerRecord(
     val id: String,
     val name: String,
-    val primaryUrl: String,
+    val primaryUrl: String = "",
     val fallbackUrl: String? = null,
-    val username: String,
+    val username: String = "",
     val authMode: String = AuthMode.SUBSONIC_TOKEN_SALT.name,
     val isActive: Boolean = false,
     val allowInsecureHttp: Boolean = false,
@@ -120,6 +120,7 @@ internal class DataStoreServerRepository(
     private val httpExecutor: SubsonicHttpExecutor,
     private val sharedOkHttpClient: okhttp3.OkHttpClient? = null,
     private val streamingOkHttpClient: okhttp3.OkHttpClient? = null,
+    private val pluginOkHttpClient: okhttp3.OkHttpClient? = null,
     scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
 ) : ServerRepository, java.io.Closeable {
 
@@ -155,17 +156,19 @@ internal class DataStoreServerRepository(
         get() = endpointResolver.routeRuntimeStates
 
     override fun disconnectAllConnections() {
-        val clients = listOfNotNull(sharedOkHttpClient, streamingOkHttpClient)
-        if (clients.isEmpty()) return
+        val subsonicClients = listOfNotNull(sharedOkHttpClient, streamingOkHttpClient)
+        val allClients = listOfNotNull(sharedOkHttpClient, streamingOkHttpClient, pluginOkHttpClient)
+        if (allClients.isEmpty()) return
         val executor = sharedOkHttpClient?.dispatcher?.executorService
             ?: streamingOkHttpClient?.dispatcher?.executorService
+            ?: pluginOkHttpClient?.dispatcher?.executorService
             ?: return
         runCatching {
             executor.execute {
-                for (client in clients) {
+                for (client in subsonicClients) {
                     runCatching { client.cancelQueuedSubsonicCalls() }
                 }
-                for (client in clients) {
+                for (client in allClients) {
                     runCatching { client.dispatcher.cancelAll() }
                     runCatching { client.connectionPool.evictAll() }
                 }
@@ -197,7 +200,7 @@ internal class DataStoreServerRepository(
         synchronized(syncLock) {
             if (hasSyncedSnapshot && rawJson == lastSyncedRawJson) return
             val configs = decodeServers(rawJson)
-            val remote = configs.filterNot { it.isLocalFolder }
+            val remote = configs.filter { it.isSubsonic }
             remote.forEach(::shareServerRouteBudgets)
             certificateRegistry.syncServers(remote)
             endpointResolver.syncServers(remote)
@@ -254,7 +257,7 @@ internal class DataStoreServerRepository(
                 val existing = requireNotNull(current.firstOrNull { it.id == serverId }) {
                     "Server not found: ${serverId.value}"
                 }
-                require(!existing.isLocalFolder) { "Local folders do not support endpoint route selection" }
+                require(existing.isSubsonic) { "Only Subsonic servers support endpoint route selection" }
                 val resolvedEndpoints = existing.resolvedEndpoints()
                 val effectivePreferred = validateAndNormalizePreferredEndpointId(
                     routeMode = routeMode,
@@ -297,7 +300,7 @@ internal class DataStoreServerRepository(
                 val existing = requireNotNull(current.firstOrNull { it.id == serverId }) {
                     "Server not found: ${serverId.value}"
                 }
-                require(!existing.isLocalFolder) { "Local folders do not support TLS certificate pinning" }
+                require(existing.isSubsonic) { "Only Subsonic servers support TLS certificate pinning" }
                 val currentEndpoints = existing.resolvedEndpoints()
                 val targetIndex = currentEndpoints.indexOfFirst { it.id == cleanedEndpointId }
                 require(targetIndex >= 0) { "Endpoint not found: $cleanedEndpointId" }
@@ -349,7 +352,7 @@ internal class DataStoreServerRepository(
         val prefs = dataStore.data.first()
         val server = decodeServers(prefs[SERVERS_KEY]).firstOrNull { it.id == serverId }
             ?: return@withContext emptyMap()
-        if (server.isLocalFolder) return@withContext emptyMap()
+        if (!server.isSubsonic) return@withContext emptyMap()
 
         val allEndpoints = server.resolvedEndpoints()
         val targets = selectProbeTargets(allEndpoints, targetEndpointId)
@@ -500,7 +503,7 @@ internal class DataStoreServerRepository(
                 val found = requireNotNull(snapshotServers.firstOrNull { it.id == serverId }) {
                     "Server to edit no longer exists"
                 }
-                require(!found.isLocalFolder) { "Local folders cannot be edited as remote servers" }
+                require(found.isSubsonic) { "Only Subsonic servers can be edited as remote servers" }
                 require(replacementSecret != null || found.authMode == draft.authMode) {
                     "Changing the authentication mode requires a new credential"
                 }
@@ -551,7 +554,7 @@ internal class DataStoreServerRepository(
                 val existingList = decodeServers(prefs[SERVERS_KEY])
                 val existing = existingList.firstOrNull { it.id == serverId }
                 if (draft.id != null) {
-                    check(existing != null && !existing.isLocalFolder) { "Server to edit no longer exists" }
+                    check(existing != null && existing.isSubsonic) { "Server to edit no longer exists" }
                     requireSameRemoteIdentity(requireNotNull(existing), probeConfig)
                     if (encryptedReplacement == null) {
                         check(prefs[secretKey] == existingEncrypted && existing.authMode == draft.authMode) {
@@ -783,7 +786,7 @@ internal class DataStoreServerRepository(
     }
 
     private fun shareServerRouteBudgets(server: ServerConfig) {
-        if (server.isLocalFolder) return
+        if (!server.isSubsonic) return
         val urls = server.resolvedEndpoints().map { it.url }
         sharedOkHttpClient?.shareSubsonicRouteBudget(urls)
     }
@@ -818,6 +821,61 @@ internal class DataStoreServerRepository(
             }
             applyPersistedServers(committed[SERVERS_KEY])
 
+            Result.success(savedConfig)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            Result.failure(e)
+        }
+    }
+
+    override suspend fun savePluginServer(
+        serverId: ServerId,
+        name: String,
+        activateImmediately: Boolean,
+    ): Result<ServerConfig> = withContext(Dispatchers.IO) {
+        try {
+            val trimmedName = name.trim()
+            require(serverId.isPluginId) { "Plugin server ID must start with '${ServerId.PLUGIN_PREFIX}'" }
+            require(trimmedName.isNotBlank()) { "Plugin name must not be blank" }
+
+            lateinit var savedConfig: ServerConfig
+            val committed = dataStore.edit { prefs ->
+                val existingList = decodeServers(prefs[SERVERS_KEY])
+                val existing = existingList.firstOrNull { it.id == serverId }
+                val shouldActivate = when {
+                    activateImmediately -> true
+                    existing != null -> existing.isActive
+                    else -> existingList.isEmpty()
+                }
+                savedConfig = ServerConfig(
+                    id = serverId,
+                    name = trimmedName,
+                    primaryUrl = "",
+                    username = "",
+                    kind = ServerKind.PLUGIN,
+                    isActive = shouldActivate,
+                    backgroundCatalogSyncEnabled = false,
+                )
+                val updatedList = if (existing == null) {
+                    if (shouldActivate) {
+                        existingList.map { it.copy(isActive = false) } + savedConfig
+                    } else {
+                        existingList + savedConfig
+                    }
+                } else {
+                    existingList.map { item ->
+                        when {
+                            item.id == serverId -> savedConfig
+                            shouldActivate -> item.copy(isActive = false)
+                            else -> item
+                        }
+                    }
+                }
+                prefs[SERVERS_KEY] = encodeServers(updatedList)
+                prefs.remove(credentialKey(serverId))
+            }
+            applyPersistedServers(committed[SERVERS_KEY])
             Result.success(savedConfig)
         } catch (e: CancellationException) {
             throw e
@@ -920,7 +978,7 @@ internal class DataStoreServerRepository(
         val configs = decodeServers(prefs[SERVERS_KEY], strict = true)
         val activeId = (configs.firstOrNull { it.isActive } ?: configs.firstOrNull())?.id
         configs.map { config ->
-            val credential = if (config.isLocalFolder) {
+            val credential = if (!config.isSubsonic) {
                 null
             } else {
                 val encrypted = checkNotNull(prefs[credentialKey(config.id)]) {
@@ -974,6 +1032,9 @@ internal class DataStoreServerRepository(
             if (existing.primaryUrl != candidate.primaryUrl) {
                 throw ServerIdentityConflictException(existing.id, "local library differs")
             }
+            return
+        }
+        if (existing.isPlugin) {
             return
         }
         if (existing.username != candidate.username) {

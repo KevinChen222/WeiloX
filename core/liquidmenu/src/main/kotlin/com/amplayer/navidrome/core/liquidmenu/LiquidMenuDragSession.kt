@@ -132,6 +132,14 @@ class LiquidMenuDragSession(
     /** Identity token of the most recently activated [Modifier.liquidMenuTrigger] composable. */
     private var lastOpenedTriggerToken: Any? by mutableStateOf(null)
 
+    /**
+     * Monotonically incremented synchronously inside [notifyTriggerOpening] so an enclosing
+     * long-press row trigger can detect that a nested child button trigger already opened a menu
+     * during the same pointer gesture and avoid double-opening.
+     */
+    internal var triggerOpenEpoch: Long = 0L
+        private set
+
     private var suppressedAnchorId: String? = null
     private var suppressedAnchorBounds: Rect? = null
     private var suppressedTriggerToken: Any? = null
@@ -178,6 +186,7 @@ class LiquidMenuDragSession(
         anchorBoundsInRoot: Rect?,
         triggerButtonBoundsInRoot: Rect? = anchorBoundsInRoot,
     ) {
+        triggerOpenEpoch += 1L
         lastOpenedTriggerToken = triggerToken
         activeTriggerButtonAnchorId = anchorId
         activeTriggerButtonBoundsInRoot = triggerButtonBoundsInRoot?.takeIf { !it.isEmpty }

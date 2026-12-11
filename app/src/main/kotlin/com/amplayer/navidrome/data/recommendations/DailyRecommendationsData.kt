@@ -281,7 +281,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
             songId = songId,
             occurredAtMs = nowMs,
         )
-        if (updated && !scope.local) {
+        if (updated && !scope.local && scope.serverId.isSubsonicServerId) {
             cloudAsyncScope.launch {
                 runCatchingCancellable {
                     val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope }
@@ -308,7 +308,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
     )
 
     override suspend fun flushPendingCloudSync(scope: DailyScope, day: Long, clock: DailyClock) {
-        if (scope.local || offline.first() || !hasNetwork()) return
+        if (scope.local || !scope.serverId.isSubsonicServerId || offline.first() || !hasNetwork()) return
         val config = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope } ?: return
         runCatchingCancellable {
             cloudSync.flushPendingOfflineSync(
@@ -334,7 +334,8 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         if (latest?.revision != previous?.revision || !valid()) return false
         val activeConfig = servers.activeServer.first()?.takeIf { DailyScope.from(it) == scope }
         val accountScopeKey = activeConfig?.let(DailyRecommendationCloudSync::computeAccountScopeKey)
-        val remoteOnline = !scope.local && allowRemote && activeConfig != null && remoteValid() && !offline.first()
+        val remoteOnline = !scope.local && scope.serverId.isSubsonicServerId &&
+            allowRemote && activeConfig != null && activeConfig.isSubsonic && remoteValid() && !offline.first()
 
         // Stage 2: Sync server signals/dislikes and adopt an existing peer snapshot when available.
         val cloudPreSync = if (remoteOnline && activeConfig != null) {
@@ -419,7 +420,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         // Stage 4: Regular server discovery recall (similar songs + similar artists/top songs + genres).
         val eligibleForDiscovery = !upgrade && !repair &&
             (manual || previous == null || initialRanked.songs.size < MINIMUM_LIST_SIZE || previous.coldUpgradeUsed != true)
-        if (!scope.local && allowRemote && eligibleForDiscovery && remoteValid()) {
+        if (!scope.local && scope.serverId.isSubsonicServerId && allowRemote && eligibleForDiscovery && remoteValid()) {
             val baseline = if (localFirst) initialRanked.songs.size else previous?.songs?.size ?: 0
             val discovered = discoverRemoteCandidates(
                 scope = scope,
@@ -519,7 +520,9 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         // Stage 6: Publish to cloud playlist and read back for concurrent-writer convergence, or
         // enqueue an offline publish marker when disconnected so the next online sync replays it.
         // Decoupled from discovery `allowRemote` so online UPGRADE/REPAIR publishes immediately.
-        if (committed && shouldSyncCloud && activeConfig != null && !scope.local && publishedSongs.isNotEmpty()) {
+        if (committed && shouldSyncCloud && activeConfig != null && activeConfig.isSubsonic &&
+            !scope.local && scope.serverId.isSubsonicServerId && publishedSongs.isNotEmpty()
+        ) {
             val canPublishCloud = remoteValid() && !offline.first()
             if (canPublishCloud) {
                 cloudSync.publishAndVerifyDailySnapshot(
@@ -717,7 +720,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
         bypassMemoryCooldown: Boolean,
         current: () -> Boolean,
     ): DiscoveryResult {
-        if (scope.local) return DiscoveryResult.EMPTY
+        if (scope.local || !scope.serverId.isSubsonicServerId) return DiscoveryResult.EMPTY
         return withTimeoutOrNull(REMOTE_TIMEOUT_MS) {
             remoteLane.withLock {
                 val now = clock.nowMs()
@@ -727,7 +730,7 @@ internal class RoomDailyRecommendationsData @Inject constructor(
                     (store.remoteNotBefore(scope.serverId) ?: 0) > now
                 ) return@withLock DiscoveryResult.EMPTY
                 val config = servers.activeServer.first() ?: return@withLock DiscoveryResult.EMPTY
-                if (DailyScope.from(config) != scope || !current()) return@withLock DiscoveryResult.EMPTY
+                if (!config.isSubsonic || DailyScope.from(config) != scope || !current()) return@withLock DiscoveryResult.EMPTY
                 val routes = config.resolvedEndpoints().filter { it.enabled }
                 val revision = listOf(
                     routes,

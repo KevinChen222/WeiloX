@@ -105,7 +105,7 @@ internal class BackupViewModel @Inject constructor(
     ) {
         val pending = state.value as? BackupState.ConfirmV2Downgrade ?: return
         preparedExportPayload = if (exportAsFull) pending.fullPayload else pending.primaryOnlyV2Payload
-        val fileName = if (exportAsFull) "WeiloX_backup_v4.json" else "WeiloX_backup_v2_primary.json"
+        val fileName = if (exportAsFull) "WeiloX_backup_v5.json" else "WeiloX_backup_v2_primary.json"
         mutableState.value = BackupState.PickingFile
         try {
             launchCreateFile(fileName)
@@ -244,7 +244,7 @@ internal fun formatV2DowngradeWarningMessage(issues: List<V2ServerDowngradeIssue
         }
         append("• ").append(issue.serverName).append("：").append(reasonText).append('\n')
     }
-    append("建议导出完整 v4 备份；若需兼容旧版本，也可仅导出兼容主线（其余不兼容线路及本地听歌偏好不会写入 v2）。")
+    append("建议导出完整 v5 备份；若需兼容旧版本，也可仅导出兼容主线（其余不兼容线路、插件清单及本地听歌偏好不会写入 v2）。")
 }
 
 internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): String {
@@ -257,6 +257,7 @@ internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): S
         BackupRestoreStage.LYRICS,
         BackupRestoreStage.SERVERS,
         BackupRestoreStage.LISTENING_PROFILE,
+        BackupRestoreStage.PLUGINS,
     )
         .filter { it in error.appliedStages }
         .joinToString("、") { it.toDisplayLabel() }
@@ -271,4 +272,5 @@ private fun BackupRestoreStage.toDisplayLabel(): String = when (this) {
     BackupRestoreStage.LYRICS -> "歌词偏好"
     BackupRestoreStage.SERVERS -> "服务器列表"
     BackupRestoreStage.LISTENING_PROFILE -> "听歌偏好记录"
+    BackupRestoreStage.PLUGINS -> "插件清单"
 }

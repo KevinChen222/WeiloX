@@ -35,6 +35,9 @@ internal class OfflineRangeDownloader(
         url: String,
         targetFile: File,
         expectedTotalBytes: Long,
+        headers: Map<String, String> = emptyMap(),
+        clientOverride: OkHttpClient? = null,
+        useSubsonicTrafficTag: Boolean = true,
         onProgress: suspend (downloadedBytes: Long, totalBytes: Long) -> Unit,
     ): Long {
         targetFile.parentFile?.mkdirs()
@@ -47,14 +50,38 @@ internal class OfflineRangeDownloader(
         }
         val start = if (previous == null) 0L else existingBytes
         onProgress(start, previous?.total ?: expectedTotalBytes)
-        val resumed = attempt(url, partFile, resumeFile, start, previous, expectedTotalBytes, onProgress)
+        val resumed = attempt(
+            url = url,
+            partFile = partFile,
+            resumeFile = resumeFile,
+            start = start,
+            previous = previous,
+            expectedTotalBytes = expectedTotalBytes,
+            headers = headers,
+            clientOverride = clientOverride,
+            useSubsonicTrafficTag = useSubsonicTrafficTag,
+            onProgress = onProgress,
+        )
         if (resumed != null) return resumed
 
         // A rejected Range gets one full request. A failed full request can never reuse this prefix.
         coroutineContext.ensureActive()
         Files.deleteIfExists(resumeFile.toPath())
         onProgress(0L, expectedTotalBytes)
-        return checkNotNull(attempt(url, partFile, resumeFile, 0L, null, expectedTotalBytes, onProgress))
+        return checkNotNull(
+            attempt(
+                url = url,
+                partFile = partFile,
+                resumeFile = resumeFile,
+                start = 0L,
+                previous = null,
+                expectedTotalBytes = expectedTotalBytes,
+                headers = headers,
+                clientOverride = clientOverride,
+                useSubsonicTrafficTag = useSubsonicTrafficTag,
+                onProgress = onProgress,
+            ),
+        )
     }
 
     /** Returns null only for a 416 on a conditional range request. */
@@ -65,10 +92,26 @@ internal class OfflineRangeDownloader(
         start: Long,
         previous: ResumeInfo?,
         expectedTotalBytes: Long,
+        headers: Map<String, String>,
+        clientOverride: OkHttpClient?,
+        useSubsonicTrafficTag: Boolean,
         onProgress: suspend (Long, Long) -> Unit,
     ): Long? = coroutineScope {
         val request = Request.Builder().url(url)
-            .tag(SubsonicTraffic::class.java, SubsonicTraffic.DOWNLOAD)
+            .apply {
+                if (useSubsonicTrafficTag) {
+                    tag(SubsonicTraffic::class.java, SubsonicTraffic.DOWNLOAD)
+                }
+                headers.forEach { (name, value) ->
+                    if (name.isNotBlank() &&
+                        !name.equals("Range", ignoreCase = true) &&
+                        !name.equals("If-Range", ignoreCase = true) &&
+                        !name.equals("Accept-Encoding", ignoreCase = true)
+                    ) {
+                        header(name, value)
+                    }
+                }
+            }
             .header("Accept-Encoding", "identity")
             .apply {
                 if (previous != null) {
@@ -77,7 +120,7 @@ internal class OfflineRangeDownloader(
                 }
             }
             .build()
-        val call = streamingOkHttpClient.newCall(request)
+        val call = (clientOverride ?: streamingOkHttpClient).newCall(request)
         val finished = CompletableDeferred<Unit>()
         // Cancel the socket immediately, even while the download coroutine is blocked in a body read.
         launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {

@@ -22,8 +22,11 @@ import com.amplayer.navidrome.core.lyrics.provider.EmbeddedTagLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.LrcLibLyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.LyricsProvider
 import com.amplayer.navidrome.core.lyrics.provider.OpenSubsonicLyricsProvider
+import com.amplayer.navidrome.core.lyrics.provider.PluginLyricsProvider
+import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
+import dagger.BindsOptionalOf
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -32,6 +35,7 @@ import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.IntoSet
 import java.io.File
 import java.io.FileInputStream
+import java.util.Optional
 import javax.inject.Qualifier
 import javax.inject.Singleton
 import kotlinx.coroutines.Dispatchers
@@ -149,6 +153,17 @@ internal object LyricsModule {
     @Provides
     @Singleton
     @IntoSet
+    fun providePluginLyricsProvider(
+        pluginLyricsResolver: Optional<PluginLyricsResolver>,
+        parserRegistry: LyricsParserRegistry,
+    ): LyricsProvider = PluginLyricsProvider(
+        pluginLyricsResolver = pluginLyricsResolver.orElse(null),
+        parserRegistry = parserRegistry,
+    )
+
+    @Provides
+    @Singleton
+    @IntoSet
     fun provideEmbeddedTagLyricsProvider(
         reader: EmbeddedLyricsReader,
         parserRegistry: LyricsParserRegistry,
@@ -192,4 +207,11 @@ internal object LyricsModule {
         providers = providers,
         otherCacheRepository = otherCacheRepository,
     )
+}
+
+@Module
+@InstallIn(SingletonComponent::class)
+internal abstract class LyricsOptionalBindingsModule {
+    @BindsOptionalOf
+    abstract fun optionalPluginLyricsResolver(): PluginLyricsResolver
 }

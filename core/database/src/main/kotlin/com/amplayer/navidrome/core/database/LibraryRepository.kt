@@ -2,7 +2,10 @@ package com.amplayer.navidrome.core.database
 
 import androidx.paging.PagingData
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.AlbumListType
+import com.amplayer.navidrome.core.model.AlbumWithSongs
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.ArtistWithAlbums
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.LibrarySongSortOrder
@@ -11,13 +14,10 @@ import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
-import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
-import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
-import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.core.model.StarredItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.flow.Flow
@@ -466,6 +466,18 @@ interface LibraryRepository {
         serverId: ServerId,
         force: Boolean = false,
     ): Int = 0
+
+    /**
+     * Inserts missing on-demand song stubs (including `sourcePayloadJson` and cross-refs) without
+     * overwriting existing catalog metadata or favorite state.
+     */
+    suspend fun ensureSongStubs(songs: List<Song>) {}
+
+    /**
+     * One-shot Room read of a single persisted song (including `sourcePayloadJson`) by
+     * `(serverId, songId)`.
+     */
+    suspend fun getSong(serverId: ServerId, songId: String): Song? = null
 }
 
 enum class LibraryDirectorySection { MUSIC_FOLDERS, GENRES, PLAYLISTS, ARTISTS }

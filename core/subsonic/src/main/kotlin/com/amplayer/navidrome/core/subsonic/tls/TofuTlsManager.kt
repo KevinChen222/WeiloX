@@ -112,7 +112,7 @@ class TofuCertificateRegistry {
         attachedSystemTrustManager ?: TofuTrustManager.defaultSystemTrustManager()
 
     fun syncServers(configs: Collection<ServerConfig>) {
-        val remoteConfigs = configs.filterNot { it.isLocalFolder }
+        val remoteConfigs = configs.filter { it.isSubsonic }
         val activeIds = remoteConfigs.map { it.id }.toSet()
         var changed = false
         serverPins.keys.filter { it !in activeIds }.forEach { removed ->
@@ -127,7 +127,7 @@ class TofuCertificateRegistry {
     }
 
     fun updateServer(config: ServerConfig) {
-        if (config.isLocalFolder) return
+        if (!config.isSubsonic) return
         if (applyServerPinInternal(config)) {
             connectionEvictor?.invoke()
         }
@@ -274,7 +274,7 @@ class TofuCertificateRegistry {
     }
 
     private fun applyServerPinInternal(config: ServerConfig): Boolean {
-        if (config.isLocalFolder) {
+        if (!config.isSubsonic) {
             return serverPins.remove(config.id) != null
         }
         val entries = buildHttpsPinMap(config.resolvedEndpoints(), includeDisabled = false)
@@ -361,14 +361,14 @@ class TofuCertificateRegistry {
             candidate: ServerConfig,
             otherServers: Collection<ServerConfig>,
         ) {
-            if (candidate.isLocalFolder) return
+            if (!candidate.isSubsonic) return
             val candidateEndpoints = candidate.resolvedEndpoints()
             validateServerEndpointPinConflicts(candidateEndpoints)
             val candidatePolicyByHost = enabledHttpsPolicies(candidateEndpoints)
             if (candidatePolicyByHost.isEmpty()) return
 
             for (other in otherServers) {
-                if (other.id == candidate.id || other.isLocalFolder) continue
+                if (other.id == candidate.id || !other.isSubsonic) continue
                 val otherPolicies = enabledHttpsPolicies(other.resolvedEndpoints())
                 for ((hostPort, candidatePolicy) in candidatePolicyByHost) {
                     if (otherPolicies.containsKey(hostPort) && otherPolicies[hostPort] != candidatePolicy) {
@@ -387,7 +387,7 @@ class TofuCertificateRegistry {
         fun validateBatchPinConflicts(servers: Collection<ServerConfig>) {
             val seenPolicyByHost = LinkedHashMap<HostPort, Pair<String, String?>>()
             for (server in servers) {
-                if (server.isLocalFolder) continue
+                if (!server.isSubsonic) continue
                 val endpoints = server.resolvedEndpoints()
                 validateServerEndpointPinConflicts(endpoints)
                 for ((hostPort, policy) in enabledHttpsPolicies(endpoints)) {

@@ -527,6 +527,77 @@ class CoverArtworkCacheTest {
         assertNull(disk.readAlbum(albumKey, 640))
     }
 
+    @Test
+    fun `resolved media url defaults to empty headers and CoverArtworkCache forwards custom headers`() = runBlocking {
+        val defaultResolved = ResolvedMediaUrl(
+            endpointId = "ep-primary",
+            baseUrl = "https://example.com",
+            url = "https://example.com/cover.jpg",
+        )
+        assertTrue(defaultResolved.headers.isEmpty())
+
+        val customHeaders = mapOf(
+            "Referer" to "https://music.example.com/",
+            "X-Plugin-Token" to "tok-123",
+        )
+        val withHeaders = defaultResolved.copy(headers = customHeaders)
+        assertEquals(customHeaders, withHeaders.headers)
+
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(image())
+            val urlProvider = object : CoverArtUrlProvider {
+                override suspend fun buildCoverArtUrl(serverId: ServerId, coverArtId: String, sizePx: Int?): String? = null
+                override suspend fun buildCoverArtCandidates(
+                    serverId: ServerId,
+                    coverArtId: String,
+                    sizePx: Int?,
+                ): List<ResolvedMediaUrl> = listOf(
+                    ResolvedMediaUrl(
+                        endpointId = "ep-plugin",
+                        baseUrl = server.url("/").toString(),
+                        url = server.url("/cover/$coverArtId").toString(),
+                        headers = customHeaders,
+                    ),
+                )
+
+                override suspend fun buildStreamUrl(
+                    serverId: ServerId,
+                    songId: String,
+                    transcodeProfile: TranscodeProfile,
+                    timeOffsetSec: Int?,
+                    estimateContentLength: Boolean,
+                ): String? = null
+            }
+
+            val cache = newCache()
+            val pluginKey = CoverArtworkKey(ServerId("${ServerId.PLUGIN_PREFIX}demo"), "art-9", 400)
+            val result = cache.load(pluginKey, OkHttpClient(), urlProvider)
+            assertNotNull(result)
+            assertArrayEquals(png, result!!.bytes)
+
+            val recorded = withContext(Dispatchers.IO) { server.takeRequest(5, TimeUnit.SECONDS) }
+            assertNotNull(recorded)
+            assertEquals("https://music.example.com/", recorded!!.getHeader("Referer"))
+            assertEquals("tok-123", recorded.getHeader("X-Plugin-Token"))
+        }
+    }
+
+    @Test
+    fun `subsonic model typealiases resolve identically to core model aggregate types`() {
+        val coreType: com.amplayer.navidrome.core.model.AlbumListType =
+            com.amplayer.navidrome.core.subsonic.model.AlbumListType.NEWEST
+        assertEquals(com.amplayer.navidrome.core.model.AlbumListType.NEWEST, coreType)
+
+        val coreSearch: com.amplayer.navidrome.core.model.SearchResults =
+            com.amplayer.navidrome.core.subsonic.model.SearchResults()
+        assertTrue(coreSearch.isEmpty)
+
+        val coreStarred: com.amplayer.navidrome.core.model.StarredItems =
+            com.amplayer.navidrome.core.subsonic.model.StarredItems()
+        assertTrue(coreStarred.songs.isEmpty())
+    }
+
     private fun newCache(nowMs: () -> Long = { 0L }) =
         CoverArtworkCache(
             disk = CoverArtworkDiskStore(folder.newFolder()) { 1_000_000L },

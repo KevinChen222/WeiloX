@@ -7,7 +7,7 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.PlaylistAppendSnapshot
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -53,7 +53,7 @@ internal class OnlinePlaylistSync(
         }
 
     suspend fun create(serverId: ServerId, name: String, songs: List<Song>): PlaylistWithSongs {
-        require(!serverId.isLocalFolderId) { "Expected an online server" }
+        require(serverId.isSubsonicServerId) { "Expected an online server" }
         val normalizedName = name.trim()
         require(normalizedName.isNotEmpty()) { "Playlist name must not be blank" }
         val songIds = validatedPlaylistSongs(serverId, songs).map { it.id }
@@ -76,7 +76,7 @@ internal class OnlinePlaylistSync(
     }
 
     suspend fun add(serverId: ServerId, playlistId: String, songs: List<Song>): PlaylistAddResult {
-        require(!serverId.isLocalFolderId) { "Expected an online server" }
+        require(serverId.isSubsonicServerId) { "Expected an online server" }
         val requested = validatedPlaylistSongs(serverId, songs)
         return withServerLock(serverId) {
             requireOnlinePlaylistId(playlistId)
@@ -101,7 +101,7 @@ internal class OnlinePlaylistSync(
         songId: String,
         songIndex: Int,
     ): Boolean {
-        require(!serverId.isLocalFolderId) { "Expected an online server" }
+        require(serverId.isSubsonicServerId) { "Expected an online server" }
         require(songId.isNotBlank()) { "songId must not be blank" }
         return withServerLock(serverId) {
             requireOnlinePlaylistId(playlistId)

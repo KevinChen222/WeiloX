@@ -115,6 +115,17 @@ interface ServerRepository {
         existingId: ServerId? = null,
     ): Result<ServerConfig>
 
+    /**
+     * Persists or updates a dynamically imported plugin audio source (`serverId = "plugin:<id>"`),
+     * requiring no Subsonic URL/username/credentials and performing zero network requests.
+     */
+    suspend fun savePluginServer(
+        serverId: ServerId,
+        name: String,
+        activateImmediately: Boolean = false,
+    ): Result<ServerConfig> =
+        Result.failure(UnsupportedOperationException("Saving plugin server is unavailable"))
+
     suspend fun setActiveServer(serverId: ServerId)
 
     suspend fun deleteServer(serverId: ServerId)

@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import kotlinx.collections.immutable.ImmutableList
 
 /**
@@ -73,6 +74,7 @@ data class NowPlayingAudioActions(
     val onUpdateDspSettings: (DspSettings) -> Unit = {},
     val onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
     val onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
+    val onSetNowPlayingBadgeMode: (NowPlayingBadgeMode) -> Unit = {},
 )
 
 /**

@@ -10,6 +10,7 @@ android {
 
 dependencies {
     api(projects.core.model)
+    implementation(projects.core.source)
     implementation(libs.androidx.datastore.preferences)
     implementation(libs.kotlinx.collections.immutable)
     implementation(libs.kotlinx.coroutines.android)

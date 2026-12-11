@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.subsonic.network
 
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
 import com.amplayer.navidrome.core.subsonic.ServerRepository
@@ -10,6 +11,7 @@ import com.amplayer.navidrome.core.subsonic.auth.SubsonicAuthGenerator
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
 import kotlinx.coroutines.flow.first
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 
 internal class DefaultCoverArtUrlProvider(
@@ -17,6 +19,7 @@ internal class DefaultCoverArtUrlProvider(
     private val endpointResolver: ServerEndpointResolver,
     private val certificateRegistry: TofuCertificateRegistry,
     private val sharedOkHttpClient: OkHttpClient? = null,
+    private val artworkUrlResolver: ArtworkUrlResolver? = null,
 ) : CoverArtUrlProvider {
 
     override suspend fun buildCoverArtUrl(
@@ -30,13 +33,58 @@ internal class DefaultCoverArtUrlProvider(
         coverArtId: String,
         sizePx: Int?,
     ): List<ResolvedMediaUrl> {
-        if (serverId.isLocalFolderId || coverArtId.isBlank()) return emptyList()
+        if (coverArtId.isBlank()) return emptyList()
+        if (serverId.isPluginId) {
+            return resolvePluginCoverArtCandidates(serverId, coverArtId, sizePx)
+        }
+        if (!serverId.isSubsonicServerId) return emptyList()
         return buildAuthenticatedEndpointCandidates(serverId, "getCoverArt") { urlBuilder ->
             urlBuilder.addQueryParameter("id", coverArtId)
             if (sizePx != null && sizePx > 0) {
                 urlBuilder.addQueryParameter("size", sizePx.toString())
             }
         }
+    }
+
+    private suspend fun resolvePluginCoverArtCandidates(
+        serverId: ServerId,
+        coverArtId: String,
+        sizePx: Int?,
+    ): List<ResolvedMediaUrl> {
+        val resolved = artworkUrlResolver
+            ?.takeIf { it.supports(serverId) }
+            ?.resolveArtwork(serverId = serverId, coverArtId = coverArtId, sizePx = sizePx)
+        if (resolved != null) {
+            val url = resolved.url.trim()
+            if (isSupportedPluginArtworkUrl(url)) {
+                return listOf(
+                    ResolvedMediaUrl(
+                        endpointId = PLUGIN_ARTWORK_ENDPOINT_ID,
+                        baseUrl = url,
+                        url = url,
+                        headers = resolved.headers,
+                    ),
+                )
+            }
+            return emptyList()
+        }
+        val directUrl = coverArtId.trim()
+        if (isSupportedPluginArtworkUrl(directUrl)) {
+            return listOf(
+                ResolvedMediaUrl(
+                    endpointId = PLUGIN_ARTWORK_ENDPOINT_ID,
+                    baseUrl = directUrl,
+                    url = directUrl,
+                ),
+            )
+        }
+        return emptyList()
+    }
+
+    private fun isSupportedPluginArtworkUrl(rawUrl: String): Boolean {
+        val parsed = rawUrl.toHttpUrlOrNull() ?: return false
+        return parsed.scheme.equals("https", ignoreCase = true) ||
+            parsed.scheme.equals("http", ignoreCase = true)
     }
 
     override suspend fun buildStreamUrl(
@@ -60,7 +108,7 @@ internal class DefaultCoverArtUrlProvider(
         timeOffsetSec: Int?,
         estimateContentLength: Boolean,
     ): List<ResolvedMediaUrl> {
-        if (serverId.isLocalFolderId || songId.isBlank()) return emptyList()
+        if (!serverId.isSubsonicServerId || songId.isBlank()) return emptyList()
         return buildAuthenticatedEndpointCandidates(serverId, "stream") { urlBuilder ->
             urlBuilder.addQueryParameter("id", songId)
             if (transcodeProfile.isOriginalStream) {
@@ -93,21 +141,24 @@ internal class DefaultCoverArtUrlProvider(
         serverId: ServerId,
         songId: String,
     ): List<ResolvedMediaUrl> {
-        if (serverId.isLocalFolderId || songId.isBlank()) return emptyList()
+        if (!serverId.isSubsonicServerId || songId.isBlank()) return emptyList()
         return buildAuthenticatedEndpointCandidates(serverId, "download") { urlBuilder ->
             urlBuilder.addQueryParameter("id", songId)
         }
     }
 
     override fun reportPlaybackEndpoint(serverId: ServerId, endpointId: String) {
+        if (!serverId.isSubsonicServerId) return
         endpointResolver.recordPlaybackEndpoint(serverId, endpointId)
     }
 
     override fun reportEndpointSuccess(serverId: ServerId, endpointId: String, latencyMs: Long?) {
+        if (!serverId.isSubsonicServerId) return
         endpointResolver.markEndpointSuccess(serverId, endpointId, latencyMs)
     }
 
     override fun reportEndpointFailure(serverId: ServerId, endpointId: String, throwable: Throwable) {
+        if (!serverId.isSubsonicServerId) return
         val snapshot = SubsonicHttpExecutor.classifyProbeFailure(
             endpointId = endpointId,
             throwable = throwable,
@@ -132,9 +183,9 @@ internal class DefaultCoverArtUrlProvider(
         endpoint: String,
         configureParams: (HttpUrl.Builder) -> Unit,
     ): List<ResolvedMediaUrl> {
-        if (serverId.isLocalFolderId) return emptyList()
+        if (!serverId.isSubsonicServerId) return emptyList()
         val server = serverRepository.servers.first().firstOrNull { it.id == serverId } ?: return emptyList()
-        if (server.isLocalFolder) return emptyList()
+        if (!server.isSubsonic) return emptyList()
         val secret = serverRepository.getDecryptedSecret(serverId) ?: return emptyList()
         certificateRegistry.updateServer(server)
         sharedOkHttpClient?.shareSubsonicRouteBudget(server.resolvedEndpoints().map { it.url })
@@ -165,5 +216,9 @@ internal class DefaultCoverArtUrlProvider(
                 )
             }.getOrNull()
         }
+    }
+
+    private companion object {
+        const val PLUGIN_ARTWORK_ENDPOINT_ID: String = "plugin-artwork"
     }
 }

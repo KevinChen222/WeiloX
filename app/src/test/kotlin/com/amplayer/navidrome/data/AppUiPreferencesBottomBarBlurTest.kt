@@ -98,6 +98,30 @@ class AppUiPreferencesBottomBarBlurTest {
         assertEquals("Inter", snapshot.customFontName)
     }
 
+    @Test
+    fun `nowPlayingBadgeMode defaults to QUALITY_LABEL persists round-trip and falls back safely`() = runBlocking {
+        assertEquals(NowPlayingBadgeMode.QUALITY_LABEL, AppUiPrefsSnapshot().nowPlayingBadgeMode)
+        assertEquals(NowPlayingBadgeMode.QUALITY_LABEL, NowPlayingBadgeMode.fromNameOrDefault(null))
+        assertEquals(NowPlayingBadgeMode.QUALITY_LABEL, NowPlayingBadgeMode.fromNameOrDefault("INVALID_MODE"))
+        assertEquals(NowPlayingBadgeMode.CODEC_FORMAT, NowPlayingBadgeMode.fromNameOrDefault("codec_format"))
+
+        val file = File(folder.root, "now_playing_badge_mode.preferences_pb")
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            assertEquals(NowPlayingBadgeMode.QUALITY_LABEL, repo.preferences.first().nowPlayingBadgeMode)
+            repo.setNowPlayingBadgeMode(NowPlayingBadgeMode.CODEC_FORMAT)
+            assertEquals(NowPlayingBadgeMode.CODEC_FORMAT, repo.preferences.first().nowPlayingBadgeMode)
+        }
+
+        // Re-open DataStore to verify disk persistence
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            assertEquals(NowPlayingBadgeMode.CODEC_FORMAT, repo.preferences.first().nowPlayingBadgeMode)
+            repo.setNowPlayingBadgeMode(NowPlayingBadgeMode.QUALITY_LABEL)
+            assertEquals(NowPlayingBadgeMode.QUALITY_LABEL, repo.preferences.first().nowPlayingBadgeMode)
+        }
+    }
+
     private suspend fun withDataStore(file: File, block: suspend (DataStore<Preferences>) -> Unit) {
         val job = Job()
         try {

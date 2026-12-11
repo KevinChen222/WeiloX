@@ -37,6 +37,8 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -51,8 +53,11 @@ import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
+import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
+import com.amplayer.navidrome.util.runCatchingCancellable
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.util.Optional
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
@@ -169,6 +174,8 @@ data class ListenNowSectionsState(
     val frequentAlbums: ImmutableList<Album> = persistentListOf(),
     val starredAlbums: ImmutableList<Album> = persistentListOf(),
     val randomAlbums: ImmutableList<Album> = persistentListOf(),
+    val heroItems: ImmutableList<HomeShelfItem> = persistentListOf(),
+    val customSections: ImmutableList<HomeSectionSpec> = persistentListOf(),
 )
 
 /**
@@ -241,6 +248,7 @@ class LibraryBrowseViewModel internal constructor(
     private val fullCatalogSyncStartupDelayMs: Long = FULL_CATALOG_SYNC_STARTUP_DELAY_MS,
     private val dailyRecommendationStore: DailyRecommendationStore? = null,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
+    private val sourceRegistry: SourceRegistry? = null,
 ) : ViewModel() {
 
     @Inject
@@ -255,6 +263,7 @@ class LibraryBrowseViewModel internal constructor(
         otherCacheRepository: OtherCacheRepository,
         uiPreferencesRepository: AppUiPreferencesRepository,
         dailyRecommendationStore: DailyRecommendationStore,
+        optionalSourceRegistry: Optional<SourceRegistry>,
         @ApplicationContext context: Context,
     ) : this(
         serverRepository = serverRepository,
@@ -269,6 +278,7 @@ class LibraryBrowseViewModel internal constructor(
         uiPreferencesRepository = uiPreferencesRepository,
         dailyRecommendationStore = dailyRecommendationStore,
         getString = { id, args -> context.getString(id, *args) },
+        sourceRegistry = optionalSourceRegistry.orElse(null),
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -283,13 +293,14 @@ class LibraryBrowseViewModel internal constructor(
     private data class FullCatalogSyncToggleKey(
         val id: ServerId,
         val musicFolderId: String?,
-        val isLocalFolder: Boolean,
+        val isSubsonic: Boolean,
         val enabled: Boolean,
     )
 
     private var activeRefreshJob: Job? = null
     private var fullSongSyncJob: Job? = null
     private var fullAlbumSyncJob: Job? = null
+    private var pluginSearchJob: Job? = null
     private val onlineHomeRefreshLock = Mutex()
     private var unregisterIsolationListener: (() -> Unit)? = null
 
@@ -421,6 +432,10 @@ class LibraryBrowseViewModel internal constructor(
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
+    private val _pluginSearchType = MutableStateFlow(PluginSearchType.SONG)
+    private val _pluginSearchState = MutableStateFlow(PluginSearchUiState())
+    val pluginSearchState: StateFlow<PluginSearchUiState> = _pluginSearchState.asStateFlow()
+
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
@@ -445,6 +460,7 @@ class LibraryBrowseViewModel internal constructor(
         libraryRepository = libraryRepository,
         subsonicApiClient = subsonicApiClient,
         sessionCoordinator = sessionCoordinator,
+        sourceRegistry = sourceRegistry,
     )
     private val detailRefreshEngine = DetailRefreshEngine(
         scope = scope,
@@ -615,7 +631,7 @@ class LibraryBrowseViewModel internal constructor(
     /** Reconciles starred songs, albums, and artists from OpenSubsonic `getStarred2` when stale. */
     fun ensureStarredFresh(force: Boolean = false) {
         val server = activeServer.value ?: return
-        if (server.isLocalFolder) return
+        if (!server.isSubsonic) return
         val epoch = sessionCoordinator.currentEpoch()
         scope.launch {
             if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
@@ -717,7 +733,7 @@ class LibraryBrowseViewModel internal constructor(
 
     private val searchRefresh = MutableStateFlow(0L)
     val searchState: StateFlow<SearchUiResult> = combine(
-        activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
         searchRefresh,
     ) { serverPair, revision -> serverPair to revision }
         .flatMapLatest { (serverPair, _) ->
@@ -864,15 +880,129 @@ class LibraryBrowseViewModel internal constructor(
                         return@collectLatest
                     }
 
-                    if (server.isLocalFolder) {
-                        activateLocalFolderSession(server, epoch)
-                    } else {
-                        launchOnlineHomeRefresh(server, epoch, force = false)
-                        if (server.backgroundCatalogSyncEnabled) {
-                            launchFullCatalogSync(server, epoch)
+                    when {
+                        server.isLocalFolder -> {
+                            activateLocalFolderSession(server, epoch)
+                        }
+                        server.isPlugin -> {
+                            launchPluginHomeRefresh(server, epoch)
+                        }
+                        else -> {
+                            launchOnlineHomeRefresh(server, epoch, force = false)
+                            if (server.backgroundCatalogSyncEnabled) {
+                                launchFullCatalogSync(server, epoch)
+                            }
                         }
                     }
                 }
+        }
+
+        // If a plugin finishes loading into SourceRegistry after startup, hydrate Home shelves once.
+        sourceRegistry?.let { registry ->
+            scope.launch {
+                registry.sources.collect { sources ->
+                    val current = activeServer.value ?: return@collect
+                    if (!current.isPlugin) return@collect
+                    val ready = sources.any { it.serverId == current.id }
+                    if (ready && _listenNowSections.value.heroItems.isEmpty() && _listenNowSections.value.customSections.isEmpty()) {
+                        launchPluginHomeRefresh(current, sessionCoordinator.currentEpoch())
+                    }
+                }
+            }
+        }
+
+        // In-memory debounced plugin search (zero Room writes).
+        scope.launch {
+            combine(
+                activeServer.map { server -> server?.takeIf { it.isPlugin }?.id }.distinctUntilChanged(),
+                _searchQuery,
+                _pluginSearchType,
+                searchRefresh,
+            ) { pluginServerId, query, type, _ ->
+                Triple(pluginServerId, query, type)
+            }.collectLatest { (pluginServerId, rawQuery, requestedType) ->
+                if (pluginServerId == null) {
+                    _pluginSearchState.value = PluginSearchUiState()
+                    return@collectLatest
+                }
+                val supported = sourceRegistry?.getSource(pluginServerId)
+                    ?.supportedSearchTypes
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: PluginSearchUiState.DEFAULT_PLUGIN_SEARCH_TYPES
+                val effectiveType = if (requestedType in supported) requestedType else supported.first()
+                val trimmed = rawQuery.trim()
+                if (trimmed.isEmpty()) {
+                    _pluginSearchState.value = PluginSearchUiState(
+                        query = "",
+                        activeType = effectiveType,
+                        supportedTypes = supported,
+                    )
+                    return@collectLatest
+                }
+                val current = _pluginSearchState.value
+                val sameQuery = current.query == trimmed
+                if (sameQuery && current.pageFor(effectiveType) > 0) {
+                    _pluginSearchState.value = current.copy(
+                        activeType = effectiveType,
+                        supportedTypes = supported,
+                        isLoadingInitial = false,
+                        errorMessage = null,
+                    )
+                    return@collectLatest
+                }
+                if (!sameQuery) {
+                    _pluginSearchState.value = PluginSearchUiState(
+                        query = trimmed,
+                        activeType = effectiveType,
+                        supportedTypes = supported,
+                        isLoadingInitial = true,
+                    )
+                    delay(PLUGIN_SEARCH_DEBOUNCE_MS)
+                } else {
+                    _pluginSearchState.value = current.copy(
+                        activeType = effectiveType,
+                        supportedTypes = supported,
+                        isLoadingInitial = true,
+                        isLoadingMore = false,
+                        errorMessage = null,
+                    )
+                }
+                val epoch = sessionCoordinator.currentEpoch()
+                val result = runCatchingCancellable {
+                    sourceRegistry?.search(
+                        serverId = pluginServerId,
+                        query = trimmed,
+                        type = effectiveType,
+                        page = 1,
+                    )?.getOrThrow()
+                }
+                if (!sessionCoordinator.isSessionCurrent(epoch, pluginServerId) ||
+                    _searchQuery.value.trim() != trimmed
+                ) {
+                    return@collectLatest
+                }
+                result.onSuccess { pageResult ->
+                    if (pageResult != null) {
+                        _pluginSearchState.update { state ->
+                            if (state.query == trimmed) state.mergePage(pageResult) else state
+                        }
+                    } else {
+                        _pluginSearchState.update { it.copy(isLoadingInitial = false) }
+                    }
+                }.onFailure { err ->
+                    _pluginSearchState.update { state ->
+                        if (state.query == trimmed) {
+                            state.copy(
+                                isLoadingInitial = false,
+                                isLoadingMore = false,
+                                errorMessage = ErrorMessages.formatDetailLoadError(err, getString),
+                            )
+                        } else {
+                            state
+                        }
+                    }
+                }
+            }
         }
 
         scope.launch {
@@ -883,7 +1013,7 @@ class LibraryBrowseViewModel internal constructor(
                         FullCatalogSyncToggleKey(
                             id = it.id,
                             musicFolderId = it.musicFolderId,
-                            isLocalFolder = it.isLocalFolder,
+                            isSubsonic = it.isSubsonic,
                             enabled = it.backgroundCatalogSyncEnabled,
                         ) to it
                     }
@@ -897,7 +1027,7 @@ class LibraryBrowseViewModel internal constructor(
                         next != null &&
                         prev.id == next.id &&
                         prev.musicFolderId == next.musicFolderId &&
-                        !next.isLocalFolder &&
+                        next.isSubsonic &&
                         prev.enabled != next.enabled
                     ) {
                         if (next.enabled) {
@@ -915,6 +1045,7 @@ class LibraryBrowseViewModel internal constructor(
         unregisterIsolationListener = null
         localFolderLibraryManager.stopWatching()
         activeRefreshJob?.cancel()
+        pluginSearchJob?.cancel()
         cancelFullCatalogSyncJobs()
         cancelDetailRefreshJobs()
         playIntentCoordinator.cancelAll()
@@ -964,7 +1095,7 @@ class LibraryBrowseViewModel internal constructor(
 
     fun refreshAllSongs(force: Boolean = false) {
         val server = activeServer.value ?: return
-        if (server.isLocalFolder) return
+        if (!server.isSubsonic) return
         if (!force && (libraryCounts.value.songCount > 0 || allSongs.value.isNotEmpty())) return
         if (_isRefreshingSongs.value) return
         val epoch = sessionCoordinator.currentEpoch()
@@ -1002,9 +1133,63 @@ class LibraryBrowseViewModel internal constructor(
         _searchQuery.value = query
     }
 
+    fun selectPluginSearchType(type: PluginSearchType) {
+        _pluginSearchType.value = type
+    }
+
+    fun loadMorePluginSearch() {
+        val server = activeServer.value?.takeIf { it.isPlugin } ?: return
+        val registry = sourceRegistry ?: return
+        val snapshot = _pluginSearchState.value
+        val activeType = snapshot.activeType
+        val query = snapshot.query.trim()
+        if (query.isEmpty() || snapshot.isLoadingInitial || snapshot.isLoadingMore || snapshot.isEndFor(activeType)) {
+            return
+        }
+        val nextPage = snapshot.pageFor(activeType) + 1
+        val epoch = sessionCoordinator.currentEpoch()
+        pluginSearchJob?.cancel()
+        _pluginSearchState.update { it.copy(isLoadingMore = true, errorMessage = null) }
+        pluginSearchJob = scope.launch {
+            val result = runCatchingCancellable {
+                registry.search(
+                    serverId = server.id,
+                    query = query,
+                    type = activeType,
+                    page = nextPage,
+                ).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id) ||
+                _pluginSearchState.value.query != query
+            ) {
+                return@launch
+            }
+            result.onSuccess { pageResult ->
+                _pluginSearchState.update { state ->
+                    if (state.query == query) state.mergePage(pageResult) else state
+                }
+            }.onFailure { err ->
+                _pluginSearchState.update { state ->
+                    if (state.query == query) {
+                        state.copy(
+                            isLoadingMore = false,
+                            errorMessage = ErrorMessages.formatDetailLoadError(err, getString),
+                        )
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+    }
+
     fun refreshSearch() {
         val serverId = activeServer.value?.id ?: return
-        libraryRepository.invalidateSearch(serverId)
+        if (serverId.isPluginId) {
+            _pluginSearchState.update { it.copy(songsPage = 0, albumsPage = 0, artistsPage = 0, playlistsPage = 0) }
+        } else {
+            libraryRepository.invalidateSearch(serverId)
+        }
         searchRefresh.update { it + 1 }
     }
 
@@ -1017,7 +1202,9 @@ class LibraryBrowseViewModel internal constructor(
         return albumDetailCache.observe(
             key = key,
             scope = scope,
-            upstreamDetail = { libraryRepository.observeAlbumDetail(serverId, albumId) },
+            upstreamDetail = {
+                if (serverId.isPluginId) flowOf(null) else libraryRepository.observeAlbumDetail(serverId, albumId)
+            },
             extractSummary = { it.album },
             commitUpstreamDetail = { observed ->
                 synchronized(detailRefreshEngine.commitLock) {
@@ -1044,7 +1231,9 @@ class LibraryBrowseViewModel internal constructor(
         return artistDetailCache.observe(
             key = key,
             scope = scope,
-            upstreamDetail = { libraryRepository.observeArtistDetail(serverId, artistId) },
+            upstreamDetail = {
+                if (serverId.isPluginId) flowOf(null) else libraryRepository.observeArtistDetail(serverId, artistId)
+            },
             extractSummary = { it.artist },
             commitUpstreamDetail = { observed ->
                 synchronized(detailRefreshEngine.commitLock) {
@@ -1071,7 +1260,9 @@ class LibraryBrowseViewModel internal constructor(
         return playlistDetailCache.observe(
             key = key,
             scope = scope,
-            upstreamDetail = { libraryRepository.observePlaylistDetail(serverId, playlistId) },
+            upstreamDetail = {
+                if (serverId.isPluginId) flowOf(null) else libraryRepository.observePlaylistDetail(serverId, playlistId)
+            },
             extractSummary = { it.playlist },
             commitUpstreamDetail = { observed ->
                 if (observed.songs.isNotEmpty()) {
@@ -1211,17 +1402,26 @@ class LibraryBrowseViewModel internal constructor(
         val epoch = sessionCoordinator.currentEpoch()
         val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, album.serverId) }
         val fetchResolution: suspend () -> AlbumQuickPlayResolution = {
-            val refreshed = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
-            val cached = if (refreshed?.songs.isNullOrEmpty() && isSessionCurrent()) {
-                libraryRepository.observeAlbumDetail(album.serverId, album.id).firstOrNull()
+            if (album.serverId.isPluginId) {
+                val refreshed = sourceRegistry?.getAlbumDetail(album.serverId, album)?.getOrNull()?.toAlbumWithSongs()
+                resolveAlbumQuickPlay(
+                    summaryAlbum = album,
+                    refreshed = refreshed,
+                    cached = null,
+                )
             } else {
-                null
+                val refreshed = libraryRepository.refreshAlbumDetail(album.serverId, album.id).getOrNull()
+                val cached = if (refreshed?.songs.isNullOrEmpty() && isSessionCurrent()) {
+                    libraryRepository.observeAlbumDetail(album.serverId, album.id).firstOrNull()
+                } else {
+                    null
+                }
+                resolveAlbumQuickPlay(
+                    summaryAlbum = album,
+                    refreshed = refreshed,
+                    cached = cached,
+                )
             }
-            resolveAlbumQuickPlay(
-                summaryAlbum = album,
-                refreshed = refreshed,
-                cached = cached,
-            )
         }
         when (mode) {
             AlbumQuickPlayMode.PLAY_NOW,
@@ -1280,12 +1480,16 @@ class LibraryBrowseViewModel internal constructor(
         playIntentCoordinator.launchReplaceFetch(
             isSessionCurrent = isSessionCurrent,
             fetch = {
-                libraryRepository.refreshPlaylistDetail(playlist.serverId, playlist.id).getOrNull()
-                    ?: if (isSessionCurrent()) {
-                        libraryRepository.observePlaylistDetail(playlist.serverId, playlist.id).firstOrNull()
-                    } else {
-                        null
-                    }
+                if (playlist.serverId.isPluginId) {
+                    sourceRegistry?.getPlaylistDetail(playlist.serverId, playlist)?.getOrNull()?.toPlaylistWithSongs()
+                } else {
+                    libraryRepository.refreshPlaylistDetail(playlist.serverId, playlist.id).getOrNull()
+                        ?: if (isSessionCurrent()) {
+                            libraryRepository.observePlaylistDetail(playlist.serverId, playlist.id).firstOrNull()
+                        } else {
+                            null
+                        }
+                }
             },
             onCommit = { detail ->
                 val songs = detail?.songs.orEmpty()
@@ -1573,11 +1777,17 @@ class LibraryBrowseViewModel internal constructor(
     fun refreshActiveLibrary() {
         val server = activeServer.value ?: return
         val epoch = sessionCoordinator.currentEpoch()
-        if (server.isLocalFolder) {
-            activeRefreshJob?.cancel()
-            activeRefreshJob = scope.launch { scanAndLoadLocalFolder(server, epoch, force = true) }
-        } else {
-            launchOnlineHomeRefresh(server, epoch, force = true)
+        when {
+            server.isLocalFolder -> {
+                activeRefreshJob?.cancel()
+                activeRefreshJob = scope.launch { scanAndLoadLocalFolder(server, epoch, force = true) }
+            }
+            server.isPlugin -> {
+                launchPluginHomeRefresh(server, epoch, force = true)
+            }
+            else -> {
+                launchOnlineHomeRefresh(server, epoch, force = true)
+            }
         }
     }
 
@@ -1589,15 +1799,46 @@ class LibraryBrowseViewModel internal constructor(
         val server = activeServer.value ?: return
         if (server.isLocalFolder) return
         val sections = _listenNowSections.value
-        val hasAny = sections.heroAlbums.isNotEmpty() ||
+        val hasAny = sections.heroItems.isNotEmpty() ||
+            sections.customSections.isNotEmpty() ||
+            sections.heroAlbums.isNotEmpty() ||
             sections.newestAlbums.isNotEmpty() ||
             sections.recentAlbums.isNotEmpty() ||
             sections.frequentAlbums.isNotEmpty() ||
             sections.starredAlbums.isNotEmpty() ||
             sections.randomAlbums.isNotEmpty()
         if (!hasAny) {
-            launchOnlineHomeRefresh(server, sessionCoordinator.currentEpoch(), force = false)
+            if (server.isPlugin) {
+                launchPluginHomeRefresh(server, sessionCoordinator.currentEpoch(), force = false)
+            } else {
+                launchOnlineHomeRefresh(server, sessionCoordinator.currentEpoch(), force = false)
+            }
         }
+    }
+
+    private fun launchPluginHomeRefresh(
+        server: ServerConfig,
+        epoch: Long,
+        force: Boolean = false,
+    ) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        val previous = activeRefreshJob
+        if (previous?.isActive == true) {
+            if (!force) return
+            previous.cancel()
+        }
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            onlineHomeRefreshLock.withLock {
+                listenNowLoader.loadPluginSections(
+                    serverId = server.id,
+                    epoch = epoch,
+                    updateSections = _listenNowSections::update,
+                    onRefreshingChanged = { _isRefreshing.value = it },
+                )
+            }
+        }
+        activeRefreshJob = next
+        next.start()
     }
 
     private fun launchOnlineHomeRefresh(
@@ -1694,7 +1935,7 @@ class LibraryBrowseViewModel internal constructor(
      */
     fun rebuildActiveServerCatalogIndex() {
         val server = activeServer.value ?: return
-        if (server.isLocalFolder) return
+        if (!server.isSubsonic) return
         val epoch = sessionCoordinator.currentEpoch()
         activeRefreshJob?.cancel()
         cancelFullCatalogSyncJobs()
@@ -1715,7 +1956,7 @@ class LibraryBrowseViewModel internal constructor(
                 val current = activeServer.value
                 if (current != null &&
                     current.id == server.id &&
-                    !current.isLocalFolder &&
+                    current.isSubsonic &&
                     current.backgroundCatalogSyncEnabled &&
                     sessionCoordinator.isSessionCurrent(epoch, server.id)
                 ) {
@@ -1745,6 +1986,7 @@ class LibraryBrowseViewModel internal constructor(
 
     private fun clearSessionBrowseState() {
         activeRefreshJob?.cancel()
+        pluginSearchJob?.cancel()
         cancelFullCatalogSyncJobs()
         cancelDetailRefreshJobs()
         playIntentCoordinator.cancelAll()
@@ -1752,6 +1994,8 @@ class LibraryBrowseViewModel internal constructor(
         _isRefreshing.value = false
         _localScanStatus.value = null
         _listenNowSections.value = ListenNowSectionsState()
+        _pluginSearchState.value = PluginSearchUiState()
+        _pluginSearchType.value = PluginSearchType.SONG
         synchronized(detailRefreshEngine.commitLock) {
             albumStarOverlay.clear()
             artistStarOverlay.clear()
@@ -1858,9 +2102,22 @@ class LibraryBrowseViewModel internal constructor(
         key = key,
         force = force,
         cache = albumDetailCache,
-        readCached = libraryRepository::getAlbumDetail,
-        refresh = libraryRepository::refreshAlbumDetail,
-        isFreshInLedger = libraryRepository::isAlbumDetailFresh,
+        readCached = { serverId, albumId ->
+            if (serverId.isPluginId) null else libraryRepository.getAlbumDetail(serverId, albumId)
+        },
+        refresh = { serverId, albumId ->
+            if (serverId.isPluginId) {
+                val seed = albumDetailCache.snapshot(key, AlbumWithSongs::album).summary
+                    ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
+                sourceRegistry?.getAlbumDetail(serverId, seed)?.map { it.toAlbumWithSongs() }
+                    ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
+            } else {
+                libraryRepository.refreshAlbumDetail(serverId, albumId)
+            }
+        },
+        isFreshInLedger = { serverId, albumId ->
+            if (serverId.isPluginId) false else libraryRepository.isAlbumDetailFresh(serverId, albumId)
+        },
         isDetailComplete = { detail ->
             if (!detail.album.serverId.isLocalFolderId && detail.songs.isEmpty()) {
                 false
@@ -1889,9 +2146,23 @@ class LibraryBrowseViewModel internal constructor(
         key = key,
         force = force,
         cache = artistDetailCache,
-        readCached = libraryRepository::getArtistDetail,
-        refresh = libraryRepository::refreshArtistDetail,
-        isFreshInLedger = libraryRepository::isArtistDetailFresh,
+        readCached = { serverId, artistId ->
+            if (serverId.isPluginId) null else libraryRepository.getArtistDetail(serverId, artistId)
+        },
+        refresh = { serverId, artistId ->
+            if (serverId.isPluginId) {
+                val seed = artistDetailCache.snapshot(key, ArtistWithAlbums::artist).summary
+                    ?: Artist(id = artistId, serverId = serverId, name = artistId)
+                sourceRegistry?.getArtistDetail(serverId, seed)?.map { detail ->
+                    ArtistWithAlbums(artist = detail.artist, albums = detail.albums.items)
+                } ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
+            } else {
+                libraryRepository.refreshArtistDetail(serverId, artistId)
+            }
+        },
+        isFreshInLedger = { serverId, artistId ->
+            if (serverId.isPluginId) false else libraryRepository.isArtistDetailFresh(serverId, artistId)
+        },
         isDetailComplete = { detail ->
             detail.artist.serverId.isLocalFolderId ||
                 detail.albums.isNotEmpty() ||
@@ -1910,9 +2181,22 @@ class LibraryBrowseViewModel internal constructor(
         key = key,
         force = force,
         cache = playlistDetailCache,
-        readCached = libraryRepository::getPlaylistDetail,
-        refresh = libraryRepository::refreshPlaylistDetail,
-        isFreshInLedger = libraryRepository::isPlaylistDetailFresh,
+        readCached = { serverId, playlistId ->
+            if (serverId.isPluginId) null else libraryRepository.getPlaylistDetail(serverId, playlistId)
+        },
+        refresh = { serverId, playlistId ->
+            if (serverId.isPluginId) {
+                val seed = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).summary
+                    ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
+                sourceRegistry?.getPlaylistDetail(serverId, seed)?.map { it.toPlaylistWithSongs() }
+                    ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
+            } else {
+                libraryRepository.refreshPlaylistDetail(serverId, playlistId)
+            }
+        },
+        isFreshInLedger = { serverId, playlistId ->
+            if (serverId.isPluginId) false else libraryRepository.isPlaylistDetailFresh(serverId, playlistId)
+        },
         isDetailComplete = { detail ->
             detail.playlist.serverId.isLocalFolderId ||
                 detail.playlist.isDevicePlaylist ||
@@ -2000,6 +2284,7 @@ class LibraryBrowseViewModel internal constructor(
         const val HOME_SECTION_PAGE_SIZE: Int = ListenNowLoader.HOME_SECTION_PAGE_SIZE
         const val HOME_HERO_LIMIT: Int = ListenNowLoader.HOME_HERO_LIMIT
         private const val DETAIL_CACHE_LIMIT: Int = 16
+        private const val PLUGIN_SEARCH_DEBOUNCE_MS: Long = 300L
         internal const val FULL_CATALOG_SYNC_STARTUP_DELAY_MS: Long = 2_000L
 
         internal fun mergeStage1ListenNow(

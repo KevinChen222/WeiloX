@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -53,6 +54,8 @@ class SubsonicCoverFetcher(
     private val okHttpClient: OkHttpClient,
     private val coverArtUrlProvider: CoverArtUrlProvider,
     private val albumLookup: CoverArtworkAlbumLookup,
+    private val coverArtworkCache: CoverArtworkCache? = null,
+    private val pluginOkHttpClient: OkHttpClient? = null,
 ) : Fetcher {
 
     override suspend fun fetch(): FetchResult? {
@@ -68,7 +71,9 @@ class SubsonicCoverFetcher(
             } catch (_: android.database.SQLException) {
                 null
             }
-            val artwork = CoverArtworkCache.forContext(options.context).load(
+            @Suppress("DEPRECATION")
+            val artworkCache = coverArtworkCache ?: CoverArtworkCache.forContext(options.context)
+            val artwork = artworkCache.load(
                 key = data.artworkKey,
                 client = okHttpClient,
                 urlProvider = coverArtUrlProvider,
@@ -87,6 +92,7 @@ class SubsonicCoverFetcher(
                 onRevalidatedUpdated = {
                     imageLoader.memoryCache?.remove(MemoryCache.Key(cacheKey))
                 },
+                pluginClient = pluginOkHttpClient,
             ) ?: return null
             return SourceFetchResult(
                 source = ImageSource(source = Buffer().write(artwork.bytes), fileSystem = FileSystem.SYSTEM),
@@ -303,8 +309,10 @@ class SubsonicCoverFetcher(
     @Singleton
     class Factory @Inject constructor(
         @param:SharedOkHttpClient private val okHttpClient: OkHttpClient,
+        @param:PluginOkHttpClient private val pluginOkHttpClient: OkHttpClient,
         private val coverArtUrlProvider: CoverArtUrlProvider,
         private val albumLookup: CoverArtworkAlbumLookup,
+        private val coverArtworkCache: CoverArtworkCache,
     ) : Fetcher.Factory<SubsonicCoverRequest> {
 
         override fun create(
@@ -318,6 +326,8 @@ class SubsonicCoverFetcher(
             okHttpClient = okHttpClient,
             coverArtUrlProvider = coverArtUrlProvider,
             albumLookup = albumLookup,
+            coverArtworkCache = coverArtworkCache,
+            pluginOkHttpClient = pluginOkHttpClient,
         )
     }
 

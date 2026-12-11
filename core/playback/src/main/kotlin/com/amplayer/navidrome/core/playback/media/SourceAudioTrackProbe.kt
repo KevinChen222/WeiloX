@@ -92,7 +92,7 @@ class SourceAudioTrackProbe @Inject internal constructor(
                 val tracks = probeLocal(Uri.fromFile(file))
                 if (tracks.isNotEmpty()) return@withContext tracks
             }
-            if (offlineMode || !song.isMp4Source()) return@withContext emptyList()
+            if (!song.serverId.isSubsonicServerId || offlineMode || !song.isMp4Source()) return@withContext emptyList()
             ensureActive()
             remoteTracks.getOutcome(ProbeSourceVersion(song)) {
                 val url = urlProvider.buildDownloadUrl(song.serverId, song.id)?.toHttpUrlOrNull()

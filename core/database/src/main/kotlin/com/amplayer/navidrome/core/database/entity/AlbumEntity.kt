@@ -49,6 +49,7 @@ data class AlbumEntity(
     val releaseVersion: String? = null,
     val originalReleaseDate: String? = null,
     val musicBrainzId: String? = null,
+    val sourcePayloadJson: String? = null,
 )
 
 /**

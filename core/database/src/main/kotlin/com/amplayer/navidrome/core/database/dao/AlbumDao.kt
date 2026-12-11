@@ -144,6 +144,8 @@ interface AlbumDao {
                         isStarred = mergedStarred,
                         starredAtEpochMs = entity.starredAtEpochMs
                             ?: if (mergedStarred) existing.starredAtEpochMs else null,
+                        sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() }
+                            ?: existing.sourcePayloadJson,
                     )
                 }
             }

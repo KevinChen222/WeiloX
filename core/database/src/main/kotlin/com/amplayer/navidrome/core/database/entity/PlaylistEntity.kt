@@ -30,6 +30,7 @@ data class PlaylistEntity(
     val changedAtEpochMs: Long? = null,
     @ColumnInfo(defaultValue = "0") val isSmart: Boolean = false,
     @ColumnInfo(defaultValue = "1") val isReadOnly: Boolean = false,
+    val sourcePayloadJson: String? = null,
 )
 
 /**

@@ -1,0 +1,265 @@
+package com.amplayer.navidrome.core.pluginruntime.adapter
+
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
+import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.StreamCachePolicy
+import java.util.Locale
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+
+data class LxScriptHeader(
+    val name: String? = null,
+    val description: String? = null,
+    val version: String? = null,
+    val author: String? = null,
+    val homepage: String? = null,
+)
+
+/**
+ * Adapter for optional LX Music v2.0+ (`globalThis.lx`) stream-URL enhancer scripts.
+ *
+ * Attachable to any primary MusicFree source to resolve high-quality stream URLs (and optional
+ * lyrics/artwork) via `lx.on(EVENT_NAMES.request, ({ source, action, info }) => ...)` while
+ * falling back cleanly to the primary plugin if the enhancer fails or declines the track.
+ */
+class LxEnhancerAdapter(
+    private val jsEngine: PluginJsEngine,
+    private val limits: PluginWatchdogLimits = PluginWatchdogLimits(),
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    suspend fun resolveStream(
+        enhancerInfo: PluginLxEnhancerInfo,
+        scriptCode: String,
+        song: Song,
+        qualityTier: AudioQualityTier,
+    ): ResolvedStreamMedia? {
+        val payloadObj = parsePayload(song.sourcePayloadJson)
+        val sourceKey = resolveTargetSourceKey(enhancerInfo, payloadObj) ?: return null
+        val supportedTiers = enhancerInfo.supportedQualitiesBySource[sourceKey].orEmpty()
+        val effectiveTier = selectEffectiveTier(qualityTier, supportedTiers)
+        val header = parseHeader(scriptCode)
+
+        val infoJson = buildJsonObject {
+            put("type", JsonPrimitive(effectiveTier.lxMusicKey))
+            put("musicInfo", buildLxMusicInfo(song, payloadObj, sourceKey))
+        }
+
+        val eval = jsEngine.evaluate(
+            PluginJsEvalRequest(
+                pluginId = enhancerInfo.pluginId,
+                mode = PluginEvalMode.CALL_LX_REQUEST,
+                scriptCode = scriptCode,
+                lxSourceKey = sourceKey,
+                lxAction = "musicUrl",
+                lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
+                lxScriptInfoJson = encodeScriptInfo(header, scriptCode),
+                limits = limits,
+            ),
+        )
+        if (!eval.ok || eval.resultJson.isNullOrBlank()) return null
+
+        val parsed = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() ?: return null
+        return when (parsed) {
+            is JsonPrimitive -> {
+                val url = MusicFreePluginAdapter.normalizeHttpUrl(parsed.contentOrNull) ?: return null
+                ResolvedStreamMedia(
+                    uri = url,
+                    expiresAtMs = clockMs() + DEFAULT_LX_STREAM_TTL_MS,
+                    actualQuality = effectiveTier,
+                    isPreview = false,
+                    cachePolicy = StreamCachePolicy.NO_STORE,
+                )
+            }
+            is JsonObject -> {
+                val url = MusicFreePluginAdapter.normalizeHttpUrl(parsed.str("url")) ?: return null
+                val headers = MusicFreePluginAdapter.parseStringMap(parsed["headers"] as? JsonObject)
+                val actualTier = AudioQualityTier.fromWireKey(parsed.str("type") ?: parsed.str("quality"))
+                    ?: effectiveTier
+                val expiresInSec = parsed.long("expiresInSec")
+                val expiresAtMs = if (expiresInSec != null && expiresInSec > 0L) {
+                    clockMs() + expiresInSec * 1_000L
+                } else {
+                    clockMs() + DEFAULT_LX_STREAM_TTL_MS
+                }
+                ResolvedStreamMedia(
+                    uri = url,
+                    headers = headers,
+                    expiresAtMs = expiresAtMs,
+                    actualQuality = actualTier,
+                    isPreview = parsed.bool("isPreview") ?: false,
+                    cachePolicy = StreamCachePolicy.NO_STORE,
+                    mimeType = parsed.str("mimeType"),
+                )
+            }
+            else -> null
+        }
+    }
+
+    suspend fun fetchLyrics(
+        enhancerInfo: PluginLxEnhancerInfo,
+        scriptCode: String,
+        song: Song,
+    ): PluginRawLyrics? {
+        val payloadObj = parsePayload(song.sourcePayloadJson)
+        val sourceKey = resolveTargetSourceKey(enhancerInfo, payloadObj) ?: return null
+        val header = parseHeader(scriptCode)
+        val infoJson = buildJsonObject {
+            put("musicInfo", buildLxMusicInfo(song, payloadObj, sourceKey))
+        }
+        val eval = jsEngine.evaluate(
+            PluginJsEvalRequest(
+                pluginId = enhancerInfo.pluginId,
+                mode = PluginEvalMode.CALL_LX_REQUEST,
+                scriptCode = scriptCode,
+                lxSourceKey = sourceKey,
+                lxAction = "lyric",
+                lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
+                lxScriptInfoJson = encodeScriptInfo(header, scriptCode),
+                limits = limits,
+            ),
+        )
+        if (!eval.ok || eval.resultJson.isNullOrBlank()) return null
+        val obj = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() as? JsonObject
+            ?: return null
+        val lyrics = PluginRawLyrics(
+            rawLrc = obj.str("lyric") ?: obj.str("rawLrc"),
+            translation = obj.str("tlyric") ?: obj.str("translation"),
+            rawYrc = obj.str("lxlyric") ?: obj.str("rawYrc"),
+            sourceLabel = enhancerInfo.name,
+        )
+        return lyrics.takeUnless { it.isEmpty }
+    }
+
+    private fun buildLxMusicInfo(
+        song: Song,
+        payload: JsonObject?,
+        sourceKey: String,
+    ): JsonObject {
+        val songmid = payload?.str("songmid")
+            ?: payload?.str("mid")
+            ?: payload?.str("bvid")
+            ?: song.id
+        val hash = payload?.str("hash") ?: ""
+        val strMediaMid = payload?.str("strMediaMid") ?: payload?.str("media_mid") ?: songmid
+        val totalSec = (song.durationMs / 1_000L).coerceAtLeast(0L)
+        val interval = "%02d:%02d".format(Locale.ROOT, totalSec / 60L, totalSec % 60L)
+
+        return buildJsonObject {
+            put("id", JsonPrimitive(song.id))
+            put("songmid", JsonPrimitive(songmid))
+            put("hash", JsonPrimitive(hash))
+            put("strMediaMid", JsonPrimitive(strMediaMid))
+            put("name", JsonPrimitive(song.title))
+            put("singer", JsonPrimitive(song.displayArtist))
+            put("albumName", JsonPrimitive(song.albumTitle.orEmpty()))
+            put("albumId", JsonPrimitive(song.albumId.orEmpty()))
+            put("interval", JsonPrimitive(interval))
+            put("source", JsonPrimitive(sourceKey))
+            put(
+                "meta",
+                buildJsonObject {
+                    put("songId", JsonPrimitive(song.id))
+                    put("albumName", JsonPrimitive(song.albumTitle.orEmpty()))
+                    song.coverArtId?.let { put("picUrl", JsonPrimitive(it)) }
+                    if (payload != null) {
+                        put("rawPayload", payload)
+                    }
+                },
+            )
+        }
+    }
+
+    private fun resolveTargetSourceKey(
+        enhancerInfo: PluginLxEnhancerInfo,
+        payload: JsonObject?,
+    ): String? {
+        val supported = enhancerInfo.supportedSourceKeys
+        val explicitHint = (payload?.str("lxSource") ?: payload?.str("source"))
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+        if (!explicitHint.isNullOrEmpty() && (supported.isEmpty() || explicitHint in supported)) {
+            return explicitHint
+        }
+        return supported.firstOrNull { it != "local" } ?: supported.firstOrNull() ?: "local"
+    }
+
+    private fun selectEffectiveTier(
+        requested: AudioQualityTier,
+        supported: List<AudioQualityTier>,
+    ): AudioQualityTier {
+        if (supported.isEmpty() || requested in supported) return requested
+        val descending = listOf(
+            AudioQualityTier.HI_RES,
+            AudioQualityTier.LOSSLESS,
+            AudioQualityTier.HIGH,
+            AudioQualityTier.STANDARD,
+            AudioQualityTier.LOW,
+        )
+        val startIdx = descending.indexOf(requested).coerceAtLeast(0)
+        for (i in startIdx until descending.size) {
+            if (descending[i] in supported) return descending[i]
+        }
+        return supported.last()
+    }
+
+    private fun parsePayload(payloadJson: String?): JsonObject? {
+        if (payloadJson.isNullOrBlank()) return null
+        return runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
+    }
+
+    private fun encodeScriptInfo(header: LxScriptHeader, rawScript: String): String =
+        json.encodeToString(
+            buildJsonObject {
+                put("name", JsonPrimitive(header.name.orEmpty()))
+                put("description", JsonPrimitive(header.description.orEmpty()))
+                put("version", JsonPrimitive(header.version.orEmpty()))
+                put("author", JsonPrimitive(header.author.orEmpty()))
+                put("homepage", JsonPrimitive(header.homepage.orEmpty()))
+                put("rawScript", JsonPrimitive(rawScript))
+            },
+        )
+
+    companion object {
+        private const val DEFAULT_LX_STREAM_TTL_MS: Long = 10 * 60 * 1000L
+        private val HEADER_BLOCK_REGEX = Regex("""/\*\*?!?([\s\S]*?)\*/""")
+        private val HEADER_TAG_REGEX = Regex("""@(\w+)\s+([^\r\n]+)""")
+
+        fun parseHeader(scriptCode: String): LxScriptHeader {
+            val block = HEADER_BLOCK_REGEX.find(scriptCode.take(4096))?.groupValues?.getOrNull(1)
+                ?: return LxScriptHeader()
+            val map = HashMap<String, String>()
+            HEADER_TAG_REGEX.findAll(block).forEach { match ->
+                val tag = match.groupValues[1].trim().lowercase(Locale.ROOT)
+                val value = match.groupValues[2].trim().trimStart('*').trim()
+                if (value.isNotEmpty() && tag !in map) {
+                    map[tag] = value
+                }
+            }
+            return LxScriptHeader(
+                name = map["name"],
+                description = map["description"],
+                version = map["version"],
+                author = map["author"],
+                homepage = map["homepage"],
+            )
+        }
+    }
+}

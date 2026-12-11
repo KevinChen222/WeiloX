@@ -114,6 +114,7 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.PrewarmQueueArtwork
@@ -215,6 +216,7 @@ fun NowPlayingFullScreen(
     downloadedSongIds: ImmutableSet<String> = persistentSetOf(),
     positionSource: PlaybackPositionSource? = null,
     openQueueRequestEpoch: Int = 0,
+    nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
     modifier: Modifier = Modifier,
 ) {
     val onTogglePlayPause = transportActions.onTogglePlayPause
@@ -379,6 +381,7 @@ fun NowPlayingFullScreen(
             isQualityOverlayMounted = isQualityOverlayMounted,
             isHostStarted = isHostStarted,
         ),
+        badgeMode = nowPlayingBadgeMode,
     )
     val isLyricsPanelVisible = resolveLyricsPanelVisible(
         isExpanded = isExpanded,
@@ -1573,6 +1576,8 @@ fun NowPlayingFullScreen(
             mediaInfo = mediaInfo,
             playbackState = playbackState,
             onDismiss = { showQualityDialog = false },
+            badgeMode = nowPlayingBadgeMode,
+            onSelectBadgeMode = audioActions.onSetNowPlayingBadgeMode,
             visible = isExpanded && showQualityDialog && currentSong != null,
             anchorBoundsInRoot = qualityBadgeAnchorRect,
             backdrop = nowPlayingMenuBackdrop,

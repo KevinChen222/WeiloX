@@ -296,7 +296,7 @@ class ServerSessionViewModel internal constructor(
         draft: ServerDraft,
         targetEndpointId: String? = null,
     ) {
-        val existing = draft.id?.let { id -> servers.value.firstOrNull { it.id == id && !it.isLocalFolder } }
+        val existing = draft.id?.let { id -> servers.value.firstOrNull { it.id == id && it.isSubsonic } }
         val validationError = validateDraftInput(draft, existing)
         if (validationError != null) {
             _formState.update { it.copy(errorMessage = text(validationError)) }
@@ -552,7 +552,7 @@ class ServerSessionViewModel internal constructor(
      */
     fun setBackgroundCatalogSyncEnabled(serverId: ServerId, enabled: Boolean) {
         val target = servers.value.firstOrNull { it.id == serverId } ?: return
-        if (target.isLocalFolder || target.backgroundCatalogSyncEnabled == enabled) return
+        if (!target.isSubsonic || target.backgroundCatalogSyncEnabled == enabled) return
         scope.launch {
             serverRepository.updateBackgroundCatalogSyncEnabled(serverId, enabled)
         }
@@ -739,7 +739,7 @@ class ServerSessionViewModel internal constructor(
         onSaved: (ServerSaveOutcome) -> Unit,
     ) {
         if (_formState.value.isSubmitting) return
-        val existing = draft.id?.let { id -> servers.value.firstOrNull { it.id == id && !it.isLocalFolder } }
+        val existing = draft.id?.let { id -> servers.value.firstOrNull { it.id == id && it.isSubsonic } }
         val validationError = validateDraftInput(draft, existing)
         if (validationError != null) {
             _formState.update { it.copy(errorMessage = text(validationError)) }

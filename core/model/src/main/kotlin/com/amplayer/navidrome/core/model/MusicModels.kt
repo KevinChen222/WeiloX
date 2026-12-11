@@ -33,6 +33,7 @@ data class Artist(
     val isStarred: Boolean = false,
     val starredAtEpochMs: Long? = null,
     val roles: ImmutableList<String> = persistentListOf(),
+    val sourcePayloadJson: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Artist id must not be blank" }
@@ -71,6 +72,7 @@ data class Album(
     val releaseVersion: String? = null,
     val originalReleaseDate: String? = null,
     val musicBrainzId: String? = null,
+    val sourcePayloadJson: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Album id must not be blank" }
@@ -152,6 +154,7 @@ data class Song(
     val cuePregapFrames75: Long? = null,
     val bpm: Int? = null,
     val playedAtEpochMs: Long? = null,
+    val sourcePayloadJson: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Song id must not be blank" }
@@ -192,8 +195,7 @@ data class Song(
         get() = isHiRes ||
             (isDsdAudio && (samplingRateHz ?: 0) > 0) ||
             (isLosslessAudio &&
-                (samplingRateHz ?: 0) >= AudioQualityBadge.HI_RES_MIN_SAMPLING_RATE_HZ &&
-                (bitDepth == null || bitDepth >= AudioQualityBadge.HI_RES_MIN_BIT_DEPTH))
+                (samplingRateHz ?: 0) >= AudioQualityBadge.HI_RES_MIN_SAMPLING_RATE_HZ)
 
     val canonicalCodecLabel: String?
         get() = resolveCanonicalCodecLabel(effectiveSuffix, contentType, audioFormat)
@@ -216,7 +218,7 @@ data class Song(
                 suffix = effectiveSuffix,
                 contentType = contentType,
             )
-            val fallbackCodecLabel = if (format == AudioFormat.UNKNOWN && !lossless && !atmos) {
+            val fallbackCodecLabel = if (format == AudioFormat.UNKNOWN && !atmos) {
                 AudioFormat.resolveKnownCodecLabel(
                     suffix = effectiveSuffix,
                     contentType = contentType,
@@ -232,6 +234,7 @@ data class Song(
                 isDolbyAtmos = atmos,
                 codecLabel = fallbackCodecLabel,
                 isLosslessSource = lossless,
+                isDsdSource = isDsdAudio,
             )
         }
 
@@ -269,6 +272,7 @@ data class Playlist(
     val changedAtEpochMs: Long? = null,
     val isSmart: Boolean = false,
     val isReadOnly: Boolean = false,
+    val sourcePayloadJson: String? = null,
 ) {
     init {
         require(id.isNotBlank()) { "Playlist id must not be blank" }

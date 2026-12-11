@@ -59,6 +59,7 @@ class DatabaseMappersTest {
             releaseVersion = "Deluxe Edition",
             originalReleaseDate = "2013-05-17",
             musicBrainzId = "mb-alb-1",
+            sourcePayloadJson = """{"albumKey":"alb-ext-1","sourceTag":"demo"}""",
         )
 
         val foreignRef = AlbumArtistCrossRef(
@@ -141,6 +142,7 @@ class DatabaseMappersTest {
             cuePregapFrames75 = 150L,
             bpm = 116,
             playedAtEpochMs = 1_715_000_000_000L,
+            sourcePayloadJson = """{"trackHash":"h-42","nested":{"tier":"lossless"}}""",
         )
 
         val foreignArtistRef = SongArtistCrossRef(
@@ -185,6 +187,7 @@ class DatabaseMappersTest {
             isStarred = true,
             starredAtEpochMs = 12345L,
             roles = persistentListOf("artist", "composer"),
+            sourcePayloadJson = """{"artistUid":"u-99"}""",
         )
         val playlist = Playlist(
             id = "pl-1",
@@ -198,6 +201,7 @@ class DatabaseMappersTest {
             coverArtId = "pl-1",
             createdAtEpochMs = 1000L,
             changedAtEpochMs = 2000L,
+            sourcePayloadJson = """{"sheetId":"sh-1","extra":true}""",
         )
         val genre = Genre(name = "City Pop", serverId = serverA, songCount = 88, albumCount = 11)
         val folder = MusicFolder(id = "f-1", serverId = serverA, name = "Lossless NAS")

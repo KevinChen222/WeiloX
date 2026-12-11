@@ -90,6 +90,95 @@ data class AlbumBackdropPalette(
 }
 
 /**
+ * Theme-invariant full-bleed solid backdrop palette extracted exclusively for Artist Detail
+ * screens.
+ *
+ * Weighted toward the lower portrait band and outer studio surround so the full-bleed artist hero
+ * gradient melts seamlessly into the scrollable page canvas below, with perceptual lightness
+ * clamped into a muted editorial low-mid band (`L* in [18.0, 39.8]`) that guarantees crisp white
+ * foreground typography (`WCAG >= 6.3:1` on canvas, `>= 4.6:1` inside `+12%` translucent cards)
+ * identically across Light, Dark, and OLED modes.
+ */
+@Immutable
+data class ArtistBackdropPalette(
+    val artworkKey: String,
+    val backgroundColor: Color,
+    val isAchromatic: Boolean,
+    val tone: Float,
+    val accentColorDark: Color = AmDarkColors.brandPrimary,
+) {
+    fun toLiquidGlassPalette(): LiquidGlassPalette = LiquidGlassPalette(
+        anchorColor = backgroundColor,
+        accentColorLight = accentColorDark,
+        accentColorDark = accentColorDark,
+        isAchromatic = isAchromatic,
+    )
+
+    fun toArtworkPalette(): ArtworkPalette = ArtworkPalette(
+        coverArtId = artworkKey,
+        fluidAnchors = persistentListOf(
+            backgroundColor,
+            backgroundColor,
+            backgroundColor,
+            backgroundColor,
+        ),
+        artworkShadowColor = backgroundColor,
+        detailAccentColorLight = accentColorDark,
+        detailAccentColorDark = accentColorDark,
+        isAchromatic = isAchromatic,
+        isOledMode = false,
+        isDarkTheme = true,
+    )
+
+    companion object {
+        /** Neutral dark editorial slate shown during cold decode before portrait pixels arrive. */
+        val Default: ArtistBackdropPalette = ArtistBackdropPalette(
+            artworkKey = "default_artist",
+            backgroundColor = Color(0xFF2C2F36),
+            isAchromatic = true,
+            tone = 19.8f,
+        )
+
+        private val DETERMINISTIC_FALLBACK_HUES: DoubleArray = doubleArrayOf(
+            138.0,
+            214.0,
+            258.0,
+            28.0,
+            188.0,
+            340.0,
+            92.0,
+            234.0,
+        )
+
+        /**
+         * Returns a deterministic, harmonious low-chroma dark editorial backdrop for artists that
+         * have neither a custom photo nor server/album artwork, invariant across theme modes.
+         */
+        fun deterministicFallback(artistKey: String?): ArtistBackdropPalette {
+            if (artistKey.isNullOrBlank()) return Default
+            var hash = 2166136261L
+            for (ch in artistKey) {
+                hash = (hash xor ch.code.toLong()) * 16777619L
+            }
+            val bucket = ((hash ushr 1) % DETERMINISTIC_FALLBACK_HUES.size.toLong()).toInt()
+            val hue = DETERMINISTIC_FALLBACK_HUES[bucket]
+            val color = HctColorMath.hctToColor(
+                hue = hue,
+                chroma = 11.0,
+                tone = 26.0,
+            )
+            val hct = HctColorMath.argbToHct(color.toArgb())
+            return ArtistBackdropPalette(
+                artworkKey = "fallback:$artistKey",
+                backgroundColor = color,
+                isAchromatic = false,
+                tone = hct.tone.toFloat(),
+            )
+        }
+    }
+}
+
+/**
  * Perceptual HCT-clamped palette extracted from a 64x64 cover art thumbnail for the Now Playing
  * multi-color fluid backdrop, plus an optional theme-invariant [albumBackdrop] snapshot for
  * zero-mismatch Album Zoom & Album Detail handoff.
@@ -424,6 +513,14 @@ class ArtworkPaletteExtractor(
             ): Boolean = size > maxCacheEntries
         }
 
+    private val artistBackdropCacheLock = Any()
+    private val artistBackdropCache =
+        object : LinkedHashMap<String, ArtistBackdropPalette>(maxCacheEntries, 0.75f, true) {
+            override fun removeEldestEntry(
+                eldest: MutableMap.MutableEntry<String, ArtistBackdropPalette>?,
+            ): Boolean = size > maxCacheEntries
+        }
+
     fun getCached(
         coverArtId: String,
         isOledMode: Boolean = false,
@@ -438,9 +535,20 @@ class ArtworkPaletteExtractor(
             albumBackdropCache[albumBackdropCacheKey(coverArtId)]
         }
 
+    fun getCachedArtistBackdrop(artworkKey: String): ArtistBackdropPalette? =
+        synchronized(artistBackdropCacheLock) {
+            artistBackdropCache[artistBackdropCacheKey(artworkKey)]
+        }
+
     fun clearAlbumBackdropCache() {
         synchronized(albumBackdropCacheLock) {
             albumBackdropCache.clear()
+        }
+    }
+
+    fun clearArtistBackdropCache() {
+        synchronized(artistBackdropCacheLock) {
+            artistBackdropCache.clear()
         }
     }
 
@@ -450,6 +558,9 @@ class ArtworkPaletteExtractor(
         }
         synchronized(albumBackdropCacheLock) {
             albumBackdropCache.clear()
+        }
+        synchronized(artistBackdropCacheLock) {
+            artistBackdropCache.clear()
         }
     }
 
@@ -563,6 +674,59 @@ class ArtworkPaletteExtractor(
 
         synchronized(albumBackdropCacheLock) {
             albumBackdropCache[key] = computed
+        }
+        return computed
+    }
+
+    /**
+     * Extracts a theme-invariant full-bleed [ArtistBackdropPalette] from an Android [Bitmap].
+     * Reads/writes only the isolated Artist Detail LRU cache (keyed solely by `artworkKey`).
+     */
+    fun extractArtistBackdropFromBitmap(
+        artworkKey: String,
+        bitmap: Bitmap,
+    ): ArtistBackdropPalette {
+        getCachedArtistBackdrop(artworkKey)?.let { return it }
+
+        val sampled = sampleBitmapPixels(bitmap)
+            ?: return ArtistBackdropPalette.Default.copy(artworkKey = artworkKey)
+
+        return extractArtistBackdropFromPixels(
+            artworkKey = artworkKey,
+            pixels = sampled.pixels,
+            width = sampled.width,
+            height = sampled.height,
+        )
+    }
+
+    /**
+     * Pure JVM Artist Detail full-bleed backdrop extraction pipeline:
+     * weights the lower portrait band and side studio surround so the bottom portrait fade melts
+     * seamlessly into the page canvas, tames extreme chroma softly, and clamps perceptual lightness
+     * into `[18.0, 39.8]` for crisp white foreground legibility across Light / Dark / OLED modes.
+     *
+     * Strictly isolated from [nowPlayingCache] and [albumBackdropCache].
+     */
+    fun extractArtistBackdropFromPixels(
+        artworkKey: String,
+        pixels: IntArray,
+        width: Int = inferSquareDimension(pixels.size),
+        height: Int = inferHeight(pixels.size, width),
+    ): ArtistBackdropPalette {
+        val key = artistBackdropCacheKey(artworkKey)
+        synchronized(artistBackdropCacheLock) {
+            artistBackdropCache[key]?.let { return it }
+        }
+
+        val computed = computeArtistBackdropPalette(
+            artworkKey = artworkKey,
+            pixels = pixels,
+            width = width,
+            height = height,
+        )
+
+        synchronized(artistBackdropCacheLock) {
+            artistBackdropCache[key] = computed
         }
         return computed
     }
@@ -763,6 +927,165 @@ class ArtworkPaletteExtractor(
             tone = finalHct.tone.toFloat(),
             accentColorLight = accentLight,
             accentColorDark = accentDark,
+        )
+    }
+
+    /**
+     * Theme-invariant Artist Detail lower-portrait & surround-weighted solid color extractor.
+     */
+    internal fun computeArtistBackdropPalette(
+        artworkKey: String,
+        pixels: IntArray,
+        width: Int,
+        height: Int,
+    ): ArtistBackdropPalette {
+        if (pixels.isEmpty()) {
+            return ArtistBackdropPalette.Default.copy(artworkKey = artworkKey)
+        }
+
+        val effectiveW = if (width > 0 && height > 0 && width * height == pixels.size) {
+            width
+        } else {
+            inferSquareDimension(pixels.size)
+        }
+        val effectiveH = if (width > 0 && height > 0 && width * height == pixels.size) {
+            height
+        } else {
+            inferHeight(pixels.size, effectiveW)
+        }
+        val denomW = (effectiveW - 1).coerceAtLeast(1).toDouble()
+        val denomH = (effectiveH - 1).coerceAtLeast(1).toDouble()
+
+        val binWeight = HashMap<Int, Double>(256)
+        val binSumR = HashMap<Int, Double>(256)
+        val binSumG = HashMap<Int, Double>(256)
+        val binSumB = HashMap<Int, Double>(256)
+        var totalWeight = 0.0
+
+        for (idx in pixels.indices) {
+            val argb = pixels[idx]
+            val alpha = (argb ushr 24) and 0xFF
+            if (alpha < 128) continue
+
+            val x = idx % effectiveW
+            val y = (idx / effectiveW).coerceAtMost(effectiveH - 1)
+            val nx = x / denomW
+            val ny = y / denomH
+            val isSideSurround = nx <= 0.22 || nx >= 0.78
+            val spatialWeight = when {
+                ny >= 0.72 -> ARTIST_BOTTOM_SEAM_WEIGHT
+                ny >= 0.55 -> ARTIST_LOWER_BAND_WEIGHT
+                ny >= 0.15 && isSideSurround -> ARTIST_SIDE_SURROUND_WEIGHT
+                ny < 0.15 -> ARTIST_TOP_STRIP_WEIGHT
+                else -> ARTIST_CENTER_PORTRAIT_WEIGHT
+            }
+
+            val r = (argb ushr 16) and 0xFF
+            val g = (argb ushr 8) and 0xFF
+            val b = argb and 0xFF
+            val bin = ((r ushr 3) shl 10) or ((g ushr 3) shl 5) or (b ushr 3)
+            binWeight[bin] = (binWeight[bin] ?: 0.0) + spatialWeight
+            binSumR[bin] = (binSumR[bin] ?: 0.0) + r * spatialWeight
+            binSumG[bin] = (binSumG[bin] ?: 0.0) + g * spatialWeight
+            binSumB[bin] = (binSumB[bin] ?: 0.0) + b * spatialWeight
+            totalWeight += spatialWeight
+        }
+
+        if (totalWeight <= 1e-6) {
+            return ArtistBackdropPalette.Default.copy(artworkKey = artworkKey)
+        }
+
+        val topBins = binWeight.entries
+            .sortedByDescending { it.value }
+            .take(ARTIST_MAX_QUANTIZED_BINS)
+            .map { (bin, w) ->
+                val avgR = (binSumR[bin]!! / w).coerceIn(0.0, 255.0)
+                val avgG = (binSumG[bin]!! / w).coerceIn(0.0, 255.0)
+                val avgB = (binSumB[bin]!! / w).coerceIn(0.0, 255.0)
+                val lab = HctColorMath.rgbToLab(avgR, avgG, avgB)
+                MutableLabCluster(
+                    weight = w,
+                    lStar = lab.lStar,
+                    aStar = lab.aStar,
+                    bStar = lab.bStar,
+                )
+            }
+
+        val merged = ArrayList<MutableLabCluster>(topBins.size)
+        for (item in topBins) {
+            var absorbed = false
+            for (existing in merged) {
+                val dL = item.lStar - existing.lStar
+                val dA = item.aStar - existing.aStar
+                val dB = item.bStar - existing.bStar
+                val deltaE = sqrt(dL * dL + dA * dA + dB * dB)
+                if (deltaE <= ARTIST_LAB_MERGE_DELTA_E) {
+                    val newWeight = existing.weight + item.weight
+                    existing.lStar = (existing.lStar * existing.weight + item.lStar * item.weight) / newWeight
+                    existing.aStar = (existing.aStar * existing.weight + item.aStar * item.weight) / newWeight
+                    existing.bStar = (existing.bStar * existing.weight + item.bStar * item.weight) / newWeight
+                    existing.weight = newWeight
+                    absorbed = true
+                    break
+                }
+            }
+            if (!absorbed) {
+                merged.add(item)
+            }
+        }
+
+        val totalMergedWeight = merged.sumOf { it.weight }.coerceAtLeast(1e-6)
+        val winner = merged.maxByOrNull { cluster ->
+            val share = cluster.weight / totalMergedWeight
+            val chroma = sqrt(cluster.aStar * cluster.aStar + cluster.bStar * cluster.bStar)
+            val tone = cluster.lStar.coerceIn(0.0, 100.0)
+            val chromaBoost = 1.0 + 0.35 * (chroma / 24.0).coerceIn(0.0, 1.0)
+            val extremePenalty = if (
+                chroma < ARTIST_ACHROMATIC_CHROMA_THRESHOLD &&
+                (tone < 7.0 || tone > 95.0)
+            ) {
+                0.65
+            } else {
+                1.0
+            }
+            share * chromaBoost * extremePenalty
+        } ?: return ArtistBackdropPalette.Default.copy(artworkKey = artworkKey)
+
+        val rawChroma = sqrt(winner.aStar * winner.aStar + winner.bStar * winner.bStar)
+        val rawHue = HctColorMath.normalizeHue(Math.toDegrees(atan2(winner.bStar, winner.aStar)))
+        val rawTone = winner.lStar.coerceIn(0.0, 100.0)
+        val isAchromatic = rawChroma < ARTIST_ACHROMATIC_CHROMA_THRESHOLD
+
+        val refinedChroma = when {
+            isAchromatic -> rawChroma.coerceAtMost(2.5)
+            rawChroma <= ARTIST_CHROMA_KNEE -> rawChroma
+            else -> (ARTIST_CHROMA_KNEE + (rawChroma - ARTIST_CHROMA_KNEE) * 0.25)
+                .coerceAtMost(ARTIST_CHROMA_MAX)
+        }
+
+        // Map portrait lightness smoothly into a muted low-mid editorial band [18.0, 39.8] so dark
+        // portraits stay moody, sage/olive studio portraits land near L* 32..39, and bright/white
+        // portraits stay rich while guaranteeing WCAG >= 6.3:1 vs #FFFFFF (and >= 4.6:1 inside
+        // +12% translucent cards).
+        val refinedTone = when {
+            rawTone <= 18.0 -> ARTIST_TONE_MIN + (rawTone / 18.0) * 6.0
+            rawTone <= 42.0 -> 24.0 + ((rawTone - 18.0) / 24.0) * 14.5
+            else -> 38.5 + ((rawTone - 42.0) / 58.0) * (ARTIST_TONE_MAX - 38.5)
+        }.coerceIn(ARTIST_TONE_MIN, ARTIST_TONE_MAX)
+
+        val backgroundColor = HctColorMath.hctToColor(
+            hue = rawHue,
+            chroma = refinedChroma,
+            tone = refinedTone,
+        )
+        val finalHct = HctColorMath.argbToHct(backgroundColor.toArgb())
+
+        return ArtistBackdropPalette(
+            artworkKey = artworkKey,
+            backgroundColor = backgroundColor,
+            isAchromatic = isAchromatic,
+            tone = finalHct.tone.toFloat(),
+            accentColorDark = AmDarkColors.brandPrimary,
         )
     }
 
@@ -1159,6 +1482,8 @@ class ArtworkPaletteExtractor(
 
     private fun albumBackdropCacheKey(coverArtId: String): String = "album:$coverArtId"
 
+    private fun artistBackdropCacheKey(artworkKey: String): String = "artist:$artworkKey"
+
     private data class SampledPixels(
         val pixels: IntArray,
         val width: Int,
@@ -1228,6 +1553,20 @@ class ArtworkPaletteExtractor(
         const val ALBUM_SURROUND_RING_WEIGHT: Double = 5.0
         const val ALBUM_MID_RING_WEIGHT: Double = 2.0
         const val ALBUM_CENTER_SUBJECT_WEIGHT: Double = 0.35
+
+        // Artist Detail theme-invariant full-bleed portrait extractor constants
+        const val ARTIST_MAX_QUANTIZED_BINS: Int = 48
+        const val ARTIST_LAB_MERGE_DELTA_E: Double = 14.0
+        const val ARTIST_ACHROMATIC_CHROMA_THRESHOLD: Double = 5.5
+        const val ARTIST_CHROMA_KNEE: Double = 24.0
+        const val ARTIST_CHROMA_MAX: Double = 34.0
+        const val ARTIST_TONE_MIN: Double = 18.0
+        const val ARTIST_TONE_MAX: Double = 39.8
+        const val ARTIST_BOTTOM_SEAM_WEIGHT: Double = 4.5
+        const val ARTIST_LOWER_BAND_WEIGHT: Double = 3.2
+        const val ARTIST_SIDE_SURROUND_WEIGHT: Double = 2.8
+        const val ARTIST_TOP_STRIP_WEIGHT: Double = 1.0
+        const val ARTIST_CENTER_PORTRAIT_WEIGHT: Double = 0.6
 
         const val SHADOW_CHROMA_MIN: Double = 54.0
         const val SHADOW_TONE: Double = 34.0

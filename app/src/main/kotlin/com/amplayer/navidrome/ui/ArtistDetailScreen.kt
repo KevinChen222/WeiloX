@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -33,6 +34,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -43,8 +47,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -53,6 +59,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -84,7 +91,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
-import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
@@ -93,6 +100,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiAlbumGridSkeleto
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
+import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
@@ -106,6 +114,8 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
 import com.amplayer.navidrome.core.liquidglass.physics.rememberLiquidButtonState
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumSortComparators
@@ -118,6 +128,8 @@ import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
+import com.amplayer.navidrome.ui.navigation.ALBUM_BACKDROP_CROSSFADE_GATE_TIMEOUT_MS
+import com.amplayer.navidrome.ui.navigation.ALBUM_PALETTE_GATE_TIMEOUT_MS
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
@@ -128,25 +140,54 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
+import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
 import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.delay
 
 private val ARTIST_CONTENT_HORIZONTAL_PADDING = 20.dp
 private val ARTIST_HERO_PLAY_BUTTON_SIZE = 40.dp
 private val ARTIST_ALBUM_GRID_COLUMN_GAP = 12.dp
 private val ARTIST_ALBUM_GRID_ROW_GAP = 20.dp
+private const val ARTIST_HERO_ASPECT_RATIO = 0.92f
+private const val ARTIST_BACKDROP_CROSSFADE_MS = 340
+
+private class ArtistHeroBottomBlendCache {
+    private var cachedColor: Color = Color.Unspecified
+    private var cachedFadeEndY: Float = Float.NaN
+    private var cachedBrush: Brush? = null
+
+    fun obtain(color: Color, fadeEndY: Float): Brush {
+        val existing = cachedBrush
+        if (existing != null && cachedColor == color && cachedFadeEndY == fadeEndY) {
+            return existing
+        }
+        val created = MochiSmoothGradient.vertical(
+            from = color.copy(alpha = 0f),
+            to = color,
+            startY = 0f,
+            endY = fadeEndY,
+        )
+        cachedColor = color
+        cachedFadeEndY = fadeEndY
+        cachedBrush = created
+        return created
+    }
+}
 
 /**
- * Artist Detail screen calibrated to the reference layout:
- * - Full-bleed 1:1 square artist hero extending behind the status bar with bottom-left ExtraBold
- *   artist name and bottom-right 40dp red circular Play CTA.
- * - Clean Light/Dark system canvas below the hero displaying ONLY the Albums ("专辑") 2-column
- *   grid sorted newest-to-oldest by release year by default (`RELEASE_YEAR_DESC`).
- * - Floating adaptive Liquid Glass top controls (44dp `<` circle + 104×44dp `[ ☆ | ••• ]` pill)
- *   sampling the live scrollable canvas + hero layer.
+ * Full-bleed theme-invariant Artist Detail screen:
+ * - Full-bleed artist hero portrait (`0.92f` aspect ratio) extending behind the status bar and
+ *   blending seamlessly into a muted editorial solid color extracted from the artist artwork
+ *   (100% invariant across Light, Dark, and OLED theme modes).
+ * - Centered ExtraBold white artist name and circular `[ Shuffle | Play | Favorite ]` triad with
+ *   a crisp solid white Play circle and tinted knockout icon, followed by a translucent light-veil
+ *   Latest Release card and 2-column Albums grid (`RELEASE_YEAR_DESC` by default).
+ * - Floating smoked translucent Liquid Glass top controls (`44dp` `<` circle + `104×44dp`
+ *   `[ ☆ | ••• ]` capsule) and matching progressive top scrim harmonized to the artist palette.
  */
 @Composable
 fun ArtistDetailScreen(
@@ -171,14 +212,16 @@ fun ArtistDetailScreen(
         BackHandler(onBack = onBack)
     }
 
-    val colors = AmTheme.colors
     val context = LocalContext.current
     val view = LocalView.current
     val density = LocalDensity.current
     val glassTier = LocalLiquidGlassTier.current
+    val baseGlassEnv = LocalLiquidGlassEnvironment.current
     val isNavTransitioning = LocalIsNavTransitioning.current
     val albumZoomController = LocalAlbumZoomController.current
     val bottomClearance = LocalAmBottomChromePadding.current
+    val dockBackdropSignal = LocalAmDockBackdropScrollSignal.current
+    val polarityRegistry = LocalAlbumBackdropPolarityRegistry.current
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
@@ -190,12 +233,6 @@ fun ArtistDetailScreen(
         listState = listState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
         allowUpwardExpand = false,
-    )
-    val collapseState = rememberLargeTitleCollapseState(
-        listState = listState,
-        collapseStartDp = 240.dp,
-        collapseEndDp = 340.dp,
-        pinThresholdDp = 300.dp,
     )
 
     // Single live LiquidBackdrop wrapping the scrollable canvas + hero + albums so the floating
@@ -280,22 +317,128 @@ fun ArtistDetailScreen(
         }
     }
 
+    val effectiveCustomArtistImagePath = customArtistImagePath?.takeUnless { customArtistHeroFailed }
+    val artistBackdropState = rememberArtistBackdrop(
+        artistKey = artistKey,
+        customImagePath = effectiveCustomArtistImagePath,
+        serverId = heroCoverRequest?.serverId,
+        coverArtId = heroCoverRequest?.coverArtId,
+        isLoadingArtist = isLoading,
+    )
+    val artistBackdrop = artistBackdropState.palette
+    val hasExtractedBackdrop = artistBackdropState.isExtracted
+    val hasHeroArtworkSource = effectiveCustomArtistImagePath != null || heroCoverRequest != null
+
+    val polarityToken = remember { Any() }
+    val extractedBackdropColor = if (hasExtractedBackdrop) artistBackdrop.backgroundColor else null
+    SideEffect {
+        polarityRegistry?.update(
+            token = polarityToken,
+            isLight = false,
+            backgroundColor = extractedBackdropColor,
+            hasExtractedBackdrop = hasExtractedBackdrop,
+            isArtist = true,
+        )
+    }
+    DisposableEffect(polarityRegistry, polarityToken) {
+        onDispose {
+            polarityRegistry?.clear(polarityToken)
+        }
+    }
+
+    val paletteGateKey = remember { Any() }
+    val artistGateScopeKey = artist?.let { "${it.serverId.value}:${it.id}" } ?: artistKey
+    var paletteGateTimedOut by remember(artistGateScopeKey) { mutableStateOf(false) }
+    var lastBackdropColor by remember(artistGateScopeKey) { mutableStateOf(artistBackdrop.backgroundColor) }
+    var isBackdropCrossfading by remember(artistGateScopeKey) { mutableStateOf(false) }
+
+    if (artistBackdrop.backgroundColor != lastBackdropColor) {
+        lastBackdropColor = artistBackdrop.backgroundColor
+        isBackdropCrossfading = true
+    }
+
+    val awaitingColdPalette = (artist == null && isLoading) || (hasHeroArtworkSource && !hasExtractedBackdrop)
+    LaunchedEffect(artistGateScopeKey, awaitingColdPalette) {
+        if (awaitingColdPalette && !paletteGateTimedOut) {
+            delay(ALBUM_PALETTE_GATE_TIMEOUT_MS)
+            paletteGateTimedOut = true
+        }
+    }
+    LaunchedEffect(isBackdropCrossfading, artistBackdrop.backgroundColor) {
+        if (isBackdropCrossfading) {
+            delay(ALBUM_BACKDROP_CROSSFADE_GATE_TIMEOUT_MS)
+            isBackdropCrossfading = false
+        }
+    }
+
+    val holdPaletteGate = shouldHoldColdAlbumBackdropGate(
+        isZoomClosing = false,
+        hasAlbum = artist != null,
+        isLoadingAlbum = isLoading,
+        hasCoverArt = hasHeroArtworkSource,
+        hasExtractedBackdrop = hasExtractedBackdrop,
+        isBackdropCrossfading = isBackdropCrossfading,
+        paletteGateTimedOut = paletteGateTimedOut,
+    )
+    DisposableEffect(dockBackdropSignal, paletteGateKey, holdPaletteGate) {
+        dockBackdropSignal?.setSourceScrolling(paletteGateKey, holdPaletteGate)
+        onDispose {
+            dockBackdropSignal?.clearSource(paletteGateKey)
+        }
+    }
+
+    val animatedBackdropColorState = animateColorAsState(
+        targetValue = artistBackdrop.backgroundColor,
+        animationSpec = tween(
+            durationMillis = ARTIST_BACKDROP_CROSSFADE_MS,
+            easing = FastOutSlowInEasing,
+        ),
+        label = "artist_solid_backdrop_color",
+        finishedListener = {
+            isBackdropCrossfading = false
+            dockBackdropSignal?.requestSettledSample()
+        },
+    )
+
+    val artistGlassEnv = remember(baseGlassEnv) {
+        baseGlassEnv.copy(
+            isDark = true,
+            isOled = false,
+            defaultSurfaceTint = AmDarkColors.glassTintBar,
+            defaultBorderHighlight = AmDarkColors.glassBorderHighlight,
+            defaultBrandAccent = AmDarkColors.brandPrimary,
+        )
+    }
+    val artistGlassPalette = remember(artistBackdrop) {
+        artistBackdrop.toLiquidGlassPalette()
+    }
+    val artistArtworkPalette = remember(artistBackdrop) {
+        artistBackdrop.toArtworkPalette()
+    }
+
+    val primaryInk = Color.White
+    val eyebrowInk = Color.White.copy(alpha = 0.78f)
+    val secondaryInk = Color.White.copy(alpha = 0.74f)
+    val disabledInk = Color.White.copy(alpha = 0.42f)
+    val artworkBorder = Color.White.copy(alpha = 0.14f)
+    val secondaryCircleFill = Color.White.copy(alpha = 0.16f)
+    val latestReleaseFill = Color.White.copy(alpha = 0.12f)
+    val latestReleaseBorder = Color.White.copy(alpha = 0.16f)
+    val skeletonColor = Color.White.copy(alpha = 0.14f)
+    val favoriteActiveTint = AmDarkColors.brandPrimary
+    val playButtonIconTint = remember(artistBackdrop.backgroundColor) {
+        lerp(artistBackdrop.backgroundColor, Color.Black, 0.12f)
+    }
+
     val topScrimBrush = remember {
         MochiSmoothGradient.vertical(
-            from = Color.Black.copy(alpha = 0.28f),
+            from = Color.Black.copy(alpha = 0.34f),
             to = Color.Transparent,
             startY = 0f,
             endY = Float.POSITIVE_INFINITY,
         )
     }
-    val bottomBlendBrush = remember(colors.bgCanvas) {
-        MochiSmoothGradient.vertical(
-            from = Color.Transparent,
-            to = colors.bgCanvas,
-            startY = 0f,
-            endY = Float.POSITIVE_INFINITY,
-        )
-    }
+    val bottomBlendCache = remember { ArtistHeroBottomBlendCache() }
     val latestRelease = remember(defaultSortedAlbums, sortedAlbums) {
         defaultSortedAlbums.maxByOrNull { it.year ?: 0 } ?: sortedAlbums.firstOrNull()
     }
@@ -309,13 +452,19 @@ fun ArtistDetailScreen(
 
     val statusBarTopDp = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
+    CompositionLocalProvider(
+        LocalLiquidGlassEnvironment provides artistGlassEnv,
+        LocalLiquidGlassPalette provides artistGlassPalette,
+    ) {
     BoxWithConstraints(
         modifier = modifier
             .fillMaxSize()
-            .background(colors.bgCanvas)
+            .drawBehind {
+                drawRect(color = animatedBackdropColorState.value)
+            }
             .testTag("artist_detail_screen"),
     ) {
-        val heroHeightPx = with(density) { maxWidth.toPx().coerceAtLeast(1f) }
+        val heroHeightPx = with(density) { (maxWidth.toPx() / ARTIST_HERO_ASPECT_RATIO).coerceAtLeast(1f) }
         val topBarMidYPx = with(density) {
             (statusBarTopDp + DetailCornerChromeMetrics.TopBarCenterOffsetFromStatusBar).toPx()
         }
@@ -330,35 +479,40 @@ fun ArtistDetailScreen(
             }
         }
 
-        val topBarIconColor by animateColorAsState(
-            targetValue = if (isOverHero) Color.White else colors.labelPrimary,
-            animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
-            label = "artist_topbar_icon_color",
-        )
+        val topBarIconColor = primaryInk
         val topFeatherAlphaState = animateFloatAsState(
             targetValue = if (isOverHero) 0f else 1f,
             animationSpec = tween(durationMillis = DetailCornerChromeMetrics.MODE_TRANSITION_DURATION_MS),
             label = "artist_topbar_feather_alpha",
         )
+        val pinnedTitleAlphaState = animateFloatAsState(
+            targetValue = if (isOverHero) 0f else 1f,
+            animationSpec = spring(dampingRatio = 1f, stiffness = 580f),
+            label = "artist_pinned_title_alpha",
+        )
         val artistTopChromeKey = remember { AlbumZoomTopChromeKey() }
-        val isLightTopBarGlass = !isOverHero && !colors.isDark
-        val cornerGlassSpec = remember(isLightTopBarGlass, isOverHero) {
+        val cornerGlassSpec = remember(artistGlassPalette, isOverHero) {
             resolveDetailCornerGlassSpec(
-                isLightSurface = isLightTopBarGlass,
-                palette = null,
+                isLightSurface = false,
+                palette = artistGlassPalette,
                 isOverHeroArtwork = isOverHero,
             )
         }
+        val shouldFreezeBackdrop =
+            isNavTransitioning && !isBackdropCrossfading && albumZoomController?.isActive != true
 
-        // Layer A+B: Live LiquidBackdrop source wrapping the clean canvas + full-bleed hero + albums grid
+        // Layer A+B: Live LiquidBackdrop source wrapping the full-bleed extracted canvas + hero + albums grid
         CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides artistTopChromeKey) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(colors.bgCanvas)
+                .drawBehind {
+                    drawRect(color = animatedBackdropColorState.value)
+                }
                 .liquidGlassSource(
                     backdrop = activeGlassBackdrop,
                     enabled = true,
+                    freezeRecording = { shouldFreezeBackdrop },
                     onDrawOverlay = if (albumZoomController?.isActive == true) {
                         { backdropOriginInRoot ->
                             albumZoomController.drawPatchedSourceArtworkInBackdrop(
@@ -379,32 +533,32 @@ fun ArtistDetailScreen(
             ) {
                 item(key = "artist_hero") {
                     val isStarred = artist?.isStarred == true
-                    val secondaryCircleFill = if (colors.isDark) {
-                        Color.White.copy(alpha = 0.16f)
-                    } else {
-                        Color.Black.copy(alpha = 0.09f)
-                    }
-                    val secondaryCircleIconTint = if (colors.isDark) Color.White else colors.labelPrimary
-                    val primaryPlayFill = if (colors.isDark) Color.White else colors.labelPrimary
-                    val primaryPlayIconTint = if (colors.isDark) colors.bgCanvas else Color.White
 
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(0.92f),
+                            .aspectRatio(ARTIST_HERO_ASPECT_RATIO),
                     ) {
-                        // Full-bleed immersive artist photo blending smoothly into bgCanvas
+                        // Full-bleed immersive artist photo blending seamlessly into extracted page color
                         Box(
                             modifier = Modifier
                                 .fillMaxSize()
-                                .background(colors.artworkPlaceholder),
+                                .drawBehind {
+                                    drawRect(
+                                        color = lerp(
+                                            animatedBackdropColorState.value,
+                                            Color.Black,
+                                            0.22f,
+                                        ),
+                                    )
+                                },
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
                                 text = artist?.name?.take(1)?.uppercase() ?: "♪",
                                 fontSize = 84.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = colors.labelTertiary,
+                                color = Color.White.copy(alpha = 0.22f),
                             )
                             if (customArtistImageRequest != null && !customArtistHeroFailed) {
                                 AsyncImage(
@@ -424,22 +578,43 @@ fun ArtistDetailScreen(
                             }
                         }
 
-                        // Subtle top scrim for status bar & white top-bar controls legibility
+                        // Subtle top scrim for status bar & white top-bar controls legibility over bright photos
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopCenter)
                                 .fillMaxWidth()
-                                .height(112.dp)
+                                .height(116.dp)
                                 .background(topScrimBrush),
                         )
 
-                        // Multi-stop bottom gradient blending artwork seamlessly into page bgCanvas
+                        // Seamless multi-stop bottom gradient blending artwork into full-bleed backdrop
+                        // with a solid bottom lock strip so fractional DPI never creates a 1px seam.
                         Box(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .fillMaxWidth()
-                                .height(220.dp)
-                                .background(bottomBlendBrush),
+                                .height(256.dp)
+                                .drawBehind {
+                                    val targetColor = animatedBackdropColorState.value
+                                    val fadeEndY = (size.height * 0.94f).coerceAtLeast(1f)
+                                    val brush = bottomBlendCache.obtain(
+                                        color = targetColor,
+                                        fadeEndY = fadeEndY,
+                                    )
+                                    drawRect(
+                                        brush = brush,
+                                        topLeft = Offset.Zero,
+                                        size = Size(size.width, fadeEndY),
+                                    )
+                                    drawRect(
+                                        color = targetColor,
+                                        topLeft = Offset(0f, fadeEndY - 1f),
+                                        size = Size(
+                                            size.width,
+                                            (size.height - fadeEndY + 1f).coerceAtLeast(0f),
+                                        ),
+                                    )
+                                },
                         )
 
                         // Centered ExtraBold artist title + circular [ Shuffle | Play | Favorite ] triad
@@ -463,9 +638,9 @@ fun ArtistDetailScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     letterSpacing = (-0.5).sp,
                                     textAlign = TextAlign.Center,
-                                    shadow = if (colors.isDark) heroTitleShadow else null,
+                                    shadow = heroTitleShadow,
                                 ),
-                                color = colors.labelPrimary,
+                                color = primaryInk,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
                                 minFontScale = 0.85f,
@@ -475,12 +650,7 @@ fun ArtistDetailScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(18.dp),
                             ) {
-                                val secondaryGlassStyle = if (colors.isDark) {
-                                    LiquidGlassStyle.ON_ARTWORK
-                                } else {
-                                    LiquidGlassStyle.CLEAR
-                                }
-                                // Shuffle liquid glass circle button
+                                // Shuffle translucent glass circle button
                                 LiquidGlassCircleButton(
                                     onClick = {
                                         sortedAlbums.firstOrNull()?.let {
@@ -490,7 +660,7 @@ fun ArtistDetailScreen(
                                     contentDescription = "随机播放",
                                     size = 44.dp,
                                     enabled = sortedAlbums.isNotEmpty(),
-                                    style = secondaryGlassStyle,
+                                    style = LiquidGlassStyle.ON_ARTWORK,
                                     tintColor = secondaryCircleFill,
                                     backdrop = null,
                                 ) {
@@ -498,13 +668,13 @@ fun ArtistDetailScreen(
                                         painter = rememberVectorPainter(AmIcons.Shuffle),
                                         contentDescription = null,
                                         colorFilter = ColorFilter.tint(
-                                            if (sortedAlbums.isNotEmpty()) secondaryCircleIconTint else colors.labelTertiary,
+                                            if (sortedAlbums.isNotEmpty()) primaryInk else disabledInk,
                                         ),
                                         modifier = Modifier.size(18.dp),
                                     )
                                 }
 
-                                // Primary 56dp circular Play liquid glass CTA
+                                // Primary 56dp solid white Play CTA with tinted knockout triangle
                                 LiquidGlassCircleButton(
                                     onClick = {
                                         sortedAlbums.firstOrNull()?.let {
@@ -515,23 +685,22 @@ fun ArtistDetailScreen(
                                     modifier = Modifier.testTag("artist_hero_play"),
                                     size = 56.dp,
                                     enabled = sortedAlbums.isNotEmpty(),
-                                    style = if (colors.isDark) {
-                                        LiquidGlassStyle.PROMINENT_LIGHT
-                                    } else {
-                                        LiquidGlassStyle.CLEAR
-                                    },
-                                    tintColor = primaryPlayFill,
+                                    style = LiquidGlassStyle.CLEAR,
+                                    tintColor = Color.White,
+                                    faceDarkFractionProvider = { 0f },
                                     backdrop = null,
                                 ) {
                                     Image(
                                         painter = rememberVectorPainter(AmIcons.Play),
                                         contentDescription = null,
-                                        colorFilter = ColorFilter.tint(primaryPlayIconTint),
-                                        modifier = Modifier.size(22.dp),
+                                        colorFilter = ColorFilter.tint(playButtonIconTint),
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .offset(x = 1.5.dp),
                                     )
                                 }
 
-                                // Favorite star liquid glass circle button
+                                // Favorite star translucent glass circle button
                                 LiquidGlassCircleButton(
                                     onClick = {
                                         artist?.let { onToggleFavoriteArtist?.invoke(it) }
@@ -539,7 +708,7 @@ fun ArtistDetailScreen(
                                     contentDescription = if (isStarred) "取消收藏" else "收藏艺人",
                                     size = 44.dp,
                                     enabled = artist != null && onToggleFavoriteArtist != null,
-                                    style = secondaryGlassStyle,
+                                    style = LiquidGlassStyle.ON_ARTWORK,
                                     tintColor = secondaryCircleFill,
                                     backdrop = null,
                                 ) {
@@ -549,7 +718,7 @@ fun ArtistDetailScreen(
                                         ),
                                         contentDescription = null,
                                         colorFilter = ColorFilter.tint(
-                                            if (isStarred) colors.brandPrimary else secondaryCircleIconTint,
+                                            if (isStarred) favoriteActiveTint else primaryInk,
                                         ),
                                         modifier = Modifier
                                             .size(19.dp)
@@ -566,16 +735,6 @@ fun ArtistDetailScreen(
                         val releaseShape = remember { AmShapes.PreviewCard.toHardwareClipShape() }
                         val releaseSourceKey = "artist_latest_${latestRelease.id}"
                         val releaseBoundsRef = remember(releaseSourceKey) { AlbumTileBoundsRef() }
-                        val releaseFill = if (colors.isDark) {
-                            Color.White.copy(alpha = 0.08f)
-                        } else {
-                            colors.surfaceElevated
-                        }
-                        val releaseBorder = if (colors.isDark) {
-                            Color.White.copy(alpha = 0.12f)
-                        } else {
-                            colors.separatorHairline.copy(alpha = 0.55f)
-                        }
                         val openLatestReleaseTile: (Album) -> Unit = { target ->
                             val anchor = releaseBoundsRef.toAnchor(
                                 sourceKey = releaseSourceKey,
@@ -599,8 +758,8 @@ fun ArtistDetailScreen(
                                 .testTag("artist_latest_release_card")
                                 .weiloCardPressFeedback(shape = releaseShape)
                                 .clip(releaseShape)
-                                .background(releaseFill, releaseShape)
-                                .border(width = 0.6.dp, color = releaseBorder, shape = releaseShape)
+                                .background(latestReleaseFill, releaseShape)
+                                .border(width = 0.6.dp, color = latestReleaseBorder, shape = releaseShape)
                                 .amContextMenuAnchorTrigger(
                                     onTap = { openLatestReleaseTile(latestRelease) },
                                     onOpenMenu = { anchorY, anchorBounds ->
@@ -611,8 +770,8 @@ fun ArtistDetailScreen(
                                             album = latestRelease,
                                             anchorYFraction = anchorY,
                                             anchorBoundsInRoot = anchorBounds,
-                                            isDarkSurface = colors.isDark,
-                                            ambientPalette = null,
+                                            isDarkSurface = true,
+                                            ambientPalette = artistArtworkPalette,
                                             backdrop = appMenuBackdrop,
                                             previewCard = AmContextMenuAlbumPreview(
                                                 title = latestRelease.title,
@@ -655,7 +814,7 @@ fun ArtistDetailScreen(
                                 request = SubsonicCoverRequest.from(latestRelease, CoverArtTier.GRID_400),
                                 contentDescription = latestRelease.title,
                                 shape = AmArtworkRadii.DetailHeroShape,
-                                borderColor = colors.artworkBorder,
+                                borderColor = artworkBorder,
                                 modifier = Modifier
                                     .size(72.dp)
                                     .albumZoomSourceArtwork(
@@ -670,14 +829,14 @@ fun ArtistDetailScreen(
                                 Text(
                                     text = latestRelease.year?.takeIf { it > 0 }?.let { "最新发布 · $it" } ?: "最新发布",
                                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.labelSecondary,
+                                    color = eyebrowInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
                                     text = latestRelease.title,
                                     style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
-                                    color = colors.labelPrimary,
+                                    color = primaryInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -690,7 +849,7 @@ fun ArtistDetailScreen(
                                         }
                                     },
                                     style = AmTheme.typography.caption1,
-                                    color = colors.labelSecondary,
+                                    color = secondaryInk,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -699,25 +858,17 @@ fun ArtistDetailScreen(
                                 onClick = { onPlayAlbumQuick(latestRelease, AlbumQuickPlayMode.PLAY_NOW) },
                                 contentDescription = "播放最新发布",
                                 size = 36.dp,
-                                style = if (colors.isDark) {
-                                    LiquidGlassStyle.ON_ARTWORK
-                                } else {
-                                    LiquidGlassStyle.CLEAR
-                                },
-                                tintColor = if (colors.isDark) {
-                                    Color.White.copy(alpha = 0.14f)
-                                } else {
-                                    colors.brandContainer
-                                },
+                                style = LiquidGlassStyle.ON_ARTWORK,
+                                tintColor = secondaryCircleFill,
                                 backdrop = null,
                             ) {
                                 Image(
                                     painter = rememberVectorPainter(AmIcons.Play),
                                     contentDescription = null,
-                                    colorFilter = ColorFilter.tint(
-                                        if (colors.isDark) Color.White else colors.brandPrimary,
-                                    ),
-                                    modifier = Modifier.size(14.dp),
+                                    colorFilter = ColorFilter.tint(primaryInk),
+                                    modifier = Modifier
+                                        .size(14.dp)
+                                        .offset(x = 1.dp),
                                 )
                             }
                         }
@@ -733,7 +884,7 @@ fun ArtistDetailScreen(
                             lineHeight = 26.sp,
                             fontWeight = FontWeight.Bold,
                         ),
-                        color = colors.labelPrimary,
+                        color = primaryInk,
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(
@@ -754,6 +905,7 @@ fun ArtistDetailScreen(
                             columnGap = ARTIST_ALBUM_GRID_COLUMN_GAP,
                             rowGap = ARTIST_ALBUM_GRID_ROW_GAP,
                             artworkShape = AmArtworkRadii.GridCardShape,
+                            skeletonColor = skeletonColor,
                         )
                     }
                 } else if (sortedAlbums.isEmpty()) {
@@ -767,7 +919,7 @@ fun ArtistDetailScreen(
                             Text(
                                 text = "暂无专辑",
                                 style = AmTheme.typography.subhead,
-                                color = colors.labelSecondary,
+                                color = secondaryInk,
                             )
                         }
                     }
@@ -816,8 +968,8 @@ fun ArtistDetailScreen(
                                                         album = album,
                                                         anchorYFraction = anchorY,
                                                         anchorBoundsInRoot = anchorBounds,
-                                                        isDarkSurface = colors.isDark,
-                                                        ambientPalette = null,
+                                                        isDarkSurface = true,
+                                                        ambientPalette = artistArtworkPalette,
                                                         backdrop = appMenuBackdrop,
                                                         previewCard = AmContextMenuAlbumPreview(
                                                             title = album.title,
@@ -862,7 +1014,7 @@ fun ArtistDetailScreen(
                                             request = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
                                             contentDescription = album.title,
                                             shape = AmArtworkRadii.GridCardShape,
-                                            borderColor = colors.artworkBorder,
+                                            borderColor = artworkBorder,
                                             modifier = Modifier
                                                 .fillMaxWidth()
                                                 .albumZoomSourceArtwork(
@@ -879,7 +1031,7 @@ fun ArtistDetailScreen(
                                                 lineHeight = 18.sp,
                                                 fontWeight = FontWeight.SemiBold,
                                             ),
-                                            color = colors.labelPrimary,
+                                            color = primaryInk,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
                                         )
@@ -892,7 +1044,7 @@ fun ArtistDetailScreen(
                                                     fontSize = 13.sp,
                                                     lineHeight = 16.sp,
                                                 ),
-                                                color = colors.labelSecondary,
+                                                color = secondaryInk,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
                                             )
@@ -916,13 +1068,13 @@ fun ArtistDetailScreen(
                 .fillMaxWidth()
                 .albumZoomSourceTopChrome(artistTopChromeKey),
         ) {
-            // Edge-free progressive scrim when scrolled past hero
+            // Edge-free progressive scrim in the extracted artist color when scrolled past hero
             AmTopProgressiveScrim(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
                     .height(statusBarTopDp + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 18.dp),
-                baseColor = colors.bgCanvas,
+                baseColor = artistBackdrop.backgroundColor,
                 alphaProvider = { topFeatherAlphaState.value },
                 backdrop = activeGlassBackdrop,
                 enableProgressiveBlur = !isNavTransitioning || !isOverHero,
@@ -943,6 +1095,21 @@ fun ArtistDetailScreen(
                 modifier = Modifier.align(Alignment.CenterStart),
             )
 
+            MochiText(
+                text = artist?.name ?: "",
+                style = AmTheme.typography.navInlineTitle.copy(
+                    textAlign = TextAlign.Center,
+                ),
+                color = primaryInk,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                minFontScale = 0.85f,
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .fillMaxWidth(0.44f)
+                    .graphicsLayer { alpha = pinnedTitleAlphaState.value },
+            )
+
             // Right merged Liquid Glass pill: `[ ☆ | ••• ]`
             val isStarred = artist?.isStarred == true
             val starIcon = WeiloMochiIcons.star(selected = isStarred)
@@ -958,7 +1125,7 @@ fun ArtistDetailScreen(
                     canToggleFavorite = artist != null && onToggleFavoriteArtist != null,
                     isStarred = isStarred,
                     selectedSortOrder = selectedSortOrder,
-                    activeTint = colors.brandPrimary,
+                    activeTint = favoriteActiveTint,
                     canCustomizePhoto = artist != null && customArtworkController != null,
                     hasCustomPhoto = customArtistImagePath != null,
                     customPhotoLabel = customArtistPhotoLabel,
@@ -974,8 +1141,8 @@ fun ArtistDetailScreen(
                     anchorYFraction = anchorY,
                     anchorBoundsInRoot = bounds,
                     anchorId = ARTIST_DETAIL_MORE_ANCHOR_ID,
-                    isDarkSurface = colors.isDark,
-                    ambientPalette = null,
+                    isDarkSurface = true,
+                    ambientPalette = artistArtworkPalette,
                     backdrop = appMenuBackdrop,
                     onAction = { action ->
                         when (action.id) {
@@ -1015,7 +1182,7 @@ fun ArtistDetailScreen(
                     painter = rememberVectorPainter(starIcon),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(
-                        if (isStarred) colors.brandPrimary else topBarIconColor,
+                        if (isStarred) favoriteActiveTint else topBarIconColor,
                     ),
                     modifier = Modifier
                         .offset(x = (-1).dp)
@@ -1025,6 +1192,7 @@ fun ArtistDetailScreen(
             }
         }
         }
+    }
     }
 }
 

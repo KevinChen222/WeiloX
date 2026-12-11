@@ -262,6 +262,47 @@ class StarSyncManagerTest {
     }
 
     @Test
+    fun pluginServerIdPersistsStarsLocallyAndSkipsSubsonicSyncAndScrobbles() = runTest {
+        val pluginServerId = ServerId("${ServerId.PLUGIN_PREFIX}netease")
+        val persistence = FakePersistenceRepo()
+        val syncRepo = InMemorySyncMutationRepository()
+        val libraryRepo = FakeLibraryRepo()
+        val api = RecordingStarAndScrobbleApi(online = true)
+        var scheduledCount = 0
+
+        val manager = StarSyncManager(
+            persistenceRepository = persistence,
+            syncMutationRepository = syncRepo,
+            libraryRepository = libraryRepo,
+            subsonicApiClient = api,
+            syncScheduler = { scheduledCount++ },
+            isOfflineMode = { false },
+            clockMs = { 5_000L },
+        )
+
+        manager.setStarred(pluginServerId, StarTargetType.SONG, "p-song-1", isStarred = true)
+        manager.setStarred(pluginServerId, StarTargetType.ALBUM, "p-alb-1", isStarred = true)
+        manager.setStarred(pluginServerId, StarTargetType.ARTIST, "p-art-1", isStarred = true)
+
+        assertEquals(true, persistence.songStarred["p-song-1"])
+        assertEquals(true, syncRepo.albumStarredLocal["p-alb-1"])
+        assertEquals(true, syncRepo.artistStarredLocal["p-art-1"])
+        assertTrue(syncRepo.starMutations.isEmpty())
+        assertEquals(0, scheduledCount)
+        assertTrue(api.starEvents.isEmpty())
+
+        val delivery = OfflineSyncDelivery(syncRepo, api, manager)
+        val reporter = ScrobbleReporter(syncRepo, { scheduledCount++ }) { server ->
+            delivery.sendOnlinePage(server) { true }
+        }
+        reporter.submit(pluginServerId, "p-song-1", 10_000L)
+        assertEquals(OfflineSyncDelivery.Outcome.COMPLETE, delivery.drain(listOf(pluginServerId)))
+        assertTrue(syncRepo.scrobbles.isEmpty())
+        assertTrue(api.scrobbleBatches.isEmpty())
+        assertEquals(0, scheduledCount)
+    }
+
+    @Test
     fun onlineDeliveryReleasesRoomWriteLockAndDoesNotWaitForOtherServers() = runTest {
         val repo = InMemorySyncMutationRepository()
         val other = ServerId("other")

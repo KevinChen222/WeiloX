@@ -58,6 +58,7 @@ class AlbumDockBackdropCoordinatorTest {
         zoomPhase: JellyZoomPhase = JellyZoomPhase.SETTLED,
         isZoomHandingOffToNavPush: Boolean = false,
         extractedAlbumColor: Color? = null,
+        isNavArtistRoute: Boolean = false,
     ) = AlbumDockBackdropSnapshot(
         isSignedIn = isSignedIn,
         isModalOpen = isModalOpen,
@@ -70,6 +71,7 @@ class AlbumDockBackdropCoordinatorTest {
         zoomPhase = zoomPhase,
         isZoomHandingOffToNavPush = isZoomHandingOffToNavPush,
         extractedAlbumColor = extractedAlbumColor,
+        isNavArtistRoute = isNavArtistRoute,
     )
 
     @Test
@@ -706,5 +708,248 @@ class AlbumDockBackdropCoordinatorTest {
                 isDockBackdropDark = false,
             ),
         )
+    }
+
+    @Test
+    fun `ArtistDetail forward push snapshots parent and previews color, and pop restores parent`() {
+        val coordinator = AlbumDockBackdropCoordinator()
+        val sink = RecordingSink()
+        val olive = Color(0xFF4E6350)
+
+        coordinator.onStateChanged(
+            homeSnapshot(selectedTab = AmTabDestination.LIBRARY, currentEntryId = 0L),
+            sink,
+        )
+        sink.drain()
+
+        coordinator.onStateChanged(
+            homeSnapshot(
+                selectedTab = AmTabDestination.LIBRARY,
+                currentEntryId = 1L,
+                isNavArtistRoute = true,
+                isForwardNav = true,
+                extractedAlbumColor = olive,
+            ),
+            sink,
+        )
+        assertEquals(
+            listOf(
+                Event.SnapshotParent,
+                Event.PreviewSolidColor(olive),
+                Event.RequestSettledSample,
+            ),
+            sink.drain(),
+        )
+
+        coordinator.onStateChanged(
+            homeSnapshot(
+                selectedTab = AmTabDestination.LIBRARY,
+                currentEntryId = 0L,
+                isNavArtistRoute = false,
+                isForwardNav = false,
+                extractedAlbumColor = null,
+            ),
+            sink,
+        )
+        assertEquals(
+            listOf(
+                Event.RestoreParent,
+                Event.ClearParentSnapshot,
+                Event.RequestSettledSample,
+            ),
+            sink.drain(),
+        )
+    }
+
+    @Test
+    fun `ArtistDetail to zoomed AlbumDetail and dismiss previews Artist color while preserving Home snapshot`() {
+        val coordinator = AlbumDockBackdropCoordinator()
+        val sink = RecordingSink()
+        val olive = Color(0xFF4E6350)
+        val whiteAlbum = Color(0xFFFFFFFF)
+
+        coordinator.onStateChanged(homeSnapshot(currentEntryId = 0L), sink)
+        coordinator.onStateChanged(
+            homeSnapshot(
+                currentEntryId = 1L,
+                isNavArtistRoute = true,
+                isForwardNav = true,
+                extractedAlbumColor = olive,
+            ),
+            sink,
+        )
+        assertEquals(
+            listOf(
+                Event.SnapshotParent,
+                Event.PreviewSolidColor(olive),
+                Event.RequestSettledSample,
+            ),
+            sink.drain(),
+        )
+
+        // Tap album tile inside ArtistDetail -> zoomed white AlbumDetail opens
+        coordinator.onStateChanged(
+            homeSnapshot(
+                currentEntryId = 1L,
+                isNavArtistRoute = true,
+                isForwardNav = true,
+                isZoomActive = true,
+                zoomSessionId = 1L,
+                zoomPhase = JellyZoomPhase.OPENING,
+                extractedAlbumColor = whiteAlbum,
+            ),
+            sink,
+        )
+        assertEquals(
+            listOf(
+                Event.PreviewSolidColor(whiteAlbum),
+                Event.RequestSettledSample,
+            ),
+            sink.drain(),
+        )
+
+        // Dismiss zoomed album -> CLOSING immediately previews underlying ArtistDetail color
+        coordinator.onStateChanged(
+            homeSnapshot(
+                currentEntryId = 1L,
+                isNavArtistRoute = true,
+                isForwardNav = true,
+                isZoomActive = true,
+                zoomSessionId = 1L,
+                zoomPhase = JellyZoomPhase.CLOSING,
+                extractedAlbumColor = olive,
+            ),
+            sink,
+        )
+        assertEquals(listOf(Event.PreviewSolidColor(olive)), sink.drain())
+
+        // Zoom finishes closing -> no duplicate preview, just confirming sample
+        coordinator.onStateChanged(
+            homeSnapshot(
+                currentEntryId = 1L,
+                isNavArtistRoute = true,
+                isForwardNav = true,
+                isZoomActive = false,
+                zoomSessionId = 1L,
+                zoomPhase = JellyZoomPhase.SETTLED,
+                extractedAlbumColor = olive,
+            ),
+            sink,
+        )
+        assertEquals(listOf(Event.RequestSettledSample), sink.drain())
+
+        // Finally pop ArtistDetail back to Home -> original Home snapshot is still restored
+        coordinator.onStateChanged(
+            homeSnapshot(
+                currentEntryId = 0L,
+                isNavArtistRoute = false,
+                isForwardNav = false,
+                isZoomActive = false,
+                extractedAlbumColor = null,
+            ),
+            sink,
+        )
+        assertEquals(
+            listOf(
+                Event.RestoreParent,
+                Event.ClearParentSnapshot,
+                Event.RequestSettledSample,
+            ),
+            sink.drain(),
+        )
+    }
+
+    @Test
+    fun `zoomed album to ArtistDetail parallax handoff previews warm Artist color without restoring Home`() {
+        val coordinator = AlbumDockBackdropCoordinator()
+        val sink = RecordingSink()
+        val albumColor = Color(0xFF18181C)
+        val olive = Color(0xFF4E6350)
+
+        coordinator.onStateChanged(homeSnapshot(), sink)
+        coordinator.onStateChanged(
+            homeSnapshot(
+                isZoomActive = true,
+                zoomSessionId = 1L,
+                zoomPhase = JellyZoomPhase.SETTLED,
+                extractedAlbumColor = albumColor,
+            ),
+            sink,
+        )
+        sink.drain()
+
+        coordinator.onStateChanged(
+            homeSnapshot(
+                currentEntryId = 2L,
+                isNavAlbumRoute = false,
+                isNavArtistRoute = true,
+                isForwardNav = true,
+                isZoomActive = true,
+                zoomSessionId = 1L,
+                zoomPhase = JellyZoomPhase.SETTLED,
+                isZoomHandingOffToNavPush = true,
+                extractedAlbumColor = olive,
+            ),
+            sink,
+        )
+        assertEquals(
+            listOf(
+                Event.ClearParentSnapshot,
+                Event.PreviewSolidColor(olive),
+                Event.RequestSettledSample,
+            ),
+            sink.drain(),
+        )
+
+        coordinator.onStateChanged(
+            homeSnapshot(
+                currentEntryId = 2L,
+                isNavAlbumRoute = false,
+                isNavArtistRoute = true,
+                isForwardNav = true,
+                isZoomActive = false,
+                zoomSessionId = 1L,
+                zoomPhase = JellyZoomPhase.SETTLED,
+                isZoomHandingOffToNavPush = false,
+                extractedAlbumColor = olive,
+            ),
+            sink,
+        )
+        assertEquals(listOf(Event.RequestSettledSample), sink.drain())
+    }
+
+    @Test
+    fun `AlbumBackdropPolarityRegistry isolates Artist and Album entries across overlapping transitions`() {
+        val registry = AlbumBackdropPolarityRegistry()
+        val artistToken = Any()
+        val albumToken = Any()
+        val olive = Color(0xFF4E6350)
+        val white = Color(0xFFFFFFFF)
+
+        registry.update(
+            token = artistToken,
+            isLight = false,
+            backgroundColor = olive,
+            hasExtractedBackdrop = true,
+            isArtist = true,
+        )
+        registry.update(
+            token = albumToken,
+            isLight = true,
+            backgroundColor = white,
+            hasExtractedBackdrop = true,
+            isArtist = false,
+        )
+
+        assertEquals(true, registry.currentIsLightFor(isArtist = false))
+        assertEquals(white, registry.currentExtractedBackgroundColorFor(isArtist = false))
+        assertEquals(false, registry.currentIsLightFor(isArtist = true))
+        assertEquals(olive, registry.currentExtractedBackgroundColorFor(isArtist = true))
+
+        registry.clear(albumToken)
+        assertNull(registry.currentIsLightFor(isArtist = false))
+        assertNull(registry.currentExtractedBackgroundColorFor(isArtist = false))
+        assertEquals(false, registry.currentIsLightFor(isArtist = true))
+        assertEquals(olive, registry.currentExtractedBackgroundColorFor(isArtist = true))
     }
 }

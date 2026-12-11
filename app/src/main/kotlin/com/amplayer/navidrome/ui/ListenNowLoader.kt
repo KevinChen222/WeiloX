@@ -3,9 +3,11 @@ package com.amplayer.navidrome.ui
 import com.amplayer.navidrome.core.database.LibraryDirectorySection
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.AlbumListType
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
-import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.ui.plugin.toListenNowSectionsState
 import com.amplayer.navidrome.util.runCatchingCancellable
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -23,7 +25,41 @@ internal class ListenNowLoader(
     private val libraryRepository: LibraryRepository,
     private val subsonicApiClient: SubsonicApiClient,
     private val sessionCoordinator: ServerSessionCoordinator,
+    private val sourceRegistry: SourceRegistry? = null,
 ) {
+    /**
+     * Loads a plugin audio source's Home feed into existing [ListenNowSectionsState.heroItems] and
+     * [ListenNowSectionsState.customSections] without touching Room catalog tables.
+     */
+    suspend fun loadPluginSections(
+        serverId: ServerId,
+        epoch: Long,
+        updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
+        onRefreshingChanged: (Boolean) -> Unit,
+    ) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        val registry = sourceRegistry ?: return
+        onRefreshingChanged(true)
+        try {
+            val feedResult = runCatchingCancellable {
+                registry.loadHomeFeed(serverId).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+            feedResult.onSuccess { feed ->
+                val next = feed.toListenNowSectionsState()
+                updateSections { current ->
+                    if (next == current) current else next
+                }
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } finally {
+            if (sessionCoordinator.isSessionCurrent(epoch, serverId)) {
+                onRefreshingChanged(false)
+            }
+        }
+    }
+
     suspend fun loadLocalSections(
         serverId: ServerId,
         epoch: Long,

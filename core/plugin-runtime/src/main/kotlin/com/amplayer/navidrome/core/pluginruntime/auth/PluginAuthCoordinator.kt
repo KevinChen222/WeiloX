@@ -1,0 +1,408 @@
+package com.amplayer.navidrome.core.pluginruntime.auth
+
+import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
+import com.amplayer.navidrome.core.pluginruntime.adapter.bool
+import com.amplayer.navidrome.core.pluginruntime.adapter.int
+import com.amplayer.navidrome.core.pluginruntime.adapter.str
+import com.amplayer.navidrome.core.pluginruntime.adapter.strList
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
+import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
+import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
+import com.amplayer.navidrome.core.source.PluginAccountInfo
+import com.amplayer.navidrome.core.source.PluginAuthSpec
+import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginQrPollResult
+import com.amplayer.navidrome.core.source.PluginQrSession
+import com.amplayer.navidrome.core.source.PluginQrStatus
+import java.util.Locale
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+
+@Serializable
+private data class PersistedAuthStateDto(
+    val loggedIn: Boolean = false,
+    val accountId: String? = null,
+    val nickname: String? = null,
+    val avatarUrl: String? = null,
+    val vipLabel: String? = null,
+    val message: String? = null,
+    val updatedAtMs: Long = 0L,
+) {
+    fun toDomain(): PluginAuthState = PluginAuthState(
+        loggedIn = loggedIn,
+        account = if (accountId != null || nickname != null || avatarUrl != null || vipLabel != null) {
+            PluginAccountInfo(
+                id = accountId,
+                nickname = nickname,
+                avatarUrl = avatarUrl,
+                vipLabel = vipLabel,
+            )
+        } else {
+            null
+        },
+        message = message,
+        updatedAtMs = updatedAtMs,
+    )
+
+    companion object {
+        fun fromDomain(state: PluginAuthState): PersistedAuthStateDto = PersistedAuthStateDto(
+            loggedIn = state.loggedIn,
+            accountId = state.account?.id,
+            nickname = state.account?.nickname,
+            avatarUrl = state.account?.avatarUrl,
+            vipLabel = state.account?.vipLabel,
+            message = state.message,
+            updatedAtMs = state.updatedAtMs,
+        )
+    }
+}
+
+/**
+ * Generic MeiloX 3-state authentication host coordinator:
+ * 1. Encrypted `userVariables` storage synced with `env.getUserVariables()` and CookieJar.
+ * 2. Isolated WebView `webAuth` cookie ingestion -> encrypted CookieJar + synced `userVariables`.
+ * 3. QR login lifecycle (`startQrLogin` -> `pollQrLogin` -> auto-persist cookies/vars/profile).
+ */
+class PluginAuthCoordinator(
+    private val adapter: MusicFreePluginAdapter,
+    private val fileStore: PluginEncryptedFileStore,
+    private val cookieJarRegistry: PluginCookieJarRegistry,
+    private val userVariablesStore: PluginUserVariablesStore,
+    private val clockMs: () -> Long = System::currentTimeMillis,
+) {
+    private val json = Json { ignoreUnknownKeys = true }
+
+    fun loadPersistedAuthState(pluginId: String): PluginAuthState {
+        val raw = fileStore.readDecryptedText(pluginId, AUTH_STATE_FILE_NAME) ?: return PluginAuthState()
+        return runCatching {
+            json.decodeFromString(PersistedAuthStateDto.serializer(), raw).toDomain()
+        }.getOrDefault(PluginAuthState())
+    }
+
+    fun getUserVariables(pluginId: String): Map<String, String> =
+        userVariablesStore.getVariables(pluginId)
+
+    suspend fun saveUserVariables(
+        pluginId: String,
+        scriptCode: String,
+        authSpec: PluginAuthSpec,
+        values: Map<String, String>,
+    ): PluginAuthState {
+        userVariablesStore.saveVariables(pluginId, values)
+        syncManualVariablesIntoCookieJar(pluginId, authSpec, values)
+        return refreshAuthStatus(pluginId, scriptCode, authSpec)
+    }
+
+    suspend fun submitWebAuthCookies(
+        pluginId: String,
+        scriptCode: String,
+        authSpec: PluginAuthSpec,
+        cookiesByDomain: Map<String, Map<String, String>>,
+        rawCookieHeader: String? = null,
+    ): PluginAuthState {
+        val webSpec = authSpec.webAuth
+        val defaultDomains = webSpec?.cookieDomains?.toList().orEmpty()
+        val cookieJar = cookieJarRegistry.cookieJarFor(pluginId)
+        cookieJar.importCookies(
+            cookiesByDomain = cookiesByDomain,
+            rawCookieHeader = rawCookieHeader,
+            defaultDomains = defaultDomains,
+        )
+
+        val flatCookies = LinkedHashMap<String, String>()
+        cookiesByDomain.values.forEach { map -> flatCookies.putAll(map) }
+        if (!rawCookieHeader.isNullOrBlank()) {
+            flatCookies.putAll(PluginEncryptedCookieJar.parseCookieHeaderPairs(rawCookieHeader))
+        }
+        syncCapturedCookiesToUserVariables(
+            pluginId = pluginId,
+            authSpec = authSpec,
+            capturedCookies = flatCookies,
+            rawCookieHeader = rawCookieHeader,
+            domains = defaultDomains,
+        )
+
+        return refreshAuthStatus(pluginId, scriptCode, authSpec)
+    }
+
+    suspend fun startQrLogin(
+        pluginId: String,
+        scriptCode: String,
+    ): PluginQrSession {
+        val vars = userVariablesStore.getVariables(pluginId)
+        val raw = adapter.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = vars,
+            methodPath = "qrAuth.createQr",
+            args = JsonArray(emptyList()),
+        )
+        val obj = raw as? JsonObject
+            ?: throw PluginScriptException("qrAuth.createQr() returned empty result")
+        val key = obj.str("key")?.takeIf { it.isNotBlank() }
+            ?: throw PluginScriptException("qrAuth.createQr() missing 'key'")
+        val qrUrl = obj.str("qrUrl")?.takeIf { it.isNotBlank() }
+            ?: throw PluginScriptException("qrAuth.createQr() missing 'qrUrl'")
+        val expiresInSec = obj.int("expiresInSec")
+        return PluginQrSession(key = key, qrUrl = qrUrl, expiresInSec = expiresInSec)
+    }
+
+    suspend fun pollQrLogin(
+        pluginId: String,
+        scriptCode: String,
+        authSpec: PluginAuthSpec,
+        key: String,
+    ): Pair<PluginQrPollResult, PluginAuthState?> {
+        val vars = userVariablesStore.getVariables(pluginId)
+        val raw = adapter.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = vars,
+            methodPath = "qrAuth.pollQr",
+            args = buildJsonArray { add(JsonPrimitive(key)) },
+        )
+        val obj = raw as? JsonObject
+            ?: return PluginQrPollResult(status = PluginQrStatus.ERROR, message = "Empty QR poll response") to null
+
+        val status = parseQrStatus(obj.str("status"))
+        val message = obj.str("message")
+        var account = parseAccountInfo(obj["account"] as? JsonObject)
+        var updatedAuthState: PluginAuthState? = null
+
+        if (status == PluginQrStatus.AUTHORIZED) {
+            val domains = obj.strList("cookieDomains")
+                .ifEmpty { authSpec.webAuth?.cookieDomains?.toList().orEmpty() }
+            val cookiesMap = MusicFreePluginAdapter.parseStringMap(obj["cookies"] as? JsonObject)
+            val cookieHeader = obj.str("cookieHeader")
+            val returnedVars = MusicFreePluginAdapter.parseStringMap(obj["userVariables"] as? JsonObject)
+
+            if (cookiesMap.isNotEmpty() || !cookieHeader.isNullOrBlank()) {
+                val byDomain = if (domains.isNotEmpty() && cookiesMap.isNotEmpty()) {
+                    domains.associateWith { cookiesMap }
+                } else {
+                    emptyMap()
+                }
+                cookieJarRegistry.cookieJarFor(pluginId).importCookies(
+                    cookiesByDomain = byDomain,
+                    rawCookieHeader = cookieHeader,
+                    defaultDomains = domains,
+                )
+            }
+
+            if (returnedVars.isNotEmpty()) {
+                userVariablesStore.mergeVariables(pluginId, returnedVars)
+            }
+            syncCapturedCookiesToUserVariables(
+                pluginId = pluginId,
+                authSpec = authSpec,
+                capturedCookies = cookiesMap,
+                rawCookieHeader = cookieHeader,
+                domains = domains,
+            )
+
+            updatedAuthState = if (account != null) {
+                PluginAuthState(
+                    loggedIn = true,
+                    account = account,
+                    message = message,
+                    updatedAtMs = clockMs(),
+                ).also { persistAuthState(pluginId, it) }
+            } else {
+                refreshAuthStatus(pluginId, scriptCode, authSpec).let { refreshed ->
+                    val effective = if (refreshed.loggedIn) {
+                        refreshed
+                    } else {
+                        refreshed.copy(loggedIn = true, message = message ?: refreshed.message, updatedAtMs = clockMs())
+                    }
+                    account = effective.account
+                    persistAuthState(pluginId, effective)
+                    effective
+                }
+            }
+        }
+
+        return PluginQrPollResult(
+            status = status,
+            message = message,
+            account = account,
+        ) to updatedAuthState
+    }
+
+    suspend fun refreshAuthStatus(
+        pluginId: String,
+        scriptCode: String,
+        authSpec: PluginAuthSpec,
+    ): PluginAuthState {
+        val now = clockMs()
+        val vars = userVariablesStore.getVariables(pluginId)
+        val state = if (authSpec.supportsAuthStatus) {
+            val raw = runCatching {
+                adapter.callMethod(
+                    pluginId = pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars,
+                    methodPath = "getAuthStatus",
+                    args = JsonArray(emptyList()),
+                )
+            }.getOrNull() as? JsonObject
+
+            if (raw != null) {
+                PluginAuthState(
+                    loggedIn = raw.bool("loggedIn") ?: false,
+                    account = parseAccountInfo(raw["account"] as? JsonObject),
+                    message = raw.str("message"),
+                    updatedAtMs = now,
+                )
+            } else {
+                inferAuthStateFromLocalCredentials(pluginId, authSpec, vars, now)
+            }
+        } else {
+            inferAuthStateFromLocalCredentials(pluginId, authSpec, vars, now)
+        }
+
+        persistAuthState(pluginId, state)
+        return state
+    }
+
+    suspend fun logoutPlugin(
+        pluginId: String,
+        scriptCode: String,
+        authSpec: PluginAuthSpec,
+    ): PluginAuthState {
+        if (authSpec.supportsLogout) {
+            val vars = userVariablesStore.getVariables(pluginId)
+            runCatching {
+                adapter.callMethod(
+                    pluginId = pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars,
+                    methodPath = "logout",
+                    args = JsonArray(emptyList()),
+                )
+            }
+        }
+        cookieJarRegistry.clearPlugin(pluginId)
+        userVariablesStore.clearVariables(pluginId)
+        val cleared = PluginAuthState(loggedIn = false, account = null, message = null, updatedAtMs = clockMs())
+        persistAuthState(pluginId, cleared)
+        return cleared
+    }
+
+    fun clearAllAuthData(pluginId: String) {
+        cookieJarRegistry.clearPlugin(pluginId)
+        userVariablesStore.clearVariables(pluginId)
+        fileStore.deleteFile(pluginId, AUTH_STATE_FILE_NAME)
+    }
+
+    private fun syncManualVariablesIntoCookieJar(
+        pluginId: String,
+        authSpec: PluginAuthSpec,
+        values: Map<String, String>,
+    ) {
+        val webSpec = authSpec.webAuth ?: return
+        val domains = webSpec.cookieDomains.toList()
+        if (domains.isEmpty()) return
+
+        val cookieJar = cookieJarRegistry.cookieJarFor(pluginId)
+        val rawCookieHeader = webSpec.targetCookieVariable?.let { values[it] }
+            ?: values["cookie"]
+            ?: values["Cookie"]
+        val directCookies = LinkedHashMap<String, String>()
+        val targetNames = (webSpec.captureCookies + webSpec.requiredCookies).toSet()
+        for (name in targetNames) {
+            values[name]?.takeIf { it.isNotBlank() }?.let { directCookies[name] = it }
+        }
+        if (directCookies.isEmpty() && rawCookieHeader.isNullOrBlank()) return
+        cookieJar.importCookies(
+            cookiesByDomain = if (directCookies.isNotEmpty()) domains.associateWith { directCookies } else emptyMap(),
+            rawCookieHeader = rawCookieHeader,
+            defaultDomains = domains,
+        )
+    }
+
+    private fun syncCapturedCookiesToUserVariables(
+        pluginId: String,
+        authSpec: PluginAuthSpec,
+        capturedCookies: Map<String, String>,
+        rawCookieHeader: String?,
+        domains: List<String>,
+    ) {
+        val updates = LinkedHashMap<String, String>()
+        val webSpec = authSpec.webAuth
+        val declaredVarKeys = authSpec.userVariables.map { it.key }.toSet()
+        val captureSet = webSpec?.captureCookies?.toSet().orEmpty()
+
+        for ((k, v) in capturedCookies) {
+            if (v.isBlank()) continue
+            if (k in captureSet || k in declaredVarKeys) {
+                updates[k] = v
+            }
+        }
+        val targetVar = webSpec?.targetCookieVariable?.takeIf { it.isNotBlank() }
+        if (targetVar != null) {
+            val header = rawCookieHeader?.takeIf { it.isNotBlank() }
+                ?: cookieJarRegistry.cookieJarFor(pluginId).snapshotCookieHeaderForDomains(domains)
+            if (header.isNotBlank()) {
+                updates[targetVar] = header
+            }
+        }
+        if (updates.isNotEmpty()) {
+            userVariablesStore.mergeVariables(pluginId, updates)
+        }
+    }
+
+    private fun inferAuthStateFromLocalCredentials(
+        pluginId: String,
+        authSpec: PluginAuthSpec,
+        vars: Map<String, String>,
+        nowMs: Long,
+    ): PluginAuthState {
+        val jarCookies = cookieJarRegistry.cookieJarFor(pluginId).snapshotCookieMap()
+        val required = authSpec.webAuth?.requiredCookies.orEmpty()
+        val loggedIn = when {
+            required.isNotEmpty() -> required.all { key ->
+                !jarCookies[key].isNullOrBlank() || !vars[key].isNullOrBlank()
+            }
+            else -> vars.values.any { it.isNotBlank() } || jarCookies.isNotEmpty()
+        }
+        return PluginAuthState(loggedIn = loggedIn, updatedAtMs = nowMs)
+    }
+
+    private fun persistAuthState(pluginId: String, state: PluginAuthState) {
+        val serialized = json.encodeToString(
+            PersistedAuthStateDto.serializer(),
+            PersistedAuthStateDto.fromDomain(state),
+        )
+        fileStore.writeEncryptedText(pluginId, AUTH_STATE_FILE_NAME, serialized)
+    }
+
+    private fun parseAccountInfo(obj: JsonObject?): PluginAccountInfo? {
+        if (obj == null) return null
+        val id = obj.str("id")
+        val nickname = obj.str("nickname") ?: obj.str("name")
+        val avatarUrl = MusicFreePluginAdapter.normalizeHttpUrl(obj.str("avatarUrl") ?: obj.str("avatar"))
+        val vipLabel = obj.str("vipLabel")
+        if (id == null && nickname == null && avatarUrl == null && vipLabel == null) return null
+        return PluginAccountInfo(id = id, nickname = nickname, avatarUrl = avatarUrl, vipLabel = vipLabel)
+    }
+
+    private fun parseQrStatus(raw: String?): PluginQrStatus =
+        when (raw?.trim()?.uppercase(Locale.ROOT)) {
+            "WAITING" -> PluginQrStatus.WAITING
+            "SCANNED" -> PluginQrStatus.SCANNED
+            "EXPIRED" -> PluginQrStatus.EXPIRED
+            "AUTHORIZED" -> PluginQrStatus.AUTHORIZED
+            else -> PluginQrStatus.ERROR
+        }
+
+    private companion object {
+        const val AUTH_STATE_FILE_NAME = "auth_state.enc"
+    }
+}

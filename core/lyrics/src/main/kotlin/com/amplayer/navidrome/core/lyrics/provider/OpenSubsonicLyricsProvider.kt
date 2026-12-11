@@ -45,7 +45,7 @@ class OpenSubsonicLyricsProvider(
         song: Song,
         options: LyricsFetchOptions,
     ): LyricsTrack? {
-        if (song.serverId.isLocalFolderId) return null
+        if (!song.serverId.isSubsonicServerId) return null
         val structuredList = try {
             subsonicApiClient.getLyricsBySongId(serverId = song.serverId, songId = song.id)
         } catch (cancelled: CancellationException) {

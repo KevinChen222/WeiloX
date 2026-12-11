@@ -307,9 +307,12 @@ internal fun resolveSignalPathOverallStatus(
             playbackState.playbackSpeed != 1f
         )
 
-    val sourceIsLossless = mediaInfo.sourceRows.any { (label, value) ->
-        label == R.string.signal_source_quality && value.resource == R.string.signal_hi_res
-    } || mediaInfo.badgeLabel.contains("Lossless", ignoreCase = true) ||
+    val sourceIsLossless = mediaInfo.isSourceLossless ||
+        mediaInfo.isLosslessBadge ||
+        mediaInfo.sourceRows.any { (label, value) ->
+            label == R.string.signal_source_quality && value.resource == R.string.signal_hi_res
+        } || mediaInfo.badgeLabel.contains("无损") ||
+        mediaInfo.badgeLabel.contains("Lossless", ignoreCase = true) ||
         mediaInfo.badgeLabel.contains("FLAC", ignoreCase = true) ||
         mediaInfo.badgeLabel.contains("ALAC", ignoreCase = true) ||
         mediaInfo.badgeLabel.contains("DSD", ignoreCase = true) ||

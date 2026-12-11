@@ -138,6 +138,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuTriggerBloomState
 import com.amplayer.navidrome.core.model.Album
@@ -158,7 +159,9 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomHeroPreview
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumCoverSwipeDismiss
+import com.amplayer.navidrome.ui.navigation.albumPagePullToDismiss
 import com.amplayer.navidrome.ui.navigation.computeAlbumHeroShadowStrength
+import com.amplayer.navidrome.ui.navigation.isAlbumListSettledAtTop
 import com.amplayer.navidrome.ui.navigation.shouldHoldColdAlbumBackdropGate
 import com.amplayer.navidrome.ui.player.NowPlayingIcons
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -241,6 +244,7 @@ fun AlbumDetailScreen(
     val bottomClearance = LocalAmBottomChromePadding.current
     val dockBackdropSignal = LocalAmDockBackdropScrollSignal.current
     val contextMenu = LocalAmContextMenuState.current
+    val liquidMenuSession = LocalLiquidMenuDragSession.current
     val playlistActions = LocalPlaylistActions.current
     val toastController = LocalWeiloToastController.current
     val listState = rememberLazyListState()
@@ -446,6 +450,19 @@ fun AlbumDetailScreen(
     val albumOverscroll = rememberMochiOverscrollEffect()
     val isZoomPullActive = zoomController != null &&
         (zoomController.phase == JellyZoomPhase.DRAGGING || zoomController.isTransitioning)
+    val isListSettledAtTop: () -> Boolean = {
+        isAlbumListSettledAtTop(
+            firstVisibleItemIndex = listState.firstVisibleItemIndex,
+            firstVisibleItemScrollOffset = listState.firstVisibleItemScrollOffset,
+            overscrollOffsetYPx = albumOverscroll.offset.y,
+        )
+    }
+    val isPagePullDismissBlocked: () -> Boolean = {
+        showArtworkViewer ||
+            contextMenu?.isVisible == true ||
+            liquidMenuSession?.isDragging == true ||
+            liquidMenuSession?.isOverlayVisible == true
+    }
 
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides glassPalette,
@@ -473,6 +490,13 @@ fun AlbumDetailScreen(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .albumPagePullToDismiss(
+                        controller = zoomController,
+                        isAtListTop = isListSettledAtTop,
+                        isBlocked = isPagePullDismissBlocked,
+                        viewportWidthPx = { viewportWidthPx },
+                        viewportHeightPx = { viewportHeightPx },
+                    )
                     .liquidGlassSource(
                         backdrop = activeGlassBackdrop,
                         enabled = true,
@@ -545,10 +569,7 @@ fun AlbumDetailScreen(
                                     .fillMaxWidth()
                                     .albumCoverSwipeDismiss(
                                         controller = zoomController,
-                                        isAtListTop = {
-                                            listState.firstVisibleItemIndex == 0 &&
-                                                listState.firstVisibleItemScrollOffset <= 4
-                                        },
+                                        isAtListTop = isListSettledAtTop,
                                         viewportWidthPx = { viewportWidthPx },
                                         viewportHeightPx = { viewportHeightPx },
                                     ),
@@ -784,7 +805,7 @@ fun AlbumDetailScreen(
                                                     painter = rememberVectorPainter(NowPlayingIcons.Lossless),
                                                     contentDescription = null,
                                                     colorFilter = ColorFilter.tint(metaInk),
-                                                    modifier = Modifier.size(width = 15.6.dp, height = 10.dp),
+                                                    modifier = Modifier.size(width = 19.dp, height = 10.dp),
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
                                                 Text(
@@ -1953,6 +1974,7 @@ private fun AlbumDetailEmptyStatusBlock(
             WeiloMochiButton(
                 onClick = onAction,
                 style = MochiButtonStyle.Tonal,
+                yieldToScroll = true,
                 minHeight = 40.dp,
                 contentPadding = PaddingValues(horizontal = 24.dp, vertical = 10.dp),
                 colors = actionColors,
@@ -2020,6 +2042,7 @@ private fun AlbumDetailRefreshErrorBanner(
         WeiloMochiButton(
             onClick = onRetry,
             style = MochiButtonStyle.Tonal,
+            yieldToScroll = true,
             minHeight = 32.dp,
             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
             colors = retryColors,

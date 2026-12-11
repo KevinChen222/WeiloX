@@ -20,7 +20,7 @@ internal class ScrobbleReporter(
     private val recentlyAccepted = LinkedHashSet<Event>()
 
     override suspend fun submit(serverId: ServerId, songId: String, playedAtEpochMs: Long) {
-        if (serverId.isLocalFolderId) return
+        if (!serverId.isSubsonicServerId) return
         require(songId.isNotBlank())
         val event = Event(serverId, songId, playedAtEpochMs)
         var retryDelayMs = 1_000L

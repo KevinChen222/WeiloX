@@ -303,7 +303,7 @@ fun PlaylistCoverArtwork(
 ) {
     val customPath = LocalCustomArtworkState.current.playlistCoverPath(playlist.serverId, playlist.id)
     val fallbackRequest = remember(playlist.serverId, playlist.coverArtId, tier) {
-        playlist.coverArtId?.let { SubsonicCoverRequest(playlist.serverId, it, tier) }
+        SubsonicCoverRequest.from(playlist, tier)
     }
     CustomOverrideArtwork(
         customFilePath = customPath,

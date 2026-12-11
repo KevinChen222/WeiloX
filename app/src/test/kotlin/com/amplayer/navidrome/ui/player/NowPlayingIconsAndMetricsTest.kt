@@ -20,12 +20,15 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackAudioDecoderMode
 import com.amplayer.navidrome.core.playback.PlaybackAudioInput
+import com.amplayer.navidrome.core.playback.PlaybackAudioOutput
 import com.amplayer.navidrome.core.playback.PlaybackAudioTelemetry
+import com.amplayer.navidrome.core.playback.PlaybackPcmEncoding
 import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProfile
 import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -100,15 +103,16 @@ class NowPlayingIconsAndMetricsTest {
             NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE.value * 1.4142136f <= NOW_PLAYING_TRANSPORT_BUTTON_SIZE.value,
         )
 
-        // Lossless calligraphic triple-wave emblem (delegated single source of truth from AmIcons)
+        // Unified Lossless triple-wave emblem (delegated single source of truth from AmIcons)
         assertSame(AmIcons.LosslessBadge, NowPlayingIcons.Lossless)
-        assertEquals(14f, NowPlayingIcons.Lossless.viewportWidth, 1e-4f)
-        assertEquals(9f, NowPlayingIcons.Lossless.viewportHeight, 1e-4f)
+        assertEquals(150f, NowPlayingIcons.Lossless.viewportWidth, 1e-4f)
+        assertEquals(79f, NowPlayingIcons.Lossless.viewportHeight, 1e-4f)
         val losslessPath = collectPaths(NowPlayingIcons.Lossless.root).single()
         assertEquals(PathFillType.EvenOdd, losslessPath.pathFillType)
         assertNotNull(losslessPath.fill)
         assertNull(losslessPath.stroke)
-        assertTrue(losslessPath.pathData.size >= 90)
+        assertEquals(3, losslessPath.pathData.count { it is androidx.compose.ui.graphics.vector.PathNode.Close })
+        assertTrue(losslessPath.pathData.size >= 70)
 
         // Full horizontal Dolby Atmos wordmark SVG (`DD Dolby Atmos`, 110.76 × 15.643 aspect)
         assertEquals(110.76f, NowPlayingIcons.DolbyAtmosWordmark.viewportWidth, 1e-3f)
@@ -173,7 +177,7 @@ class NowPlayingIconsAndMetricsTest {
     }
 
     @Test
-    fun `cold start paused lossless and hi-res lossless tracks resolve waveform badges without telemetry`() {
+    fun `default quality-label mode resolves lossless hi-res dolby lossy transcode and live telemetry fallback`() {
         val srv = ServerId("srv")
         val flacCd = Song(
             id = "flac-cd",
@@ -187,15 +191,116 @@ class NowPlayingIconsAndMetricsTest {
             bitRateKbps = 920,
         )
         val flacCdInfo = playerMediaInfo(flacCd, track = null, sourceInput = null, telemetry = null)
+        assertEquals("无损", flacCdInfo.badgeLabel)
+        assertTrue(flacCdInfo.isLosslessBadge)
+        assertTrue(flacCdInfo.isSourceLossless)
+        assertFalse(flacCdInfo.isAtmos)
+
+        // 24/48 stays Lossless (sample rate < 88.2 kHz, bit-depth independent)
+        val flac24_48 = playerMediaInfo(flacCd.copy(bitDepth = 24, samplingRateHz = 48_000), null, null, null)
+        assertEquals("无损", flac24_48.badgeLabel)
+        assertTrue(flac24_48.isLosslessBadge)
+
+        // 16/88.2 and 16/96 resolve Hi-Res Lossless (bit-depth independent)
+        val flac16_88 = playerMediaInfo(flacCd.copy(bitDepth = 16, samplingRateHz = 88_200), null, null, null)
+        assertEquals("高解析度无损", flac16_88.badgeLabel)
+        assertTrue(flac16_88.isLosslessBadge)
+
+        // Missing sampleRate on FLAC falls back to Lossless, and upgrades to Hi-Res via live decodedPcm telemetry
+        val flacNoRate = flacCd.copy(samplingRateHz = null, bitDepth = null)
+        assertEquals("无损", playerMediaInfo(flacNoRate, null, null, null).badgeLabel)
+        val liveHiResTelemetry = PlaybackAudioTelemetry(
+            queueItemId = "q-live",
+            input = PlaybackAudioInput(mimeType = "audio/flac"),
+            decodedPcm = PlaybackAudioOutput(sampleRateHz = 96_000, channelCount = 2, pcmEncoding = PlaybackPcmEncoding.PCM_24_BIT),
+            decoderMode = PlaybackAudioDecoderMode.FFMPEG,
+            isSourceOriginal = true,
+        )
+        val liveUpgraded = playerMediaInfo(flacNoRate, null, liveHiResTelemetry.input, liveHiResTelemetry)
+        assertEquals("高解析度无损", liveUpgraded.badgeLabel)
+        assertTrue(liveUpgraded.isLosslessBadge)
+
+        // Sub-44.1 kHz lossless does not claim Lossless; displays Codec + Bitrate
+        val wav32 = Song(id = "wav-32", serverId = srv, title = "Low", displayArtist = "A", suffix = "wav", samplingRateHz = 32_000, bitRateKbps = 512)
+        val wav32Info = playerMediaInfo(wav32, null, null, null)
+        assertEquals("WAV 512kbps", wav32Info.badgeLabel)
+        assertFalse(wav32Info.isLosslessBadge)
+
+        // DSD resolves Hi-Res Lossless even without explicit sampleRate
+        val dsd = Song(id = "dsd", serverId = srv, title = "DSD", displayArtist = "A", suffix = "dsf")
+        val dsdInfo = playerMediaInfo(dsd, null, null, null)
+        assertEquals("高解析度无损", dsdInfo.badgeLabel)
+        assertTrue(dsdInfo.isLosslessBadge)
+
+        // Probed ALAC inside .m4a resolves Lossless / Hi-Res Lossless; probed AAC overrides inflated file bitrate 258 -> 256
+        val m4a = Song(id = "m4a", serverId = srv, title = "M4A", displayArtist = "A", suffix = "m4a", contentType = "audio/mp4", bitRateKbps = 258)
+        assertEquals("M4A 258kbps", playerMediaInfo(m4a, null, null, null).badgeLabel)
+        val probedAlac = playerMediaInfo(m4a, AudioTrackInfo(codec = AudioCodec.ALAC, bitDepth = 16, sampleRateHz = 96_000), null, null)
+        assertEquals("高解析度无损", probedAlac.badgeLabel)
+        assertTrue(probedAlac.isLosslessBadge)
+        val probedAac = playerMediaInfo(m4a, AudioTrackInfo(codec = AudioCodec.AAC, averageBitrateBps = 256_000L, sampleRateHz = 44_100), null, null)
+        assertEquals("AAC 256kbps", probedAac.badgeLabel)
+        assertFalse(probedAac.isLosslessBadge)
+
+        // Lossy without bitrate shows codec name cleanly; empty metadata falls back to Audio
+        val aacNoBitrate = Song(id = "aac-nr", serverId = srv, title = "T", displayArtist = "A", suffix = "aac")
+        assertEquals("AAC", playerMediaInfo(aacNoBitrate, null, null, null).badgeLabel)
+        val emptyMeta = Song(id = "empty", serverId = srv, title = "T", displayArtist = "A")
+        assertEquals(DEFAULT_QUALITY_BADGE_LABEL, playerMediaInfo(emptyMeta, null, null, null).badgeLabel)
+
+        // Dolby Atmos uses borderless wordmark mode (isAtmos = true, isLosslessBadge = false)
+        val atmos = m4a.copy(id = "atmos", suffix = "eac3joc", contentType = "audio/eac3-joc")
+        val atmosInfo = playerMediaInfo(atmos, null, null, null)
+        assertTrue(atmosInfo.isAtmos)
+        assertFalse(atmosInfo.isLosslessBadge)
+        assertEquals(DOLBY_ATMOS_BADGE_LABEL, atmosInfo.badgeLabel)
+
+        // Active transcoding (cold-start DataSaver & live Opus 160kbps) renders Codec + Bitrate and clears Lossless
+        val txPaused = playerMediaInfo(flacCd, null, null, null, activeTranscodeProfile = TranscodeProfile.DataSaver)
+        assertEquals("Opus 96kbps", txPaused.badgeLabel)
+        assertFalse(txPaused.isLosslessBadge)
+        val txLive = playerMediaInfo(
+            song = flacCd,
+            track = null,
+            sourceInput = null,
+            telemetry = PlaybackAudioTelemetry(
+                queueItemId = "q-tx",
+                input = PlaybackAudioInput(mimeType = "audio/opus", bitrateBps = 160_000),
+                decoderMode = PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE,
+                isSourceOriginal = false,
+            ),
+            activeTranscodeProfile = TranscodeProfile(AudioFormat.OPUS, 160),
+        )
+        assertEquals("Opus 160kbps", txLive.badgeLabel)
+        assertFalse(txLive.isLosslessBadge)
+    }
+
+    @Test
+    fun `codec-format mode resolves lossless and hi-res lossless tracks to English codec names without telemetry`() {
+        val srv = ServerId("srv")
+        val flacCd = Song(
+            id = "flac-cd",
+            serverId = srv,
+            title = "反方向的钟",
+            displayArtist = "周杰伦",
+            suffix = "flac",
+            contentType = "audio/flac",
+            bitDepth = 16,
+            samplingRateHz = 44_100,
+            bitRateKbps = 920,
+        )
+        val flacCdInfo = playerMediaInfo(flacCd, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("FLAC", flacCdInfo.badgeLabel)
         assertFalse(flacCdInfo.isAtmos)
+        assertFalse(flacCdInfo.isLosslessBadge)
+        assertTrue(flacCdInfo.isSourceLossless)
         assertNotEquals("技术详情", flacCdInfo.badgeLabel)
         assertEquals(R.string.signal_waiting, flacCdInfo.decoderRows.toMap()[R.string.signal_decoder_state]?.resource)
         assertEquals(R.string.signal_original, flacCdInfo.decoderRows.toMap()[R.string.signal_planned_input]?.resource)
         assertEquals("920 kb/s", flacCdInfo.sourceRows.toMap()[R.string.signal_reference_rate]?.literal)
 
         val flacHiRes = flacCd.copy(id = "flac-hires", bitDepth = 24, samplingRateHz = 96_000)
-        val flacHiResInfo = playerMediaInfo(flacHiRes, track = null, sourceInput = null, telemetry = null)
+        val flacHiResInfo = playerMediaInfo(flacHiRes, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("FLAC", flacHiResInfo.badgeLabel)
         assertFalse(flacHiResInfo.isAtmos)
 
@@ -209,7 +314,7 @@ class NowPlayingIconsAndMetricsTest {
             bitDepth = 16,
             samplingRateHz = 44_100,
         )
-        val alacInfo = playerMediaInfo(alacExplicit, track = null, sourceInput = null, telemetry = null)
+        val alacInfo = playerMediaInfo(alacExplicit, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("ALAC", alacInfo.badgeLabel)
         assertFalse(alacInfo.isAtmos)
 
@@ -226,7 +331,7 @@ class NowPlayingIconsAndMetricsTest {
             samplingRateHz = 96_000,
             bitRateKbps = 2400,
         )
-        val unprobedM4aInfo = playerMediaInfo(unprobedM4aWithDepth, track = null, sourceInput = null, telemetry = null)
+        val unprobedM4aInfo = playerMediaInfo(unprobedM4aWithDepth, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("M4A", unprobedM4aInfo.badgeLabel)
         assertEquals(R.string.signal_waiting, unprobedM4aInfo.sourceRows.toMap()[R.string.signal_codec]?.resource)
 
@@ -235,6 +340,7 @@ class NowPlayingIconsAndMetricsTest {
             track = AudioTrackInfo(codec = AudioCodec.ALAC, bitDepth = 24, sampleRateHz = 96_000),
             sourceInput = null,
             telemetry = null,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("ALAC", probedAlacM4aInfo.badgeLabel)
         assertEquals("ALAC", probedAlacM4aInfo.sourceRows.toMap()[R.string.signal_codec]?.literal)
@@ -249,12 +355,12 @@ class NowPlayingIconsAndMetricsTest {
             bitDepth = 16,
             samplingRateHz = 44_100,
         )
-        val wavCdInfo = playerMediaInfo(wavCd, track = null, sourceInput = null, telemetry = null)
+        val wavCdInfo = playerMediaInfo(wavCd, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("WAV", wavCdInfo.badgeLabel)
         assertEquals("PCM (WAV)", wavCdInfo.sourceRows.toMap()[R.string.signal_codec]?.literal)
 
         val wavHiRes = wavCd.copy(id = "wav-hires", bitDepth = 24, samplingRateHz = 192_000)
-        val wavHiResInfo = playerMediaInfo(wavHiRes, track = null, sourceInput = null, telemetry = null)
+        val wavHiResInfo = playerMediaInfo(wavHiRes, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("WAV", wavHiResInfo.badgeLabel)
 
         val dsd = Song(
@@ -265,12 +371,12 @@ class NowPlayingIconsAndMetricsTest {
             suffix = "dsf",
             samplingRateHz = 2_822_400,
         )
-        val dsdInfo = playerMediaInfo(dsd, track = null, sourceInput = null, telemetry = null)
+        val dsdInfo = playerMediaInfo(dsd, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("DSD", dsdInfo.badgeLabel)
     }
 
     @Test
-    fun `cold start paused m4a atmos lossy transcode and missing metadata show english codec names or dolby atmos`() {
+    fun `codec-format mode m4a atmos lossy transcode and missing metadata show english codec names or dolby atmos`() {
         val srv = ServerId("srv")
         val m4aNoDepth = Song(
             id = "1",
@@ -281,7 +387,7 @@ class NowPlayingIconsAndMetricsTest {
             contentType = "audio/mp4",
             bitRateKbps = 890,
         )
-        val noInput = playerMediaInfo(m4aNoDepth, track = null, sourceInput = null, telemetry = null)
+        val noInput = playerMediaInfo(m4aNoDepth, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("M4A", noInput.badgeLabel)
         assertFalse(noInput.isAtmos)
         assertNotEquals("技术详情", noInput.badgeLabel)
@@ -300,6 +406,7 @@ class NowPlayingIconsAndMetricsTest {
                 decoderMode = PlaybackAudioDecoderMode.MEDIA_CODEC_SOFTWARE,
                 isSourceOriginal = true,
             ),
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("ALAC", alacCd.badgeLabel)
         assertFalse(alacCd.isAtmos)
@@ -309,13 +416,14 @@ class NowPlayingIconsAndMetricsTest {
             track = AudioTrackInfo(codec = AudioCodec.AAC, profile = AudioTrackProfile.AAC_LC),
             sourceInput = null,
             telemetry = null,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("AAC", aacProbed.badgeLabel)
         assertFalse(aacProbed.isAtmos)
 
         // Dolby Atmos from MIME even without telemetry/probe, plus all 3 probed profiles (bold Dolby + light Atmos)
         val atmosByMime = m4aNoDepth.copy(id = "atmos-mime", contentType = "audio/eac3-joc")
-        val atmosMimeInfo = playerMediaInfo(atmosByMime, track = null, sourceInput = null, telemetry = null)
+        val atmosMimeInfo = playerMediaInfo(atmosByMime, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertTrue(atmosMimeInfo.isAtmos)
         assertEquals(DOLBY_ATMOS_BADGE_LABEL, atmosMimeInfo.badgeLabel)
         val atmosAnnotated = buildQualityBadgeLabel(atmosMimeInfo)
@@ -330,7 +438,7 @@ class NowPlayingIconsAndMetricsTest {
                 profile = profile,
                 averageBitrateBps = 640_000,
             )
-            val info = playerMediaInfo(m4aNoDepth, track = track, sourceInput = null, telemetry = null)
+            val info = playerMediaInfo(m4aNoDepth, track = track, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
             assertTrue(info.isAtmos)
             assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
             assertEquals("640 kb/s", info.sourceRows.toMap()[R.string.signal_bitrate]?.literal)
@@ -359,6 +467,7 @@ class NowPlayingIconsAndMetricsTest {
                     decoderMode = PlaybackAudioDecoderMode.MEDIA_CODEC_HARDWARE,
                     isSourceOriginal = true,
                 ),
+                badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
             )
             assertTrue("Expected Dolby Atmos for $codecMime / $codecId", info.isAtmos)
             assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
@@ -367,7 +476,7 @@ class NowPlayingIconsAndMetricsTest {
         // Suffix/contentType variants for eac3joc / ac4ims / ac4ajoc without probe or telemetry
         for (variant in listOf("eac3joc", "ac4ims", "ac4ajoc", "eac3-joc", "ec-3 joc", "ac-4 ims", "ac-4 ajoc", "eac3_joc")) {
             val atmosBySuffix = m4aNoDepth.copy(id = "atmos-$variant", suffix = variant, contentType = null)
-            val info = playerMediaInfo(atmosBySuffix, track = null, sourceInput = null, telemetry = null)
+            val info = playerMediaInfo(atmosBySuffix, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
             assertTrue("Expected Dolby Atmos for suffix '$variant'", info.isAtmos)
             assertEquals(DOLBY_ATMOS_BADGE_LABEL, info.badgeLabel)
         }
@@ -393,6 +502,7 @@ class NowPlayingIconsAndMetricsTest {
             ),
             sourceInput = null,
             telemetry = null,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("AAC", probedAac256.badgeLabel)
         assertEquals("256 kb/s", probedAac256.sourceRows.toMap()[R.string.signal_bitrate]?.literal)
@@ -404,6 +514,7 @@ class NowPlayingIconsAndMetricsTest {
             track = null,
             sourceInput = null,
             telemetry = null,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("MP3", mp3Info.badgeLabel)
 
@@ -412,6 +523,7 @@ class NowPlayingIconsAndMetricsTest {
             track = null,
             sourceInput = null,
             telemetry = null,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("AAC", aacInfo.badgeLabel)
 
@@ -420,6 +532,7 @@ class NowPlayingIconsAndMetricsTest {
             track = null,
             sourceInput = null,
             telemetry = null,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("Vorbis", oggInfo.badgeLabel)
 
@@ -439,6 +552,7 @@ class NowPlayingIconsAndMetricsTest {
             sourceInput = null,
             telemetry = null,
             activeTranscodeProfile = TranscodeProfile.DataSaver,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("Opus", transcodedPaused.badgeLabel)
         val target = transcodedPaused.decoderRows.toMap()[R.string.signal_planned_input]
@@ -452,6 +566,7 @@ class NowPlayingIconsAndMetricsTest {
             sourceInput = null,
             telemetry = null,
             activeTranscodeProfile = TranscodeProfile.DataSaver,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("FLAC", localPaused.badgeLabel)
         assertEquals(R.string.signal_local, localPaused.decoderRows.toMap()[R.string.signal_planned_input]?.resource)
@@ -467,6 +582,7 @@ class NowPlayingIconsAndMetricsTest {
                 isSourceOriginal = true,
             ),
             activeTranscodeProfile = TranscodeProfile.DataSaver,
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("FLAC", downloadedOriginalPlaying.badgeLabel)
 
@@ -481,6 +597,7 @@ class NowPlayingIconsAndMetricsTest {
                 isSourceOriginal = false,
             ),
             activeTranscodeProfile = TranscodeProfile(AudioFormat.OPUS, 160),
+            badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
         )
         assertEquals("Opus", liveTranscodedPlaying.badgeLabel)
 
@@ -492,12 +609,12 @@ class NowPlayingIconsAndMetricsTest {
             displayArtist = "Artist",
             path = LocalCuePlaybackPath("file:///music/disc.flac", 0L, 180_000L).encode(),
         )
-        val cueInfo = playerMediaInfo(cueFlac, track = null, sourceInput = null, telemetry = null)
+        val cueInfo = playerMediaInfo(cueFlac, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals("FLAC", cueInfo.badgeLabel)
 
         // Extreme missing metadata fallbacks: English "Audio", never blank and never "技术详情"
         val emptyMeta = Song(id = "empty", serverId = srv, title = "Track", displayArtist = "Artist")
-        val emptyMetaInfo = playerMediaInfo(emptyMeta, track = null, sourceInput = null, telemetry = null)
+        val emptyMetaInfo = playerMediaInfo(emptyMeta, track = null, sourceInput = null, telemetry = null, badgeMode = NowPlayingBadgeMode.CODEC_FORMAT)
         assertEquals(DEFAULT_QUALITY_BADGE_LABEL, emptyMetaInfo.badgeLabel)
         assertNotEquals("技术详情", emptyMetaInfo.badgeLabel)
         assertEquals(DEFAULT_QUALITY_BADGE_LABEL, buildQualityBadgeLabel(emptyMetaInfo).text)

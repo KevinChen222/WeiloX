@@ -48,6 +48,7 @@ import com.amplayer.navidrome.core.playback.cache.NextTrackPreloadContext
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
+import com.amplayer.navidrome.core.playback.cache.toPluginQualityTier
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadeTransition
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
 import com.amplayer.navidrome.core.playback.download.StreamCacheController
@@ -143,6 +144,7 @@ internal class PlaybackEngine(
     private val isOplusNativeLyricsPlatform: Boolean = OplusNativeLyricsSupport.isSupported,
     recommendationStore: RecommendationListenStore? = null,
     private val nextTrackPreloader: NextTrackStreamPreloader? = null,
+    private val onSourceSwitched: ((previousServerId: ServerId?) -> Unit)? = null,
 ) {
     private data class QueueRestoreRequest(
         val serverId: ServerId,
@@ -578,9 +580,13 @@ internal class PlaybackEngine(
                     sessionGeneration++
                     cancelPendingRestore()
                     cancelAutoplayFetch()
+                    onSourceSwitched?.invoke(previous)
                 }
                 if (previous != null && serverChanged) {
-                    if (queueManager.currentSnapshot.currentItem?.song?.serverId != nextServerId) {
+                    val snapshot = queueManager.currentSnapshot
+                    val queueServerId = snapshot.currentItem?.song?.serverId
+                        ?: snapshot.items.firstOrNull()?.song?.serverId
+                    if (queueServerId != nextServerId || snapshot.items.any { it.song.serverId != nextServerId }) {
                         stopAndClearQueueOnMain()
                     }
                 }
@@ -1628,7 +1634,7 @@ internal class PlaybackEngine(
         val exo = player ?: return
         val seed = snapshot.currentItem
         if (seed?.queueItemId != autoplaySeedItemId) cancelAutoplayFetch()
-        if (seed == null || currentSettings.offlineMode || seed.song.serverId.isLocalFolderId ||
+        if (seed == null || currentSettings.offlineMode || !seed.song.serverId.isSubsonicServerId ||
             !autoplayRadioController.shouldFetchMore(snapshot)
         ) {
             cancelAutoplayFetch()
@@ -2122,6 +2128,7 @@ internal class PlaybackEngine(
                 isOfflineMode = currentSettings.offlineMode,
                 hasNetwork = hasNetwork,
                 isStreamCacheEnabled = currentSettings.cacheSizeLimitMb > 0 && streamCacheController.isStreamCacheEnabled,
+                qualityTier = nextSong?.takeIf { it.serverId.isPluginId }?.let { profile.toPluginQualityTier() },
             ),
         )
     }

@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.subsonic.DuplicateServerUrlsException
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerRepository
@@ -48,6 +49,8 @@ import kotlinx.serialization.json.intOrNull
  *   route selection mode (`routeMode`, `preferredEndpointId`), plus Other Cache quota & refresh preset.
  * - v4: Per-server local listening behavior profile (90-day recommendation events + all permanent
  *   `DISLIKE` records) mapped by both `serverId` and canonical server key for cross-device restore.
+ * - v5: Secret-free installed plugin metadata manifest (`pluginId`, `name`, `srcUrl`, `version`,
+ *   `enabled`, `attachedEnhancerId`, `kind`) — NEVER includes cookies, tokens, or `userVariables`.
  */
 @Serializable
 data class AmPlayerBackupPayload(
@@ -70,12 +73,14 @@ data class AmPlayerBackupPayload(
     val servers: List<BackupServerProfile> = emptyList(),
     val directBypass: Boolean? = null,
     val listeningProfiles: List<BackupListeningProfile> = emptyList(),
+    val plugins: List<PluginBackupEntry> = emptyList(),
 ) {
     companion object {
         const val LEGACY_V1_SCHEMA_VERSION = 1
         const val V2_SCHEMA_VERSION = 2
         const val V3_SCHEMA_VERSION = 3
-        const val CURRENT_SCHEMA_VERSION = 4
+        const val V4_SCHEMA_VERSION = 4
+        const val CURRENT_SCHEMA_VERSION = 5
     }
 }
 
@@ -257,6 +262,10 @@ object BackupManager {
         val primaryOnlyServers = mutableListOf<BackupServerProfile>()
 
         for (profile in v3Payload.servers) {
+            if (profile.kindName == ServerKind.PLUGIN.name) {
+                // Legacy v2 backups have no concept of plugin sources.
+                continue
+            }
             if (profile.kindName == ServerKind.LOCAL_FOLDER.name) {
                 val localV2 = profile.copy(
                     endpoints = emptyList(),
@@ -283,12 +292,20 @@ object BackupManager {
             }
         }
 
+        if (losslessServers.isNotEmpty() && losslessServers.none { it.isActive }) {
+            losslessServers[0] = losslessServers[0].copy(isActive = true)
+        }
+        if (primaryOnlyServers.isNotEmpty() && primaryOnlyServers.none { it.isActive }) {
+            primaryOnlyServers[0] = primaryOnlyServers[0].copy(isActive = true)
+        }
+
         val baseV2 = v3Payload.copy(
             schemaVersion = AmPlayerBackupPayload.V2_SCHEMA_VERSION,
             otherCacheLimitMb = null,
             cacheRefreshPresetName = null,
             imageCacheLimitMb = null,
             listeningProfiles = emptyList(),
+            plugins = emptyList(),
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -331,6 +348,7 @@ object BackupManager {
         val cacheRefreshPreset = payload.cacheRefreshPresetName?.let(::decodeBackupCacheRefreshPreset)
         val serverEntries = validatedEntries(payload)
         val listeningProfiles = validatedListeningProfiles(payload)
+        val plugins = validatedPlugins(payload)
         return ValidatedBackupRestorePlan(
             schemaVersion = payload.schemaVersion,
             themeMode = themeMode,
@@ -349,6 +367,7 @@ object BackupManager {
             cacheRefreshPreset = cacheRefreshPreset,
             serverEntries = serverEntries,
             listeningProfiles = listeningProfiles,
+            plugins = plugins,
         )
     }
 
@@ -374,7 +393,7 @@ object BackupManager {
     }
 
     private fun validatedListeningProfiles(payload: AmPlayerBackupPayload): List<ValidatedListeningProfile> {
-        if (payload.schemaVersion < AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION || payload.listeningProfiles.isEmpty()) {
+        if (payload.schemaVersion < AmPlayerBackupPayload.V4_SCHEMA_VERSION || payload.listeningProfiles.isEmpty()) {
             return emptyList()
         }
         return payload.listeningProfiles.mapNotNull { profile ->
@@ -409,6 +428,34 @@ object BackupManager {
         }
     }
 
+    private fun validatedPlugins(payload: AmPlayerBackupPayload): List<PluginBackupEntry> {
+        if (payload.schemaVersion < AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION || payload.plugins.isEmpty()) {
+            return emptyList()
+        }
+        val seenIds = HashSet<String>(payload.plugins.size)
+        return payload.plugins.map { entry ->
+            val cleanId = entry.pluginId.trim()
+            require(cleanId.isNotEmpty()) { "Backup plugin entry pluginId must not be blank" }
+            require(seenIds.add(cleanId)) { "Backup contains duplicate plugin IDs" }
+            val cleanSrcUrl = entry.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanSrcUrl != null) {
+                val lower = cleanSrcUrl.lowercase(Locale.ROOT)
+                require(lower.startsWith("https://") || lower.startsWith("http://")) {
+                    "Backup plugin srcUrl must use http:// or https://"
+                }
+            }
+            PluginBackupEntry(
+                pluginId = cleanId,
+                name = entry.name.trim(),
+                srcUrl = cleanSrcUrl,
+                version = entry.version?.trim()?.takeIf { it.isNotEmpty() },
+                enabled = entry.enabled,
+                attachedEnhancerId = entry.attachedEnhancerId?.trim()?.takeIf { it.isNotEmpty() },
+                kind = entry.kind,
+            )
+        }
+    }
+
     /**
      * Computes a canonical cross-device server key `(normalizedUrl|lowercaseUsername)` for remote
      * servers so listening profiles re-bind cleanly even if server UUIDs differ across devices.
@@ -418,7 +465,7 @@ object BackupManager {
         primaryUrl: String,
         username: String,
     ): String? {
-        if (kind == ServerKind.LOCAL_FOLDER) return null
+        if (kind != ServerKind.SUBSONIC) return null
         val user = username.trim().lowercase(Locale.ROOT)
         val url = primaryUrl.trim()
         if (user.isEmpty() || url.isEmpty()) return null
@@ -431,7 +478,7 @@ object BackupManager {
     }
 
     internal fun computeAllCanonicalServerKeys(config: ServerConfig): Set<String> {
-        if (config.isLocalFolder) return emptySet()
+        if (!config.isSubsonic) return emptySet()
         val urls = buildList {
             add(config.primaryUrl)
             config.resolvedEndpoints().forEach { add(it.url) }
@@ -546,14 +593,14 @@ object BackupManager {
 }
 
 private fun ServerBackupEntry.toProfile(): BackupServerProfile {
-    val isLocal = config.isLocalFolder
-    val resolvedEndpoints = if (isLocal) emptyList() else config.resolvedEndpoints()
-    val primaryUrl = if (isLocal) {
+    val isNonSubsonic = !config.isSubsonic
+    val resolvedEndpoints = if (isNonSubsonic) emptyList() else config.resolvedEndpoints()
+    val primaryUrl = if (isNonSubsonic) {
         config.primaryUrl
     } else {
         resolvedEndpoints.firstOrNull()?.url ?: config.primaryUrl
     }
-    val resolvedFallbacks = if (isLocal) {
+    val resolvedFallbacks = if (isNonSubsonic) {
         emptyList()
     } else if (resolvedEndpoints.isNotEmpty()) {
         resolvedEndpoints.drop(1).map { it.url }
@@ -572,8 +619,8 @@ private fun ServerBackupEntry.toProfile(): BackupServerProfile {
             networkScopeName = encodeBackupEndpointNetworkScope(ep.networkScope),
         )
     }
-    val compatAllowHttp = if (isLocal) false else resolvedEndpoints.any { it.allowInsecureHttp } || config.allowInsecureHttp
-    val compatPin = if (isLocal) {
+    val compatAllowHttp = if (isNonSubsonic) false else resolvedEndpoints.any { it.allowInsecureHttp } || config.allowInsecureHttp
+    val compatPin = if (isNonSubsonic) {
         null
     } else {
         deriveCompatTopLevelPin(resolvedEndpoints) ?: config.pinnedCertSha256.takeIf { resolvedEndpoints.isEmpty() }
@@ -662,7 +709,7 @@ private fun BackupServerProfile.toEntry(schemaVersion: Int): ServerBackupEntry {
     }
     val serverId = ServerId(requireNotNull(id) { "Backup is missing a server ID" })
 
-    if (resolvedKind == ServerKind.LOCAL_FOLDER) {
+    if (resolvedKind == ServerKind.LOCAL_FOLDER || resolvedKind == ServerKind.PLUGIN) {
         val resolvedFallbacks = fallbackUrls.ifEmpty { listOfNotNull(fallbackUrl) }.toImmutableList()
         return ServerBackupEntry(
             config = ServerConfig(
@@ -679,7 +726,7 @@ private fun BackupServerProfile.toEntry(schemaVersion: Int): ServerBackupEntry {
                 pinnedCertSha256 = pinnedCertSha256,
                 musicFolderId = musicFolderId,
                 capabilities = capabilities.toDomain(),
-                backgroundCatalogSyncEnabled = backgroundCatalogSyncEnabled,
+                backgroundCatalogSyncEnabled = if (resolvedKind == ServerKind.PLUGIN) false else backgroundCatalogSyncEnabled,
             ),
             credential = credential,
         )
@@ -839,9 +886,10 @@ internal data class ValidatedBackupRestorePlan(
     val cacheRefreshPreset: CacheRefreshPreset? = null,
     val serverEntries: List<ServerBackupEntry>,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
+    val plugins: List<PluginBackupEntry> = emptyList(),
 ) {
     override fun toString(): String =
-        "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size}, listeningProfileCount=${listeningProfiles.size})"
+        "ValidatedBackupRestorePlan(schemaVersion=$schemaVersion, serverCount=${serverEntries.size}, listeningProfileCount=${listeningProfiles.size}, pluginCount=${plugins.size})"
 }
 
 /** Stable published wire codec for [ReplayGainMode] decoupled from Kotlin enum constant names. */

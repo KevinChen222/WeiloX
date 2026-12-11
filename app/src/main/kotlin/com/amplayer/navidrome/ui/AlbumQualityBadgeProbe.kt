@@ -19,6 +19,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
+private const val MAX_OPAQUE_ATMOS_VERIFY_SONGS: Int = 24
+
 internal data class AlbumQualityProbeSnapshot(
     val key: SongProbeCacheKey? = null,
     val badge: AudioQualityBadge? = null,
@@ -39,6 +41,49 @@ internal fun resolveAlbumQualityBadgeForProbedTracks(
     return AlbumMetadataFormatter.resolveAlbumQualityBadge(songs, probedBySongId)
 }
 
+private fun collectCachedProbedTracksBySongId(
+    songs: List<Song>,
+    offlineMode: Boolean,
+    cachedTracks: (song: Song, offlineMode: Boolean) -> List<AudioTrackInfo>?,
+): Map<String, AudioTrackInfo> {
+    var result: MutableMap<String, AudioTrackInfo>? = null
+    for (song in songs) {
+        val cached = cachedTracks(song, offlineMode) ?: continue
+        val primary = AlbumMetadataFormatter.selectPrimaryProbedTrack(cached) ?: continue
+        if (result == null) result = HashMap()
+        result[song.id] = primary
+    }
+    return result ?: emptyMap()
+}
+
+private fun remainingOpaqueAtmosVerifyCandidates(
+    songs: List<Song>,
+    primarySong: Song,
+    primaryTrack: AudioTrackInfo?,
+    probedBySongId: Map<String, AudioTrackInfo>,
+): List<Song> {
+    if (primaryTrack == null) return emptyList()
+    if (AlbumMetadataFormatter.resolveSongQualityBadge(primarySong, primaryTrack) !is AudioQualityBadge.DolbyAtmos) {
+        return emptyList()
+    }
+    if (songs.size !in 2..MAX_OPAQUE_ATMOS_VERIFY_SONGS) return emptyList()
+    val hasKnownNonDolby = songs.any { song ->
+        val probed = probedBySongId[song.id]
+        if (probed != null) {
+            AlbumMetadataFormatter.resolveSongQualityBadge(song, probed) !is AudioQualityBadge.DolbyAtmos
+        } else {
+            song.sourceQualityBadge !is AudioQualityBadge.DolbyAtmos &&
+                !AlbumMetadataFormatter.isOpaqueIsoContainer(song)
+        }
+    }
+    if (hasKnownNonDolby) return emptyList()
+    return songs.filter { song ->
+        song.id != primarySong.id &&
+            song.id !in probedBySongId &&
+            AlbumMetadataFormatter.isOpaqueIsoContainer(song)
+    }
+}
+
 /**
  * Pure-Kotlin state coordinator for album detail audio-quality probing.
  *
@@ -47,6 +92,7 @@ internal fun resolveAlbumQualityBadgeForProbedTracks(
  * - Zero-flicker synchronous cache hits with zero extra probe calls
  * - Zoom-transition gating (`!isZoomTransitioning`) so remote probing never runs mid-transition
  * - Cancellation and stale-result rejection when switching albums or toggling offline mode
+ * - All-Dolby verification across opaque ISO containers when the primary candidate probes as Dolby Atmos
  */
 internal class AlbumQualityProbeCoordinator(
     private val scope: CoroutineScope,
@@ -63,7 +109,7 @@ internal class AlbumQualityProbeCoordinator(
     private var activeSongs: List<Song> = emptyList()
     private var activeProbeJob: Job? = null
     private var lastResolvedKey: SongProbeCacheKey? = null
-    private var lastProbedTracks: List<AudioTrackInfo> = emptyList()
+    private var lastProbedBySongId: Map<String, AudioTrackInfo> = emptyMap()
 
     fun update(
         songs: List<Song>,
@@ -78,7 +124,7 @@ internal class AlbumQualityProbeCoordinator(
             activeProbeJob = null
             activeKey = key
             lastResolvedKey = null
-            lastProbedTracks = emptyList()
+            lastProbedBySongId = emptyMap()
         }
         activeSongs = songs
 
@@ -93,32 +139,71 @@ internal class AlbumQualityProbeCoordinator(
             return
         }
 
-        val cached = cachedTracks(candidate, offlineMode)
-        if (cached != null) {
-            activeProbeJob?.cancel()
-            activeProbeJob = null
-            lastResolvedKey = key
-            lastProbedTracks = cached
+        val cachedPrimary = cachedTracks(candidate, offlineMode)
+        if (cachedPrimary != null) {
+            val cachedBySongId = collectCachedProbedTracksBySongId(songs, offlineMode, cachedTracks)
+            val primarySelected = AlbumMetadataFormatter.selectPrimaryProbedTrack(cachedPrimary)
+            val remainingForAtmos = remainingOpaqueAtmosVerifyCandidates(
+                songs = songs,
+                primarySong = candidate,
+                primaryTrack = primarySelected,
+                probedBySongId = cachedBySongId,
+            )
+            if (remainingForAtmos.isEmpty()) {
+                activeProbeJob?.cancel()
+                activeProbeJob = null
+                lastResolvedKey = key
+                lastProbedBySongId = cachedBySongId
+                _snapshot.value = AlbumQualityProbeSnapshot(
+                    key = key,
+                    badge = AlbumMetadataFormatter.resolveAlbumQualityBadge(songs, cachedBySongId),
+                    hasResolved = true,
+                )
+                return
+            }
             _snapshot.value = AlbumQualityProbeSnapshot(
                 key = key,
-                badge = resolveAlbumQualityBadgeForProbedTracks(
-                    songs = songs,
-                    candidateSongId = candidate.id,
-                    probedTracks = cached,
-                ),
+                badge = AlbumMetadataFormatter.resolveAlbumQualityBadge(songs, cachedBySongId),
                 hasResolved = true,
             )
+            if (isZoomTransitioning) {
+                activeProbeJob?.cancel()
+                activeProbeJob = null
+                return
+            }
+            if (activeProbeJob?.isActive == true) return
+            val expectedKey = key
+            activeProbeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val merged = cachedBySongId.toMutableMap()
+                for (other in remainingForAtmos) {
+                    val probed = probeTracks(other, offlineMode)
+                    val selected = AlbumMetadataFormatter.selectPrimaryProbedTrack(probed)
+                    if (selected != null) {
+                        merged[other.id] = selected
+                        if (AlbumMetadataFormatter.resolveSongQualityBadge(other, selected) !is AudioQualityBadge.DolbyAtmos) {
+                            break
+                        }
+                    } else {
+                        break
+                    }
+                }
+                if (activeKey == expectedKey) {
+                    lastResolvedKey = expectedKey
+                    lastProbedBySongId = merged
+                    _snapshot.value = AlbumQualityProbeSnapshot(
+                        key = expectedKey,
+                        badge = AlbumMetadataFormatter.resolveAlbumQualityBadge(activeSongs, merged),
+                        hasResolved = true,
+                    )
+                }
+            }
             return
         }
 
         if (lastResolvedKey == key) {
             _snapshot.value = AlbumQualityProbeSnapshot(
                 key = key,
-                badge = resolveAlbumQualityBadgeForProbedTracks(
-                    songs = songs,
-                    candidateSongId = candidate.id,
-                    probedTracks = lastProbedTracks,
-                ),
+                badge = AlbumMetadataFormatter.resolveAlbumQualityBadge(songs, lastProbedBySongId),
                 hasResolved = true,
             )
             return
@@ -141,19 +226,39 @@ internal class AlbumQualityProbeCoordinator(
         }
 
         val expectedKey = key
-        val expectedSongId = candidate.id
         activeProbeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val probed = probeTracks(candidate, offlineMode)
+            if (activeKey != expectedKey) return@launch
+            val merged = collectCachedProbedTracksBySongId(activeSongs, offlineMode, cachedTracks).toMutableMap()
+            val primarySelected = AlbumMetadataFormatter.selectPrimaryProbedTrack(probed)
+            if (primarySelected != null) {
+                merged[candidate.id] = primarySelected
+            }
+            val remainingForAtmos = remainingOpaqueAtmosVerifyCandidates(
+                songs = activeSongs,
+                primarySong = candidate,
+                primaryTrack = primarySelected,
+                probedBySongId = merged,
+            )
+            for (other in remainingForAtmos) {
+                if (activeKey != expectedKey) return@launch
+                val otherProbed = cachedTracks(other, offlineMode) ?: probeTracks(other, offlineMode)
+                val otherSelected = AlbumMetadataFormatter.selectPrimaryProbedTrack(otherProbed)
+                if (otherSelected != null) {
+                    merged[other.id] = otherSelected
+                    if (AlbumMetadataFormatter.resolveSongQualityBadge(other, otherSelected) !is AudioQualityBadge.DolbyAtmos) {
+                        break
+                    }
+                } else {
+                    break
+                }
+            }
             if (activeKey == expectedKey) {
                 lastResolvedKey = expectedKey
-                lastProbedTracks = probed
+                lastProbedBySongId = merged
                 _snapshot.value = AlbumQualityProbeSnapshot(
                     key = expectedKey,
-                    badge = resolveAlbumQualityBadgeForProbedTracks(
-                        songs = activeSongs,
-                        candidateSongId = expectedSongId,
-                        probedTracks = probed,
-                    ),
+                    badge = AlbumMetadataFormatter.resolveAlbumQualityBadge(activeSongs, merged),
                     hasResolved = true,
                 )
             }
@@ -186,15 +291,11 @@ internal fun rememberAlbumQualityBadge(
     ) {
         probeCandidate?.let { SongProbeCacheKey.from(it, offlineMode) }
     }
-    val cachedProbedTracks = remember(probeKey, cachedTracks) {
-        probeCandidate?.let { cachedTracks(it, offlineMode) }
+    val cachedBySongId = remember(songs, probeKey, offlineMode, cachedTracks) {
+        collectCachedProbedTracksBySongId(songs, offlineMode, cachedTracks)
     }
-    val immediateBadge = remember(songs, probeCandidate?.id, cachedProbedTracks) {
-        resolveAlbumQualityBadgeForProbedTracks(
-            songs = songs,
-            candidateSongId = probeCandidate?.id,
-            probedTracks = cachedProbedTracks.orEmpty(),
-        )
+    val immediateBadge = remember(songs, cachedBySongId) {
+        AlbumMetadataFormatter.resolveAlbumQualityBadge(songs, cachedBySongId)
     }
 
     val scope = rememberCoroutineScope()

@@ -4,7 +4,7 @@
 
 <img src="docs/logo.png" width="120px" alt="WeiloX Logo" />
 
-### 高仿 Apple Music 体验的原生 Android 音乐播放器（支持 Navidrome / OpenSubsonic 与本地无损）
+### 高仿 Apple Music 体验的原生 Android 音乐播放器（Navidrome / OpenSubsonic · 本地无损 · 隔离插件宿主）
 
 ![Platform](https://img.shields.io/badge/Platform-Android%2010%2B%20(API%2029%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
@@ -16,11 +16,12 @@
 
 ---
 
-**WeiloX** 是一款**高仿 Apple Music 视觉与交互体验**的原生 Android 音乐播放器，同时支持 **Navidrome / OpenSubsonic** 音乐服务器与**本地无损音频库**。项目采用 **Kotlin + Jetpack Compose + Mochi Compose（iOS 26 设计基线）+ AndroidX Media3** 独立构建，专注于 120Hz 高刷新率手感、Liquid Glass 液态玻璃质感、流体背景逐字歌词与离线优先（Offline-First）日常主力听歌体验。
+**WeiloX** 是一款**高仿 Apple Music 视觉与交互体验**的原生 Android 音乐播放器，支持 **Navidrome / OpenSubsonic** 音乐服务器、**本地无损音频库**以及**按需导入的隔离音源插件运行时**。项目采用 **Kotlin + Jetpack Compose + Mochi Compose（iOS 26 设计基线）+ AndroidX Media3** 独立构建，专注于 120Hz 高刷新率手感、Liquid Glass 液态玻璃质感、流体背景逐字歌词与离线优先（Offline-First）日常主力听歌体验。
 
 > [!NOTE]
-> **项目说明与灵感来源**
+> **项目说明、净室宿主定位与灵感来源**
 > - 本项目旨在原生 Android 平台上还原高质感、流畅细腻的 **Apple Music 风格**界面排版、转场动效与播放体验；部分视觉与交互细节灵感亦来源于 **MeiloX**，在此向 MeiloX 致敬。
+> - **纯开源播放器宿主定位**：**WeiloX 仅作为纯开源播放器宿主，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有音源插件均由社区或用户自主开发并按需导入。** 开发者请参阅 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
 > - **WeiloX** 是完全独立的开源个人娱乐向作品（Just for fun），**与 Apple Inc. 或 Apple Music 无任何官方关联、授权或隶属关系**；非商业产品，随缘更新、不提供任何 SLA 承诺，欢迎各位同好交流体验与二次探索。
 
 ---
@@ -68,7 +69,7 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 - **多服务器与可靠同步**：支持多服务器数据隔离、歌单读写与权限校验（远端只读或 403/50 时自动降级为设备本地歌单兜底）、星标同步，以及持久化优先的 Scrobble / Now Playing 断网补发队列。
 
 ### 2. 离线优先曲库与可定制资料库
-- **Room v10 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
+- **Room v14 单一可信源（SSOT）**：结合 **Paging 3 (`RemoteMediator`)** 分页加载与 **FTS4** 本地全文检索，曲库浏览与搜索即时响应。
 - **可编辑分类与多视图浏览**：支持资料库分类自由排序与显隐（含「已下载与缓存」入口）、专辑网格/列表视图切换、常驻贴边字母快速索引条与本地文件夹目录树直览。
 - **双层缓存隔离**：严格区分「边听边存 `SimpleCache`」与「永久离线下载文件」，清理或限容时 100% 保护离线曲目、设备本地歌单与歌词偏移。
 
@@ -92,25 +93,51 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 - **共享 `0.5x` 液态玻璃光学与 120Hz 流畅度**：Android 13+ 实时光学液态玻璃折射透镜与背景深浅自适应反色（Android 10–12 自动回退静态磨砂）、底栏多胶囊共享单条 `0.5x` 离屏融合模糊带、单 Pass 解析式 `erfc()` AGSL 封面无缝高斯投影、AGSL 封面流体渐变背景，以及高频列表硬件圆角裁切快路径。
 - **独立果冻弹性物理与交互细节**：**MiniPlayer 长按直开滑选快捷菜单**与单容器连续果冻形变、分体底栏双弹簧拖尾滑块与 4 态搜索无缝变形、卡片锚点原位齐边展开液态菜单、沉浸式专辑/艺人详情页与悬浮设置中心。
 
-### 7. 桌面小组件、四款图标切换与备份
-- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的本地备份与恢复。
+### 7. 隔离音源插件运行时（纯开源宿主，零内置第三方音源）
+- **系统级进程隔离与流控保护**：用户按需导入的社区脚本运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程中，内核剥离网络与文件权限，受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、按插件并发与 HTTP 429 `Retry-After` 退避及同曲单飞去重保护。
+- **兼容主流插件协议与原生体验**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、HTTP 403/410 自动刷新与逐字 YRC 歌词）、可选 LX Music v2.0+ 高音质解析增强器挂载，以及由原生 Mochi UI 渲染的三态登录（扫码 / 隔离 WebView / 加密参数表单）。
+- **零泄漏安全存储**：插件 Cookie 与变量按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。完整规范见 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
+
+### 8. 桌面小组件、四款图标切换与备份 v5
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的本地备份与恢复（**v5**：兼容 v1–v4，插件仅导出无凭据元数据清单）。
 
 ---
 
-## 模块架构（16 个 Gradle 模块）
+## 音源插件扩展与社区开发
 
-项目按领域与依赖方向严格分层，容器解析、音视频播放、歌词解析、本地扫描与底层物理引擎均保持清晰的边界隔离：
+> [!IMPORTANT]
+> **WeiloX 仅作为纯开源播放器宿主与隔离脚本运行时，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
+
+如果你希望为自建音频服务、开源曲库或自定义数据源编写适配脚本，请查阅完整的开发者文档：
+
+- **[WeiloX 音源插件开发指南（`docs/PLUGIN_DEVELOPMENT_GUIDE.md`）](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)**
+  - **沙箱边界与安全约束**：`:source_sandbox` 隔离进程、QuickJS 看门狗/内存限制、宿主 OkHttp 代理与 Keystore AES-256-GCM 凭据隔离。
+  - **MusicFree 一级音源契约（`IPluginDefine`）**：元数据字段、检索、主页货架映射、流解析与 HTTP 403/410 自动刷新、逐字 YRC 歌词与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
+  - **MeiloX 风格三态认证协议**：`userVariables`、`webAuth`（隔离 WebView）、`qrAuth`（纯本地二维码绘制与五态轮询）、`getAuthStatus` / `logout`。
+  - **LX Music v2.0+ 增强器契约（`globalThis.lx`）**：支持的 `lx` API、挂载至主音源、音质自动向下兼容与无感回退。
+  - **并发控制与防风控最佳实践**：宿主默认 3 并发闸门、同曲流/歌词单飞去重、HTTP 429 `Retry-After` 自动冷却与插件可选 `requestPolicy` 声明。
+  - **完整沙箱 Shims 清单与最小可运行模板**：覆盖 `axios`、`crypto-js`（JCA）、`cheerio`（Jsoup）、`qs`、`he`、`dayjs`、`big-integer`、`Buffer`、`URL` 等内置模块与排查清单。
+
+---
+
+## 模块架构（20 个 Gradle 模块）
+
+项目按领域与依赖方向严格分层，契约接口、隔离插件运行时、容器解析、音视频播放、歌词解析、本地扫描与底层物理引擎均保持清晰的边界隔离：
 
 | 模块 | 职责说明 |
 | :--- | :--- |
-| `:app` | 应用主壳、导航与页面、ViewModel、Glance 小组件、App Shortcuts、SAF 备份与 Debug 调试工具 |
-| `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、服务器配置、音质、Hi-Fi、播放队列与歌词值对象 |
+| `:app` | 应用主壳、导航与页面、ViewModel、插件管理与三态登录 UI、Glance 小组件、App Shortcuts、SAF 备份 v5 与 Debug 调试工具 |
+| `:core:common` | 0-Compose 跨模块共享协程限定符（`@ApplicationScope` / `@IoDispatcher` / `@DefaultDispatcher` / `@MainDispatcher`） |
+| `:core:model` | 纯 Kotlin JVM 领域模型（0 Android 依赖），包含曲库、服务器/插件标识、音质、Hi-Fi、播放队列与歌词值对象 |
+| `:core:source` | 纯 Kotlin JVM 音源抽象契约（0 Android 依赖），定义 `MusicSource`、`PluginManager`、`SourceRegistry`、流/封面/歌词解析与三态认证模型 |
+| `:core:plugin-runtime` | 0-Compose 隔离插件运行时：`isolatedProcess` QuickJS 沙箱、宿主 OkHttp 代理、JCA/Jsoup 垫片、MusicFree/LX 适配器与 Keystore AES-256-GCM 存储 |
+| `:core:recommendations` | 纯 Kotlin JVM 每日推荐排序器与离线评估器（0 Android 依赖） |
 | `:core:media-container` | 纯 Kotlin JVM 媒体容器解析（0 Android 依赖），包含 ISO BMFF、WAV 内嵌封面、FLAC `CUESHEET`/`PICTURE` 与 DSD 头部读取 |
-| `:core:subsonic` | OpenSubsonic REST 客户端、动态鉴权、Keystore 凭据加密、TOFU TLS、双地址容灾与共享 OkHttp 池 |
-| `:core:database` | Room v10 本地数据库（SSOT）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
-| `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、AAudio/Bit-Perfect、低功耗后台播放、DSP、DSD/WavPack/APE 与 FFmpeg 解码 |
+| `:core:subsonic` | OpenSubsonic REST 客户端、动态鉴权、Keystore 凭据加密、TOFU TLS、双地址容灾、共享 OkHttp 池与独立插件媒体池 |
+| `:core:database` | Room v14 本地数据库（SSOT，含 `sourcePayloadJson`）、Paging 3 `RemoteMediator`、FTS4 全文检索、迁移脚本与本地歌单兜底 |
+| `:core:playback` | 0-Compose 的 Media3 `MediaLibraryService`、Subsonic/插件复合流解析、AAudio/Bit-Perfect、低功耗后台播放、DSP、DSD/WavPack/APE 与 FFmpeg 解码 |
 | `:core:local-scanner` | 0-Compose 本地多文件夹扫描、4 路并行元数据解析、Poweramp 风格分隔/编码规则与 `.cue`/`.m3u`/`.dsf`/`.dff` 解析 |
-| `:core:lyrics` | 0-Compose 歌词解析器（TTML/ELRC/YRC/QRC/LRC）、多源提供者链路（OpenSubsonic/内嵌/AMLL/LRCLIB）与 Room 缓存 |
+| `:core:lyrics` | 0-Compose 歌词解析器（TTML/ELRC/YRC/QRC/LRC）、多源提供者链路（OpenSubsonic/插件/内嵌/AMLL/LRCLIB）与 Room 缓存 |
 | `:core:jelly` | Layer-0 纯果冻弹簧物理、时间缩放与弹性散开数学内核（无业务与 UI 框架依赖） |
 | `:core:liquidglass` | 底层液态玻璃光学折射透镜、自适应顶部渐进模糊、量化模糊池与触控物理封装（统一隔离外部 backdrop 实现） |
 | `:core:liquidmenu` | 独立可复用液态玻璃浮层菜单引擎（触发泛光、水滴形变、拖拽滑动胶囊与橡皮筋回弹） |
@@ -133,6 +160,7 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 | **UI 框架** | Jetpack Compose BOM `2026.05.01` · Mochi Compose `0.3.0`（Apache-2.0/MIT Composite Build）· Glance `1.2.0` |
 | **音频与网络** | Media3 `1.11.1` · FFmpeg `8.1.2` · OkHttp `5.3.2` · Retrofit `3.0.0` · Ktor `3.4.4` · Coil `3.5.0` |
 | **数据与注入** | Room `2.8.5` · Paging `3.4.2` · DataStore `1.3.0` · WorkManager `2.11.2` · Dagger Hilt `2.58` |
+| **插件沙箱** | QuickJS (`quickjs-kt` `1.0.5`) · Jsoup `1.24.1` · Android `isolatedProcess` |
 
 ---
 
@@ -143,7 +171,7 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
    ```bash
    chmod +x ./gradlew
    ```
-3. 运行全模块 JVM 单元测试（聚合全部 15 个测试模块）：
+3. 运行全模块 JVM 单元测试（聚合模块边界检查与全部 19 个测试模块）：
    ```bash
    ./gradlew verifyJvm --no-daemon
    ```

@@ -1,0 +1,123 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Plugin sources general -->
+    <string name="plugin_section_header">Plugin Sources</string>
+    <string name="plugin_enhancers_header">Stream Enhancer Scripts</string>
+    <string name="plugin_badge_label">Plugin</string>
+    <string name="plugin_enhancer_badge_label">Enhancer</string>
+    <string name="plugin_disabled_badge">Disabled</string>
+    <string name="plugin_logged_in_badge">Signed In</string>
+    <string name="plugin_not_logged_in_badge">Guest</string>
+
+    <!-- Add / Import -->
+    <string name="plugin_add_from_file">Import Local Plugin (.js)</string>
+    <string name="plugin_add_from_url">Import Plugin from URL</string>
+    <string name="plugin_manage_or_import">Manage or Import Plugins</string>
+    <string name="plugin_import_url_title">Import Plugin from URL</string>
+    <string name="plugin_import_url_message">Enter a direct HTTPS link to a JavaScript audio source script.</string>
+    <string name="plugin_import_url_placeholder">https://example.com/plugin.js</string>
+    <string name="plugin_import_url_action">Fetch &amp; Preview</string>
+    <string name="plugin_import_parsing">Inspecting plugin script…</string>
+    <string name="plugin_import_confirm_title">Confirm Plugin Import</string>
+    <string name="plugin_import_confirm_action">Import Plugin</string>
+    <string name="plugin_import_disclaimer">WeiloX only provides an isolated script sandbox and bundles no third-party catalogs. Only import scripts from sources you trust and comply with applicable laws and terms.</string>
+    <string name="plugin_import_meta_name">Name</string>
+    <string name="plugin_import_meta_author">Author</string>
+    <string name="plugin_import_meta_version">Version</string>
+    <string name="plugin_import_meta_kind">Type</string>
+    <string name="plugin_import_meta_kind_primary">Primary Audio Source</string>
+    <string name="plugin_import_meta_kind_enhancer">High-Quality Stream Enhancer</string>
+    <string name="plugin_import_meta_capabilities">Capabilities</string>
+    <string name="plugin_import_meta_domains">Declared Domains</string>
+    <string name="plugin_import_meta_auth_modes">Auth Modes</string>
+    <string name="plugin_import_meta_request_policy">Request Policy</string>
+    <string name="plugin_import_meta_none">None declared</string>
+    <string name="plugin_import_unknown">Unknown</string>
+    <string name="plugin_import_success">Plugin imported: %1$s</string>
+    <string name="plugin_import_file_read_error">Could not read the selected file.</string>
+    <string name="plugin_import_file_too_large">Script file exceeds the size limit.</string>
+
+    <!-- Plugin Detail & Management -->
+    <string name="plugin_detail_title">Plugin Settings</string>
+    <string name="plugin_detail_switch_active">Use as Active Source</string>
+    <string name="plugin_detail_active_now">Currently Active Source</string>
+    <string name="plugin_detail_account_section">Account &amp; Sign-In</string>
+    <string name="plugin_detail_login_action">Sign In / Account</string>
+    <string name="plugin_detail_configure_action">Configure Parameters</string>
+    <string name="plugin_detail_enhancer_section">Stream Quality Enhancer</string>
+    <string name="plugin_detail_enhancer_row">Attached Enhancer</string>
+    <string name="plugin_detail_enhancer_none">None</string>
+    <string name="plugin_detail_enhancer_picker_title">Select Stream Enhancer</string>
+    <string name="plugin_detail_enhancer_empty_hint">Import an enhancer script first to attach high-quality stream resolution.</string>
+    <string name="plugin_detail_enhancer_detach">Detach Enhancer</string>
+    <string name="plugin_detail_enhancer_updated">Enhancer updated</string>
+    <string name="plugin_detail_script_section">Script &amp; Lifecycle</string>
+    <string name="plugin_detail_enabled_title">Enable Plugin</string>
+    <string name="plugin_detail_enabled_subtitle">Disabled plugins stay hidden from quick switching and stream resolution.</string>
+    <string name="plugin_detail_update_url">Update from URL</string>
+    <string name="plugin_detail_update_success">Plugin updated to %1$s</string>
+    <string name="plugin_detail_uninstall">Uninstall Plugin</string>
+    <string name="plugin_detail_uninstall_title">Uninstall Plugin?</string>
+    <string name="plugin_detail_uninstall_body">Remove “%1$s” along with its encrypted local credentials, cookies, and cached stubs. This cannot be undone.</string>
+    <string name="plugin_detail_uninstalled">Plugin uninstalled</string>
+    <string name="plugin_detail_security_footer">Credentials and cookies are encrypted with Android Keystore and never included in backups.</string>
+
+    <!-- Mochi 3-State Login UI -->
+    <string name="plugin_auth_sheet_title">Account Sign-In</string>
+    <string name="plugin_auth_close">Close</string>
+    <string name="plugin_auth_done">Done</string>
+    <string name="plugin_auth_tab_qr">QR Code</string>
+    <string name="plugin_auth_tab_web">Web</string>
+    <string name="plugin_auth_tab_vars">Credentials</string>
+    <string name="plugin_auth_status_signed_in">Signed in as %1$s</string>
+    <string name="plugin_auth_status_signed_in_generic">Signed in</string>
+    <string name="plugin_auth_status_guest">Not signed in</string>
+    <string name="plugin_auth_status_guest_hint">Sign in to sync account playlists and full tracks</string>
+    <string name="plugin_auth_refresh_status">Verify</string>
+    <string name="plugin_auth_logout">Sign Out</string>
+    <string name="plugin_auth_logout_confirm_title">Sign Out?</string>
+    <string name="plugin_auth_logout_confirm_body">Clear saved cookies and credentials for “%1$s”?</string>
+    <string name="plugin_auth_logged_out">Signed out</string>
+    <string name="plugin_auth_no_modes_title">No Sign-In Required</string>
+    <string name="plugin_auth_no_modes_message">This plugin does not declare any login methods or custom parameters.</string>
+
+    <!-- QR Auth -->
+    <string name="plugin_auth_qr_loading">Generating QR code…</string>
+    <string name="plugin_auth_qr_waiting">Scan this QR code to sign in</string>
+    <string name="plugin_auth_qr_scanned">QR code scanned — confirm sign-in on your device</string>
+    <string name="plugin_auth_qr_expired">QR code expired</string>
+    <string name="plugin_auth_qr_authorized">Sign-in successful</string>
+    <string name="plugin_auth_qr_error">QR login failed</string>
+    <string name="plugin_auth_qr_refresh">Refresh QR Code</string>
+    <string name="plugin_auth_qr_security_note">Session cookies are stored encrypted per plugin and isolated from other sources.</string>
+
+    <!-- WebView Auth -->
+    <string name="plugin_auth_web_reload">Reload</string>
+    <string name="plugin_auth_web_capture">Extract Session</string>
+    <string name="plugin_auth_web_capturing">Checking session…</string>
+    <string name="plugin_auth_web_captured">Session cookies captured</string>
+    <string name="plugin_auth_web_missing_cookies">Sign-in cookies were not detected yet. Complete sign-in on the page first.</string>
+    <string name="plugin_auth_web_isolated_note">Isolated session storage for this plugin only</string>
+
+    <!-- User Variables Auth -->
+    <string name="plugin_auth_vars_save">Save Credentials</string>
+    <string name="plugin_auth_vars_clear">Clear Saved Values</string>
+    <string name="plugin_auth_vars_saved">Credentials saved securely</string>
+    <string name="plugin_auth_vars_cleared">Saved values cleared</string>
+    <string name="plugin_auth_vars_security_hint">Encrypted on-device via Android Keystore (excluded from cloud &amp; SAF backups).</string>
+
+    <!-- Search & Browse -->
+    <string name="search_scope_playlists">Playlists</string>
+    <string name="search_source_plugin">Plugin Search</string>
+    <string name="search_load_more">Load More</string>
+    <string name="search_loading_more">Loading more…</string>
+    <string name="search_no_more_results">No more results</string>
+    <string name="plugin_home_empty_title">Ready to Explore</string>
+    <string name="plugin_home_empty_body">Pull down to refresh or search for tracks, albums, artists, and playlists.</string>
+    <string name="plugin_home_retry">Refresh</string>
+
+    <!-- Backup v5 -->
+    <string name="settings_backup_menu_export_v5">Export Full Backup (v5)</string>
+    <string name="settings_backup_downgrade_export_v5">Export Full Backup (v5)</string>
+    <string name="settings_backup_restore_plugins_suffix"> Also includes %1$d plugin metadata entries (re-import local scripts &amp; sign in again; secrets are never backed up).</string>
+</resources>

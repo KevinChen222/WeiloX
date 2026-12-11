@@ -65,7 +65,7 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
     if (pendingDowngrade != null) {
         lastDowngrade = pendingDowngrade
     }
-    val downgradeExportV4Label = stringResource(R.string.settings_backup_downgrade_export_v4)
+    val downgradeExportV5Label = stringResource(R.string.settings_backup_downgrade_export_v5)
     val downgradeExportV2Label = stringResource(R.string.settings_backup_downgrade_export_v2)
     lastDowngrade?.let { downgrade ->
         WeiloMochiDialog(
@@ -75,7 +75,7 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
             message = formatV2DowngradeWarningMessage(downgrade.issues),
             actions = listOf(
                 weiloDialogAction(
-                    label = downgradeExportV4Label,
+                    label = downgradeExportV5Label,
                     role = MochiDialogActionRole.Primary,
                     onClick = {
                         model.confirmV2DowngradeChoice(exportAsFull = true) { fileName ->
@@ -115,18 +115,18 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                 BackupStatus(state)
             }
         } else {
-            val exportV4Label = stringResource(R.string.settings_backup_menu_export_v4)
+            val exportV5Label = stringResource(R.string.settings_backup_menu_export_v5)
             val exportV2Label = stringResource(R.string.settings_backup_menu_export_v2)
             val importLabel = stringResource(R.string.settings_backup_menu_import)
             val recoSnapshotTitle = stringResource(R.string.settings_reco_snapshot_export_title)
             val recoSnapshotSubtitle = stringResource(R.string.settings_reco_snapshot_export_subtitle)
-            val backupMenuActions = remember(exportV4Label, exportV2Label, importLabel) {
+            val backupMenuActions = remember(exportV5Label, exportV2Label, importLabel) {
                 persistentListOf(
                     AmContextMenuAction(
-                        id = "export_v4",
-                        label = exportV4Label,
+                        id = "export_v5",
+                        label = exportV5Label,
                         groupId = 0,
-                        testTag = "settings_backup_menu_export_v4",
+                        testTag = "settings_backup_menu_export_v5",
                     ),
                     AmContextMenuAction(
                         id = "export_v2",
@@ -150,8 +150,8 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                     actions = backupMenuActions,
                     onAction = { action ->
                         when (action.id) {
-                            "export_v4" -> model.chooseFile {
-                                exportPicker.launch("WeiloX_backup_v4.json")
+                            "export_v5" -> model.chooseFile {
+                                exportPicker.launch("WeiloX_backup_v5.json")
                             }
                             "export_v2" -> model.requestV2Export { fileName ->
                                 exportPicker.launch(fileName)
@@ -227,16 +227,22 @@ private fun BackupRestoreConfirmDialog(
     }
     val payload = lastPending?.payload ?: return
     val localCount = payload.servers.count { it.kindName == ServerKind.LOCAL_FOLDER.name }
-    val remoteCount = payload.servers.size - localCount
+    val remoteCount = payload.servers.count { it.kindName == ServerKind.SUBSONIC.name }
     val totalListeningEvents = payload.listeningProfiles.sumOf { it.events.size }
     val listeningSuffix = if (totalListeningEvents > 0) {
         stringResource(R.string.settings_backup_restore_listening_suffix, totalListeningEvents)
     } else {
         ""
     }
+    val pluginManifestCount = payload.plugins.size
+    val pluginsSuffix = if (pluginManifestCount > 0) {
+        stringResource(R.string.settings_backup_restore_plugins_suffix, pluginManifestCount)
+    } else {
+        ""
+    }
     val totalEndpoints = if (includeEndpointSummary) {
         payload.servers
-            .filter { it.kindName != ServerKind.LOCAL_FOLDER.name }
+            .filter { it.kindName == ServerKind.SUBSONIC.name }
             .sumOf { profile ->
                 if (profile.endpoints.isNotEmpty()) profile.endpoints.size
                 else 1 + profile.fallbackUrls.ifEmpty { listOfNotNull(profile.fallbackUrl) }.size
@@ -255,6 +261,7 @@ private fun BackupRestoreConfirmDialog(
             append("及其凭据，并应用备份中的偏好设置。相同 ID 的来源将被更新。")
             if (localCount > 0) append("另有 $localCount 个本地音乐库，重装后需重新授权文件夹。")
             if (listeningSuffix.isNotEmpty()) append(listeningSuffix)
+            if (pluginsSuffix.isNotEmpty()) append(pluginsSuffix)
         }
     }
     WeiloMochiDialog(

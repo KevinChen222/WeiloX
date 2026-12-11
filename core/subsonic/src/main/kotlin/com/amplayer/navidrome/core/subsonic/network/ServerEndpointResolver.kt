@@ -125,7 +125,7 @@ class ServerEndpointResolver(
 
     fun syncServers(servers: Collection<ServerConfig>) {
         synchronized(stateLock) {
-            val remoteServers = servers.filterNot { it.isLocalFolder }
+            val remoteServers = servers.filter { it.isSubsonic }
             val activeIds = remoteServers.mapTo(HashSet()) { it.id }
             val removedIds = records.keys.filter { it !in activeIds }
             removedIds.forEach { id ->
@@ -141,7 +141,7 @@ class ServerEndpointResolver(
     }
 
     fun syncServerConfig(server: ServerConfig) {
-        if (server.isLocalFolder) {
+        if (!server.isSubsonic) {
             removeServer(server.id)
             return
         }
@@ -164,7 +164,7 @@ class ServerEndpointResolver(
         server: ServerConfig,
         recordServerState: Boolean = true,
     ): List<ResolvedServerEndpoint> {
-        if (server.isLocalFolder) return emptyList()
+        if (!server.isSubsonic) return emptyList()
         return synchronized(stateLock) {
             val record = if (recordServerState) {
                 records.getOrPut(server.id) { ServerRouteRecord() }.also { it.config = server }
@@ -207,7 +207,7 @@ class ServerEndpointResolver(
         endpointId: String,
         latencyMs: Long? = null,
     ) {
-        if (server.isLocalFolder) return
+        if (!server.isSubsonic) return
         synchronized(stateLock) {
             val record = records.getOrPut(server.id) { ServerRouteRecord() }
             record.config = server
@@ -238,7 +238,7 @@ class ServerEndpointResolver(
         untrustedCertSubject: String? = null,
         untrustedCertIssuer: String? = null,
     ) {
-        if (server.isLocalFolder) return
+        if (!server.isSubsonic) return
         synchronized(stateLock) {
             val record = records.getOrPut(server.id) { ServerRouteRecord() }
             record.config = server
@@ -310,7 +310,7 @@ class ServerEndpointResolver(
     }
 
     fun recordPlaybackEndpoint(serverId: ServerId, endpointId: String) {
-        if (serverId.isLocalFolderId || endpointId.isBlank()) return
+        if (!serverId.isSubsonicServerId || endpointId.isBlank()) return
         synchronized(stateLock) {
             val record = records.getOrPut(serverId) { ServerRouteRecord() }
             record.playbackEndpointId = endpointId
@@ -320,7 +320,7 @@ class ServerEndpointResolver(
     }
 
     fun recordEndpointHealth(serverId: ServerId, snapshot: EndpointHealthSnapshot) {
-        if (serverId.isLocalFolderId) return
+        if (!serverId.isSubsonicServerId) return
         synchronized(stateLock) {
             val record = records.getOrPut(serverId) { ServerRouteRecord() }
             recordEndpointHealthLocked(record, snapshot)
@@ -329,7 +329,7 @@ class ServerEndpointResolver(
     }
 
     fun recordEndpointHealthBatch(serverId: ServerId, snapshots: Map<String, EndpointHealthSnapshot>) {
-        if (serverId.isLocalFolderId || snapshots.isEmpty()) return
+        if (!serverId.isSubsonicServerId || snapshots.isEmpty()) return
         synchronized(stateLock) {
             val record = records.getOrPut(serverId) { ServerRouteRecord() }
             snapshots.values.forEach { snapshot ->
@@ -340,7 +340,7 @@ class ServerEndpointResolver(
     }
 
     internal fun resolveScrobbleRoute(server: ServerConfig): ScrobbleRoute? {
-        if (server.isLocalFolder) return null
+        if (!server.isSubsonic) return null
         val eligible = synchronized(stateLock) {
             val record = records.getOrPut(server.id) { ServerRouteRecord() }
             record.config = server

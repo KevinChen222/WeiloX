@@ -16,6 +16,9 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.StreamUrlResolver
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
 import kotlinx.collections.immutable.ImmutableList
@@ -60,6 +63,9 @@ class OfflineDownloadManager internal constructor(
     private val networkStreamPolicy: NetworkStreamPolicy,
     private val scope: CoroutineScope,
     private val fileSystem: OfflineFileSystem,
+    private val streamUrlResolver: StreamUrlResolver? = null,
+    private val sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
+    private val pluginOkHttpClient: OkHttpClient? = null,
 ) {
     constructor(
         downloadStore: OfflineDownloadStore,
@@ -70,6 +76,9 @@ class OfflineDownloadManager internal constructor(
         settingsRepository: PlaybackSettingsRepository,
         networkStreamPolicy: NetworkStreamPolicy,
         scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        streamUrlResolver: StreamUrlResolver? = null,
+        sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
+        pluginOkHttpClient: OkHttpClient? = null,
     ) : this(
         downloadStore = downloadStore,
         coverArtUrlProvider = coverArtUrlProvider,
@@ -80,6 +89,9 @@ class OfflineDownloadManager internal constructor(
         networkStreamPolicy = networkStreamPolicy,
         scope = scope,
         fileSystem = DefaultOfflineFileSystem,
+        streamUrlResolver = streamUrlResolver,
+        sourceCapabilitiesLookup = sourceCapabilitiesLookup,
+        pluginOkHttpClient = pluginOkHttpClient,
     )
 
     private val rangeDownloader = OfflineRangeDownloader(streamingOkHttpClient, storageDirs, fileSystem)
@@ -87,6 +99,7 @@ class OfflineDownloadManager internal constructor(
     private val activeJobs = ConcurrentHashMap<DownloadKey, Job>()
     private val commandTails = mutableMapOf<DownloadKey, Job>()
     private val completedFilesCache = ConcurrentHashMap<DownloadKey, CompletedFile>()
+    private val pendingSongsByKey = ConcurrentHashMap<DownloadKey, Song>()
     private val completedIndexLock = Any()
     private var boundIndexServerId: ServerId? = null
     private var completedIndexJob: Job? = null
@@ -213,20 +226,32 @@ class OfflineDownloadManager internal constructor(
         albumId: String? = song.albumId,
         playlistId: String? = null,
     ) {
-        if (song.serverId.isLocalFolderId) return
-        submit(DownloadKey(song.serverId, song.id)) {
+        if (!supportsDownload(song.serverId)) return
+        val key = DownloadKey(song.serverId, song.id)
+        pendingSongsByKey[key] = song
+        submit(key) {
             enqueueSongInternal(song, quality ?: latestSettings.offlineDownloadQuality, albumId, playlistId)
         }
     }
 
     fun enqueueAlbum(album: Album, songs: List<Song>, quality: OfflineDownloadQuality? = null) {
-        if (album.serverId.isLocalFolderId) return
+        if (!supportsDownload(album.serverId)) return
         songs.forEach { enqueueSong(it, quality, albumId = album.id) }
     }
 
     fun enqueuePlaylist(playlist: Playlist, songs: List<Song>, quality: OfflineDownloadQuality? = null) {
-        if (playlist.serverId.isLocalFolderId) return
+        if (!supportsDownload(playlist.serverId)) return
         songs.forEach { enqueueSong(it, quality, playlistId = playlist.id) }
+    }
+
+    internal fun supportsDownload(serverId: ServerId): Boolean = when {
+        serverId.isLocalFolderId -> false
+        serverId.isSubsonicServerId -> true
+        serverId.isPluginId -> {
+            val capabilities = sourceCapabilitiesLookup(serverId)
+            capabilities != null && capabilities.supportsDownload && !capabilities.isDelegatedDrm
+        }
+        else -> false
     }
 
     fun pause(serverId: ServerId, songId: String) {
@@ -285,6 +310,7 @@ class OfflineDownloadManager internal constructor(
     private suspend fun deleteInternal(key: DownloadKey) {
         activeJobs[key]?.cancelAndJoin()
         wifiPausedJobs.remove(key)
+        pendingSongsByKey.remove(key)
         completedFilesCache.remove(key)
         val existing = downloadStore.getDownload(key.serverId, key.songId) ?: return
         downloadStore.markStatus(key.serverId, key.songId, DownloadStatus.DELETING, errorMessage = null)
@@ -459,6 +485,10 @@ class OfflineDownloadManager internal constructor(
         }
         val latest = downloadStore.getDownload(key.serverId, key.songId) ?: return
         if (latest.status == DownloadStatus.COMPLETED) return
+        if (!supportsDownload(key.serverId)) {
+            downloadStore.markStatus(key.serverId, key.songId, DownloadStatus.FAILED, DOWNLOAD_UNSUPPORTED_MESSAGE)
+            return
+        }
         val target = storageDirs.targetFileFor(key.serverId, key.songId, File(latest.localFilePath).extension)
         val record = latest.copy(
             localFilePath = target.absolutePath,
@@ -481,6 +511,7 @@ class OfflineDownloadManager internal constructor(
         albumId: String?,
         playlistId: String?,
     ) {
+        if (!supportsDownload(song.serverId)) return
         val key = DownloadKey(song.serverId, song.id)
         if (activeJobs[key]?.isCompleted == false) return
         wifiPausedJobs.remove(key)
@@ -512,9 +543,14 @@ class OfflineDownloadManager internal constructor(
             return
         }
         val (formatParam, maxBitRate, ext) = when (quality) {
-            OfflineDownloadQuality.ORIGINAL_LOSSLESS -> Triple(
-                AudioFormat.RAW.apiFormatParam, 0, song.audioFormat.name.lowercase().ifBlank { "audio" },
-            )
+            OfflineDownloadQuality.ORIGINAL_LOSSLESS -> {
+                val resolvedExt = if (song.serverId.isPluginId && song.audioFormat == AudioFormat.UNKNOWN) {
+                    song.suffix?.trim()?.lowercase()?.removePrefix(".")?.takeIf { it.isNotBlank() } ?: "audio"
+                } else {
+                    song.audioFormat.name.lowercase().ifBlank { "audio" }
+                }
+                Triple(AudioFormat.RAW.apiFormatParam, 0, resolvedExt)
+            }
             OfflineDownloadQuality.OPUS_SPACE_SAVER -> Triple(
                 AudioFormat.OPUS.apiFormatParam, OPUS_OFFLINE_BITRATE_KBPS, "opus",
             )
@@ -534,7 +570,7 @@ class OfflineDownloadManager internal constructor(
             playlistId = playlistId,
             createdAtEpochMs = refreshed?.createdAtEpochMs ?: System.currentTimeMillis(),
         )
-        downloadStore.upsert(record)
+        downloadStore.upsertWithSongStub(song, record)
         launchDownloadJob(record)
     }
 
@@ -554,6 +590,11 @@ class OfflineDownloadManager internal constructor(
         val profile = resolveTranscodeProfile(record)
         val cacheStage = File(targetFile.parentFile, "${targetFile.name}.cache.part")
         try {
+            if (record.serverId.isPluginId) {
+                executePluginDownload(record, profile, targetFile, cacheStage)
+                return@withContext
+            }
+
             // Keep the saved network prefix intact until a complete cache copy is ready.
             val cacheKey = AudioCacheKeyFactory.createKey(record.serverId, record.songId, profile)
             val copied = streamCacheController.copyCompleteCachedTrackToFile(cacheKey, cacheStage)
@@ -617,6 +658,106 @@ class OfflineDownloadManager internal constructor(
             deleteFileChecked(cacheStage)
         }
     }
+
+    private suspend fun executePluginDownload(
+        record: OfflineDownloadRecord,
+        profile: TranscodeProfile,
+        targetFile: File,
+        cacheStage: File,
+    ) {
+        val key = DownloadKey(record.serverId, record.songId)
+        if (!supportsDownload(record.serverId)) {
+            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, DOWNLOAD_UNSUPPORTED_MESSAGE)
+            return
+        }
+        val qualityTier = pluginDownloadQualityTier(record)
+        val capabilities = sourceCapabilitiesLookup(record.serverId)
+        if (capabilities?.supportsStreamCache == true) {
+            val cacheKey = AudioCacheKeyFactory.createKey(record.serverId, record.songId, profile, qualityTier)
+            val copied = streamCacheController.copyCompleteCachedTrackToFile(cacheKey, cacheStage)
+            if (copied != null && copied > 0L) {
+                completeDownload(record, cacheStage, targetFile, copied)
+                pendingSongsByKey.remove(key)
+                return
+            }
+        }
+
+        if (!downloadsAllowedOnCurrentNetwork()) {
+            val pausedJob = activeJobs.getValue(key)
+            wifiPausedJobs[key] = pausedJob
+            try {
+                downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.PAUSED, WIFI_ONLY_PAUSED_MESSAGE)
+            } catch (error: Exception) {
+                wifiPausedJobs.remove(key, pausedJob)
+                throw error
+            }
+            if (downloadsAllowedOnCurrentNetwork()) resumeWifiPausedDownloads()
+            return
+        }
+
+        val resolver = streamUrlResolver?.takeIf { it.supports(record.serverId) }
+        if (resolver == null) {
+            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
+            return
+        }
+        val song = pendingSongsByKey[key]
+            ?: downloadStore.getSong(record.serverId, record.songId)
+            ?: Song(id = record.songId, serverId = record.serverId, title = record.songId, displayArtist = "")
+
+        val initial = resolver.resolveStream(song = song, qualityTier = qualityTier, forceRefresh = false)
+        if (initial == null) {
+            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
+            return
+        }
+
+        val total = try {
+            rangeDownloader.downloadToPart(
+                url = initial.uri,
+                targetFile = targetFile,
+                expectedTotalBytes = record.totalBytes,
+                headers = initial.headers,
+                clientOverride = pluginOkHttpClient,
+                useSubsonicTrafficTag = false,
+            ) { done, size ->
+                downloadStore.updateProgress(record.serverId, record.songId, done, size, DownloadStatus.DOWNLOADING)
+            }
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (error: Exception) {
+            kotlin.coroutines.coroutineContext.ensureActive()
+            val statusCode = parseDownloadHttpStatusCode(error)
+            if (statusCode != 403 && statusCode != 410) {
+                throw error
+            }
+            resolver.invalidateCachedStream(record.serverId, record.songId)
+            val refreshed = resolver.resolveStream(song = song, qualityTier = qualityTier, forceRefresh = true)
+                ?: throw error
+            rangeDownloader.downloadToPart(
+                url = refreshed.uri,
+                targetFile = targetFile,
+                expectedTotalBytes = record.totalBytes,
+                headers = refreshed.headers,
+                clientOverride = pluginOkHttpClient,
+                useSubsonicTrafficTag = false,
+            ) { done, size ->
+                downloadStore.updateProgress(record.serverId, record.songId, done, size, DownloadStatus.DOWNLOADING)
+            }
+        }
+
+        completeDownload(record, storageDirs.tempPartFileFor(targetFile), targetFile, total)
+        pendingSongsByKey.remove(key)
+    }
+
+    private fun pluginDownloadQualityTier(record: OfflineDownloadRecord): AudioQualityTier =
+        if (record.format.equals(AudioFormat.RAW.apiFormatParam, ignoreCase = true) && record.maxBitRateKbps == 0) {
+            AudioQualityTier.LOSSLESS
+        } else if (record.maxBitRateKbps >= 256) {
+            AudioQualityTier.HIGH
+        } else if (record.maxBitRateKbps >= 128) {
+            AudioQualityTier.STANDARD
+        } else {
+            AudioQualityTier.LOW
+        }
 
     private suspend fun completeDownload(record: OfflineDownloadRecord, part: File, target: File, total: Long) {
         kotlin.coroutines.coroutineContext.ensureActive()
@@ -726,5 +867,6 @@ class OfflineDownloadManager internal constructor(
         const val DELETE_FAILED_MESSAGE: String = "删除本地文件失败，请重试"
         const val PUBLISH_INCOMPLETE_MESSAGE: String = "保存离线文件未完成，请重试"
         const val MISSING_LOCAL_FILE_MESSAGE: String = "本地离线文件已丢失"
+        const val DOWNLOAD_UNSUPPORTED_MESSAGE: String = "当前音源不支持离线下载"
     }
 }

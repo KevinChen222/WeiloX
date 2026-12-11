@@ -102,7 +102,7 @@ import com.amplayer.navidrome.core.database.entity.SongLyricsUserOffsetEntity
         DailyRecommendationSnapshotEntity::class,
         DailyRecommendationSourceEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = true,
 )
 @TypeConverters(DatabaseConverters::class)

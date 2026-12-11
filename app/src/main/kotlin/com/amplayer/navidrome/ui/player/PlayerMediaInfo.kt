@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProbe
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 
 internal data class PlayerMediaInfo(
     val badgeLabel: String,
@@ -17,6 +18,8 @@ internal data class PlayerMediaInfo(
     val sourceRows: List<SignalPathRow> = emptyList(),
     val decoderRows: List<SignalPathRow> = emptyList(),
     val sourceEvidence: List<Int> = emptyList(),
+    val isLosslessBadge: Boolean = false,
+    val isSourceLossless: Boolean = false,
 )
 
 @Composable
@@ -25,6 +28,7 @@ internal fun rememberPlayerMediaInfo(
     playbackState: PlaybackUiState,
     shouldProbeSource: Boolean = false,
     includeDetails: Boolean = shouldProbeSource,
+    badgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
 ): PlayerMediaInfo {
     val probe: PlayerSourceProbeViewModel = viewModel()
     val cachedTracks = remember(song?.serverId, song?.id, song?.path, song?.sizeBytes, playbackState.offlineMode) {
@@ -54,7 +58,7 @@ internal fun rememberPlayerMediaInfo(
     val activeTranscodeProfile = playbackState.activeTranscodeProfile.takeIf {
         current && !song.serverId.isLocalFolderId
     }
-    return remember(song, tracks, telemetry, sourceInput, activeTranscodeProfile, includeDetails) {
+    return remember(song, tracks, telemetry, sourceInput, activeTranscodeProfile, includeDetails, badgeMode) {
         val track = if (sourceInput == null && tracks.size == 1) tracks.single() else {
             AudioTrackProbe.matchCurrentTrack(tracks, sourceInput?.formatId, sourceInput?.mimeType,
                 sourceInput?.sampleRateHz, sourceInput?.channelCount)
@@ -66,6 +70,7 @@ internal fun rememberPlayerMediaInfo(
             telemetry = telemetry,
             activeTranscodeProfile = activeTranscodeProfile,
             includeDetails = includeDetails,
+            badgeMode = badgeMode,
         )
     }
 }

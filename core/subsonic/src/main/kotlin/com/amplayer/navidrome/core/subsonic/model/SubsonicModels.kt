@@ -1,69 +1,16 @@
 package com.amplayer.navidrome.core.subsonic.model
 
-import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
-import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
-/**
- * Sorting and filtering types supported by Subsonic `getAlbumList2`.
- */
-enum class AlbumListType(val apiValue: String) {
-    NEWEST("newest"),
-    RECENT("recent"),
-    FREQUENT("frequent"),
-    ALPHABETICAL_BY_NAME("alphabeticalByName"),
-    STARRED("starred"),
-    BY_GENRE("byGenre"),
-    RANDOM("random"),
-}
-
-/**
- * Aggregate result returned by `getAlbum` containing album metadata and ordered tracks.
- */
-data class AlbumWithSongs(
-    val album: Album,
-    val songs: ImmutableList<Song> = persistentListOf(),
-)
-
-/**
- * Aggregate result returned by `getArtist` containing artist metadata and discography.
- */
-data class ArtistWithAlbums(
-    val artist: Artist,
-    val albums: ImmutableList<Album> = persistentListOf(),
-)
-
-/**
- * Aggregate result returned by `getPlaylist` containing playlist metadata and ordered entries.
- */
-data class PlaylistWithSongs(
-    val playlist: Playlist,
-    val songs: ImmutableList<Song> = persistentListOf(),
-)
-
-/**
- * Aggregate result returned by `getStarred2`.
- */
-data class StarredItems(
-    val artists: ImmutableList<Artist> = persistentListOf(),
-    val albums: ImmutableList<Album> = persistentListOf(),
-    val songs: ImmutableList<Song> = persistentListOf(),
-)
-
-/**
- * Aggregate result returned by `search3`.
- */
-data class SearchResults(
-    val artists: ImmutableList<Artist> = persistentListOf(),
-    val albums: ImmutableList<Album> = persistentListOf(),
-    val songs: ImmutableList<Song> = persistentListOf(),
-) {
-    val isEmpty: Boolean
-        get() = artists.isEmpty() && albums.isEmpty() && songs.isEmpty()
-}
+typealias AlbumListType = com.amplayer.navidrome.core.model.AlbumListType
+typealias AlbumWithSongs = com.amplayer.navidrome.core.model.AlbumWithSongs
+typealias ArtistWithAlbums = com.amplayer.navidrome.core.model.ArtistWithAlbums
+typealias PlaylistWithSongs = com.amplayer.navidrome.core.model.PlaylistWithSongs
+typealias StarredItems = com.amplayer.navidrome.core.model.StarredItems
+typealias SearchResults = com.amplayer.navidrome.core.model.SearchResults
 
 /**
  * Server metadata returned by `ping`.

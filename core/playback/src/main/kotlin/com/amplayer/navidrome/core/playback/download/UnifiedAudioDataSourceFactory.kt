@@ -13,6 +13,7 @@ import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
+import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import java.io.File
 import java.io.IOException
@@ -75,6 +76,8 @@ class UnifiedAudioDataSourceFactory(
     private val isStreamCacheEnabled: () -> Boolean = { true },
     private val contentDataSourceFactory: DataSource.Factory? = null,
     private val offlineFileIsOriginal: (ServerId, String, File) -> Boolean? = { _, _, _ -> null },
+    private val shouldBypassStreamCache: (PlaybackStreamRequest) -> Boolean = { false },
+    private val pluginStreamCacheCheck: ((PlaybackStreamRequest) -> Boolean)? = null,
 ) : DataSource.Factory {
 
     private val offlineBlockedFactory = DataSource.Factory { OfflineBlockedDataSource() }
@@ -99,7 +102,9 @@ class UnifiedAudioDataSourceFactory(
         onlineCacheFactory = onlineCacheDataSourceFactory,
         offlineOnlyCacheFactory = offlineOnlyCacheDataSourceFactory,
         directNetworkFactory = remoteUpstreamFactory,
-        planResolver = ::resolvePlan,
+        planResolver = { rawUri, position, explicitKey ->
+            resolveEffectivePlan(rawUri = rawUri, position = position, explicitKey = explicitKey)
+        },
         onOpened = onOpened,
     )
 
@@ -128,11 +133,12 @@ class UnifiedAudioDataSourceFactory(
         val localFile = request?.takeUnless { it.isOffsetStream }
             ?.let { offlineFileLookup(it.serverId, it.songId) }
             ?.takeIf { it.exists() && it.isFile && it.length() > 0L }
+        val streamCacheAllowed = isStreamCacheEnabled() && (request == null || !shouldBypassStreamCache(request))
         val target = resolveRouteTarget(
             hasLocalOfflineFile = localFile != null,
             isOfflineMode = isOfflineMode(),
             isOffsetStream = request?.isOffsetStream == true,
-            isStreamCacheEnabled = isStreamCacheEnabled(),
+            isStreamCacheEnabled = streamCacheAllowed,
         )
         return AudioRoutePlan(
             target = target,
@@ -143,6 +149,38 @@ class UnifiedAudioDataSourceFactory(
                 else offlineFileIsOriginal(it.serverId, it.songId, localFile)
             },
         )
+    }
+
+    /**
+     * Loader-thread route resolution: for plugin streams whose source allows caching, checks
+     * `SimpleCache` first and on cache miss consults [pluginStreamCacheCheck] so `NO_STORE` or
+     * preview streams bypass `SimpleCache` completely without writing a single byte.
+     */
+    internal fun resolveEffectivePlan(
+        rawUri: String,
+        position: Long = 0L,
+        explicitKey: String? = null,
+    ): AudioRoutePlan {
+        val initialPlan = resolvePlan(rawUri)
+        if (initialPlan.target != AudioRouteTarget.STREAM_CACHE_WITH_NETWORK) {
+            return initialPlan
+        }
+        val checker = pluginStreamCacheCheck ?: return initialPlan
+        val request = PlaybackStreamUri.decode(rawUri) ?: return initialPlan
+        if (!request.serverId.isPluginId) return initialPlan
+
+        val cacheKey = explicitKey?.takeIf { it.isNotBlank() }
+            ?: AudioCacheKeyFactory.buildCacheKeyFromUri(rawUri)
+        val alreadyCached = runCatching {
+            simpleCache.getCachedLength(cacheKey, position.coerceAtLeast(0L), 1L) > 0L
+        }.getOrDefault(false)
+        if (alreadyCached) return initialPlan
+
+        return if (checker(request)) {
+            initialPlan
+        } else {
+            initialPlan.copy(target = AudioRouteTarget.DIRECT_NETWORK)
+        }
     }
 
     companion object {
@@ -172,7 +210,7 @@ private class UnifiedRoutingDataSource(
     private val onlineCacheFactory: DataSource.Factory,
     private val offlineOnlyCacheFactory: DataSource.Factory,
     private val directNetworkFactory: DataSource.Factory,
-    private val planResolver: (String) -> AudioRoutePlan,
+    private val planResolver: (rawUri: String, position: Long, explicitKey: String?) -> AudioRoutePlan,
     private val onOpened: ((AudioRoutePlan) -> Unit)?,
 ) : DataSource {
 
@@ -185,7 +223,7 @@ private class UnifiedRoutingDataSource(
     }
 
     override fun open(dataSpec: DataSpec): Long {
-        val plan = planResolver(dataSpec.uri.toString())
+        val plan = planResolver(dataSpec.uri.toString(), dataSpec.position, dataSpec.key)
 
         val (delegate, effectiveSpec) = when (plan.target) {
             AudioRouteTarget.LOCAL_CONTENT_URI -> {

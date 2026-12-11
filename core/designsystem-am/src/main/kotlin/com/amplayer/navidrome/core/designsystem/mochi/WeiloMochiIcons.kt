@@ -102,6 +102,21 @@ object WeiloMochiIcons {
     val Language: WeiloMochiIconSpec = WeiloMochiIconSpec("language")
     val Timer: WeiloMochiIconSpec = WeiloMochiIconSpec("timer")
     val Speed: WeiloMochiIconSpec = WeiloMochiIconSpec("speedometer")
+    val QrCode: WeiloMochiIconSpec = WeiloMochiIconSpec("qr-code")
+    val Globe: WeiloMochiIconSpec = WeiloMochiIconSpec("globe")
+    val ExtensionPuzzle: WeiloMochiIconSpec = WeiloMochiIconSpec("extension-puzzle")
+    val Key: WeiloMochiIconSpec = WeiloMochiIconSpec("key")
+    val PersonCircle: WeiloMochiIconSpec = WeiloMochiIconSpec("person-circle")
+    val LogIn: WeiloMochiIconSpec = WeiloMochiIconSpec("log-in")
+    val LogOut: WeiloMochiIconSpec = WeiloMochiIconSpec("log-out")
+    val DocumentText: WeiloMochiIconSpec = WeiloMochiIconSpec("document-text")
+    val Link: WeiloMochiIconSpec = WeiloMochiIconSpec("link")
+    val ShieldCheckmark: WeiloMochiIconSpec = WeiloMochiIconSpec("shield-checkmark")
+    val Sparkles: WeiloMochiIconSpec = WeiloMochiIconSpec("sparkles")
+    val Flash: WeiloMochiIconSpec = WeiloMochiIconSpec("flash")
+    val CodeSlash: WeiloMochiIconSpec = WeiloMochiIconSpec("code-slash")
+    val Reload: WeiloMochiIconSpec = WeiloMochiIconSpec("reload")
+    val AlertCircle: WeiloMochiIconSpec = WeiloMochiIconSpec("alert-circle")
 
     // --- @Composable ImageVector accessors (Checklist A & B complete coverage) ---
 

@@ -6,7 +6,7 @@ import com.amplayer.navidrome.core.database.repository.FreshRequestCache
 import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.model.SearchResults
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi

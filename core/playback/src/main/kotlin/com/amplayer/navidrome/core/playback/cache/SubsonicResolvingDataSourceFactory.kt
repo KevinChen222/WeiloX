@@ -131,7 +131,7 @@ class SubsonicResolvingDataSourceFactory internal constructor(
 
     private suspend fun syncServerAuthCache(servers: List<ServerConfig>) {
         val repo = serverRepository ?: return
-        val remoteServers = servers.filterNot { it.isLocalFolder }
+        val remoteServers = servers.filter { it.isSubsonic && it.id.isSubsonicServerId }
         val activeIds = remoteServers.mapTo(HashSet(remoteServers.size)) { it.id }
         serverAuthCache.keys.removeIf { it !in activeIds }
         for (server in remoteServers) {
@@ -146,11 +146,11 @@ class SubsonicResolvingDataSourceFactory internal constructor(
 
     private fun triggerBackgroundRefresh(serverId: ServerId) {
         val repo = serverRepository ?: return
-        if (serverId.isLocalFolderId) return
+        if (!serverId.isSubsonicServerId) return
         if (refreshJobs[serverId]?.isActive == true) return
         val job = scope.launch {
             val server = runCatching {
-                repo.servers.first().firstOrNull { it.id == serverId && !it.isLocalFolder }
+                repo.servers.first().firstOrNull { it.id == serverId && it.isSubsonic }
             }.getOrNull()
             if (server == null) {
                 serverAuthCache.remove(serverId)
@@ -168,14 +168,14 @@ class SubsonicResolvingDataSourceFactory internal constructor(
     }
 
     internal fun resolveCandidatesNonBlocking(request: PlaybackStreamRequest): List<ResolvedMediaUrl> {
-        if (request.serverId.isLocalFolderId || request.songId.isBlank()) return emptyList()
+        if (!request.serverId.isSubsonicServerId || request.songId.isBlank()) return emptyList()
         val cached = serverAuthCache[request.serverId]
         if (cached == null) {
             triggerBackgroundRefresh(request.serverId)
             return emptyList()
         }
         val server = cached.server
-        if (server.isLocalFolder) return emptyList()
+        if (!server.isSubsonic) return emptyList()
         val runtimeState = serverRepository?.routeRuntimeStates?.value?.get(request.serverId)
         val orderedEndpoints = orderCandidateEndpoints(server, runtimeState)
         if (orderedEndpoints.isEmpty()) return emptyList()

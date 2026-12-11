@@ -413,6 +413,19 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Adds nullable `sourcePayloadJson` columns to `songs`, `albums`, `artists`, and `playlists`
+     * for lossless plugin metadata round-trips while preserving all v13 data.
+     */
+    val MIGRATION_13_14: Migration = object : Migration(13, 14) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `songs` ADD COLUMN `sourcePayloadJson` TEXT")
+            db.execSQL("ALTER TABLE `albums` ADD COLUMN `sourcePayloadJson` TEXT")
+            db.execSQL("ALTER TABLE `artists` ADD COLUMN `sourcePayloadJson` TEXT")
+            db.execSQL("ALTER TABLE `playlists` ADD COLUMN `sourcePayloadJson` TEXT")
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -426,5 +439,6 @@ object DatabaseMigrations {
         MIGRATION_10_11,
         MIGRATION_11_12,
         MIGRATION_12_13,
+        MIGRATION_13_14,
     )
 }

@@ -597,4 +597,134 @@ class ArtworkPaletteExtractorTest {
             assertTrue("Dark anchor must maintain WCAG >= 7.0 vs #FFFFFF for lyrics clarity, got $cr", cr >= 7.0)
         }
     }
+
+    // -------------------------------------------------------------------------
+    // Artist Detail theme-invariant full-bleed backdrop tests
+    // -------------------------------------------------------------------------
+
+    private fun studioOlivePortraitPixels(size: Int = 64): IntArray {
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                pixels[y * size + x] = when {
+                    y in 2..16 && x in 18..46 -> 0xFF151816.toInt() // dark hair
+                    y in 16..34 && x in 20..44 -> 0xFFA68572.toInt() // warm face skin
+                    y >= 40 -> 0xFF495C4B.toInt() // olive-sage lower blend band
+                    else -> 0xFF334336.toInt() // olive-sage studio surround
+                }
+            }
+        }
+        return pixels
+    }
+
+    private fun compositeWhiteVeil(background: Color, alpha: Float): Color = Color(
+        red = (background.red * (1f - alpha) + alpha).coerceIn(0f, 1f),
+        green = (background.green * (1f - alpha) + alpha).coerceIn(0f, 1f),
+        blue = (background.blue * (1f - alpha) + alpha).coerceIn(0f, 1f),
+        alpha = 1f,
+    )
+
+    @Test
+    fun `artist backdrop extracts muted olive-sage surround from studio portrait with WCAG canvas and card contrast`() {
+        val extractor = ArtworkPaletteExtractor()
+        val result = extractor.extractArtistBackdropFromPixels("artist-olive", studioOlivePortraitPixels())
+
+        val refOliveHue = HctColorMath.argbToHct(0xFF4E6350.toInt()).hue
+        val extractedHct = HctColorMath.argbToHct(result.backgroundColor.toArgb())
+
+        assertFalse("Olive studio portrait should remain chromatic", result.isAchromatic)
+        assertTrue(
+            "Extracted hue (${extractedHct.hue}) should track olive surround ($refOliveHue)",
+            HctColorMath.hueDistance(extractedHct.hue, refOliveHue) <= 25.0,
+        )
+        assertTrue("Expected muted editorial tone in [18, 40.5], got ${result.tone}", result.tone in 18f..40.5f)
+        assertTrue(
+            "White text on artist canvas must meet WCAG >= 6.0, got ${HctColorMath.contrastRatio(Color.White, result.backgroundColor)}",
+            HctColorMath.contrastRatio(Color.White, result.backgroundColor) >= 6.0,
+        )
+        val cardSurface = compositeWhiteVeil(result.backgroundColor, 0.12f)
+        assertTrue(
+            "White text inside +12% translucent Latest Release card must meet WCAG AA >= 4.5, got ${HctColorMath.contrastRatio(Color.White, cardSurface)}",
+            HctColorMath.contrastRatio(Color.White, cardSurface) >= 4.5,
+        )
+    }
+
+    @Test
+    fun `artist backdrop clamps extreme black, pure white, pastel, and neon portraits into WCAG-safe dark band`() {
+        val extractor = ArtworkPaletteExtractor()
+        val cases = listOf(
+            "pure-black" to solidPixels(0xFF000000.toInt()),
+            "pure-white" to solidPixels(0xFFFFFFFF.toInt()),
+            "bright-yellow" to solidPixels(0xFFFFEE44.toInt()),
+            "neon-magenta" to solidPixels(0xFFFF0099.toInt()),
+            "pastel-pink" to solidPixels(0xFFF8D0DC.toInt()),
+            "deep-navy" to solidPixels(0xFF101830.toInt()),
+        )
+
+        cases.forEach { (id, pixels) ->
+            val palette = extractor.extractArtistBackdropFromPixels(id, pixels)
+            val hct = HctColorMath.argbToHct(palette.backgroundColor.toArgb())
+            assertTrue("$id tone must stay in [17, 40.5], got ${palette.tone}", palette.tone in 17f..40.5f)
+            assertTrue("$id chroma must stay tamed <= 35, got ${hct.chroma}", hct.chroma <= 35.0)
+            val canvasCr = HctColorMath.contrastRatio(Color.White, palette.backgroundColor)
+            assertTrue("$id white-on-canvas WCAG >= 6.0 expected, got $canvasCr", canvasCr >= 6.0)
+            val cardSurface = compositeWhiteVeil(palette.backgroundColor, 0.12f)
+            val cardCr = HctColorMath.contrastRatio(Color.White, cardSurface)
+            assertTrue("$id white-on-card WCAG >= 4.5 expected, got $cardCr", cardCr >= 4.5)
+        }
+
+        assertTrue(extractor.getCachedArtistBackdrop("pure-black")!!.isAchromatic)
+        assertTrue(extractor.getCachedArtistBackdrop("pure-white")!!.isAchromatic)
+    }
+
+    @Test
+    fun `artist backdrop deterministic fallback is repeatable, dark, and WCAG-safe`() {
+        assertEquals(ArtistBackdropPalette.Default, ArtistBackdropPalette.deterministicFallback(null))
+        assertEquals(ArtistBackdropPalette.Default, ArtistBackdropPalette.deterministicFallback(""))
+
+        val a1 = ArtistBackdropPalette.deterministicFallback("artist-101")
+        val a2 = ArtistBackdropPalette.deterministicFallback("artist-101")
+        assertEquals(a1, a2)
+
+        listOf("artist-101", "artist-202", "artist-wu", "artist-jay").forEach { key ->
+            val fb = ArtistBackdropPalette.deterministicFallback(key)
+            assertTrue("$key fallback tone expected in [20, 34], got ${fb.tone}", fb.tone in 20f..34f)
+            assertTrue(
+                "$key fallback white contrast >= 8.0 expected",
+                HctColorMath.contrastRatio(Color.White, fb.backgroundColor) >= 8.0,
+            )
+        }
+    }
+
+    @Test
+    fun `artist backdrop cache is strictly isolated from Now Playing and Album backdrop caches`() {
+        val extractor = ArtworkPaletteExtractor(maxCacheEntries = 2)
+
+        val artist1 = extractor.extractArtistBackdropFromPixels("ar-1", studioOlivePortraitPixels())
+        assertSame(artist1, extractor.getCachedArtistBackdrop("ar-1"))
+        assertNull(extractor.getCached("ar-1", isOledMode = false, isDarkTheme = true))
+        assertNull(extractor.getCachedAlbumBackdrop("ar-1"))
+
+        val album1 = extractor.extractAlbumBackdropFromPixels("al-1", timelessWhiteCoverPixels())
+        extractor.extractFromPixels("np-1", multiColorPixels(), isOledMode = false, isDarkTheme = true)
+        extractor.extractFromPixels("np-2", jayEditorialCoverPixels(), isOledMode = false, isDarkTheme = true)
+        extractor.extractFromPixels("np-3", dreamerMatchaPinkCoverPixels(), isOledMode = false, isDarkTheme = true)
+        assertSame("Artist cache must survive Now Playing evictions", artist1, extractor.getCachedArtistBackdrop("ar-1"))
+        assertSame("Album cache must survive Artist & Now Playing activity", album1, extractor.getCachedAlbumBackdrop("al-1"))
+
+        // Evicting artist cache leaves Album and Now Playing intact
+        extractor.extractArtistBackdropFromPixels("ar-2", solidPixels(0xFF112233.toInt()))
+        extractor.extractArtistBackdropFromPixels("ar-3", solidPixels(0xFF443322.toInt()))
+        assertNull("Artist LRU should have evicted ar-1", extractor.getCachedArtistBackdrop("ar-1"))
+        assertSame(album1, extractor.getCachedAlbumBackdrop("al-1"))
+        assertNotNull(extractor.getCached("np-3", isOledMode = false, isDarkTheme = true))
+
+        extractor.clearArtistBackdropCache()
+        assertNull(extractor.getCachedArtistBackdrop("ar-2"))
+        assertSame(album1, extractor.getCachedAlbumBackdrop("al-1"))
+
+        extractor.clearCache()
+        assertNull(extractor.getCachedAlbumBackdrop("al-1"))
+        assertNull(extractor.getCached("np-3", isOledMode = false, isDarkTheme = true))
+    }
 }

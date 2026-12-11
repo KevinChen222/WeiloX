@@ -433,7 +433,7 @@ internal fun AudiophileTermPopoverButton(
     val behavior = remember(align) {
         MochiDropdownDefaults.behavior(
             openMode = MochiOpenMode.Detach,
-            trigger = MochiTrigger.Press,
+            trigger = MochiTrigger.LongPress,
             pressStyle = MochiPressStyle.Grow,
             align = align,
             liquidCover = false,

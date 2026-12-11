@@ -100,6 +100,21 @@ enum class LibraryAlbumViewMode(val label: String) {
     }
 }
 
+enum class NowPlayingBadgeMode {
+    QUALITY_LABEL,
+    CODEC_FORMAT,
+    ;
+
+    companion object {
+        val Default: NowPlayingBadgeMode = QUALITY_LABEL
+
+        fun fromNameOrDefault(raw: String?): NowPlayingBadgeMode {
+            val trimmed = raw?.trim() ?: return Default
+            return entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) } ?: Default
+        }
+    }
+}
+
 data class AppUiPrefsSnapshot(
     val themeModeName: String = DEFAULT_THEME_MODE_NAME,
     val glassTierName: String = DEFAULT_GLASS_TIER_NAME,
@@ -118,6 +133,7 @@ data class AppUiPrefsSnapshot(
     val artistAlbumSortOrder: ArtistAlbumSortOrder = ArtistAlbumSortOrder.Default,
     val localDirectorySortOrder: LocalDirectorySortOrder = LocalDirectorySortOrder.Default,
     val librarySongSortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
+    val nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -199,6 +215,9 @@ class AppUiPreferencesRepository internal constructor(
             val librarySongSortOrder = LibrarySongSortOrder.fromNameOrDefault(
                 prefs[KEY_LIBRARY_SONG_SORT_ORDER],
             )
+            val nowPlayingBadgeMode = NowPlayingBadgeMode.fromNameOrDefault(
+                prefs[KEY_NOW_PLAYING_BADGE_MODE],
+            )
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -237,6 +256,7 @@ class AppUiPreferencesRepository internal constructor(
                 artistAlbumSortOrder = artistAlbumSortOrder,
                 localDirectorySortOrder = localDirectorySortOrder,
                 librarySongSortOrder = librarySongSortOrder,
+                nowPlayingBadgeMode = nowPlayingBadgeMode,
             )
         }
 
@@ -412,6 +432,12 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setNowPlayingBadgeMode(mode: NowPlayingBadgeMode) {
+        dataStore.edit { prefs ->
+            prefs[KEY_NOW_PLAYING_BADGE_MODE] = mode.name
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -441,6 +467,7 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_ARTIST_ALBUM_SORT_ORDER = stringPreferencesKey("artist_album_sort_order")
         internal val KEY_LOCAL_DIRECTORY_SORT_ORDER = stringPreferencesKey("local_directory_sort_order")
         internal val KEY_LIBRARY_SONG_SORT_ORDER = stringPreferencesKey("library_song_sort_order")
+        internal val KEY_NOW_PLAYING_BADGE_MODE = stringPreferencesKey("now_playing_badge_mode")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")

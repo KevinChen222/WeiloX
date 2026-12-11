@@ -14,6 +14,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import kotlinx.coroutines.withTimeoutOrNull
 import ui.feice.mochi.basic.MochiTrigger
@@ -73,10 +74,75 @@ internal class MochiCallbacks(
     val tap: (() -> Unit)? = null,
 )
 
-private enum class PressOutcome { Up, Moved }
+internal enum class MochiButtonPreOpenDecision {
+    KEEP_HOLDING,
+    TAP_ACTIVATE,
+    HOLD_OPEN,
+    CANCEL_YIELD,
+}
+
+internal object MochiButtonGesturePolicy {
+    /**
+     * Stationary hold window before opening a [MochiTrigger.Press] menu button while pressed.
+     * Prevents accidental menu expansion during scroll or swipe gestures while preserving
+     * immediate tap-on-release and press-and-hold slide-to-select.
+     */
+    const val PRESS_TRIGGER_HOLD_DELAY_MS: Long = 280L
+
+    fun resolveHoldDelayMs(trigger: MochiTrigger, longPressTimeoutMs: Long): Long =
+        when (trigger) {
+            MochiTrigger.Press -> PRESS_TRIGGER_HOLD_DELAY_MS
+            MochiTrigger.LongPress -> longPressTimeoutMs.coerceAtLeast(PRESS_TRIGGER_HOLD_DELAY_MS)
+        }
+
+    fun shouldConsumeDown(wasOpen: Boolean, isReopenSuppressed: Boolean): Boolean =
+        wasOpen || isReopenSuppressed
+
+    fun evaluatePreOpenMove(
+        movedDistancePx: Float,
+        touchSlopPx: Float,
+        isConsumed: Boolean,
+    ): MochiButtonPreOpenDecision {
+        if (isConsumed) return MochiButtonPreOpenDecision.CANCEL_YIELD
+        if (!movedDistancePx.isFinite() || !touchSlopPx.isFinite()) return MochiButtonPreOpenDecision.CANCEL_YIELD
+        return if (movedDistancePx > touchSlopPx.coerceAtLeast(0f)) {
+            MochiButtonPreOpenDecision.CANCEL_YIELD
+        } else {
+            MochiButtonPreOpenDecision.KEEP_HOLDING
+        }
+    }
+
+    fun evaluatePreOpenUp(
+        movedDistancePx: Float,
+        touchSlopPx: Float,
+        isConsumed: Boolean,
+    ): MochiButtonPreOpenDecision {
+        if (isConsumed) return MochiButtonPreOpenDecision.CANCEL_YIELD
+        if (!movedDistancePx.isFinite() || !touchSlopPx.isFinite()) return MochiButtonPreOpenDecision.CANCEL_YIELD
+        return if (movedDistancePx <= touchSlopPx.coerceAtLeast(0f)) {
+            MochiButtonPreOpenDecision.TAP_ACTIVATE
+        } else {
+            MochiButtonPreOpenDecision.CANCEL_YIELD
+        }
+    }
+
+    fun evaluateHoldTimeout(
+        movedDistancePx: Float,
+        touchSlopPx: Float,
+        isConsumed: Boolean,
+    ): MochiButtonPreOpenDecision {
+        if (isConsumed) return MochiButtonPreOpenDecision.CANCEL_YIELD
+        if (!movedDistancePx.isFinite() || !touchSlopPx.isFinite()) return MochiButtonPreOpenDecision.CANCEL_YIELD
+        return if (movedDistancePx <= touchSlopPx.coerceAtLeast(0f)) {
+            MochiButtonPreOpenDecision.HOLD_OPEN
+        } else {
+            MochiButtonPreOpenDecision.CANCEL_YIELD
+        }
+    }
+}
 
 /**
- * 按钮上的手势：按下 / 长按 → 打开 → 不松手滑动选择 → 松手。
+ * 按钮上的手势：轻点抬手 / 按住停顿打开 → 不松手滑动选择 → 松手；打开前移动超出滑动阈值直接让给滚动，避免滑屏误触。
  * 真按钮和浮层里的克隆按钮共用，两者在屏幕上位置一样。
  */
 internal fun Modifier.mochiButtonGesture(
@@ -86,8 +152,7 @@ internal fun Modifier.mochiButtonGesture(
     cb: MochiCallbacks,
 ): Modifier = pointerInput(trigger, controller) {
     awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false)
-        down.consume()
+        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
         val wasOpen = cb.isExpanded()
         val anchorOrigin = topLeftOnScreen()
         val anchorRect = Rect(
@@ -96,12 +161,19 @@ internal fun Modifier.mochiButtonGesture(
             right = anchorOrigin.x + size.width.toFloat(),
             bottom = anchorOrigin.y + size.height.toFloat(),
         )
-        if (!wasOpen && MochiReopenSuppression.isSuppressed(anchorRect)) {
+        val suppressed = !wasOpen && MochiReopenSuppression.isSuppressed(anchorRect)
+        if (MochiButtonGesturePolicy.shouldConsumeDown(wasOpen = wasOpen, isReopenSuppressed = suppressed)) {
+            down.consume()
+        }
+        if (suppressed) {
             while (true) {
-                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
                 c.consume()
                 if (!c.pressed) break
             }
+            return@awaitEachGesture
+        }
+        if (!wasOpen && down.isConsumed) {
             return@awaitEachGesture
         }
         val slop = viewConfiguration.touchSlop
@@ -113,55 +185,84 @@ internal fun Modifier.mochiButtonGesture(
         var completed = false
         try {
             if (!wasOpen) {
-                if (trigger == MochiTrigger.Press) {
-                    cb.open(false)
-                    opened = true
-                } else {
-                    val outcome = withTimeoutOrNull(viewConfiguration.longPressTimeoutMillis) {
-                        var o = PressOutcome.Up
-                        while (true) {
-                            val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id }
-                            if (c == null || !c.pressed) {
-                                o = PressOutcome.Up
-                                break
-                            }
-                            controller.touchOnScreen = topLeftOnScreen() + c.position
-                            if ((c.position - down.position).getDistance() > slop) {
-                                o = PressOutcome.Moved
-                                break
-                            }
+                val holdDelayMs = MochiButtonGesturePolicy.resolveHoldDelayMs(
+                    trigger = trigger,
+                    longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis,
+                )
+                var lastPos = down.position
+                var lastConsumed = false
+                val outcome = withTimeoutOrNull(holdDelayMs) {
+                    var o = MochiButtonPreOpenDecision.CANCEL_YIELD
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val activePressed = event.changes.count { it.pressed }
+                        val c = event.changes.firstOrNull { it.id == down.id }
+                        if (c == null || activePressed > 1) {
+                            o = MochiButtonPreOpenDecision.CANCEL_YIELD
+                            break
                         }
-                        o
+                        lastPos = c.position
+                        lastConsumed = c.isConsumed
+                        val dist = (c.position - down.position).getDistance()
+                        controller.touchOnScreen = topLeftOnScreen() + c.position
+                        if (!c.pressed) {
+                            val upDecision = MochiButtonGesturePolicy.evaluatePreOpenUp(
+                                movedDistancePx = dist,
+                                touchSlopPx = slop,
+                                isConsumed = c.isConsumed,
+                            )
+                            if (upDecision == MochiButtonPreOpenDecision.TAP_ACTIVATE) {
+                                c.consume()
+                            }
+                            o = upDecision
+                            break
+                        }
+                        val moveDecision = MochiButtonGesturePolicy.evaluatePreOpenMove(
+                            movedDistancePx = dist,
+                            touchSlopPx = slop,
+                            isConsumed = c.isConsumed,
+                        )
+                        if (moveDecision == MochiButtonPreOpenDecision.CANCEL_YIELD) {
+                            o = MochiButtonPreOpenDecision.CANCEL_YIELD
+                            break
+                        }
                     }
-                    when (outcome) {
-                        null -> {
-                            cb.open(true)
-                            opened = true
-                        }
+                    o
+                } ?: MochiButtonGesturePolicy.evaluateHoldTimeout(
+                    movedDistancePx = (lastPos - down.position).getDistance(),
+                    touchSlopPx = slop,
+                    isConsumed = lastConsumed,
+                )
+                when (outcome) {
+                    MochiButtonPreOpenDecision.HOLD_OPEN -> {
+                        cb.open(true)
+                        opened = true
+                    }
 
-                        // 没按满时长就松手 = 轻点
-                        PressOutcome.Up -> {
-                            pressActive = false
-                            cb.pressed(false)
-                            val tap = cb.tap
-                            if (tap != null) tap() else cb.open(false)
-                            completed = true
-                            return@awaitEachGesture
-                        }
+                    // 没按满时长就抬手且未滑动 = 轻点
+                    MochiButtonPreOpenDecision.TAP_ACTIVATE -> {
+                        pressActive = false
+                        cb.pressed(false)
+                        val tap = cb.tap
+                        if (tap != null) tap() else cb.open(false)
+                        completed = true
+                        return@awaitEachGesture
+                    }
 
-                        // 轻点也能开
-                        PressOutcome.Moved -> {
-                            pressActive = false
-                            cb.pressed(false)
-                            completed = true
-                            return@awaitEachGesture
-                        } // 滑走了，不是给我们的
+                    // 滑走或已被滚动容器接手，放弃打开
+                    MochiButtonPreOpenDecision.CANCEL_YIELD,
+                    MochiButtonPreOpenDecision.KEEP_HOLDING,
+                    -> {
+                        pressActive = false
+                        cb.pressed(false)
+                        completed = true
+                        return@awaitEachGesture
                     }
                 }
             }
 
             while (true) {
-                val c = awaitPointerEvent().changes.firstOrNull { it.id == down.id } ?: break
+                val c = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id } ?: break
                 val onScreen = topLeftOnScreen() + c.position
                 controller.touchOnScreen = onScreen
                 if (!moved && (c.position - down.position).getDistance() > slop) {

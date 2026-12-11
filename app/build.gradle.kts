@@ -40,8 +40,8 @@ android {
 
     defaultConfig {
         applicationId = "com.amplayer.navidrome"
-        versionCode = 93
-        versionName = "2.0.28"
+        versionCode = 94
+        versionName = "2.0.29"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -139,6 +139,8 @@ baselineProfile {
 
 dependencies {
     implementation(projects.core.model)
+    implementation(projects.core.source)
+    implementation(projects.core.pluginRuntime)
     implementation(projects.core.recommendations)
     implementation(projects.core.subsonic)
     implementation(projects.core.database)

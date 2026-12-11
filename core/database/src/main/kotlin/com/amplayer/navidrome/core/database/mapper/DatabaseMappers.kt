@@ -49,6 +49,7 @@ fun Album.toEntity(): AlbumEntity = AlbumEntity(
     releaseVersion = releaseVersion,
     originalReleaseDate = originalReleaseDate,
     musicBrainzId = musicBrainzId,
+    sourcePayloadJson = sourcePayloadJson,
 )
 
 fun Album.toArtistCrossRefs(): List<AlbumArtistCrossRef> {
@@ -132,6 +133,7 @@ fun AlbumWithRelations.toDomain(): Album {
         releaseVersion = album.releaseVersion,
         originalReleaseDate = album.originalReleaseDate,
         musicBrainzId = album.musicBrainzId,
+        sourcePayloadJson = album.sourcePayloadJson,
     )
 }
 
@@ -208,6 +210,7 @@ fun Song.toEntity(createdAtEpochMs: Long? = this.createdAtEpochMs): SongEntity =
     cuePregapFrames75 = cuePregapFrames75,
     bpm = bpm,
     playedAtEpochMs = playedAtEpochMs,
+    sourcePayloadJson = sourcePayloadJson,
 )
 
 fun Song.toArtistCrossRefs(): List<SongArtistCrossRef> {
@@ -339,6 +342,7 @@ fun SongWithRelations.toDomain(): Song {
         cuePregapFrames75 = song.cuePregapFrames75,
         bpm = song.bpm,
         playedAtEpochMs = song.playedAtEpochMs,
+        sourcePayloadJson = song.sourcePayloadJson,
     )
 }
 
@@ -353,6 +357,7 @@ fun Artist.toEntity(): ArtistEntity = ArtistEntity(
     isStarred = isStarred,
     starredAtEpochMs = starredAtEpochMs,
     roles = roles.toList(),
+    sourcePayloadJson = sourcePayloadJson,
 )
 
 fun ArtistEntity.toDomain(): Artist = Artist(
@@ -366,6 +371,7 @@ fun ArtistEntity.toDomain(): Artist = Artist(
     isStarred = isStarred,
     starredAtEpochMs = starredAtEpochMs,
     roles = roles.toImmutableList(),
+    sourcePayloadJson = sourcePayloadJson,
 )
 
 fun Playlist.toEntity(): PlaylistEntity = PlaylistEntity(
@@ -382,6 +388,7 @@ fun Playlist.toEntity(): PlaylistEntity = PlaylistEntity(
     changedAtEpochMs = changedAtEpochMs,
     isSmart = isSmart,
     isReadOnly = isReadOnly,
+    sourcePayloadJson = sourcePayloadJson,
 )
 
 fun PlaylistEntity.toDomain(): Playlist = Playlist(
@@ -398,6 +405,7 @@ fun PlaylistEntity.toDomain(): Playlist = Playlist(
     changedAtEpochMs = changedAtEpochMs,
     isSmart = isSmart,
     isReadOnly = isReadOnly,
+    sourcePayloadJson = sourcePayloadJson,
 )
 
 fun Genre.toEntity(): GenreEntity = GenreEntity(

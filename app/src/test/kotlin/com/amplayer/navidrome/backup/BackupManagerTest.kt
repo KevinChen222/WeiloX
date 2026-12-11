@@ -10,6 +10,8 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerEndpoint
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
+import com.amplayer.navidrome.core.source.PluginBackupEntry
+import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
@@ -92,7 +94,7 @@ class BackupManagerTest {
         val decoded = BackupManager.decode(encoded).getOrThrow()
         assertEquals(original, decoded)
         assertEquals(settings, decoded.copy(servers = emptyList()))
-        assertEquals(4, decoded.schemaVersion)
+        assertEquals(5, decoded.schemaVersion)
         assertTrue(encoded.contains(password))
         assertTrue(encoded.contains(apiKey))
         assertFalse(decoded.toString().contains(password))
@@ -178,7 +180,7 @@ class BackupManagerTest {
 
         val encoded = BackupManager.encode(payload)
         val decoded = BackupManager.decode(encoded).getOrThrow()
-        assertEquals(4, decoded.schemaVersion)
+        assertEquals(5, decoded.schemaVersion)
         assertEquals(1024, decoded.otherCacheLimitMb)
         assertEquals("FAST", decoded.cacheRefreshPresetName)
 
@@ -302,8 +304,8 @@ class BackupManagerTest {
         assertTrue(V2DowngradeIssueKind.MIXED_HTTP_POLICY in decision.issues.single().reasons)
         assertTrue(V2DowngradeIssueKind.MIXED_TLS_MODES in decision.issues.single().reasons)
 
-        // Full v4 retains all 3 endpoints
-        assertEquals(4, decision.fullPayload.schemaVersion)
+        // Full v5 retains all 3 endpoints
+        assertEquals(5, decision.fullPayload.schemaVersion)
         assertEquals(3, decision.fullPayload.servers.single().endpoints.size)
 
         // Primary-only v2 uses preferred endpoint ("ep-public") with its exact TLS/HTTP policy
@@ -722,7 +724,7 @@ class BackupManagerTest {
 
         val encoded = BackupManager.encode(v4Payload)
         val decoded = BackupManager.decode(encoded).getOrThrow()
-        assertEquals(4, decoded.schemaVersion)
+        assertEquals(5, decoded.schemaVersion)
         assertEquals(listOf(profile), decoded.listeningProfiles)
 
         // V2 downgrade strips listeningProfiles cleanly
@@ -769,6 +771,113 @@ class BackupManagerTest {
             "20,000 events (${largeEncoded.size} bytes) must fit comfortably within MAX_BACKUP_BYTES (${BackupManager.MAX_BACKUP_BYTES})",
             largeEncoded.size < BackupManager.MAX_BACKUP_BYTES,
         )
+    }
+
+    @Test
+    fun v5PluginManifestRoundTripPreservesV4CompatStripsOnV2AndNeverExportsSecrets() = runBlocking {
+        val remoteServer = ServerConfig(
+            id = ServerId("srv-v5"),
+            name = "Home NAS",
+            primaryUrl = "https://music.example.com:4533",
+            username = "listener",
+            isActive = false,
+        )
+        val pluginServer = ServerConfig(
+            id = ServerId.forPlugin("sample-source"),
+            name = "Sample Plugin Source",
+            primaryUrl = "",
+            username = "",
+            kind = ServerKind.PLUGIN,
+            isActive = true,
+            backgroundCatalogSyncEnabled = false,
+        )
+        val pluginEntries = listOf(
+            PluginBackupEntry(
+                pluginId = "sample-source",
+                name = "Sample Plugin Source",
+                srcUrl = "https://plugins.example.com/sample-source.js",
+                version = "1.2.3",
+                enabled = true,
+                attachedEnhancerId = "sample-enhancer",
+                kind = PluginKind.PRIMARY,
+            ),
+            PluginBackupEntry(
+                pluginId = "sample-enhancer",
+                name = "Sample Enhancer",
+                srcUrl = "https://plugins.example.com/sample-enhancer.js",
+                version = "2.0.0",
+                enabled = true,
+                attachedEnhancerId = null,
+                kind = PluginKind.LX_ENHANCER,
+            ),
+        )
+        val v5Payload = BackupManager.withServers(
+            AmPlayerBackupPayload(
+                exportedAtEpochMs = 1_735_000_000_000L,
+                plugins = pluginEntries,
+            ),
+            TestServerRepository(
+                listOf(
+                    ServerBackupEntry(remoteServer, "nas-pw"),
+                    ServerBackupEntry(pluginServer, null),
+                ),
+            ),
+        )
+
+        val encoded = BackupManager.encode(v5Payload)
+        // Verify metadata-only schema: zero cookie/token/userVariables keys exist in JSON
+        assertFalse(encoded.contains("cookie", ignoreCase = true))
+        assertFalse(encoded.contains("userVariables", ignoreCase = true))
+        val decoded = BackupManager.decode(encoded).getOrThrow()
+        assertEquals(5, decoded.schemaVersion)
+        assertEquals(pluginEntries, decoded.plugins)
+
+        val plan = BackupManager.prepareRestorePlan(decoded)
+        assertEquals(pluginEntries, plan.plugins)
+        assertEquals(2, plan.serverEntries.size)
+        assertTrue(plan.serverEntries.any { it.config.isPlugin && it.credential == null })
+
+        // Backward compatibility: v4 backup retains listeningProfiles while having empty plugins
+        val v4Payload = decoded.copy(
+            schemaVersion = AmPlayerBackupPayload.V4_SCHEMA_VERSION,
+            listeningProfiles = listOf(
+                BackupListeningProfile(
+                    serverId = remoteServer.id.value,
+                    serverName = remoteServer.name,
+                    serverKindName = ServerKind.SUBSONIC.name,
+                    events = listOf(BackupListenEvent("ev-v4", "s1", 100L, 60_000L, "COMPLETED")),
+                ),
+            ),
+            plugins = pluginEntries,
+        )
+        val v4Plan = BackupManager.prepareRestorePlan(v4Payload)
+        assertEquals(1, v4Plan.listeningProfiles.size)
+        assertTrue("v4 plan must ignore v5 plugins field", v4Plan.plugins.isEmpty())
+
+        // V2 downgrade strips both plugins manifest and ServerKind.PLUGIN server, promoting remote server active
+        val v2Assessment = BackupManager.assessV2Export(v5Payload)
+        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
+        val v2 = (v2Assessment as V2ExportAssessment.Lossless).payload
+        assertEquals(2, v2.schemaVersion)
+        assertTrue(v2.plugins.isEmpty())
+        assertEquals(1, v2.servers.size)
+        assertEquals(ServerKind.SUBSONIC.name, v2.servers.single().kindName)
+        assertTrue(v2.servers.single().isActive)
+        assertTrue(BackupManager.decode(BackupManager.encode(v2)).isSuccess)
+
+        // Invalid plugin entries must fail validation
+        val invalidManifests = listOf(
+            listOf(PluginBackupEntry(pluginId = "  ", name = "Blank")),
+            listOf(
+                PluginBackupEntry(pluginId = "dup", name = "A"),
+                PluginBackupEntry(pluginId = "dup", name = "B"),
+            ),
+            listOf(PluginBackupEntry(pluginId = "bad-url", name = "X", srcUrl = "javascript:alert(1)")),
+        )
+        for (bad in invalidManifests) {
+            val badJson = BackupManager.encode(v5Payload.copy(plugins = bad))
+            assertTrue("Invalid plugin manifest must fail validation: $bad", BackupManager.decode(badJson).isFailure)
+        }
     }
 
     private class TestServerRepository(private val entries: List<ServerBackupEntry> = emptyList()) : ServerRepository {

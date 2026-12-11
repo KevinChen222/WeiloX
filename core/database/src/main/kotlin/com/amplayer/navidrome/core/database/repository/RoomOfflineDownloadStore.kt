@@ -4,8 +4,14 @@ import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.database.dao.OfflineDownloadDao
+import com.amplayer.navidrome.core.database.dao.SongDao
 import com.amplayer.navidrome.core.database.entity.OfflineDownloadEntity
+import com.amplayer.navidrome.core.database.mapper.toArtistCrossRefs
+import com.amplayer.navidrome.core.database.mapper.toDomain
+import com.amplayer.navidrome.core.database.mapper.toEntity
+import com.amplayer.navidrome.core.database.mapper.toGenreCrossRefs
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
@@ -14,9 +20,25 @@ import javax.inject.Inject
 import javax.inject.Singleton
 
 @Singleton
-class RoomOfflineDownloadStore @Inject constructor(
-    private val offlineDownloadDao: OfflineDownloadDao,
-) : OfflineDownloadStore {
+class RoomOfflineDownloadStore : OfflineDownloadStore {
+    private val offlineDownloadDao: OfflineDownloadDao
+    private val songDao: SongDao?
+
+    @Inject
+    constructor(
+        offlineDownloadDao: OfflineDownloadDao,
+        songDao: SongDao,
+    ) {
+        this.offlineDownloadDao = offlineDownloadDao
+        this.songDao = songDao
+    }
+
+    internal constructor(
+        offlineDownloadDao: OfflineDownloadDao,
+    ) {
+        this.offlineDownloadDao = offlineDownloadDao
+        this.songDao = null
+    }
 
     override fun observeAll(serverId: ServerId): Flow<ImmutableList<OfflineDownloadRecord>> =
         offlineDownloadDao.observeAll(serverId.value).map { entities ->
@@ -95,6 +117,21 @@ class RoomOfflineDownloadStore @Inject constructor(
 
     override suspend fun deleteAll(serverId: ServerId) {
         offlineDownloadDao.deleteAllByServer(serverId.value)
+    }
+
+    override suspend fun ensureSongStub(song: Song) {
+        val dao = songDao ?: return
+        dao.insertMissingSongsWithRefs(
+            serverId = song.serverId.value,
+            songs = listOf(song.toEntity()),
+            artistRefs = song.toArtistCrossRefs(),
+            genreRefs = song.toGenreCrossRefs(),
+        )
+    }
+
+    override suspend fun getSong(serverId: ServerId, songId: String): Song? {
+        if (songId.isBlank()) return null
+        return songDao?.getSong(serverId = serverId.value, songId = songId)?.toDomain()
     }
 }
 

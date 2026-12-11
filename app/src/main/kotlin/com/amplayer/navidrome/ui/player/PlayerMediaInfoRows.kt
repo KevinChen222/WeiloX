@@ -16,6 +16,8 @@ import com.amplayer.navidrome.core.playback.PlaybackPcmEncoding
 import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProfile
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
+import com.amplayer.navidrome.ui.AlbumMetadataFormatter
 import java.util.Locale
 
 internal const val DEFAULT_QUALITY_BADGE_LABEL: String = "Audio"
@@ -24,6 +26,17 @@ internal const val DOLBY_ATMOS_BADGE_LABEL: String = "Dolby Atmos"
 private data class ResolvedQualityBadge(
     val label: String,
     val isAtmos: Boolean,
+    val isLosslessBadge: Boolean = false,
+)
+
+private val LOSSLESS_AUDIO_CODECS = setOf(
+    AudioCodec.FLAC,
+    AudioCodec.ALAC,
+    AudioCodec.PCM,
+    AudioCodec.DSD,
+    AudioCodec.DST,
+    AudioCodec.APE,
+    AudioCodec.TRUEHD,
 )
 
 private val MP4_CONTAINER_SUFFIXES = setOf("m4a", "mp4")
@@ -36,6 +49,7 @@ internal fun playerMediaInfo(
     telemetry: PlaybackAudioTelemetry?,
     activeTranscodeProfile: TranscodeProfile? = null,
     includeDetails: Boolean = true,
+    badgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
 ): PlayerMediaInfo {
     val effectiveSuffix = song?.suffix
         ?.trim()
@@ -77,8 +91,14 @@ internal fun playerMediaInfo(
         else -> false
     }
 
+    val isDsdSource = codec == AudioCodec.DSD ||
+        codec == AudioCodec.DST ||
+        effectiveSuffix == "dsf" ||
+        effectiveSuffix == "dff" ||
+        song?.isDsdAudio == true
     val effectiveSampleRateHz = track?.sampleRateHz?.takeIf { it > 0 }
         ?: sourceInput?.sampleRateHz?.takeIf { it > 0 }
+        ?: telemetry?.decodedPcm?.sampleRateHz?.takeIf { it > 0 && telemetry.isSourceOriginal == true && !isDsdSource }
         ?: song?.samplingRateHz?.takeIf { it > 0 }
     val effectiveBitDepth = track?.bitDepth?.takeIf { it > 0 }
         ?: sourceInput?.bitDepth?.takeIf { it > 0 }
@@ -87,26 +107,54 @@ internal fun playerMediaInfo(
         ?: sourceInput?.channelCount?.takeIf { it > 0 }
         ?: song?.channelCount?.takeIf { it > 0 }
     val exactBitrateBps = (track?.averageBitrateBps ?: sourceInput?.bitrateBps?.toLong())?.takeIf { it > 0L }
+    val effectiveBitRateKbps = AudioFormat.bpsToRoundedKbps(exactBitrateBps)
+        ?: song?.bitRateKbps?.takeIf { it > 0 }
 
     val sourceFormat = AudioFormat.fromSuffixOrMime(
         suffix = effectiveSuffix,
         contentType = sourceInput?.mimeType ?: track?.sampleMimeType ?: rawContentType,
     )
+    val isSourceLossless = !isSourceAtmos && when (codec) {
+        in LOSSLESS_AUDIO_CODECS -> true
+        null, AudioCodec.UNKNOWN -> sourceFormat.isLossless || AudioFormat.isAdditionalLossless(effectiveSuffix, mime)
+        else -> false
+    }
     val isLocalSong = song?.serverId?.isLocalFolderId == true
     val effectiveTranscodeProfile = activeTranscodeProfile?.takeUnless { isLocalSong }
     val isContainerMp4 = (effectiveSuffix != null && effectiveSuffix in MP4_CONTAINER_SUFFIXES) ||
         mime?.lowercase(Locale.ROOT)?.let { it in MP4_CONTAINER_MIMES } == true
 
-    val resolvedBadge = resolveQualityBadge(
-        codec = codec,
-        sourceFormat = sourceFormat,
-        effectiveSuffix = effectiveSuffix,
-        isSourceAtmos = isSourceAtmos,
-        telemetry = telemetry,
-        effectiveTranscodeProfile = effectiveTranscodeProfile,
-    )
+    val resolvedBadge = when (badgeMode) {
+        NowPlayingBadgeMode.QUALITY_LABEL -> resolveQualityLabelBadge(
+            codec = codec,
+            sourceFormat = sourceFormat,
+            effectiveSuffix = effectiveSuffix,
+            effectiveSampleRateHz = effectiveSampleRateHz,
+            effectiveBitRateKbps = effectiveBitRateKbps,
+            isSourceAtmos = isSourceAtmos,
+            isSourceLossless = isSourceLossless,
+            isDsdSource = isDsdSource,
+            telemetry = telemetry,
+            effectiveTranscodeProfile = effectiveTranscodeProfile,
+        )
+        NowPlayingBadgeMode.CODEC_FORMAT -> resolveCodecFormatBadge(
+            codec = codec,
+            sourceFormat = sourceFormat,
+            effectiveSuffix = effectiveSuffix,
+            isSourceAtmos = isSourceAtmos,
+            telemetry = telemetry,
+            effectiveTranscodeProfile = effectiveTranscodeProfile,
+        )
+    }
 
-    if (!includeDetails) return PlayerMediaInfo(badgeLabel = resolvedBadge.label, isAtmos = resolvedBadge.isAtmos)
+    if (!includeDetails) {
+        return PlayerMediaInfo(
+            badgeLabel = resolvedBadge.label,
+            isAtmos = resolvedBadge.isAtmos,
+            isLosslessBadge = resolvedBadge.isLosslessBadge,
+            isSourceLossless = isSourceLossless,
+        )
+    }
 
     val sourceCodecLabel = codec?.label ?: suffixCodecLabel(effectiveSuffix)
     val isSourceHiRes = AudioQualityBadge.resolve(
@@ -114,7 +162,8 @@ internal fun playerMediaInfo(
         bitDepth = effectiveBitDepth,
         samplingRateHz = effectiveSampleRateHz,
         isDolbyAtmos = isSourceAtmos,
-        isLosslessSource = sourceFormat.isLossless || AudioFormat.isAdditionalLossless(effectiveSuffix, mime),
+        isLosslessSource = isSourceLossless,
+        isDsdSource = isDsdSource,
     ) == AudioQualityBadge.HiResLossless
 
     val sourceRows = if (song == null && track == null && sourceInput == null) {
@@ -209,10 +258,144 @@ internal fun playerMediaInfo(
         if (sourceInput != null) add(R.string.signal_runtime)
         if (song != null) add(if (isLocalSong) R.string.signal_library_metadata else R.string.signal_server_metadata)
     }
-    return PlayerMediaInfo(resolvedBadge.label, resolvedBadge.isAtmos, sourceRows, decoderRows, sourceEvidence)
+    return PlayerMediaInfo(
+        badgeLabel = resolvedBadge.label,
+        isAtmos = resolvedBadge.isAtmos,
+        sourceRows = sourceRows,
+        decoderRows = decoderRows,
+        sourceEvidence = sourceEvidence,
+        isLosslessBadge = resolvedBadge.isLosslessBadge,
+        isSourceLossless = isSourceLossless,
+    )
 }
 
-private fun resolveQualityBadge(
+private fun resolveQualityLabelBadge(
+    codec: AudioCodec?,
+    sourceFormat: AudioFormat,
+    effectiveSuffix: String?,
+    effectiveSampleRateHz: Int?,
+    effectiveBitRateKbps: Int?,
+    isSourceAtmos: Boolean,
+    isSourceLossless: Boolean,
+    isDsdSource: Boolean,
+    telemetry: PlaybackAudioTelemetry?,
+    effectiveTranscodeProfile: TranscodeProfile?,
+): ResolvedQualityBadge {
+    // 1. Live confirmed transcoded stream.
+    if (telemetry?.isSourceOriginal == false) {
+        val transcodedCodec = AudioCodec.fromMimeType(telemetry.input?.mimeType)
+            .takeUnless { it == AudioCodec.UNKNOWN }
+        val transcodedFormat = effectiveTranscodeProfile?.format
+            ?.takeUnless { it == AudioFormat.UNKNOWN || it == AudioFormat.RAW }
+        val isTargetLossless = transcodedCodec in LOSSLESS_AUDIO_CODECS ||
+            (transcodedCodec == null && transcodedFormat?.isLossless == true)
+        val observedBitrateKbps = AudioFormat.bpsToRoundedKbps(telemetry.input?.bitrateBps?.toLong())
+            ?: effectiveTranscodeProfile?.maxBitRateKbps?.takeIf { it > 0 }
+        if (isTargetLossless) {
+            val txRate = telemetry.input?.sampleRateHz?.takeIf { it > 0 } ?: effectiveSampleRateHz
+            val badge = AudioQualityBadge.resolve(
+                sourceFormat = transcodedFormat ?: AudioFormat.FLAC,
+                bitRateKbps = observedBitrateKbps,
+                samplingRateHz = txRate,
+                isLosslessSource = true,
+            )
+            return ResolvedQualityBadge(
+                label = AlbumMetadataFormatter.resolveQualityLabel(badge) ?: DEFAULT_QUALITY_BADGE_LABEL,
+                isAtmos = false,
+                isLosslessBadge = badge.isLossless,
+            )
+        }
+        val txName = transcodedCodec?.label ?: transcodedFormat?.badgeDisplayName
+        val label = when {
+            txName == null -> DEFAULT_QUALITY_BADGE_LABEL
+            observedBitrateKbps != null -> "$txName ${observedBitrateKbps}kbps"
+            else -> txName
+        }
+        return ResolvedQualityBadge(
+            label = label,
+            isAtmos = false,
+            isLosslessBadge = false,
+        )
+    }
+
+    // 2. Cold-start paused state (no telemetry yet): honor configured non-original transcode target.
+    if (telemetry == null && effectiveTranscodeProfile != null && !effectiveTranscodeProfile.isOriginalStream) {
+        val targetFormat = effectiveTranscodeProfile.format
+            .takeUnless { it == AudioFormat.UNKNOWN || it == AudioFormat.RAW }
+        if (targetFormat != null && !targetFormat.isLossless) {
+            val rate = effectiveTranscodeProfile.maxBitRateKbps.takeIf { it > 0 }
+            val label = if (rate != null) "${targetFormat.badgeDisplayName} ${rate}kbps" else targetFormat.badgeDisplayName
+            return ResolvedQualityBadge(
+                label = label,
+                isAtmos = false,
+                isLosslessBadge = false,
+            )
+        }
+    }
+
+    // 3. Dolby Atmos tracks display the unified Dolby Atmos wordmark.
+    if (isSourceAtmos) {
+        return ResolvedQualityBadge(
+            label = DOLBY_ATMOS_BADGE_LABEL,
+            isAtmos = true,
+            isLosslessBadge = false,
+        )
+    }
+
+    // 4. Lossless sources follow the bit-depth-independent sample-rate tiers:
+    //    >= 88.2 kHz (or DSD) -> 高解析度无损; >= 44.1 kHz (or missing rate) -> 无损; < 44.1 kHz -> Codec + Bitrate.
+    if (isSourceLossless) {
+        val losslessFormat = when (codec) {
+            AudioCodec.FLAC -> AudioFormat.FLAC
+            AudioCodec.ALAC -> AudioFormat.ALAC
+            AudioCodec.PCM -> if (effectiveSuffix == "aiff" || effectiveSuffix == "aif") {
+                AudioFormat.AIFF
+            } else {
+                AudioFormat.WAV
+            }
+            else -> sourceFormat
+        }
+        val fallbackName = when {
+            codec == AudioCodec.PCM -> suffixDisplayLabel(effectiveSuffix) ?: "PCM"
+            codec != null -> codec.label
+            else -> suffixDisplayLabel(effectiveSuffix)
+        }
+        val badge = AudioQualityBadge.resolve(
+            sourceFormat = losslessFormat,
+            bitRateKbps = effectiveBitRateKbps,
+            samplingRateHz = effectiveSampleRateHz,
+            isDolbyAtmos = false,
+            codecLabel = fallbackName,
+            isLosslessSource = true,
+            isDsdSource = isDsdSource,
+        )
+        return ResolvedQualityBadge(
+            label = AlbumMetadataFormatter.resolveQualityLabel(badge) ?: DEFAULT_QUALITY_BADGE_LABEL,
+            isAtmos = false,
+            isLosslessBadge = badge.isLossless,
+        )
+    }
+
+    // 5. Non-lossless tracks display Codec + Bitrate (omitting bitrate when unavailable; never "Audio 256kbps").
+    val concreteCodecName = codec?.label
+        ?: suffixDisplayLabel(effectiveSuffix)
+        ?: sourceFormat.takeUnless { it == AudioFormat.UNKNOWN || it == AudioFormat.RAW }?.badgeDisplayName
+        ?: effectiveSuffix
+            ?.takeIf { it.length in 2..6 && it.all(Char::isLetterOrDigit) }
+            ?.uppercase(Locale.ROOT)
+    val label = when {
+        concreteCodecName == null -> DEFAULT_QUALITY_BADGE_LABEL
+        effectiveBitRateKbps != null -> "$concreteCodecName ${effectiveBitRateKbps}kbps"
+        else -> concreteCodecName
+    }
+    return ResolvedQualityBadge(
+        label = label,
+        isAtmos = false,
+        isLosslessBadge = false,
+    )
+}
+
+private fun resolveCodecFormatBadge(
     codec: AudioCodec?,
     sourceFormat: AudioFormat,
     effectiveSuffix: String?,

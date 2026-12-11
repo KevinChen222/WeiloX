@@ -619,8 +619,8 @@ object AmIcons {
     }
 
     /**
-     * Apple Music Lossless calligraphic triple-wave emblem centered inside a `24×24` square
-     * viewport (preserving the authentic `14:9` proportion with `1.0` horizontal margin).
+     * Apple Music Lossless triple-wave emblem centered inside a `24×24` square viewport
+     * (preserving the `150:79` proportion with `1.0` horizontal margin).
      */
     val Lossless: ImageVector by lazy {
         val scale = 22f / LOSSLESS_VIEWPORT_W
@@ -637,13 +637,13 @@ object AmIcons {
     }
 
     /**
-     * Tight-cropped (`14×9`) Apple Music Lossless emblem for inline metadata and badge rows.
+     * Tight-cropped (`150×79`) Apple Music Lossless emblem for inline metadata and badge rows.
      */
     val LosslessBadge: ImageVector by lazy {
         ImageVector.Builder(
             name = "AmLosslessBadge",
-            defaultWidth = LOSSLESS_VIEWPORT_W.dp,
-            defaultHeight = LOSSLESS_VIEWPORT_H.dp,
+            defaultWidth = LOSSLESS_DEFAULT_WIDTH_DP.dp,
+            defaultHeight = LOSSLESS_DEFAULT_HEIGHT_DP.dp,
             viewportWidth = LOSSLESS_VIEWPORT_W,
             viewportHeight = LOSSLESS_VIEWPORT_H,
         ).apply {
@@ -1024,8 +1024,10 @@ object AmIcons {
         close()
     }
 
-    private const val LOSSLESS_VIEWPORT_W = 14f
-    private const val LOSSLESS_VIEWPORT_H = 9f
+    private const val LOSSLESS_VIEWPORT_W = 150f
+    private const val LOSSLESS_VIEWPORT_H = 79f
+    private const val LOSSLESS_DEFAULT_WIDTH_DP = 19f
+    private const val LOSSLESS_DEFAULT_HEIGHT_DP = 10f
 
     private fun PathBuilder.addAppleLosslessGlyph(
         scale: Float,
@@ -1035,113 +1037,84 @@ object AmIcons {
         fun tx(x: Float): Float = offsetX + x * scale
         fun ty(y: Float): Float = offsetY + y * scale
 
-        // Center calligraphic wave ribbon
-        moveTo(tx(4.5522f), ty(0.0000f))
-        curveTo(tx(4.8969f), ty(0.0000f), tx(5.2050f), ty(0.1229f), tx(5.4844f), ty(0.3361f))
-        curveTo(tx(5.5808f), ty(0.4095f), tx(5.6939f), ty(0.5149f), tx(5.7751f), ty(0.6012f))
-        curveTo(tx(7.2178f), ty(2.1360f), tx(7.8307f), ty(6.1801f), tx(8.8040f), ty(7.8187f))
-        curveTo(tx(8.8851f), ty(7.9552f), tx(8.9397f), ty(8.0258f), tx(8.9618f), ty(8.0559f))
-        curveTo(tx(9.1839f), ty(8.3565f), tx(9.4261f), ty(8.5350f), tx(9.7017f), ty(8.5350f))
-        curveTo(tx(9.7951f), ty(8.5350f), tx(9.8926f), ty(8.5130f), tx(9.9941f), ty(8.4706f))
-        curveTo(tx(10.0910f), ty(8.5776f), tx(10.1918f), ty(8.6744f), tx(10.2966f), ty(8.7588f))
-        curveTo(tx(10.0427f), ty(8.9239f), tx(9.7355f), ty(9.0000f), tx(9.4478f), ty(9.0000f))
-        curveTo(tx(9.1031f), ty(9.0000f), tx(8.7950f), ty(8.8771f), tx(8.5156f), ty(8.6640f))
-        curveTo(tx(8.4374f), ty(8.6043f), tx(8.3179f), ty(8.4978f), tx(8.2249f), ty(8.3989f))
-        curveTo(tx(6.7822f), ty(6.8640f), tx(6.1693f), ty(2.8199f), tx(5.1959f), ty(1.1813f))
-        curveTo(tx(4.9026f), ty(0.6879f), tx(4.5245f), ty(0.3133f), tx(4.0059f), ty(0.5294f))
-        curveTo(tx(3.9089f), ty(0.4222f), tx(3.8082f), ty(0.3258f), tx(3.7033f), ty(0.2411f))
-        curveTo(tx(3.9572f), ty(0.0761f), tx(4.2643f), ty(0.0000f), tx(4.5522f), ty(0.0000f))
+        // Left wave ribbon with fused inner ascending leg
+        moveTo(tx(36.50f), ty(31.66f))
+        curveTo(tx(38.29f), ty(35.01f), tx(39.16f), ty(38.71f), tx(40.35f), ty(42.31f))
+        curveTo(tx(43.86f), ty(52.94f), tx(48.02f), ty(66.27f), tx(56.24f), ty(74.25f))
+        curveTo(tx(60.21f), ty(78.09f), tx(63.05f), ty(78.99f), tx(68.50f), ty(79.00f))
+        curveTo(tx(72.48f), ty(79.00f), tx(75.81f), ty(78.21f), tx(78.58f), ty(75.10f))
+        curveTo(tx(78.92f), ty(74.60f), tx(79.22f), ty(74.05f), tx(79.50f), ty(73.50f))
+        lineTo(tx(76.50f), ty(69.10f))
+        curveTo(tx(76.00f), ty(69.25f), tx(75.50f), ty(69.38f), tx(75.02f), ty(69.53f))
+        curveTo(tx(73.53f), ty(70.69f), tx(72.56f), ty(71.87f), tx(70.52f), ty(72.00f))
+        curveTo(tx(63.27f), ty(72.47f), tx(59.70f), ty(58.00f), tx(57.49f), ty(53.04f))
+        curveTo(tx(56.29f), ty(50.35f), tx(55.73f), ty(47.38f), tx(54.79f), ty(44.61f))
+        curveTo(tx(51.12f), ty(33.71f), tx(47.73f), ty(22.56f), tx(42.04f), ty(12.41f))
+        curveTo(tx(39.24f), ty(7.40f), tx(35.06f), ty(2.09f), tx(29.35f), ty(0.26f))
+        curveTo(tx(27.84f), ty(0.00f), tx(26.06f), ty(0.00f), tx(24.50f), ty(0.00f))
+        curveTo(tx(23.16f), ty(0.00f), tx(21.78f), ty(0.00f), tx(20.46f), ty(0.14f))
+        curveTo(tx(8.76f), ty(2.66f), tx(3.44f), ty(23.57f), tx(1.88f), ty(33.54f))
+        curveTo(tx(1.49f), ty(36.06f), tx(0.00f), ty(44.33f), tx(0.33f), ty(46.29f))
+        curveTo(tx(0.64f), ty(46.90f), tx(1.50f), ty(47.28f), tx(2.09f), ty(47.52f))
+        curveTo(tx(5.77f), ty(48.97f), tx(6.07f), ty(39.36f), tx(6.53f), ty(37.50f))
+        curveTo(tx(8.50f), ty(29.60f), tx(10.05f), ty(21.66f), tx(13.85f), ty(14.36f))
+        curveTo(tx(15.38f), ty(11.42f), tx(17.80f), ty(7.38f), tx(21.46f), ty(6.90f))
+        curveTo(tx(25.77f), ty(6.34f), tx(28.59f), ty(11.05f), tx(30.21f), ty(14.33f))
+        curveTo(tx(31.30f), ty(16.53f), tx(32.99f), ty(18.98f), tx(33.21f), ty(21.48f))
+        curveTo(tx(33.31f), ty(22.65f), tx(30.88f), ty(32.81f), tx(30.45f), ty(34.75f))
+        curveTo(tx(29.97f), ty(36.89f), tx(28.24f), ty(44.64f), tx(29.11f), ty(46.39f))
+        curveTo(tx(29.91f), ty(48.02f), tx(32.88f), ty(47.71f), tx(33.64f), ty(46.22f))
+        curveTo(tx(34.47f), ty(44.58f), tx(34.82f), ty(39.45f), tx(35.13f), ty(37.46f))
+        curveTo(tx(35.43f), ty(35.52f), tx(36.08f), ty(33.57f), tx(36.50f), ty(31.66f))
         close()
 
-        // Left wave ribbon with outer ascending tail
-        moveTo(tx(2.3869f), ty(0.0214f))
-        curveTo(tx(5.5605f), ty(-0.4229f), tx(5.8126f), ty(8.5350f), tx(7.7911f), ty(8.5350f))
-        curveTo(tx(7.8840f), ty(8.5350f), tx(7.9810f), ty(8.5132f), tx(8.0818f), ty(8.4714f))
-        curveTo(tx(8.1792f), ty(8.5788f), tx(8.2807f), ty(8.6743f), tx(8.3860f), ty(8.7589f))
-        curveTo(tx(8.1320f), ty(8.9238f), tx(7.8249f), ty(9.0000f), tx(7.5370f), ty(9.0000f))
-        curveTo(tx(5.8045f), ty(9.0000f), tx(4.9435f), ty(5.8448f), tx(4.2734f), ty(3.7240f))
-        curveTo(tx(4.2290f), ty(3.5835f), tx(4.1847f), ty(3.4448f), tx(4.1405f), ty(3.3079f))
-        curveTo(tx(3.8674f), ty(2.4631f), tx(3.5948f), ty(1.7027f), tx(3.2851f), ty(1.1814f))
-        curveTo(tx(3.2223f), ty(1.0754f), tx(3.1578f), ty(0.9796f), tx(3.0916f), ty(0.8947f))
-        curveTo(tx(2.7131f), ty(0.4102f), tx(2.3050f), ty(0.3290f), tx(1.8286f), ty(0.6833f))
-        curveTo(tx(0.8287f), ty(1.4214f), tx(0.3651f), ty(3.8953f), tx(0.2183f), ty(5.1524f))
-        curveTo(tx(0.2107f), ty(5.2178f), tx(0.1637f), ty(5.2595f), tx(0.1092f), ty(5.2595f))
-        curveTo(tx(0.1048f), ty(5.2595f), tx(0.1005f), ty(5.2593f), tx(0.0961f), ty(5.2587f))
-        curveTo(tx(0.0362f), ty(5.2514f), tx(-0.0064f), ty(5.1959f), tx(0.0008f), ty(5.1346f))
-        curveTo(tx(0.2175f), ty(3.7154f), tx(0.5767f), ty(1.2827f), tx(1.6123f), ty(0.3783f))
-        curveTo(tx(1.8147f), ty(0.1972f), tx(2.0896f), ty(0.0629f), tx(2.3869f), ty(0.0214f))
+        // Center wave ribbon (180-degree self-symmetric)
+        moveTo(tx(42.08f), ty(4.50f))
+        lineTo(tx(45.50f), ty(10.04f))
+        curveTo(tx(46.68f), ty(9.00f), tx(47.99f), ty(7.59f), tx(49.54f), ty(7.13f))
+        curveTo(tx(56.52f), ty(5.06f), tx(60.89f), ty(17.95f), tx(62.60f), ty(22.75f))
+        curveTo(tx(68.06f), ty(38.10f), tx(72.63f), ty(58.16f), tx(82.38f), ty(71.19f))
+        curveTo(tx(84.76f), ty(74.36f), tx(88.55f), ty(77.88f), tx(92.51f), ty(78.84f))
+        curveTo(tx(93.80f), ty(79.00f), tx(95.18f), ty(79.00f), tx(96.50f), ty(79.00f))
+        curveTo(tx(101.74f), ty(78.99f), tx(104.14f), ty(78.14f), tx(107.92f), ty(74.50f))
+        lineTo(tx(104.50f), ty(68.96f))
+        curveTo(tx(103.32f), ty(70.00f), tx(102.01f), ty(71.41f), tx(100.46f), ty(71.87f))
+        curveTo(tx(93.48f), ty(73.94f), tx(89.11f), ty(61.05f), tx(87.40f), ty(56.25f))
+        curveTo(tx(81.94f), ty(40.90f), tx(77.37f), ty(20.84f), tx(67.62f), ty(7.81f))
+        curveTo(tx(65.24f), ty(4.64f), tx(61.45f), ty(1.12f), tx(57.49f), ty(0.16f))
+        curveTo(tx(56.20f), ty(0.00f), tx(54.82f), ty(0.00f), tx(53.50f), ty(0.00f))
+        curveTo(tx(48.26f), ty(0.01f), tx(45.86f), ty(0.86f), tx(42.08f), ty(4.50f))
         close()
 
-        // Right wave ribbon with outer ascending tail (180-degree symmetric to left wave)
-        moveTo(tx(6.4629f), ty(0.0000f))
-        curveTo(tx(8.1955f), ty(0.0000f), tx(9.0565f), ty(3.1564f), tx(9.7265f), ty(5.2760f))
-        curveTo(tx(9.7710f), ty(5.4165f), tx(9.8153f), ty(5.5553f), tx(9.8595f), ty(5.6920f))
-        curveTo(tx(10.1326f), ty(6.5370f), tx(10.4052f), ty(7.2972f), tx(10.7148f), ty(7.8186f))
-        curveTo(tx(10.7777f), ty(7.9245f), tx(10.8422f), ty(8.0205f), tx(10.9085f), ty(8.1053f))
-        curveTo(tx(11.1207f), ty(8.3769f), tx(11.3516f), ty(8.5350f), tx(11.6124f), ty(8.5350f))
-        curveTo(tx(11.7848f), ty(8.5350f), tx(11.9702f), ty(8.4663f), tx(12.1713f), ty(8.3167f))
-        curveTo(tx(13.1712f), ty(7.5786f), tx(13.6348f), ty(5.1048f), tx(13.7816f), ty(3.8477f))
-        curveTo(tx(13.7893f), ty(3.7822f), tx(13.8364f), ty(3.7406f), tx(13.8908f), ty(3.7406f))
-        curveTo(tx(13.8952f), ty(3.7406f), tx(13.8996f), ty(3.7408f), tx(13.9039f), ty(3.7414f))
-        curveTo(tx(13.9637f), ty(3.7486f), tx(14.0063f), ty(3.8042f), tx(13.9992f), ty(3.8653f))
-        curveTo(tx(13.7825f), ty(5.2845f), tx(13.4234f), ty(7.7172f), tx(12.3876f), ty(8.6217f))
-        curveTo(tx(12.1016f), ty(8.8779f), tx(11.7247f), ty(9.0000f), tx(11.3584f), ty(9.0000f))
-        curveTo(tx(8.4607f), ty(9.0000f), tx(8.1211f), ty(0.4650f), tx(6.2089f), ty(0.4650f))
-        curveTo(tx(6.1160f), ty(0.4650f), tx(6.0191f), ty(0.4868f), tx(5.9182f), ty(0.5286f))
-        curveTo(tx(5.8209f), ty(0.4213f), tx(5.7194f), ty(0.3257f), tx(5.6140f), ty(0.2412f))
-        curveTo(tx(5.8680f), ty(0.0761f), tx(6.1751f), ty(0.0000f), tx(6.4629f), ty(0.0000f))
-        close()
-
-        // Inner ascending right tails
-        moveTo(tx(11.9867f), ty(3.7407f))
-        curveTo(tx(12.0531f), ty(3.7487f), tx(12.0957f), ty(3.8041f), tx(12.0885f), ty(3.8654f))
-        curveTo(tx(11.9128f), ty(5.0167f), tx(11.6434f), ty(6.8324f), tx(10.9962f), ty(7.9608f))
-        curveTo(tx(10.9326f), ty(7.8744f), tx(10.8704f), ty(7.7766f), tx(10.8094f), ty(7.6686f))
-        curveTo(tx(11.4370f), ty(6.6147f), tx(11.7543f), ty(4.8471f), tx(11.8711f), ty(3.8477f))
-        curveTo(tx(11.8787f), ty(3.7822f), tx(11.9257f), ty(3.7405f), tx(11.9801f), ty(3.7405f))
-        curveTo(tx(11.9845f), ty(3.7405f), tx(11.9889f), ty(3.7408f), tx(11.9932f), ty(3.7413f))
-        close()
-
-        moveTo(tx(9.1606f), ty(7.1514f))
-        curveTo(tx(9.2138f), ty(7.2632f), tx(9.2681f), ty(7.3719f), tx(9.3239f), ty(7.4773f))
-        curveTo(tx(9.2504f), ty(7.6486f), tx(9.1707f), ty(7.8106f), tx(9.0847f), ty(7.9608f))
-        curveTo(tx(9.0215f), ty(7.8746f), tx(8.9594f), ty(7.7769f), tx(8.8985f), ty(7.6691f))
-        curveTo(tx(8.9927f), ty(7.5108f), tx(9.0801f), ty(7.3368f), tx(9.1606f), ty(7.1514f))
-        close()
-
-        moveTo(tx(10.0760f), ty(3.7407f))
-        curveTo(tx(10.1424f), ty(3.7487f), tx(10.1851f), ty(3.8041f), tx(10.1779f), ty(3.8654f))
-        curveTo(tx(10.1111f), ty(4.3030f), tx(10.0313f), ty(4.8324f), tx(9.9229f), ty(5.3838f))
-        curveTo(tx(9.8782f), ty(5.2436f), tx(9.8336f), ty(5.1029f), tx(9.7893f), ty(4.9621f))
-        curveTo(tx(9.8681f), ty(4.5458f), tx(9.9239f), ty(4.1593f), tx(9.9604f), ty(3.8477f))
-        curveTo(tx(9.9680f), ty(3.7822f), tx(10.0150f), ty(3.7405f), tx(10.0695f), ty(3.7405f))
-        curveTo(tx(10.0739f), ty(3.7405f), tx(10.0782f), ty(3.7408f), tx(10.0826f), ty(3.7413f))
-        close()
-
-        // Inner ascending left tails (180-degree symmetric to inner right tails)
-        moveTo(tx(3.0038f), ty(1.0393f))
-        curveTo(tx(3.0674f), ty(1.1256f), tx(3.1296f), ty(1.2234f), tx(3.1906f), ty(1.3314f))
-        curveTo(tx(2.5630f), ty(2.3853f), tx(2.2457f), ty(4.1530f), tx(2.1289f), ty(5.1523f))
-        curveTo(tx(2.1213f), ty(5.2178f), tx(2.0743f), ty(5.2595f), tx(2.0199f), ty(5.2595f))
-        curveTo(tx(2.0155f), ty(5.2595f), tx(2.0111f), ty(5.2592f), tx(2.0068f), ty(5.2587f))
-        curveTo(tx(1.9469f), ty(5.2513f), tx(1.9042f), ty(5.1958f), tx(1.9114f), ty(5.1346f))
-        curveTo(tx(2.0872f), ty(3.9834f), tx(2.3565f), ty(2.1676f), tx(3.0038f), ty(1.0393f))
-        close()
-
-        moveTo(tx(4.0771f), ty(3.6161f))
-        curveTo(tx(4.1218f), ty(3.7564f), tx(4.1663f), ty(3.8971f), tx(4.2107f), ty(4.0380f))
-        curveTo(tx(4.1319f), ty(4.4542f), tx(4.0760f), ty(4.8406f), tx(4.0396f), ty(5.1523f))
-        curveTo(tx(4.0320f), ty(5.2178f), tx(3.9850f), ty(5.2595f), tx(3.9305f), ty(5.2595f))
-        curveTo(tx(3.9261f), ty(5.2595f), tx(3.9218f), ty(5.2592f), tx(3.9174f), ty(5.2587f))
-        curveTo(tx(3.8575f), ty(5.2513f), tx(3.8149f), ty(5.1958f), tx(3.8221f), ty(5.1346f))
-        curveTo(tx(3.8889f), ty(4.6970f), tx(3.9687f), ty(4.1676f), tx(4.0771f), ty(3.6161f))
-        close()
-
-        moveTo(tx(4.9153f), ty(1.0392f))
-        curveTo(tx(4.9787f), ty(1.1253f), tx(5.0406f), ty(1.2231f), tx(5.1014f), ty(1.3309f))
-        curveTo(tx(5.0072f), ty(1.4890f), tx(4.9200f), ty(1.6632f), tx(4.8394f), ty(1.8486f))
-        curveTo(tx(4.7862f), ty(1.7368f), tx(4.7319f), ty(1.6281f), tx(4.6762f), ty(1.5227f))
-        curveTo(tx(4.7495f), ty(1.3514f), tx(4.8293f), ty(1.1895f), tx(4.9153f), ty(1.0392f))
+        // Right wave ribbon (180-degree symmetric to left wave)
+        moveTo(tx(113.50f), ty(47.34f))
+        curveTo(tx(111.71f), ty(43.99f), tx(110.84f), ty(40.29f), tx(109.65f), ty(36.69f))
+        curveTo(tx(106.14f), ty(26.06f), tx(101.98f), ty(12.73f), tx(93.76f), ty(4.75f))
+        curveTo(tx(89.79f), ty(0.91f), tx(86.95f), ty(0.01f), tx(81.50f), ty(0.00f))
+        curveTo(tx(77.52f), ty(0.00f), tx(74.19f), ty(0.79f), tx(71.42f), ty(3.90f))
+        curveTo(tx(71.08f), ty(4.40f), tx(70.78f), ty(4.95f), tx(70.50f), ty(5.50f))
+        lineTo(tx(73.50f), ty(9.90f))
+        curveTo(tx(74.00f), ty(9.75f), tx(74.50f), ty(9.62f), tx(74.98f), ty(9.47f))
+        curveTo(tx(76.47f), ty(8.31f), tx(77.44f), ty(7.13f), tx(79.48f), ty(7.00f))
+        curveTo(tx(86.73f), ty(6.53f), tx(90.30f), ty(21.00f), tx(92.51f), ty(25.96f))
+        curveTo(tx(93.71f), ty(28.65f), tx(94.27f), ty(31.62f), tx(95.21f), ty(34.39f))
+        curveTo(tx(98.88f), ty(45.29f), tx(102.27f), ty(56.44f), tx(107.96f), ty(66.59f))
+        curveTo(tx(110.76f), ty(71.60f), tx(114.94f), ty(76.91f), tx(120.65f), ty(78.74f))
+        curveTo(tx(122.16f), ty(79.00f), tx(123.94f), ty(79.00f), tx(125.50f), ty(79.00f))
+        curveTo(tx(126.84f), ty(79.00f), tx(128.22f), ty(79.00f), tx(129.54f), ty(78.86f))
+        curveTo(tx(141.24f), ty(76.34f), tx(146.56f), ty(55.43f), tx(148.12f), ty(45.46f))
+        curveTo(tx(148.51f), ty(42.94f), tx(150.00f), ty(34.67f), tx(149.67f), ty(32.71f))
+        curveTo(tx(149.36f), ty(32.10f), tx(148.50f), ty(31.72f), tx(147.91f), ty(31.48f))
+        curveTo(tx(144.23f), ty(30.03f), tx(143.93f), ty(39.64f), tx(143.47f), ty(41.50f))
+        curveTo(tx(141.50f), ty(49.40f), tx(139.95f), ty(57.34f), tx(136.15f), ty(64.64f))
+        curveTo(tx(134.62f), ty(67.58f), tx(132.20f), ty(71.62f), tx(128.54f), ty(72.10f))
+        curveTo(tx(124.23f), ty(72.66f), tx(121.41f), ty(67.95f), tx(119.79f), ty(64.67f))
+        curveTo(tx(118.70f), ty(62.47f), tx(117.01f), ty(60.02f), tx(116.79f), ty(57.52f))
+        curveTo(tx(116.69f), ty(56.35f), tx(119.12f), ty(46.19f), tx(119.55f), ty(44.25f))
+        curveTo(tx(120.03f), ty(42.11f), tx(121.76f), ty(34.36f), tx(120.89f), ty(32.61f))
+        curveTo(tx(120.09f), ty(30.98f), tx(117.12f), ty(31.29f), tx(116.36f), ty(32.78f))
+        curveTo(tx(115.53f), ty(34.42f), tx(115.18f), ty(39.55f), tx(114.87f), ty(41.54f))
+        curveTo(tx(114.57f), ty(43.48f), tx(113.92f), ty(45.43f), tx(113.50f), ty(47.34f))
         close()
     }
 

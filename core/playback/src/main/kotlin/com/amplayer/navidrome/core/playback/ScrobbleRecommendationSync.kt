@@ -126,7 +126,7 @@ internal class ScrobbleRecommendationSync(
     ): Long? {
         if (isInternalMutation || scrobblePosition(exo) == null) return null
         samplePlayback(exo)
-        return if (song != null && !song.serverId.isLocalFolderId && !scrobbleTracker.hasSubmittedCurrentTrack) {
+        return if (song != null && song.serverId.isSubsonicServerId && !scrobbleTracker.hasSubmittedCurrentTrack) {
             val thresholdMs = ScrobbleTracker.computeSubmissionThresholdMs(resolveDurationMs(exo, song))
             (thresholdMs - scrobbleTracker.currentAccumulatedListenMs).coerceAtLeast(minPollIntervalMs)
         } else {

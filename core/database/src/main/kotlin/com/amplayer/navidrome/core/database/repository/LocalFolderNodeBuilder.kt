@@ -142,8 +142,7 @@ internal object LocalFolderNodeBuilder {
             val hiRes = row.isHiRes ||
                 (isDsd && (row.samplingRateHz ?: 0) > 0) ||
                 (lossless &&
-                    (row.samplingRateHz ?: 0) >= AudioQualityBadge.HI_RES_MIN_SAMPLING_RATE_HZ &&
-                    (row.bitDepth == null || row.bitDepth >= AudioQualityBadge.HI_RES_MIN_BIT_DEPTH))
+                    (row.samplingRateHz ?: 0) >= AudioQualityBadge.HI_RES_MIN_SAMPLING_RATE_HZ)
             if (hiRes) hasHiRes = true
 
             resolveCanonicalCodecLabel(row.suffix, row.contentType, format)?.let(codecs::add)

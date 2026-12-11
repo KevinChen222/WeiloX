@@ -14,20 +14,20 @@ class LiquidMenuAnchorTriggerPolicyTest {
     private val touchSlopPx = 8f * density // 24px
     private val dragThresholdPx = 6f * density // 18px
     private val wideDragPx = LiquidMenuTriggerGesturePolicy.HOLD_POST_OPEN_WIDE_DRAG_DP * density // 42px
-    private val directDragOpenPx = LiquidMenuTriggerGesturePolicy.DIRECT_DRAG_OPEN_DP * density // 30px
-    private val scrollableDragOpenPx = LiquidMenuTriggerGesturePolicy.SCROLLABLE_DRAG_OPEN_DP * density // 24px
 
     @Test
     fun holdAutoOpenDelaysStayWithinSpecAndGuardScrollableLists() {
         val directDelay = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(isInScrollableContainer = false)
-        val scrollableDelay = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(isInScrollableContainer = true)
+        val scrollableButtonDelay = LiquidMenuTriggerGesturePolicy.resolveButtonHoldAutoOpenDelayMs(isInScrollableContainer = true)
+        val scrollableRowDelay = LiquidMenuTriggerGesturePolicy.resolveHoldAutoOpenDelayMs(isInScrollableContainer = true)
 
         assertTrue("Non-scrollable hold delay must be in 280..320ms, got $directDelay", directDelay in 280L..320L)
-        assertTrue("Scrollable hold delay must be in 280..320ms, got $scrollableDelay", scrollableDelay in 280L..320L)
-        assertTrue("Scrollable hold delay should be >= non-scrollable delay to guard list scrolling", scrollableDelay >= directDelay)
+        assertTrue("Scrollable button hold delay must be in 280..320ms, got $scrollableButtonDelay", scrollableButtonDelay in 280L..320L)
+        assertTrue("Scrollable row hold delay must be in 280..320ms, got $scrollableRowDelay", scrollableRowDelay in 280L..320L)
+        assertTrue("Scrollable button delay must be >= non-scrollable delay", scrollableButtonDelay >= directDelay)
         assertTrue(
-            "Scrollable hold delay must exceed scroll yield window",
-            scrollableDelay > LiquidMenuTriggerGesturePolicy.SCROLLABLE_SCROLL_YIELD_MS,
+            "Scrollable row hold delay must exceed nested button hold delay so child `...` opens before parent row",
+            scrollableRowDelay > scrollableButtonDelay,
         )
     }
 
@@ -68,7 +68,7 @@ class LiquidMenuAnchorTriggerPolicyTest {
     }
 
     @Test
-    fun quickTapAndDragOpenAndScrollYieldCoexistCleanly() {
+    fun quickTapHoldOpenAndAntiMisfireScrollYieldCoexistCleanly() {
         // Quick tap opens menu
         assertEquals(
             TriggerGestureDecision.QUICK_TAP_OPEN,
@@ -80,31 +80,51 @@ class LiquidMenuAnchorTriggerPolicyTest {
             ),
         )
 
-        // Immediate vertical scroll inside scrollable list yields cleanly before 110ms
+        // Sub-slop tremor stays KEEP_HOLDING while waiting for tap-up or hold timeout
         assertEquals(
-            TriggerGestureDecision.CANCEL,
+            TriggerGestureDecision.KEEP_HOLDING,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = true,
-                pastScrollYieldWindow = false,
-                movedDistancePx = touchSlopPx + 2f,
+                movedDistancePx = touchSlopPx,
                 touchSlopPx = touchSlopPx,
                 isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
             ),
         )
 
-        // Post-yield drag inside scrollable list opens immediately into drag-select
+        // Any pre-hold movement past touchSlop cancels cleanly (never drag-opens during scroll/swipe!)
         assertEquals(
-            TriggerGestureDecision.DRAG_OPEN,
+            TriggerGestureDecision.CANCEL,
             LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
-                isInScrollableContainer = true,
-                pastScrollYieldWindow = true,
-                movedDistancePx = scrollableDragOpenPx,
+                movedDistancePx = touchSlopPx + 2f,
                 touchSlopPx = touchSlopPx,
                 isConsumed = false,
-                directDragOpenPx = directDragOpenPx,
-                scrollableDragOpenPx = scrollableDragOpenPx,
+            ),
+        )
+
+        // Consumed pointer (e.g. parent scroll / sheet dismiss) cancels cleanly
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluatePointerMove(
+                movedDistancePx = 4f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = true,
+            ),
+        )
+
+        // Child trigger opening synchronously bumps triggerOpenEpoch so enclosing row hold cancels
+        val session = LiquidMenuDragSession()
+        val epochAtDown = session.triggerOpenEpoch
+        session.notifyTriggerOpening(
+            triggerToken = Any(),
+            anchorId = "track_more",
+            anchorBoundsInRoot = Rect(960f, 400f, 1104f, 544f),
+        )
+        assertTrue("notifyTriggerOpening must increment triggerOpenEpoch", session.triggerOpenEpoch > epochAtDown)
+        assertEquals(
+            TriggerGestureDecision.CANCEL,
+            LiquidMenuTriggerGesturePolicy.evaluateHoldTimeout(
+                movedDistancePx = 0f,
+                touchSlopPx = touchSlopPx,
+                isConsumed = session.triggerOpenEpoch != epochAtDown,
             ),
         )
     }

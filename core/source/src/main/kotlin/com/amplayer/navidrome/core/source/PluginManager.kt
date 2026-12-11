@@ -1,0 +1,191 @@
+package com.amplayer.navidrome.core.source
+
+import com.amplayer.navidrome.core.model.ServerId
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.ImmutableSet
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.serialization.Serializable
+
+/**
+ * Distinguishes primary catalog/playback plugin sources from optional stream-URL enhancers.
+ */
+@Serializable
+enum class PluginKind {
+    /** Standalone MusicFree-compatible primary source exposed as `plugin:<id>`. */
+    PRIMARY,
+
+    /** Optional LX Music v2.0+ high-quality stream-URL enhancer attachable to a primary source. */
+    LX_ENHANCER,
+}
+
+/**
+ * Metadata describing an installed LX Music v2.0+ stream-URL enhancer script.
+ */
+data class PluginLxEnhancerInfo(
+    val pluginId: String,
+    val name: String,
+    val version: String? = null,
+    val author: String? = null,
+    val description: String? = null,
+    val srcUrl: String? = null,
+    val supportedSourceKeys: ImmutableSet<String> = persistentSetOf(),
+    val supportedQualitiesBySource: ImmutableMap<String, ImmutableList<AudioQualityTier>> = persistentMapOf(),
+    val enabled: Boolean = true,
+) {
+    init {
+        require(pluginId.isNotBlank()) { "PluginLxEnhancerInfo pluginId must not be blank" }
+        require(name.isNotBlank()) { "PluginLxEnhancerInfo name must not be blank" }
+    }
+}
+
+/**
+ * Metadata and live runtime state for an installed plugin script (never holds raw secrets or cookies).
+ */
+data class InstalledPlugin(
+    val pluginId: String,
+    val serverId: ServerId,
+    val name: String,
+    val author: String? = null,
+    val version: String? = null,
+    val description: String? = null,
+    val srcUrl: String? = null,
+    val kind: PluginKind = PluginKind.PRIMARY,
+    val enabled: Boolean = true,
+    val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT,
+    val supportedSearchTypes: ImmutableSet<PluginSearchType> = persistentSetOf(),
+    val declaredDomains: ImmutableList<String> = persistentListOf(),
+    val authSpec: PluginAuthSpec = PluginAuthSpec(),
+    val authState: PluginAuthState = PluginAuthState(),
+    val attachedEnhancerId: String? = null,
+    val lxEnhancerInfo: PluginLxEnhancerInfo? = null,
+    val installedAtEpochMs: Long = 0L,
+    val updatedAtEpochMs: Long = 0L,
+    val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
+) {
+    init {
+        require(pluginId.isNotBlank()) { "InstalledPlugin pluginId must not be blank" }
+        require(name.isNotBlank()) { "InstalledPlugin name must not be blank" }
+    }
+
+    val isPrimarySource: Boolean get() = kind == PluginKind.PRIMARY
+    val isLxEnhancer: Boolean get() = kind == PluginKind.LX_ENHANCER
+}
+
+/**
+ * Parsed inspection preview shown to the user with a disclaimer before confirming plugin import.
+ */
+data class PluginPreviewInfo(
+    val pluginId: String,
+    val name: String,
+    val author: String? = null,
+    val version: String? = null,
+    val description: String? = null,
+    val srcUrl: String? = null,
+    val kind: PluginKind = PluginKind.PRIMARY,
+    val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT,
+    val supportedSearchTypes: ImmutableSet<PluginSearchType> = persistentSetOf(),
+    val declaredDomains: ImmutableList<String> = persistentListOf(),
+    val authSpec: PluginAuthSpec = PluginAuthSpec(),
+    val lxEnhancerInfo: PluginLxEnhancerInfo? = null,
+    val sourceCode: String,
+    val sha256Digest: String,
+    val warnings: ImmutableList<String> = persistentListOf(),
+    val replacesExistingPluginId: String? = null,
+    val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
+) {
+    init {
+        require(pluginId.isNotBlank()) { "PluginPreviewInfo pluginId must not be blank" }
+        require(name.isNotBlank()) { "PluginPreviewInfo name must not be blank" }
+        require(sourceCode.isNotBlank()) { "PluginPreviewInfo sourceCode must not be blank" }
+    }
+}
+
+/**
+ * Outcome returned after committing a previewed plugin installation or remote URL update.
+ */
+data class PluginImportResult(
+    val plugin: InstalledPlugin,
+    val replacedExisting: Boolean = false,
+    val warnings: ImmutableList<String> = persistentListOf(),
+)
+
+/**
+ * Portable, secret-free plugin manifest record included in Backup v5 exports.
+ * Cookies, tokens, and `userVariables` are intentionally excluded by design.
+ */
+@Serializable
+data class PluginBackupEntry(
+    val pluginId: String,
+    val name: String = "",
+    val srcUrl: String? = null,
+    val version: String? = null,
+    val enabled: Boolean = true,
+    val attachedEnhancerId: String? = null,
+    val kind: PluginKind = PluginKind.PRIMARY,
+)
+
+/**
+ * Lifecycle, configuration, 3-state authentication, enhancer attachment, and metadata-only backup
+ * coordinator for user-imported source plugins.
+ */
+interface PluginManager : PluginSessionIsolator {
+    val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>>
+
+    suspend fun previewPluginFromSource(
+        sourceCode: String,
+        srcUrl: String? = null,
+    ): Result<PluginPreviewInfo>
+
+    suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo>
+
+    suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult>
+
+    suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult>
+
+    suspend fun setPluginEnabled(pluginId: String, enabled: Boolean): Result<Unit>
+
+    suspend fun uninstallPlugin(pluginId: String): Result<Unit>
+
+    suspend fun attachEnhancer(
+        primaryPluginId: String,
+        enhancerPluginId: String?,
+    ): Result<Unit>
+
+    suspend fun getUserVariables(pluginId: String): Map<String, String>
+
+    suspend fun saveUserVariables(
+        pluginId: String,
+        values: Map<String, String>,
+    ): Result<PluginAuthState>
+
+    suspend fun startQrLogin(pluginId: String): Result<PluginQrSession>
+
+    suspend fun pollQrLogin(
+        pluginId: String,
+        key: String,
+    ): Result<PluginQrPollResult>
+
+    suspend fun submitWebAuthCookies(
+        pluginId: String,
+        cookiesByDomain: Map<String, Map<String, String>>,
+        rawCookieHeader: String? = null,
+    ): Result<PluginAuthState>
+
+    suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState>
+
+    suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState>
+
+    suspend fun exportBackupManifest(): List<PluginBackupEntry>
+
+    suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int>
+}
+
+fun List<InstalledPlugin>.primarySources(): List<InstalledPlugin> =
+    filter { it.isPrimarySource }
+
+fun List<InstalledPlugin>.lxEnhancers(): List<InstalledPlugin> =
+    filter { it.isLxEnhancer }

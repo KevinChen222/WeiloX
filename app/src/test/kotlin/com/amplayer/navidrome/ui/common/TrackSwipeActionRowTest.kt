@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui.common
 
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -167,5 +169,240 @@ class TrackSwipeActionRowTest {
         val idleOpposite = TrackSwipeActionMath.computeRevealVisuals(230f, threshold, TrackSwipeActionMath.SwipeDirection.PLAY_LATER)
         assertFalse(idleOpposite.isArmed)
         assertEquals(0f, idleOpposite.iconAlpha, 1e-4f)
+    }
+
+    @Test
+    fun `trigger tile uses exact sampled #626FFE fill with high-contrast white foreground`() {
+        val tile = TrackSwipeActionMath.TRIGGER_TILE_COLOR
+        val icon = TrackSwipeActionMath.TRIGGER_ICON_COLOR
+
+        assertEquals(Color(0xFF626FFE), tile)
+        assertEquals(Color.White, icon)
+
+        val contrastRatio = (icon.luminance() + 0.05f) / (tile.luminance() + 0.05f)
+        assertTrue("Expected crisp WCAG UI contrast >= 3.0, got $contrastRatio", contrastRatio >= 3.0f)
+    }
+
+    @Test
+    fun `computeTileGeometry grows from circle into symmetric capsule tile with clean insets and zero row overlap`() {
+        val density = 3f
+        val rowW = 360f * density
+        val rowH = 54f * density
+        val threshold = TrackSwipeActionMath.TRIGGER_THRESHOLD_DP * density
+        val outerInset = TrackSwipeActionMath.TILE_OUTER_INSET_DP * density
+        val rowGap = TrackSwipeActionMath.TILE_ROW_GAP_DP * density
+        val vInset = TrackSwipeActionMath.TILE_VERTICAL_INSET_DP * density
+        val maxH = TrackSwipeActionMath.TILE_MAX_HEIGHT_DP * density
+        val iconPx = TrackSwipeActionMath.ICON_SIZE_DP * density
+        val deadzone = TrackSwipeActionMath.TILE_REVEAL_DEADZONE_DP * density
+
+        // Deadzone & spring bounce-back remain hidden
+        val atRest = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = 0f,
+            rowWidthPx = rowW,
+            rowHeightPx = rowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+        )
+        assertFalse(atRest.isVisible)
+
+        val tinyBounceBack = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = -3f, // tiny opposite-side spring overshoot
+            rowWidthPx = rowW,
+            rowHeightPx = rowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
+        )
+        assertFalse(tinyBounceBack.isVisible)
+
+        // Mid-drag emerges as a perfect circle while narrow, keeping icon inside bounds
+        val midCircle = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = 44f * density,
+            rowWidthPx = rowW,
+            rowHeightPx = rowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+        )
+        assertTrue(midCircle.isVisible)
+        assertEquals(midCircle.widthPx, midCircle.heightPx, 1e-3f)
+        assertEquals(midCircle.heightPx * 0.5f, midCircle.cornerRadiusPx, 1e-3f)
+        assertTrue(iconPx * midCircle.iconScale < midCircle.heightPx)
+
+        // At threshold (72dp), renders full floating capsule (54dp x 44dp, cornerRadius 22dp)
+        // with 10dp outer margin and 8dp breathing gap to the sliding row
+        val armedRight = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = threshold,
+            rowWidthPx = rowW,
+            rowHeightPx = rowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+        )
+        assertTrue(armedRight.isVisible)
+        assertEquals(outerInset, armedRight.leftPx, 1e-3f)
+        assertEquals(threshold - outerInset - rowGap, armedRight.widthPx, 1e-3f)
+        assertEquals(44f * density, armedRight.heightPx, 1e-3f)
+        assertEquals(22f * density, armedRight.cornerRadiusPx, 1e-3f)
+        assertEquals(threshold - rowGap, armedRight.rightPx, 1e-3f)
+        assertEquals(1f, armedRight.tileAlpha, 1e-4f)
+        assertEquals(1f, armedRight.iconAlpha, 1e-4f)
+        assertEquals(1f, armedRight.iconScale, 1e-4f)
+
+        // Swipe left (PLAY_LATER) is exact mirror symmetry of swipe right (PLAY_NEXT)
+        val armedLeft = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = -threshold,
+            rowWidthPx = rowW,
+            rowHeightPx = rowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
+        )
+        assertTrue(armedLeft.isVisible)
+        assertEquals(armedRight.widthPx, armedLeft.widthPx, 1e-3f)
+        assertEquals(armedRight.heightPx, armedLeft.heightPx, 1e-3f)
+        assertEquals(armedRight.cornerRadiusPx, armedLeft.cornerRadiusPx, 1e-3f)
+        assertEquals(rowW - outerInset, armedLeft.rightPx, 1e-3f)
+        assertEquals(rowW - threshold + rowGap, armedLeft.leftPx, 1e-3f)
+
+        // Overswipe stretches capsule width cleanly while keeping full capsule height & radius
+        val overswiped = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = 90f * density,
+            rowWidthPx = rowW,
+            rowHeightPx = rowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+        )
+        assertTrue(overswiped.widthPx > armedRight.widthPx)
+        assertEquals(armedRight.heightPx, overswiped.heightPx, 1e-3f)
+        assertEquals(armedRight.cornerRadiusPx, overswiped.cornerRadiusPx, 1e-3f)
+        assertEquals(90f * density - rowGap, overswiped.rightPx, 1e-3f)
+    }
+
+    @Test
+    fun `computeTileGeometry clamps icon scale on compact rows and handles invalid inputs safely`() {
+        val compact = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = 216f,
+            rowWidthPx = 1080f,
+            rowHeightPx = 96f, // 32dp compact row -> 22dp tile height
+            triggerThresholdPx = 216f,
+            outerInsetPx = 30f,
+            rowGapPx = 24f,
+            verticalInsetPx = 15f,
+            maxTileHeightPx = 138f,
+            iconSizePx = 66f,
+            revealDeadzonePx = 12f,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+        )
+        assertTrue(compact.isVisible)
+        assertTrue(66f * compact.iconScale <= compact.heightPx * 0.8f)
+
+        val invalid = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = Float.NaN,
+            rowWidthPx = 1080f,
+            rowHeightPx = 162f,
+            triggerThresholdPx = 216f,
+            outerInsetPx = 30f,
+            rowGapPx = 24f,
+            verticalInsetPx = 15f,
+            maxTileHeightPx = 138f,
+            iconSizePx = 66f,
+            revealDeadzonePx = 12f,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+        )
+        assertFalse(invalid.isVisible)
+    }
+
+    @Test
+    fun `idle tile and sliding row surfaces adapt cleanly across dark and light backdrops`() {
+        val darkBackdropIdleTile = TrackSwipeActionMath.resolveIdleTileColor(Color.White.copy(alpha = 0.78f))
+        val lightBackdropIdleTile = TrackSwipeActionMath.resolveIdleTileColor(Color.Black.copy(alpha = 0.72f))
+        assertEquals(1f, darkBackdropIdleTile.red, 1e-4f)
+        assertEquals(0f, lightBackdropIdleTile.red, 1e-4f)
+        assertTrue(darkBackdropIdleTile.alpha in 0.1f..0.2f)
+        assertTrue(lightBackdropIdleTile.alpha in 0.05f..0.15f)
+
+        val darkRowHighlight = TrackSwipeActionMath.resolveSlidingRowHighlightColor(Color.White.copy(alpha = 0.78f))
+        val lightRowHighlight = TrackSwipeActionMath.resolveSlidingRowHighlightColor(Color.Black.copy(alpha = 0.72f))
+        assertEquals(1f, darkRowHighlight.red, 1e-4f)
+        assertEquals(0f, lightRowHighlight.red, 1e-4f)
+
+        assertEquals(0f, TrackSwipeActionMath.computeSlidingRowSurfaceAlpha(0f, 216f), 1e-4f)
+        assertEquals(0f, TrackSwipeActionMath.computeSlidingRowSurfaceAlpha(0.4f, 216f), 1e-4f)
+        assertTrue(TrackSwipeActionMath.computeSlidingRowSurfaceAlpha(45f, 216f) in 0.1f..0.9f)
+        assertEquals(1f, TrackSwipeActionMath.computeSlidingRowSurfaceAlpha(120f, 216f), 1e-4f)
+        assertEquals(1f, TrackSwipeActionMath.computeSlidingRowSurfaceAlpha(-120f, 216f), 1e-4f)
+    }
+
+    @Test
+    fun `shouldYieldToMenuInteraction yields whenever context menu or liquid menu drag or overlay is active`() {
+        assertFalse(
+            TrackSwipeActionMath.shouldYieldToMenuInteraction(
+                isContextMenuVisible = false,
+                isLiquidMenuDragging = false,
+                isLiquidMenuOverlayVisible = false,
+            ),
+        )
+        assertTrue(
+            TrackSwipeActionMath.shouldYieldToMenuInteraction(
+                isContextMenuVisible = true,
+                isLiquidMenuDragging = false,
+                isLiquidMenuOverlayVisible = false,
+            ),
+        )
+        assertTrue(
+            TrackSwipeActionMath.shouldYieldToMenuInteraction(
+                isContextMenuVisible = false,
+                isLiquidMenuDragging = true,
+                isLiquidMenuOverlayVisible = false,
+            ),
+        )
+        assertTrue(
+            TrackSwipeActionMath.shouldYieldToMenuInteraction(
+                isContextMenuVisible = false,
+                isLiquidMenuDragging = false,
+                isLiquidMenuOverlayVisible = true,
+            ),
+        )
+        assertTrue(
+            TrackSwipeActionMath.shouldYieldToMenuInteraction(
+                isContextMenuVisible = true,
+                isLiquidMenuDragging = true,
+                isLiquidMenuOverlayVisible = true,
+            ),
+        )
     }
 }

@@ -1376,4 +1376,193 @@ class AlbumZoomControllerTransitionTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `isAlbumListSettledAtTop requires exact top item, zero offset, and no active Mochi rebound`() {
+        assertTrue(isAlbumListSettledAtTop(0, 0, 0f))
+        assertTrue(isAlbumListSettledAtTop(0, 0, 0.4f))
+        assertTrue(isAlbumListSettledAtTop(0, 0, -0.4f))
+
+        // Scrolled down (index > 0 or offset > 0) -> must NOT count as settled at top
+        assertFalse(isAlbumListSettledAtTop(0, 1, 0f))
+        assertFalse(isAlbumListSettledAtTop(1, 0, 0f))
+        assertFalse(isAlbumListSettledAtTop(3, 120, 0f))
+
+        // Mid-Mochi overscroll bounce at top -> must NOT count as settled at top
+        assertFalse(isAlbumListSettledAtTop(0, 0, 1.0f))
+        assertFalse(isAlbumListSettledAtTop(0, 0, 48f))
+        assertFalse(isAlbumListSettledAtTop(0, 0, -24f))
+        assertFalse(isAlbumListSettledAtTop(0, 0, Float.NaN))
+    }
+
+    @Test
+    fun `evaluateAlbumPagePullDismissLock preserves Mochi bounce, scrolling, horizontal swipe, and menus while locking vertical downward pull at top`() {
+        val slop = 18f
+
+        // 1. Pre-slop movement on both axes -> UNDECIDED (zero tap/long-press interference)
+        assertEquals(
+            AlbumPagePullDismissDecision.UNDECIDED,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = 6f,
+                totalDyPx = 18f,
+                touchSlopPx = slop,
+            ),
+        )
+
+        // 2. Vertical downward pull past touchSlop at top -> LOCK_DISMISS
+        assertEquals(
+            AlbumPagePullDismissDecision.LOCK_DISMISS,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = 0f,
+                totalDyPx = 19f,
+                touchSlopPx = slop,
+            ),
+        )
+        // Slight horizontal drift within vertical dominance ratio (dy > |dx| * 1.2f) -> LOCK_DISMISS
+        assertEquals(
+            AlbumPagePullDismissDecision.LOCK_DISMISS,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = -15f,
+                totalDyPx = 20f,
+                touchSlopPx = slop,
+            ),
+        )
+
+        // 3. Touch started while scrolled down (isAtTopAtDown = false) reaching top mid-gesture -> YIELD (preserves Mochi bounce!)
+        assertEquals(
+            AlbumPagePullDismissDecision.YIELD,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = false,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = 0f,
+                totalDyPx = 80f,
+                touchSlopPx = slop,
+            ),
+        )
+
+        // 4. List no longer at top when crossing slop -> YIELD
+        assertEquals(
+            AlbumPagePullDismissDecision.YIELD,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = false,
+                isBlocked = false,
+                totalDxPx = 0f,
+                totalDyPx = 40f,
+                touchSlopPx = slop,
+            ),
+        )
+
+        // 5. Upward scroll from top (dy < -slop) -> immediate YIELD (0 delay for tracklist scrolling)
+        assertEquals(
+            AlbumPagePullDismissDecision.YIELD,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = 2f,
+                totalDyPx = -19f,
+                touchSlopPx = slop,
+            ),
+        )
+
+        // 6. Horizontal swipe on TrackSwipeActionRow while at top -> YIELD
+        assertEquals(
+            AlbumPagePullDismissDecision.YIELD,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = 22f,
+                totalDyPx = 4f,
+                touchSlopPx = slop,
+            ),
+        )
+        assertEquals(
+            AlbumPagePullDismissDecision.YIELD,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = -24f,
+                totalDyPx = 12f,
+                touchSlopPx = slop,
+            ),
+        )
+
+        // 7. Shallow 45-degree diagonal (dy <= |dx| * 1.2f) -> YIELD
+        assertEquals(
+            AlbumPagePullDismissDecision.YIELD,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = false,
+                totalDxPx = 20f,
+                totalDyPx = 20f,
+                touchSlopPx = slop,
+            ),
+        )
+
+        // 8. Blocked by hold-opened Liquid Menu / track long-press context menu / artwork viewer -> YIELD
+        assertEquals(
+            AlbumPagePullDismissDecision.YIELD,
+            evaluateAlbumPagePullDismissLock(
+                isAtTopAtDown = true,
+                isCurrentlyAtTop = true,
+                isBlocked = true,
+                totalDxPx = 0f,
+                totalDyPx = 60f,
+                touchSlopPx = slop,
+            ),
+        )
+    }
+
+    @Test
+    fun `canBeginCoverDrag enforces mutual exclusion while already DRAGGING and allows catching CANCELING rebound`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val album = testAlbum("alb-pull-mutex")
+            val anchor = testAnchor("card_pull_mutex", top = 700f)
+            zoom.open(album, anchor)
+            zoom.setHeroArtworkComposed(true)
+            zoom.heroArtworkBoundsInRoot = Rect(175f, 330f, 906f, 1061f)
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+
+            // First modifier acquires DRAGGING -> second concurrent beginCoverDrag must be rejected
+            assertTrue(zoom.beginCoverDrag())
+            assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
+            assertFalse("Second concurrent drag must not hijack active DRAGGING", zoom.canBeginCoverDrag())
+            assertFalse(zoom.beginCoverDrag())
+
+            // Releasing softly enters CANCELING -> catching the returning card mid-rebound succeeds
+            zoom.updateCoverDrag(Offset(0f, 36f), 1080f, 2400f)
+            zoom.endCoverDrag(Offset(0f, 36f), Offset.Zero, 3f)
+            assertEquals(JellyZoomPhase.CANCELING, zoom.phase)
+            assertTrue("Catching a CANCELING card mid-return should remain allowed", zoom.canBeginCoverDrag())
+            assertTrue(zoom.beginCoverDrag())
+            assertEquals(JellyZoomPhase.DRAGGING, zoom.phase)
+
+            // Releasing with downward fling commits CLOSING cleanly
+            zoom.updateCoverDrag(Offset(0f, 320f), 1080f, 2400f)
+            zoom.endCoverDrag(Offset(0f, 320f), Offset(0f, 1900f), 3f)
+            assertEquals(JellyZoomPhase.CLOSING, zoom.phase)
+            assertFalse(zoom.canBeginCoverDrag())
+            clock.advanceFrames(150)
+            assertFalse(zoom.isActive)
+        } finally {
+            scope.cancel()
+        }
+    }
 }

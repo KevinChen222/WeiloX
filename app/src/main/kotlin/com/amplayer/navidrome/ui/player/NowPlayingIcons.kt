@@ -365,7 +365,7 @@ internal object NowPlayingIcons {
     }
 
     /**
-     * Authentic Apple Music Lossless calligraphic triple-wave emblem (`14×9` aspect),
+     * Unified Apple Music Lossless triple-wave emblem (`150×79` tight-cropped aspect),
      * delegating directly to [AmIcons.LosslessBadge] as the single source of truth.
      */
     val Lossless: ImageVector

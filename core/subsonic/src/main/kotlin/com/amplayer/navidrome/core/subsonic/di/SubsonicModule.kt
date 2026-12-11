@@ -5,10 +5,13 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
+import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.subsonic.AndroidKeystoreCredentialCipher
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CredentialCipher
+import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
+import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import com.amplayer.navidrome.core.subsonic.StreamingOkHttpClient
@@ -21,6 +24,7 @@ import com.amplayer.navidrome.core.subsonic.network.SubsonicHttpExecutor
 import com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository
 import com.amplayer.navidrome.core.subsonic.tls.SharedOkHttpClientFactory
 import com.amplayer.navidrome.core.subsonic.tls.TofuCertificateRegistry
+import dagger.BindsOptionalOf
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -28,6 +32,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import java.util.Optional
 import javax.inject.Qualifier
 import javax.inject.Singleton
 
@@ -38,6 +43,13 @@ internal annotation class SubsonicJson
 @Qualifier
 @Retention(AnnotationRetention.BINARY)
 internal annotation class ServerPreferencesDataStore
+
+@Module
+@InstallIn(SingletonComponent::class)
+internal abstract class SubsonicOptionalBindingsModule {
+    @BindsOptionalOf
+    abstract fun bindOptionalArtworkUrlResolver(): ArtworkUrlResolver
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -89,6 +101,16 @@ internal object SubsonicModule {
 
     @Provides
     @Singleton
+    @PluginOkHttpClient
+    @Suppress("DEPRECATION") // The int-flags overload also supports API 29–32.
+    fun providePluginOkHttpClient(
+        @ApplicationContext context: Context,
+    ): OkHttpClient = PluginOkHttpClientFactory.create(
+        appVersionName = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty(),
+    )
+
+    @Provides
+    @Singleton
     fun provideCredentialCipher(): CredentialCipher = AndroidKeystoreCredentialCipher()
 
     @Provides
@@ -125,6 +147,7 @@ internal object SubsonicModule {
         httpExecutor: SubsonicHttpExecutor,
         @SharedOkHttpClient sharedOkHttpClient: OkHttpClient,
         @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
     ): ServerRepository = DataStoreServerRepository(
         dataStore = dataStore,
         credentialCipher = credentialCipher,
@@ -134,6 +157,7 @@ internal object SubsonicModule {
         httpExecutor = httpExecutor,
         sharedOkHttpClient = sharedOkHttpClient,
         streamingOkHttpClient = streamingOkHttpClient,
+        pluginOkHttpClient = pluginOkHttpClient,
     )
 
     @Provides
@@ -150,7 +174,10 @@ internal object SubsonicModule {
     @Singleton
     fun provideCoverArtworkCache(
         @ApplicationContext context: Context,
-    ): CoverArtworkCache = CoverArtworkCache.getOrCreate(context)
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
+    ): CoverArtworkCache = CoverArtworkCache.getOrCreate(context).also { cache ->
+        cache.attachPluginClient(pluginOkHttpClient)
+    }
 
     @Provides
     @Singleton
@@ -159,10 +186,12 @@ internal object SubsonicModule {
         endpointResolver: ServerEndpointResolver,
         certificateRegistry: TofuCertificateRegistry,
         @SharedOkHttpClient sharedOkHttpClient: OkHttpClient,
+        artworkUrlResolver: Optional<ArtworkUrlResolver>,
     ): CoverArtUrlProvider = DefaultCoverArtUrlProvider(
         serverRepository = serverRepository,
         endpointResolver = endpointResolver,
         certificateRegistry = certificateRegistry,
         sharedOkHttpClient = sharedOkHttpClient,
+        artworkUrlResolver = artworkUrlResolver.orElse(null),
     )
 }

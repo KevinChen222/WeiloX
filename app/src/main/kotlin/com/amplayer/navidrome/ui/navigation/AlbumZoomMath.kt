@@ -483,3 +483,76 @@ internal fun optionalRectMaxDelta(a: Rect?, b: Rect?): Float = when {
     a == null || b == null -> Float.MAX_VALUE
     else -> rectMaxDelta(a, b)
 }
+
+internal enum class AlbumPagePullDismissDecision {
+    UNDECIDED,
+    LOCK_DISMISS,
+    YIELD,
+}
+
+internal const val ALBUM_PAGE_PULL_VERTICAL_DOMINANCE_RATIO: Float = 1.2f
+internal const val ALBUM_PAGE_PULL_OVERSCROLL_EPSILON_PX: Float = 0.5f
+
+/**
+ * Returns `true` iff the album detail list is strictly resting at its very top edge with no active
+ * Mochi overscroll displacement (`index == 0`, `offset == 0`, `|overscrollY| <= 0.5px`).
+ */
+internal fun isAlbumListSettledAtTop(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+    overscrollOffsetYPx: Float,
+    overscrollEpsilonPx: Float = ALBUM_PAGE_PULL_OVERSCROLL_EPSILON_PX,
+): Boolean {
+    if (firstVisibleItemIndex != 0 || firstVisibleItemScrollOffset != 0) return false
+    if (!overscrollOffsetYPx.isFinite()) return false
+    val safeEpsilon = if (overscrollEpsilonPx.isFinite()) {
+        overscrollEpsilonPx.coerceAtLeast(0f)
+    } else {
+        ALBUM_PAGE_PULL_OVERSCROLL_EPSILON_PX
+    }
+    return abs(overscrollOffsetYPx) <= safeEpsilon
+}
+
+/**
+ * Pure gesture arbitration for full-page Album Detail pull-to-dismiss while settled at the top:
+ * - Requires both [isAtTopAtDown] (latched on `ACTION_DOWN`) and [isCurrentlyAtTop] to hold so
+ *   gestures starting while scrolled down or mid-Mochi-rebound always yield to scrolling + bounce.
+ * - Stays [AlbumPagePullDismissDecision.UNDECIDED] within [touchSlopPx] on both axes so taps,
+ *   double-taps, and press-and-hold menus are never disturbed.
+ * - Locks [AlbumPagePullDismissDecision.LOCK_DISMISS] strictly when downward travel exceeds
+ *   [touchSlopPx] and dominates horizontal travel (`totalDyPx > abs(totalDxPx) * 1.2f`).
+ * - Immediately [AlbumPagePullDismissDecision.YIELD]s on upward scroll, horizontal swipe
+ *   (`TrackSwipeActionRow`, edge back, cover horizontal drag), or shallow-diagonal movement.
+ */
+internal fun evaluateAlbumPagePullDismissLock(
+    isAtTopAtDown: Boolean,
+    isCurrentlyAtTop: Boolean,
+    isBlocked: Boolean,
+    totalDxPx: Float,
+    totalDyPx: Float,
+    touchSlopPx: Float,
+    verticalDominanceRatio: Float = ALBUM_PAGE_PULL_VERTICAL_DOMINANCE_RATIO,
+): AlbumPagePullDismissDecision {
+    if (!isAtTopAtDown || !isCurrentlyAtTop || isBlocked) {
+        return AlbumPagePullDismissDecision.YIELD
+    }
+    if (!totalDxPx.isFinite() || !totalDyPx.isFinite()) {
+        return AlbumPagePullDismissDecision.YIELD
+    }
+    val slop = if (touchSlopPx.isFinite()) touchSlopPx.coerceAtLeast(1f) else 1f
+    val ratio = if (verticalDominanceRatio.isFinite()) {
+        verticalDominanceRatio.coerceAtLeast(1f)
+    } else {
+        ALBUM_PAGE_PULL_VERTICAL_DOMINANCE_RATIO
+    }
+    val absX = abs(totalDxPx)
+    val absY = abs(totalDyPx)
+
+    if (absX <= slop && absY <= slop) {
+        return AlbumPagePullDismissDecision.UNDECIDED
+    }
+    if (totalDyPx > slop && totalDyPx > absX * ratio) {
+        return AlbumPagePullDismissDecision.LOCK_DISMISS
+    }
+    return AlbumPagePullDismissDecision.YIELD
+}

@@ -28,6 +28,7 @@ data class ArtistEntity(
     val isStarred: Boolean = false,
     val starredAtEpochMs: Long? = null,
     val roles: List<String> = emptyList(),
+    val sourcePayloadJson: String? = null,
 )
 
 /**

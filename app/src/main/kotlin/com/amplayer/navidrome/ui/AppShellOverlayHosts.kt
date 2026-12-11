@@ -54,6 +54,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
@@ -101,6 +102,7 @@ import com.amplayer.navidrome.ui.player.NowPlayingQueueActions
 import com.amplayer.navidrome.ui.player.NowPlayingTransportActions
 import com.amplayer.navidrome.ui.player.PlaybackPositionSource
 import com.amplayer.navidrome.ui.player.SleepTimerSource
+import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 
 internal fun MiniPlayerSnapshot.toMiniPlayerUiData(): MiniPlayerUiData = MiniPlayerUiData(
     title = title,
@@ -928,6 +930,7 @@ private fun ServersModalHost(
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
     val probingServerIds by serverSessionViewModel.probingServerIds.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
+    val pluginViewModel: PluginSourceViewModel = viewModel()
     val (triggerBackupImport, backupStatusContent) = rememberBackupImportTrigger()
 
     val handleSaveOutcome: (ServerSaveOutcome, () -> Unit) -> Unit = { outcome, onDoneInScreen ->
@@ -1017,6 +1020,12 @@ private fun ServersModalHost(
         onImportBackup = triggerBackupImport,
         backupStatusContent = backupStatusContent,
         onSetBackgroundCatalogSyncEnabled = serverSessionViewModel::setBackgroundCatalogSyncEnabled,
+        pluginViewModel = pluginViewModel,
+        onPluginAuthChanged = { pluginServerId ->
+            if (pluginServerId == activeServerId) {
+                libraryBrowseViewModel.refreshActiveLibrary()
+            }
+        },
     )
 }
 
@@ -1141,6 +1150,7 @@ private fun NowPlayingFullScreenHost(
         PlaybackPositionSource(libraryBrowseViewModel.playbackPositionMs)
     }
     val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
+    val nowPlayingBadgeMode by uiSettingsViewModel.nowPlayingBadgeMode.collectAsStateWithLifecycle()
     val lyricsState by lyricsViewModel.lyricsState.collectAsStateWithLifecycle()
     val positionProvider: PositionProvider = remember(lyricsViewModel) { lyricsViewModel::currentPositionMs }
     val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
@@ -1215,6 +1225,7 @@ private fun NowPlayingFullScreenHost(
             onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
             onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
             onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
+            onSetNowPlayingBadgeMode = uiSettingsViewModel::setNowPlayingBadgeMode,
         )
     }
     val navigationActions = remember(activeServerId, libraryBrowseViewModel, navigator, songActions) {
@@ -1289,6 +1300,7 @@ private fun NowPlayingFullScreenHost(
         hasActiveSleepTimer = hasActiveSleepTimer,
         sleepTimerSource = sleepTimerSource,
         eqState = eqState,
+        nowPlayingBadgeMode = nowPlayingBadgeMode,
     )
 }
 

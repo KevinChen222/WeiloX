@@ -16,6 +16,7 @@ import coil3.request.maxBitmapSize
 import coil3.size.Scale
 import coil3.size.Size
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
@@ -102,6 +103,14 @@ data class SubsonicCoverRequest(
         fun from(album: Album, tier: CoverArtTier): SubsonicCoverRequest? =
             album.coverArtId?.takeUnless(String::isBlank)?.let {
                 SubsonicCoverRequest(album.serverId, it, tier, CoverArtworkAlbum.from(album))
+            }
+
+        fun from(
+            playlist: Playlist,
+            tier: CoverArtTier = CoverArtTier.GRID_400,
+        ): SubsonicCoverRequest? =
+            playlist.coverArtId?.takeUnless(String::isBlank)?.let {
+                SubsonicCoverRequest(playlist.serverId, it, tier)
             }
     }
 }

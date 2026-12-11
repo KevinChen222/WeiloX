@@ -1,0 +1,99 @@
+package com.amplayer.navidrome.core.pluginruntime.sandbox
+
+import kotlinx.serialization.Serializable
+
+/**
+ * Resource and watchdog limits enforced on every QuickJS sandbox evaluation.
+ */
+@Serializable
+data class PluginWatchdogLimits(
+    /** Maximum wall-clock time for a single synchronous JS execution turn (not awaiting host HTTP). */
+    val singleCallTimeoutMs: Long = DEFAULT_SINGLE_CALL_TIMEOUT_MS,
+    /** Maximum total wall-clock time for an entire plugin invocation (including multi-hop HTTP). */
+    val totalTimeoutMs: Long = DEFAULT_TOTAL_TIMEOUT_MS,
+    /** Maximum QuickJS runtime heap allocation in bytes (default 32 MiB). */
+    val memoryLimitBytes: Long = DEFAULT_MEMORY_LIMIT_BYTES,
+    /** Maximum QuickJS JS call stack size in bytes (default 1 MiB). */
+    val maxStackSizeBytes: Long = DEFAULT_MAX_STACK_SIZE_BYTES,
+) {
+    init {
+        require(singleCallTimeoutMs >= 50L) { "singleCallTimeoutMs must be >= 50ms" }
+        require(totalTimeoutMs >= singleCallTimeoutMs) { "totalTimeoutMs must be >= singleCallTimeoutMs" }
+        require(memoryLimitBytes >= 2L * 1024L * 1024L) { "memoryLimitBytes must be >= 2 MiB" }
+        require(maxStackSizeBytes >= 64L * 1024L) { "maxStackSizeBytes must be >= 64 KiB" }
+    }
+
+    companion object {
+        const val DEFAULT_SINGLE_CALL_TIMEOUT_MS: Long = 3_000L
+        const val DEFAULT_TOTAL_TIMEOUT_MS: Long = 20_000L
+        const val DEFAULT_MEMORY_LIMIT_BYTES: Long = 32L * 1024L * 1024L
+        const val DEFAULT_MAX_STACK_SIZE_BYTES: Long = 1L * 1024L * 1024L
+    }
+}
+
+@Serializable
+enum class PluginEvalMode {
+    INSPECT_PLUGIN,
+    CALL_MUSICFREE_METHOD,
+    CALL_LX_REQUEST,
+    EVAL_RAW,
+}
+
+@Serializable
+data class PluginJsEvalRequest(
+    val pluginId: String,
+    val mode: PluginEvalMode,
+    val scriptCode: String,
+    val methodPath: String? = null,
+    /** JSON-encoded array of positional arguments for [PluginEvalMode.CALL_MUSICFREE_METHOD]. */
+    val argsJson: String = "[]",
+    /** JSON-encoded map of per-plugin user variables exposed via `env.getUserVariables()`. */
+    val userVariablesJson: String = "{}",
+    /** LX source platform key (e.g. `wy`, `kg`, `tx`, `kw`, `mg`, `local`). */
+    val lxSourceKey: String? = null,
+    /** LX action name (e.g. `musicUrl`, `lyric`, `pic`). */
+    val lxAction: String? = null,
+    /** JSON-encoded LX `info` payload passed to `lx.on(request)`. */
+    val lxInfoJson: String? = null,
+    /** JSON-encoded `lx.currentScriptInfo` metadata object. */
+    val lxScriptInfoJson: String? = null,
+    val limits: PluginWatchdogLimits = PluginWatchdogLimits(),
+)
+
+@Serializable
+data class PluginJsEvalResult(
+    val ok: Boolean,
+    val resultJson: String? = null,
+    val errorMessage: String? = null,
+    val errorCode: String? = null,
+)
+
+open class PluginScriptException(
+    message: String,
+    val errorCode: String? = null,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause)
+
+class PluginWatchdogTimeoutException(
+    message: String,
+    val isSingleCallLimit: Boolean,
+    cause: Throwable? = null,
+) : PluginScriptException(
+    message = message,
+    errorCode = if (isSingleCallLimit) "WATCHDOG_SINGLE_CALL_TIMEOUT" else "WATCHDOG_TOTAL_TIMEOUT",
+    cause = cause,
+)
+
+/**
+ * Unified abstraction over JavaScript plugin execution.
+ *
+ * Production Android builds use [IsolatedSandboxPluginJsEngine] backed by
+ * [QuickJsSandboxService] (`android:isolatedProcess="true"`, `:source_sandbox`);
+ * JVM unit tests use [InProcessQuickJsEngine] running the exact same QuickJS engine and shims.
+ */
+interface PluginJsEngine {
+    suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult
+    fun cancelPluginTasks(pluginId: String)
+    fun cancelAll()
+    fun close()
+}

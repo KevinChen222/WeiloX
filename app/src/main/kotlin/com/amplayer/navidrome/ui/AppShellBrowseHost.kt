@@ -72,6 +72,7 @@ import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -285,7 +286,8 @@ private fun SignedInBrowseHost(
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val dailyBrowseExposed = dailySourceSelected && !localManifestChanged && !navState.isModalOpen &&
         !playerSheetState.isSettledExpanded && !albumZoomController.isBlockingBackNavigation
-    val dailyRouteVisible = navState.selectedTab == AmTabDestination.LISTEN_NOW && dailyBrowseExposed &&
+    val dailyRouteVisible = !signedInServer.isPlugin &&
+        navState.selectedTab == AmTabDestination.LISTEN_NOW && dailyBrowseExposed &&
         (navState.currentRoute == BrowseRoute.TabRoot || navState.currentRoute == dailyScope)
     if (dailyRouteVisible) {
         // One owner for both the incoming and outgoing parallax surfaces.
@@ -641,6 +643,8 @@ private fun ListenNowTabHost(
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
+    val pluginViewModel: PluginSourceViewModel = viewModel()
+    val installedPlugins by pluginViewModel.installedPlugins.collectAsStateWithLifecycle()
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val dailyScope = activeServer.dailyRecommendationsRoute()
     val localManifest = activeServer.primaryUrl.takeIf { activeServer.isLocalFolder }
@@ -672,6 +676,9 @@ private fun ListenNowTabHost(
         onOpenAlbum = navigator::openAlbum,
         onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
         onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+        onOpenPlaylist = navigator::openPlaylist,
+        onPlayPlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = false) },
+        onShufflePlaylistQuick = { playlist -> libraryBrowseViewModel.playPlaylistByFetch(playlist, shuffle = true) },
         onPlaySong = { song -> libraryBrowseViewModel.playSongs(listOf(song)) },
         offlineMode = offlineMode,
         onOpenDownloads = {
@@ -683,44 +690,48 @@ private fun ListenNowTabHost(
         isRefreshing = isRefreshing,
         onRefresh = {
             libraryBrowseViewModel.refreshActiveLibrary()
-            if (dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+            if (!activeServer.isPlugin && dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
                 navState.selectedTab == AmTabDestination.LISTEN_NOW && navState.currentRoute == BrowseRoute.TabRoot &&
                 dailyRecommendationsViewModel.state.value.isFor(dailyScope)
             ) {
                 dailyRecommendationsViewModel.ensureToday()
             }
         },
-        dailyRecommendationsHeroCard = { bottomBlurEffect, placeholderIcon ->
-            key(dailyScope, localManifest) {
-                val canActOnDailyHero = {
-                    val currentServer = serverSessionViewModel.activeServer.value
-                    val current = dailyRecommendationsViewModel.state.value
-                    dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                        navState.selectedTab == AmTabDestination.LISTEN_NOW &&
-                        navState.currentRoute == BrowseRoute.TabRoot && !navState.isModalOpen &&
-                        currentServer != null && currentServer.dailyRecommendationsRoute() == dailyScope &&
-                        currentServer.primaryUrl.takeIf { currentServer.isLocalFolder } == localManifest &&
-                        current.isFor(dailyScope) && current.sessionGeneration == scopedDailyState.sessionGeneration
+        dailyRecommendationsHeroCard = if (activeServer.isPlugin) {
+            null
+        } else {
+            { bottomBlurEffect, placeholderIcon ->
+                key(dailyScope, localManifest) {
+                    val canActOnDailyHero = {
+                        val currentServer = serverSessionViewModel.activeServer.value
+                        val current = dailyRecommendationsViewModel.state.value
+                        dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                            navState.selectedTab == AmTabDestination.LISTEN_NOW &&
+                            navState.currentRoute == BrowseRoute.TabRoot && !navState.isModalOpen &&
+                            currentServer != null && currentServer.dailyRecommendationsRoute() == dailyScope &&
+                            currentServer.primaryUrl.takeIf { currentServer.isLocalFolder } == localManifest &&
+                            current.isFor(dailyScope) && current.sessionGeneration == scopedDailyState.sessionGeneration
+                    }
+                    DailyRecommendationsHeroCard(
+                        leadSong = scopedDailyState.songs.firstOrNull(),
+                        eyebrow = stringResource(R.string.daily_recommendations_hero_eyebrow),
+                        title = stringResource(R.string.daily_recommendations_queue_title),
+                        subtitle = dailyRecommendationsHeroSubtitle(scopedDailyState),
+                        bottomBlurEffect = bottomBlurEffect,
+                        placeholderIcon = placeholderIcon,
+                        enabled = dailyCardExposed && scopedDailyState.isFor(dailyScope),
+                        onOpen = {
+                            if (canActOnDailyHero()) {
+                                navigator.pushRoute(dailyScope)
+                            }
+                        },
+                        onPlayClick = {
+                            if (canActOnDailyHero()) {
+                                dailyRecommendationsViewModel.play(scopedDailyState, libraryBrowseViewModel)
+                            }
+                        },
+                    )
                 }
-                DailyRecommendationsHeroCard(
-                    leadSong = scopedDailyState.songs.firstOrNull(),
-                    eyebrow = stringResource(R.string.daily_recommendations_hero_eyebrow),
-                    title = stringResource(R.string.daily_recommendations_queue_title),
-                    subtitle = dailyRecommendationsHeroSubtitle(scopedDailyState),
-                    bottomBlurEffect = bottomBlurEffect,
-                    placeholderIcon = placeholderIcon,
-                    enabled = dailyCardExposed && scopedDailyState.isFor(dailyScope),
-                    onOpen = {
-                        if (canActOnDailyHero()) {
-                            navigator.pushRoute(dailyScope)
-                        }
-                    },
-                    onPlayClick = {
-                        if (canActOnDailyHero()) {
-                            dailyRecommendationsViewModel.play(scopedDailyState, libraryBrowseViewModel)
-                        }
-                    },
-                )
             }
         },
         recommendedHeroAlbums = heroRecommendedAlbums,
@@ -755,6 +766,8 @@ private fun LibraryTabHost(
     val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
+    val pluginViewModel: PluginSourceViewModel = viewModel()
+    val installedPlugins by pluginViewModel.installedPlugins.collectAsStateWithLifecycle()
 
     LibraryRootScreen(
         activeServer = activeServer,
@@ -807,6 +820,7 @@ private fun LibraryTabHost(
         onSelectServer = serverSessionViewModel::selectServer,
         onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
         reselectEvents = navState.tabReselectEvents,
+        installedPlugins = installedPlugins,
     )
 }
 
@@ -822,6 +836,7 @@ private fun SearchTabHost(
 ) {
     val searchQuery by libraryBrowseViewModel.searchQuery.collectAsStateWithLifecycle()
     val searchState by libraryBrowseViewModel.searchState.collectAsStateWithLifecycle()
+    val pluginSearchState by libraryBrowseViewModel.pluginSearchState.collectAsStateWithLifecycle()
     val recentSearches by uiSettingsViewModel.recentSearches.collectAsStateWithLifecycle()
     val libraryGenres by libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle()
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
@@ -876,6 +891,10 @@ private fun SearchTabHost(
             libraryBrowseViewModel.playLater(song)
         },
         listState = listState,
+        pluginSearchState = pluginSearchState,
+        onSelectPluginSearchType = libraryBrowseViewModel::selectPluginSearchType,
+        onLoadMorePluginSearch = libraryBrowseViewModel::loadMorePluginSearch,
+        onOpenPlaylist = navigator::openPlaylist,
     )
 }
 
@@ -901,7 +920,7 @@ private fun LibrarySubRouteHost(
             val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
             LaunchedEffect(activeServer.id) {
-                if (!activeServer.isLocalFolder) {
+                if (activeServer.isSubsonic) {
                     libraryBrowseViewModel.refreshAllSongs(force = false)
                 }
             }

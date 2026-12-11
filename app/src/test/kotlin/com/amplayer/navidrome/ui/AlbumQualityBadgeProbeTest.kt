@@ -311,6 +311,46 @@ class AlbumQualityBadgeProbeTest {
         assertEquals(0, fake.probeCallCount)
     }
 
+    @Test
+    fun `multi-track opaque m4a album verifies all tracks before showing Dolby Atmos and rejects mixed albums`() = runBlocking {
+        val fake = FakeAlbumQualityProbe()
+        val coordinator = AlbumQualityProbeCoordinator(
+            scope = this,
+            cachedTracks = fake::cachedTracks,
+            probeTracks = fake::probeTracks,
+        )
+        val track1 = m4aSong(serverId = serverOne, id = "m4a-1", path = "/music/1.m4a")
+        val track2 = m4aSong(serverId = serverOne, id = "m4a-2", path = "/music/2.m4a")
+        val d1 = fake.enqueueDeferred(SongProbeCacheKey.from(track1, offlineMode = false))
+        val d2 = fake.enqueueDeferred(SongProbeCacheKey.from(track2, offlineMode = false))
+
+        coordinator.update(songs = listOf(track1, track2), offlineMode = false, isZoomTransitioning = false)
+        assertEquals(1, fake.probeCallCount)
+
+        // Track 1 is Dolby Atmos -> coordinator verifies Track 2
+        d1.complete(listOf(AudioTrackInfo(codec = AudioCodec.EAC3, profile = AudioTrackProfile.EAC3_JOC, dolbyAtmos = true)))
+        yield()
+        assertEquals(2, fake.probeCallCount)
+
+        // Track 2 is AAC 256kbps -> mixed album must NOT show Dolby Atmos
+        d2.complete(listOf(AudioTrackInfo(codec = AudioCodec.AAC, profile = AudioTrackProfile.AAC_LC, averageBitrateBps = 256_000L, sampleRateHz = 44_100)))
+        yield()
+        assertEquals(AudioQualityBadge.Lossy(AudioFormat.AAC, bitRateKbps = 256), coordinator.currentBadge)
+
+        // All-Atmos 2-track opaque m4a album -> shows Dolby Atmos once both verify
+        val track3 = m4aSong(serverId = serverTwo, id = "m4a-3", path = "/music/3.m4a")
+        val track4 = m4aSong(serverId = serverTwo, id = "m4a-4", path = "/music/4.m4a")
+        val d3 = fake.enqueueDeferred(SongProbeCacheKey.from(track3, offlineMode = false))
+        val d4 = fake.enqueueDeferred(SongProbeCacheKey.from(track4, offlineMode = false))
+
+        coordinator.update(songs = listOf(track3, track4), offlineMode = false, isZoomTransitioning = false)
+        d3.complete(listOf(AudioTrackInfo(codec = AudioCodec.EAC3, profile = AudioTrackProfile.EAC3_JOC, dolbyAtmos = true)))
+        yield()
+        d4.complete(listOf(AudioTrackInfo(codec = AudioCodec.AC4, profile = AudioTrackProfile.AC4_IMS, dolbyAtmos = true)))
+        yield()
+        assertEquals(AudioQualityBadge.DolbyAtmos, coordinator.currentBadge)
+    }
+
     private fun m4aSong(
         serverId: ServerId,
         id: String,

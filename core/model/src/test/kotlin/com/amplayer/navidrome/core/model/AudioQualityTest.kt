@@ -192,21 +192,63 @@ class AudioQualityTest {
     fun alacUsesIdenticalLosslessAndHiResStrategyAsFlac() {
         val cases = listOf(
             Triple(16, 44_100, AudioQualityBadge.Lossless),
+            Triple(24, 44_100, AudioQualityBadge.Lossless),
             Triple(16, 48_000, AudioQualityBadge.Lossless),
             Triple(24, 48_000, AudioQualityBadge.Lossless),
+            Triple(32, 48_000, AudioQualityBadge.Lossless),
+            Triple(16, 88_199, AudioQualityBadge.Lossless),
+            Triple(16, 88_200, AudioQualityBadge.HiResLossless),
+            Triple(16, 96_000, AudioQualityBadge.HiResLossless),
             Triple(24, 88_200, AudioQualityBadge.HiResLossless),
             Triple(24, 96_000, AudioQualityBadge.HiResLossless),
             Triple(24, 192_000, AudioQualityBadge.HiResLossless),
+            Triple(null, 88_200, AudioQualityBadge.HiResLossless),
             Triple(null, 96_000, AudioQualityBadge.HiResLossless),
             Triple(null, 44_100, AudioQualityBadge.Lossless),
+            Triple(null, null, AudioQualityBadge.Lossless),
         )
         for ((depth, rate, expected) in cases) {
             val flacBadge = AudioQualityBadge.resolve(AudioFormat.FLAC, bitDepth = depth, samplingRateHz = rate)
             val alacBadge = AudioQualityBadge.resolve(AudioFormat.ALAC, bitDepth = depth, samplingRateHz = rate)
             assertEquals("ALAC must match FLAC for $depth-bit / $rate Hz", flacBadge, alacBadge)
-            assertEquals(expected, alacBadge)
+            assertEquals("Unexpected badge for $depth-bit / $rate Hz", expected, alacBadge)
             assertTrue(alacBadge.isLossless)
         }
+
+        // Lossless files explicitly below 44.1 kHz do not qualify as Lossless and report codec + bitrate
+        val lowRateWav = AudioQualityBadge.resolve(
+            sourceFormat = AudioFormat.WAV,
+            bitRateKbps = 512,
+            bitDepth = 16,
+            samplingRateHz = 32_000,
+        )
+        assertEquals(AudioQualityBadge.Lossy(AudioFormat.WAV, bitRateKbps = 512), lowRateWav)
+        assertEquals("WAV 512kbps", lowRateWav.label)
+        assertFalse(lowRateWav.isLossless)
+
+        // Lossy codecs never classify as Lossless or Hi-Res even at high sample rates
+        val highRateAac = AudioQualityBadge.resolve(
+            sourceFormat = AudioFormat.AAC,
+            bitRateKbps = 256,
+            bitDepth = 24,
+            samplingRateHz = 96_000,
+        )
+        assertEquals(AudioQualityBadge.Lossy(AudioFormat.AAC, bitRateKbps = 256), highRateAac)
+        assertEquals("AAC 256kbps", highRateAac.label)
+        assertFalse(highRateAac.isLossless)
+
+        // DSD without explicit sampleRate still classifies as Hi-Res Lossless
+        val dsdNoRate = Song(
+            id = "dsd-no-rate",
+            serverId = ServerId("srv"),
+            title = "DSD Track",
+            displayArtist = "Artist",
+            suffix = "dsf",
+            contentType = "audio/dsf",
+            bitDepth = 1,
+            samplingRateHz = null,
+        )
+        assertEquals(AudioQualityBadge.HiResLossless, dsdNoRate.sourceQualityBadge)
 
         // ALAC signaled via audio/alac or RFC 6381 codecs=alac inside .m4a
         val alacM4aSong = Song(

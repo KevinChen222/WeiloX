@@ -330,7 +330,7 @@ internal class DefaultSubsonicApiClient(
 
     override suspend fun getPlaylistUsername(serverId: ServerId): String? {
         val server = findServer(serverId) ?: return null
-        if (server.isLocalFolder || serverId.isLocalFolderId) return null
+        if (!server.isSubsonic || !serverId.isSubsonicServerId) return null
         return resolvePlaylistUsername(server)
     }
 
@@ -921,7 +921,7 @@ internal class DefaultSubsonicApiClient(
         timesEpochMs: List<Long>,
         submission: Boolean,
     ) {
-        if (serverId.isLocalFolderId) return
+        if (!serverId.isSubsonicServerId) return
         require(songIds.isNotEmpty()) { "songIds must not be empty" }
         require(songIds.all { it.isNotBlank() }) { "songIds must not contain blank ids" }
         require(timesEpochMs.isEmpty() || timesEpochMs.size == songIds.size) {

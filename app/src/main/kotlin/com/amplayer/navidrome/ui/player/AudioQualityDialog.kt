@@ -43,6 +43,7 @@ import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -51,6 +52,7 @@ import com.amplayer.navidrome.core.playback.PlaybackOutputDevice
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackPcmChanges
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import kotlinx.coroutines.flow.Flow
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
@@ -112,6 +114,8 @@ internal fun NowPlayingMediaInfoDialog(
     mediaInfo: PlayerMediaInfo,
     playbackState: PlaybackUiState,
     onDismiss: () -> Unit,
+    badgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
+    onSelectBadgeMode: (NowPlayingBadgeMode) -> Unit = {},
     devices: Flow<PlaybackOutputDevice?> = PlaybackOutputRoutes.devices,
     visible: Boolean = true,
     anchorBoundsInRoot: Rect? = null,
@@ -125,7 +129,7 @@ internal fun NowPlayingMediaInfoDialog(
         anchorBoundsInRoot = anchorBoundsInRoot,
         backdrop = backdrop,
         interceptBack = interceptBack,
-        dismissOnCardTap = true,
+        dismissOnCardTap = false,
         onMountedChanged = onMountedChanged,
     ) {
         val device = rememberSignalPathDevice(devices)
@@ -190,6 +194,14 @@ internal fun NowPlayingMediaInfoDialog(
                                     .offset(y = 1.dp),
                             )
                         } else {
+                            if (mediaInfo.isLosslessBadge) {
+                                Image(
+                                    painter = rememberVectorPainter(NowPlayingIcons.Lossless),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(badgeTint),
+                                    modifier = Modifier.size(width = 17.dp, height = 9.dp),
+                                )
+                            }
                             BasicText(
                                 text = badgeLabel,
                                 style = AmTheme.typography.badgeMicro.copy(
@@ -236,6 +248,11 @@ internal fun NowPlayingMediaInfoDialog(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             SignalFlowOverviewBar(stageTones = overallStatus.stageTones)
+
+            SignalPathBadgeModeCard(
+                badgeMode = badgeMode,
+                onSelectBadgeMode = onSelectBadgeMode,
+            )
 
             SignalPathStageSection(
                 stageIndex = 0,
@@ -292,6 +309,60 @@ internal fun NowPlayingMediaInfoDialog(
                 rows = signalPathRouteRows(device, telemetry),
                 tone = overallStatus.stageTones[4],
                 statusBadge = overallStatus.stageStatusLabels[4],
+            )
+        }
+    }
+}
+
+@Composable
+private fun SignalPathBadgeModeCard(
+    badgeMode: NowPlayingBadgeMode,
+    onSelectBadgeMode: (NowPlayingBadgeMode) -> Unit,
+) {
+    val qualityLabel = stringResource(R.string.signal_badge_mode_quality)
+    val codecLabel = stringResource(R.string.signal_badge_mode_codec)
+    val modeItems = remember(qualityLabel, codecLabel) {
+        listOf(qualityLabel, codecLabel)
+    }
+    val selectedIndex = if (badgeMode == NowPlayingBadgeMode.QUALITY_LABEL) 0 else 1
+
+    WeiloMochiListCard(
+        onDarkGlass = true,
+        animateHeight = false,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.signal_badge_display_mode),
+                style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.Medium),
+                color = Color.White.copy(alpha = 0.72f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            WeiloMochiSegmentedControl(
+                items = modeItems,
+                selectedIndex = selectedIndex,
+                onSelect = { index ->
+                    val nextMode = if (index == 0) {
+                        NowPlayingBadgeMode.QUALITY_LABEL
+                    } else {
+                        NowPlayingBadgeMode.CODEC_FORMAT
+                    }
+                    if (nextMode != badgeMode) {
+                        onSelectBadgeMode(nextMode)
+                    }
+                },
+                onDarkGlass = true,
+                height = 34.dp,
+                optionTestTag = { index ->
+                    if (index == 0) "signal_badge_mode_quality" else "signal_badge_mode_codec"
+                },
+                modifier = Modifier.fillMaxWidth(),
             )
         }
     }

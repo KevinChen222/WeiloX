@@ -158,6 +158,44 @@ class RoomPlaybackPersistenceRepository @Inject constructor(
         )
     }
 
+    override suspend fun ensureSongStubs(songs: List<Song>) {
+        if (songs.isEmpty()) return
+        val groupedByServer = songs.groupBy { it.serverId }
+        database.withTransaction {
+            groupedByServer.forEach { (serverId, serverSongs) ->
+                val uniqueSongs = serverSongs.distinctBy { it.id }
+                songDao.insertMissingSongsWithRefs(
+                    serverId = serverId.value,
+                    songs = uniqueSongs.map { it.toEntity() },
+                    artistRefs = uniqueSongs.flatMap { it.toArtistCrossRefs() },
+                    genreRefs = uniqueSongs.flatMap { it.toGenreCrossRefs() },
+                )
+            }
+        }
+    }
+
+    override suspend fun setSongStarredLocal(
+        song: Song,
+        isStarred: Boolean,
+        starredAtEpochMs: Long?,
+    ) {
+        val effectiveStarredAt = if (isStarred) starredAtEpochMs else null
+        database.withTransaction {
+            songDao.insertMissingSongsWithRefs(
+                serverId = song.serverId.value,
+                songs = listOf(song.toEntity()),
+                artistRefs = song.toArtistCrossRefs(),
+                genreRefs = song.toGenreCrossRefs(),
+            )
+            songDao.setSongStarred(
+                serverId = song.serverId.value,
+                songId = song.id,
+                isStarred = isStarred,
+                starredAtEpochMs = effectiveStarredAt,
+            )
+        }
+    }
+
     private companion object {
         const val SQLITE_BIND_CHUNK_SIZE = 500
     }

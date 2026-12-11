@@ -15,6 +15,7 @@ data class ResolvedMediaUrl(
     val baseUrl: String,
     val url: String,
     val routeMode: EndpointRouteMode = EndpointRouteMode.AUTO,
+    val headers: Map<String, String> = emptyMap(),
 )
 
 /**

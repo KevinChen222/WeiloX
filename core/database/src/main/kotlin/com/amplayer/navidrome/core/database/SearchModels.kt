@@ -1,6 +1,6 @@
 package com.amplayer.navidrome.core.database
 
-import com.amplayer.navidrome.core.subsonic.model.SearchResults
+import com.amplayer.navidrome.core.model.SearchResults
 
 /**
  * Indicates whether a [SearchUiResult] came from live OpenSubsonic `search3` or local Room FTS4.

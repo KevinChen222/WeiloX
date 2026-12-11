@@ -249,7 +249,7 @@ internal fun resolveActiveEndpoint(
     server: ServerConfig,
     runtime: ServerRouteRuntimeState?,
 ): ServerEndpoint? {
-    if (server.isLocalFolder) return null
+    if (server.isLocalFolder || server.isPlugin) return null
     val endpoints = server.resolvedEndpoints()
     if (endpoints.isEmpty()) return null
     val preferredIds = listOfNotNull(
@@ -273,6 +273,9 @@ internal fun resolveServerHealthTone(
     if (server.isLocalFolder) {
         val hasEnabled = LocalFolderManifestCodec.enabledFolders(server.primaryUrl).isNotEmpty()
         return if (hasEnabled) ServerHealthTone.HEALTHY else ServerHealthTone.NEUTRAL
+    }
+    if (server.isPlugin) {
+        return ServerHealthTone.HEALTHY
     }
     val activeEp = resolveActiveEndpoint(server, runtime)
     val snapshot = activeEp?.let { runtime?.endpointHealth?.get(it.id) }

@@ -26,73 +26,98 @@ fun normalizeAndValidateServerBackup(entries: List<ServerBackupEntry>): List<Ser
     val normalized = entries.map { entry ->
         val (config, credential) = entry
         require(config.id.isLocalFolderId == config.isLocalFolder) { "Server ID and type do not match" }
-        if (config.isLocalFolder) {
-            require(credential == null) { "Local folders cannot have a server credential" }
-            require(
-                config.fallbackUrls.isEmpty() &&
-                    config.fallbackUrl == null &&
-                    config.pinnedCertSha256 == null &&
-                    config.endpoints.isEmpty(),
-            ) {
-                "Invalid local folder configuration"
+        require(config.id.isPluginId == config.isPlugin) { "Server ID and type do not match" }
+        require(config.id.isSubsonicServerId == config.isSubsonic) { "Server ID and type do not match" }
+        when {
+            config.isLocalFolder -> {
+                require(credential == null) { "Local folders cannot have a server credential" }
+                require(
+                    config.fallbackUrls.isEmpty() &&
+                        config.fallbackUrl == null &&
+                        config.pinnedCertSha256 == null &&
+                        config.endpoints.isEmpty(),
+                ) {
+                    "Invalid local folder configuration"
+                }
+                require(validLocalFolderSource(config.primaryUrl)) { "Invalid local folder source" }
+                entry
             }
-            require(validLocalFolderSource(config.primaryUrl)) { "Invalid local folder source" }
-            entry
-        } else {
-            require(!credential.isNullOrBlank()) { "Backup is missing a server credential" }
-            if (config.endpoints.isNotEmpty()) {
-                val normalizedEndpoints = normalizeBackupEndpoints(config.endpoints)
-                val preferredId = normalizePreferredEndpointId(
-                    routeMode = config.routeMode,
-                    preferredEndpointId = config.preferredEndpointId,
-                    endpoints = normalizedEndpoints,
-                )
-                val primaryUrl = normalizedEndpoints.first().url
-                val fallbackUrls = normalizedEndpoints.drop(1).map { it.url }.toImmutableList()
-                val legacyPin = deriveLegacyTopLevelPin(normalizedEndpoints)
+
+            config.isPlugin -> {
+                require(credential == null) { "Plugin sources cannot have a Subsonic server credential" }
+                require(
+                    config.fallbackUrls.isEmpty() &&
+                        config.fallbackUrl == null &&
+                        config.pinnedCertSha256 == null &&
+                        config.endpoints.isEmpty(),
+                ) {
+                    "Invalid plugin source configuration"
+                }
                 entry.copy(
                     config = config.copy(
-                        primaryUrl = primaryUrl,
-                        fallbackUrl = fallbackUrls.firstOrNull(),
-                        fallbackUrls = fallbackUrls,
-                        allowInsecureHttp = normalizedEndpoints.any { it.allowInsecureHttp },
-                        pinnedCertSha256 = legacyPin,
-                        endpoints = normalizedEndpoints,
-                        preferredEndpointId = preferredId,
+                        primaryUrl = config.primaryUrl.trim(),
+                        username = config.username.trim(),
+                        backgroundCatalogSyncEnabled = false,
                     ),
                 )
-            } else {
-                val normalizedPrimary = SubsonicUrlNormalizer.normalizeBaseUrl(
-                    rawUrl = config.primaryUrl,
-                    allowInsecureHttp = config.allowInsecureHttp,
-                )
-                val normalizedFallbacks = config.fallbackUrls.map { fallback ->
-                    SubsonicUrlNormalizer.normalizeBaseUrl(
-                        rawUrl = fallback,
+            }
+
+            else -> {
+                require(!credential.isNullOrBlank()) { "Backup is missing a server credential" }
+                if (config.endpoints.isNotEmpty()) {
+                    val normalizedEndpoints = normalizeBackupEndpoints(config.endpoints)
+                    val preferredId = normalizePreferredEndpointId(
+                        routeMode = config.routeMode,
+                        preferredEndpointId = config.preferredEndpointId,
+                        endpoints = normalizedEndpoints,
+                    )
+                    val primaryUrl = normalizedEndpoints.first().url
+                    val fallbackUrls = normalizedEndpoints.drop(1).map { it.url }.toImmutableList()
+                    val legacyPin = deriveLegacyTopLevelPin(normalizedEndpoints)
+                    entry.copy(
+                        config = config.copy(
+                            primaryUrl = primaryUrl,
+                            fallbackUrl = fallbackUrls.firstOrNull(),
+                            fallbackUrls = fallbackUrls,
+                            allowInsecureHttp = normalizedEndpoints.any { it.allowInsecureHttp },
+                            pinnedCertSha256 = legacyPin,
+                            endpoints = normalizedEndpoints,
+                            preferredEndpointId = preferredId,
+                        ),
+                    )
+                } else {
+                    val normalizedPrimary = SubsonicUrlNormalizer.normalizeBaseUrl(
+                        rawUrl = config.primaryUrl,
                         allowInsecureHttp = config.allowInsecureHttp,
                     )
-                }.toImmutableList()
-                val canonicalKeys = (listOf(normalizedPrimary) + normalizedFallbacks).map { url ->
-                    SubsonicUrlNormalizer.canonicalEndpointKey(url, config.allowInsecureHttp)
+                    val normalizedFallbacks = config.fallbackUrls.map { fallback ->
+                        SubsonicUrlNormalizer.normalizeBaseUrl(
+                            rawUrl = fallback,
+                            allowInsecureHttp = config.allowInsecureHttp,
+                        )
+                    }.toImmutableList()
+                    val canonicalKeys = (listOf(normalizedPrimary) + normalizedFallbacks).map { url ->
+                        SubsonicUrlNormalizer.canonicalEndpointKey(url, config.allowInsecureHttp)
+                    }
+                    // Old v2 exports could contain a single alternate equivalent to the primary.
+                    val legacySingleFallback = config.fallbackUrls.size == 1 && config.fallbackUrls.first() == config.fallbackUrl
+                    if (!legacySingleFallback && canonicalKeys.distinct().size != canonicalKeys.size) {
+                        throw DuplicateServerUrlsException("Backup contains duplicate server URLs")
+                    }
+                    val formattedPin = config.pinnedCertSha256?.let { pin ->
+                        val normalizedPin = CertificateFingerprint.normalize(pin)
+                        require(SHA256_HEX.matches(normalizedPin)) { "Invalid certificate fingerprint in backup" }
+                        CertificateFingerprint.formatColonHex(normalizedPin)
+                    }
+                    entry.copy(
+                        config = config.copy(
+                            primaryUrl = normalizedPrimary,
+                            fallbackUrl = normalizedFallbacks.firstOrNull(),
+                            fallbackUrls = normalizedFallbacks,
+                            pinnedCertSha256 = formattedPin,
+                        ),
+                    )
                 }
-                // Old v2 exports could contain a single alternate equivalent to the primary.
-                val legacySingleFallback = config.fallbackUrls.size == 1 && config.fallbackUrls.first() == config.fallbackUrl
-                if (!legacySingleFallback && canonicalKeys.distinct().size != canonicalKeys.size) {
-                    throw DuplicateServerUrlsException("Backup contains duplicate server URLs")
-                }
-                val formattedPin = config.pinnedCertSha256?.let { pin ->
-                    val normalizedPin = CertificateFingerprint.normalize(pin)
-                    require(SHA256_HEX.matches(normalizedPin)) { "Invalid certificate fingerprint in backup" }
-                    CertificateFingerprint.formatColonHex(normalizedPin)
-                }
-                entry.copy(
-                    config = config.copy(
-                        primaryUrl = normalizedPrimary,
-                        fallbackUrl = normalizedFallbacks.firstOrNull(),
-                        fallbackUrls = normalizedFallbacks,
-                        pinnedCertSha256 = formattedPin,
-                    ),
-                )
             }
         }
     }

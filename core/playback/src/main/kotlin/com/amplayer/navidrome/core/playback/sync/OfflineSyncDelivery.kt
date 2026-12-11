@@ -38,7 +38,7 @@ internal class OfflineSyncDelivery @Inject constructor(
         }
 
     suspend fun sendOnlinePage(serverId: ServerId, canSend: suspend () -> Boolean) {
-        if (serverId.isLocalFolderId || !canSend()) return
+        if (!serverId.isSubsonicServerId || !canSend()) return
         val stats = DeliveryStats()
         try {
             sendScrobblePage(serverId, stats, canSend)
@@ -52,7 +52,7 @@ internal class OfflineSyncDelivery @Inject constructor(
         canSend: suspend () -> Boolean,
         stats: DeliveryStats,
     ): Outcome {
-        val servers = serverIds.filterNot { it.isLocalFolderId }.distinct()
+        val servers = serverIds.filter { it.isSubsonicServerId }.distinct()
         val scrobbleServers = servers.toMutableSet()
         val starServers = servers.toMutableSet()
         var failed = false

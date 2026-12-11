@@ -8,6 +8,7 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CoverArtworkStorage
+import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import com.amplayer.navidrome.core.subsonic.network.newSubsonicCall
 import java.io.File
@@ -27,11 +28,20 @@ import okio.Path.Companion.toOkioPath
 @Singleton
 class AmImageLoaderFactory @Inject constructor(
     @param:SharedOkHttpClient private val okHttpClient: OkHttpClient,
+    @param:PluginOkHttpClient private val pluginOkHttpClient: OkHttpClient,
     private val subsonicCoverFetcherFactory: SubsonicCoverFetcher.Factory,
 ) {
     fun create(context: Context): ImageLoader {
         val quotaBytes = CoverArtworkStorage.coilQuotaBytes(readPersistedQuotaMb(context))
-        val networkCallFactory = Call.Factory { request -> okHttpClient.newSubsonicCall(request) }
+        val networkCallFactory = Call.Factory { request ->
+            val segments = request.url.pathSegments
+            val isSubsonicRest = segments.size >= 2 && segments[segments.lastIndex - 1] == "rest"
+            if (isSubsonicRest) {
+                okHttpClient.newSubsonicCall(request)
+            } else {
+                pluginOkHttpClient.newCall(request)
+            }
+        }
         return ImageLoader.Builder(context)
             .components {
                 add(SubsonicCoverKeyer())

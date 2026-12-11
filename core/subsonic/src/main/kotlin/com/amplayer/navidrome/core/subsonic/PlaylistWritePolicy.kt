@@ -19,7 +19,7 @@ fun Playlist.writeRestriction(username: String): PlaylistWriteRestriction? = whe
 
 /** Navidrome creates private playlists by default. Subsonic does not specify that default. */
 val ServerConfig.supportsPrivatePlaylistCreation: Boolean
-    get() = !isLocalFolder && !id.isLocalFolderId && capabilities.serverType.equals("navidrome", ignoreCase = true)
+    get() = isSubsonic && id.isSubsonicServerId && capabilities.serverType.equals("navidrome", ignoreCase = true)
 
 /** Subsonic authorization failure or HTTP forbidden from a playlist operation. */
 fun Throwable.isPlaylistPermissionDenied(): Boolean = this is SubsonicApiException && isAuthorizationError

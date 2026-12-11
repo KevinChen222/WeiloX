@@ -457,18 +457,27 @@ private fun AppShellDockBackdropSignalEffect(
             override fun requestSettledSample() = signal.requestSettledSample()
         }
     }
+    val isZoomControllingBackdrop = albumZoomController.isActive &&
+        albumZoomController.phase != JellyZoomPhase.CLOSING &&
+        !albumZoomController.isHandingOffToNavPush
+    val isNavAlbumRoute = navState.currentRoute is BrowseRoute.AlbumDetail
+    val isNavArtistRoute = navState.currentRoute is BrowseRoute.ArtistDetail
+    val preferArtistBackdrop = !isZoomControllingBackdrop && isNavArtistRoute
     val snapshot = AlbumDockBackdropSnapshot(
         isSignedIn = isSignedIn,
         isModalOpen = navState.isModalOpen,
         selectedTab = navState.selectedTab,
         currentEntryId = navState.currentEntry.id,
-        isNavAlbumRoute = navState.currentRoute is BrowseRoute.AlbumDetail,
+        isNavAlbumRoute = isNavAlbumRoute,
         isForwardNav = navState.lastNavForward,
         isZoomActive = albumZoomController.isActive,
         zoomSessionId = albumZoomController.openSessionId,
         zoomPhase = albumZoomController.phase,
         isZoomHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
-        extractedAlbumColor = albumBackdropPolarityRegistry.currentExtractedBackgroundColor,
+        extractedAlbumColor = albumBackdropPolarityRegistry.currentExtractedBackgroundColorFor(
+            isArtist = preferArtistBackdrop,
+        ),
+        isNavArtistRoute = isNavArtistRoute,
     )
 
     LaunchedEffect(snapshot, sink) {
@@ -482,15 +491,17 @@ internal data class AlbumBackdropRegistryEntry(
     val isLight: Boolean,
     val backgroundColor: Color? = null,
     val hasExtractedBackdrop: Boolean = false,
+    val isArtist: Boolean = false,
 )
 
 /**
- * Stack-safe registry tracking the currently visible [AlbumDetailScreen]'s solid backdrop polarity
- * (`isLight`: `true` -> dark status bar icons, `false` -> light icons) and extracted solid
- * [Color] (non-null only once real cover palette extraction completes, never temporary fallback
- * canvases).
+ * Stack-safe registry tracking the currently visible [AlbumDetailScreen] and [ArtistDetailScreen]
+ * solid backdrop polarity (`isLight`: `true` -> dark status bar icons, `false` -> light icons) and
+ * extracted solid [Color] (non-null only once real artwork palette extraction completes, never
+ * temporary fallback canvases).
  *
- * Keyed by per-screen tokens so overlapping parallax transitions never clobber the incoming screen.
+ * Keyed by per-screen tokens and route kind (`isArtist`) so overlapping parallax or zoom
+ * transitions between Album Detail and Artist Detail never clobber or bleed into each other.
  */
 @Stable
 internal class AlbumBackdropPolarityRegistry {
@@ -502,17 +513,27 @@ internal class AlbumBackdropPolarityRegistry {
     val currentExtractedBackgroundColor: Color?
         get() = entries.lastOrNull()?.takeIf { it.hasExtractedBackdrop }?.backgroundColor
 
+    fun currentIsLightFor(isArtist: Boolean): Boolean? =
+        entries.lastOrNull { it.isArtist == isArtist }?.isLight
+
+    fun currentExtractedBackgroundColorFor(isArtist: Boolean): Color? =
+        entries.lastOrNull { it.isArtist == isArtist }
+            ?.takeIf { it.hasExtractedBackdrop }
+            ?.backgroundColor
+
     fun update(
         token: Any,
         isLight: Boolean,
         backgroundColor: Color? = null,
         hasExtractedBackdrop: Boolean = false,
+        isArtist: Boolean = false,
     ) {
         val next = AlbumBackdropRegistryEntry(
             token = token,
             isLight = isLight,
             backgroundColor = backgroundColor,
             hasExtractedBackdrop = hasExtractedBackdrop,
+            isArtist = isArtist,
         )
         val existingIdx = entries.indexOfFirst { it.token === token }
         if (existingIdx >= 0) {
@@ -538,8 +559,9 @@ internal val LocalAlbumBackdropPolarityRegistry:
 
 /**
  * Isolated system-bar contrast controller that adapts:
- * - Top status bar icons: light on Now Playing expanded, cover-driven on active Album Detail,
- *   and global app theme (`isDark`) elsewhere.
+ * - Top status bar icons: light on Now Playing expanded, artwork-driven on active Album Detail
+ *   and Artist Detail (always light on Artist Detail's dark-clamped extracted backdrop), and
+ *   global app theme (`isDark`) elsewhere.
  * - Bottom navigation bar (gesture pill): light on Now Playing expanded, global app theme on
  *   onboarding/modals, and synchronized to the bottom dock's animated darkness midpoint (`>= 0.5f`)
  *   elsewhere so it transitions in harmony with the dock rather than snapping at `t = 0ms`.
@@ -559,14 +581,19 @@ private fun AdaptiveAppShellSystemBarEffect(
 ) {
     val isPlayerExpanded = playerSheetState.isExpanded
     val isZoomControllingStatusBar = albumZoomController?.isActive == true &&
-        albumZoomController.phase != JellyZoomPhase.CLOSING
-    val isAlbumActive = isSignedIn && !navState.isModalOpen &&
-        (isZoomControllingStatusBar || navState.currentRoute is BrowseRoute.AlbumDetail)
-    val albumBackdropIsLight = albumBackdropPolarityRegistry.currentIsLight
+        albumZoomController.phase != JellyZoomPhase.CLOSING &&
+        !albumZoomController.isHandingOffToNavPush
+    val isNavAlbumRoute = navState.currentRoute is BrowseRoute.AlbumDetail
+    val isNavArtistRoute = navState.currentRoute is BrowseRoute.ArtistDetail
+    val isImmersiveBackdropActive = isSignedIn && !navState.isModalOpen &&
+        (isZoomControllingStatusBar || isNavAlbumRoute || isNavArtistRoute)
+    val preferArtistBackdrop = !isZoomControllingStatusBar && isNavArtistRoute
+    val backdropIsLight = albumBackdropPolarityRegistry.currentIsLightFor(isArtist = preferArtistBackdrop)
 
     val effectiveDarkStatusBar = when {
         isPlayerExpanded -> true
-        isAlbumActive && albumBackdropIsLight != null -> !albumBackdropIsLight
+        isImmersiveBackdropActive && preferArtistBackdrop -> !(backdropIsLight ?: false)
+        isImmersiveBackdropActive && backdropIsLight != null -> !backdropIsLight
         else -> isDark
     }
 

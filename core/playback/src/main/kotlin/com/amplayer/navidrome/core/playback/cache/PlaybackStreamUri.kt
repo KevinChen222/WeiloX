@@ -3,17 +3,30 @@ package com.amplayer.navidrome.core.playback.cache
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import java.net.URI
 import java.net.URLDecoder
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 
 /**
+ * Maps a network [TranscodeProfile] into a plugin [AudioQualityTier] so plugin playback,
+ * preloading, and cache keys follow the active quality preference.
+ */
+fun TranscodeProfile.toPluginQualityTier(): AudioQualityTier = when {
+    isOriginalStream || (format.isLossless && maxBitRateKbps == 0) -> AudioQualityTier.LOSSLESS
+    maxBitRateKbps >= 256 -> AudioQualityTier.HIGH
+    maxBitRateKbps >= 128 -> AudioQualityTier.STANDARD
+    maxBitRateKbps > 0 -> AudioQualityTier.LOW
+    else -> AudioQualityTier.HIGH
+}
+
+/**
  * Logical, credential-free stream descriptor encoded into internal Media3 `amplayer://stream` URIs.
  *
  * Separating logical track identity from ephemeral Subsonic auth parameters (`s`, `t`, `apiKey`)
- * allows `SimpleCache` to compute stable cache keys while [SubsonicResolvingDataSourceFactory]
- * mints fresh authenticated URLs only on cache misses.
+ * and short-lived plugin stream URLs allows `SimpleCache` to compute stable cache keys while
+ * [StreamResolvingDataSourceFactory] mints fresh URLs lazily on cache misses.
  */
 data class PlaybackStreamRequest(
     val serverId: ServerId,
@@ -22,15 +35,20 @@ data class PlaybackStreamRequest(
     val timeOffsetSec: Int? = null,
     val estimateContentLength: Boolean = transcodeProfile.estimateContentLength,
     val durationMs: Long = 0L,
+    val qualityTier: AudioQualityTier? = null,
 ) {
     val isOffsetStream: Boolean
         get() = (timeOffsetSec ?: 0) > 0
+
+    val effectiveQualityTier: AudioQualityTier
+        get() = qualityTier ?: transcodeProfile.toPluginQualityTier()
 
     val cacheKey: String
         get() = AudioCacheKeyFactory.createKey(
             serverId = serverId,
             songId = songId,
             profile = transcodeProfile,
+            qualityTier = qualityTier,
         )
 }
 
@@ -48,6 +66,7 @@ object PlaybackStreamUri {
     private const val PARAM_TIME_OFFSET = "timeOffset"
     private const val PARAM_ESTIMATE_LENGTH = "estimateContentLength"
     private const val PARAM_DURATION_MS = "durationMs"
+    private const val PARAM_QUALITY_TIER = "qualityTier"
 
     fun encode(request: PlaybackStreamRequest): String {
         val params = buildList {
@@ -64,6 +83,9 @@ object PlaybackStreamUri {
             }
             if (request.durationMs > 0L) {
                 add(PARAM_DURATION_MS to request.durationMs.toString())
+            }
+            request.qualityTier?.let { tier ->
+                add(PARAM_QUALITY_TIER to tier.wireKey)
             }
         }
         val query = params.joinToString("&") { (key, value) ->
@@ -88,6 +110,7 @@ object PlaybackStreamUri {
         val estimateLength = params[PARAM_ESTIMATE_LENGTH]?.toBooleanStrictOrNull() ?: false
         val timeOffsetSec = params[PARAM_TIME_OFFSET]?.toIntOrNull()?.takeIf { it > 0 }
         val durationMs = params[PARAM_DURATION_MS]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val qualityTier = AudioQualityTier.fromWireKey(params[PARAM_QUALITY_TIER])
 
         return PlaybackStreamRequest(
             serverId = ServerId(rawServerId),
@@ -99,6 +122,7 @@ object PlaybackStreamUri {
             timeOffsetSec = timeOffsetSec,
             estimateContentLength = estimateLength,
             durationMs = durationMs,
+            qualityTier = qualityTier,
         )
     }
 

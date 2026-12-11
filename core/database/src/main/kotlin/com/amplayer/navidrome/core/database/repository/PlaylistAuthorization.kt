@@ -44,8 +44,8 @@ internal class PlaylistAuthorization(
     }
 
     private fun observeServer(serverId: ServerId): Flow<ServerConfig?> {
-        if (serverId.isLocalFolderId) return flowOf(null)
-        return servers.map { configs -> configs.firstOrNull { it.id == serverId && !it.isLocalFolder } }
+        if (!serverId.isSubsonicServerId) return flowOf(null)
+        return servers.map { configs -> configs.firstOrNull { it.id == serverId && it.isSubsonic } }
             .distinctUntilChanged()
             .catch { error ->
                 if (error !is Exception || error is CancellationException) throw error
@@ -67,7 +67,7 @@ internal class PlaylistAuthorization(
 }
 
 internal fun Playlist.isWritableBy(serverId: ServerId, username: String?): Boolean =
-    this.serverId == serverId && !serverId.isLocalFolderId && !id.isDevicePlaylistId() &&
+    this.serverId == serverId && serverId.isSubsonicServerId && !id.isDevicePlaylistId() &&
         !username.isNullOrBlank() && owner == username && !isSmart && !isReadOnly
 
 internal fun filterWritablePlaylists(playlists: List<Playlist>, serverId: ServerId, username: String?): List<Playlist> =

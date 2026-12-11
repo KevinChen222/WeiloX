@@ -60,6 +60,7 @@ class CoverArtworkCache internal constructor(
     private val wallClockMs: () -> Long = { System.currentTimeMillis() },
     private val ttlMsProvider: () -> Long = { CacheRuntimePolicy.ttlMs(CacheResourceKind.REMOTE_ARTWORK) },
     externalScope: CoroutineScope? = null,
+    defaultPluginClient: OkHttpClient? = null,
 ) : Closeable {
     private val lock = Any()
     private val storageLock = Any()
@@ -67,6 +68,11 @@ class CoverArtworkCache internal constructor(
     private val exactMeta = LinkedHashMap<CoverArtworkKey, ArtworkValidationMeta>(32, 0.75f, true)
     private val albumMeta = LinkedHashMap<CoverArtworkAlbumKey, AlbumValidationMeta>(32, 0.75f, true)
     @Volatile private var storageGeneration = 0L
+    @Volatile private var attachedPluginClient: OkHttpClient? = defaultPluginClient
+
+    internal fun attachPluginClient(client: OkHttpClient) {
+        attachedPluginClient = client
+    }
     private val ownsScope = externalScope == null
     private val scope = externalScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val flights = mutableMapOf<FlightKey, Flight>()
@@ -111,11 +117,13 @@ class CoverArtworkCache internal constructor(
         readMemory: Boolean = readDisk,
         writeMemory: Boolean = writeDisk,
         onRevalidatedUpdated: (() -> Unit)? = null,
+        pluginClient: OkHttpClient? = null,
     ): EncodedCoverArtwork? {
         if (key.serverId.isLocalFolderId || key.coverArtId.isBlank() ||
             key.coverArtId.startsWith("local-art:") || (key.sizePx != null && key.sizePx <= 0)
         ) return null
         currentCoroutineContext().ensureActive()
+        val effectivePluginClient = pluginClient ?: attachedPluginClient
         val policy = LoadPolicy(readDisk, writeDisk, allowNetwork, readMemory, writeMemory, storageGeneration)
         val thumbnailAlbum = album.takeUnless { key.isOriginal }
         val explicitId = !thumbnailAlbum?.albumId.isNullOrBlank()
@@ -139,13 +147,14 @@ class CoverArtworkCache internal constructor(
                 null
             }
             if (cached != null) {
-                maybeLaunchRevalidation(cached, policy, client, urlProvider, onRevalidatedUpdated)
+                maybeLaunchRevalidation(cached, policy, client, effectivePluginClient, urlProvider, onRevalidatedUpdated)
                 return cached.artwork
             }
         }
         val flight = acquireFlight(
             request = request,
             client = client,
+            pluginClient = effectivePluginClient,
             urlProvider = urlProvider,
             readLegacy = readLegacy,
             explicitTags = explicitTags,
@@ -159,6 +168,7 @@ class CoverArtworkCache internal constructor(
             acquireFlight(
                 request = request,
                 client = client,
+                pluginClient = effectivePluginClient,
                 urlProvider = urlProvider,
                 readLegacy = readLegacy,
                 explicitTags = explicitTags,
@@ -185,6 +195,7 @@ class CoverArtworkCache internal constructor(
     private fun acquireFlight(
         request: FlightKey,
         client: OkHttpClient,
+        pluginClient: OkHttpClient?,
         urlProvider: CoverArtUrlProvider,
         readLegacy: (() -> ByteArray?)?,
         explicitTags: CoverArtworkAlbumKey?,
@@ -204,7 +215,7 @@ class CoverArtworkCache internal constructor(
         val created = Flight(request)
         created.result = scope.async(start = CoroutineStart.LAZY) {
             try {
-                loadOnce(request, client, urlProvider, readLegacy, explicitTags, onRevalidatedUpdated)
+                loadOnce(request, client, pluginClient, urlProvider, readLegacy, explicitTags, onRevalidatedUpdated)
             } finally {
                 synchronized(lock) { removeFlight(created) }
             }
@@ -237,6 +248,7 @@ class CoverArtworkCache internal constructor(
     private suspend fun loadOnce(
         request: FlightKey,
         client: OkHttpClient,
+        pluginClient: OkHttpClient?,
         urlProvider: CoverArtUrlProvider,
         readLegacy: (() -> ByteArray?)?,
         explicitTags: CoverArtworkAlbumKey?,
@@ -246,7 +258,7 @@ class CoverArtworkCache internal constructor(
         val policy = request.policy
         val album = request.group?.album
         readCached(request, explicitTags)?.let { hit ->
-            maybeLaunchRevalidation(hit, policy, client, urlProvider, onRevalidatedUpdated)
+            maybeLaunchRevalidation(hit, policy, client, pluginClient, urlProvider, onRevalidatedUpdated)
             return hit.artwork
         }
         if (policy.readDisk && !key.isOriginal) {
@@ -263,6 +275,7 @@ class CoverArtworkCache internal constructor(
         val result = fetchCoverArtAcrossCandidates(
             key = key,
             client = client,
+            pluginClient = pluginClient,
             urlProvider = urlProvider,
         ) ?: return null
         currentCoroutineContext().ensureActive()
@@ -289,6 +302,7 @@ class CoverArtworkCache internal constructor(
         hit: CachedHit,
         policy: LoadPolicy,
         client: OkHttpClient,
+        pluginClient: OkHttpClient?,
         urlProvider: CoverArtUrlProvider,
         onRevalidatedUpdated: (() -> Unit)?,
     ) {
@@ -301,7 +315,7 @@ class CoverArtworkCache internal constructor(
             var selfRef: Job? = null
             val created = scope.launch(start = CoroutineStart.LAZY) {
                 try {
-                    revalidateOnce(hit, policy, client, urlProvider, onRevalidatedUpdated)
+                    revalidateOnce(hit, policy, client, pluginClient, urlProvider, onRevalidatedUpdated)
                 } finally {
                     synchronized(lock) {
                         if (revalidations[key] === selfRef) {
@@ -321,6 +335,7 @@ class CoverArtworkCache internal constructor(
         hit: CachedHit,
         policy: LoadPolicy,
         client: OkHttpClient,
+        pluginClient: OkHttpClient?,
         urlProvider: CoverArtUrlProvider,
         onRevalidatedUpdated: (() -> Unit)?,
     ) {
@@ -330,6 +345,7 @@ class CoverArtworkCache internal constructor(
         val result = fetchCoverArtAcrossCandidates(
             key = key,
             client = client,
+            pluginClient = pluginClient,
             urlProvider = urlProvider,
             configureRequest = { requestBuilder ->
                 hit.meta.etag?.takeIf { it.isNotBlank() }?.let { requestBuilder.header("If-None-Match", it) }
@@ -433,6 +449,7 @@ class CoverArtworkCache internal constructor(
     private suspend fun fetchCoverArtAcrossCandidates(
         key: CoverArtworkKey,
         client: OkHttpClient,
+        pluginClient: OkHttpClient?,
         urlProvider: CoverArtUrlProvider,
         configureRequest: (Request.Builder) -> Unit = {},
     ): Download? {
@@ -447,20 +464,31 @@ class CoverArtworkCache internal constructor(
         }
         if (candidates.isEmpty()) return null
 
+        val isPlugin = key.serverId.isPluginId
+        val effectiveClient = if (isPlugin) (pluginClient ?: attachedPluginClient ?: client) else client
         val maxBytes = if (key.isOriginal) MAX_ORIGINAL_RESPONSE_BYTES else MAX_RESPONSE_BYTES
         var lastResult: Download = Download.Failure(permanent = false)
         for ((index, candidate) in candidates.withIndex()) {
             val startNs = System.nanoTime()
             val attempt = try {
                 val requestBuilder = Request.Builder().url(candidate.url)
+                if (candidate.headers.isNotEmpty()) {
+                    candidate.headers.forEach { (name, value) -> requestBuilder.header(name, value) }
+                }
                 configureRequest(requestBuilder)
-                client.newSubsonicCall(requestBuilder.build()).awaitArtwork(maxBytes)
+                val call = if (isPlugin) {
+                    // Plugin artwork bypasses Subsonic's 4-slot request budget and TOFU TLS pinning.
+                    effectiveClient.newCall(requestBuilder.build())
+                } else {
+                    effectiveClient.newSubsonicCall(requestBuilder.build())
+                }
+                call.awaitArtwork(maxBytes)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
                 Download.Failure(
                     permanent = false,
-                    failoverEligible = urlProvider.isFailoverEligible(e),
+                    failoverEligible = !isPlugin && urlProvider.isFailoverEligible(e),
                     cause = e,
                 )
             } catch (e: IllegalArgumentException) {
@@ -468,17 +496,20 @@ class CoverArtworkCache internal constructor(
             }
             when (attempt) {
                 is Download.Success, is Download.NotModified -> {
-                    val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
-                    urlProvider.reportEndpointSuccess(key.serverId, candidate.endpointId, latencyMs)
+                    if (!isPlugin) {
+                        val latencyMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(0L)
+                        urlProvider.reportEndpointSuccess(key.serverId, candidate.endpointId, latencyMs)
+                    }
                     return attempt
                 }
                 is Download.Failure -> {
                     lastResult = attempt
                     val cause = attempt.cause
-                    if (cause != null && (attempt.failoverEligible || !attempt.permanent)) {
+                    if (!isPlugin && cause != null && (attempt.failoverEligible || !attempt.permanent)) {
                         urlProvider.reportEndpointFailure(key.serverId, candidate.endpointId, cause)
                     }
-                    val canFailover = index < candidates.lastIndex &&
+                    val canFailover = !isPlugin &&
+                        index < candidates.lastIndex &&
                         candidate.routeMode != EndpointRouteMode.LOCK_PINNED &&
                         attempt.failoverEligible
                     if (!canFailover) return attempt

@@ -100,6 +100,8 @@ interface SongDao {
                         isStarred = mergedStarred,
                         starredAtEpochMs = entity.starredAtEpochMs
                             ?: if (mergedStarred) existing.starredAtEpochMs else null,
+                        sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() }
+                            ?: existing.sourcePayloadJson,
                     )
                 }
             }
@@ -119,11 +121,27 @@ interface SongDao {
         }
     }
 
+    @Query(
+        """
+        UPDATE songs
+        SET sourcePayloadJson = :sourcePayloadJson
+        WHERE serverId = :serverId
+          AND id = :songId
+          AND (sourcePayloadJson IS NULL OR sourcePayloadJson = '')
+        """,
+    )
+    suspend fun backfillSourcePayloadIfMissing(
+        serverId: String,
+        songId: String,
+        sourcePayloadJson: String,
+    )
+
     /**
      * Inserts only songs whose `(serverId, id)` row does not yet exist in `songs`, along with
      * their artist and genre cross-refs. Existing catalog rows and cross-refs remain untouched so
-     * non-catalog writers (such as playback queue/history persistence) cannot overwrite newer
-     * metadata or favorite flags.
+     * non-catalog writers (such as playback queue/history/star/download persistence) cannot
+     * overwrite newer metadata or favorite flags. If an existing row has no `sourcePayloadJson`
+     * while the incoming stub supplies one, only `sourcePayloadJson` is backfilled losslessly.
      */
     @Transaction
     suspend fun insertMissingSongsWithRefs(
@@ -142,6 +160,15 @@ interface SongDao {
         uniqueSongs.forEachIndexed { index, song ->
             if (rowIds.getOrNull(index)?.let { it != -1L } == true) {
                 insertedSongIds.add(song.id)
+            } else {
+                val payload = song.sourcePayloadJson?.takeIf { it.isNotBlank() }
+                if (payload != null) {
+                    backfillSourcePayloadIfMissing(
+                        serverId = serverId,
+                        songId = song.id,
+                        sourcePayloadJson = payload,
+                    )
+                }
             }
         }
         if (insertedSongIds.isEmpty()) return

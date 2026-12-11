@@ -36,6 +36,7 @@ import com.amplayer.navidrome.data.CustomFontImportResult
 import com.amplayer.navidrome.data.CustomFontManager
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import dagger.hilt.android.lifecycle.HiltViewModel
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
@@ -211,6 +212,15 @@ class UiSettingsViewModel internal constructor(
             initialValue = LibrarySongSortOrder.Default,
         )
 
+    val nowPlayingBadgeMode: StateFlow<NowPlayingBadgeMode> = uiPrefs
+        .map { it.nowPlayingBadgeMode }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = NowPlayingBadgeMode.Default,
+        )
+
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
         .map { it.recentSearches }
         .distinctUntilChanged()
@@ -263,6 +273,12 @@ class UiSettingsViewModel internal constructor(
     fun setLibraryAlbumViewMode(mode: LibraryAlbumViewMode) {
         scope.launch {
             uiPreferencesRepository.setLibraryAlbumViewMode(mode)
+        }
+    }
+
+    fun setNowPlayingBadgeMode(mode: NowPlayingBadgeMode) {
+        scope.launch {
+            uiPreferencesRepository.setNowPlayingBadgeMode(mode)
         }
     }
 

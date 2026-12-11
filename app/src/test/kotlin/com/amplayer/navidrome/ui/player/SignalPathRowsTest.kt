@@ -25,6 +25,7 @@ import com.amplayer.navidrome.core.playback.PlaybackPcmEncoding
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.media.probe.AudioCodec
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
+import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Test
@@ -49,7 +50,17 @@ class SignalPathRowsTest {
         assertEquals(listOf(R.string.signal_server_metadata), info.sourceEvidence)
         assertEquals(R.string.signal_hi_res, sourceRows[R.string.signal_source_quality]?.resource)
         assertEquals("192000 Hz", sourceRows[R.string.signal_sample_rate]?.literal)
-        assertEquals("Opus", info.badgeLabel)
+        assertEquals("Opus 96kbps", info.badgeLabel)
+        assertEquals(
+            "Opus",
+            playerMediaInfo(
+                source,
+                track = null,
+                sourceInput = null,
+                telemetry = telemetry,
+                badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
+            ).badgeLabel,
+        )
         assertEquals(R.string.signal_transcoded, decoderRows[R.string.signal_input]?.resource)
         assertEquals(R.string.signal_download, decoderRows[R.string.signal_input_location]?.resource)
         assertEquals("48000 Hz", decoderRows[R.string.signal_input_rate]?.literal)
@@ -253,7 +264,19 @@ class SignalPathRowsTest {
             telemetry = telemetry,
             includeDetails = true,
         )
-        assertEquals("DSD", info.badgeLabel)
+        assertEquals("高解析度无损", info.badgeLabel)
+        assertEquals(true, info.isLosslessBadge)
+        assertEquals(
+            "DSD",
+            playerMediaInfo(
+                song = song,
+                track = probedTrack,
+                sourceInput = input,
+                telemetry = telemetry,
+                includeDetails = false,
+                badgeMode = NowPlayingBadgeMode.CODEC_FORMAT,
+            ).badgeLabel,
+        )
         val source = info.sourceRows.toMap()
         assertEquals(R.string.signal_hi_res, source[R.string.signal_source_quality]?.resource)
         assertEquals("DSF", source[R.string.signal_container]?.literal)
@@ -402,6 +425,28 @@ class SignalPathRowsTest {
         assertEquals(SignalPathTone.WARNING, warningStatus.tone)
         assertEquals(SignalPathTone.WARNING, warningStatus.stageTones[2])
         assertEquals(SignalPathTone.WARNING, warningStatus.stageTones[3])
+
+        // Localized quality-label mode ("无损" / "高解析度无损") preserves Stage 1 BIT_PERFECT tone
+        val localizedLosslessMedia = PlayerMediaInfo(
+            badgeLabel = "无损",
+            isAtmos = false,
+            isLosslessBadge = true,
+            isSourceLossless = true,
+        )
+        val localizedStatus = resolveSignalPathOverallStatus(
+            mediaInfo = localizedLosslessMedia,
+            playbackState = PlaybackUiState(directBypass = false),
+            appliedGainDb = null,
+            output = PlaybackAudioOutput(44_100, 2, PlaybackPcmEncoding.PCM_16_BIT),
+            changes = PlaybackPcmChanges.between(
+                PlaybackAudioOutput(44_100, 2, PlaybackPcmEncoding.PCM_16_BIT),
+                PlaybackAudioOutput(44_100, 2, PlaybackPcmEncoding.PCM_16_BIT),
+            ),
+            device = null,
+            telemetry = null,
+        )
+        assertEquals(SignalPathTone.BIT_PERFECT, localizedStatus.stageTones[0])
+        assertEquals(R.string.signal_status_lossless_path, localizedStatus.label.resource)
     }
 
     @Test

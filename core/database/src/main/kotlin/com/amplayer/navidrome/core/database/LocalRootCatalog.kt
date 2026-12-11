@@ -2,7 +2,7 @@ package com.amplayer.navidrome.core.database
 
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
-import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.PlaylistWithSongs
 
 /** A manifest root identity is independent of the current access URI. */
 data class LocalCatalogRoot(

@@ -95,6 +95,7 @@ data class SongEntity(
     val cuePregapFrames75: Long? = null,
     val bpm: Int? = null,
     val playedAtEpochMs: Long? = null,
+    val sourcePayloadJson: String? = null,
 )
 
 /**

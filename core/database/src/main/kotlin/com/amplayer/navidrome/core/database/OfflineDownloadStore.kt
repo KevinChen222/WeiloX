@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.database
 
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.Flow
 
@@ -76,4 +77,25 @@ interface OfflineDownloadStore {
     suspend fun delete(serverId: ServerId, songId: String)
 
     suspend fun deleteAll(serverId: ServerId)
+
+    /**
+     * Inserts a missing song stub (with artist/genre refs and `sourcePayloadJson`) without
+     * overwriting existing catalog rows so on-demand cloud/plugin tracks survive download enqueue
+     * and process restarts without losing source payload metadata.
+     */
+    suspend fun ensureSongStub(song: Song) {}
+
+    /**
+     * Reads a persisted [Song] (including `sourcePayloadJson`) by `(serverId, songId)` for
+     * restart-safe downloads and lazy stream URL resolution.
+     */
+    suspend fun getSong(serverId: ServerId, songId: String): Song? = null
+
+    /**
+     * Ensures [song] exists in Room before persisting the offline download [record].
+     */
+    suspend fun upsertWithSongStub(song: Song, record: OfflineDownloadRecord) {
+        ensureSongStub(song)
+        upsert(record)
+    }
 }

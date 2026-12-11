@@ -17,6 +17,8 @@ import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.SourceCapabilities
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,6 +52,7 @@ internal data class NextTrackPreloadContext(
     val isOfflineMode: Boolean = false,
     val hasNetwork: Boolean = true,
     val isStreamCacheEnabled: Boolean = true,
+    val qualityTier: AudioQualityTier? = null,
 )
 
 @UnstableApi
@@ -132,6 +135,9 @@ internal class NextTrackStreamPreloader internal constructor(
     private val logError: (String, Throwable) -> Unit = { message, error ->
         runCatching { Log.w(TAG, message, error) }
     },
+    private val sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
+    private val onPluginSongPrepared: ((Song) -> Unit)? = null,
+    private val pluginPreloadPolicyChecker: (suspend (PlaybackStreamRequest) -> Boolean)? = null,
 ) : Closeable {
 
     constructor(
@@ -143,6 +149,9 @@ internal class NextTrackStreamPreloader internal constructor(
         ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
         settleDelayMs: Long = DEFAULT_SETTLE_DELAY_MS,
         preloadDurationSeconds: Int = DEFAULT_PRELOAD_DURATION_SECONDS,
+        sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
+        onPluginSongPrepared: ((Song) -> Unit)? = null,
+        pluginPreloadPolicyChecker: (suspend (PlaybackStreamRequest) -> Boolean)? = null,
     ) : this(
         cache = cache,
         executor = Media3CacheWriterExecutor(
@@ -158,6 +167,9 @@ internal class NextTrackStreamPreloader internal constructor(
         ownsScope = true,
         settleDelayMs = settleDelayMs,
         preloadDurationSeconds = preloadDurationSeconds,
+        sourceCapabilitiesLookup = sourceCapabilitiesLookup,
+        onPluginSongPrepared = onPluginSongPrepared,
+        pluginPreloadPolicyChecker = pluginPreloadPolicyChecker,
     )
 
     private data class PreloadTargetKey(
@@ -166,6 +178,7 @@ internal class NextTrackStreamPreloader internal constructor(
         val serverId: ServerId,
         val songId: String,
         val transcodeProfile: TranscodeProfile,
+        val qualityTier: AudioQualityTier?,
     )
 
     private val lock = Any()
@@ -185,13 +198,19 @@ internal class NextTrackStreamPreloader internal constructor(
             return
         }
         val currentSong = context.currentSong
+        val effectiveQualityTier = if (nextSong.serverId.isPluginId) {
+            context.qualityTier ?: context.transcodeProfile.toPluginQualityTier()
+        } else {
+            context.qualityTier
+        }
         val eligible = context.isReadyAndPlaying &&
             !context.isOfflineMode &&
             context.hasNetwork &&
             context.isStreamCacheEnabled &&
             isStreamCacheEnabled() &&
             !isSameTrack(currentSong, nextSong) &&
-            !isLocalSong(nextSong)
+            !isLocalSong(nextSong) &&
+            sourceAllowsPreload(nextSong.serverId)
 
         if (!eligible) {
             cancel()
@@ -204,6 +223,7 @@ internal class NextTrackStreamPreloader internal constructor(
             serverId = nextSong.serverId,
             songId = nextSong.id,
             transcodeProfile = context.transcodeProfile,
+            qualityTier = effectiveQualityTier,
         )
 
         val jobToCancel: Job?
@@ -230,6 +250,7 @@ internal class NextTrackStreamPreloader internal constructor(
                     nextSong = nextSong,
                     transcodeProfile = context.transcodeProfile,
                     estimateContentLength = context.estimateContentLength,
+                    qualityTier = effectiveQualityTier,
                     cancelRef = cancelRef,
                     canceledFlag = canceledFlag,
                 )
@@ -278,10 +299,19 @@ internal class NextTrackStreamPreloader internal constructor(
         }
     }
 
+    private fun sourceAllowsPreload(serverId: ServerId): Boolean {
+        if (!serverId.isPluginId) return true
+        val capabilities = sourceCapabilitiesLookup(serverId) ?: return false
+        return capabilities.supportsPreload &&
+            capabilities.supportsStreamCache &&
+            !capabilities.isDelegatedDrm
+    }
+
     private suspend fun runPreload(
         nextSong: Song,
         transcodeProfile: TranscodeProfile,
         estimateContentLength: Boolean,
+        qualityTier: AudioQualityTier?,
         cancelRef: AtomicReference<(() -> Unit)?>,
         canceledFlag: AtomicBoolean,
     ) {
@@ -293,6 +323,7 @@ internal class NextTrackStreamPreloader internal constructor(
 
             if (!isStreamCacheEnabled()) return
             if (isLocalSong(nextSong)) return
+            if (!sourceAllowsPreload(nextSong.serverId)) return
             val offlineFile = offlineFileLookup(nextSong.serverId, nextSong.id)
             if (offlineFile != null && offlineFile.exists() && offlineFile.isFile && offlineFile.length() > 0L) {
                 return
@@ -312,9 +343,18 @@ internal class NextTrackStreamPreloader internal constructor(
                 timeOffsetSec = null,
                 estimateContentLength = estimateContentLength,
                 durationMs = nextSong.durationMs,
+                qualityTier = qualityTier,
             )
             if (isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) {
                 return
+            }
+
+            if (nextSong.serverId.isPluginId) {
+                onPluginSongPrepared?.invoke(nextSong)
+                val policyChecker = pluginPreloadPolicyChecker
+                if (policyChecker != null && !policyChecker(request)) {
+                    return
+                }
             }
 
             currentCoroutineContext().ensureActive()

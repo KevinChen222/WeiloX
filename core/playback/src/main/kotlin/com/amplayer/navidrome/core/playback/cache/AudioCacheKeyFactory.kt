@@ -6,6 +6,7 @@ import androidx.media3.datasource.cache.CacheKeyFactory
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import java.net.URI
 
 /**
@@ -42,10 +43,25 @@ class AudioCacheKeyFactory(
             songId: String,
             profile: TranscodeProfile,
         ): String = createKey(
-            serverId = serverId.value,
+            serverId = serverId,
             songId = songId,
-            cacheKeySegment = profile.cacheKeySegment,
+            profile = profile,
+            qualityTier = null,
         )
+
+        fun createKey(
+            serverId: ServerId,
+            songId: String,
+            profile: TranscodeProfile,
+            qualityTier: AudioQualityTier?,
+        ): String {
+            val base = createKey(
+                serverId = serverId.value,
+                songId = songId,
+                cacheKeySegment = profile.cacheKeySegment,
+            )
+            return if (qualityTier == null) base else "$base:${qualityTier.wireKey}"
+        }
 
         fun createKey(
             serverId: String,
@@ -71,6 +87,7 @@ class AudioCacheKeyFactory(
                     serverId = request.serverId,
                     songId = request.songId,
                     profile = request.transcodeProfile,
+                    qualityTier = request.qualityTier,
                 )
             }
 
@@ -89,12 +106,14 @@ class AudioCacheKeyFactory(
             } ?: AudioFormat.RAW
             val maxBitRate = params["maxBitRate"]?.toIntOrNull()?.coerceAtLeast(0) ?: 0
             val profile = TranscodeProfile(format = format, maxBitRateKbps = maxBitRate)
+            val qualityTier = AudioQualityTier.fromWireKey(params["qualityTier"])
 
-            return createKey(
+            val base = createKey(
                 serverId = serverId,
                 songId = songId,
                 cacheKeySegment = profile.cacheKeySegment,
             )
+            return if (qualityTier == null) base else "$base:${qualityTier.wireKey}"
         }
 
         private fun stripAuthParams(uri: URI, params: Map<String, String>): String {

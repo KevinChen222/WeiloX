@@ -993,9 +993,10 @@ internal fun NowPlayingProgressSection(
             )
 
             if (currentSong != null) {
-                val badgeSnapshot = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
+                val badgeSnapshot = remember(mediaInfo.isAtmos, mediaInfo.isLosslessBadge, mediaInfo.badgeLabel) {
                     QualityBadgeSnapshot(
                         isAtmos = mediaInfo.isAtmos,
+                        isLossless = mediaInfo.isLosslessBadge,
                         label = buildQualityBadgeLabel(mediaInfo),
                     )
                 }
@@ -1045,27 +1046,54 @@ internal fun NowPlayingProgressSection(
                         } else {
                             Color.White.copy(alpha = 0.78f)
                         }
-                        if (snapshot.isAtmos) {
-                            Image(
-                                painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
-                                contentDescription = snapshot.label.text,
-                                colorFilter = ColorFilter.tint(snapshotTint),
-                                modifier = Modifier
-                                    .size(width = 88.5.dp, height = 12.5.dp)
-                                    .offset(y = 1.dp),
-                            )
-                        } else {
-                            Text(
-                                text = snapshot.label,
-                                style = AmTheme.typography.badgeMicro.copy(
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    lineHeight = 13.sp,
-                                ),
-                                color = snapshotTint,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        when {
+                            snapshot.isAtmos -> {
+                                Image(
+                                    painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
+                                    contentDescription = snapshot.label.text,
+                                    colorFilter = ColorFilter.tint(snapshotTint),
+                                    modifier = Modifier
+                                        .size(width = 88.5.dp, height = 12.5.dp)
+                                        .offset(y = 1.dp),
+                                )
+                            }
+                            snapshot.isLossless -> {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                ) {
+                                    Image(
+                                        painter = rememberVectorPainter(NowPlayingIcons.Lossless),
+                                        contentDescription = null,
+                                        colorFilter = ColorFilter.tint(snapshotTint),
+                                        modifier = Modifier.size(width = 16.2.dp, height = 8.5.dp),
+                                    )
+                                    Text(
+                                        text = snapshot.label,
+                                        style = AmTheme.typography.badgeMicro.copy(
+                                            fontSize = 10.5.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeight = 13.sp,
+                                        ),
+                                        color = snapshotTint,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+                            else -> {
+                                Text(
+                                    text = snapshot.label,
+                                    style = AmTheme.typography.badgeMicro.copy(
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeight = 13.sp,
+                                    ),
+                                    color = snapshotTint,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -1077,6 +1105,7 @@ internal fun NowPlayingProgressSection(
 @Immutable
 private data class QualityBadgeSnapshot(
     val isAtmos: Boolean,
+    val isLossless: Boolean,
     val label: AnnotatedString,
 )
 

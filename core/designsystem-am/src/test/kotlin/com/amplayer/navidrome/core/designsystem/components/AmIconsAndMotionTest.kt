@@ -106,7 +106,7 @@ class AmIconsAndMotionTest {
     }
 
     @Test
-    fun `Lossless and LosslessBadge render filled Apple Music 14x9 calligraphic triple-wave geometry`() {
+    fun `Lossless and LosslessBadge render filled Apple Music 150x79 triple-wave geometry`() {
         val squareLossless = collectPaths(AmIcons.Lossless.root).single()
         assertEquals(24f, AmIcons.Lossless.viewportWidth, 1e-4f)
         assertEquals(24f, AmIcons.Lossless.viewportHeight, 1e-4f)
@@ -115,13 +115,14 @@ class AmIconsAndMotionTest {
         assertNull(squareLossless.stroke)
 
         val badgeLossless = collectPaths(AmIcons.LosslessBadge.root).single()
-        assertEquals(14f, AmIcons.LosslessBadge.viewportWidth, 1e-4f)
-        assertEquals(9f, AmIcons.LosslessBadge.viewportHeight, 1e-4f)
+        assertEquals(150f, AmIcons.LosslessBadge.viewportWidth, 1e-4f)
+        assertEquals(79f, AmIcons.LosslessBadge.viewportHeight, 1e-4f)
         assertEquals(PathFillType.EvenOdd, badgeLossless.pathFillType)
         assertNotNull(badgeLossless.fill)
         assertNull(badgeLossless.stroke)
         assertEquals(squareLossless.pathData.size, badgeLossless.pathData.size)
-        assertTrue(badgeLossless.pathData.size >= 90)
+        assertEquals(3, badgeLossless.pathData.count { it is androidx.compose.ui.graphics.vector.PathNode.Close })
+        assertTrue(badgeLossless.pathData.size >= 70)
     }
 
     @Test

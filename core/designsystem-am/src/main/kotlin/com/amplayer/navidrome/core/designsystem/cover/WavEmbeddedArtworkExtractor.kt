@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.CoverArtworkKey
+import com.amplayer.navidrome.core.subsonic.PluginOkHttpClient
 import com.amplayer.navidrome.core.subsonic.SharedOkHttpClient
 import java.io.FileInputStream
 import java.nio.channels.SeekableByteChannel
@@ -54,15 +55,18 @@ fun extractLocalAudioEmbeddedArtwork(context: Context?, uriStr: String): ByteArr
 @Singleton
 class RemoteOriginalArtworkLoader @Inject constructor(
     @param:SharedOkHttpClient private val okHttpClient: OkHttpClient,
+    @param:PluginOkHttpClient private val pluginOkHttpClient: OkHttpClient,
     private val coverArtUrlProvider: CoverArtUrlProvider,
+    private val coverArtworkCache: CoverArtworkCache,
 ) {
     suspend fun loadOriginalBytes(
         context: Context,
         serverId: ServerId,
         coverArtId: String,
-    ): ByteArray? = CoverArtworkCache.forContext(context).load(
+    ): ByteArray? = coverArtworkCache.load(
         key = CoverArtworkKey.original(serverId, coverArtId),
         client = okHttpClient,
         urlProvider = coverArtUrlProvider,
+        pluginClient = pluginOkHttpClient,
     )?.bytes
 }

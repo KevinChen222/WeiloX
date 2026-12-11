@@ -774,6 +774,7 @@ class AlbumZoomController(
     fun canBeginCoverDrag(): Boolean =
         isActive &&
             phase != JellyZoomPhase.CLOSING &&
+            phase != JellyZoomPhase.DRAGGING &&
             navPushHandoffTargetEntryId == null &&
             (phase != JellyZoomPhase.OPENING || progress >= MIN_OPENING_DRAG_TAKEOVER_PROGRESS)
 

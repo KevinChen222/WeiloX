@@ -29,6 +29,8 @@ includeBuild("third-party/mochi-compose") {
 include(":app")
 include(":core:common")
 include(":core:model")
+include(":core:source")
+include(":core:plugin-runtime")
 include(":core:recommendations")
 include(":core:media-container")
 include(":core:jelly")

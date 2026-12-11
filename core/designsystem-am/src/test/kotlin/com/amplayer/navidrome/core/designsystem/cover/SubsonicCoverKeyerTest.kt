@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.designsystem.cover
 
 import coil3.size.Size
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import org.junit.Assert.assertEquals
@@ -42,6 +43,31 @@ class SubsonicCoverKeyerTest {
         assertEquals("cover:library:mf-track:400", request.stableCacheKey)
         assertNull(SubsonicCoverRequest.from(song.copy(coverArtId = " "), tier))
         assertNull(SubsonicCoverRequest.from(song.copy(serverId = ServerId("local:folder")), tier)?.album)
+    }
+
+    @Test
+    fun `playlist cover helper defaults to GRID_400 and rejects blank or missing coverArtId`() {
+        val server = ServerId("srv-pl")
+        val playlist = Playlist(
+            id = "pl-1",
+            serverId = server,
+            name = "Late Night Mix",
+            coverArtId = "pl-cov-1",
+        )
+
+        val defaultReq = requireNotNull(SubsonicCoverRequest.from(playlist))
+        assertEquals(server, defaultReq.serverId)
+        assertEquals("pl-cov-1", defaultReq.coverArtId)
+        assertEquals(CoverArtTier.GRID_400, defaultReq.tier)
+        assertNull(defaultReq.album)
+        assertEquals("cover:srv-pl:pl-cov-1:400", defaultReq.stableCacheKey)
+
+        val detailReq = requireNotNull(SubsonicCoverRequest.from(playlist, CoverArtTier.DETAIL_640))
+        assertEquals(CoverArtTier.DETAIL_640, detailReq.tier)
+        assertEquals("cover:srv-pl:pl-cov-1:640", detailReq.stableCacheKey)
+
+        assertNull(SubsonicCoverRequest.from(playlist.copy(coverArtId = null)))
+        assertNull(SubsonicCoverRequest.from(playlist.copy(coverArtId = "   ")))
     }
 
     @Test

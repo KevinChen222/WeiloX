@@ -1153,6 +1153,163 @@ private class CoverSwipeCoordsHolder {
 }
 
 /**
+ * Full-page vertical pull-to-dismiss gesture modifier for [AlbumDetailScreen]:
+ * - Latches [isAtListTop] at `ACTION_DOWN` in [PointerEventPass.Initial]; if the list was scrolled
+ *   down or mid-Mochi-overscroll rebound when the finger touched down, exits immediately so
+ *   scrolling toward top and Mochi's top-hit rubber-band rebound stay 100% intact.
+ * - While settled at top, stays non-consuming within `touchSlop` (preserving taps, double-taps,
+ *   long-presses, and hold-to-open Liquid Menus) and yields immediately on upward scroll or
+ *   horizontal swipe (`TrackSwipeActionRow`, edge back, or cover horizontal drag).
+ * - When downward travel exceeds `touchSlop` and dominates horizontal travel (`dy > |dx| * 1.2f`)
+ *   while still at top and unblocked, consumes the pointer stream in [PointerEventPass.Initial]
+ *   (preventing `LazyColumn` / `MochiOverscrollEffect` from receiving any scroll delta) and drives
+ *   [AlbumZoomController]'s exact 2D cover-drag & fling-dismiss pipeline.
+ */
+fun Modifier.albumPagePullToDismiss(
+    controller: AlbumZoomController?,
+    isAtListTop: () -> Boolean,
+    isBlocked: () -> Boolean,
+    viewportWidthPx: () -> Float,
+    viewportHeightPx: () -> Float,
+): Modifier {
+    if (controller == null) return this
+    return composed {
+        val coordsHolder = remember { CoverSwipeCoordsHolder() }
+        val currentIsAtListTop by rememberUpdatedState(isAtListTop)
+        val currentIsBlocked by rememberUpdatedState(isBlocked)
+        val currentViewportWidthPx by rememberUpdatedState(viewportWidthPx)
+        val currentViewportHeightPx by rememberUpdatedState(viewportHeightPx)
+
+        this
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    coordsHolder.coords = coords
+                }
+            }
+            .pointerInput(controller) {
+                val touchSlop = viewConfiguration.touchSlop
+                val densityPx = density
+                awaitEachGesture {
+                    val down = awaitFirstDown(
+                        requireUnconsumed = false,
+                        pass = PointerEventPass.Initial,
+                    )
+                    if (
+                        !controller.isActive ||
+                        controller.phase == JellyZoomPhase.CLOSING ||
+                        controller.phase == JellyZoomPhase.DRAGGING ||
+                        controller.isHandingOffToNavPush ||
+                        currentIsBlocked()
+                    ) {
+                        return@awaitEachGesture
+                    }
+                    // Latch top-settled state strictly at touch-down: a touch starting while
+                    // scrolled down or mid-bounce must never switch into dismiss upon hitting top.
+                    val isAtTopAtDown = currentIsAtListTop()
+                    if (!isAtTopAtDown) {
+                        return@awaitEachGesture
+                    }
+
+                    val pointerId = down.id
+                    val startRootPos = coordsHolder.coords?.takeIf { it.isAttached }?.localToRoot(down.position)
+                        ?: down.position
+                    var totalDelta = Offset.Zero
+                    var lockedToZoomDrag = false
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, startRootPos)
+
+                    var ended = false
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            val coords = coordsHolder.coords?.takeIf { it.isAttached }
+                            val currentRootPos = coords?.localToRoot(change.position)
+                                ?: (startRootPos + totalDelta + change.positionChange())
+
+                            if (!change.pressed) {
+                                if (lockedToZoomDrag) {
+                                    change.consume()
+                                    ended = true
+                                    val vel = velocityTracker.calculateVelocity()
+                                    controller.endCoverDrag(
+                                        totalDragDeltaPx = totalDelta,
+                                        velocityPxPerSec = Offset(vel.x, vel.y),
+                                        densityPxPerDp = densityPx,
+                                    )
+                                }
+                                break
+                            }
+
+                            if (!lockedToZoomDrag) {
+                                if (
+                                    change.isConsumed ||
+                                    currentIsBlocked() ||
+                                    controller.phase == JellyZoomPhase.DRAGGING ||
+                                    event.changes.count { it.pressed } > 1
+                                ) {
+                                    break
+                                }
+                            }
+
+                            val nextDelta = currentRootPos - startRootPos
+                            if (nextDelta == totalDelta) continue
+
+                            if (!lockedToZoomDrag) {
+                                totalDelta = nextDelta
+                                velocityTracker.addPosition(change.uptimeMillis, currentRootPos)
+                                when (
+                                    evaluateAlbumPagePullDismissLock(
+                                        isAtTopAtDown = isAtTopAtDown,
+                                        isCurrentlyAtTop = currentIsAtListTop(),
+                                        isBlocked = currentIsBlocked(),
+                                        totalDxPx = totalDelta.x,
+                                        totalDyPx = totalDelta.y,
+                                        touchSlopPx = touchSlop,
+                                    )
+                                ) {
+                                    AlbumPagePullDismissDecision.UNDECIDED -> Unit
+                                    AlbumPagePullDismissDecision.YIELD -> break
+                                    AlbumPagePullDismissDecision.LOCK_DISMISS -> {
+                                        if (controller.beginCoverDrag()) {
+                                            lockedToZoomDrag = true
+                                            change.consume()
+                                            controller.updateCoverDrag(
+                                                totalDragDeltaPx = totalDelta,
+                                                viewportWidthPx = currentViewportWidthPx(),
+                                                viewportHeightPx = currentViewportHeightPx(),
+                                            )
+                                        } else {
+                                            break
+                                        }
+                                    }
+                                }
+                            } else {
+                                change.consume()
+                                totalDelta = nextDelta
+                                velocityTracker.addPosition(change.uptimeMillis, currentRootPos)
+                                controller.updateCoverDrag(
+                                    totalDragDeltaPx = totalDelta,
+                                    viewportWidthPx = currentViewportWidthPx(),
+                                    viewportHeightPx = currentViewportHeightPx(),
+                                )
+                            }
+                        }
+                    } finally {
+                        if (lockedToZoomDrag && !ended && controller.phase == JellyZoomPhase.DRAGGING) {
+                            controller.endCoverDrag(
+                                totalDragDeltaPx = Offset.Zero,
+                                velocityPxPerSec = Offset.Zero,
+                                densityPxPerDp = densityPx,
+                            )
+                        }
+                    }
+                }
+            }
+    }
+}
+
+/**
  * Interactive 2D cover-area swipe-to-dismiss gesture modifier for [AlbumDetailScreen]:
  * - Dragging UP yields cleanly to the album tracklist `LazyColumn` so scrolling tracks feels native.
  * - Dragging DOWN (when at top of list), LEFT, RIGHT, or DIAGONALLY on the cover region grabs the
@@ -1188,10 +1345,12 @@ fun Modifier.albumCoverSwipeDismiss(
                     if (
                         !controller.isActive ||
                         controller.phase == JellyZoomPhase.CLOSING ||
+                        controller.phase == JellyZoomPhase.DRAGGING ||
                         controller.isHandingOffToNavPush
                     ) {
                         return@awaitEachGesture
                     }
+                    val isAtTopAtDown = currentIsAtListTop()
                     val pointerId = down.id
                     val startRootPos = coordsHolder.coords?.takeIf { it.isAttached }?.localToRoot(down.position)
                         ?: down.position
@@ -1212,6 +1371,7 @@ fun Modifier.albumCoverSwipeDismiss(
 
                             if (!change.pressed) {
                                 if (lockedToZoomDrag) {
+                                    change.consume()
                                     ended = true
                                     val vel = velocityTracker.calculateVelocity()
                                     controller.endCoverDrag(
@@ -1220,6 +1380,11 @@ fun Modifier.albumCoverSwipeDismiss(
                                         densityPxPerDp = densityPx,
                                     )
                                 }
+                                break
+                            }
+
+                            if (!lockedToZoomDrag && (change.isConsumed || controller.phase == JellyZoomPhase.DRAGGING)) {
+                                yieldedToScroll = true
                                 break
                             }
 
@@ -1234,7 +1399,7 @@ fun Modifier.albumCoverSwipeDismiss(
                                     val isPureUpwardScroll = totalDelta.y < 0f && abs(totalDelta.y) > abs(totalDelta.x) * 1.15f
                                     val isDownwardWhileScrolled = totalDelta.y > 0f &&
                                         abs(totalDelta.y) > abs(totalDelta.x) * 1.15f &&
-                                        !currentIsAtListTop()
+                                        !(isAtTopAtDown && currentIsAtListTop())
                                     if (isPureUpwardScroll || isDownwardWhileScrolled) {
                                         yieldedToScroll = true
                                     } else if (controller.beginCoverDrag()) {

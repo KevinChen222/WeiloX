@@ -1,0 +1,427 @@
+package com.amplayer.navidrome.ui.plugin
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.view.MotionEvent
+import android.view.ViewGroup
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebStorage
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressRing
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.source.PluginWebAuthSpec
+import java.net.URI
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.shape.MochiRoundedRectangle
+import ui.feice.mochi.theme.MochiTheme
+
+/**
+ * Result of inspecting isolated WebView cookies against [PluginWebAuthSpec].
+ */
+internal data class ExtractedWebAuthCookies(
+    val cookiesByDomain: Map<String, Map<String, String>>,
+    val rawCookieHeader: String,
+    val hasRequiredCookies: Boolean,
+)
+
+/**
+ * Pure helper parsing raw `CookieManager.getCookie` strings across candidate domains and filtering
+ * according to [PluginWebAuthSpec.captureCookies] / [PluginWebAuthSpec.requiredCookies].
+ */
+internal fun extractWebAuthCookiesFromSnapshot(
+    spec: PluginWebAuthSpec,
+    rawCookiesByUrl: Map<String, String?>,
+): ExtractedWebAuthCookies {
+    val allowedCapture = spec.captureCookies
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    val required = spec.requiredCookies
+        .map { it.trim() }
+        .filter { it.isNotEmpty() }
+        .toSet()
+    val effectiveAllowSet = if (allowedCapture.isNotEmpty()) allowedCapture + required else emptySet()
+
+    val cookiesByDomain = LinkedHashMap<String, LinkedHashMap<String, String>>()
+    val mergedFlat = LinkedHashMap<String, String>()
+
+    for ((url, rawHeader) in rawCookiesByUrl) {
+        if (rawHeader.isNullOrBlank()) continue
+        val domainKey = normalizeCookieDomainKey(url)
+        val domainMap = cookiesByDomain.getOrPut(domainKey) { LinkedHashMap() }
+        for (pair in rawHeader.split(';')) {
+            val idx = pair.indexOf('=')
+            if (idx <= 0) continue
+            val name = pair.substring(0, idx).trim()
+            val value = pair.substring(idx + 1).trim()
+            if (name.isEmpty() || value.isEmpty()) continue
+            if (effectiveAllowSet.isNotEmpty() && name !in effectiveAllowSet) continue
+            domainMap[name] = value
+            mergedFlat[name] = value
+        }
+    }
+
+    val cleanedByDomain = cookiesByDomain.filterValues { it.isNotEmpty() }
+    val hasRequired = when {
+        required.isNotEmpty() -> required.all { !mergedFlat[it].isNullOrBlank() }
+        allowedCapture.isNotEmpty() -> allowedCapture.any { !mergedFlat[it].isNullOrBlank() }
+        else -> mergedFlat.isNotEmpty()
+    }
+    val rawHeader = mergedFlat.entries.joinToString("; ") { (k, v) -> "$k=$v" }
+    return ExtractedWebAuthCookies(
+        cookiesByDomain = cleanedByDomain,
+        rawCookieHeader = rawHeader,
+        hasRequiredCookies = hasRequired,
+    )
+}
+
+internal fun buildWebAuthCookieProbeUrls(
+    spec: PluginWebAuthSpec,
+    currentUrl: String?,
+): List<String> = buildList {
+    currentUrl?.trim()?.takeIf { it.startsWith("http://", true) || it.startsWith("https://", true) }?.let(::add)
+    add(spec.loginUrl.trim())
+    for (rawDomain in spec.cookieDomains) {
+        val cleaned = rawDomain.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .trimStart('.')
+            .substringBefore('/')
+        if (cleaned.isNotEmpty()) {
+            add("https://$cleaned/")
+        }
+    }
+}.distinct()
+
+private fun normalizeCookieDomainKey(url: String): String = runCatching {
+    URI(url).host?.lowercase()?.takeIf { it.isNotBlank() }
+}.getOrNull() ?: url.removePrefix("https://").removePrefix("http://").substringBefore('/').lowercase()
+
+/**
+ * Isolated WebView login host rendered strictly with Mochi Compose chrome (zero Material 3).
+ *
+ * Clears all WebView cookies and web storage both before loading [spec.loginUrl] and immediately
+ * upon disposal so credentials never leak across plugins or linger after sign-in completes.
+ */
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@Composable
+internal fun PluginWebViewAuthPane(
+    pluginId: String,
+    spec: PluginWebAuthSpec,
+    isSubmitting: Boolean,
+    errorMessage: String?,
+    onCaptureCookies: (cookiesByDomain: Map<String, Map<String, String>>, rawCookieHeader: String) -> Unit,
+    onMissingCookies: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    var currentUrl by remember(pluginId, spec.loginUrl) { mutableStateOf(spec.loginUrl) }
+    var loadProgress by remember(pluginId) { mutableIntStateOf(0) }
+    var isLoading by remember(pluginId) { mutableStateOf(true) }
+    var canGoBack by remember(pluginId) { mutableStateOf(false) }
+    var autoCaptured by remember(pluginId) { mutableStateOf(false) }
+    var webViewRef by remember(pluginId) { mutableStateOf<WebView?>(null) }
+
+    val latestOnCapture by rememberUpdatedState(onCaptureCookies)
+    val latestOnMissing by rememberUpdatedState(onMissingCookies)
+    val latestIsSubmitting by rememberUpdatedState(isSubmitting)
+
+    fun readAndMaybeSubmit(manualTrigger: Boolean) {
+        if (latestIsSubmitting) return
+        val cm = CookieManager.getInstance()
+        cm.flush()
+        val urls = buildWebAuthCookieProbeUrls(spec, webViewRef?.url ?: currentUrl)
+        val rawMap = LinkedHashMap<String, String?>(urls.size)
+        for (url in urls) {
+            rawMap[url] = cm.getCookie(url)
+        }
+        val extracted = extractWebAuthCookiesFromSnapshot(spec, rawMap)
+        if (extracted.hasRequiredCookies) {
+            if (manualTrigger || !autoCaptured) {
+                autoCaptured = true
+                latestOnCapture(extracted.cookiesByDomain, extracted.rawCookieHeader)
+            }
+        } else if (manualTrigger) {
+            latestOnMissing()
+        }
+    }
+
+    // Clear WebView session state on disposal so cookies never leak to another plugin.
+    DisposableEffect(pluginId) {
+        onDispose {
+            val view = webViewRef
+            webViewRef = null
+            runCatching {
+                CookieManager.getInstance().removeAllCookies(null)
+                CookieManager.getInstance().flush()
+                WebStorage.getInstance().deleteAllData()
+            }
+            if (view != null) {
+                runCatching {
+                    view.stopLoading()
+                    view.clearHistory()
+                    view.clearCache(true)
+                    view.loadUrl("about:blank")
+                    view.destroy()
+                }
+            }
+        }
+    }
+
+    val containerShape = remember { MochiRoundedRectangle(20.dp) }
+    val toolbarShape = remember { MochiRoundedRectangle(18.dp) }
+    val displayHost = remember(currentUrl) {
+        runCatching { URI(currentUrl).host?.takeIf { it.isNotBlank() } }.getOrNull() ?: currentUrl
+    }
+
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .testTag("plugin_auth_web_pane"),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Mochi top browser control bar
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(toolbarShape)
+                .background(
+                    if (colors.isOled) colors.surfaceElevated else colors.surfaceCard,
+                    toolbarShape,
+                )
+                .border(0.6.dp, colors.separatorHairline.copy(alpha = 0.45f), toolbarShape)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            WeiloMochiIconButton(
+                onClick = { webViewRef?.goBack() },
+                contentDescription = stringResource(R.string.server_settings_back),
+                enabled = canGoBack && !isSubmitting,
+                size = 34.dp,
+                style = MochiButtonStyle.Tonal,
+            ) {
+                WeiloMochiIcon(
+                    spec = com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons.ChevronBack,
+                    size = 16.dp,
+                    tint = if (canGoBack) colors.labelPrimary else colors.labelTertiary,
+                )
+            }
+            WeiloMochiIconButton(
+                onClick = {
+                    autoCaptured = false
+                    webViewRef?.reload()
+                },
+                contentDescription = stringResource(R.string.plugin_auth_web_reload),
+                enabled = !isSubmitting,
+                size = 34.dp,
+                style = MochiButtonStyle.Tonal,
+            ) {
+                WeiloMochiIcon(
+                    spec = com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons.Reload,
+                    size = 16.dp,
+                    tint = colors.labelPrimary,
+                )
+            }
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                if (isLoading) {
+                    WeiloMochiProgressRing(
+                        progress = if (loadProgress in 1..99) loadProgress / 100f else null,
+                        size = 16.dp,
+                        strokeWidth = 2.dp,
+                    )
+                } else {
+                    WeiloMochiIcon(
+                        spec = com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons.ShieldCheckmark,
+                        selected = true,
+                        size = 15.dp,
+                        tint = colors.brandPrimary,
+                    )
+                }
+                Text(
+                    text = displayHost,
+                    style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.Medium),
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            WeiloMochiButton(
+                onClick = { readAndMaybeSubmit(manualTrigger = true) },
+                enabled = !isSubmitting,
+                loading = isSubmitting,
+                style = MochiButtonStyle.Filled,
+                minHeight = 34.dp,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("plugin_auth_web_capture_btn"),
+            ) {
+                Text(
+                    text = if (isSubmitting) {
+                        stringResource(R.string.plugin_auth_web_capturing)
+                    } else {
+                        stringResource(R.string.plugin_auth_web_capture)
+                    },
+                    style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                    maxLines = 1,
+                )
+            }
+        }
+
+        // Isolation hint or error notice
+        if (!errorMessage.isNullOrBlank()) {
+            WeiloMochiTipBanner(
+                title = errorMessage,
+                tone = WeiloTipBannerTone.Warning,
+            )
+        } else {
+            Text(
+                text = spec.hint?.takeIf { it.isNotBlank() }
+                    ?: stringResource(R.string.plugin_auth_web_isolated_note),
+                style = AmTheme.typography.caption1,
+                color = colors.labelSecondary,
+                modifier = Modifier.padding(horizontal = 4.dp),
+            )
+        }
+
+        // Isolated WebView inside Mochi rounded container
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f)
+                .clip(containerShape)
+                .background(colors.surfaceCard, containerShape)
+                .border(0.6.dp, colors.separatorHairline.copy(alpha = 0.45f), containerShape),
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    // Purge any prior cookies before starting a fresh isolated login session.
+                    val cm = CookieManager.getInstance()
+                    runCatching {
+                        cm.removeAllCookies(null)
+                        cm.flush()
+                        WebStorage.getInstance().deleteAllData()
+                    }
+                    WebView(ctx).apply {
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                        )
+                        // Prevent enclosing MochiSheet vertical drag from stealing WebView scrolling.
+                        setOnTouchListener { v, event ->
+                            if (event.actionMasked == MotionEvent.ACTION_DOWN ||
+                                event.actionMasked == MotionEvent.ACTION_MOVE
+                            ) {
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                            false
+                        }
+                        cm.setAcceptCookie(true)
+                        cm.setAcceptThirdPartyCookies(this, true)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            cacheMode = WebSettings.LOAD_NO_CACHE
+                            allowFileAccess = false
+                            allowContentAccess = false
+                            @Suppress("DEPRECATION")
+                            savePassword = false
+                            @Suppress("DEPRECATION")
+                            saveFormData = false
+                            useWideViewPort = true
+                            loadWithOverviewMode = true
+                            spec.userAgent?.trim()?.takeIf { it.isNotEmpty() }?.let { ua ->
+                                userAgentString = ua
+                            }
+                        }
+                        webChromeClient = object : WebChromeClient() {
+                            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                                loadProgress = newProgress
+                                isLoading = newProgress < 100
+                            }
+                        }
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?,
+                            ): Boolean {
+                                val scheme = request?.url?.scheme?.lowercase()
+                                // Keep HTTP/HTTPS navigation inside WebView; block custom/file intents.
+                                return scheme != "http" && scheme != "https"
+                            }
+
+                            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                                isLoading = true
+                                if (!url.isNullOrBlank()) currentUrl = url
+                                canGoBack = view?.canGoBack() == true
+                            }
+
+                            override fun onPageFinished(view: WebView?, url: String?) {
+                                isLoading = false
+                                if (!url.isNullOrBlank()) currentUrl = url
+                                canGoBack = view?.canGoBack() == true
+                                readAndMaybeSubmit(manualTrigger = false)
+                            }
+
+                            override fun doUpdateVisitedHistory(
+                                view: WebView?,
+                                url: String?,
+                                isReload: Boolean,
+                            ) {
+                                if (!url.isNullOrBlank()) currentUrl = url
+                                canGoBack = view?.canGoBack() == true
+                                readAndMaybeSubmit(manualTrigger = false)
+                            }
+                        }
+                        webViewRef = this
+                        loadUrl(spec.loginUrl)
+                    }
+                },
+            )
+        }
+    }
+}

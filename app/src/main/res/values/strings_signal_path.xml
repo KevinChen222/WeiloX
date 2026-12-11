@@ -146,4 +146,7 @@
     <string name="signal_badge_mixer_native_rate">Native Rate</string>
     <string name="signal_badge_mixer_default">System Mixer</string>
     <string name="signal_overlay_close">Close</string>
+    <string name="signal_badge_display_mode">Now Playing badge</string>
+    <string name="signal_badge_mode_quality">Quality</string>
+    <string name="signal_badge_mode_codec">Codec</string>
 </resources>

@@ -39,6 +39,9 @@ enum class LyricsSource {
     /** Optional online fallback from LRCLIB. */
     LRCLIB,
 
+    /** Lyrics resolved dynamically by an installed plugin audio source. */
+    PLUGIN,
+
     /** Previously cached lyrics loaded from local Room storage. */
     LOCAL_CACHE,
 }
