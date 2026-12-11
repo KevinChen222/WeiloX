@@ -271,6 +271,17 @@ public data class MochiFloatingPreviewSpec(
     public val artworkInsetDp: Dp = 12.dp,
     public val occlusion: MochiPreviewOcclusionSpec = MochiPreviewOcclusionSpec(),
     /**
+     * Width-to-height ratio of the preview card's artwork region (`1f` for square album cards,
+     * `< 1f` for portrait full-bleed hero cards such as Home "为你精选").
+     */
+    public val artworkAspectRatio: Float = 1f,
+    /**
+     * Optional pre-open press compression scale (`0.85f..1f`) matching the source card's active
+     * press feedback on Open Frame 0 so the preview springs smoothly outward without a 1-frame pop,
+     * while Close always lands cleanly at `1.00x` resting [sourceBoundsInWindow].
+     */
+    public val openStartPressScale: Float = 1f,
+    /**
      * Invoked when the user taps the lifted floating preview card with the preview card's exact
      * live inner-artwork bounds in Android Window coordinates.
      *
@@ -422,6 +433,7 @@ internal fun computeAnchoredFloatingPreviewPlacement(
     density: Float = 1f,
     measuredPreviewHeightPx: Float? = null,
     measuredPreviewWidthPx: Float? = null,
+    artworkAspectRatio: Float = 1f,
 ): AnchoredFloatingPreviewPlacement {
     val safeDensity = if (density.isFinite() && density > 0f) density else 1f
     val safeContainerW = if (containerW.isFinite()) containerW.coerceAtLeast(1f) else 1f
@@ -431,6 +443,11 @@ internal fun computeAnchoredFloatingPreviewPlacement(
     val safeHorizMargin = if (horizMargin.isFinite()) horizMargin.coerceAtLeast(0f) else 0f
     val safeGap = if (gap.isFinite()) gap.coerceAtLeast(0f) else 0f
     val safeFooterH = if (footerHeightPx.isFinite()) footerHeightPx.coerceAtLeast(0f) else 0f
+    val safeAspect = if (artworkAspectRatio.isFinite() && artworkAspectRatio > 0f) {
+        artworkAspectRatio.coerceIn(0.4f, 2.5f)
+    } else {
+        1f
+    }
     val vertMarginPx = AnchoredPreviewVertMarginDp * safeDensity
     val minMenuFloorPx = AnchoredPreviewMinMenuHeightDp * safeDensity
 
@@ -444,27 +461,45 @@ internal fun computeAnchoredFloatingPreviewPlacement(
     val hasMeasuredPreviewH = measuredPreviewHeightPx != null &&
         measuredPreviewHeightPx.isFinite() &&
         measuredPreviewHeightPx > 1f
-    val effectiveFooterOffsetPx = if (hasMeasuredPreviewH) {
-        val refW = if (measuredPreviewWidthPx != null &&
+    val isFullBleedAspectLocked = safeFooterH <= 0.5f && abs(safeAspect - 1f) > 1e-3f
+    var previewW = basePreviewW
+    var previewH: Float
+    val maxPreviewH = ((availH - safeGap) * AnchoredPreviewMaxHeightFraction).coerceAtLeast(1f)
+    if (isFullBleedAspectLocked) {
+        val effectiveAspect = if (hasMeasuredPreviewH &&
+            measuredPreviewWidthPx != null &&
             measuredPreviewWidthPx.isFinite() &&
             measuredPreviewWidthPx > 1f
         ) {
-            measuredPreviewWidthPx
+            (measuredPreviewWidthPx / measuredPreviewHeightPx).coerceIn(0.4f, 2.5f)
         } else {
-            basePreviewW
+            safeAspect
         }
-        measuredPreviewHeightPx - refW
+        previewH = (previewW / effectiveAspect).coerceAtLeast(1f)
+        if (previewH > maxPreviewH) {
+            previewW = (maxPreviewH * effectiveAspect).coerceIn(AnchoredPreviewMinWidthPx, maxPreviewW)
+            previewH = (previewW / effectiveAspect).coerceIn(1f, maxPreviewH)
+        }
     } else {
-        safeFooterH
-    }
-    var previewW = basePreviewW
-    var previewH = (previewW + effectiveFooterOffsetPx).coerceAtLeast(1f)
-
-    val maxPreviewH = ((availH - safeGap) * AnchoredPreviewMaxHeightFraction).coerceAtLeast(1f)
-    if (previewH > maxPreviewH) {
-        val shrunkW = (maxPreviewH - effectiveFooterOffsetPx).coerceAtLeast(AnchoredPreviewMinWidthPx)
-        previewW = shrunkW.coerceAtMost(maxPreviewW)
-        previewH = (previewW + effectiveFooterOffsetPx).coerceIn(1f, maxPreviewH)
+        val effectiveFooterOffsetPx = if (hasMeasuredPreviewH) {
+            val refW = if (measuredPreviewWidthPx != null &&
+                measuredPreviewWidthPx.isFinite() &&
+                measuredPreviewWidthPx > 1f
+            ) {
+                measuredPreviewWidthPx
+            } else {
+                basePreviewW
+            }
+            measuredPreviewHeightPx - refW
+        } else {
+            safeFooterH
+        }
+        previewH = (previewW + effectiveFooterOffsetPx).coerceAtLeast(1f)
+        if (previewH > maxPreviewH) {
+            val shrunkW = (maxPreviewH - effectiveFooterOffsetPx).coerceAtLeast(AnchoredPreviewMinWidthPx)
+            previewW = shrunkW.coerceAtMost(maxPreviewW)
+            previewH = (previewW + effectiveFooterOffsetPx).coerceIn(1f, maxPreviewH)
+        }
     }
 
     val remainingMenuH = (availH - previewH - safeGap).coerceAtLeast(minMenuFloorPx)
@@ -577,6 +612,8 @@ internal fun computeFloatingPreviewTransform(
     targetBoundsInOverlay: Rect,
     flightProgress: Float,
     artworkInsetPx: Float = 0f,
+    isOpening: Boolean = true,
+    openStartPressScale: Float = 1f,
 ): FloatingPreviewTransform {
     val hasValidSource = !sourceBoundsInOverlay.isEmpty &&
         sourceBoundsInOverlay.width > 1f &&
@@ -595,12 +632,26 @@ internal fun computeFloatingPreviewTransform(
             progress = clamped,
         )
     }
+    val effectiveSource = if (isOpening &&
+        openStartPressScale.isFinite() &&
+        openStartPressScale in 0.85f..0.999f
+    ) {
+        val pressRelease = smoothstep(0f, 0.35f, flightProgress.coerceIn(0f, 1f))
+        val pressScale = openStartPressScale + (1f - openStartPressScale) * pressRelease
+        val halfW = sourceBoundsInOverlay.width * 0.5f * pressScale
+        val halfH = sourceBoundsInOverlay.height * 0.5f * pressScale
+        val cx = sourceBoundsInOverlay.center.x
+        val cy = sourceBoundsInOverlay.center.y
+        Rect(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+    } else {
+        sourceBoundsInOverlay
+    }
     val localArtInset = if (artworkInsetPx.isFinite()) artworkInsetPx.coerceIn(0f, targetW * 0.45f) else 0f
     val localArtSize = (targetW - 2f * localArtInset).coerceAtLeast(1f)
-    val startScale = (sourceBoundsInOverlay.width / localArtSize)
+    val startScale = (effectiveSource.width / localArtSize)
         .coerceIn(AnchoredPreviewMinStartScale, AnchoredPreviewMaxStartScale)
-    val startTx = (sourceBoundsInOverlay.left - targetBoundsInOverlay.left) - localArtInset * startScale
-    val startTy = (sourceBoundsInOverlay.top - targetBoundsInOverlay.top) - localArtInset * startScale
+    val startTx = (effectiveSource.left - targetBoundsInOverlay.left) - localArtInset * startScale
+    val startTy = (effectiveSource.top - targetBoundsInOverlay.top) - localArtInset * startScale
     val tx = startTx + (0f - startTx) * flightProgress
     val ty = startTy + (0f - startTy) * flightProgress
     val scale = (startScale + (1f - startScale) * flightProgress).coerceAtLeast(0.05f)
@@ -622,15 +673,25 @@ internal fun computeFloatingPreviewLiveArtworkBoundsInOverlay(
     targetBoundsInOverlay: Rect,
     flightProgress: Float,
     artworkInsetPx: Float = 0f,
+    artworkAspectRatio: Float = 1f,
+    isOpening: Boolean = true,
+    openStartPressScale: Float = 1f,
 ): Rect {
     val targetW = targetBoundsInOverlay.width.coerceAtLeast(1f)
     val localArtInset = if (artworkInsetPx.isFinite()) artworkInsetPx.coerceIn(0f, targetW * 0.45f) else 0f
     val localArtSize = (targetW - 2f * localArtInset).coerceAtLeast(1f)
+    val safeAspect = if (artworkAspectRatio.isFinite() && artworkAspectRatio > 0f) {
+        artworkAspectRatio.coerceIn(0.4f, 2.5f)
+    } else {
+        1f
+    }
     val transform = computeFloatingPreviewTransform(
         sourceBoundsInOverlay = sourceBoundsInOverlay,
         targetBoundsInOverlay = targetBoundsInOverlay,
         flightProgress = flightProgress,
         artworkInsetPx = localArtInset,
+        isOpening = isOpening,
+        openStartPressScale = openStartPressScale,
     )
     val hasValidSource = !sourceBoundsInOverlay.isEmpty &&
         sourceBoundsInOverlay.width > 1f &&
@@ -638,7 +699,8 @@ internal fun computeFloatingPreviewLiveArtworkBoundsInOverlay(
         sourceBoundsInOverlay.left.isFinite() &&
         sourceBoundsInOverlay.top.isFinite()
     val scale = transform.scale
-    val artSize = (localArtSize * scale).coerceAtLeast(1f)
+    val artWidth = (localArtSize * scale).coerceAtLeast(1f)
+    val artHeight = (artWidth / safeAspect).coerceAtLeast(1f)
     val artLeft: Float
     val artTop: Float
     if (hasValidSource) {
@@ -652,8 +714,8 @@ internal fun computeFloatingPreviewLiveArtworkBoundsInOverlay(
     return Rect(
         left = artLeft,
         top = artTop,
-        right = artLeft + artSize,
-        bottom = artTop + artSize,
+        right = artLeft + artWidth,
+        bottom = artTop + artHeight,
     )
 }
 
@@ -698,6 +760,8 @@ internal fun doesAnimatedPreviewOverlapOccluders(
     flightProgress: Float,
     artworkInsetPx: Float,
     occludersInOverlay: List<MochiRoundedOccluder>,
+    isOpening: Boolean = true,
+    openStartPressScale: Float = 1f,
 ): Boolean {
     if (occludersInOverlay.isEmpty() || targetBoundsInOverlay.isEmpty) return false
     val transform = computeFloatingPreviewTransform(
@@ -705,6 +769,8 @@ internal fun doesAnimatedPreviewOverlapOccluders(
         targetBoundsInOverlay = targetBoundsInOverlay,
         flightProgress = flightProgress,
         artworkInsetPx = artworkInsetPx,
+        isOpening = isOpening,
+        openStartPressScale = openStartPressScale,
     )
     val liveLeft = targetBoundsInOverlay.left + transform.translationX
     val liveTop = targetBoundsInOverlay.top + transform.translationY
@@ -1717,6 +1783,7 @@ private fun AnchoredMenuOverlaySurface(
                 density = dens,
                 measuredPreviewHeightPx = measuredPreviewHeight.takeIf { it > 0f },
                 measuredPreviewWidthPx = measuredPreviewWidth.takeIf { it > 0f },
+                artworkAspectRatio = activeFloatingPreview.artworkAspectRatio,
             )
         } else {
             null
@@ -2293,6 +2360,10 @@ private fun AnchoredMenuOverlaySurface(
             val currentOnPreviewClick by rememberUpdatedState(activeFloatingPreview.onPreviewClick)
             val artworkInsetPx = with(density) { activeFloatingPreview.artworkInsetDp.toPx() }
             val currentArtworkInsetPx by rememberUpdatedState(artworkInsetPx)
+            val currentArtworkAspectRatio by rememberUpdatedState(activeFloatingPreview.artworkAspectRatio)
+            val currentOpenStartPressScale by rememberUpdatedState(
+                if (reduceMotion) 1f else activeFloatingPreview.openStartPressScale,
+            )
 
             val previewFlightState = remember(reduceMotion) {
                 derivedStateOf {
@@ -2343,6 +2414,9 @@ private fun AnchoredMenuOverlaySurface(
                             targetBoundsInOverlay = currentPreviewTargetRect,
                             flightProgress = flight,
                             artworkInsetPx = currentArtworkInsetPx,
+                            artworkAspectRatio = currentArtworkAspectRatio,
+                            isOpening = closeFromProvider() == null,
+                            openStartPressScale = currentOpenStartPressScale,
                         )
                         val liveArtworkInWindow = liveArtworkInOverlay.translate(currentPosWin.x, currentPosWin.y)
                         haptics.confirm()
@@ -2445,6 +2519,8 @@ private fun AnchoredMenuOverlaySurface(
                                 flightProgress = flight,
                                 artworkInsetPx = currentArtworkInsetPx,
                                 occludersInOverlay = bottomCapsulesInOverlay,
+                                isOpening = closeFromProvider() == null,
+                                openStartPressScale = currentOpenStartPressScale,
                             )
                         if (shouldClipBottom) {
                             clipPath(bottomCapsulePath, clipOp = ClipOp.Difference) {
@@ -2517,6 +2593,8 @@ private fun AnchoredMenuOverlaySurface(
                                 targetBoundsInOverlay = currentPreviewTargetRect,
                                 flightProgress = previewFlightState.value,
                                 artworkInsetPx = currentArtworkInsetPx,
+                                isOpening = closeFromProvider() == null,
+                                openStartPressScale = currentOpenStartPressScale,
                             )
                             transformOrigin = if (hasValidSrc) TransformOrigin(0f, 0f) else TransformOrigin.Center
                             scaleX = transform.scale

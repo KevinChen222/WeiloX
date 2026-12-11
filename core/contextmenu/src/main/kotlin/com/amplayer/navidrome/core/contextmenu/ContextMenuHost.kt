@@ -103,6 +103,9 @@ private const val AM_CONTEXT_MENU_PREVIEW_GRID_SCALE: Float = 1.15f
 private const val AM_CONTEXT_MENU_PREVIEW_GRID_MIN_WIDTH_DP: Float = 216f
 private const val AM_CONTEXT_MENU_PREVIEW_GRID_MAX_WIDTH_DP: Float = 256f
 private const val AM_CONTEXT_MENU_PREVIEW_HERO_MAX_WIDTH_DP: Float = 272f
+private const val AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_LIFT_SCALE: Float = 1.03f
+private const val AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MIN_WIDTH_DP: Float = 240f
+private const val AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MAX_WIDTH_DP: Float = 282f
 private const val AM_CONTEXT_MENU_PREVIEW_WIDE_ROW_ASPECT_RATIO: Float = 0.6f
 private const val AM_CONTEXT_MENU_PREVIEW_DARK_SCRIM_ALPHA: Float = 0.46f
 private const val AM_CONTEXT_MENU_PREVIEW_LIGHT_SCRIM_ALPHA: Float = 0.36f
@@ -156,13 +159,15 @@ internal data class AmMochiMenuPlacementSpec(
 
 /**
  * Resolves the target resting width for the floating album preview card from its source bounds:
+ * - Full-bleed hero cards (`FULL_BLEED_HERO`) -> subtle outward lift `(sourceW * 1.03f).coerceIn(240.dp, 282.dp)`
  * - Wide list rows (`sourceH < sourceW * 0.6f`) -> `224.dp`
  * - Grid / carousel cards (`sourceW <= 240.dp`) -> `(sourceW * 1.15f).coerceIn(216.dp, 256.dp)`
- * - Hero cards (`sourceW > 240.dp`) -> `min(sourceW, 272.dp)`
+ * - Framed hero cards (`sourceW > 240.dp`) -> `min(sourceW, 272.dp)`
  */
 internal fun resolvePreferredPreviewWidthDp(
     sourceBoundsInWindow: Rect?,
     density: Float = 1f,
+    style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE,
 ): Dp {
     if (sourceBoundsInWindow == null || sourceBoundsInWindow.isEmpty) {
         return AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP.dp
@@ -172,11 +177,19 @@ internal fun resolvePreferredPreviewWidthDp(
     if (!sourceW.isFinite() || !sourceH.isFinite() || sourceW <= 0f || sourceH <= 0f) {
         return AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP.dp
     }
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    val sourceWidthDp = sourceW / safeDensity
+    if (style == AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO) {
+        return (sourceWidthDp * AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_LIFT_SCALE)
+            .coerceIn(
+                AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MIN_WIDTH_DP,
+                AM_CONTEXT_MENU_PREVIEW_FULL_BLEED_HERO_MAX_WIDTH_DP,
+            )
+            .dp
+    }
     if (sourceH < sourceW * AM_CONTEXT_MENU_PREVIEW_WIDE_ROW_ASPECT_RATIO) {
         return AM_CONTEXT_MENU_PREVIEW_DEFAULT_WIDTH_DP.dp
     }
-    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
-    val sourceWidthDp = sourceW / safeDensity
     return if (sourceWidthDp <= AM_CONTEXT_MENU_PREVIEW_GRID_MAX_SOURCE_DP) {
         (sourceWidthDp * AM_CONTEXT_MENU_PREVIEW_GRID_SCALE)
             .coerceIn(AM_CONTEXT_MENU_PREVIEW_GRID_MIN_WIDTH_DP, AM_CONTEXT_MENU_PREVIEW_GRID_MAX_WIDTH_DP)
@@ -184,6 +197,29 @@ internal fun resolvePreferredPreviewWidthDp(
     } else {
         min(sourceWidthDp, AM_CONTEXT_MENU_PREVIEW_HERO_MAX_WIDTH_DP).dp
     }
+}
+
+/**
+ * Resolves the preview artwork aspect ratio (`width / height`), preserving `1f` for standard framed
+ * square cards and the source portrait aspect ratio for full-bleed editorial hero cards.
+ */
+internal fun resolvePreviewArtworkAspectRatio(
+    preview: AmContextMenuAlbumPreview,
+    sourceBoundsInWindow: Rect?,
+): Float {
+    if (preview.style != AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO) return 1f
+    val explicit = preview.artworkAspectRatio
+    if (explicit.isFinite() && explicit in 0.4f..2.5f && explicit != 1f) {
+        return explicit
+    }
+    if (sourceBoundsInWindow != null &&
+        !sourceBoundsInWindow.isEmpty &&
+        sourceBoundsInWindow.width > 1f &&
+        sourceBoundsInWindow.height > 1f
+    ) {
+        return (sourceBoundsInWindow.width / sourceBoundsInWindow.height).coerceIn(0.4f, 2.5f)
+    }
+    return explicit.takeIf { it.isFinite() && it in 0.4f..2.5f } ?: 1f
 }
 
 /**
@@ -384,14 +420,22 @@ fun AmContextMenuHost(
                 windowWidthPx = if (hostWidthPx > 0f) hostWidthPx else Float.POSITIVE_INFINITY,
             ) ?: MochiPreviewOcclusionSpec()
             val previewClickCallback = activeAlbumPreview.onPreviewClick
+            val isFullBleedHero = activeAlbumPreview.style == AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO
+            val resolvedAspectRatio = resolvePreviewArtworkAspectRatio(
+                preview = activeAlbumPreview,
+                sourceBoundsInWindow = previewSourceBoundsInWindow,
+            )
             MochiFloatingPreviewSpec(
                 sourceBoundsInWindow = previewSourceBoundsInWindow,
                 preferredWidthDp = resolvePreferredPreviewWidthDp(
                     sourceBoundsInWindow = previewSourceBoundsInWindow,
                     density = density.density,
+                    style = activeAlbumPreview.style,
                 ),
-                footerHeightDp = AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP.dp,
-                artworkInsetDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
+                footerHeightDp = if (isFullBleedHero) 0.dp else AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP.dp,
+                artworkInsetDp = if (isFullBleedHero) 0.dp else AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
+                artworkAspectRatio = resolvedAspectRatio,
+                openStartPressScale = activeAlbumPreview.openStartPressScale,
                 occlusion = occlusionSpec,
                 onPreviewClick = previewClickCallback?.let { callback ->
                     { liveArtworkBoundsInWindow: Rect ->

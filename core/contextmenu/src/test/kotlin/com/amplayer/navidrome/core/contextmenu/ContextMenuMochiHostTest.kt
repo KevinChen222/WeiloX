@@ -444,4 +444,48 @@ class ContextMenuMochiHostTest {
         assertEquals(true, preview.onPreviewClick?.invoke(inRoot))
         assertEquals(inRoot, capturedBounds)
     }
+
+    @Test
+    fun fullBleedHeroPreviewResolvesOutwardLiftWidthAndPortraitAspectWithoutRegressingSquareCards() {
+        val density = 3f
+        val heroBounds = Rect(left = 20f * density, top = 210f * density, right = 292f * density, bottom = 530f * density)
+
+        val heroWidth = resolvePreferredPreviewWidthDp(
+            sourceBoundsInWindow = heroBounds,
+            density = density,
+            style = AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO,
+        )
+        assertTrue(
+            "Full-bleed hero must lift slightly wider than 272dp so open never shrinks inward",
+            heroWidth.value > 272f && heroWidth.value <= 282f,
+        )
+        assertEquals(272f * 1.03f, heroWidth.value, 0.01f)
+
+        val heroPreview = AmContextMenuAlbumPreview(
+            title = "Pink Friday",
+            subtitle = "Nicki Minaj · 2010",
+            coverRequest = null,
+            sourceArtworkBoundsInRoot = heroBounds,
+            sourceCornerRadiusDp = 16f,
+            style = AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO,
+            artworkAspectRatio = 272f / 320f,
+            openStartPressScale = 0.96f,
+        )
+        assertEquals(272f / 320f, resolvePreviewArtworkAspectRatio(heroPreview, heroBounds), 1e-4f)
+
+        // Explicit 1f aspect on FULL_BLEED_HERO derives portrait aspect cleanly from source bounds
+        val derivedHeroPreview = heroPreview.copy(artworkAspectRatio = 1f)
+        assertEquals(272f / 320f, resolvePreviewArtworkAspectRatio(derivedHeroPreview, heroBounds), 1e-4f)
+
+        // Standard framed square album cards always stay 1:1 square
+        val squarePreview = AmContextMenuAlbumPreview(
+            title = "In Rainbows",
+            subtitle = "Radiohead",
+            coverRequest = null,
+            sourceArtworkBoundsInRoot = heroBounds,
+        )
+        assertEquals(AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE, squarePreview.style)
+        assertEquals(1f, resolvePreviewArtworkAspectRatio(squarePreview, heroBounds), 1e-4f)
+        assertEquals(20f, AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP, 1e-4f)
+    }
 }

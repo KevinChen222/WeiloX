@@ -56,6 +56,7 @@ import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.painter.Painter
@@ -99,9 +100,12 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
+import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreviewStyle
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
+import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuPreviewScrimAlpha
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -114,6 +118,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import ui.feice.mochi.effect.elastic.MochiPressDefaults
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
@@ -606,41 +611,82 @@ fun ListenNowScreen(
                                 val onHeroPlay = remember(album, onPlayAlbumQuick) {
                                     { onPlayAlbumQuick(album, AlbumQuickPlayMode.PLAY_NOW) }
                                 }
-                                val onHeroLongPress = remember(
+                                val onHeroLongPress: (Float, Rect) -> Unit = remember(
                                     album,
                                     sourceKey,
                                     editorialOverlay,
-                                    openAlbumMenu,
-                                    boundsRef,
-                                    onOpenAlbumWithAnchor,
+                                    heroBottomBlurEffect,
+                                    colors.isDark,
+                                    contextMenu,
+                                    onPlayAlbumQuick,
                                     onOpenAlbum,
+                                    onOpenAlbumWithAnchor,
+                                    playlistActions,
+                                    songActions,
+                                    boundsRef,
                                 ) {
                                     { anchorY: Float, anchorBounds: Rect ->
                                         val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
-                                        openAlbumMenu(
-                                            album,
-                                            anchorY,
-                                            anchorBounds,
-                                            artworkBounds,
-                                            CoverArtTier.DETAIL_640,
-                                            AmArtworkRadii.HeroCardDp,
-                                            { liveArtworkBounds ->
-                                                val anchor = boundsRef.toAnchor(
-                                                    sourceKey = sourceKey,
-                                                    cornerRadiusDp = AmArtworkRadii.HeroCardDp,
-                                                    editorialOverlay = editorialOverlay,
-                                                )?.withFloatingPreviewOpening(
-                                                    liveArtworkBoundsInRoot = liveArtworkBounds,
-                                                    cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
-                                                )
-                                                if (onOpenAlbumWithAnchor != null && anchor != null) {
-                                                    onOpenAlbumWithAnchor(album, anchor)
-                                                    true
-                                                } else {
-                                                    onOpenAlbum(album)
-                                                    false
-                                                }
-                                            },
+                                        val previewSubtitle = editorialOverlay.subtitle
+                                        contextMenu?.showAlbumMenu(
+                                            album = album,
+                                            anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
+                                            anchorId = sourceKey,
+                                            previewCard = AmContextMenuAlbumPreview(
+                                                title = album.title,
+                                                subtitle = previewSubtitle,
+                                                coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640),
+                                                sourceArtworkBoundsInRoot = artworkBounds,
+                                                sourceCornerRadiusDp = AmArtworkRadii.HeroCardDp,
+                                                style = AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO,
+                                                artworkAspectRatio = HERO_CARD_ASPECT_RATIO,
+                                                openStartPressScale = MochiPressDefaults.Scale,
+                                                heroOverlayContent = { painter, flightProgress, _ ->
+                                                    if (painter != null && heroBottomBlurEffect != null) {
+                                                        HeroAlbumCardBottomBlurBackdrop(
+                                                            painter = painter,
+                                                            blurEffect = heroBottomBlurEffect,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                    }
+                                                    HeroAlbumCardEditorialOverlay(
+                                                        overlay = editorialOverlay,
+                                                        onPlayClick = null,
+                                                        hasBlurBackdrop = heroBottomBlurEffect != null && painter != null,
+                                                        playButtonAlphaProvider = {
+                                                            computeHeroPreviewPlayButtonAlpha(flightProgress())
+                                                        },
+                                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                                    )
+                                                },
+                                                onPreviewClick = { liveArtworkBounds ->
+                                                    val anchor = boundsRef.toAnchor(
+                                                        sourceKey = sourceKey,
+                                                        cornerRadiusDp = AmArtworkRadii.HeroCardDp,
+                                                        editorialOverlay = editorialOverlay,
+                                                    )?.withFloatingPreviewOpening(
+                                                        liveArtworkBoundsInRoot = liveArtworkBounds,
+                                                        cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP,
+                                                        scrimAlpha = resolveAmContextMenuPreviewScrimAlpha(
+                                                            isDarkSurface = colors.isDark,
+                                                        ),
+                                                    )
+                                                    if (onOpenAlbumWithAnchor != null && anchor != null) {
+                                                        onOpenAlbumWithAnchor(album, anchor)
+                                                        true
+                                                    } else {
+                                                        onOpenAlbum(album)
+                                                        false
+                                                    }
+                                                },
+                                            ),
+                                            onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                            onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                            onOpenDetail = onOpenAlbum,
+                                            onToggleFavorite = songActions::toggleStarAlbum,
+                                            onAddToPlaylist = playlistActions::addAlbum,
+                                            onGoToArtists = songActions::goToArtists,
                                         )
                                     }
                                 }
@@ -878,6 +924,16 @@ internal fun UserAvatarButton(
     }
 }
 
+private const val HERO_CARD_WIDTH_DP: Float = 272f
+private const val HERO_CARD_HEIGHT_DP: Float = 320f
+internal const val HERO_CARD_ASPECT_RATIO: Float = HERO_CARD_WIDTH_DP / HERO_CARD_HEIGHT_DP
+
+internal fun computeHeroPreviewPlayButtonAlpha(flightProgress: Float): Float {
+    val safeProgress = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
+    val t = ((safeProgress - 0.02f) / 0.28f).coerceIn(0f, 1f)
+    return 1f - MochiSmoothGradient.smoothstep(t)
+}
+
 private val HeroCardShape get() = AmHardwareShapes.HeroCard
 private val HomeArtworkCardShape get() = AmHardwareShapes.GridCard
 
@@ -1092,19 +1148,22 @@ private fun HeroAlbumCard(
             zoomController?.registerSourceCoverPainter(sourceKey, null)
         },
     )
-    // Seamless full-bleed cover card without redundant outer border (eliminates top hairline seam)
+    // Seamless full-bleed cover card without redundant outer border (eliminates top hairline seam).
+    // amContextMenuAnchorTrigger wraps press feedback, clip, and background so hiding the source
+    // slot during floating-preview lift never leaves an exposed artworkPlaceholder slab behind.
     Box(
         modifier = Modifier
-            .width(272.dp)
-            .height(320.dp)
+            .width(HERO_CARD_WIDTH_DP.dp)
+            .height(HERO_CARD_HEIGHT_DP.dp)
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
-            .weiloCardPressFeedback(shape = HeroCardShape)
-            .clip(HeroCardShape)
-            .background(colors.artworkPlaceholder, HeroCardShape)
             .amContextMenuAnchorTrigger(
                 onTap = onClick,
+                anchorId = sourceKey,
                 onOpenMenu = onLongPress,
-            ),
+            )
+            .weiloCardPressFeedback(shape = HeroCardShape, follow = 0.dp)
+            .clip(HeroCardShape)
+            .background(colors.artworkPlaceholder, HeroCardShape),
     ) {
         if (!isCoverLoaded) {
             Box(
@@ -1289,6 +1348,7 @@ internal fun HeroAlbumCardEditorialOverlay(
     hasBlurBackdrop: Boolean = false,
     showPlayButton: Boolean = true,
     playContentDescription: String = "播放专辑",
+    playButtonAlphaProvider: (() -> Float)? = null,
 ) {
     val typography = AmTheme.typography
     val genreStyle = remember(typography) {
@@ -1363,6 +1423,15 @@ internal fun HeroAlbumCardEditorialOverlay(
                     Box(
                         modifier = Modifier
                             .size(36.dp)
+                            .then(
+                                if (playButtonAlphaProvider != null) {
+                                    Modifier.graphicsLayer {
+                                        alpha = playButtonAlphaProvider().coerceIn(0f, 1f)
+                                    }
+                                } else {
+                                    Modifier
+                                },
+                            )
                             .clip(CircleShape)
                             .background(Color.White.copy(alpha = 0.22f), CircleShape),
                         contentAlignment = Alignment.Center,

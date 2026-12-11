@@ -644,4 +644,152 @@ class MochiFloatingPreviewPlacementTest {
         assertEquals(true, spec.onPreviewClick?.invoke(atSettled))
         assertEquals(atSettled, receivedRect)
     }
+
+    @Test
+    fun fullBleedPortraitHero_preservesAspectRatio_liftsFromPressedScale_andLandsZeroPxOnAllFourEdges() {
+        val heroAspect = 272f / 320f
+        val heroW = 272f * density
+        val heroH = 320f * density
+        val source = Rect(left = 20f * density, top = 210f * density, right = 20f * density + heroW, bottom = 210f * density + heroH)
+        val preferredLiftW = 280.16f * density
+
+        val placement = computeAnchoredFloatingPreviewPlacement(
+            containerW = containerW,
+            containerH = containerH,
+            safeTop = safeTop,
+            safeBottom = safeBottom,
+            horizMargin = horizMargin,
+            gap = gap,
+            sourceBoundsInWindow = source,
+            preferredWidthPx = preferredLiftW,
+            footerHeightPx = 0f,
+            menuWidthPx = menuWidthPx,
+            measuredMenuHeightPx = measuredMenuHeightPx,
+            menuMaxHeightPx = menuMaxHeightPx,
+            density = density,
+            artworkAspectRatio = heroAspect,
+        )
+        val target = placement.previewRect
+        assertEquals("Portrait hero preserves exact 272:320 aspect ratio", heroAspect, target.width / target.height, 1e-3f)
+        assertEquals("Portrait hero lifts slightly wider than source", preferredLiftW, target.width, 0.5f)
+        assertEquals("Menu sits exactly gap below portrait hero", target.bottom + gap, placement.menuRect.top, 0.5f)
+
+        // Short landscape viewport shrinks proportionally while preserving 272:320 aspect ratio and fixed point
+        val landPass1 = computeAnchoredFloatingPreviewPlacement(
+            containerW = 2400f,
+            containerH = 1080f,
+            safeTop = 0f,
+            safeBottom = 48f,
+            horizMargin = horizMargin,
+            gap = gap,
+            sourceBoundsInWindow = source,
+            preferredWidthPx = preferredLiftW,
+            footerHeightPx = 0f,
+            menuWidthPx = menuWidthPx,
+            measuredMenuHeightPx = 900f,
+            menuMaxHeightPx = menuMaxHeightPx,
+            density = density,
+            artworkAspectRatio = heroAspect,
+        )
+        assertTrue("Landscape shrinks hero width below preferred", landPass1.previewRect.width < preferredLiftW)
+        assertEquals(
+            "Landscape shrink preserves exact portrait aspect ratio",
+            heroAspect,
+            landPass1.previewRect.width / landPass1.previewRect.height,
+            1e-3f,
+        )
+        val landPass2 = computeAnchoredFloatingPreviewPlacement(
+            containerW = 2400f,
+            containerH = 1080f,
+            safeTop = 0f,
+            safeBottom = 48f,
+            horizMargin = horizMargin,
+            gap = gap,
+            sourceBoundsInWindow = source,
+            preferredWidthPx = preferredLiftW,
+            footerHeightPx = 0f,
+            menuWidthPx = menuWidthPx,
+            measuredMenuHeightPx = 900f,
+            menuMaxHeightPx = menuMaxHeightPx,
+            density = density,
+            measuredPreviewHeightPx = landPass1.previewRect.height,
+            measuredPreviewWidthPx = landPass1.previewRect.width,
+            artworkAspectRatio = heroAspect,
+        )
+        assertEquals("Landscape portrait shrink is fixed-point stable", landPass1.previewRect, landPass2.previewRect)
+
+        // Open Frame 0 with openStartPressScale = 0.96f matches the pressed Hero card centered inside source
+        val pressScale = 0.96f
+        val openStart = computeFloatingPreviewTransform(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 0f,
+            artworkInsetPx = 0f,
+            isOpening = true,
+            openStartPressScale = pressScale,
+        )
+        val openStartLeft = target.left + openStart.translationX
+        val openStartTop = target.top + openStart.translationY
+        val openStartW = target.width * openStart.scale
+        val openStartH = target.height * openStart.scale
+        assertEquals("Open Frame 0 center X matches source center", source.center.x, openStartLeft + openStartW * 0.5f, 0.05f)
+        assertEquals("Open Frame 0 center Y matches source center", source.center.y, openStartTop + openStartH * 0.5f, 0.05f)
+        assertEquals("Open Frame 0 width matches 0.96x pressed card", source.width * pressScale, openStartW, 0.05f)
+        assertEquals("Open Frame 0 height matches 0.96x pressed card", source.height * pressScale, openStartH, 0.05f)
+        assertTrue("Open lifts outward (scale < 1f), never shrinking inward", openStart.scale < 1f)
+
+        // By flight = 0.35f press compression has fully released so mid-open & close share identical geometry
+        val openAt035 = computeFloatingPreviewTransform(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 0.35f,
+            artworkInsetPx = 0f,
+            isOpening = true,
+            openStartPressScale = pressScale,
+        )
+        val closeAt035 = computeFloatingPreviewTransform(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 0.35f,
+            artworkInsetPx = 0f,
+            isOpening = false,
+            openStartPressScale = pressScale,
+        )
+        assertEquals(closeAt035.scale, openAt035.scale, 1e-4f)
+        assertEquals(closeAt035.translationX, openAt035.translationX, 0.01f)
+        assertEquals(closeAt035.translationY, openAt035.translationY, 0.01f)
+
+        // Close landing at flight = 0f hits all 4 edges of resting 272x320 Hero card within 0.01px
+        val closeEnd = computeFloatingPreviewTransform(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 0f,
+            artworkInsetPx = 0f,
+            isOpening = false,
+            openStartPressScale = pressScale,
+        )
+        val landedLeft = target.left + closeEnd.translationX
+        val landedTop = target.top + closeEnd.translationY
+        val landedRight = landedLeft + target.width * closeEnd.scale
+        val landedBottom = landedTop + target.height * closeEnd.scale
+        assertEquals("Hero close left error", source.left, landedLeft, 0.02f)
+        assertEquals("Hero close top error", source.top, landedTop, 0.02f)
+        assertEquals("Hero close right error", source.right, landedRight, 0.02f)
+        assertEquals("Hero close bottom error", source.bottom, landedBottom, 0.02f)
+
+        // Live artwork bounds at settled flight = 1f preserve exact portrait rect for preview-tap zoom handoff
+        val settledLiveArt = computeFloatingPreviewLiveArtworkBoundsInOverlay(
+            sourceBoundsInOverlay = source,
+            targetBoundsInOverlay = target,
+            flightProgress = 1f,
+            artworkInsetPx = 0f,
+            artworkAspectRatio = heroAspect,
+            isOpening = true,
+            openStartPressScale = pressScale,
+        )
+        assertEquals(target.left, settledLiveArt.left, 0.02f)
+        assertEquals(target.top, settledLiveArt.top, 0.02f)
+        assertEquals(target.right, settledLiveArt.right, 0.02f)
+        assertEquals(target.bottom, settledLiveArt.bottom, 0.02f)
+    }
 }

@@ -1,8 +1,11 @@
 package com.amplayer.navidrome.core.contextmenu
 
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -51,6 +54,17 @@ data class AmContextMenuHeader(
 )
 
 /**
+ * Presentation style for a floating album preview card rendered above the Liquid Glass context menu.
+ */
+enum class AmContextMenuAlbumPreviewStyle {
+    /** Standard square artwork inset inside an elevated card frame with bottom title/subtitle footer. */
+    FRAMED_SQUARE,
+
+    /** Full-bleed portrait/editorial hero card lifting directly from its carousel slot with zero inset or aspect jump. */
+    FULL_BLEED_HERO,
+}
+
+/**
  * Floating album preview card metadata rendered above the Liquid Glass context menu when
  * long-pressing an album card or list row.
  *
@@ -69,6 +83,16 @@ data class AmContextMenuAlbumPreview(
     val sourceArtworkBoundsInRoot: Rect? = null,
     val sourceCornerRadiusDp: Float = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
     val onPreviewClick: ((liveArtworkBoundsInRoot: Rect) -> Boolean)? = null,
+    val style: AmContextMenuAlbumPreviewStyle = AmContextMenuAlbumPreviewStyle.FRAMED_SQUARE,
+    val artworkAspectRatio: Float = 1f,
+    val openStartPressScale: Float = 1f,
+    val heroOverlayContent: (
+        @Composable BoxScope.(
+            painter: Painter?,
+            flightProgress: () -> Float,
+            chromeDissolveAlpha: () -> Float,
+        ) -> Unit
+    )? = null,
 )
 
 /**
@@ -127,6 +151,9 @@ data class AmContextMenuRequest(
 
 /** Resting inner-artwork corner radius (`10.dp`) of the floating album preview card. */
 const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP: Float = 10f
+
+/** Resting outer corner radius (`20.dp`) of the lifted floating album preview card. */
+const val AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP: Float = 20f
 
 /** Standard iOS 26 context menu panel width (`244.dp`). */
 const val AM_CONTEXT_MENU_WIDTH_DP: Float = 244f
