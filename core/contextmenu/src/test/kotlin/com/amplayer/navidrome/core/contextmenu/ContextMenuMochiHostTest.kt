@@ -488,4 +488,85 @@ class ContextMenuMochiHostTest {
         assertEquals(1f, resolvePreviewArtworkAspectRatio(squarePreview, heroBounds), 1e-4f)
         assertEquals(20f, AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP, 1e-4f)
     }
+
+    @Test
+    fun framedHeroPreviewMorphAndCrossfadeAreDisjointAndZeroPxAtLanding() {
+        val density = 3f
+        val sourceW = 272f * density
+        val sourceH = 320f * density
+        val targetW = 272f * density
+        val insetPx = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP * density
+        val localArtSizePx = targetW - 2f * insetPx
+        val startScale = sourceW / localArtSizePx
+
+        // Portrait morph at p = 0 maps to exact resting 272x320 screen bounds (0.00px delta)
+        val landingMorph = computePreviewArtworkMorphState(
+            localArtSizePx = localArtSizePx,
+            sourceWidthPx = sourceW,
+            sourceHeightPx = sourceH,
+            flightProgress = 0f,
+        )
+        assertTrue(landingMorph.isPortraitMorphing)
+        assertEquals(sourceH, landingMorph.liveLocalHeightPx * startScale, 1e-2f)
+        assertEquals(sourceH / sourceW, landingMorph.cropScale, 1e-4f)
+        assertEquals(localArtSizePx, landingMorph.clipWidthPx * landingMorph.cropScale, 1e-2f)
+
+        // Hero overlay scale cancels Layer-3 startScale identically (1.000x resting text/blur scale)
+        val overlayScale = localArtSizePx / sourceW
+        assertEquals(1f, overlayScale * startScale, 1e-5f)
+
+        // Portrait morph completes cleanly into 1:1 square by p = 0.52 (before footer ramps in)
+        val settledMorph = computePreviewArtworkMorphState(
+            localArtSizePx = localArtSizePx,
+            sourceWidthPx = sourceW,
+            sourceHeightPx = sourceH,
+            flightProgress = 0.52f,
+        )
+        assertFalse(settledMorph.isPortraitMorphing)
+        assertEquals(localArtSizePx, settledMorph.liveLocalHeightPx, 1e-3f)
+        assertEquals(1f, settledMorph.cropScale, 1e-4f)
+        assertEquals(0f, settledMorph.clipLeftPx, 1e-4f)
+        assertEquals(localArtSizePx, settledMorph.clipWidthPx, 1e-3f)
+
+        // Even under landscape shrink (narrower targetWidthDp), landing still matches 272x320 exactly
+        val shrunkLocalArtPx = (210f - 2f * AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP) * density
+        val shrunkStartScale = sourceW / shrunkLocalArtPx
+        val shrunkLanding = computePreviewArtworkMorphState(
+            localArtSizePx = shrunkLocalArtPx,
+            sourceWidthPx = sourceW,
+            sourceHeightPx = sourceH,
+            flightProgress = 0f,
+        )
+        assertEquals(sourceH, shrunkLanding.liveLocalHeightPx * shrunkStartScale, 1e-2f)
+
+        // Square source cards take the invariant 1:1 fast path across all flight progress
+        val squareMorph = computePreviewArtworkMorphState(
+            localArtSizePx = localArtSizePx,
+            sourceWidthPx = 156f * density,
+            sourceHeightPx = 156f * density,
+            flightProgress = 0f,
+        )
+        assertFalse(squareMorph.isPortraitMorphing)
+        assertEquals(1f, squareMorph.cropScale, 1e-4f)
+        assertEquals(localArtSizePx, squareMorph.liveLocalHeightPx, 1e-3f)
+
+        // Hero editorial overlay (0.00..0.40) and framed footer (0.50..0.84) are strictly disjoint
+        assertEquals(1f, computePreviewCardHeroOverlayAlpha(0f), 1e-4f)
+        assertEquals(0.5f, computePreviewCardHeroOverlayAlpha(0.20f), 1e-2f)
+        assertEquals(0f, computePreviewCardHeroOverlayAlpha(0.40f), 1e-4f)
+        assertEquals(0f, computePreviewCardHeroOverlayAlpha(1f), 1e-4f)
+        assertEquals(1f, computePreviewCardHeroOverlayAlpha(Float.NaN), 1e-4f)
+
+        assertEquals(0f, computePreviewCardFooterAlpha(0f, hasHeroOverlay = true), 1e-4f)
+        assertEquals(0f, computePreviewCardFooterAlpha(0.40f, hasHeroOverlay = true), 1e-4f)
+        assertEquals(0f, computePreviewCardFooterAlpha(0.50f, hasHeroOverlay = true), 1e-4f)
+        assertEquals(0.5f, computePreviewCardFooterAlpha(0.67f, hasHeroOverlay = true), 1e-2f)
+        assertEquals(1f, computePreviewCardFooterAlpha(0.84f, hasHeroOverlay = true), 1e-4f)
+        assertEquals(1f, computePreviewCardFooterAlpha(1f, hasHeroOverlay = true), 1e-4f)
+
+        // Standard square album cards keep the original 0.14..0.45 footer ramp unchanged
+        assertEquals(0f, computePreviewCardFooterAlpha(0.14f, hasHeroOverlay = false), 1e-4f)
+        assertTrue(computePreviewCardFooterAlpha(0.30f, hasHeroOverlay = false) in 0.45f..0.58f)
+        assertEquals(1f, computePreviewCardFooterAlpha(0.45f, hasHeroOverlay = false), 1e-4f)
+    }
 }

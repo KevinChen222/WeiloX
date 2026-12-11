@@ -71,13 +71,7 @@ class ListenNowSectionOrderTest {
     }
 
     @Test
-    fun `hero preview play button fades cleanly on lift and matches resting card at landing`() {
+    fun `hero card aspect ratio matches resting portrait dimensions`() {
         assertEquals(272f / 320f, HERO_CARD_ASPECT_RATIO, 1e-4f)
-        assertEquals(1f, computeHeroPreviewPlayButtonAlpha(0f), 1e-4f)
-        assertEquals(1f, computeHeroPreviewPlayButtonAlpha(0.02f), 1e-4f)
-        val mid = computeHeroPreviewPlayButtonAlpha(0.16f)
-        assertEquals(0.5f, mid, 0.05f)
-        assertEquals(0f, computeHeroPreviewPlayButtonAlpha(0.30f), 1e-4f)
-        assertEquals(0f, computeHeroPreviewPlayButtonAlpha(1f), 1e-4f)
     }
 }

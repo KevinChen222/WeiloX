@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -56,7 +57,6 @@ import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.painter.Painter
@@ -100,9 +100,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
-import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
-import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreviewStyle
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuPreviewScrimAlpha
@@ -125,10 +123,15 @@ import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
+import com.amplayer.navidrome.core.liquidglass.components.resolveDynamicButtonTints
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffectPool
+import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -639,10 +642,8 @@ fun ListenNowScreen(
                                                 coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.DETAIL_640),
                                                 sourceArtworkBoundsInRoot = artworkBounds,
                                                 sourceCornerRadiusDp = AmArtworkRadii.HeroCardDp,
-                                                style = AmContextMenuAlbumPreviewStyle.FULL_BLEED_HERO,
-                                                artworkAspectRatio = HERO_CARD_ASPECT_RATIO,
                                                 openStartPressScale = MochiPressDefaults.Scale,
-                                                heroOverlayContent = { painter, flightProgress, _ ->
+                                                heroOverlayContent = { painter, _, _ ->
                                                     if (painter != null && heroBottomBlurEffect != null) {
                                                         HeroAlbumCardBottomBlurBackdrop(
                                                             painter = painter,
@@ -654,9 +655,6 @@ fun ListenNowScreen(
                                                         overlay = editorialOverlay,
                                                         onPlayClick = null,
                                                         hasBlurBackdrop = heroBottomBlurEffect != null && painter != null,
-                                                        playButtonAlphaProvider = {
-                                                            computeHeroPreviewPlayButtonAlpha(flightProgress())
-                                                        },
                                                         modifier = Modifier.align(Alignment.BottomCenter),
                                                     )
                                                 },
@@ -667,7 +665,7 @@ fun ListenNowScreen(
                                                         editorialOverlay = editorialOverlay,
                                                     )?.withFloatingPreviewOpening(
                                                         liveArtworkBoundsInRoot = liveArtworkBounds,
-                                                        cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP,
+                                                        cornerRadiusDp = AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
                                                         scrimAlpha = resolveAmContextMenuPreviewScrimAlpha(
                                                             isDarkSurface = colors.isDark,
                                                         ),
@@ -927,12 +925,6 @@ internal fun UserAvatarButton(
 private const val HERO_CARD_WIDTH_DP: Float = 272f
 private const val HERO_CARD_HEIGHT_DP: Float = 320f
 internal const val HERO_CARD_ASPECT_RATIO: Float = HERO_CARD_WIDTH_DP / HERO_CARD_HEIGHT_DP
-
-internal fun computeHeroPreviewPlayButtonAlpha(flightProgress: Float): Float {
-    val safeProgress = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
-    val t = ((safeProgress - 0.02f) / 0.28f).coerceIn(0f, 1f)
-    return 1f - MochiSmoothGradient.smoothstep(t)
-}
 
 private val HeroCardShape get() = AmHardwareShapes.HeroCard
 private val HomeArtworkCardShape get() = AmHardwareShapes.GridCard
@@ -1348,7 +1340,6 @@ internal fun HeroAlbumCardEditorialOverlay(
     hasBlurBackdrop: Boolean = false,
     showPlayButton: Boolean = true,
     playContentDescription: String = "播放专辑",
-    playButtonAlphaProvider: (() -> Float)? = null,
 ) {
     val typography = AmTheme.typography
     val genreStyle = remember(typography) {
@@ -1420,20 +1411,36 @@ internal fun HeroAlbumCardEditorialOverlay(
                         )
                     }
                 } else {
+                    val env = LocalLiquidGlassEnvironment.current
+                    val glassPalette = LocalLiquidGlassPalette.current
+                    val highlightTuning = LocalLiquidGlassTuning.current.pressHighlight
+                    val buttonTints = remember(glassPalette, env.isDark, env.defaultBrandAccent) {
+                        resolveDynamicButtonTints(
+                            style = LiquidGlassStyle.ON_ARTWORK,
+                            tintColor = Color.White.copy(alpha = 0.22f),
+                            palette = glassPalette,
+                            isDark = env.isDark,
+                            defaultBrandAccent = env.defaultBrandAccent,
+                        )
+                    }
                     Box(
                         modifier = Modifier
                             .size(36.dp)
-                            .then(
-                                if (playButtonAlphaProvider != null) {
-                                    Modifier.graphicsLayer {
-                                        alpha = playButtonAlphaProvider().coerceIn(0f, 1f)
-                                    }
-                                } else {
-                                    Modifier
-                                },
-                            )
                             .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.22f), CircleShape),
+                            .drawWithContent {
+                                if (buttonTints.secondaryScrim.alpha > 0.001f) {
+                                    drawRect(color = buttonTints.secondaryScrim)
+                                }
+                                drawRect(color = buttonTints.primaryFill)
+                                drawContent()
+                                drawDualContrastGlassContour(
+                                    shape = CircleShape,
+                                    isLightSurface = false,
+                                    edgeBoost = 0f,
+                                    tuning = highlightTuning,
+                                    lightSurfaceWeight = 0f,
+                                )
+                            },
                         contentAlignment = Alignment.Center,
                     ) {
                         Image(

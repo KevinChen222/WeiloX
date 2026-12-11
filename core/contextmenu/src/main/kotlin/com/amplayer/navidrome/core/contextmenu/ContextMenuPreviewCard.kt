@@ -13,21 +13,27 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
@@ -38,10 +44,13 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import androidx.compose.ui.zIndex
 import kotlin.math.roundToInt
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
@@ -69,11 +78,102 @@ private fun previewSmoothstep(edge0: Float, edge1: Float, x: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-internal fun computePreviewCardChromeAlpha(flightProgress: Float): Float =
-    previewSmoothstep(0.06f, 0.50f, flightProgress.coerceIn(0f, 1f))
+internal fun computePreviewCardChromeAlpha(flightProgress: Float): Float {
+    val p = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
+    return previewSmoothstep(0.06f, 0.50f, p)
+}
 
-internal fun computePreviewCardFooterAlpha(flightProgress: Float): Float =
-    previewSmoothstep(0.14f, 0.45f, flightProgress.coerceIn(0f, 1f))
+internal fun computePreviewCardHeroOverlayAlpha(flightProgress: Float): Float {
+    val p = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
+    return 1f - previewSmoothstep(0.00f, 0.40f, p)
+}
+
+internal fun computePreviewCardFooterAlpha(
+    flightProgress: Float,
+    hasHeroOverlay: Boolean = false,
+): Float {
+    val p = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
+    return if (hasHeroOverlay) {
+        previewSmoothstep(0.50f, 0.84f, p)
+    } else {
+        previewSmoothstep(0.14f, 0.45f, p)
+    }
+}
+
+@Immutable
+internal data class PreviewArtworkMorphState(
+    val liveLocalHeightPx: Float,
+    val cropScale: Float,
+    val clipLeftPx: Float,
+    val clipWidthPx: Float,
+    val isPortraitMorphing: Boolean,
+)
+
+internal fun computePreviewArtworkMorphState(
+    localArtSizePx: Float,
+    sourceWidthPx: Float,
+    sourceHeightPx: Float,
+    flightProgress: Float,
+): PreviewArtworkMorphState {
+    val safeArtSize = if (localArtSizePx.isFinite()) localArtSizePx.coerceAtLeast(1f) else 1f
+    val validSource = sourceWidthPx.isFinite() &&
+        sourceHeightPx.isFinite() &&
+        sourceWidthPx > 1f &&
+        sourceHeightPx > 1f
+    val sourceAspect = if (validSource) (sourceWidthPx / sourceHeightPx).coerceIn(0.4f, 2.5f) else 1f
+    if (sourceAspect >= 0.99f) {
+        return PreviewArtworkMorphState(
+            liveLocalHeightPx = safeArtSize,
+            cropScale = 1f,
+            clipLeftPx = 0f,
+            clipWidthPx = safeArtSize,
+            isPortraitMorphing = false,
+        )
+    }
+    val p = if (flightProgress.isFinite()) flightProgress.coerceIn(0f, 1f) else 0f
+    val aspectT = previewSmoothstep(0.00f, 0.52f, p)
+    val startLocalHeight = safeArtSize / sourceAspect
+    val liveLocalHeight = lerp(startLocalHeight, safeArtSize, aspectT).coerceAtLeast(safeArtSize)
+    val cropScale = (liveLocalHeight / safeArtSize).coerceAtLeast(1f)
+    val clipWidth = (safeArtSize / cropScale).coerceIn(1f, safeArtSize)
+    val clipLeft = (safeArtSize - clipWidth) * 0.5f
+    return PreviewArtworkMorphState(
+        liveLocalHeightPx = liveLocalHeight,
+        cropScale = cropScale,
+        clipLeftPx = clipLeft,
+        clipWidthPx = clipWidth,
+        isPortraitMorphing = cropScale > 1.0005f,
+    )
+}
+
+@Immutable
+private class AnalyticPreviewRoundedRectShape(
+    private val rect: Rect,
+    private val cornerRadiusPx: Float,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val w = rect.width.coerceAtLeast(1f)
+        val h = rect.height.coerceAtLeast(1f)
+        val r = cornerRadiusPx.coerceIn(0f, minOf(w, h) * 0.5f)
+        return if (r <= 0.5f) {
+            Outline.Rectangle(Rect(rect.left, rect.top, rect.left + w, rect.top + h))
+        } else {
+            Outline.Rounded(
+                RoundRect(
+                    left = rect.left,
+                    top = rect.top,
+                    right = rect.left + w,
+                    bottom = rect.top + h,
+                    cornerRadius = CornerRadius(r, r),
+                ),
+            )
+        }
+    }
+}
 
 private class HalfDpRoundedShapeCache {
     private val cache = HashMap<Int, RoundedCornerShape>(32)
@@ -162,12 +262,15 @@ internal fun ContextMenuAlbumPreviewCard(
         )
         return
     }
-    val startScale = remember(targetWidthDp, preview.sourceArtworkBoundsInRoot, density.density) {
+    val sourceBounds = preview.sourceArtworkBoundsInRoot?.takeIf { !it.isEmpty && it.width > 1f && it.height > 1f }
+    val sourceWidthPx = sourceBounds?.width ?: 0f
+    val sourceHeightPx = sourceBounds?.height ?: 0f
+    val hasHeroOverlay = preview.heroOverlayContent != null
+    val startScale = remember(targetWidthDp, sourceWidthPx, density.density) {
         val targetW = with(density) { targetWidthDp.toPx() }
         val insetPx = with(density) { AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp.toPx() }
         val localArtSize = (targetW - 2f * insetPx).coerceAtLeast(1f)
-        val srcW = preview.sourceArtworkBoundsInRoot?.takeIf { !it.isEmpty && it.width > 1f }?.width
-        if (srcW != null) (srcW / localArtSize).coerceIn(0.20f, 1.80f) else 1f
+        if (sourceWidthPx > 1f) (sourceWidthPx / localArtSize).coerceIn(0.20f, 1.80f) else 1f
     }
     val sourceRadiusCompensatedDp = remember(preview.sourceCornerRadiusDp, startScale, targetWidthDp) {
         val maxLocalRadiusDp = ((targetWidthDp.value - 2f * AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP) * 0.5f)
@@ -248,73 +351,199 @@ internal fun ContextMenuAlbumPreviewCard(
     ) {
         Box(
             modifier = Modifier
+                .zIndex(1f)
                 .padding(
                     start = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
                     top = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
                     end = AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp,
                 )
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .graphicsLayer {
-                    val handedOff = isArtworkHandedOff()
-                    val dissolve = chromeDissolveAlpha().coerceIn(0f, 1f)
-                    val p = previewProgress().coerceIn(0f, 1f)
-                    val radiusDp = lerp(sourceRadiusCompensatedDp, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP, p)
-                    shape = artworkShapeCache.get(radiusDp)
-                    clip = true
-                    alpha = if (handedOff) 0f else dissolve
-                }
-                .background(palette.artworkPlaceholder)
-                .drawWithCache {
-                    val strokePx = 0.5.dp.toPx()
-                    val halfStroke = strokePx * 0.5f
-                    val stroke = Stroke(width = strokePx)
-                    val insetTopLeft = Offset(halfStroke, halfStroke)
-                    val insetSize = Size(
-                        width = (size.width - strokePx).coerceAtLeast(0f),
-                        height = (size.height - strokePx).coerceAtLeast(0f),
-                    )
-                    onDrawWithContent {
-                        drawContent()
+                .aspectRatio(1f),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer {
+                        val handedOff = isArtworkHandedOff()
+                        val dissolve = chromeDissolveAlpha().coerceIn(0f, 1f)
                         val p = previewProgress().coerceIn(0f, 1f)
                         val radiusDp = lerp(sourceRadiusCompensatedDp, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP, p)
-                        val radiusPx = (radiusDp.dp.toPx() - halfStroke).coerceIn(0f, size.minDimension * 0.5f)
-                        drawRoundRect(
-                            color = palette.artworkBorder,
-                            topLeft = insetTopLeft,
-                            size = insetSize,
-                            cornerRadius = CornerRadius(radiusPx, radiusPx),
-                            style = stroke,
+                        val morph = computePreviewArtworkMorphState(
+                            localArtSizePx = size.width,
+                            sourceWidthPx = sourceWidthPx,
+                            sourceHeightPx = sourceHeightPx,
+                            flightProgress = p,
                         )
+                        if (morph.isPortraitMorphing) {
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                            scaleX = morph.cropScale
+                            scaleY = morph.cropScale
+                            val preScaleCornerPx = (radiusDp.dp.toPx() / morph.cropScale)
+                                .coerceIn(0f, minOf(morph.clipWidthPx, size.height) * 0.5f)
+                            shape = AnalyticPreviewRoundedRectShape(
+                                rect = Rect(
+                                    left = morph.clipLeftPx,
+                                    top = 0f,
+                                    right = morph.clipLeftPx + morph.clipWidthPx,
+                                    bottom = size.height,
+                                ),
+                                cornerRadiusPx = preScaleCornerPx,
+                            )
+                        } else {
+                            transformOrigin = TransformOrigin.Center
+                            scaleX = 1f
+                            scaleY = 1f
+                            shape = artworkShapeCache.get(radiusDp)
+                        }
+                        clip = true
+                        alpha = if (handedOff) 0f else dissolve
                     }
-                },
-            contentAlignment = Alignment.Center,
-        ) {
-            if (syncPainter == null) {
-                Image(
-                    painter = rememberVectorPainter(AmIcons.MusicNote),
-                    contentDescription = null,
-                    colorFilter = ColorFilter.tint(palette.labelTertiary),
-                    modifier = Modifier.size(36.dp),
-                )
-            } else {
-                Image(
-                    painter = syncPainter,
-                    contentDescription = preview.title,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+                    .background(palette.artworkPlaceholder)
+                    .drawWithCache {
+                        val baseStrokePx = 0.5.dp.toPx()
+                        val baseHalfStroke = baseStrokePx * 0.5f
+                        val baseStroke = Stroke(width = baseStrokePx)
+                        val baseInsetTopLeft = Offset(baseHalfStroke, baseHalfStroke)
+                        val baseInsetSize = Size(
+                            width = (size.width - baseStrokePx).coerceAtLeast(0f),
+                            height = (size.height - baseStrokePx).coerceAtLeast(0f),
+                        )
+                        onDrawWithContent {
+                            drawContent()
+                            val p = previewProgress().coerceIn(0f, 1f)
+                            val borderAlpha = if (hasHeroOverlay) computePreviewCardChromeAlpha(p) else 1f
+                            if (borderAlpha <= 0.004f) return@onDrawWithContent
+                            val morph = computePreviewArtworkMorphState(
+                                localArtSizePx = size.width,
+                                sourceWidthPx = sourceWidthPx,
+                                sourceHeightPx = sourceHeightPx,
+                                flightProgress = p,
+                            )
+                            val radiusDp = lerp(sourceRadiusCompensatedDp, AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP, p)
+                            if (morph.isPortraitMorphing) {
+                                val strokePx = baseStrokePx / morph.cropScale
+                                val halfStroke = strokePx * 0.5f
+                                val preScaleRadiusPx = (radiusDp.dp.toPx() / morph.cropScale - halfStroke)
+                                    .coerceIn(0f, minOf(morph.clipWidthPx, size.height) * 0.5f)
+                                drawRoundRect(
+                                    color = palette.artworkBorder,
+                                    topLeft = Offset(morph.clipLeftPx + halfStroke, halfStroke),
+                                    size = Size(
+                                        width = (morph.clipWidthPx - strokePx).coerceAtLeast(0f),
+                                        height = (size.height - strokePx).coerceAtLeast(0f),
+                                    ),
+                                    cornerRadius = CornerRadius(preScaleRadiusPx, preScaleRadiusPx),
+                                    style = Stroke(width = strokePx),
+                                    alpha = borderAlpha,
+                                )
+                            } else {
+                                val radiusPx = (radiusDp.dp.toPx() - baseHalfStroke)
+                                    .coerceIn(0f, size.minDimension * 0.5f)
+                                drawRoundRect(
+                                    color = palette.artworkBorder,
+                                    topLeft = baseInsetTopLeft,
+                                    size = baseInsetSize,
+                                    cornerRadius = CornerRadius(radiusPx, radiusPx),
+                                    style = baseStroke,
+                                    alpha = borderAlpha,
+                                )
+                            }
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                if (syncPainter == null) {
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.MusicNote),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(palette.labelTertiary),
+                        modifier = Modifier.size(36.dp),
+                    )
+                } else {
+                    Image(
+                        painter = syncPainter,
+                        contentDescription = preview.title,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
+
+                if (upgradeCoilRequest != null) {
+                    AsyncImage(
+                        model = upgradeCoilRequest,
+                        contentDescription = if (syncPainter == null) preview.title else null,
+                        contentScale = ContentScale.Crop,
+                        placeholder = syncPainter,
+                        error = syncPainter,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
 
-            if (upgradeCoilRequest != null) {
-                AsyncImage(
-                    model = upgradeCoilRequest,
-                    contentDescription = if (syncPainter == null) preview.title else null,
-                    contentScale = ContentScale.Crop,
-                    placeholder = syncPainter,
-                    error = syncPainter,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            preview.heroOverlayContent?.let { overlayContent ->
+                if (sourceWidthPx > 1f && sourceHeightPx > 1f) {
+                    val sourceWidthDp = with(density) { sourceWidthPx.toDp() }
+                    val sourceHeightDp = with(density) { sourceHeightPx.toDp() }
+                    val localArtSizePx = with(density) {
+                        (targetWidthDp.toPx() - 2f * AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP.dp.toPx())
+                            .coerceAtLeast(1f)
+                    }
+                    // Render hero overlay at exact resting source dimensions so font scale, padding,
+                    // ellipsis cutoff, bottom blur strip, and play button match the resting card 1:1
+                    // at flightProgress == 0 while fading smoothly out on open and back in on close.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .wrapContentSize(align = Alignment.TopStart, unbounded = true)
+                            .size(width = sourceWidthDp, height = sourceHeightDp)
+                            .graphicsLayer {
+                                val handedOff = isArtworkHandedOff()
+                                val dissolve = chromeDissolveAlpha().coerceIn(0f, 1f)
+                                val p = previewProgress().coerceIn(0f, 1f)
+                                val overlayAlpha = if (handedOff) {
+                                    0f
+                                } else {
+                                    computePreviewCardHeroOverlayAlpha(p) * dissolve
+                                }
+                                if (overlayAlpha <= 0.004f) {
+                                    alpha = 0f
+                                    clip = false
+                                    return@graphicsLayer
+                                }
+                                val morph = computePreviewArtworkMorphState(
+                                    localArtSizePx = localArtSizePx,
+                                    sourceWidthPx = sourceWidthPx,
+                                    sourceHeightPx = sourceHeightPx,
+                                    flightProgress = p,
+                                )
+                                val boxW = size.width.coerceAtLeast(1f)
+                                val boxH = size.height.coerceAtLeast(1f)
+                                val overlayScale = (localArtSizePx / boxW).coerceIn(0.05f, 4f)
+                                val clipH = (morph.liveLocalHeightPx / overlayScale).coerceIn(1f, boxH)
+                                val clipTop = (boxH - clipH).coerceAtLeast(0f)
+                                val radiusDp = lerp(
+                                    sourceRadiusCompensatedDp,
+                                    AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP,
+                                    p,
+                                )
+                                val preScaleCornerPx = (radiusDp.dp.toPx() / overlayScale)
+                                    .coerceIn(0f, minOf(boxW, clipH) * 0.5f)
+                                transformOrigin = TransformOrigin(0f, 1f)
+                                translationX = 0f
+                                translationY = morph.liveLocalHeightPx - boxH
+                                scaleX = overlayScale
+                                scaleY = overlayScale
+                                shape = AnalyticPreviewRoundedRectShape(
+                                    rect = Rect(left = 0f, top = clipTop, right = boxW, bottom = boxH),
+                                    cornerRadiusPx = preScaleCornerPx,
+                                )
+                                clip = true
+                                alpha = overlayAlpha
+                            },
+                    ) {
+                        overlayContent(syncPainter, previewProgress, chromeDissolveAlpha)
+                    }
+                }
             }
         }
 
@@ -322,7 +551,10 @@ internal fun ContextMenuAlbumPreviewCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    alpha = computePreviewCardFooterAlpha(previewProgress()) * chromeDissolveAlpha().coerceIn(0f, 1f)
+                    alpha = computePreviewCardFooterAlpha(
+                        flightProgress = previewProgress(),
+                        hasHeroOverlay = hasHeroOverlay,
+                    ) * chromeDissolveAlpha().coerceIn(0f, 1f)
                 }
                 .padding(start = 12.dp, top = 8.dp, end = 12.dp, bottom = 12.dp),
         ) {
