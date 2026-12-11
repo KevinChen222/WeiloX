@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.source.AudioQualityTier
 
 /**
  * Immutable UI-facing playback state emitted by [PlaybackController.playbackState].
@@ -48,6 +49,7 @@ data class PlaybackUiState(
     val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
     val activeDeviceCategory: AudioDeviceCategory? = null,
     val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
+    val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
 ) {
     val hasQueue: Boolean
         get() = queueSnapshot.items.isNotEmpty()

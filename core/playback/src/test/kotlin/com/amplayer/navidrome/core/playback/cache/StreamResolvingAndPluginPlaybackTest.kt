@@ -701,6 +701,86 @@ class StreamResolvingAndPluginPlaybackTest {
         }
     }
 
+    @Test
+    fun streamResolving_capturesTelemetryPerQualityTierAndForwardsCacheInvalidationToResolver() = runBlocking {
+        val invalidated = mutableListOf<Pair<ServerId, String>>()
+        val composite = newCompositeFactory(
+            resolver = object : StreamUrlResolver {
+                override suspend fun resolveStream(
+                    song: Song,
+                    qualityTier: AudioQualityTier,
+                    forceRefresh: Boolean,
+                ): ResolvedStreamMedia = when (qualityTier) {
+                    AudioQualityTier.HI_RES -> ResolvedStreamMedia(
+                        uri = "https://cdn.example.test/hires.flac",
+                        actualQuality = AudioQualityTier.HI_RES,
+                        mimeType = "audio/flac",
+                        bitrateBps = 2_822_400,
+                        sampleRateHz = 96_000,
+                        bitDepth = 24,
+                    )
+                    else -> ResolvedStreamMedia(
+                        uri = "https://cdn.example.test/std.mp3",
+                        actualQuality = AudioQualityTier.STANDARD,
+                        mimeType = "audio/mpeg",
+                        bitrateBps = 128_000,
+                        sampleRateHz = 44_100,
+                        bitDepth = null,
+                    )
+                }
+
+                override fun invalidateCachedStream(serverId: ServerId, songId: String) {
+                    invalidated += serverId to songId
+                }
+            },
+        )
+
+        val hiResReq = PlaybackStreamRequest(pluginServerId, "trk-tel", qualityTier = AudioQualityTier.HI_RES)
+        val stdReq = PlaybackStreamRequest(pluginServerId, "trk-tel", qualityTier = AudioQualityTier.STANDARD)
+
+        composite.resolvePluginStream(hiResReq)
+        composite.resolvePluginStream(stdReq)
+
+        val hiResTelemetry = composite.peekResolvedStreamTelemetry(hiResReq)
+        assertEquals(AudioQualityTier.HI_RES, hiResTelemetry?.actualQuality)
+        assertEquals("audio/flac", hiResTelemetry?.mimeType)
+        assertEquals(2_822_400, hiResTelemetry?.bitrateBps)
+        assertEquals(96_000, hiResTelemetry?.sampleRateHz)
+        assertEquals(24, hiResTelemetry?.bitDepth)
+
+        val stdTelemetry = composite.peekResolvedStreamTelemetry(stdReq)
+        assertEquals(AudioQualityTier.STANDARD, stdTelemetry?.actualQuality)
+        assertEquals("audio/mpeg", stdTelemetry?.mimeType)
+        assertEquals(128_000, stdTelemetry?.bitrateBps)
+        assertNull(stdTelemetry?.bitDepth)
+
+        // Bulk invalidation clears telemetry and forwards to StreamUrlResolver.
+        composite.invalidateCachedStreams(pluginServerId)
+        assertNull(composite.peekResolvedStreamTelemetry(hiResReq))
+        assertNull(composite.peekResolvedStreamTelemetry(stdReq))
+        assertTrue((pluginServerId to "trk-tel") in invalidated)
+
+        // Unified routing marks plugin streams as direct source (not Subsonic-transcoded) even on DataSaver profile.
+        val unified = UnifiedAudioDataSourceFactory(
+            simpleCache = FakePrefixCache(),
+            remoteUpstreamFactory = composite,
+            offlineFileLookup = { _, _ -> null },
+            isOfflineMode = { false },
+            isStreamCacheEnabled = { false },
+        )
+        val pluginOnDataSaver = PlaybackStreamRequest(
+            serverId = pluginServerId,
+            songId = "trk-tel",
+            transcodeProfile = TranscodeProfile.DataSaver,
+            qualityTier = AudioQualityTier.HI_RES,
+        )
+        assertEquals(
+            true,
+            unified.resolvePlan(PlaybackStreamUri.encode(pluginOnDataSaver)).isSourceOriginal,
+        )
+        composite.close()
+    }
+
     // --- Helpers ---
 
     private fun newCompositeFactory(

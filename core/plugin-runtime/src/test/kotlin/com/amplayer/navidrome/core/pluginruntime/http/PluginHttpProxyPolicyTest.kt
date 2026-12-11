@@ -164,4 +164,85 @@ class PluginHttpProxyPolicyTest {
         assertEquals(200, proxy.execute(PluginHttpRequest(pluginId = "p_ignore", url = server.url("/ok").toString())).status)
         assertTrue(recordedDelays.isEmpty())
     }
+
+    @Test
+    fun `honors sendCookies false, empty Cookie header, and replace-cookie without jar contamination`() = runBlocking {
+        val observedCookies = Collections.synchronizedList(mutableListOf<String?>())
+        val observedReplaceHeader = Collections.synchronizedList(mutableListOf<String?>())
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                observedCookies.add(request.getHeader("Cookie"))
+                observedReplaceHeader.add(request.getHeader("X-WeiloX-Replace-Cookie"))
+                return MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Set-Cookie", "AUTH_TOKEN=overwritten_anon; Path=/")
+                    .setBody("ok")
+            }
+        }
+        server.start()
+
+        val store = PluginEncryptedFileStore(tempDir, AesGcmJvmPluginSecretCipher())
+        val cookieRegistry = PluginCookieJarRegistry(store)
+        cookieRegistry.cookieJarFor("p_anon").importCookies(
+            cookiesByDomain = mapOf(server.hostName to mapOf("AUTH_TOKEN" to "existing_user_session")),
+        )
+        val proxy = OkHttpPluginHttpProxy(cookieRegistry)
+        val url = server.url("/qr/poll").toString()
+
+        // 1. Default request sends persisted CookieJar cookie.
+        proxy.execute(PluginHttpRequest(pluginId = "p_anon", requestId = "c1", url = url))
+        assertEquals("AUTH_TOKEN=existing_user_session", observedCookies[0])
+
+        // Re-seed clean session after normal response overwrote jar.
+        cookieRegistry.cookieJarFor("p_anon").importCookies(
+            cookiesByDomain = mapOf(server.hostName to mapOf("AUTH_TOKEN" to "existing_user_session")),
+            clearBeforeImport = true,
+        )
+
+        // 2. sendCookies = false sends ZERO Cookie header AND preserves existing jar cookies.
+        val anonResp = proxy.execute(
+            PluginHttpRequest(pluginId = "p_anon", requestId = "c2", url = url, sendCookies = false),
+        )
+        assertEquals(200, anonResp.status)
+        assertEquals(null, observedCookies[1])
+        assertTrue(anonResp.multiHeaders["set-cookie"]?.any { it.contains("overwritten_anon") } == true)
+        assertEquals("existing_user_session", cookieRegistry.cookieJarFor("p_anon").snapshotCookieMap()["AUTH_TOKEN"])
+
+        // 3. Explicit empty Cookie: "" suppresses jar cookies even when sendCookies defaults to true.
+        proxy.execute(
+            PluginHttpRequest(
+                pluginId = "p_anon",
+                requestId = "c3",
+                url = url,
+                headers = mapOf("Cookie" to ""),
+            ),
+        )
+        assertEquals(null, observedCookies[2])
+        assertEquals("existing_user_session", cookieRegistry.cookieJarFor("p_anon").snapshotCookieMap()["AUTH_TOKEN"])
+
+        // 4. sendCookies = false with explicit Cookie sends ONLY explicit cookie (never merges jar).
+        proxy.execute(
+            PluginHttpRequest(
+                pluginId = "p_anon",
+                requestId = "c4",
+                url = url,
+                headers = mapOf("Cookie" to "os=pc"),
+                sendCookies = false,
+            ),
+        )
+        assertEquals("os=pc", observedCookies[3])
+
+        // 5. X-WeiloX-Replace-Cookie: true sends ONLY explicit cookie and strips directive header from wire.
+        proxy.execute(
+            PluginHttpRequest(
+                pluginId = "p_anon",
+                requestId = "c5",
+                url = url,
+                headers = mapOf("Cookie" to "TEMP=1", "X-WeiloX-Replace-Cookie" to "true"),
+                sendCookies = true,
+            ),
+        )
+        assertEquals("TEMP=1", observedCookies[4])
+        assertEquals(null, observedReplaceHeader[4])
+    }
 }

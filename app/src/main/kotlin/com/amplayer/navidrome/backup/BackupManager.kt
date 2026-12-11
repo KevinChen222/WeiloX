@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.subsonic.DuplicateServerUrlsException
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
@@ -60,6 +61,7 @@ data class AmPlayerBackupPayload(
     val glassTierName: String = "BALANCED_HAZE",
     val wifiProfileKey: String = "raw:0",
     val cellularProfileKey: String = "opus:160",
+    val streamingQualityCeilingKey: String? = null,
     val replayGainModeName: String = "AUTO",
     val replayGainPreAmpDb: Double = 0.0,
     val crossfadeDurationSec: Int = 0,
@@ -191,6 +193,7 @@ object BackupManager {
     )
     private val preferenceKeys = setOf(
         "themeModeName", "glassTierName", "wifiProfileKey", "cellularProfileKey",
+        "streamingQualityCeilingKey",
         "replayGainModeName", "replayGainPreAmpDb", "crossfadeDurationSec",
         "lyricsShowTranslation", "lyricsShowRomanization", "lyricsEnableLrcLib", "lyricsEnableAmllTtmlDb",
         "otherCacheLimitMb", "cacheRefreshPresetName", "imageCacheLimitMb",
@@ -301,6 +304,7 @@ object BackupManager {
 
         val baseV2 = v3Payload.copy(
             schemaVersion = AmPlayerBackupPayload.V2_SCHEMA_VERSION,
+            streamingQualityCeilingKey = null,
             otherCacheLimitMb = null,
             cacheRefreshPresetName = null,
             imageCacheLimitMb = null,
@@ -327,6 +331,14 @@ object BackupManager {
         val themeMode = decodeBackupThemeMode(payload.themeModeName)
         val wifiProfile = parseBackupTranscodeProfile(payload.wifiProfileKey)
         val cellularProfile = parseBackupTranscodeProfile(payload.cellularProfileKey)
+        val streamingQualityCeiling = payload.streamingQualityCeilingKey
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { raw ->
+                requireNotNull(AudioQualityTier.fromWireKey(raw)) {
+                    "Unsupported backup streamingQualityCeilingKey"
+                }
+            }
         val replayGainMode = decodeBackupReplayGainMode(payload.replayGainModeName)
         require(
             payload.replayGainPreAmpDb.isFinite() &&
@@ -355,6 +367,7 @@ object BackupManager {
             glassTierName = payload.glassTierName,
             wifiProfile = wifiProfile,
             cellularProfile = cellularProfile,
+            streamingQualityCeiling = streamingQualityCeiling,
             replayGainMode = replayGainMode,
             replayGainPreAmpDb = payload.replayGainPreAmpDb,
             crossfadeDurationSec = payload.crossfadeDurationSec,
@@ -874,6 +887,7 @@ internal data class ValidatedBackupRestorePlan(
     val glassTierName: String,
     val wifiProfile: TranscodeProfile,
     val cellularProfile: TranscodeProfile,
+    val streamingQualityCeiling: AudioQualityTier? = null,
     val replayGainMode: ReplayGainMode,
     val replayGainPreAmpDb: Double,
     val crossfadeDurationSec: Int,

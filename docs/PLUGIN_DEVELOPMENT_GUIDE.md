@@ -57,7 +57,10 @@ flowchart LR
   - 仅放行 `http://` 与 `https://` 协议，阻断 `file://`、`content://` 等非 HTTP Scheme。
   - 单次请求超时钳位在 **`500 ms – 15,000 ms`**（默认 `10,000 ms`，OkHttp 总 `callTimeout` 额外加 `2,000 ms`）；单次响应体上限 **`8 MiB`**。
   - `Content-Length`、`Host`、`Accept-Encoding` 由 OkHttp 自动安全托管（自动处理 gzip 解压）；未指定 `User-Agent` 时注入标准移动浏览器 UA。
-  - **Cookie 自动合并与持久化**：每个插件独享独立的 RFC-6265 加密 `CookieJar`；服务端返回的 `Set-Cookie` 自动落盘，同时在响应 `headers['set-cookie']` 以数组返回。若脚本显式传入 `Cookie` 请求头，宿主会将其与持久化 `CookieJar` 合并，且**显式请求头同名字段优先**。
+  - **Cookie 自动合并、匿名隔离与域卫生**：每个插件独享独立的 RFC-6265 加密 `CookieJar`；服务端返回的 `Set-Cookie` 自动落盘，同时在响应 `headers['set-cookie']` 以数组返回。
+  - **常规请求**：若脚本显式传入非空 `Cookie` 请求头，宿主默认将其与持久化 `CookieJar` 合并（**显式请求头同名字段优先**）；若同时传入 `X-WeiloX-Replace-Cookie: "true"`（发出前由宿主剥离）或设置 `withCredentials: false`，则仅发送显式 `Cookie` 头而不合并旧 Cookie。
+  - **匿名请求隔离（如扫码接口）**：在 `axios` 或 `lx.request` 中设置 `withCredentials: false` 或显式传空 `headers: { Cookie: "" }` 时，宿主置 `sendCookies = false`，**不附带任何 `CookieJar` 中的历史 Cookie**，且默认不将响应 `Set-Cookie` 自动写入 `CookieJar`（可用 `saveResponseCookies: true` 显式开启），避免过期凭据污染匿名接口。
+  - **去重与父域收敛**：`PluginEncryptedCookieJar` 在出站时按 Cookie 名称去重（优先级：`hostOnly` > 更长域名 > 更长路径 > 最新写入时间），导入时自动折叠被父域覆盖的冗余子域记录，杜绝重复发送同名 Cookie。
 - **媒体流与封面独立连接池（`@PluginOkHttpClient`）**：
   - 播放音频流、离线下载与加载封面图均走独立 `@PluginOkHttpClient`（系统标准 TLS，超时 15s / 25s / 30s，原样透传插件返回的 `Referer`、`User-Agent`、`Cookie` 等自定义头）。
 
@@ -106,29 +109,34 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 
 | 实体 | 必填字段 | 常用可选字段与映射规则 |
 | :--- | :--- | :--- |
-| **曲目 (`MusicItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`album`、`albumId`、`artwork \| coverImg \| picUrl`、`duration`（**数值 `> 36000` 视为毫秒，否则视为秒并乘以 `1000`**）、`trackNumber`、`year` |
-| **专辑 (`AlbumItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`artwork \| coverImg \| picUrl`、`date`（取前 4 位年份）或 `year`、`worksNum \| songCount` |
+| **曲目 (`MusicItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`artists`（可选数组 `[{ id, name }]`，用于驱动多艺人「前往艺人」选择器）、`album`、`albumId`、`artwork \| coverImg \| picUrl`、`duration`（**数值 `> 36000` 视为毫秒，否则视为秒并乘以 `1000`**）、`trackNumber`、`year`、`qualities \| qualitys`（可选支持音质列表或映射，供宿主零网络提示可用音质） |
+| **专辑 (`AlbumItem`)** | `id`, `title \| name` | `artist \| singer`、`artistId`、`artists`（可选数组 `[{ id, name }]`）、`artwork \| coverImg \| picUrl`、`date`（取前 4 位年份）或 `year`、`worksNum \| songCount` |
 | **艺人 (`ArtistItem`)** | `id`, `name \| title` | `avatar \| artwork \| picUrl`、`worksNum \| albumCount` |
-| **歌单 / 榜单 (`SheetItem`)** | `id`, `title \| name` | `coverImg \| artwork \| picUrl`、`description`、`artist \| createUserName`（创建者）、`worksNum \| songCount` |
+| **歌单 / 榜单 (`SheetItem`)** | `id`, `title \| name` | `coverImg \| artwork \| picUrl`、`description \| copywriter`、`artist \| createUserName`（创建者）、`worksNum \| songCount`、`isPrivate`（可选布尔，用于自建歌单可见性） |
 
-### 2.3 完整方法契约清单
+### 2.3 基础方法契约清单
 
-以下 14 个方法（含 2 个认证方法）均会在导入检查期自动识别并派生 `SourceCapabilities`：
+导入检查（`INSPECT_PLUGIN`）会自动扫描多达 **31 个**导出方法（以下 14 个基础目录/取流/歌词/认证方法，加上第 2.5、2.6 节的 17 个账号资料库、官方每日推荐、双向写入与音质查询可选钩子）并派生 `SourceCapabilities`。宿主在 `registry.json` 升级至 v2 时会对已安装插件静默重检能力，**无需用户重新导入，且 100% 保留已加密凭据**。
 
 #### 1) `search(query, page, type)`
 - **参数**：`query: string`、`page: number`（从 `1` 开始）、`type: "music" | "album" | "artist" | "sheet"`。
 - **返回**：`{ isEnd: boolean, data: Array<Item> }`。
 
-#### 2) `getMediaSource(musicItem, quality)`
-- **参数**：`musicItem`（含 `sourcePayloadJson` 全部私有字段），`quality` 为宿主音质档位映射后的 MusicFree 键：
+#### 2) `getMediaSource(musicItem, quality, options)`
+- **参数**：
+  - `musicItem`：含 `sourcePayloadJson` 全部私有字段的曲目对象。
+  - `quality`：兼容传统 MusicFree 协议的 4 档字符串键（`"low"` / `"standard"` / `"high"` / `"super"`）。
+  - `options`（第 3 参数，可选）：WeiloX 扩展对象 **`{ qualityTier, maxTier }`**，传入宿主 5 档标准键（`"low"` / `"standard"` / `"high"` / `"lossless"` / `"hires"`）。
+    - **为什么需要第 3 参数**：传统 MusicFree 仅将无损与 Hi-Res 都映射为 `"super"`；WeiloX 保留第 2 参数为 `"super"` 以 **100% 向后兼容存量脚本**，同时通过 `options.qualityTier` / `options.maxTier` 精准区分 `"hires"` 与 `"lossless"`。推荐写法：`const tier = (options && (options.qualityTier || options.maxTier)) || quality;`。
+    - **音质上限语义（Ceiling）与实时切换**：插件音源由设置页与正在播放页「信号路径」顶置液态玻璃菜单双向同步的 **`流媒体 / 插件音质上限`**（`PlaybackSettings.streamingQualityCeiling`，默认 `HI_RES`）驱动。插件应将该档位视为**最高上限**，若目标曲目无该档资源则自动向下回落（如 `hires → lossless → high → standard`）。用户在信号路径或设置中切换上限时，宿主会自动失效该曲短时效流缓存并在当前播放位置无缝重准备起播。
 
-| WeiloX 逻辑档位 (`AudioQualityTier`) | 对应播放设置（`TranscodeProfile`） | 传入 `getMediaSource` 的 `quality` | 对应 LX `type` 键 |
-| :--- | :--- | :--- | :--- |
-| `LOW` (`low`) | 限码率 `< 128 kbps` | `"low"` | `"128k"` |
-| `STANDARD` (`standard`) | 限码率 `128–255 kbps` | `"standard"` | `"128k"` |
-| `HIGH` (`high`) | 限码率 `≥ 256 kbps`（默认） | `"high"` | `"320k"` |
-| `LOSSLESS` (`lossless`) | 原始流 / 无损不限码率 | `"super"` | `"flac"` |
-| `HI_RES` (`hires`) | Hi-Res 请求 | `"super"` | `"flac24bit"` |
+| WeiloX 逻辑档位 (`AudioQualityTier`) | 音质上限展示文案 | 第 2 参 `quality`（MusicFree 兼容） | 第 3 参 `options.qualityTier` / `maxTier` | 对应 LX `type` 键 |
+| :--- | :--- | :--- | :--- | :--- |
+| `HI_RES` | `高解析度无损 · Hi-Res`（默认） | `"super"` | `"hires"` | `"flac24bit"` |
+| `LOSSLESS` | `无损 · FLAC` | `"super"` | `"lossless"` | `"flac"` |
+| `HIGH` | `极高 · 320k` | `"high"` | `"high"` | `"320k"` |
+| `STANDARD` | `标准 · 128k` | `"standard"` | `"standard"` | `"128k"` |
+| `LOW` | `流畅 · 省流` | `"low"` | `"low"` | `"128k"` |
 
 - **返回**：
   ```js
@@ -140,10 +148,14 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
     },
     isPreview: false,           // 可选；为 true 时强制 NO_STORE 绕过磁盘流缓存
     expiresInSec: 600,          // 可选（别名 expires）；流链接有效秒数，默认 600s
-    quality: "super",           // 可选；实际下发音质键（low/standard/high/super/lossless/hires/128k/320k/flac/flac24bit）
-    mimeType: "audio/flac"      // 可选（别名 contentType）
+    quality: "hires",           // 可选；实际下发音质键（low/standard/high/super/lossless/hires/128k/320k/flac/flac24bit）
+    mimeType: "audio/flac",     // 可选（别名 contentType）
+    bitrateBps: 2450000,        // 可选（别名 bitrate / br，或 bitrateKbps 自动乘 1000）；正整数，单位 bps
+    sampleRateHz: 96000,        // 可选（别名 sampleRate / sr）；正整数，单位 Hz
+    bitDepth: 24                // 可选（别名 bitsPerSample）；正整数，位深
   }
   ```
+  - **可选音频遥测字段**：若接口已返回码率、采样率或位深（`bitrateBps` / `sampleRateHz` / `bitDepth`），WeiloX 会将其并入信号路径第 1 阶段遥测（`PlaybackAudioTelemetry`），在 Media3 完成深探前即可展示精准的音源规格与实际下发档位。
 - **短时效缓存与 HTTP 403/410 自动刷新**：
   - 原始流链接**永不写入 Room 数据库或持久化队列**，Media3 仅持有逻辑 URI `amplayer://stream?serverId=plugin:...&songId=...&qualityTier=...`，起播时才惰性调用解析。
   - `StreamResolvingDataSourceFactory` 将内存短时效缓存上限钳位至 **15 分钟**，并预留 **10 秒提前过期安全窗**；若 `cacheControl: "no-store"` 或 `isPreview: true`，则全程绕过 `SimpleCache` 磁盘缓存。
@@ -177,11 +189,80 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 
 ### 2.4 宿主原生界面映射方式
 
-插件无需编写任何 UI 代码，WeiloX 会将标准数据模型直接映射至现有界面并保持 120Hz 动效与零 Room 曲库污染：
+插件无需编写任何 UI 代码，WeiloX 会将标准数据模型直接映射至现有界面并保持 120Hz 动效与**零 Room 曲库污染**：
 
-- **主页（Listen Now）**：`loadHomeFeed()` 自动把 `getRecommendSheetsByTag` 的前 6 项（若为空则取 `getTopLists()[0]` 前 6 项）映射为顶部大图精选卡片（Hero Cards），随后依次渲染「推荐歌单」横向货架（最多 20 项）及各排行榜分组货架（每组最多 20 项）。
+- **主页（Listen Now）**：`loadHomeFeed()` 在已登录且支持 `getDailyRecommendPlaylists` 时，优先把最多 6 个官方每日推荐歌单置入顶部大图精选卡片（`eyebrow = "每日推荐"`）并添加「每日推荐歌单」货架（`id = "plugin_daily_playlists"`）；随后依次补齐去重后的 `getRecommendSheetsByTag`（「推荐歌单」，每组最多 20 项）与 `getTopLists` 各排行榜分组货架。若未登录或遇 `AUTH_REQUIRED`，自动平滑回退至公开推荐与榜单。
 - **搜索页（Search）**：全程使用纯内存分页状态（`PluginSearchUiState`），按 `supportedSearchType` 呈现「单曲 / 专辑 / 艺人 / 歌单」切换胶囊，滚动到底部自动加载下一页并按 `id` 去重。
 - **详情页（Album / Playlist / Artist）**：实时拉取并复用原生沉浸式详情页、共享封面缩放转场与液态玻璃长按菜单；仅在实际播放、收藏或离线下载时写入轻量按需曲目存根（含 `sourcePayloadJson`），不执行全量曲库同步。
+
+### 2.5 账号资料库与官方每日推荐契约（可选）
+
+若上游服务提供登录后的个人资料库与官方每日推荐，插件只需按需导出以下可选方法即可原生接管 WeiloX 的主页首卡（Slot 0）与资料库全部视图。所有账号数据均驻留在会话级纯内存状态（`PluginLibraryState`）中，**绝不写入 Room 目录表**；切换音源时自动清空，账号登录/退出或刷新凭据（`PluginManager.authRevision` 递增）时自动刷新。
+
+| 方法签名 | 参数 | 返回格式与兼容别名 | 派生能力标志 (`SourceCapabilities`) |
+| :--- | :--- | :--- | :--- |
+| `getUserPlaylists(page)` | `page: number`（1 起） | **推荐分组格式**：`{ isEnd?, likedPlaylist?: SheetItem, created?: SheetItem[], subscribed?: SheetItem[] }`（兼容 `liked` 别名）<br/>**也兼容扁平格式**：`SheetItem[]` 或 `{ isEnd?, data: SheetItem[] }`，单项可带 `isLiked: true` / `group: "liked" \| "liked_songs"`、`subscribed \| isSubscribed: true` / `isCreated: false` / `group: "subscribed"` | `supportsUserPlaylists` |
+| `getUserLikedSongs(page)` | `page: number`（1 起） | `{ isEnd?, data \| musicList \| items: MusicItem[] }` 或 `MusicItem[]`（映射后自动标记 `isStarred = true`） | `supportsUserLikedSongs` |
+| `getUserLikedSongIds()` | 无 | `string[]` 或 `{ ids \| data: string[] }`（轻量 ID 集合，用于全应用歌曲行与播放页即时红心叠加） | `supportsUserLikedSongs` |
+| `getUserSavedAlbums(page)` | `page: number`（1 起） | `{ isEnd?, data \| musicList \| items: AlbumItem[] }` 或 `AlbumItem[]` | `supportsUserSavedAlbums` |
+| `getUserFollowedArtists(page)` | `page: number`（1 起） | `{ isEnd?, data \| musicList \| items: ArtistItem[] }` 或 `ArtistItem[]` | `supportsUserFollowedArtists` |
+| `getUserRecentSongs(limit)` | `limit: number`（宿主钳位 `1..500`） | `MusicItem[]` 或 `{ data \| list \| songs: MusicItem[] }` | `supportsUserRecentSongs` |
+| `getDailyRecommendSongs()` | 无 | `MusicItem[]` 或 `{ title?, subtitle?, dateLabel?, reasonBySongId?: Record<string, string>, data \| songs \| musicList: MusicItem[] }`；每首 `MusicItem` 亦可附带 `recommendReason`（或 `reason`） | `supportsDailyRecommendSongs` |
+| `getDailyRecommendPlaylists()` | 无 | `SheetItem[]` 或 `{ data \| playlists: SheetItem[] }` | `supportsDailyRecommendPlaylists` |
+| `getPersonalFm()` | 无 | `MusicItem[]` 或 `{ data \| songs: MusicItem[] }` | `supportsPersonalFm` |
+
+#### WeiloX 原生界面 1:1 复用规则
+
+- **主页 Slot 0 官方每日推荐**：当 `supportsDailyRecommendSongs` 为真且用户已登录时，主页首位自动挂载原生 `DailyRecommendationsHeroCard`；点击直接复用 `DailyRecommendationsScreen`（展示曲目列表、全部播放/随机播放、上下文菜单与逐曲 `reasonBySongId` / `recommendReason` 推荐理由），完全不依赖本地 Room `DailyRecommendationStore`。未登录或不支持时自动隐藏。
+- **主页「最近播放」与「每日推荐歌单」**：非空 `getUserRecentSongs` 会自动填充原生「最近播放」横向轮播；`getDailyRecommendPlaylists` 自动前置到主页 Hero 与「每日推荐歌单」货架。
+- **资料库根页（Library Root）**：在插件源下自动隐藏仅属于 Subsonic/本地的「流派」与「音乐文件夹」，按真实账号数量展示「播放列表 / 专辑 / 艺人 / 单曲 / 收藏 / 已下载」；底部双列网格直接复用 `LibraryGridAlbumCard` 展示「收藏专辑」。若插件支持登录但当前为游客态，仅渲染一张紧凑 Mochi 登录提示卡，一键唤起 `PluginAuthSheet`。
+- **资料库各子页与分页**：
+  - **播放列表**：原生分为 3 段——置顶 `我喜欢的音乐`（当 `likedPlaylist` 存在）、**`自建歌单`**（当 `supportsPlaylistEditTracks` 为真时自动标记 `isReadOnly = false`，并在 `getMusicSheetInfo` 刷新时保留可编辑状态；`supportsPlaylistCreate` 为真时显示顶栏 `+` 新建按钮）与 **`收藏歌单`**。
+  - **专辑 / 艺人 / 单曲 / 收藏**：分别复用原生 2 列专辑网格、圆形头像 + A–Z 索引条艺人列表、带播放/随机键的喜欢单曲页与三段「收藏」页，均支持滚动触底自动翻页。
+
+### 2.6 双向收藏、歌单编辑可选钩子与标准错误码
+
+插件可按上游接口能力按需实现以下写入与音质查询钩子；WeiloX 严格按对应 `SourceCapabilities` 门控菜单项与交互入口，并对乐观更新失败自动回滚且弹出提示。
+
+| 方法签名 | 参数 | 返回格式与判定规则 | 派生能力标志 |
+| :--- | :--- | :--- | :--- |
+| `setSongLiked(musicItem, liked)` | `(MusicItem, boolean)` | `boolean` 或 `{ ok?: boolean, liked?: boolean, message?: string }`；`ok === false` 视为失败并回滚红心 | `supportsSongLikeMutation` |
+| `checkCollectionSaved(type, item)` | `("sheet" \| "album" \| "artist", { id })` | `boolean` 或 `{ saved \| isSub \| followed \| subscribed: boolean }`；打开专辑/艺人/歌单详情页时按需校验收藏状态 | 配合 `setCollectionSaved` 使用 |
+| `setCollectionSaved(type, item, saved)` | `("sheet" \| "album" \| "artist", { id }, boolean)` | `boolean` 或 `{ ok?: boolean, saved?: boolean, message?: string }`；对应详情页收藏/关注/订阅开关及长按取消收藏 | `supportsCollectionSaveMutation` |
+| `createPlaylist(options)` | `{ title: string, description?: string, isPrivate: boolean }` | `SheetItem` 或 `{ ok?: boolean, playlist \| sheetItem: SheetItem, message?: string }` | `supportsPlaylistCreate` |
+| `deletePlaylist(sheetItem)` | `SheetItem`（含 `sourcePayloadJson`） | `boolean` 或 `{ ok?: boolean, message?: string }`；返回 `false` 或 `ok === false` 视为失败 | `supportsPlaylistDelete` |
+| `addSongsToPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }`；对应「添加到歌单」在线歌单写入 | `supportsPlaylistEditTracks` |
+| `removeSongsFromPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }`；对应自建歌单详情页左滑移除与菜单移除 | `supportsPlaylistEditTracks` |
+| `getAvailableQualities(musicItem)` | `MusicItem` | `string[]`（如 `["hires","lossless","high","standard"]`）、`{ qualities \| data: string[] }` 或键值对象 `{ hires: {...}, lossless: {...} }`；未导出或返回空时，宿主自动零网络读取 `musicItem.qualities` / `musicItem.qualitys` | `supportsQualityCatalog` |
+
+#### 标准结构化错误码（`PluginErrorCode`）
+
+在任何插件方法中遇到登录过期、未登录、限流或资源不可用等场景时，推荐抛出带 `code` 字符串属性的 `Error` 或普通对象，宿主沙箱会将其结构化映射为 `PluginSourceException(code, message)`，便于 UI 展示精准提示（如一键唤起重新登录）而非原始堆栈文本：
+
+```js
+function createPluginError(code, message) {
+  const err = new Error(message || code);
+  err.code = code;
+  return err;
+}
+
+// 示例：上游返回未登录或会话过期
+if (data.code === 401) {
+  throw createPluginError("AUTH_EXPIRED", "登录态已过期，请重新登录");
+}
+```
+
+| 标准 `code`（大小写不敏感，`-` 自动归一化为 `_`） | 语义说明与宿主建议用法 |
+| :--- | :--- |
+| `"AUTH_REQUIRED"` | 接口需要登录但当前无账号会话（例如未登录调用日推或用户资料库） |
+| `"AUTH_EXPIRED"` | 既有 Cookie / Token 已失效，需提示用户重新登录并刷新会话 |
+| `"RATE_LIMITED"` | 触发上游风控或频控（HTTP 429 / 业务限流码） |
+| `"UNAVAILABLE"` | 目标资源版权下架、地区不可用或需要更高权限 |
+| `"UNSUPPORTED"` | 该插件或账号类型不支持当前操作 |
+| `"NETWORK"` | 上游网络不可达或连接异常 |
+| `"TIMEOUT"` | 上游接口响应超时 |
+| `"INVALID_RESPONSE"` | 上游返回了非预期结构、空数据或解包失败 |
+| `"SCRIPT_ERROR"` | 插件脚本内部逻辑异常 |
 
 ---
 
@@ -209,7 +290,7 @@ userVariables: [
 webAuth: {
   loginUrl: "https://auth.example.com/login",
   userAgent: "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
-  cookieDomains: ["example.com", "api.example.com"],
+  cookieDomains: ["example.com"], // 推荐仅填写单一公共父域，避免与子域重复写入导致 Cookie 冲突
   requiredCookies: ["session_id"],
   captureCookies: ["session_id", "csrf_token"],
   targetCookieVariable: "cookie",
@@ -238,39 +319,65 @@ qrAuth: {
   hint: "请使用示例客户端扫描二维码并确认授权",
 
   async createQr() {
-    // 返回 { key, qrUrl, expiresInSec? }
+    // 强烈建议：扫码创建接口务必设置 withCredentials: false 与显式 Cookie: ""，防止旧 Cookie 污染匿名扫码会话
+    const { data } = await axios.post(
+      "https://api.example.com/v1/auth/qr/create",
+      null,
+      { withCredentials: false, saveResponseCookies: false, headers: { Cookie: "" } }
+    );
     return {
-      key: "qr_session_key_123",
-      qrUrl: "https://auth.example.com/qr?key=qr_session_key_123",
-      expiresInSec: 180 // 可选；提供后 UI 自动展示倒计时进度环
+      key: String(data.key),
+      qrUrl: String(data.qrUrl),
+      expiresInSec: Number(data.expiresInSec || 180) // 可选；提供后 UI 自动展示倒计时进度环
     };
   },
 
   async pollQr(key) {
-    // 返回状态机结果对象
+    // 轮询同样保持匿名，并从 resp.headers["set-cookie"] 或响应体提取新凭据
+    const resp = await axios.get("https://api.example.com/v1/auth/qr/poll", {
+      params: { key: key },
+      withCredentials: false,
+      saveResponseCookies: false,
+      headers: { Cookie: "" }
+    });
+    const data = resp.data || {};
+    if (data.state === "scanned") {
+      return {
+        status: "SCANNED",
+        message: "请在客户端确认授权",
+        // 可选：SCANNED 状态亦可附带扫码账号昵称/头像（支持 account 对象或顶层 nickname/avatarUrl）
+        account: data.user ? { nickname: data.user.nickname, avatarUrl: data.user.avatarUrl } : undefined
+      };
+    }
     return {
       status: "AUTHORIZED", // "WAITING" | "SCANNED" | "EXPIRED" | "AUTHORIZED" | "ERROR"
       message: "登录成功",
       account: { id: "u_1001", nickname: "Demo User", avatarUrl: "https://cdn.example.com/avatar.png", vipLabel: "PRO" },
       cookies: { session_id: "sess_abc" },         // 可选：键值映射，自动写入加密 CookieJar
       cookieHeader: "session_id=sess_abc; uid=1",  // 可选：原始 Cookie 串，自动解析写入 CookieJar
-      cookieDomains: ["example.com"],              // 可选：缺省回退 webAuth.cookieDomains
+      cookieDomains: ["example.com"],              // 推荐单一父根域；缺省回退 webAuth.cookieDomains
       userVariables: { apiToken: "tok_xyz" }       // 可选：自动合并写入加密 userVariables
     };
   }
 }
 ```
 
-- **端侧纯本地二维码绘制**：`qrUrl` 由纯 Kotlin ISO/IEC 18004 编码器（支持 Version 1–15，最大 **520 字节 UTF-8**）直接在设备端绘制，不请求任何外部二维码生成 API。
+- **端侧纯本地二维码绘制与单机相册保存**：`qrUrl` 由纯 Kotlin ISO/IEC 18004 编码器（Version 1–15，最大 **520 字节 UTF-8**，规范 **4 模块**静区）直接在设备端绘制，零外部二维码 API；底板内置 **「保存二维码」** 按钮（写入系统相册 `Pictures/WeiloX`），方便单手机用户切至官方客户端从相册扫码。
+- **生命周期感知与弱网容错轮询**：当用户切至外部应用扫码导致 WeiloX 退入后台时，`PluginAuthSheet` 会自动暂停轮询，返回前台瞬间立即触发一次补查；对切后台引起的短暂断网/超时，宿主连续容错最多 **5 次**瞬态异常后才切入 `ERROR`，不会一次网络抖动就杀死轮询。
 - **`pollQr(key)` 五态流转规则**：
 
 | `status` 值 | UI 表现与宿主动作 |
 | :--- | :--- |
 | `"WAITING"` | 保持二维码清晰展示与倒计时进度环，继续按 `pollIntervalMs` 轮询 |
-| `"SCANNED"` | 二维码叠加半透明遮罩与绿色勾选徽标，提示在客户端确认，继续轮询 |
-| `"EXPIRED"` | 停止轮询，在二维码上显示「刷新二维码」按钮，点击后重新调用 `createQr()` |
-| `"AUTHORIZED"` | 自动持久化 `cookies` / `cookieHeader` / `userVariables`、失效该音源流缓存、刷新账号卡片（若未附带 `account` 则自动补调一次 `getAuthStatus()`），提示成功后关闭弹窗 |
-| `"ERROR"` | 停止轮询，展示 `message` 错误提示并允许重新生成二维码 |
+| `"SCANNED"` | 二维码叠加半透明遮罩与绿色勾选徽标；若返回了 `account`（或顶层 `nickname`/`avatarUrl`）同步展示扫码者昵称/头像，继续轮询 |
+| `"EXPIRED"` | 停止轮询，二维码置暗并叠加「刷新二维码」按钮，点击后重新调用 `createQr()` |
+| `"AUTHORIZED"` | 先原子清空旧插件 Cookie（`clearBeforeImport = true`）再导入新 `cookies` / `cookieHeader` / `userVariables`，失效流缓存并递增 `authRevision` 自动刷新主页与资料库。**严格凭据校验**：仅当返回了 `account`、`getAuthStatus()` 返回 `loggedIn: true`，或新写入的凭据满足 `webAuth.requiredCookies` 时才确认成功，否则转为 `ERROR`（`未获取到有效登录凭据，请重试`），杜绝假阳性登录 |
+| `"ERROR"` | 停止轮询，二维码置暗并叠加「刷新二维码」按钮与 `message` 错误提示，点击即可重新生成二维码 |
+
+> [!TIP]
+> **扫码与 Cookie 域卫生最佳实践（防风控 / 防重复 Cookie）**
+> 1. **匿名扫码绝不带旧 Cookie**：`qrAuth.createQr()` 与 `qrAuth.pollQr()` 务必传入 `withCredentials: false` 与 `headers: { Cookie: "" }`（以及 `saveResponseCookies: false`）。若上游在 `803` / 授权响应中先后下发了多条同名 `Set-Cookie`（如先置空再写新值），应跳过空值或 `Max-Age=0` 的清理头并取**最后一条非空有效值**。
+> 2. **`cookieDomains` 仅声明单一父根域**：始终写 `["example.com"]` 而非同时列举 `["example.com", "api.example.com", "sub.example.com"]`。虽然宿主 `PluginEncryptedCookieJar` 已内置同域折叠与按名去重保护，但从脚本源头保持单一父域最为干净可靠。
 
 ### 3.4 状态校验与退出钩子
 
@@ -320,7 +427,7 @@ qrAuth: {
 3. **音质自动向下兼容**：若请求的 `type`（`128k` / `320k` / `flac` / `flac24bit`）不在增强器该源键的 `qualitys` 中，宿主自动沿 `flac24bit → flac → 320k → 128k` 向下回落至首个受支持档位。
 4. **`action: "musicUrl"` 传入载荷与返回格式**：
    - `info.musicInfo` 包含：`id`、`songmid`（取 payload `songmid`/`mid`/`bvid` 或回退 `song.id`）、`hash`、`strMediaMid`、`name`、`singer`、`albumName`、`albumId`、`interval`（`mm:ss`）、`source` 以及 `meta: { songId, albumName, picUrl?, rawPayload? }`。
-   - 返回值可为纯 URL 字符串，或对象 `{ url, headers?, type?, quality?, expiresInSec?, isPreview?, mimeType? }`（默认有效 10 分钟，默认 `NO_STORE` 不落盘流缓存）。
+   - 返回值可为纯 URL 字符串，或对象 `{ url, headers?, type?, quality?, expiresInSec?, isPreview?, mimeType?, bitrateBps?, sampleRateHz?, bitDepth? }`（默认有效 10 分钟，默认 `NO_STORE` 不落盘流缓存；支持与主音源一致的音频遥测字段及别名）。
 5. **可选歌词回退（`action: "lyric"`）**：主音源未导出 `getLyric` 或返回为空时，宿主会尝试调用挂载增强器的 `action: "lyric"`，读取 `{ lyric | rawLrc, tlyric | translation, lxlyric | rawYrc }`。
 6. **无感降级**：若增强器抛出异常、返回空值、被停用或卸载，宿主自动回退至主音源自身的 `getMediaSource`，不影响正常播放。
 
@@ -384,7 +491,7 @@ module.exports = {
 
 | 模块名（及支持子路径） | 底层实现 | 核心支持 API |
 | :--- | :--- | :--- |
-| `axios` | 宿主 `OkHttpPluginHttpProxy` | `axios(urlOrCfg, cfg?)`、`request`、`get`/`post`/`put`/`patch`/`delete`/`head`/`options`、`create(defaults)`、`defaults.headers`、`isAxiosError`；支持 `baseURL`、`params`（含 `URLSearchParams`）、`data`（string / JSON / `x-www-form-urlencoded` / `Uint8Array` / `ArrayBuffer`）、`responseType`（`json` / `text` / `arraybuffer`）、`timeout`、`maxRedirects: 0`、`validateStatus` |
+| `axios` | 宿主 `OkHttpPluginHttpProxy` | `axios(urlOrCfg, cfg?)`、`request`、`get`/`post`/`put`/`patch`/`delete`/`head`/`options`、`create(defaults)`、`defaults.headers`、`isAxiosError`；支持 `baseURL`、`params`（含 `URLSearchParams`）、`data`（string / JSON / `x-www-form-urlencoded` / `Uint8Array` / `ArrayBuffer`）、`responseType`（`json` / `text` / `arraybuffer`）、`timeout`、`maxRedirects: 0`、`validateStatus`、**`withCredentials`（`false` 时禁用 CookieJar 注入与落盘）**、**`saveResponseCookies`（显式控制响应 `Set-Cookie` 是否落盘）** 与 `headers["X-WeiloX-Replace-Cookie"]: "true"`（仅发显式 `Cookie` 不合并旧 Cookie，代理发出前自动剥离） |
 | `crypto-js` 及 19 个子路径 | 宿主 **Java JCA** 原生桥接 | 完整模块：`MD5`/`SHA1`/`SHA256`/`SHA384`/`SHA512`、`HmacMD5`/`HmacSHA1`/`HmacSHA256`/`HmacSHA384`/`HmacSHA512`、`PBKDF2`（`SHA1`/`SHA256`/`SHA512`，迭代上限 50 万）、`AES.encrypt`/`AES.decrypt`（支持 `CBC`/`ECB`/`CTR`/`CFB`/`OFB`/`GCM` 与 `Pkcs7`/`NoPadding`/`ZeroPadding`/`Iso10126`/`Iso97971`，支持字符串口令 OpenSSL EVP KDF 与 `WordArray` 密钥）、`enc.{Utf8, Hex, Base64, Base64url, Latin1}`、`format.{OpenSSL, Hex}`、`lib.{WordArray, CipherParams}`（含 `WordArray.random`）。<br/>支持精确子路径：`crypto-js/{md5, sha1, sha256, sha512, hmac-md5, hmac-sha1, hmac-sha256, hmac-sha512, aes, enc-utf8, enc-hex, enc-base64, enc-latin1, mode-cbc, mode-ecb, mode-ctr, pad-pkcs7, pad-nopadding, pad-zeropadding}` |
 | `cheerio` | 宿主 **Jsoup** DOM 桥接 | `cheerio.load(html)` 返回 `$`（单次会话最多缓存 32 份文档）；支持 `$(selector, context)`、`$.html`、`$.text`、`$.root`，选集方法覆盖 `find`、`children`、`parent`、`closest`、`next`、`prev`、`filter`、`not`、`eq`、`first`、`last`、`slice`、`text`、`html`、`attr`、`data`、`val`、`hasClass`、`is`、`each`、`map`、`toArray`、`get`、`length` 及索引访问 |
 | `qs` / `querystring` | 纯 JS 垫片 | `stringify(obj, { encode, delimiter, arrayFormat: 'indices'\|'brackets'\|'repeat'\|'comma', skipNulls, addQueryPrefix, allowDots })`、`parse(str, { delimiter, ignoreQueryPrefix })` |
@@ -393,6 +500,12 @@ module.exports = {
 | `big-integer` | 原生 QuickJS ES2020 `BigInt` | `bigInt(value, base?)`、常量 `zero`/`one`/`minusOne`、`isInstance`；实例支持 `add`/`plus`、`subtract`/`minus`、`multiply`/`times`、`divide`/`over`、`mod`/`remainder`、`pow`、`modPow`、`abs`、`negate`、`shiftLeft`/`shiftRight`、`and`/`or`/`xor`/`not`、`compare`/`equals`/`notEquals`/`greater`/`greaterOrEquals`/`lesser`/`lesserOrEquals`、`isZero`/`isNegative`/`isPositive`/`isEven`/`isOdd`、`toJSNumber`/`valueOf`/`toString(radix)` |
 | `buffer` | 暴露全局 `Buffer` | `{ Buffer }` |
 | `url` | 暴露全局 `URL` / `URLSearchParams` | `{ URL, URLSearchParams }` |
+
+> [!NOTE]
+> **`axios` 与 `lx.request` 的 Cookie 发送与保存优先级**
+> - 默认 `withCredentials !== false` 且未显式传空 `Cookie: ""`：`sendCookies = true`、`saveResponseCookies = true`，自动附带并更新该插件加密 `CookieJar`。
+> - 传入 `withCredentials: false` 或显式 `headers: { Cookie: "" }`：`sendCookies = false`，请求**绝不携带** `CookieJar` 中的历史 Cookie，且 `saveResponseCookies` 默认跟随为 `false`（响应 `headers['set-cookie']` 数组仍完整返回给 JS；如需让匿名响应落盘可额外传 `saveResponseCookies: true`）。
+> - 同时传入非空 `headers.Cookie` 与 `withCredentials: false`（或 `headers["X-WeiloX-Replace-Cookie"] = "true"`）：仅按显式 `Cookie` 头发送，不合并旧 `CookieJar` 内容，适合扫码后用全新凭据做账号验活。
 
 ### 6.2 全局对象（Globals）
 
@@ -422,7 +535,7 @@ module.exports = {
 
 ### 7.1 一级独立音源插件模板（CommonJS）
 
-以下完整模板仅使用虚构的 `https://api.example.com` 接口，涵盖目录检索、主页推荐、流解析（含自定义头与试听标记）、逐字 YRC 歌词与三态认证，可直接作为新插件开发脚手架：
+以下完整模板仅使用虚构的 `https://api.example.com` 接口，涵盖目录检索、主页推荐、账号资料库（喜欢/自建/收藏歌单、收藏专辑、关注艺人、最近播放）、官方每日推荐、双向收藏与歌单编辑、第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless`）流解析与音频遥测、逐字 YRC 歌词、结构化错误码与匿名三态认证，可直接作为新插件开发脚手架：
 
 ```js
 "use strict";
@@ -432,43 +545,84 @@ const CryptoJS = require("crypto-js");
 
 const API_BASE = "https://api.example.com/v1";
 
-function createClient() {
-  const vars = env.getUserVariables();
+function createPluginError(code, message) {
+  const err = new Error(message || code);
+  err.code = code;
+  return err;
+}
+
+function createClient(anonymous) {
+  const vars = anonymous ? {} : env.getUserVariables();
   const headers = {
-    "User-Agent": "ExampleMusicPlugin/1.0",
+    "User-Agent": "ExampleMusicPlugin/2.0",
     Referer: "https://api.example.com/"
   };
-  if (vars.apiToken) {
+  if (anonymous) {
+    headers.Cookie = "";
+  } else if (vars.apiToken) {
     headers.Authorization = "Bearer " + vars.apiToken;
   }
   return axios.create({
     baseURL: API_BASE,
     timeout: 8000,
-    headers: headers
+    headers: headers,
+    withCredentials: !anonymous,
+    saveResponseCookies: !anonymous
   });
 }
 
+function assertAuthedResponse(resp) {
+  if (resp.status === 401 || (resp.data && resp.data.code === 401)) {
+    throw createPluginError("AUTH_EXPIRED", "登录已过期，请重新登录");
+  }
+  if (resp.status === 403 || (resp.data && resp.data.code === 403)) {
+    throw createPluginError("AUTH_REQUIRED", "请先登录示例账号");
+  }
+  if (resp.status === 429) {
+    throw createPluginError("RATE_LIMITED", "请求过于频繁，请稍后重试");
+  }
+  return resp.data || {};
+}
+
 function mapTrack(raw) {
+  const artists = Array.isArray(raw.artists)
+    ? raw.artists.map(function (a) { return { id: String(a.id), name: a.name || "" }; })
+    : (raw.artistId ? [{ id: String(raw.artistId), name: raw.artistName || "Unknown Artist" }] : []);
   return {
     id: String(raw.id),
     title: raw.title || "Untitled",
-    artist: raw.artistName || "Unknown Artist",
-    artistId: raw.artistId ? String(raw.artistId) : undefined,
+    artist: raw.artistName || artists.map(function (a) { return a.name; }).join(" / ") || "Unknown Artist",
+    artistId: raw.artistId ? String(raw.artistId) : (artists[0] ? artists[0].id : undefined),
+    artists: artists,
     album: raw.albumTitle || "",
     albumId: raw.albumId ? String(raw.albumId) : undefined,
     artwork: raw.coverUrl || "",
     duration: Number(raw.durationSec || 0),
+    qualities: Array.isArray(raw.qualities) ? raw.qualities : undefined,
+    recommendReason: raw.recommendReason || undefined,
     // 以下私有字段会自动经 sourcePayloadJson 无损透传给 getMediaSource / getLyric / LX 增强器
     mediaKey: raw.mediaKey || String(raw.id),
     lxSource: "example"
   };
 }
 
+function mapSheet(raw) {
+  return {
+    id: String(raw.id),
+    title: raw.title || "Untitled Playlist",
+    coverImg: raw.coverUrl || "",
+    description: raw.description || raw.copywriter || "",
+    artist: raw.creatorName || "",
+    worksNum: Number(raw.trackCount || 0),
+    isPrivate: Boolean(raw.isPrivate)
+  };
+}
+
 module.exports = {
   platform: "Example Music",
   author: "Community Developer",
-  version: "1.0.0",
-  description: "符合 WeiloX 规范的净室示例音源模板",
+  version: "2.0.0",
+  description: "符合 WeiloX 规范的净室示例音源模板（含账号资料库、官方日推与 Hi-Res 上限）",
   srcUrl: "https://api.example.com/plugins/example-music.js",
   cacheControl: "no-store",
   requestPolicy: {
@@ -486,7 +640,7 @@ module.exports = {
 
   webAuth: {
     loginUrl: "https://auth.example.com/login",
-    cookieDomains: ["example.com", "api.example.com"],
+    cookieDomains: ["example.com"],
     requiredCookies: ["example_sid"],
     captureCookies: ["example_sid", "example_uid"],
     targetCookieVariable: "cookie",
@@ -495,9 +649,9 @@ module.exports = {
 
   qrAuth: {
     pollIntervalMs: 2000,
-    hint: "请使用示例 App 扫描二维码",
+    hint: "请使用示例 App 扫描二维码（可保存至相册后扫码）",
     async createQr() {
-      const client = createClient();
+      const client = createClient(true);
       const { data } = await client.post("/auth/qr/create");
       return {
         key: String(data.key),
@@ -506,7 +660,7 @@ module.exports = {
       };
     },
     async pollQr(key) {
-      const client = createClient();
+      const client = createClient(true);
       const { data } = await client.get("/auth/qr/poll", { params: { key: key } });
       if (data.state === "authorized") {
         return {
@@ -519,11 +673,17 @@ module.exports = {
             vipLabel: data.user.tier || undefined
           },
           cookies: { example_sid: data.sessionId },
-          cookieDomains: ["example.com", "api.example.com"],
+          cookieDomains: ["example.com"],
           userVariables: data.apiToken ? { apiToken: data.apiToken } : undefined
         };
       }
-      if (data.state === "scanned") return { status: "SCANNED", message: "请在手机端确认" };
+      if (data.state === "scanned") {
+        return {
+          status: "SCANNED",
+          message: "请在手机端确认",
+          account: data.user ? { nickname: data.user.nickname, avatarUrl: data.user.avatarUrl } : undefined
+        };
+      }
       if (data.state === "expired") return { status: "EXPIRED", message: "二维码已过期" };
       if (data.state === "waiting") return { status: "WAITING" };
       return { status: "ERROR", message: data.message || "扫码登录失败" };
@@ -531,7 +691,7 @@ module.exports = {
   },
 
   async getAuthStatus() {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/auth/profile", {
       validateStatus: function (s) { return s < 500; }
     });
@@ -550,13 +710,13 @@ module.exports = {
   },
 
   async logout() {
-    const client = createClient();
+    const client = createClient(false);
     await client.post("/auth/logout").catch(function () {});
   },
 
   // ==================== 检索与主页货架 ====================
   async search(query, page, type) {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/search", {
       params: { q: query, page: page, type: type }
     });
@@ -582,14 +742,7 @@ module.exports = {
           worksNum: Number(item.albumCount || 0)
         };
       }
-      return {
-        id: String(item.id),
-        title: item.title,
-        coverImg: item.coverUrl || "",
-        description: item.description || "",
-        artist: item.creatorName || "",
-        worksNum: Number(item.trackCount || 0)
-      };
+      return mapSheet(item);
     });
     return { isEnd: !data.hasMore, data: mapped };
   },
@@ -613,27 +766,18 @@ module.exports = {
   },
 
   async getRecommendSheetsByTag(tag, page) {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/playlists/recommend", {
       params: { tag: (tag && tag.id) || "featured", page: page }
     });
     return {
       isEnd: !data.hasMore,
-      data: (data.items || []).map(function (s) {
-        return {
-          id: String(s.id),
-          title: s.title,
-          coverImg: s.coverUrl || "",
-          description: s.description || "",
-          artist: s.creatorName || "",
-          worksNum: Number(s.trackCount || 0)
-        };
-      })
+      data: (data.items || []).map(mapSheet)
     };
   },
 
   async getTopLists() {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/charts");
     return (data.groups || []).map(function (g) {
       return {
@@ -654,9 +798,204 @@ module.exports = {
     return this.getMusicSheetInfo(topListItem, page);
   },
 
+  // ==================== 账号资料库与官方每日推荐（可选） ====================
+  async getUserPlaylists(page) {
+    const client = createClient(false);
+    const resp = await client.get("/me/playlists", {
+      params: { page: page },
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return {
+      isEnd: !data.hasMore,
+      likedPlaylist: data.likedPlaylist ? mapSheet(data.likedPlaylist) : undefined,
+      created: (data.created || []).map(mapSheet),
+      subscribed: (data.subscribed || []).map(mapSheet)
+    };
+  },
+
+  async getUserLikedSongIds() {
+    const client = createClient(false);
+    const resp = await client.get("/me/likes/ids", {
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return { ids: (data.ids || []).map(String) };
+  },
+
+  async getUserLikedSongs(page) {
+    const client = createClient(false);
+    const resp = await client.get("/me/likes/songs", {
+      params: { page: page },
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return { isEnd: !data.hasMore, data: (data.items || []).map(mapTrack) };
+  },
+
+  async getUserSavedAlbums(page) {
+    const client = createClient(false);
+    const resp = await client.get("/me/albums", {
+      params: { page: page },
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return {
+      isEnd: !data.hasMore,
+      data: (data.items || []).map(function (a) {
+        return {
+          id: String(a.id),
+          title: a.title,
+          artist: a.artistName || "",
+          artistId: a.artistId ? String(a.artistId) : undefined,
+          artwork: a.coverUrl || "",
+          date: a.releaseDate || "",
+          worksNum: Number(a.trackCount || 0)
+        };
+      })
+    };
+  },
+
+  async getUserFollowedArtists(page) {
+    const client = createClient(false);
+    const resp = await client.get("/me/artists", {
+      params: { page: page },
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return {
+      isEnd: !data.hasMore,
+      data: (data.items || []).map(function (a) {
+        return {
+          id: String(a.id),
+          name: a.name,
+          avatar: a.avatarUrl || "",
+          worksNum: Number(a.albumCount || 0)
+        };
+      })
+    };
+  },
+
+  async getUserRecentSongs(limit) {
+    const client = createClient(false);
+    const resp = await client.get("/me/recent", {
+      params: { limit: limit || 50 },
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return { data: (data.items || []).map(mapTrack) };
+  },
+
+  async getDailyRecommendSongs() {
+    const client = createClient(false);
+    const resp = await client.get("/me/daily/songs", {
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return {
+      title: data.title || "每日推荐",
+      subtitle: data.subtitle || "根据你的示例账号口味每日更新",
+      dateLabel: data.dateLabel || undefined,
+      data: (data.items || []).map(mapTrack)
+    };
+  },
+
+  async getDailyRecommendPlaylists() {
+    const client = createClient(false);
+    const resp = await client.get("/me/daily/playlists", {
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return { data: (data.items || []).map(mapSheet) };
+  },
+
+  async getPersonalFm() {
+    const client = createClient(false);
+    const resp = await client.get("/me/fm", {
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return { data: (data.items || []).map(mapTrack) };
+  },
+
+  // ==================== 双向收藏、歌单编辑与可用音质（可选） ====================
+  async setSongLiked(musicItem, liked) {
+    const client = createClient(false);
+    const resp = await client.post("/me/likes/songs", { id: musicItem.id, liked: Boolean(liked) }, {
+      validateStatus: function (s) { return s < 500; }
+    });
+    assertAuthedResponse(resp);
+    return { ok: true, liked: Boolean(liked) };
+  },
+
+  async checkCollectionSaved(type, item) {
+    const client = createClient(false);
+    const resp = await client.get("/me/saved/check", {
+      params: { type: type, id: item.id },
+      validateStatus: function (s) { return s < 500; }
+    });
+    const data = assertAuthedResponse(resp);
+    return { saved: Boolean(data.saved) };
+  },
+
+  async setCollectionSaved(type, item, saved) {
+    const client = createClient(false);
+    const resp = await client.post("/me/saved", { type: type, id: item.id, saved: Boolean(saved) }, {
+      validateStatus: function (s) { return s < 500; }
+    });
+    assertAuthedResponse(resp);
+    return { ok: true, saved: Boolean(saved) };
+  },
+
+  async createPlaylist(options) {
+    const client = createClient(false);
+    const resp = await client.post("/me/playlists", {
+      title: options.title,
+      description: options.description || "",
+      isPrivate: Boolean(options.isPrivate)
+    }, { validateStatus: function (s) { return s < 500; } });
+    const data = assertAuthedResponse(resp);
+    return mapSheet(data.playlist || data);
+  },
+
+  async deletePlaylist(sheetItem) {
+    const client = createClient(false);
+    const resp = await client.delete("/me/playlists/" + encodeURIComponent(sheetItem.id), {
+      validateStatus: function (s) { return s < 500; }
+    });
+    assertAuthedResponse(resp);
+    return { ok: true };
+  },
+
+  async addSongsToPlaylist(sheetItem, musicItems) {
+    const client = createClient(false);
+    const resp = await client.post("/me/playlists/" + encodeURIComponent(sheetItem.id) + "/tracks", {
+      ids: (musicItems || []).map(function (m) { return String(m.id); })
+    }, { validateStatus: function (s) { return s < 500; } });
+    assertAuthedResponse(resp);
+    return { ok: true };
+  },
+
+  async removeSongsFromPlaylist(sheetItem, musicItems) {
+    const client = createClient(false);
+    const resp = await client.delete("/me/playlists/" + encodeURIComponent(sheetItem.id) + "/tracks", {
+      data: { ids: (musicItems || []).map(function (m) { return String(m.id); }) },
+      validateStatus: function (s) { return s < 500; }
+    });
+    assertAuthedResponse(resp);
+    return { ok: true };
+  },
+
+  async getAvailableQualities(musicItem) {
+    if (Array.isArray(musicItem.qualities) && musicItem.qualities.length > 0) {
+      return musicItem.qualities;
+    }
+    return ["hires", "lossless", "high", "standard"];
+  },
+
   // ==================== 详情页 ====================
   async getAlbumInfo(albumItem, page) {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/albums/" + encodeURIComponent(albumItem.id), {
       params: { page: page }
     });
@@ -674,7 +1013,7 @@ module.exports = {
   },
 
   async getMusicSheetInfo(sheetItem, page) {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/playlists/" + encodeURIComponent(sheetItem.id), {
       params: { page: page }
     });
@@ -691,7 +1030,7 @@ module.exports = {
   },
 
   async getArtistWorks(artistItem, page, type) {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/artists/" + encodeURIComponent(artistItem.id) + "/works", {
       params: { page: page, type: type }
     });
@@ -703,27 +1042,32 @@ module.exports = {
     return { isEnd: !data.hasMore, data: list };
   },
 
-  // ==================== 音频流与逐字歌词 ====================
-  async getMediaSource(musicItem, quality) {
-    const client = createClient();
+  // ==================== 音频流（支持第 3 参数音质上限与遥测）与逐字歌词 ====================
+  async getMediaSource(musicItem, quality, options) {
+    const client = createClient(false);
+    // 优先读取 WeiloX 第 3 参数 options.qualityTier（精准区分 hires 与 lossless），回退兼容 MusicFree 第 2 参数
+    const requestedTier = (options && (options.qualityTier || options.maxTier)) || quality || "high";
     const ts = String(Math.floor(Date.now() / 1000));
-    const sig = CryptoJS.SHA256(musicItem.mediaKey + ":" + quality + ":" + ts).toString(CryptoJS.enc.Hex);
+    const sig = CryptoJS.SHA256(musicItem.mediaKey + ":" + requestedTier + ":" + ts).toString(CryptoJS.enc.Hex);
     const { data } = await client.get("/stream/" + encodeURIComponent(musicItem.mediaKey), {
-      params: { quality: quality, ts: ts, sig: sig }
+      params: { maxTier: requestedTier, ts: ts, sig: sig }
     });
     if (!data || !data.url) return null;
     return {
       url: data.url,
       headers: { Referer: "https://api.example.com/" },
-      quality: data.actualQuality || quality,
+      quality: data.actualQuality || requestedTier,
       isPreview: !!data.isPreview,
       expiresInSec: Number(data.ttlSec || 300),
-      mimeType: data.mimeType || undefined
+      mimeType: data.mimeType || undefined,
+      bitrateBps: Number(data.bitrateBps || 0) || undefined,
+      sampleRateHz: Number(data.sampleRateHz || 0) || undefined,
+      bitDepth: Number(data.bitDepth || 0) || undefined
     };
   },
 
   async getLyric(musicItem) {
-    const client = createClient();
+    const client = createClient(false);
     const { data } = await client.get("/lyrics/" + encodeURIComponent(musicItem.id));
     return {
       // 若存在逐字 YRC，宿主优先解析 rawYrc，并与 translation 按 <=600ms 容差对齐合并
@@ -834,6 +1178,9 @@ send(EVENT_NAMES.inited, {
 | 播放时报 HTTP 403 / 410 或中途断流 | CDN 鉴权头缺失或防盗链 URL 过期 | 在 `getMediaSource` 返回正确的 `headers`（如 `Referer` / `User-Agent`）与准确的 `expiresInSec`；403/410 时宿主会自动触发一次重新取流 |
 | 接口频繁触发 HTTP 429 限流或风控验证 | 单插件瞬时并发偏高或后台预热触发连续取流 | 声明 `requestPolicy`（如 `maxConcurrentRequests: 2`、`minRequestIntervalMs: 150~300`、`respectRetryAfter: true`、`allowPreload: false`），并移除列表页的循环预取请求 |
 | 曲目时长显示为 0 或异常放大 1000 倍 | 混淆秒与毫秒 | `duration` 推荐统一传**秒**（如 `215`）；宿主仅在数值 `> 36000` 时按毫秒解析 |
-| `webAuth` 登录完未自动提取 Cookie | `cookieDomains` 漏填关键根域或 `requiredCookies` 大小写/键名不匹配 | 核对登录接口 `Set-Cookie` 实际写入的域名并加入 `cookieDomains`，必要时测试手动点击顶部「提取登录态」 |
+| `webAuth` 登录完未自动提取 Cookie | `cookieDomains` 漏填关键根域或 `requiredCookies` 大小写/键名不匹配 | 核对登录接口 `Set-Cookie` 实际写入的根域（推荐仅填单一父根域如 `["example.com"]`），必要时测试手动点击顶部「提取登录态」 |
+| `qrAuth` 扫码触发风控或授权后返回无效凭据 | 扫码接口携带了旧 `CookieJar` 中的历史 Cookie，或 `cookieDomains` 重复填写子域导致陈旧 Cookie 覆盖 | 在 `createQr` / `pollQr` 中设置 `withCredentials: false`、`saveResponseCookies: false` 与 `headers: { Cookie: "" }`；`cookieDomains` 仅填写单一父根域；解析 `set-cookie` 数组时跳过空值/过期清理头并取最后一条非空值 |
+| 信号路径切到 `Hi-Res` 仍只拿到无损流 | 插件仅读取了第 2 参 `quality`（`"super"`），未读取第 3 参 `options.qualityTier` | 在 `getMediaSource(musicItem, quality, options)` 中优先读取 `(options && options.qualityTier) || quality`，区分 `"hires"` 与 `"lossless"` |
+| 登录插件后主页无官方日推或资料库无歌单 | 插件未导出 `getDailyRecommendSongs` / `getUserPlaylists`，或 `getAuthStatus()` 返回 `loggedIn: false` | 核对导出方法名与第 2.5 节一致，确保登录后 `getAuthStatus()` 返回 `{ loggedIn: true, account }`；会话失效时抛出带 `code: "AUTH_EXPIRED"` 的错误 |
 | `rawYrc` 逐字歌词正常但双语译文未显示 | 译文时间戳与 `rawYrc` 行首时间戳偏差超过 `600 ms`，或译文非标准 LRC 时间戳行 | 将译文整理为标准 `[mm:ss.xx]译文` 格式，确保与对应原文 `lineStartMs` 对齐在 `±600 ms` 内 |
 | 挂载 LX 增强器后未生效而回退主音源 | 主音源曲目未提供匹配的 `lxSource` / `songmid` / `hash`，或增强器内抛出未捕获异常 | 在主音源曲目对象中附带 `lxSource`（对应增强器 `sources` 中的键名）与所需 ID 字段；检查增强器是否对不支持的 `action` 正确处理 |

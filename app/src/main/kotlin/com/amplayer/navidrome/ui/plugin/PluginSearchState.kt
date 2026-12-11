@@ -13,6 +13,7 @@ import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
+import com.amplayer.navidrome.ui.toHomePlaylistShelfItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -148,28 +149,66 @@ data class PluginSearchUiState(
  * unchanged across Subsonic, Local Folder, and Plugin sources.
  */
 internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsState {
-    val mappedSections = sections
+    val baseSections = sections
         .filterNot { it.isEmpty }
         .map { section ->
+            val normalizedId = if (section.id.startsWith("plugin_")) section.id else "plugin_${section.id}"
             HomeSectionSpec(
-                id = "plugin_${section.id}",
+                id = normalizedId,
                 title = section.title,
                 items = section.items.map { it.toHomeShelfItem() }.toImmutableList(),
-                testTagPrefix = "plugin_${section.id}_",
+                testTagPrefix = "${normalizedId}_",
             )
         }
-        .toImmutableList()
+
+    val hasDailyPlaylistsSection = baseSections.any {
+        it.id == "plugin_daily_playlists" || it.title == "每日推荐歌单"
+    }
+    val mappedSections = buildList {
+        if (dailyRecommendPlaylists.isNotEmpty() && !hasDailyPlaylistsSection) {
+            add(
+                HomeSectionSpec(
+                    id = "plugin_daily_playlists",
+                    title = "每日推荐歌单",
+                    items = dailyRecommendPlaylists.toHomePlaylistShelfItems(eyebrow = "每日推荐"),
+                    testTagPrefix = "plugin_daily_playlists_",
+                ),
+            )
+        }
+        addAll(baseSections)
+    }.toImmutableList()
 
     val explicitHero = heroItems.map { it.toHomeShelfItem() }
-    val resolvedHero = if (explicitHero.isNotEmpty()) {
-        explicitHero
-    } else {
-        mappedSections
-            .asSequence()
-            .flatMap { it.items.asSequence() }
-            .distinctBy { it.stableKey }
-            .take(ListenNowLoader.HOME_HERO_LIMIT)
-            .toList()
+    val resolvedHero = when {
+        explicitHero.isNotEmpty() -> {
+            if (dailyRecommendPlaylists.isEmpty()) {
+                explicitHero
+            } else {
+                val dailyHero = dailyRecommendPlaylists
+                    .take(ListenNowLoader.HOME_HERO_LIMIT)
+                    .toHomePlaylistShelfItems(eyebrow = "每日推荐")
+                val existingKeys = explicitHero.mapTo(HashSet(explicitHero.size)) { it.stableKey }
+                val missingDaily = dailyHero.filterNot { it.stableKey in existingKeys }
+                if (missingDaily.isEmpty()) explicitHero else missingDaily + explicitHero
+            }
+        }
+        dailyRecommendPlaylists.isNotEmpty() -> {
+            (
+                dailyRecommendPlaylists.take(ListenNowLoader.HOME_HERO_LIMIT).toHomePlaylistShelfItems(eyebrow = "每日推荐") +
+                    mappedSections.asSequence().flatMap { it.items.asSequence() }
+                )
+                .distinctBy { it.stableKey }
+                .take(ListenNowLoader.HOME_HERO_LIMIT)
+                .toList()
+        }
+        else -> {
+            mappedSections
+                .asSequence()
+                .flatMap { it.items.asSequence() }
+                .distinctBy { it.stableKey }
+                .take(ListenNowLoader.HOME_HERO_LIMIT)
+                .toList()
+        }
     }.toImmutableList()
 
     return ListenNowSectionsState(

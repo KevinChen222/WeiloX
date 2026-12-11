@@ -13,40 +13,55 @@ enum class AudioQualityTier(
     val musicFreeKey: String,
     val lxMusicKey: String,
     val displayName: String,
+    val displaySubtitle: String,
 ) {
     LOW(
         wireKey = "low",
         musicFreeKey = "low",
         lxMusicKey = "128k",
         displayName = "流畅",
+        displaySubtitle = "流畅 · 省流",
     ),
     STANDARD(
         wireKey = "standard",
         musicFreeKey = "standard",
         lxMusicKey = "128k",
         displayName = "标准",
+        displaySubtitle = "标准 · 128k",
     ),
     HIGH(
         wireKey = "high",
         musicFreeKey = "high",
         lxMusicKey = "320k",
         displayName = "极高",
+        displaySubtitle = "极高 · 320k",
     ),
     LOSSLESS(
         wireKey = "lossless",
         musicFreeKey = "super",
         lxMusicKey = "flac",
         displayName = "无损",
+        displaySubtitle = "无损 · FLAC",
     ),
     HI_RES(
         wireKey = "hires",
         musicFreeKey = "super",
         lxMusicKey = "flac24bit",
         displayName = "Hi-Res",
+        displaySubtitle = "高解析度无损 · Hi-Res",
     ),
     ;
 
     companion object {
+        /** Ceiling selector display order from highest quality down to lowest. */
+        val CEILING_ORDER: List<AudioQualityTier> = listOf(
+            HI_RES,
+            LOSSLESS,
+            HIGH,
+            STANDARD,
+            LOW,
+        )
+
         fun fromWireKey(raw: String?): AudioQualityTier? {
             val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
             return when (cleaned) {
@@ -87,6 +102,9 @@ data class ResolvedStreamMedia(
     val isPreview: Boolean = false,
     val cachePolicy: StreamCachePolicy = StreamCachePolicy.NO_STORE,
     val mimeType: String? = null,
+    val bitrateBps: Int? = null,
+    val sampleRateHz: Int? = null,
+    val bitDepth: Int? = null,
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }

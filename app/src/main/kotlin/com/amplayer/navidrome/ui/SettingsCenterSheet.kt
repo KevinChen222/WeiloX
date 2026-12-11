@@ -140,6 +140,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
@@ -192,6 +193,7 @@ fun SettingsCenterScreen(
     fontSection: @Composable () -> Unit,
     onUpdateWifiProfile: (TranscodeProfile) -> Unit,
     onUpdateCellularProfile: (TranscodeProfile) -> Unit,
+    onUpdateStreamingQualityCeiling: (AudioQualityTier) -> Unit = {},
     onUpdateReplayGainMode: (ReplayGainMode) -> Unit,
     onUpdateReplayGainPreAmpDb: (Double) -> Unit,
     onUpdateCrossfadeDurationSec: (Int) -> Unit,
@@ -488,7 +490,12 @@ fun SettingsCenterScreen(
             }
 
             item(key = "settings_network_quality") {
-                NetworkQualitySection(playbackSettings, onUpdateWifiProfile, onUpdateCellularProfile)
+                NetworkQualitySection(
+                    settings = playbackSettings,
+                    onWifi = onUpdateWifiProfile,
+                    onCellular = onUpdateCellularProfile,
+                    onStreamingQualityCeiling = onUpdateStreamingQualityCeiling,
+                )
             }
             item(key = "settings_hifi_output") {
                 HifiOutputSection(

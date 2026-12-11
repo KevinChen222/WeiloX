@@ -149,4 +149,10 @@
     <string name="signal_badge_display_mode">Now Playing badge</string>
     <string name="signal_badge_mode_quality">Quality</string>
     <string name="signal_badge_mode_codec">Codec</string>
+    <string name="signal_quality_ceiling_title">Quality Ceiling</string>
+    <string name="signal_quality_ceiling_sync_hint">Synced with Settings · Auto-fallback</string>
+    <string name="signal_quality_ceiling_max_hint">Synced with Settings · Track max %1$s</string>
+    <string name="signal_online_quality_title">Streaming Quality</string>
+    <string name="signal_online_quality_wifi_hint">Wi-Fi · Synced with Settings</string>
+    <string name="signal_online_quality_cellular_hint">Cellular · Synced with Settings</string>
 </resources>

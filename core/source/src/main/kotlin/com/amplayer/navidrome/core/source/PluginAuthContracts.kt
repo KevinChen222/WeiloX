@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.source
 
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 
@@ -127,3 +128,37 @@ data class PluginQrPollResult(
     val message: String? = null,
     val account: PluginAccountInfo? = null,
 )
+
+/**
+ * Typed error codes surfaced by plugin runtime operations so UI layers can respond cleanly
+ * (e.g., offering one-tap re-authentication on [AUTH_REQUIRED] / [AUTH_EXPIRED]).
+ */
+enum class PluginErrorCode {
+    AUTH_REQUIRED,
+    AUTH_EXPIRED,
+    RATE_LIMITED,
+    UNAVAILABLE,
+    UNSUPPORTED,
+    NETWORK,
+    TIMEOUT,
+    INVALID_RESPONSE,
+    SCRIPT_ERROR,
+    ;
+
+    companion object {
+        fun fromWireKey(raw: String?): PluginErrorCode? {
+            val cleaned = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull { it.name == cleaned }
+        }
+    }
+}
+
+/**
+ * Structured exception carrying a normalized [PluginErrorCode] across module boundaries.
+ */
+class PluginSourceException(
+    val code: PluginErrorCode,
+    override val message: String? = null,
+    override val cause: Throwable? = null,
+) : RuntimeException(message ?: code.name, cause)

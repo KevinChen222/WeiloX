@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
@@ -208,6 +209,8 @@ interface PlaybackAudioOutputController {
     fun updatePerDeviceProfile(profile: PerDeviceAudioProfile) = Unit
 
     fun setDsdOutputMode(mode: DsdOutputMode) = Unit
+
+    fun setStreamingQualityCeiling(tier: AudioQualityTier) = Unit
 }
 
 /**

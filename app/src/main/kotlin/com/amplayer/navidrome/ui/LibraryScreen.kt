@@ -72,6 +72,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
@@ -106,6 +107,8 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
 import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
 import kotlin.math.roundToInt
@@ -227,6 +230,8 @@ fun LibraryRootScreen(
     onAddLocalFolder: (String) -> Unit = {},
     reselectEvents: Flow<AmTabDestination>? = null,
     installedPlugins: ImmutableList<InstalledPlugin> = persistentListOf(),
+    pluginLibrary: PluginLibraryState? = null,
+    onOpenPluginAuth: (() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -305,6 +310,12 @@ fun LibraryRootScreen(
         }
     }
 
+    val isPluginSource = activeServer?.isPlugin == true
+    val scopedPluginLibrary = if (isPluginSource && pluginLibrary?.serverId == activeServer?.id) {
+        pluginLibrary
+    } else {
+        null
+    }
     val displayedCategories = resolveLibraryDisplayedCategories(
         normalizedOrder = normalizedOrder,
         workingOrder = workingCategoryOrder,
@@ -312,6 +323,7 @@ fun LibraryRootScreen(
         hiddenCategories = hiddenCategories,
         editMode = editMode,
         showDownloads = onOpenDownloads != null,
+        isPluginSource = isPluginSource,
     )
     val currentDisplayedCategories by rememberUpdatedState(displayedCategories)
     val reorderState = rememberMochiReorderState { from, to ->
@@ -558,6 +570,7 @@ fun LibraryRootScreen(
                                     realAlbumCount = realAlbumCount,
                                     downloadedCount = downloadedCount,
                                     activeServer = activeServer,
+                                    pluginLibrary = scopedPluginLibrary,
                                 )
                                 LibraryCategoryRow(
                                     icon = category.vectorIcon(),
@@ -606,6 +619,158 @@ fun LibraryRootScreen(
                     }
                 }
 
+                if (isPluginSource && scopedPluginLibrary?.showSignInPrompt == true && onOpenPluginAuth != null) {
+                    item(key = "plugin_library_signin") {
+                        PluginLibrarySignInCard(
+                            onSignIn = onOpenPluginAuth,
+                            modifier = Modifier
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 12.dp, bottom = 4.dp),
+                        )
+                    }
+                }
+
+                if (isPluginSource) {
+                    val pluginAlbums = scopedPluginLibrary?.savedAlbums ?: persistentListOf()
+                    val showPluginAlbumsSection = scopedPluginLibrary?.showSignInPrompt != true
+                    if (showPluginAlbumsSection) {
+                        item(key = "library_recently_added_title") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(top = 22.dp, bottom = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.plugin_library_saved_albums_title),
+                                    style = AmTheme.typography.title2,
+                                    color = colors.labelPrimary,
+                                )
+                                if (pluginAlbums.isNotEmpty()) {
+                                    val seeAllInteraction = remember { MutableInteractionSource() }
+                                    Text(
+                                        text = "查看全部",
+                                        style = AmTheme.typography.subhead,
+                                        color = colors.brandText,
+                                        modifier = Modifier
+                                            .clip(AmHardwareShapes.SearchField)
+                                            .weiloTrackRowPressFeedback(
+                                                shape = AmHardwareShapes.SearchField,
+                                                interactionSource = seeAllInteraction,
+                                                tint = colors.brandPrimary,
+                                            )
+                                            .clickable(
+                                                interactionSource = seeAllInteraction,
+                                                indication = null,
+                                            ) {
+                                                onOpenCategory(LibraryCategoryKey.ALBUMS)
+                                            }
+                                            .padding(horizontal = 4.dp, vertical = 2.dp),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (scopedPluginLibrary?.isLoadingAlbums == true && pluginAlbums.isEmpty()) {
+                            item(key = "plugin_library_albums_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 24.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WeiloMochiActivityIndicator(
+                                        size = 20.dp,
+                                        color = colors.brandPrimary,
+                                    )
+                                }
+                            }
+                        }
+
+                        val pluginRowCount = (pluginAlbums.size + 1) / 2
+                        items(
+                            count = pluginRowCount,
+                            key = { rowIndex -> "lib_plugin_al_row_$rowIndex" },
+                        ) { rowIndex ->
+                            val left = pluginAlbums.getOrNull(rowIndex * 2)
+                            val right = pluginAlbums.getOrNull(rowIndex * 2 + 1)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(bottom = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                if (left != null) {
+                                    LibraryGridAlbumCard(
+                                        album = left,
+                                        sourceKey = "library_root_plugin_${left.id}",
+                                        onOpenAlbum = onOpenAlbum,
+                                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                                            contextMenu?.showAlbumMenu(
+                                                album = left,
+                                                anchorYFraction = anchorY,
+                                                anchorBoundsInRoot = anchorBounds,
+                                                previewCard = AmContextMenuAlbumPreview(
+                                                    title = left.title,
+                                                    subtitle = formatLibraryGridAlbumSubtitle(left),
+                                                    coverRequest = SubsonicCoverRequest.from(left, CoverArtTier.GRID_400),
+                                                    sourceArtworkBoundsInRoot = artworkBounds,
+                                                    sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                                    onPreviewClick = openFromPreview,
+                                                ),
+                                                onAddToPlaylist = playlistActions::addAlbum,
+                                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                                onOpenDetail = openDetail,
+                                                onToggleFavorite = songActions::toggleStarAlbum,
+                                                onGoToArtists = onGoToArtists,
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                                if (right != null) {
+                                    LibraryGridAlbumCard(
+                                        album = right,
+                                        sourceKey = "library_root_plugin_${right.id}",
+                                        onOpenAlbum = onOpenAlbum,
+                                        onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                        onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                                            contextMenu?.showAlbumMenu(
+                                                album = right,
+                                                anchorYFraction = anchorY,
+                                                anchorBoundsInRoot = anchorBounds,
+                                                previewCard = AmContextMenuAlbumPreview(
+                                                    title = right.title,
+                                                    subtitle = formatLibraryGridAlbumSubtitle(right),
+                                                    coverRequest = SubsonicCoverRequest.from(right, CoverArtTier.GRID_400),
+                                                    sourceArtworkBoundsInRoot = artworkBounds,
+                                                    sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                                    onPreviewClick = openFromPreview,
+                                                ),
+                                                onAddToPlaylist = playlistActions::addAlbum,
+                                                onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                                onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                                onOpenDetail = openDetail,
+                                                onToggleFavorite = songActions::toggleStarAlbum,
+                                                onGoToArtists = onGoToArtists,
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+                } else {
                 // Recently Added 2-column G2 Squircle Album Grid
                 item(key = "library_recently_added_title") {
                     Row(
@@ -727,6 +892,7 @@ fun LibraryRootScreen(
                         }
                     }
                 }
+                }
             }
         }
 
@@ -785,7 +951,22 @@ internal fun resolveLibraryCategoryCountLabel(
     realAlbumCount: Int,
     downloadedCount: Int,
     activeServer: ServerConfig,
+    pluginLibrary: PluginLibraryState? = null,
 ): String {
+    if (activeServer.isPlugin) {
+        val scoped = pluginLibrary?.takeIf { it.serverId == activeServer.id }
+        return when (category) {
+            LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.PLAYLISTS -> scoped?.totalPlaylistCount?.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.ARTISTS -> scoped?.followedArtists?.size?.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.ALBUMS -> scoped?.savedAlbums?.size?.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.SONGS -> scoped?.effectiveLikedSongCount?.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.STARRED -> scoped?.totalStarredCount?.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.GENRES,
+            LibraryCategoryKey.MUSIC_FOLDERS,
+            -> ""
+        }
+    }
     val effectiveAlbumCount = if (realAlbumCount > 0) realAlbumCount else (counts?.albumCount ?: 0)
     return when (category) {
         LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
@@ -832,13 +1013,21 @@ internal fun resolveLibraryDisplayedCategories(
     hiddenCategories: Set<LibraryCategoryKey>,
     editMode: Boolean,
     showDownloads: Boolean,
+    isPluginSource: Boolean = false,
 ): List<LibraryCategoryKey> {
     val base = if (editMode) {
         workingOrder
     } else {
         (pendingCommittedOrder ?: normalizedOrder).filterNot { it in hiddenCategories }
     }
-    return if (showDownloads) base else base.filterNot { it == LibraryCategoryKey.DOWNLOADS }
+    val withoutDownloads = if (showDownloads) base else base.filterNot { it == LibraryCategoryKey.DOWNLOADS }
+    return if (isPluginSource) {
+        withoutDownloads.filterNot {
+            it == LibraryCategoryKey.GENRES || it == LibraryCategoryKey.MUSIC_FOLDERS
+        }
+    } else {
+        withoutDownloads
+    }
 }
 
 internal fun reorderLibraryCategories(

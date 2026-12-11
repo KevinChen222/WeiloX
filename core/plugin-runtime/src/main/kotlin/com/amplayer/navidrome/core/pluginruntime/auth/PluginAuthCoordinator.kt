@@ -171,9 +171,10 @@ class PluginAuthCoordinator(
         val obj = raw as? JsonObject
             ?: return PluginQrPollResult(status = PluginQrStatus.ERROR, message = "Empty QR poll response") to null
 
-        val status = parseQrStatus(obj.str("status"))
-        val message = obj.str("message")
+        var status = parseQrStatus(obj.str("status"))
+        var message = obj.str("message")
         var account = parseAccountInfo(obj["account"] as? JsonObject)
+            ?: parseTopLevelAccountFallback(obj)
         var updatedAuthState: PluginAuthState? = null
 
         if (status == PluginQrStatus.AUTHORIZED) {
@@ -193,6 +194,7 @@ class PluginAuthCoordinator(
                     cookiesByDomain = byDomain,
                     rawCookieHeader = cookieHeader,
                     defaultDomains = domains,
+                    clearBeforeImport = true,
                 )
             }
 
@@ -215,15 +217,34 @@ class PluginAuthCoordinator(
                     updatedAtMs = clockMs(),
                 ).also { persistAuthState(pluginId, it) }
             } else {
-                refreshAuthStatus(pluginId, scriptCode, authSpec).let { refreshed ->
-                    val effective = if (refreshed.loggedIn) {
-                        refreshed
-                    } else {
-                        refreshed.copy(loggedIn = true, message = message ?: refreshed.message, updatedAtMs = clockMs())
+                val refreshed = refreshAuthStatus(pluginId, scriptCode, authSpec)
+                if (refreshed.loggedIn) {
+                    account = refreshed.account
+                    refreshed
+                } else {
+                    val receivedFreshCredentials = cookiesMap.isNotEmpty() ||
+                        !cookieHeader.isNullOrBlank() ||
+                        returnedVars.isNotEmpty()
+                    val required = authSpec.webAuth?.requiredCookies.orEmpty()
+                    val latestVars = userVariablesStore.getVariables(pluginId)
+                    val jarCookies = cookieJarRegistry.cookieJarFor(pluginId).snapshotCookieMap()
+                    val hasRequiredCookies = receivedFreshCredentials && required.isNotEmpty() && required.all { reqKey ->
+                        !jarCookies[reqKey].isNullOrBlank() || !latestVars[reqKey].isNullOrBlank()
                     }
-                    account = effective.account
-                    persistAuthState(pluginId, effective)
-                    effective
+                    if (hasRequiredCookies) {
+                        val effective = refreshed.copy(
+                            loggedIn = true,
+                            message = message ?: refreshed.message,
+                            updatedAtMs = clockMs(),
+                        )
+                        account = effective.account
+                        persistAuthState(pluginId, effective)
+                        effective
+                    } else {
+                        status = PluginQrStatus.ERROR
+                        message = refreshed.message?.takeIf { it.isNotBlank() } ?: QR_INVALID_CREDENTIALS_MESSAGE
+                        refreshed
+                    }
                 }
             }
         }
@@ -339,7 +360,12 @@ class PluginAuthCoordinator(
         val declaredVarKeys = authSpec.userVariables.map { it.key }.toSet()
         val captureSet = webSpec?.captureCookies?.toSet().orEmpty()
 
-        for ((k, v) in capturedCookies) {
+        val mergedCaptured = LinkedHashMap<String, String>()
+        if (!rawCookieHeader.isNullOrBlank()) {
+            mergedCaptured.putAll(PluginEncryptedCookieJar.parseCookieHeaderPairs(rawCookieHeader))
+        }
+        mergedCaptured.putAll(capturedCookies)
+        for ((k, v) in mergedCaptured) {
             if (v.isBlank()) continue
             if (k in captureSet || k in declaredVarKeys) {
                 updates[k] = v
@@ -393,6 +419,14 @@ class PluginAuthCoordinator(
         return PluginAccountInfo(id = id, nickname = nickname, avatarUrl = avatarUrl, vipLabel = vipLabel)
     }
 
+    private fun parseTopLevelAccountFallback(obj: JsonObject): PluginAccountInfo? {
+        val nickname = obj.str("nickname")
+        val avatarUrl = MusicFreePluginAdapter.normalizeHttpUrl(obj.str("avatarUrl") ?: obj.str("avatar"))
+        val vipLabel = obj.str("vipLabel")
+        if (nickname == null && avatarUrl == null && vipLabel == null) return null
+        return PluginAccountInfo(id = null, nickname = nickname, avatarUrl = avatarUrl, vipLabel = vipLabel)
+    }
+
     private fun parseQrStatus(raw: String?): PluginQrStatus =
         when (raw?.trim()?.uppercase(Locale.ROOT)) {
             "WAITING" -> PluginQrStatus.WAITING
@@ -404,5 +438,6 @@ class PluginAuthCoordinator(
 
     private companion object {
         const val AUTH_STATE_FILE_NAME = "auth_state.enc"
+        const val QR_INVALID_CREDENTIALS_MESSAGE = "未获取到有效登录凭据，请重试"
     }
 }

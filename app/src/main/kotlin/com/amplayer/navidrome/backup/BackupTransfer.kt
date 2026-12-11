@@ -106,6 +106,7 @@ internal class BackupTransfer internal constructor(
                 glassTierName = ui.glassTierName,
                 wifiProfileKey = audio.wifiProfile.cacheKeySegment,
                 cellularProfileKey = audio.cellularProfile.cacheKeySegment,
+                streamingQualityCeilingKey = audio.streamingQualityCeiling.wireKey,
                 replayGainModeName = encodeBackupReplayGainMode(audio.replayGainMode),
                 replayGainPreAmpDb = audio.replayGainPreAmpDb,
                 crossfadeDurationSec = audio.crossfadeDurationSec,
@@ -260,6 +261,7 @@ internal fun restoredPlaybackSettings(
 ): PlaybackSettings = current.copy(
     wifiProfile = plan.wifiProfile,
     cellularProfile = plan.cellularProfile,
+    streamingQualityCeiling = plan.streamingQualityCeiling ?: current.streamingQualityCeiling,
     replayGainMode = plan.replayGainMode,
     replayGainPreAmpDb = plan.replayGainPreAmpDb,
     crossfadeDurationSec = plan.crossfadeDurationSec,

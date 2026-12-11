@@ -32,9 +32,37 @@ data class SourceCapabilities(
     val supportsBitPerfectOutput: Boolean = true,
     val supportsCrossfade: Boolean = true,
     val attributionBrandLabel: String? = null,
+    // Account-backed user library read capabilities
+    val supportsUserPlaylists: Boolean = false,
+    val supportsUserLikedSongs: Boolean = false,
+    val supportsUserSavedAlbums: Boolean = false,
+    val supportsUserFollowedArtists: Boolean = false,
+    val supportsUserRecentSongs: Boolean = false,
+    // Personalized home / discovery capabilities
+    val supportsDailyRecommendSongs: Boolean = false,
+    val supportsDailyRecommendPlaylists: Boolean = false,
+    val supportsPersonalFm: Boolean = false,
+    // Optional account write / mutation capabilities
+    val supportsSongLikeMutation: Boolean = false,
+    val supportsCollectionSaveMutation: Boolean = false,
+    val supportsPlaylistCreate: Boolean = false,
+    val supportsPlaylistEditTracks: Boolean = false,
+    val supportsPlaylistDelete: Boolean = false,
+    // Audio quality catalog capability
+    val supportsQualityCatalog: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
+
+    val supportsAnyUserLibrary: Boolean
+        get() = supportsUserPlaylists ||
+            supportsUserLikedSongs ||
+            supportsUserSavedAlbums ||
+            supportsUserFollowedArtists ||
+            supportsUserRecentSongs
+
+    val supportsAnyDailyRecommend: Boolean
+        get() = supportsDailyRecommendSongs || supportsDailyRecommendPlaylists
 
     companion object {
         val SUBSONIC_DEFAULT = SourceCapabilities(

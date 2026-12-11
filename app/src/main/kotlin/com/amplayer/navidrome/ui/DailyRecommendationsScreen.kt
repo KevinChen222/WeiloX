@@ -64,9 +64,12 @@ import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
@@ -77,6 +80,8 @@ import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -125,6 +130,288 @@ internal fun dailyRecommendationsHeroSubtitle(state: DailyRecommendationsUiState
     }
     return recommendationStatus(state, showReadyDate = false)
         ?: stringResource(R.string.daily_recommendations_preview)
+}
+
+@Composable
+internal fun pluginDailyRecommendationsHeroSubtitle(
+    daily: PluginDailyRecommendSongs?,
+    isLoading: Boolean,
+): String {
+    val songs = daily?.songs.orEmpty()
+    if (songs.isNotEmpty()) {
+        val artists = remember(songs) {
+            songs
+                .asSequence()
+                .map { it.displayArtist.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .take(3)
+                .joinToString("、")
+        }
+        val base = if (artists.isNotEmpty()) {
+            "${songs.size} 首 · $artists"
+        } else {
+            "${songs.size} 首"
+        }
+        return if (isLoading) {
+            "$base · ${stringResource(R.string.daily_recommendations_updating)}"
+        } else {
+            base
+        }
+    }
+    return if (isLoading) {
+        stringResource(R.string.daily_recommendations_updating)
+    } else {
+        daily?.subtitle?.takeIf { it.isNotBlank() }
+            ?: stringResource(R.string.plugin_daily_default_subtitle)
+    }
+}
+
+/**
+ * Native Daily Recommendations screen fed purely from in-memory [PluginLibraryState.dailySongs]
+ * (zero Room `DailyRecommendationStore` dependency) reusing the exact layout, buttons, track rows,
+ * and context menus of [DailyRecommendationsRouteHost].
+ */
+@Composable
+internal fun PluginDailyRecommendationsRouteHost(
+    activeServer: ServerConfig,
+    pluginLibrary: PluginLibraryState,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    listState: LazyListState,
+    isExposed: Boolean,
+    onBack: () -> Unit,
+    onOpenAlbum: (ServerId, String, String?, AlbumZoomAnchor?) -> Unit,
+    onScrollMinimizedChanged: (Boolean) -> Unit,
+) {
+    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+    val contextMenu = LocalAmContextMenuState.current
+    val context = LocalContext.current
+    val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
+    val daily = pluginLibrary.dailySongs
+    val songs = remember(daily?.songs, pluginLibrary.likedSongIds) {
+        (daily?.songs ?: persistentListOf()).withPluginLikedOverlay(pluginLibrary.likedSongIds)
+    }
+    val reasons = daily?.reasonBySongId
+    val title = daily?.title?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.daily_recommendations_queue_title)
+    val subtitle = daily?.subtitle?.takeIf { it.isNotBlank() }
+        ?: daily?.dateLabel?.takeIf { it.isNotBlank() }
+        ?: stringResource(R.string.plugin_daily_default_subtitle)
+    val refreshLabel = stringResource(R.string.daily_recommendations_refresh)
+    val refreshIcon = WeiloMochiIcons.refresh()
+    val overflowLabel = stringResource(R.string.daily_recommendations_options)
+    val songMenuLabel = stringResource(R.string.daily_recommendations_song_options)
+    val playLabel = stringResource(R.string.daily_recommendations_play)
+    val shuffleLabel = stringResource(R.string.daily_recommendations_shuffle)
+    val playDescription = stringResource(R.string.daily_recommendations_play_label)
+    val shuffleDescription = stringResource(R.string.daily_recommendations_shuffle_label)
+
+    val collapseState = rememberLargeTitleCollapseState(listState)
+    val deferColdArtwork = LocalIsNavTransitioning.current
+    val overscroll = rememberMochiOverscrollEffect()
+    if (isExposed) BindDockScrollMinimization(listState, onScrollMinimizedChanged)
+
+    val sourceContext = remember(activeServer.id, title) {
+        QueueSourceContext(
+            title = title,
+            type = QueueSourceType.DAILY_RECOMMENDATIONS,
+            sourceId = "plugin_daily:${activeServer.id.value}",
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AmTheme.colors.bgCanvas)
+            .statusBarsPadding(),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WeiloMochiIconButton(
+                onClick = onBack,
+                contentDescription = stringResource(R.string.daily_recommendations_back),
+                size = 48.dp,
+                style = MochiButtonStyle.Text,
+                modifier = Modifier.testTag("daily_recommendations_back"),
+            ) {
+                DailyIcon(WeiloMochiIcons.chevronBack(), Modifier.size(22.dp))
+            }
+            Text(
+                text = if (collapseState.isPinned) title else "",
+                style = AmTheme.typography.navInlineTitle,
+                color = AmTheme.colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            AmTrackMoreButton(
+                tint = AmTheme.colors.labelPrimary,
+                testTag = "daily_recommendations_more",
+                contentDescription = overflowLabel,
+                onClickLabel = overflowLabel,
+                enabled = isExposed && !pluginLibrary.isLoadingDailySongs,
+                isInScrollableContainer = false,
+                onOpenMenu = { anchorY, anchorBounds ->
+                    if (contextMenu != null && !pluginLibrary.isLoadingDailySongs) {
+                        contextMenu.show(
+                            actions = persistentListOf(
+                                AmContextMenuAction("plugin_daily_refresh", refreshLabel, refreshIcon),
+                            ),
+                            anchorYFraction = anchorY,
+                            anchorBoundsInRoot = anchorBounds,
+                            onAction = { libraryBrowseViewModel.refreshPluginDailyRecommendations() },
+                        )
+                    }
+                },
+            )
+        }
+        LazyColumn(
+            state = listState,
+            overscrollEffect = overscroll,
+            modifier = Modifier.fillMaxSize().testTag("daily_recommendations_detail"),
+            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, bottom = LocalAmBottomChromePadding.current + 20.dp),
+        ) {
+            item(key = "daily_header", contentType = "daily_header") {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(bottom = 16.dp)) {
+                    Text(title, style = AmTheme.typography.largeTitle, color = AmTheme.colors.labelPrimary)
+                    DailyCaption(activeServer.name)
+                    DailyCaption(subtitle)
+                    if (pluginLibrary.isLoadingDailySongs && songs.isNotEmpty()) {
+                        DailyCaption(stringResource(R.string.daily_recommendations_updating))
+                    }
+                    if (songs.isNotEmpty()) {
+                        WeiloMochiButtonGroup(
+                            modifier = Modifier.fillMaxWidth(),
+                            spacing = 8.dp,
+                        ) {
+                            WeiloMochiButton(
+                                onClick = {
+                                    libraryBrowseViewModel.playSongs(
+                                        songs = songs,
+                                        startIndex = 0,
+                                        sourceContext = sourceContext,
+                                        shuffle = false,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f).testTag("daily_recommendations_play")
+                                    .semantics { contentDescription = playDescription },
+                                enabled = isExposed,
+                                style = MochiButtonStyle.Tonal,
+                                minHeight = 48.dp,
+                            ) {
+                                DailyIcon(AmIcons.Play, Modifier.size(14.dp))
+                                Text(playLabel)
+                            }
+                            WeiloMochiButton(
+                                onClick = {
+                                    libraryBrowseViewModel.playSongs(
+                                        songs = songs,
+                                        startIndex = 0,
+                                        sourceContext = sourceContext,
+                                        shuffle = true,
+                                    )
+                                },
+                                modifier = Modifier.weight(1f).testTag("daily_recommendations_shuffle")
+                                    .semantics { contentDescription = shuffleDescription },
+                                enabled = isExposed,
+                                style = MochiButtonStyle.Tonal,
+                                minHeight = 48.dp,
+                            ) {
+                                DailyIcon(AmIcons.Shuffle, Modifier.size(14.dp))
+                                Text(shuffleLabel)
+                            }
+                        }
+                    }
+                }
+            }
+            if (songs.isEmpty() && pluginLibrary.isLoadingDailySongs) {
+                item(key = "daily_loading_skeleton", contentType = "daily_loading_skeleton") {
+                    WeiloMochiTrackListSkeleton(
+                        loading = true,
+                        rowCount = 6,
+                        showRankSlot = true,
+                        rankSlotWidth = DAILY_TRACK_RANK_SLOT_WIDTH,
+                        showArtwork = true,
+                        artworkSize = 40.dp,
+                        artworkShape = AmShapes.ArtworkThumb,
+                        showSubtitle = true,
+                        showTrailingActionSlot = true,
+                        rowMinHeight = 52.dp,
+                        horizontalPadding = 0.dp,
+                        verticalRowPadding = 6.dp,
+                        itemSpacing = 8.dp,
+                        dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
+                    )
+                }
+            } else if (songs.isEmpty()) {
+                item(key = "plugin_daily_empty") {
+                    DailyCaption(stringResource(R.string.daily_recommendations_empty))
+                }
+            } else {
+                itemsIndexed(
+                    items = songs,
+                    key = { _, song -> "plugin_daily_track:${song.serverId.value}:${song.id}" },
+                    contentType = { _, _ -> "daily_track" },
+                ) { index, song ->
+                    val sourceKey = "plugin_daily:${activeServer.id.value}:${song.id}"
+                    val artworkBounds = remember(sourceKey) { AlbumTileBoundsRef() }
+                    val cover = remember(song) { SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240) }
+                    val reason = reasons?.get(song.id)?.takeIf { it.isNotBlank() }
+                    val trackSubtitle = remember(song.displayArtist, reason) {
+                        if (reason != null) "${song.displayArtist} · $reason" else song.displayArtist
+                    }
+                    val openMenu: (Float, Rect) -> Unit = { anchorY, menuBounds ->
+                        contextMenu?.showSongMenu(
+                            song = song,
+                            anchorYFraction = anchorY,
+                            anchorBoundsInRoot = menuBounds,
+                            showQueueActions = true,
+                            onPlayNext = songActions::playNext,
+                            onPlayLater = songActions::playLater,
+                            onToggleStar = songActions::toggleStar,
+                            onShare = { ShareMediaHelper.shareSong(context, it) },
+                            onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                            onGoToAlbum = { srv, albumId ->
+                                onOpenAlbum(srv, albumId, cover?.coverArtId, null)
+                            },
+                            onGoToArtists = songActions::goToArtists,
+                            onShowMediaInfo = songActions::showMediaInfo,
+                        )
+                    }
+                    val playbackIndicator = resolveDailyTrackIndicator(
+                        songId = song.id,
+                        activeTrack = trackIndicator,
+                        animateWhenPlaying = isExposed,
+                    )
+                    DailyRecommendationTrackRow(
+                        song = song,
+                        rank = index + 1,
+                        playbackIndicator = playbackIndicator,
+                        cover = cover,
+                        artworkModifier = Modifier.albumZoomSourceArtwork(sourceKey, artworkBounds),
+                        menuLabel = songMenuLabel,
+                        playLabel = playLabel,
+                        enabled = isExposed,
+                        deferColdArtwork = deferColdArtwork,
+                        onPlay = {
+                            libraryBrowseViewModel.playSongs(
+                                songs = songs,
+                                startIndex = index,
+                                sourceContext = sourceContext,
+                                shuffle = false,
+                            )
+                        },
+                        onOpenMenu = openMenu,
+                        subtitleOverride = trackSubtitle,
+                    )
+                    if (index < songs.lastIndex) AmHairlineDivider(startIndent = DAILY_TRACK_DIVIDER_START_INDENT)
+                }
+            }
+        }
+    }
 }
 
 // Keep menu ownership local; do not dismiss an unrelated surface's newer global menu.
@@ -433,6 +720,7 @@ private fun DailyRecommendationTrackRow(
     deferColdArtwork: Boolean,
     onPlay: () -> Unit,
     onOpenMenu: (Float, Rect) -> Unit,
+    subtitleOverride: String? = null,
 ) {
     val colors = AmTheme.colors
     val isCurrent = playbackIndicator != DailyTrackPlaybackIndicator.INACTIVE
@@ -496,7 +784,7 @@ private fun DailyRecommendationTrackRow(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = song.displayArtist,
+                    text = subtitleOverride ?: song.displayArtist,
                     style = AmTheme.typography.caption1,
                     color = colors.labelSecondary,
                     maxLines = 1,

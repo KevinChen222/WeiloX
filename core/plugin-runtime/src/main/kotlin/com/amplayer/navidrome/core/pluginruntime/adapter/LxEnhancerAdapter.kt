@@ -99,6 +99,13 @@ class LxEnhancerAdapter(
                 } else {
                     clockMs() + DEFAULT_LX_STREAM_TTL_MS
                 }
+                val bitrateBps = (parsed.int("bitrateBps") ?: parsed.int("bitrate") ?: parsed.int("br")
+                    ?: parsed.int("bitrateKbps")?.takeIf { it > 0 }?.times(1_000))
+                    ?.takeIf { it > 0 }
+                val sampleRateHz = (parsed.int("sampleRateHz") ?: parsed.int("sampleRate") ?: parsed.int("sr"))
+                    ?.takeIf { it > 0 }
+                val bitDepth = (parsed.int("bitDepth") ?: parsed.int("bitsPerSample"))
+                    ?.takeIf { it > 0 }
                 ResolvedStreamMedia(
                     uri = url,
                     headers = headers,
@@ -107,6 +114,9 @@ class LxEnhancerAdapter(
                     isPreview = parsed.bool("isPreview") ?: false,
                     cachePolicy = StreamCachePolicy.NO_STORE,
                     mimeType = parsed.str("mimeType"),
+                    bitrateBps = bitrateBps,
+                    sampleRateHz = sampleRateHz,
+                    bitDepth = bitDepth,
                 )
             }
             else -> null

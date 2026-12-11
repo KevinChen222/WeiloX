@@ -50,6 +50,7 @@ import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.ui.SettingsNavigationRow
 import java.util.Locale
 import kotlin.math.abs
@@ -64,13 +65,21 @@ import ui.feice.mochi.basic.Text
 import ui.feice.mochi.theme.MochiTheme
 
 private val opus160 = TranscodeProfile(AudioFormat.OPUS, 160)
-private val wifiPresets = listOf(TranscodeProfile.WiFiDefault, opus160, TranscodeProfile(AudioFormat.AAC, 256))
-private val cellularPresets = listOf(TranscodeProfile.CellularDefault, opus160, TranscodeProfile.DataSaver)
+internal val wifiPresets = listOf(TranscodeProfile.WiFiDefault, opus160, TranscodeProfile(AudioFormat.AAC, 256))
+internal val cellularPresets = listOf(TranscodeProfile.CellularDefault, opus160, TranscodeProfile.DataSaver)
 
-private fun profileLabel(profile: TranscodeProfile): String = when {
+internal fun profileLabel(profile: TranscodeProfile): String = when {
     profile.isOriginalStream -> "原始音质"
     profile.maxBitRateKbps == 0 -> profile.format.displayName
     else -> "${profile.format.displayName} ${profile.maxBitRateKbps}k"
+}
+
+internal fun streamingQualityCeilingLabel(tier: AudioQualityTier): String = when (tier) {
+    AudioQualityTier.HI_RES -> "Hi-Res 无损"
+    AudioQualityTier.LOSSLESS -> "无损 FLAC"
+    AudioQualityTier.HIGH -> "极高音质"
+    AudioQualityTier.STANDARD -> "标准音质"
+    AudioQualityTier.LOW -> "流畅省流"
 }
 
 internal fun replayGainModeLabel(mode: ReplayGainMode): String = when (mode) {
@@ -108,8 +117,21 @@ internal fun NetworkQualitySection(
     settings: PlaybackSettings,
     onWifi: (TranscodeProfile) -> Unit,
     onCellular: (TranscodeProfile) -> Unit,
+    onStreamingQualityCeiling: (AudioQualityTier) -> Unit = {},
 ) {
     AudioSection("在线播放音质") {
+        SettingsLiquidOptionMenuRow(
+            title = "流媒体 / 插件音质上限",
+            options = AudioQualityTier.CEILING_ORDER,
+            current = settings.streamingQualityCeiling,
+            label = ::streamingQualityCeilingLabel,
+            onSelect = onStreamingQualityCeiling,
+            rowTestTag = "settings_streaming_quality_ceiling",
+            triggerTestTag = "settings_streaming_quality_ceiling_trigger",
+            optionTestTag = { "settings_streaming_quality_ceiling_${it.wireKey}" },
+            anchorId = "settings_streaming_quality_ceiling",
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
         ProfileRow("Wi-Fi", wifiPresets, settings.wifiProfile, "settings_wifi_quality", onWifi)
         ProfileRow("移动网络", cellularPresets, settings.cellularProfile, "settings_cellular_quality", onCellular)
     }

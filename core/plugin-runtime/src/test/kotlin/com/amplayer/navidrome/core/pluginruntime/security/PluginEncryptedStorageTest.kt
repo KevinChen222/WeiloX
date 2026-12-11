@@ -123,4 +123,135 @@ class PluginEncryptedStorageTest {
             rootDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `cookie jar deduplicates by name preferring most specific and newest`() {
+        val rootDir = Files.createTempDirectory("plugin_cookie_dedup_test").toFile()
+        try {
+            var nowMs = 1_700_000_000_000L
+            val store = PluginEncryptedFileStore(rootDir, AesGcmJvmPluginSecretCipher())
+            val jar = PluginEncryptedCookieJar("plugin_dedup", store, clockMs = { nowMs })
+            val subUrl = "https://api.example.test/v1/user".toHttpUrl()
+
+            // Save parent-domain and subdomain cookies with the same name.
+            jar.saveFromResponse(
+                subUrl,
+                listOf(
+                    Cookie.Builder()
+                        .name("SESSION")
+                        .value("parent_val")
+                        .domain("example.test")
+                        .path("/")
+                        .expiresAt(nowMs + 60_000L)
+                        .build(),
+                    Cookie.Builder()
+                        .name("SESSION")
+                        .value("sub_val")
+                        .domain("api.example.test")
+                        .path("/")
+                        .expiresAt(nowMs + 60_000L)
+                        .build(),
+                ),
+            )
+            val firstLoad = jar.loadForRequest(subUrl)
+            assertEquals(1, firstLoad.count { it.name == "SESSION" })
+            assertEquals("sub_val", firstLoad.first { it.name == "SESSION" }.value)
+
+            // Host-only cookie on api.example.test beats domain cookie on api.example.test.
+            nowMs += 1_000L
+            jar.saveFromResponse(
+                subUrl,
+                listOf(
+                    Cookie.Builder()
+                        .name("SESSION")
+                        .value("host_only_val")
+                        .hostOnlyDomain("api.example.test")
+                        .path("/")
+                        .expiresAt(nowMs + 60_000L)
+                        .build(),
+                ),
+            )
+            val hostOnlyLoad = jar.loadForRequest(subUrl)
+            assertEquals(1, hostOnlyLoad.count { it.name == "SESSION" })
+            assertEquals("host_only_val", hostOnlyLoad.first { it.name == "SESSION" }.value)
+
+            // Longer path cookie wins for matching path.
+            nowMs += 1_000L
+            jar.saveFromResponse(
+                subUrl,
+                listOf(
+                    Cookie.Builder()
+                        .name("SESSION")
+                        .value("path_v1_val")
+                        .hostOnlyDomain("api.example.test")
+                        .path("/v1")
+                        .expiresAt(nowMs + 60_000L)
+                        .build(),
+                ),
+            )
+            val pathLoad = jar.loadForRequest(subUrl)
+            assertEquals(1, pathLoad.count { it.name == "SESSION" })
+            assertEquals("path_v1_val", pathLoad.first { it.name == "SESSION" }.value)
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `importCookies collapses redundant subdomains under parent domain and supports atomic clearBeforeImport`() {
+        val rootDir = Files.createTempDirectory("plugin_cookie_collapse_test").toFile()
+        try {
+            var nowMs = 1_700_000_000_000L
+            val store = PluginEncryptedFileStore(rootDir, AesGcmJvmPluginSecretCipher())
+            val jar = PluginEncryptedCookieJar("plugin_collapse", store, clockMs = { nowMs })
+            val api3Url = "https://api3.example.test/v1/me".toHttpUrl()
+
+            // Seed a legacy stale subdomain cookie plus unrelated stale cookie.
+            jar.importCookies(
+                cookiesByDomain = mapOf(
+                    "https://api3.example.test" to mapOf("AUTH_TOKEN" to "stale_sub_token", "STALE_FLAG" to "1"),
+                ),
+            )
+
+            // Import multi-domain batch with parent + subdomains -> redundant subdomains collapse under parent,
+            // and stale subdomain copy of AUTH_TOKEN is pruned.
+            nowMs += 1_000L
+            jar.importCookies(
+                cookiesByDomain = mapOf(
+                    "https://example.test" to mapOf("AUTH_TOKEN" to "fresh_parent_token"),
+                    "https://api.example.test" to mapOf("AUTH_TOKEN" to "fresh_parent_token", "API_ONLY" to "yes"),
+                    "https://api3.example.test" to mapOf("AUTH_TOKEN" to "fresh_parent_token"),
+                ),
+                rawCookieHeader = "CSRF=abc123",
+                defaultDomains = listOf(
+                    "https://example.test",
+                    "https://api.example.test",
+                    "https://api3.example.test",
+                ),
+            )
+
+            val loadedApi3 = jar.loadForRequest(api3Url)
+            assertEquals(1, loadedApi3.count { it.name == "AUTH_TOKEN" })
+            assertEquals("fresh_parent_token", loadedApi3.first { it.name == "AUTH_TOKEN" }.value)
+            assertEquals("example.test", loadedApi3.first { it.name == "AUTH_TOKEN" }.domain)
+            assertEquals(1, loadedApi3.count { it.name == "CSRF" })
+            assertEquals("abc123", loadedApi3.first { it.name == "CSRF" }.value)
+            assertEquals("yes", jar.loadForRequest("https://api.example.test/x".toHttpUrl()).first { it.name == "API_ONLY" }.value)
+
+            // clearBeforeImport atomically removes all old cookies (including STALE_FLAG / API_ONLY) before importing fresh ones.
+            nowMs += 1_000L
+            jar.importCookies(
+                cookiesByDomain = mapOf("https://example.test" to mapOf("AUTH_TOKEN" to "qr_fresh_999")),
+                clearBeforeImport = true,
+            )
+            val afterReplace = jar.loadForRequest(api3Url)
+            assertEquals(1, afterReplace.size)
+            assertEquals("AUTH_TOKEN", afterReplace.single().name)
+            assertEquals("qr_fresh_999", afterReplace.single().value)
+            assertFalse(jar.snapshotCookieMap().containsKey("STALE_FLAG"))
+            assertFalse(jar.snapshotCookieMap().containsKey("API_ONLY"))
+        } finally {
+            rootDir.deleteRecursively()
+        }
+    }
 }

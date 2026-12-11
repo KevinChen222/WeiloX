@@ -5,6 +5,7 @@ import androidx.media3.common.util.UnstableApi
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import java.io.ByteArrayInputStream
@@ -176,6 +177,56 @@ class MediaMetadataMapperTest {
         assertEquals("Where did you come from lady", overridden.subtitle)
         assertEquals("Where did you come from lady", overridden.albumArtist)
         assertNotEquals(base.hashCode(), overridden.hashCode())
+    }
+
+    @Test
+    fun `buildStreamRequest uses streaming quality ceiling including HI_RES for plugins without capping via transcodeProfile`() {
+        var preparedSong: Song? = null
+        val mapper = MediaMetadataMapper(
+            okHttpClient = OkHttpClient(),
+            coverArtUrlProvider = UnusedCoverArtUrlProvider,
+            coverArtworkCache = CoverArtworkCache.inMemory(),
+            context = null,
+            onPluginSongPrepared = { preparedSong = it },
+        )
+        val pluginSong = Song(
+            id = "trk-hires",
+            serverId = ServerId.forPlugin("demo"),
+            title = "Hi-Res Track",
+            displayArtist = "Artist",
+            durationMs = 240_000L,
+        )
+
+        val hiResReq = mapper.buildStreamRequest(
+            song = pluginSong,
+            transcodeProfile = TranscodeProfile.DataSaver,
+            qualityTier = AudioQualityTier.HI_RES,
+        )
+        assertEquals(pluginSong, preparedSong)
+        assertEquals(AudioQualityTier.HI_RES, hiResReq.qualityTier)
+        assertEquals(AudioQualityTier.HI_RES, hiResReq.effectiveQualityTier)
+
+        val defaultPluginReq = mapper.buildStreamRequest(
+            song = pluginSong,
+            transcodeProfile = TranscodeProfile.DataSaver,
+            qualityTier = null,
+        )
+        assertEquals(AudioQualityTier.HI_RES, defaultPluginReq.qualityTier)
+
+        val standardReq = mapper.buildStreamRequest(
+            song = pluginSong,
+            transcodeProfile = TranscodeProfile.WiFiDefault,
+            qualityTier = AudioQualityTier.STANDARD,
+        )
+        assertEquals(AudioQualityTier.STANDARD, standardReq.qualityTier)
+
+        val subsonicSong = pluginSong.copy(serverId = ServerId("nas-1"))
+        val subsonicReq = mapper.buildStreamRequest(
+            song = subsonicSong,
+            transcodeProfile = TranscodeProfile.DataSaver,
+            qualityTier = null,
+        )
+        assertNull(subsonicReq.qualityTier)
     }
 
     private object UnusedCoverArtUrlProvider : CoverArtUrlProvider {

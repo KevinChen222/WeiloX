@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.buffer.AmLoadControlFactory
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
@@ -51,6 +52,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(1024, defaults.cacheSizeLimitMb)
         assertFalse(defaults.directBypass)
         assertEquals(DsdOutputMode.PCM_CONVERSION, defaults.dsdOutputMode)
+        assertEquals(AudioQualityTier.HI_RES, defaults.streamingQualityCeiling)
 
         repository.updateWifiProfile(TranscodeProfile(AudioFormat.FLAC, 0))
         repository.updateCellularProfile(TranscodeProfile.DataSaver)
@@ -132,6 +134,14 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(customDsp, hifi.dspSettings)
         assertTrue(hifi.perDeviceProfilesEnabled)
         assertEquals(dacProfile, hifi.perDeviceProfiles[AudioDeviceCategory.USB_DAC])
+
+        // Streaming quality ceiling persistence across all 5 tiers and updateSettings()
+        for (tier in AudioQualityTier.CEILING_ORDER) {
+            repository.updateStreamingQualityCeiling(tier)
+            assertEquals(tier, repository.settings.first().streamingQualityCeiling)
+        }
+        repository.updateSettings { it.copy(streamingQualityCeiling = AudioQualityTier.LOSSLESS) }
+        assertEquals(AudioQualityTier.LOSSLESS, repository.settings.first().streamingQualityCeiling)
     }
 
     @Test

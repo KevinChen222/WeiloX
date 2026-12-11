@@ -7,8 +7,11 @@ import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.serialization.Serializable
+
+private val DEFAULT_AUTH_REVISION: StateFlow<Long> = MutableStateFlow(0L)
 
 /**
  * Distinguishes primary catalog/playback plugin sources from optional stream-URL enhancers.
@@ -134,6 +137,13 @@ data class PluginBackupEntry(
  */
 interface PluginManager : PluginSessionIsolator {
     val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>>
+
+    /**
+     * Monotonically increasing revision bumped whenever any plugin's authentication state changes
+     * (login, credential save, status refresh changing auth/account, or logout).
+     */
+    val authRevision: StateFlow<Long>
+        get() = DEFAULT_AUTH_REVISION
 
     suspend fun previewPluginFromSource(
         sourceCode: String,

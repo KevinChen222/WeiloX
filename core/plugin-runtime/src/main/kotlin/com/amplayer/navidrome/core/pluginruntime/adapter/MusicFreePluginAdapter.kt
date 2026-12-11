@@ -17,10 +17,14 @@ import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginCollectionType
+import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginHomeShelfSection
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
+import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrAuthSpec
@@ -32,7 +36,9 @@ import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShelfItem
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginTopListGroup
+import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
 import com.amplayer.navidrome.core.source.PluginWebAuthSpec
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
@@ -44,7 +50,10 @@ import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.roundToLong
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
@@ -206,6 +215,7 @@ class MusicFreePluginAdapter(
         val supportsStream = "getMediaSource" in methods
         val supportsTopLists = "getTopLists" in methods
         val supportsRecommend = "getRecommendSheetsByTag" in methods
+        val supportsDailyRecommendPlaylists = "getDailyRecommendPlaylists" in methods
         val baseCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
             supportsDownload = supportsStream,
             supportsStreamCache = supportsStream && !cacheControl.equals("no-store", ignoreCase = true),
@@ -213,11 +223,25 @@ class MusicFreePluginAdapter(
             supportsFullCatalogSync = false,
             supportsSearch = "search" in methods,
             supportsLyrics = "getLyric" in methods,
-            supportsHomeFeed = supportsTopLists || supportsRecommend,
+            supportsHomeFeed = supportsTopLists || supportsRecommend || supportsDailyRecommendPlaylists,
             supportsTopLists = supportsTopLists,
             supportsRecommendSheets = supportsRecommend,
             supportsImportLink = "importMusicSheet" in methods || "importMusicItem" in methods,
             supportsUserAuth = authSpec.hasAnyAuthMethod,
+            supportsUserPlaylists = "getUserPlaylists" in methods,
+            supportsUserLikedSongs = "getUserLikedSongs" in methods || "getUserLikedSongIds" in methods,
+            supportsUserSavedAlbums = "getUserSavedAlbums" in methods,
+            supportsUserFollowedArtists = "getUserFollowedArtists" in methods,
+            supportsUserRecentSongs = "getUserRecentSongs" in methods,
+            supportsDailyRecommendSongs = "getDailyRecommendSongs" in methods,
+            supportsDailyRecommendPlaylists = supportsDailyRecommendPlaylists,
+            supportsPersonalFm = "getPersonalFm" in methods,
+            supportsSongLikeMutation = "setSongLiked" in methods,
+            supportsCollectionSaveMutation = "setCollectionSaved" in methods,
+            supportsPlaylistCreate = "createPlaylist" in methods,
+            supportsPlaylistEditTracks = "addSongsToPlaylist" in methods || "removeSongsFromPlaylist" in methods,
+            supportsPlaylistDelete = "deletePlaylist" in methods,
+            supportsQualityCatalog = "getAvailableQualities" in methods,
         )
         val capabilities = requestPolicy.applyTo(baseCapabilities).let { merged ->
             if (supportsStream) merged else merged.copy(supportsDownload = false, supportsPreload = false)
@@ -321,6 +345,12 @@ class MusicFreePluginAdapter(
             args = buildJsonArray {
                 add(itemJson)
                 add(JsonPrimitive(qualityTier.musicFreeKey))
+                add(
+                    buildJsonObject {
+                        put("qualityTier", JsonPrimitive(qualityTier.wireKey))
+                        put("maxTier", JsonPrimitive(qualityTier.wireKey))
+                    },
+                )
             },
         )
         val obj = raw as? JsonObject ?: return null
@@ -335,6 +365,13 @@ class MusicFreePluginAdapter(
         }
         val actualQuality = AudioQualityTier.fromWireKey(obj.str("quality")) ?: qualityTier
         val mimeType = obj.str("mimeType") ?: obj.str("contentType")
+        val bitrateBps = (obj.int("bitrateBps") ?: obj.int("bitrate") ?: obj.int("br")
+            ?: obj.int("bitrateKbps")?.takeIf { it > 0 }?.times(1_000))
+            ?.takeIf { it > 0 }
+        val sampleRateHz = (obj.int("sampleRateHz") ?: obj.int("sampleRate") ?: obj.int("sr"))
+            ?.takeIf { it > 0 }
+        val bitDepth = (obj.int("bitDepth") ?: obj.int("bitsPerSample"))
+            ?.takeIf { it > 0 }
         val effectiveCachePolicy = if (isPreview) StreamCachePolicy.NO_STORE else cachePolicyDefault
 
         return ResolvedStreamMedia(
@@ -345,6 +382,9 @@ class MusicFreePluginAdapter(
             isPreview = isPreview,
             cachePolicy = effectiveCachePolicy,
             mimeType = mimeType,
+            bitrateBps = bitrateBps,
+            sampleRateHz = sampleRateHz,
+            bitDepth = bitDepth,
         )
     }
 
@@ -433,7 +473,13 @@ class MusicFreePluginAdapter(
         val isEnd = obj.bool("isEnd") ?: true
         val trackArray = (obj["musicList"] as? JsonArray) ?: (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
         val updatedPlaylist = (obj["sheetItem"] as? JsonObject)?.let {
-            mapPlaylist(serverId, it, isTopList = playlist.isSmart, fallback = playlist)
+            mapPlaylist(
+                serverId = serverId,
+                raw = it,
+                isTopList = playlist.isSmart,
+                isReadOnly = playlist.isReadOnly,
+                fallback = playlist,
+            )
         } ?: playlist
         val songs = trackArray.mapIndexedNotNull { idx, elem ->
             (elem as? JsonObject)?.let { mapSong(serverId, it, defaultTrackNumber = idx + 1) }
@@ -725,8 +771,617 @@ class MusicFreePluginAdapter(
             ?: throw PluginScriptException("importMusicItem returned invalid track payload")
     }
 
+    // ==================== Account Library, Official Daily Reco & Mutations ====================
+
+    suspend fun getUserPlaylists(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        capabilities: SourceCapabilities,
+        page: Int,
+    ): PluginUserPlaylistsPage {
+        val safePage = page.coerceAtLeast(1)
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getUserPlaylists",
+            args = buildJsonArray { add(JsonPrimitive(safePage)) },
+        )
+        val createdEditable = capabilities.supportsPlaylistEditTracks
+
+        if (raw is JsonArray) {
+            return splitFlatUserPlaylists(
+                serverId = serverId,
+                items = raw,
+                page = safePage,
+                isEnd = true,
+                createdEditable = createdEditable,
+            )
+        }
+        val obj = raw as? JsonObject ?: return PluginUserPlaylistsPage(page = safePage, isEnd = true)
+        val isEnd = obj.bool("isEnd") ?: true
+
+        val hasGroupedFields = obj.containsKey("likedPlaylist") ||
+            obj.containsKey("liked") ||
+            obj.containsKey("created") ||
+            obj.containsKey("subscribed")
+
+        if (hasGroupedFields) {
+            val likedObj = (obj["likedPlaylist"] as? JsonObject) ?: (obj["liked"] as? JsonObject)
+            val likedPlaylist = likedObj?.let { mapPlaylist(serverId, it, isReadOnly = true) }
+            val createdList = (obj["created"] as? JsonArray)
+                ?.mapNotNull { elem ->
+                    (elem as? JsonObject)?.let { item ->
+                        mapPlaylist(serverId, item, isReadOnly = !createdEditable)
+                    }
+                }
+                ?.filter { it.id != likedPlaylist?.id }
+                .orEmpty()
+            val seenIds = HashSet<String>().apply {
+                likedPlaylist?.id?.let(::add)
+                createdList.forEach { add(it.id) }
+            }
+            val subscribedList = (obj["subscribed"] as? JsonArray)
+                ?.mapNotNull { elem ->
+                    (elem as? JsonObject)?.let { item ->
+                        mapPlaylist(serverId, item, isReadOnly = true)
+                    }
+                }
+                ?.filter { it.id !in seenIds }
+                .orEmpty()
+            return PluginUserPlaylistsPage(
+                likedPlaylist = likedPlaylist,
+                created = createdList.toImmutableList(),
+                subscribed = subscribedList.toImmutableList(),
+                page = safePage,
+                isEnd = isEnd,
+            )
+        }
+
+        val dataArr = (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
+        return splitFlatUserPlaylists(
+            serverId = serverId,
+            items = dataArr,
+            page = safePage,
+            isEnd = isEnd,
+            createdEditable = createdEditable,
+        )
+    }
+
+    private fun splitFlatUserPlaylists(
+        serverId: ServerId,
+        items: JsonArray,
+        page: Int,
+        isEnd: Boolean,
+        createdEditable: Boolean,
+    ): PluginUserPlaylistsPage {
+        var liked: Playlist? = null
+        val created = ArrayList<Playlist>()
+        val subscribed = ArrayList<Playlist>()
+        for (elem in items) {
+            val item = elem as? JsonObject ?: continue
+            val groupHint = item.str("group")?.trim()?.lowercase(Locale.ROOT)
+            val isLiked = item.bool("isLiked") == true || groupHint == "liked" || groupHint == "liked_songs"
+            val isSubscribed = item.bool("subscribed") == true ||
+                item.bool("isSubscribed") == true ||
+                item.bool("isCreated") == false ||
+                groupHint == "subscribed"
+            when {
+                isLiked && liked == null -> {
+                    liked = mapPlaylist(serverId, item, isReadOnly = true)
+                }
+                isSubscribed -> {
+                    mapPlaylist(serverId, item, isReadOnly = true)?.let(subscribed::add)
+                }
+                else -> {
+                    mapPlaylist(serverId, item, isReadOnly = !createdEditable)?.let(created::add)
+                }
+            }
+        }
+        return PluginUserPlaylistsPage(
+            likedPlaylist = liked,
+            created = created.filter { it.id != liked?.id }.toImmutableList(),
+            subscribed = subscribed.filter { it.id != liked?.id }.toImmutableList(),
+            page = page,
+            isEnd = isEnd,
+        )
+    }
+
+    suspend fun getUserLikedSongs(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        page: Int,
+    ): PluginCatalogPage<Song> {
+        val safePage = page.coerceAtLeast(1)
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getUserLikedSongs",
+            args = buildJsonArray { add(JsonPrimitive(safePage)) },
+        )
+        val (arr, isEnd) = extractArrayAndIsEnd(raw)
+        val songs = arr.mapIndexedNotNull { idx, elem ->
+            (elem as? JsonObject)?.let { item ->
+                mapSong(serverId, item, defaultTrackNumber = idx + 1)?.copy(isStarred = true)
+            }
+        }
+        return PluginCatalogPage(items = songs.toImmutableList(), page = safePage, isEnd = isEnd)
+    }
+
+    suspend fun getUserLikedSongIds(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+    ): ImmutableSet<String> {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getUserLikedSongIds",
+            args = JsonArray(emptyList()),
+        )
+        val arr = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> (raw["ids"] as? JsonArray) ?: (raw["data"] as? JsonArray)
+            else -> null
+        } ?: return persistentSetOf()
+        val ids = LinkedHashSet<String>()
+        for (elem in arr) {
+            val id = (elem as? JsonPrimitive)?.contentOrNull?.trim()
+            if (!id.isNullOrEmpty() && id != "null" && id != "undefined") {
+                ids.add(id)
+            }
+        }
+        return ids.toImmutableSet()
+    }
+
+    suspend fun getUserSavedAlbums(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        page: Int,
+    ): PluginCatalogPage<Album> {
+        val safePage = page.coerceAtLeast(1)
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getUserSavedAlbums",
+            args = buildJsonArray { add(JsonPrimitive(safePage)) },
+        )
+        val (arr, isEnd) = extractArrayAndIsEnd(raw)
+        val albums = arr.mapNotNull { elem ->
+            (elem as? JsonObject)?.let { mapAlbum(serverId, it)?.copy(isStarred = true) }
+        }
+        return PluginCatalogPage(items = albums.toImmutableList(), page = safePage, isEnd = isEnd)
+    }
+
+    suspend fun getUserFollowedArtists(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        page: Int,
+    ): PluginCatalogPage<Artist> {
+        val safePage = page.coerceAtLeast(1)
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getUserFollowedArtists",
+            args = buildJsonArray { add(JsonPrimitive(safePage)) },
+        )
+        val (arr, isEnd) = extractArrayAndIsEnd(raw)
+        val artists = arr.mapNotNull { elem ->
+            (elem as? JsonObject)?.let { mapArtist(serverId, it)?.copy(isStarred = true) }
+        }
+        return PluginCatalogPage(items = artists.toImmutableList(), page = safePage, isEnd = isEnd)
+    }
+
+    suspend fun getUserRecentSongs(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        limit: Int,
+    ): ImmutableList<Song> {
+        val safeLimit = limit.coerceIn(1, 500)
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getUserRecentSongs",
+            args = buildJsonArray { add(JsonPrimitive(safeLimit)) },
+        )
+        val arr = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> (raw["data"] as? JsonArray)
+                ?: (raw["list"] as? JsonArray)
+                ?: (raw["songs"] as? JsonArray)
+            else -> null
+        } ?: return persistentListOf()
+        return arr.mapNotNull { elem ->
+            (elem as? JsonObject)?.let { mapSong(serverId, it) }
+        }.take(safeLimit).toImmutableList()
+    }
+
+    suspend fun getDailyRecommendSongs(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+    ): PluginDailyRecommendSongs {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getDailyRecommendSongs",
+            args = JsonArray(emptyList()),
+        )
+        val obj = raw as? JsonObject
+        val arr = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> (raw["data"] as? JsonArray)
+                ?: (raw["songs"] as? JsonArray)
+                ?: (raw["musicList"] as? JsonArray)
+            else -> null
+        } ?: return PluginDailyRecommendSongs()
+
+        val reasons = LinkedHashMap<String, String>()
+        (obj?.get("reasonBySongId") as? JsonObject)?.let { mapObj ->
+            for ((k, v) in mapObj) {
+                val text = (v as? JsonPrimitive)?.contentOrNull?.trim()
+                if (k.isNotBlank() && !text.isNullOrEmpty()) {
+                    reasons[k] = text
+                }
+            }
+        }
+        val songs = ArrayList<Song>(arr.size)
+        arr.forEachIndexed { idx, elem ->
+            val itemObj = elem as? JsonObject ?: return@forEachIndexed
+            val song = mapSong(serverId, itemObj, defaultTrackNumber = idx + 1) ?: return@forEachIndexed
+            songs.add(song)
+            val reason = (itemObj.str("recommendReason") ?: itemObj.str("reason"))?.trim()
+            if (!reason.isNullOrEmpty() && song.id !in reasons) {
+                reasons[song.id] = reason
+            }
+        }
+        return PluginDailyRecommendSongs(
+            songs = songs.toImmutableList(),
+            title = obj?.str("title")?.takeIf { it.isNotBlank() },
+            subtitle = obj?.str("subtitle")?.takeIf { it.isNotBlank() },
+            dateLabel = obj?.str("dateLabel")?.takeIf { it.isNotBlank() },
+            reasonBySongId = if (reasons.isEmpty()) persistentMapOf() else reasons.toImmutableMap(),
+        )
+    }
+
+    suspend fun getDailyRecommendPlaylists(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+    ): ImmutableList<Playlist> {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getDailyRecommendPlaylists",
+            args = JsonArray(emptyList()),
+        )
+        val arr = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> (raw["data"] as? JsonArray) ?: (raw["playlists"] as? JsonArray)
+            else -> null
+        } ?: return persistentListOf()
+        return arr.mapNotNull { elem ->
+            (elem as? JsonObject)?.let { mapPlaylist(serverId, it) }
+        }.toImmutableList()
+    }
+
+    suspend fun getPersonalFm(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+    ): ImmutableList<Song> {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "getPersonalFm",
+            args = JsonArray(emptyList()),
+        )
+        val arr = when (raw) {
+            is JsonArray -> raw
+            is JsonObject -> (raw["data"] as? JsonArray) ?: (raw["songs"] as? JsonArray)
+            else -> null
+        } ?: return persistentListOf()
+        return arr.mapNotNull { elem ->
+            (elem as? JsonObject)?.let { mapSong(serverId, it) }
+        }.toImmutableList()
+    }
+
+    suspend fun setSongLiked(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        song: Song,
+        liked: Boolean,
+    ): Boolean {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "setSongLiked",
+            args = buildJsonArray {
+                add(restoreSongPayload(song))
+                add(JsonPrimitive(liked))
+            },
+        )
+        return parseMutationBooleanResult(raw, defaultValue = liked, methodName = "setSongLiked", valueKey = "liked")
+    }
+
+    suspend fun checkCollectionSaved(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        type: PluginCollectionType,
+        targetId: String,
+    ): Boolean {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "checkCollectionSaved",
+            args = buildJsonArray {
+                add(JsonPrimitive(type.wireKey))
+                add(buildJsonObject { put("id", JsonPrimitive(targetId)) })
+            },
+        )
+        return when (raw) {
+            is JsonPrimitive -> raw.booleanOrNull ?: false
+            is JsonObject -> raw.bool("saved")
+                ?: raw.bool("isSub")
+                ?: raw.bool("followed")
+                ?: raw.bool("subscribed")
+                ?: false
+            else -> false
+        }
+    }
+
+    suspend fun setCollectionSaved(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        type: PluginCollectionType,
+        targetId: String,
+        saved: Boolean,
+    ): Boolean {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "setCollectionSaved",
+            args = buildJsonArray {
+                add(JsonPrimitive(type.wireKey))
+                add(buildJsonObject { put("id", JsonPrimitive(targetId)) })
+                add(JsonPrimitive(saved))
+            },
+        )
+        return parseMutationBooleanResult(
+            raw = raw,
+            defaultValue = saved,
+            methodName = "setCollectionSaved",
+            valueKey = "saved",
+        )
+    }
+
+    suspend fun createPlaylist(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        request: PluginPlaylistCreateRequest,
+        capabilities: SourceCapabilities,
+    ): Playlist {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "createPlaylist",
+            args = buildJsonArray {
+                add(
+                    buildJsonObject {
+                        put("title", JsonPrimitive(request.title))
+                        request.description?.let { put("description", JsonPrimitive(it)) }
+                        put("isPrivate", JsonPrimitive(request.isPrivate))
+                    },
+                )
+            },
+        )
+        val obj = raw as? JsonObject
+            ?: throw PluginScriptException("createPlaylist returned empty result")
+        if (obj.bool("ok") == false) {
+            throw PluginScriptException(obj.str("message") ?: "createPlaylist failed")
+        }
+        val sheetObj = (obj["playlist"] as? JsonObject) ?: (obj["sheetItem"] as? JsonObject) ?: obj
+        val fallback = Playlist(
+            id = sheetObj.str("id")?.takeIf { it.isNotBlank() } ?: "pl_${clockMs()}",
+            serverId = serverId,
+            name = request.title,
+            comment = request.description,
+            isPublic = !request.isPrivate,
+            songCount = 0,
+            isReadOnly = !capabilities.supportsPlaylistEditTracks,
+        )
+        return mapPlaylist(
+            serverId = serverId,
+            raw = sheetObj,
+            isReadOnly = !capabilities.supportsPlaylistEditTracks,
+            fallback = fallback,
+        ) ?: fallback
+    }
+
+    suspend fun deletePlaylist(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        playlist: Playlist,
+    ) {
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "deletePlaylist",
+            args = buildJsonArray { add(restorePlaylistPayload(playlist)) },
+        )
+        assertMutationSucceeded(raw, methodName = "deletePlaylist")
+    }
+
+    suspend fun addSongsToPlaylist(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        playlist: Playlist,
+        songs: List<Song>,
+    ) {
+        if (songs.isEmpty()) return
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "addSongsToPlaylist",
+            args = buildJsonArray {
+                add(restorePlaylistPayload(playlist))
+                add(buildJsonArray { songs.forEach { add(restoreSongPayload(it)) } })
+            },
+        )
+        assertMutationSucceeded(raw, methodName = "addSongsToPlaylist")
+    }
+
+    suspend fun removeSongsFromPlaylist(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        playlist: Playlist,
+        songs: List<Song>,
+    ) {
+        if (songs.isEmpty()) return
+        val raw = callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = "removeSongsFromPlaylist",
+            args = buildJsonArray {
+                add(restorePlaylistPayload(playlist))
+                add(buildJsonArray { songs.forEach { add(restoreSongPayload(it)) } })
+            },
+        )
+        assertMutationSucceeded(raw, methodName = "removeSongsFromPlaylist")
+    }
+
+    suspend fun getAvailableQualities(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        song: Song,
+        supportsQualityCatalog: Boolean,
+    ): ImmutableList<AudioQualityTier> {
+        if (supportsQualityCatalog) {
+            val raw = callMethod(
+                pluginId = pluginId,
+                scriptCode = scriptCode,
+                userVariables = userVariables,
+                methodPath = "getAvailableQualities",
+                args = buildJsonArray { add(restoreSongPayload(song)) },
+            )
+            val parsed = parseQualityTierList(raw)
+            if (parsed.isNotEmpty()) {
+                return parsed.toImmutableList()
+            }
+        }
+        return extractQualitiesFromPayload(song.sourcePayloadJson).toImmutableList()
+    }
+
+    private fun extractArrayAndIsEnd(raw: JsonElement): Pair<JsonArray, Boolean> = when (raw) {
+        is JsonArray -> raw to true
+        is JsonObject -> {
+            val arr = (raw["data"] as? JsonArray)
+                ?: (raw["musicList"] as? JsonArray)
+                ?: (raw["items"] as? JsonArray)
+                ?: JsonArray(emptyList())
+            val isEnd = raw.bool("isEnd") ?: true
+            arr to isEnd
+        }
+        else -> JsonArray(emptyList()) to true
+    }
+
+    private fun parseMutationBooleanResult(
+        raw: JsonElement,
+        defaultValue: Boolean,
+        methodName: String,
+        valueKey: String,
+    ): Boolean = when (raw) {
+        is JsonPrimitive -> raw.booleanOrNull ?: defaultValue
+        is JsonObject -> {
+            if (raw.bool("ok") == false) {
+                throw PluginScriptException(raw.str("message") ?: "$methodName failed")
+            }
+            raw.bool(valueKey) ?: defaultValue
+        }
+        else -> defaultValue
+    }
+
+    private fun assertMutationSucceeded(raw: JsonElement, methodName: String) {
+        when (raw) {
+            is JsonPrimitive -> {
+                if (raw.booleanOrNull == false) {
+                    throw PluginScriptException("$methodName returned false")
+                }
+            }
+            is JsonObject -> {
+                if (raw.bool("ok") == false) {
+                    throw PluginScriptException(raw.str("message") ?: "$methodName failed")
+                }
+            }
+            else -> Unit
+        }
+    }
+
+    private fun parseQualityTierList(element: JsonElement?): List<AudioQualityTier> {
+        val rawKeys: List<String> = when (element) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            is JsonObject -> {
+                val nested = (element["qualities"] as? JsonArray) ?: (element["data"] as? JsonArray)
+                if (nested != null) {
+                    nested.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                } else {
+                    element.entries.mapNotNull { (k, v) ->
+                        if (v is JsonNull) null else k
+                    }
+                }
+            }
+            else -> emptyList()
+        }
+        val matched = rawKeys.mapNotNull { AudioQualityTier.fromWireKey(it) }.toSet()
+        return AudioQualityTier.CEILING_ORDER.filter { it in matched }
+    }
+
+    internal fun extractQualitiesFromPayload(payloadJson: String?): List<AudioQualityTier> {
+        val obj = parsePayloadObject(payloadJson)
+        val elem = obj["qualities"] ?: obj["qualitys"] ?: return emptyList()
+        return parseQualityTierList(elem)
+    }
+
     /**
-     * Synthesizes a native Listen Now Home feed (`heroItems` + `sections`) from standard MusicFree
+     * Synthesizes a native Listen Now Home feed (`heroItems` + `sections`) from optional
+     * `getDailyRecommendPlaylists` (prepended when logged in) plus standard MusicFree
      * `getRecommendSheetsByTag` and `getTopLists` hooks without changing Listen Now UI.
      */
     suspend fun loadHomeFeed(
@@ -735,7 +1390,18 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         capabilities: SourceCapabilities,
+        isLoggedIn: Boolean = false,
     ): PluginHomeShelfFeed {
+        val dailyPlaylists = if (capabilities.supportsDailyRecommendPlaylists &&
+            (isLoggedIn || !capabilities.supportsUserAuth)
+        ) {
+            runCatching {
+                getDailyRecommendPlaylists(pluginId, serverId, scriptCode, userVariables)
+            }.getOrDefault(persistentListOf())
+        } else {
+            persistentListOf()
+        }
+
         var recommendPlaylists = if (capabilities.supportsRecommendSheets) {
             runCatching {
                 getRecommendSheetsByTag(pluginId, serverId, scriptCode, userVariables, tag = null, page = 1).items
@@ -764,20 +1430,51 @@ class MusicFreePluginAdapter(
 
         val heroItems = ArrayList<PluginShelfItem>()
         val sections = ArrayList<PluginHomeShelfSection>()
+        val dailyPlaylistIds = HashSet<String>()
 
-        if (recommendPlaylists.isNotEmpty()) {
-            val heroSlice = recommendPlaylists.take(HERO_CARD_LIMIT)
-            for (sheet in heroSlice) {
+        if (dailyPlaylists.isNotEmpty()) {
+            dailyPlaylists.forEach { dailyPlaylistIds.add(it.id) }
+            for (sheet in dailyPlaylists.take(HERO_CARD_LIMIT)) {
                 heroItems.add(
                     PluginShelfItem.PlaylistItem(
                         playlist = sheet,
-                        eyebrow = "精选推荐",
+                        eyebrow = "每日推荐",
                         subtitleOverride = sheet.comment?.takeIf { it.isNotBlank() }
                             ?: sheet.owner?.takeIf { it.isNotBlank() },
                     ),
                 )
             }
-            val shelfSheets = recommendPlaylists.take(SHELF_ITEM_LIMIT)
+            sections.add(
+                PluginHomeShelfSection(
+                    id = "plugin_daily_playlists",
+                    title = "每日推荐歌单",
+                    items = dailyPlaylists.take(SHELF_ITEM_LIMIT).map { sheet ->
+                        PluginShelfItem.PlaylistItem(
+                            playlist = sheet,
+                            subtitleOverride = sheet.comment?.takeIf { it.isNotBlank() }
+                                ?: sheet.owner?.takeIf { it.isNotBlank() },
+                        )
+                    }.toImmutableList(),
+                ),
+            )
+        }
+
+        val dedupedRecommend = recommendPlaylists.filter { it.id !in dailyPlaylistIds }
+        if (dedupedRecommend.isNotEmpty()) {
+            val remainingHeroSlots = (HERO_CARD_LIMIT - heroItems.size).coerceAtLeast(0)
+            if (remainingHeroSlots > 0) {
+                for (sheet in dedupedRecommend.take(remainingHeroSlots)) {
+                    heroItems.add(
+                        PluginShelfItem.PlaylistItem(
+                            playlist = sheet,
+                            eyebrow = "精选推荐",
+                            subtitleOverride = sheet.comment?.takeIf { it.isNotBlank() }
+                                ?: sheet.owner?.takeIf { it.isNotBlank() },
+                        ),
+                    )
+                }
+            }
+            val shelfSheets = dedupedRecommend.take(SHELF_ITEM_LIMIT)
             sections.add(
                 PluginHomeShelfSection(
                     id = "plugin_recommend_sheets",
@@ -790,7 +1487,7 @@ class MusicFreePluginAdapter(
                     }.toImmutableList(),
                 ),
             )
-        } else if (topListGroups.isNotEmpty()) {
+        } else if (heroItems.isEmpty() && topListGroups.isNotEmpty()) {
             val heroCharts = topListGroups.first().items.take(HERO_CARD_LIMIT)
             for (chart in heroCharts) {
                 heroItems.add(
@@ -824,6 +1521,7 @@ class MusicFreePluginAdapter(
         return PluginHomeShelfFeed(
             heroItems = heroItems.toImmutableList(),
             sections = sections.toImmutableList(),
+            dailyRecommendPlaylists = dailyPlaylists,
         )
     }
 
@@ -852,8 +1550,13 @@ class MusicFreePluginAdapter(
             ),
         )
         if (!eval.ok) {
+            val msg = eval.errorMessage ?: "Plugin method '$methodPath' failed"
+            val structuredCode = PluginErrorCode.fromWireKey(eval.errorCode)
+            if (structuredCode != null) {
+                throw PluginSourceException(code = structuredCode, message = msg)
+            }
             throw PluginScriptException(
-                message = eval.errorMessage ?: "Plugin method '$methodPath' failed",
+                message = msg,
                 errorCode = eval.errorCode,
             )
         }
@@ -924,10 +1627,12 @@ class MusicFreePluginAdapter(
     ): Song? {
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val title = (raw.str("title") ?: raw.str("name"))?.takeIf { it.isNotBlank() } ?: return null
+        val parsedArtists = parseArtistRefs(raw["artists"] as? JsonArray)
         val artistName = (raw.str("artist") ?: raw.str("singer"))?.takeIf { it.isNotBlank() }
+            ?: parsedArtists.takeIf { it.isNotEmpty() }?.joinToString(" / ") { it.name }
             ?: defaultAlbum?.displayArtist
             ?: "Unknown Artist"
-        val artistId = raw.str("artistId") ?: defaultAlbum?.artistId
+        val artistId = raw.str("artistId") ?: parsedArtists.firstOrNull()?.id ?: defaultAlbum?.artistId
         val albumTitle = raw.str("album") ?: defaultAlbum?.title
         val albumId = raw.str("albumId") ?: defaultAlbum?.id
         val artwork = normalizeHttpUrl(raw.str("artwork") ?: raw.str("coverImg") ?: raw.str("picUrl"))
@@ -938,10 +1643,10 @@ class MusicFreePluginAdapter(
             rawDuration > 36_000.0 -> rawDuration.roundToLong()
             else -> (rawDuration * 1_000.0).roundToLong()
         }
-        val artists = if (!artistId.isNullOrBlank()) {
-            persistentListOf(ArtistRef(id = artistId, name = artistName))
-        } else {
-            persistentListOf()
+        val artists = when {
+            parsedArtists.isNotEmpty() -> parsedArtists.toImmutableList()
+            !artistId.isNullOrBlank() -> persistentListOf(ArtistRef(id = artistId, name = artistName))
+            else -> persistentListOf()
         }
 
         return Song(
@@ -968,10 +1673,19 @@ class MusicFreePluginAdapter(
     ): Album? {
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: fallback?.id ?: return null
         val title = (raw.str("title") ?: raw.str("name"))?.takeIf { it.isNotBlank() } ?: fallback?.title ?: return null
+        val parsedArtists = parseArtistRefs(raw["artists"] as? JsonArray)
         val artist = (raw.str("artist") ?: raw.str("singer"))?.takeIf { it.isNotBlank() }
+            ?: parsedArtists.takeIf { it.isNotEmpty() }?.joinToString(" / ") { it.name }
             ?: fallback?.displayArtist
             ?: ""
-        val artistId = raw.str("artistId") ?: fallback?.artistId
+        val artistId = raw.str("artistId") ?: parsedArtists.firstOrNull()?.id ?: fallback?.artistId
+        val artists = when {
+            parsedArtists.isNotEmpty() -> parsedArtists.toImmutableList()
+            fallback != null && fallback.artists.isNotEmpty() -> fallback.artists
+            !artistId.isNullOrBlank() && artist.isNotBlank() ->
+                persistentListOf(ArtistRef(id = artistId, name = artist))
+            else -> persistentListOf()
+        }
         val artwork = normalizeHttpUrl(raw.str("artwork") ?: raw.str("coverImg") ?: raw.str("picUrl"))
             ?: fallback?.coverArtId
         val year = raw.str("date")?.take(4)?.toIntOrNull() ?: raw.int("year") ?: fallback?.year
@@ -983,11 +1697,28 @@ class MusicFreePluginAdapter(
             title = title,
             displayArtist = artist,
             artistId = artistId,
+            artists = artists,
             coverArtId = artwork,
             year = year,
             songCount = songCount,
             sourcePayloadJson = encodePayloadSafely(raw),
         )
+    }
+
+    private fun parseArtistRefs(array: JsonArray?): List<ArtistRef> {
+        if (array == null || array.isEmpty()) return emptyList()
+        val seenIds = HashSet<String>()
+        val out = ArrayList<ArtistRef>(array.size)
+        for (elem in array) {
+            val obj = elem as? JsonObject ?: continue
+            val id = (obj.str("id") ?: obj.str("artistId"))?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val name = (obj.str("name") ?: obj.str("title") ?: obj.str("artist"))?.trim()?.takeIf { it.isNotEmpty() }
+                ?: continue
+            if (seenIds.add(id)) {
+                out.add(ArtistRef(id = id, name = name))
+            }
+        }
+        return out
     }
 
     internal fun mapArtist(
@@ -1013,13 +1744,14 @@ class MusicFreePluginAdapter(
         serverId: ServerId,
         raw: JsonObject,
         isTopList: Boolean = false,
+        isReadOnly: Boolean = true,
         fallback: Playlist? = null,
     ): Playlist? {
         val id = raw.str("id")?.takeIf { it.isNotBlank() } ?: fallback?.id ?: return null
         val name = (raw.str("title") ?: raw.str("name"))?.takeIf { it.isNotBlank() } ?: fallback?.name ?: return null
         val artwork = normalizeHttpUrl(raw.str("coverImg") ?: raw.str("artwork") ?: raw.str("picUrl"))
             ?: fallback?.coverArtId
-        val comment = raw.str("description") ?: fallback?.comment
+        val comment = raw.str("description") ?: raw.str("copywriter") ?: fallback?.comment
         val owner = raw.str("artist") ?: raw.str("createUserName") ?: fallback?.owner
         val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: fallback?.songCount ?: 0).coerceAtLeast(0)
 
@@ -1029,11 +1761,11 @@ class MusicFreePluginAdapter(
             name = name,
             comment = comment,
             owner = owner,
-            isPublic = true,
+            isPublic = raw.bool("isPrivate")?.let { !it } ?: fallback?.isPublic ?: true,
             songCount = songCount,
             coverArtId = artwork,
             isSmart = isTopList,
-            isReadOnly = true,
+            isReadOnly = isReadOnly,
             sourcePayloadJson = encodePayloadSafely(raw),
         )
     }

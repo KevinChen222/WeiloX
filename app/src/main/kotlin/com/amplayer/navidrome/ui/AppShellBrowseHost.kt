@@ -17,6 +17,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -72,12 +73,15 @@ import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
+import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentMapOf
 
 /**
  * Layer 0 main browse stage. Keeps onboarding vs signed-in route subscriptions strictly scoped
@@ -516,7 +520,6 @@ private fun SignedInBrowseHost(
 
             is BrowseRoute.DailyRecommendations -> {
                 if (route == dailyScope && dailySourceSelected && !localManifestChanged) {
-                    val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
                     val isCurrentDetail = {
                         dailySourceSelected && navState.currentEntry.id == entry.id &&
                             navState.selectedTab == AmTabDestination.LISTEN_NOW && !navState.isModalOpen &&
@@ -527,30 +530,47 @@ private fun SignedInBrowseHost(
                                     current.primaryUrl.takeIf { current.isLocalFolder } == localManifest
                             } == true
                     }
-                    DailyRecommendationsRouteHost(
-                        activeServer = signedInServer,
-                        route = route,
-                        dailyViewModel = dailyRecommendationsViewModel,
-                        libraryBrowseViewModel = libraryBrowseViewModel,
-                        offlineMode = offlineMode,
-                        listState = detailScrollStates.listStateFor(entry.id),
-                        isCurrentDetail = isCurrentDetail,
-                        isExposed = dailyRouteVisible && navState.currentEntry.id == entry.id,
-                        onBack = { if (isCurrentDetail()) navigator.popRoute() },
-                        onOpenAlbum = { serverId, albumId, coverArtId, anchor ->
-                            val album = if (anchor != null && coverArtId != null) {
-                                libraryBrowseViewModel.observeAlbumRouteState(serverId, albumId).value.summary
-                            } else null
-                            if (album != null && album.serverId == serverId && album.id == albumId &&
-                                album.coverArtId == coverArtId && anchor != null
-                            ) {
-                                openAlbumWithZoom(album, anchor)
-                            } else {
-                                navigator.openAlbumById(serverId, albumId)
-                            }
-                        },
-                        onScrollMinimizedChanged = navState::updateDockMinimized,
-                    )
+                    val openDailyAlbum: (ServerId, String, String?, AlbumZoomAnchor?) -> Unit = { serverId, albumId, coverArtId, anchor ->
+                        val album = if (anchor != null && coverArtId != null) {
+                            libraryBrowseViewModel.observeAlbumRouteState(serverId, albumId).value.summary
+                        } else null
+                        if (album != null && album.serverId == serverId && album.id == albumId &&
+                            album.coverArtId == coverArtId && anchor != null
+                        ) {
+                            openAlbumWithZoom(album, anchor)
+                        } else {
+                            navigator.openAlbumById(serverId, albumId)
+                        }
+                    }
+                    if (signedInServer.isPlugin) {
+                        val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
+                        PluginDailyRecommendationsRouteHost(
+                            activeServer = signedInServer,
+                            pluginLibrary = pluginLibrary,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            listState = detailScrollStates.listStateFor(entry.id),
+                            isExposed = dailyBrowseExposed && navState.selectedTab == AmTabDestination.LISTEN_NOW &&
+                                navState.currentEntry.id == entry.id,
+                            onBack = { if (isCurrentDetail()) navigator.popRoute() },
+                            onOpenAlbum = openDailyAlbum,
+                            onScrollMinimizedChanged = navState::updateDockMinimized,
+                        )
+                    } else {
+                        val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+                        DailyRecommendationsRouteHost(
+                            activeServer = signedInServer,
+                            route = route,
+                            dailyViewModel = dailyRecommendationsViewModel,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            offlineMode = offlineMode,
+                            listState = detailScrollStates.listStateFor(entry.id),
+                            isCurrentDetail = isCurrentDetail,
+                            isExposed = dailyRouteVisible && navState.currentEntry.id == entry.id,
+                            onBack = { if (isCurrentDetail()) navigator.popRoute() },
+                            onOpenAlbum = openDailyAlbum,
+                            onScrollMinimizedChanged = navState::updateDockMinimized,
+                        )
+                    }
                 }
             }
 
@@ -639,6 +659,7 @@ private fun ListenNowTabHost(
 ) {
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
     val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
+    val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
@@ -659,12 +680,39 @@ private fun ListenNowTabHost(
     } else {
         persistentListOf()
     }
+    val scopedPluginLibrary = if (activeServer.isPlugin && pluginLibrary.serverId == activeServer.id) {
+        pluginLibrary
+    } else {
+        null
+    }
+    val effectiveRecentHistory = remember(
+        activeServer.isPlugin,
+        scopedPluginLibrary?.recentSongs,
+        scopedPluginLibrary?.likedSongIds,
+        recentHistory,
+    ) {
+        if (activeServer.isPlugin && scopedPluginLibrary != null) {
+            val base = if (scopedPluginLibrary.recentSongs.isNotEmpty()) {
+                scopedPluginLibrary.recentSongs
+            } else {
+                recentHistory
+            }
+            base.withPluginLikedOverlay(scopedPluginLibrary.likedSongIds)
+        } else {
+            recentHistory
+        }
+    }
+    val showPluginDailyHero = activeServer.isPlugin &&
+        scopedPluginLibrary != null &&
+        scopedPluginLibrary.isLoggedIn &&
+        scopedPluginLibrary.capabilities.supportsDailyRecommendSongs &&
+        (!scopedPluginLibrary.hasLoadedDailySongs || scopedPluginLibrary.dailySongs?.isEmpty == false)
 
     ListenNowScreen(
         activeServer = activeServer,
         listenNow = listenNowSections,
         pagedAlbums = pagedAlbums,
-        recentHistory = recentHistory,
+        recentHistory = effectiveRecentHistory,
         onScrollMinimizedChanged = navState::updateDockMinimized,
         onOpenSettings = {
             navState.openModal(
@@ -697,40 +745,73 @@ private fun ListenNowTabHost(
                 dailyRecommendationsViewModel.ensureToday()
             }
         },
-        dailyRecommendationsHeroCard = if (activeServer.isPlugin) {
-            null
-        } else {
-            { bottomBlurEffect, placeholderIcon ->
-                key(dailyScope, localManifest) {
-                    val canActOnDailyHero = {
-                        val currentServer = serverSessionViewModel.activeServer.value
-                        val current = dailyRecommendationsViewModel.state.value
-                        dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
-                            navState.selectedTab == AmTabDestination.LISTEN_NOW &&
-                            navState.currentRoute == BrowseRoute.TabRoot && !navState.isModalOpen &&
-                            currentServer != null && currentServer.dailyRecommendationsRoute() == dailyScope &&
-                            currentServer.primaryUrl.takeIf { currentServer.isLocalFolder } == localManifest &&
-                            current.isFor(dailyScope) && current.sessionGeneration == scopedDailyState.sessionGeneration
-                    }
+        dailyRecommendationsHeroCard = when {
+            activeServer.isPlugin && showPluginDailyHero && scopedPluginLibrary != null -> {
+                { bottomBlurEffect, placeholderIcon ->
+                    val dailySongs = scopedPluginLibrary.dailySongs
                     DailyRecommendationsHeroCard(
-                        leadSong = scopedDailyState.songs.firstOrNull(),
-                        eyebrow = stringResource(R.string.daily_recommendations_hero_eyebrow),
+                        leadSong = dailySongs?.songs?.firstOrNull(),
+                        eyebrow = stringResource(R.string.plugin_daily_hero_eyebrow),
                         title = stringResource(R.string.daily_recommendations_queue_title),
-                        subtitle = dailyRecommendationsHeroSubtitle(scopedDailyState),
+                        subtitle = pluginDailyRecommendationsHeroSubtitle(
+                            daily = dailySongs,
+                            isLoading = scopedPluginLibrary.isLoadingDailySongs,
+                        ),
                         bottomBlurEffect = bottomBlurEffect,
                         placeholderIcon = placeholderIcon,
-                        enabled = dailyCardExposed && scopedDailyState.isFor(dailyScope),
+                        enabled = true,
                         onOpen = {
-                            if (canActOnDailyHero()) {
+                            navigator.pushRoute(dailyScope)
+                        },
+                        onPlayClick = {
+                            val songs = dailySongs?.songs.orEmpty()
+                            if (songs.isNotEmpty()) {
+                                libraryBrowseViewModel.playSongs(
+                                    songs = songs,
+                                    startIndex = 0,
+                                    shuffle = false,
+                                )
+                            } else {
                                 navigator.pushRoute(dailyScope)
                             }
                         },
-                        onPlayClick = {
-                            if (canActOnDailyHero()) {
-                                dailyRecommendationsViewModel.play(scopedDailyState, libraryBrowseViewModel)
-                            }
-                        },
                     )
+                }
+            }
+            activeServer.isPlugin -> null
+            else -> {
+                { bottomBlurEffect, placeholderIcon ->
+                    key(dailyScope, localManifest) {
+                        val canActOnDailyHero = {
+                            val currentServer = serverSessionViewModel.activeServer.value
+                            val current = dailyRecommendationsViewModel.state.value
+                            dailyCardExposed && lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) &&
+                                navState.selectedTab == AmTabDestination.LISTEN_NOW &&
+                                navState.currentRoute == BrowseRoute.TabRoot && !navState.isModalOpen &&
+                                currentServer != null && currentServer.dailyRecommendationsRoute() == dailyScope &&
+                                currentServer.primaryUrl.takeIf { currentServer.isLocalFolder } == localManifest &&
+                                current.isFor(dailyScope) && current.sessionGeneration == scopedDailyState.sessionGeneration
+                        }
+                        DailyRecommendationsHeroCard(
+                            leadSong = scopedDailyState.songs.firstOrNull(),
+                            eyebrow = stringResource(R.string.daily_recommendations_hero_eyebrow),
+                            title = stringResource(R.string.daily_recommendations_queue_title),
+                            subtitle = dailyRecommendationsHeroSubtitle(scopedDailyState),
+                            bottomBlurEffect = bottomBlurEffect,
+                            placeholderIcon = placeholderIcon,
+                            enabled = dailyCardExposed && scopedDailyState.isFor(dailyScope),
+                            onOpen = {
+                                if (canActOnDailyHero()) {
+                                    navigator.pushRoute(dailyScope)
+                                }
+                            },
+                            onPlayClick = {
+                                if (canActOnDailyHero()) {
+                                    dailyRecommendationsViewModel.play(scopedDailyState, libraryBrowseViewModel)
+                                }
+                            },
+                        )
+                    }
                 }
             }
         },
@@ -768,6 +849,14 @@ private fun LibraryTabHost(
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
     val pluginViewModel: PluginSourceViewModel = viewModel()
     val installedPlugins by pluginViewModel.installedPlugins.collectAsStateWithLifecycle()
+    val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
+    var showPluginAuthSheet by rememberSaveable(activeServer.id.value) { mutableStateOf(false) }
+
+    LaunchedEffect(activeServer.id, pluginLibrary.isLoggedIn, pluginLibrary.authRevision) {
+        if (activeServer.isPlugin && pluginLibrary.serverId == activeServer.id && pluginLibrary.isLoggedIn) {
+            libraryBrowseViewModel.ensurePluginLibraryRootLoaded()
+        }
+    }
 
     LibraryRootScreen(
         activeServer = activeServer,
@@ -821,7 +910,22 @@ private fun LibraryTabHost(
         onAddLocalFolder = { folderUri -> serverSessionViewModel.addOrUpdateLocalFolder(folderUri = folderUri) },
         reselectEvents = navState.tabReselectEvents,
         installedPlugins = installedPlugins,
+        pluginLibrary = if (activeServer.isPlugin) pluginLibrary else null,
+        onOpenPluginAuth = if (activeServer.isPlugin) {
+            { showPluginAuthSheet = true }
+        } else {
+            null
+        },
     )
+
+    if (activeServer.isPlugin) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = activeServer.id,
+            pluginViewModel = pluginViewModel,
+            onDismissRequest = { showPluginAuthSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -837,6 +941,25 @@ private fun SearchTabHost(
     val searchQuery by libraryBrowseViewModel.searchQuery.collectAsStateWithLifecycle()
     val searchState by libraryBrowseViewModel.searchState.collectAsStateWithLifecycle()
     val pluginSearchState by libraryBrowseViewModel.pluginSearchState.collectAsStateWithLifecycle()
+    val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
+    val effectivePluginSearchState = remember(
+        activeServer.id,
+        activeServer.isPlugin,
+        pluginSearchState,
+        pluginLibrary.serverId,
+        pluginLibrary.likedSongIds,
+    ) {
+        if (activeServer.isPlugin &&
+            pluginLibrary.serverId == activeServer.id &&
+            pluginSearchState.songs.isNotEmpty()
+        ) {
+            pluginSearchState.copy(
+                songs = pluginSearchState.songs.withPluginLikedOverlay(pluginLibrary.likedSongIds),
+            )
+        } else {
+            pluginSearchState
+        }
+    }
     val recentSearches by uiSettingsViewModel.recentSearches.collectAsStateWithLifecycle()
     val libraryGenres by libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle()
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
@@ -891,7 +1014,7 @@ private fun SearchTabHost(
             libraryBrowseViewModel.playLater(song)
         },
         listState = listState,
-        pluginSearchState = pluginSearchState,
+        pluginSearchState = effectivePluginSearchState,
         onSelectPluginSearchType = libraryBrowseViewModel::selectPluginSearchType,
         onLoadMorePluginSearch = libraryBrowseViewModel::loadMorePluginSearch,
         onOpenPlaylist = navigator::openPlaylist,
@@ -911,6 +1034,20 @@ private fun LibrarySubRouteHost(
     navigator: BrowseNavigator,
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
 ) {
+    val pluginLibraryState = if (activeServer.isPlugin) {
+        libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val scopedPluginLibrary = pluginLibraryState?.takeIf { it.serverId == activeServer.id }
+    val pluginViewModel: PluginSourceViewModel? = if (activeServer.isPlugin) viewModel() else null
+    var showPluginAuthSheet by rememberSaveable(activeServer.id.value, subPage.name) { mutableStateOf(false) }
+    val openPluginAuth: (() -> Unit)? = if (activeServer.isPlugin) {
+        { showPluginAuthSheet = true }
+    } else {
+        null
+    }
+
     when (subPage) {
         LibrarySubPage.ALL_SONGS -> {
             val pagedSongs = libraryBrowseViewModel.pagedAllSongs.collectAsLazyPagingItems()
@@ -919,23 +1056,46 @@ private fun LibrarySubRouteHost(
             val isRefreshingSongs by libraryBrowseViewModel.isRefreshingSongs.collectAsStateWithLifecycle()
             val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
-            LaunchedEffect(activeServer.id) {
-                if (activeServer.isSubsonic) {
-                    libraryBrowseViewModel.refreshAllSongs(force = false)
+            LaunchedEffect(
+                activeServer.id,
+                scopedPluginLibrary?.isLoggedIn,
+                scopedPluginLibrary?.authRevision,
+            ) {
+                when {
+                    activeServer.isPlugin && scopedPluginLibrary?.isLoggedIn == true -> {
+                        libraryBrowseViewModel.ensurePluginLikedSongsLoaded()
+                    }
+                    activeServer.isSubsonic -> {
+                        libraryBrowseViewModel.refreshAllSongs(force = false)
+                    }
                 }
             }
 
             LibrarySongsScreen(
                 activeServer = activeServer,
                 pagedSongs = pagedSongs,
-                totalSongCount = libraryCounts.songCount,
+                totalSongCount = if (activeServer.isPlugin) {
+                    scopedPluginLibrary?.effectiveLikedSongCount ?: 0
+                } else {
+                    libraryCounts.songCount
+                },
                 selectedSortOrder = selectedSongSortOrder,
-                isRefreshing = isRefreshingSongs,
+                isRefreshing = if (activeServer.isPlugin) {
+                    scopedPluginLibrary?.isLoadingLikedSongs == true
+                } else {
+                    isRefreshingSongs
+                },
                 currentPlayingSongId = trackIndicator.songId,
                 isPlaying = trackIndicator.isPlaying,
                 onBack = navigator::popRoute,
                 onSelectSortOrder = libraryBrowseViewModel::selectSongSortOrder,
-                onRefreshSongs = { libraryBrowseViewModel.refreshAllSongs(force = true) },
+                onRefreshSongs = {
+                    if (activeServer.isPlugin) {
+                        libraryBrowseViewModel.ensurePluginLikedSongsLoaded(force = true)
+                    } else {
+                        libraryBrowseViewModel.refreshAllSongs(force = true)
+                    }
+                },
                 onPlaySongsAtIndex = { songs, startIndex, shuffle ->
                     libraryBrowseViewModel.playSongs(
                         songs = songs,
@@ -947,6 +1107,15 @@ private fun LibrarySubRouteHost(
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
                 listState = scrollStates.songsListState,
+                pluginSongs = if (activeServer.isPlugin) {
+                    scopedPluginLibrary?.likedSongs ?: persistentListOf()
+                } else {
+                    null
+                },
+                pluginShowSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
+                pluginHasMore = scopedPluginLibrary?.let { it.isLoggedIn && !it.likedSongsEnd } == true,
+                onOpenPluginAuth = openPluginAuth,
+                onLoadMorePluginSongs = libraryBrowseViewModel::loadMorePluginLikedSongs,
             )
         }
 
@@ -974,6 +1143,16 @@ private fun LibrarySubRouteHost(
                 persistentListOf()
             }
 
+            LaunchedEffect(
+                activeServer.id,
+                scopedPluginLibrary?.isLoggedIn,
+                scopedPluginLibrary?.authRevision,
+            ) {
+                if (activeServer.isPlugin && scopedPluginLibrary?.isLoggedIn == true) {
+                    libraryBrowseViewModel.ensurePluginSavedAlbumsLoaded()
+                }
+            }
+
             LibraryAlbumsScreen(
                 activeServer = activeServer,
                 pagedAlbums = pagedAlbums,
@@ -995,6 +1174,9 @@ private fun LibrarySubRouteHost(
                 onScrollMinimizedChanged = navState::updateDockMinimized,
                 handleSystemBack = false,
                 scrollStates = scrollStates,
+                pluginLibrary = scopedPluginLibrary,
+                onOpenPluginAuth = openPluginAuth,
+                onLoadMorePluginAlbums = libraryBrowseViewModel::loadMorePluginSavedAlbums,
             )
         }
 
@@ -1016,33 +1198,92 @@ private fun LibrarySubRouteHost(
         }
 
         LibrarySubPage.ALL_ARTISTS -> {
-            val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+            if (activeServer.isPlugin) {
+                LaunchedEffect(
+                    activeServer.id,
+                    scopedPluginLibrary?.isLoggedIn,
+                    scopedPluginLibrary?.authRevision,
+                ) {
+                    if (scopedPluginLibrary?.isLoggedIn == true) {
+                        libraryBrowseViewModel.ensurePluginFollowedArtistsLoaded()
+                    }
+                }
 
-            LibraryArtistsScreen(
-                artists = overview.artists,
-                sortedArtists = overview.sortedArtists,
-                artistLetterIndexMap = overview.artistLetterIndexMap,
-                onBack = navigator::popRoute,
-                onOpenArtist = navigator::openArtist,
-                onScrollMinimizedChanged = navState::updateDockMinimized,
-                handleSystemBack = false,
-                listState = scrollStates.artistsListState,
-            )
+                LibraryArtistsScreen(
+                    artists = scopedPluginLibrary?.followedArtists ?: persistentListOf(),
+                    sortedArtists = scopedPluginLibrary?.sortedFollowedArtists ?: persistentListOf(),
+                    artistLetterIndexMap = scopedPluginLibrary?.followedArtistLetterMap ?: persistentMapOf(),
+                    onBack = navigator::popRoute,
+                    onOpenArtist = navigator::openArtist,
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    listState = scrollStates.artistsListState,
+                    isPluginSource = true,
+                    showPluginSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
+                    isLoadingPluginArtists = scopedPluginLibrary?.isLoadingArtists == true,
+                    hasMorePluginArtists = scopedPluginLibrary?.let { it.isLoggedIn && !it.artistsEnd } == true,
+                    canUnfollowPluginArtist = scopedPluginLibrary?.capabilities?.supportsCollectionSaveMutation == true,
+                    onOpenPluginAuth = openPluginAuth,
+                    onLoadMorePluginArtists = libraryBrowseViewModel::loadMorePluginFollowedArtists,
+                    onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
+                )
+            } else {
+                val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+
+                LibraryArtistsScreen(
+                    artists = overview.artists,
+                    sortedArtists = overview.sortedArtists,
+                    artistLetterIndexMap = overview.artistLetterIndexMap,
+                    onBack = navigator::popRoute,
+                    onOpenArtist = navigator::openArtist,
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    listState = scrollStates.artistsListState,
+                )
+            }
         }
 
         LibrarySubPage.ALL_PLAYLISTS -> {
-            val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+            if (activeServer.isPlugin) {
+                LaunchedEffect(
+                    activeServer.id,
+                    scopedPluginLibrary?.isLoggedIn,
+                    scopedPluginLibrary?.authRevision,
+                ) {
+                    if (scopedPluginLibrary?.isLoggedIn == true) {
+                        libraryBrowseViewModel.ensurePluginPlaylistsLoaded()
+                    }
+                }
 
-            LibraryPlaylistsScreen(
-                activeServer = activeServer,
-                playlists = overview.playlists,
-                onBack = navigator::popRoute,
-                onOpenPlaylist = navigator::openPlaylist,
-                onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
-                onScrollMinimizedChanged = navState::updateDockMinimized,
-                handleSystemBack = false,
-                listState = scrollStates.playlistsListState,
-            )
+                LibraryPlaylistsScreen(
+                    activeServer = activeServer,
+                    playlists = persistentListOf(),
+                    onBack = navigator::popRoute,
+                    onOpenPlaylist = navigator::openPlaylist,
+                    onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    listState = scrollStates.playlistsListState,
+                    pluginLibrary = scopedPluginLibrary,
+                    onOpenPluginAuth = openPluginAuth,
+                    onLoadMorePluginPlaylists = libraryBrowseViewModel::loadMorePluginPlaylists,
+                    onUnsubscribePluginPlaylist = libraryBrowseViewModel::toggleSubscribePluginPlaylist,
+                    onDeletePluginPlaylist = libraryBrowseViewModel::deletePluginPlaylist,
+                )
+            } else {
+                val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+
+                LibraryPlaylistsScreen(
+                    activeServer = activeServer,
+                    playlists = overview.playlists,
+                    onBack = navigator::popRoute,
+                    onOpenPlaylist = navigator::openPlaylist,
+                    onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    listState = scrollStates.playlistsListState,
+                )
+            }
         }
 
         LibrarySubPage.ALL_GENRES -> {
@@ -1059,33 +1300,76 @@ private fun LibrarySubRouteHost(
         }
 
         LibrarySubPage.STARRED -> {
-            val starred by libraryBrowseViewModel.starredItems.collectAsStateWithLifecycle()
             val selectedCategory by libraryBrowseViewModel.selectedFavoritesCategory.collectAsStateWithLifecycle()
             val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
-            LibraryStarredScreen(
-                starredSongs = starred.songs,
-                starredAlbums = starred.albums,
-                starredArtists = starred.artists,
-                selectedCategory = selectedCategory,
-                onSelectCategory = libraryBrowseViewModel::selectFavoritesCategory,
-                currentPlayingSongId = trackIndicator.songId,
-                isPlaying = trackIndicator.isPlaying,
-                onBack = navigator::popRoute,
-                onPlaySongsAtIndex = { songs, startIndex, shuffle ->
-                    libraryBrowseViewModel.playSongs(songs, startIndex = startIndex, shuffle = shuffle)
-                },
-                onOpenAlbum = navigator::openAlbum,
-                onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
-                onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
-                onOpenArtist = navigator::openArtist,
-                onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
-                onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
-                onEnsureFresh = { libraryBrowseViewModel.ensureStarredFresh(force = false) },
-                onScrollMinimizedChanged = navState::updateDockMinimized,
-                handleSystemBack = false,
-                gridState = scrollStates.starredGridState,
-            )
+            if (activeServer.isPlugin) {
+                LaunchedEffect(
+                    activeServer.id,
+                    scopedPluginLibrary?.isLoggedIn,
+                    scopedPluginLibrary?.authRevision,
+                ) {
+                    if (scopedPluginLibrary?.isLoggedIn == true) {
+                        libraryBrowseViewModel.ensurePluginLibraryRootLoaded()
+                        libraryBrowseViewModel.ensurePluginLikedSongsLoaded()
+                    }
+                }
+
+                LibraryStarredScreen(
+                    starredSongs = scopedPluginLibrary?.likedSongs ?: persistentListOf(),
+                    starredAlbums = scopedPluginLibrary?.savedAlbums ?: persistentListOf(),
+                    starredArtists = scopedPluginLibrary?.followedArtists ?: persistentListOf(),
+                    selectedCategory = selectedCategory,
+                    onSelectCategory = libraryBrowseViewModel::selectFavoritesCategory,
+                    currentPlayingSongId = trackIndicator.songId,
+                    isPlaying = trackIndicator.isPlaying,
+                    onBack = navigator::popRoute,
+                    onPlaySongsAtIndex = { songs, startIndex, shuffle ->
+                        libraryBrowseViewModel.playSongs(songs, startIndex = startIndex, shuffle = shuffle)
+                    },
+                    onOpenAlbum = navigator::openAlbum,
+                    onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                    onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+                    onOpenArtist = navigator::openArtist,
+                    onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
+                    onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
+                    onEnsureFresh = {
+                        libraryBrowseViewModel.ensurePluginLibraryRootLoaded()
+                        libraryBrowseViewModel.ensurePluginLikedSongsLoaded()
+                    },
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    gridState = scrollStates.starredGridState,
+                    showPluginSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
+                    onOpenPluginAuth = openPluginAuth,
+                )
+            } else {
+                val starred by libraryBrowseViewModel.starredItems.collectAsStateWithLifecycle()
+
+                LibraryStarredScreen(
+                    starredSongs = starred.songs,
+                    starredAlbums = starred.albums,
+                    starredArtists = starred.artists,
+                    selectedCategory = selectedCategory,
+                    onSelectCategory = libraryBrowseViewModel::selectFavoritesCategory,
+                    currentPlayingSongId = trackIndicator.songId,
+                    isPlaying = trackIndicator.isPlaying,
+                    onBack = navigator::popRoute,
+                    onPlaySongsAtIndex = { songs, startIndex, shuffle ->
+                        libraryBrowseViewModel.playSongs(songs, startIndex = startIndex, shuffle = shuffle)
+                    },
+                    onOpenAlbum = navigator::openAlbum,
+                    onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                    onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+                    onOpenArtist = navigator::openArtist,
+                    onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
+                    onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
+                    onEnsureFresh = { libraryBrowseViewModel.ensureStarredFresh(force = false) },
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    gridState = scrollStates.starredGridState,
+                )
+            }
         }
 
         LibrarySubPage.MUSIC_FOLDERS -> {
@@ -1130,6 +1414,15 @@ private fun LibrarySubRouteHost(
             }
         }
     }
+
+    if (activeServer.isPlugin && pluginViewModel != null) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = activeServer.id,
+            pluginViewModel = pluginViewModel,
+            onDismissRequest = { showPluginAuthSheet = false },
+        )
+    }
 }
 
 @Composable
@@ -1153,12 +1446,25 @@ private fun AlbumDetailRouteHost(
         libraryBrowseViewModel.observeAlbumRouteState(serverId, albumId)
     }
     val albumRouteState by albumStateFlow.collectAsStateWithLifecycle()
+    val pluginLibrary = if (serverId.isPluginId) {
+        libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
+    val effectiveAlbumDetail = remember(albumRouteState.detail, scopedPluginLibrary?.likedSongIds) {
+        val detail = albumRouteState.detail ?: return@remember null
+        val likedIds = scopedPluginLibrary?.likedSongIds ?: return@remember detail
+        detail.copy(songs = detail.songs.withPluginLikedOverlay(likedIds))
+    }
+    val canFavoriteAlbum = !serverId.isPluginId ||
+        (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsCollectionSaveMutation)
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
     val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
     val sourceProbe: PlayerSourceProbeViewModel = viewModel()
     val albumQualityBadge = rememberAlbumQualityBadge(
-        songs = albumRouteState.detail?.songs.orEmpty(),
+        songs = effectiveAlbumDetail?.songs.orEmpty(),
         offlineMode = offlineMode,
         isZoomTransitioning = isZoomTransitioning,
         cachedTracks = sourceProbe::cachedTracks,
@@ -1167,7 +1473,7 @@ private fun AlbumDetailRouteHost(
 
     AlbumDetailScreen(
         albumSummary = albumRouteState.summary,
-        albumDetail = albumRouteState.detail,
+        albumDetail = effectiveAlbumDetail,
         isLoading = albumRouteState.isLoading,
         errorMessage = albumRouteState.errorMessage,
         onRetry = { libraryBrowseViewModel.refreshAlbumRoute(serverId, albumId) },
@@ -1179,7 +1485,7 @@ private fun AlbumDetailRouteHost(
         offlineMode = offlineMode,
         downloadedSongIds = downloadedSongIds,
         onDownloadAlbum = downloadsViewModel::downloadAlbum,
-        onToggleFavoriteAlbum = libraryBrowseViewModel::toggleFavoriteAlbum,
+        onToggleFavoriteAlbum = if (canFavoriteAlbum) libraryBrowseViewModel::toggleFavoriteAlbum else null,
         onPlayAlbumNext = libraryBrowseViewModel::playAlbumNext,
         onPlayAlbumLater = libraryBrowseViewModel::playAlbumLater,
         handleSystemBack = false,
@@ -1209,6 +1515,14 @@ private fun ArtistDetailRouteHost(
         libraryBrowseViewModel.observeArtistRouteState(serverId, artistId)
     }
     val artistRouteState by artistStateFlow.collectAsStateWithLifecycle()
+    val pluginLibrary = if (serverId.isPluginId) {
+        libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
+    val canFavoriteArtist = !serverId.isPluginId ||
+        (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsCollectionSaveMutation)
     val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
     val persistedSortOrder by libraryBrowseViewModel.selectedArtistAlbumSortOrder.collectAsStateWithLifecycle()
 
@@ -1229,7 +1543,7 @@ private fun ArtistDetailRouteHost(
         onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
         onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
         onGoToArtists = navigator::openArtists,
-        onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
+        onToggleFavoriteArtist = if (canFavoriteArtist) libraryBrowseViewModel::toggleFavoriteArtist else null,
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
         listState = listState,
@@ -1253,18 +1567,72 @@ private fun PlaylistDetailRouteHost(
         libraryBrowseViewModel.observePlaylistRouteState(serverId, playlistId)
     }
     val playlistRouteState by playlistStateFlow.collectAsStateWithLifecycle()
+    val pluginLibrary = if (serverId.isPluginId) {
+        libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
+    } else {
+        null
+    }
+    val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
+    LaunchedEffect(serverId, playlistId, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.authRevision) {
+        if (serverId.isPluginId && scopedPluginLibrary?.isLoggedIn == true) {
+            libraryBrowseViewModel.checkPluginPlaylistSaved(serverId, playlistId)
+        }
+    }
+    val effectivePlaylistDetail = remember(playlistRouteState.detail, scopedPluginLibrary?.likedSongIds) {
+        val detail = playlistRouteState.detail ?: return@remember null
+        val likedIds = scopedPluginLibrary?.likedSongIds ?: return@remember detail
+        detail.copy(songs = detail.songs.withPluginLikedOverlay(likedIds))
+    }
+    val isOwnedPluginPlaylist = scopedPluginLibrary?.isPlaylistOwned(playlistId) == true
+    val isLikedPluginPlaylist = scopedPluginLibrary?.likedPlaylist?.id == playlistId
+    val isWritablePluginPlaylist = !isLikedPluginPlaylist && (
+        isOwnedPluginPlaylist ||
+            playlistRouteState.summary?.isReadOnly == false ||
+            playlistRouteState.detail?.playlist?.isReadOnly == false
+        )
+    val canEditPluginTracks = serverId.isPluginId &&
+        scopedPluginLibrary?.isLoggedIn == true &&
+        scopedPluginLibrary.capabilities.supportsPlaylistEditTracks &&
+        isWritablePluginPlaylist
+    val showPluginSubscribeAction = serverId.isPluginId &&
+        scopedPluginLibrary?.isLoggedIn == true &&
+        scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
+        !isOwnedPluginPlaylist
+    val isPluginPlaylistSubscribed = scopedPluginLibrary?.isPlaylistSubscribed(playlistId) == true
+    val canDeletePluginPlaylist = serverId.isPluginId &&
+        scopedPluginLibrary?.isLoggedIn == true &&
+        scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
+        isOwnedPluginPlaylist &&
+        !isLikedPluginPlaylist
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val playlistActions = LocalPlaylistActions.current
 
     PlaylistDetailScreen(
         playlistSummary = playlistRouteState.summary,
-        playlistDetail = playlistRouteState.detail,
+        playlistDetail = effectivePlaylistDetail,
         isLoading = playlistRouteState.isLoading,
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
         onBack = navigator::popRoute,
         onPlayPlaylist = libraryBrowseViewModel::playPlaylist,
         onRemoveSongFromPlaylist = playlistActions::removeFromPlaylist,
+        canEditPluginPlaylistTracks = canEditPluginTracks,
+        showPluginSubscribeAction = showPluginSubscribeAction,
+        isPluginPlaylistSubscribed = isPluginPlaylistSubscribed,
+        onToggleSubscribePluginPlaylist = if (showPluginSubscribeAction) {
+            libraryBrowseViewModel::toggleSubscribePluginPlaylist
+        } else {
+            null
+        },
+        canDeletePluginPlaylist = canDeletePluginPlaylist,
+        onDeletePluginPlaylist = if (canDeletePluginPlaylist) {
+            { target ->
+                libraryBrowseViewModel.deletePluginPlaylist(target)
+                navigator.popRoute()
+            }
+        } else {
+            null
+        },
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
     )

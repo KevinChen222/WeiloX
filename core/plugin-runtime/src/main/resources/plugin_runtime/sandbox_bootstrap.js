@@ -1247,6 +1247,7 @@
 
   function normalizeHeadersMap(headersObj) {
     var out = {};
+    var lowerToKey = {};
     if (!headersObj || typeof headersObj !== 'object') return out;
     var keys = Object.keys(headersObj);
     for (var i = 0; i < keys.length; i++) {
@@ -1254,6 +1255,11 @@
       var v = headersObj[k];
       if (v === undefined || v === null) continue;
       if (typeof v === 'object' && !Array.isArray(v)) continue;
+      var lower = k.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(lowerToKey, lower) && lowerToKey[lower] !== k) {
+        delete out[lowerToKey[lower]];
+      }
+      lowerToKey[lower] = k;
       out[k] = Array.isArray(v) ? v.join('; ') : String(v);
     }
     return out;
@@ -1302,6 +1308,9 @@
       }
     }
 
+    var explicitCookie = findHeaderIgnoreCase(headers, 'cookie');
+    var hasEmptyExplicitCookie = typeof explicitCookie === 'string' && explicitCookie.trim() === '';
+    var sendCookies = cfg.withCredentials !== false && !hasEmptyExplicitCookie;
     var reqPayload = {
       requestId: 'ax_' + (_nextReqSeq++),
       method: method,
@@ -1311,8 +1320,12 @@
       bodyBase64: bodyBase64,
       responseType: responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
       timeoutMs: typeof cfg.timeout === 'number' && cfg.timeout > 0 ? cfg.timeout : 10000,
-      followRedirects: cfg.maxRedirects === 0 ? false : true
+      followRedirects: cfg.maxRedirects === 0 ? false : true,
+      sendCookies: sendCookies
     };
+    if (typeof cfg.saveResponseCookies === 'boolean') {
+      reqPayload.saveResponseCookies = cfg.saveResponseCookies;
+    }
 
     var rawRespJson = await __hostHttpRequest(JSON.stringify(reqPayload));
     var resp = JSON.parse(rawRespJson);
@@ -1523,6 +1536,8 @@
         }
       }
 
+      var lxExplicitCookie = findHeaderIgnoreCase(headers, 'cookie');
+      var lxHasEmptyCookie = typeof lxExplicitCookie === 'string' && lxExplicitCookie.trim() === '';
       var payload = {
         requestId: reqId,
         method: method,
@@ -1532,8 +1547,12 @@
         bodyBase64: bodyBase64,
         responseType: 'text',
         timeoutMs: typeof opts.timeout === 'number' && opts.timeout > 0 ? opts.timeout : 10000,
-        followRedirects: opts.follow_max === 0 ? false : true
+        followRedirects: opts.follow_max === 0 ? false : true,
+        sendCookies: opts.withCredentials !== false && !lxHasEmptyCookie
       };
+      if (typeof opts.saveResponseCookies === 'boolean') {
+        payload.saveResponseCookies = opts.saveResponseCookies;
+      }
 
       Promise.resolve(__hostHttpRequest(JSON.stringify(payload))).then(function (rawJson) {
         if (cancelled || typeof cb !== 'function') return;

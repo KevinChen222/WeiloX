@@ -288,6 +288,7 @@ internal object PlaybackModule {
         offlineFileIsOriginal = offlineDownloadManager::completedFileIsSourceOriginal,
         shouldBypassStreamCache = upstreamFactory::shouldBypassStreamCache,
         pluginStreamCacheCheck = upstreamFactory::resolveAllowsDiskCacheBlocking,
+        pluginStreamTelemetryLookup = upstreamFactory::peekResolvedStreamTelemetry,
     )
 
     @Provides
@@ -509,6 +510,12 @@ internal object PlaybackModule {
             if (previous != null && previous.isPluginId) {
                 streamResolvingFactory.invalidateCachedStreams(previous)
             }
+        },
+        onPluginQualityCeilingChanged = { serverId, songId ->
+            if (serverId != null && !songId.isNullOrBlank()) {
+                streamResolvingFactory.invalidateCachedStream(serverId, songId)
+            }
+            streamResolvingFactory.invalidateCachedStreams(serverId)
         },
     )
 

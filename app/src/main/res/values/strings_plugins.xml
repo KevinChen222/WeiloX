@@ -85,10 +85,14 @@
     <string name="plugin_auth_qr_loading">Generating QR code…</string>
     <string name="plugin_auth_qr_waiting">Scan this QR code to sign in</string>
     <string name="plugin_auth_qr_scanned">QR code scanned — confirm sign-in on your device</string>
+    <string name="plugin_auth_qr_scanned_as">Scanned by %1$s — confirm sign-in on your device</string>
     <string name="plugin_auth_qr_expired">QR code expired</string>
     <string name="plugin_auth_qr_authorized">Sign-in successful</string>
     <string name="plugin_auth_qr_error">QR login failed</string>
     <string name="plugin_auth_qr_refresh">Refresh QR Code</string>
+    <string name="plugin_auth_qr_save">Save QR Code</string>
+    <string name="plugin_auth_qr_saved_toast">QR code saved to Gallery</string>
+    <string name="plugin_auth_qr_save_failed_toast">Could not save QR code. Please try again.</string>
     <string name="plugin_auth_qr_security_note">Session cookies are stored encrypted per plugin and isolated from other sources.</string>
 
     <!-- WebView Auth -->
@@ -115,6 +119,26 @@
     <string name="plugin_home_empty_title">Ready to Explore</string>
     <string name="plugin_home_empty_body">Pull down to refresh or search for tracks, albums, artists, and playlists.</string>
     <string name="plugin_home_retry">Refresh</string>
+
+    <!-- Plugin Account Library & Daily Recommendations -->
+    <string name="plugin_daily_hero_eyebrow">OFFICIAL DAILY</string>
+    <string name="plugin_daily_default_subtitle">Updated daily for your taste</string>
+    <string name="plugin_library_signin_title">Sign in to sync your library</string>
+    <string name="plugin_library_signin_body">Sync playlists, saved albums, followed artists, liked songs, and official daily recommendations.</string>
+    <string name="plugin_library_signin_action">Sign In</string>
+    <string name="plugin_library_saved_albums_title">Saved Albums</string>
+    <string name="plugin_playlists_liked_badge">Liked</string>
+    <string name="plugin_playlists_section_created">Created Playlists</string>
+    <string name="plugin_playlists_section_subscribed">Subscribed Playlists</string>
+    <string name="plugin_playlist_action_subscribe">Save Playlist</string>
+    <string name="plugin_playlist_action_unsubscribe">Unsave Playlist</string>
+    <string name="plugin_playlist_action_delete">Delete Playlist</string>
+    <string name="plugin_playlist_delete_confirm_title">Delete Playlist?</string>
+    <string name="plugin_playlist_delete_confirm_body">Delete “%1$s” from your account? This cannot be undone.</string>
+    <string name="plugin_playlist_remove_song">Remove from Playlist</string>
+    <string name="plugin_library_empty_title">Nothing here yet</string>
+    <string name="plugin_library_empty_body">Items saved in your account will appear here.</string>
+    <string name="plugin_library_loading">Loading account library…</string>
 
     <!-- Backup v5 -->
     <string name="settings_backup_menu_export_v5">Export Full Backup (v5)</string>

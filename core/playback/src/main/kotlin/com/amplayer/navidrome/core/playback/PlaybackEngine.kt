@@ -48,7 +48,6 @@ import com.amplayer.navidrome.core.playback.cache.NextTrackPreloadContext
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
-import com.amplayer.navidrome.core.playback.cache.toPluginQualityTier
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadeTransition
 import com.amplayer.navidrome.core.playback.download.OfflineDownloadManager
 import com.amplayer.navidrome.core.playback.download.StreamCacheController
@@ -68,6 +67,7 @@ import com.amplayer.navidrome.core.playback.stream.TranscodeOffsetSeekController
 import com.amplayer.navidrome.core.playback.stream.TranscodeSeekPlan
 import com.amplayer.navidrome.core.playback.stream.logPlaybackFailure
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
@@ -145,6 +145,8 @@ internal class PlaybackEngine(
     recommendationStore: RecommendationListenStore? = null,
     private val nextTrackPreloader: NextTrackStreamPreloader? = null,
     private val onSourceSwitched: ((previousServerId: ServerId?) -> Unit)? = null,
+    private val onPluginQualityCeilingChanged: ((serverId: ServerId?, songId: String?) -> Unit)? = null,
+    private val qualityAwareMediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?, AudioQualityTier?) -> MediaItem)? = null,
 ) {
     private data class QueueRestoreRequest(
         val serverId: ServerId,
@@ -469,6 +471,7 @@ internal class PlaybackEngine(
         mainScope.launch {
             settingsRepository.settings.collectLatest { updated ->
                 val previous = currentSettings
+                val hasAppliedInitialSettings = initialSettingsApplied.isCompleted
                 currentSettings = updated
                 val snapshot = queueManager.currentSnapshot
                 if (updated.offlineMode) cancelAutoplayFetch()
@@ -496,11 +499,42 @@ internal class PlaybackEngine(
                 if (outputConfigChanged) {
                     onOutputBackendConfigChanged?.invoke()
                 }
+                var repreparedCurrentTrack = false
                 if (dsdConfigChanged) {
                     PlaybackOutputRoutes.resetDopProbeCache()
                     val activeDsd = _uiState.value.audioTelemetry?.dsdDeliveryMode
                     if (activeDsd == DsdDeliveryMode.DOP || activeDsd == DsdDeliveryMode.DSD_TO_PCM) {
                         reprepareCurrentTrackPreservingPosition()
+                        repreparedCurrentTrack = true
+                    }
+                }
+                val activeSong = snapshot.currentItem?.song
+                val pluginQualityChanged = previous.streamingQualityCeiling != updated.streamingQualityCeiling
+                val subsonicProfileChanged =
+                    networkStreamPolicy.currentProfile(previous) != networkStreamPolicy.currentProfile(updated)
+                if (pluginQualityChanged && (hasAppliedInitialSettings || activeSong != null)) {
+                    val pluginServerId = activeSong?.serverId?.takeIf { it.isPluginId }
+                        ?: activeServerId?.takeIf { it.isPluginId }
+                    onPluginQualityCeilingChanged?.invoke(
+                        pluginServerId,
+                        activeSong?.takeIf { it.serverId.isPluginId }?.id,
+                    )
+                }
+                val shouldReloadForQuality = !repreparedCurrentTrack && activeSong != null && when {
+                    activeSong.serverId.isPluginId -> pluginQualityChanged
+                    activeSong.serverId.isSubsonicServerId -> subsonicProfileChanged
+                    else -> false
+                }
+                if (shouldReloadForQuality) {
+                    val exo = player
+                    if (exo != null && exo.playbackState != Player.STATE_IDLE) {
+                        reprepareCurrentTrackPreservingPosition()
+                    } else if (exo != null && snapshot.items.isNotEmpty() && exo.mediaItemCount > 0) {
+                        loadSnapshotIntoPlayer(
+                            snapshot = snapshot,
+                            autoPlay = false,
+                            prepareImmediately = false,
+                        )
                     }
                 }
                 refreshUiState()
@@ -1400,6 +1434,10 @@ internal class PlaybackEngine(
         ioCoordinator.updatePerDeviceProfile(profile)
     }
 
+    fun setStreamingQualityCeiling(tier: AudioQualityTier) {
+        ioCoordinator.setStreamingQualityCeiling(tier)
+    }
+
     private fun playInternal(exo: ExoPlayer) {
         val snapshot = queueManager.currentSnapshot
         if (snapshot.items.isEmpty()) return
@@ -1903,8 +1941,14 @@ internal class PlaybackEngine(
         profile: TranscodeProfile,
         timeOffsetSec: Int?,
     ): MediaItem {
-        mediaItemFactory?.let { return it(item, profile, timeOffsetSec) }
         val song = item.song
+        val pluginQualityTier = if (song.serverId.isPluginId) {
+            currentSettings.streamingQualityCeiling
+        } else {
+            null
+        }
+        qualityAwareMediaItemFactory?.let { return it(item, profile, timeOffsetSec, pluginQualityTier) }
+        mediaItemFactory?.let { return it(item, profile, timeOffsetSec) }
         val supportsTranscodeOffset = serversById[song.serverId]
             ?.capabilities
             ?.supportsTranscodeOffset == true
@@ -1920,6 +1964,7 @@ internal class PlaybackEngine(
             transcodeProfile = profile,
             timeOffsetSec = timeOffsetSec,
             estimateContentLength = estimateContentLength,
+            qualityTier = pluginQualityTier,
         )
     }
 
@@ -1976,10 +2021,14 @@ internal class PlaybackEngine(
         audioTelemetry: PlaybackAudioTelemetry? = null,
     ): AudioStreamSpec? {
         if (song == null) return null
-        val effectiveProfile = effectiveSourceProfile(profile, song.serverId.isLocalFolderId, audioTelemetry)
+        val effectiveProfile = effectiveSourceProfile(
+            requested = profile,
+            local = song.serverId.isLocalFolderId || song.serverId.isPluginId,
+            telemetry = audioTelemetry,
+        )
         val isTranscoded = !effectiveProfile.isOriginalStream
         val observedOriginalInput = audioTelemetry?.input?.takeIf {
-            song.serverId.isLocalFolderId || audioTelemetry.isSourceOriginal == true
+            song.serverId.isLocalFolderId || song.serverId.isPluginId || audioTelemetry.isSourceOriginal == true
         }
         val effectiveSourceFormat = song.audioFormat.takeUnless { it == AudioFormat.UNKNOWN }
             ?: observedOriginalInput?.mimeType?.let { AudioFormat.fromSuffixOrMime(suffix = null, contentType = it) }
@@ -2081,6 +2130,7 @@ internal class PlaybackEngine(
                 directBypass = currentSettings.directBypass,
                 outputBackendPreference = currentSettings.outputBackendPreference,
                 dsdOutputMode = currentSettings.dsdOutputMode,
+                streamingQualityCeiling = currentSettings.streamingQualityCeiling,
                 bufferProfile = currentSettings.bufferProfile,
                 dspSettings = currentSettings.dspSettings,
                 perDeviceProfilesEnabled = currentSettings.perDeviceProfilesEnabled,
@@ -2128,7 +2178,7 @@ internal class PlaybackEngine(
                 isOfflineMode = currentSettings.offlineMode,
                 hasNetwork = hasNetwork,
                 isStreamCacheEnabled = currentSettings.cacheSizeLimitMb > 0 && streamCacheController.isStreamCacheEnabled,
-                qualityTier = nextSong?.takeIf { it.serverId.isPluginId }?.let { profile.toPluginQualityTier() },
+                qualityTier = nextSong?.takeIf { it.serverId.isPluginId }?.let { currentSettings.streamingQualityCeiling },
             ),
         )
     }

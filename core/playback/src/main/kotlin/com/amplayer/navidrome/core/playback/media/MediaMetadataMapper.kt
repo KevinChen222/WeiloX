@@ -16,7 +16,6 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
-import com.amplayer.navidrome.core.playback.cache.toPluginQualityTier
 import com.amplayer.navidrome.core.playback.lyrics.ColorOsLyricInfoFormatter
 import com.amplayer.navidrome.core.playback.media.ape.LOCAL_APE_MIME
 import com.amplayer.navidrome.core.playback.media.ape.isLocalApe
@@ -82,20 +81,12 @@ internal class MediaMetadataMapper(
                 .build()
         }
 
-        val effectiveQualityTier = if (song.serverId.isPluginId) {
-            onPluginSongPrepared?.invoke(song)
-            qualityTier ?: transcodeProfile.toPluginQualityTier()
-        } else {
-            qualityTier
-        }
-        val request = PlaybackStreamRequest(
-            serverId = song.serverId,
-            songId = song.id,
+        val request = buildStreamRequest(
+            song = song,
             transcodeProfile = transcodeProfile,
             timeOffsetSec = timeOffsetSec,
             estimateContentLength = estimateContentLength,
-            durationMs = song.durationMs,
-            qualityTier = effectiveQualityTier,
+            qualityTier = qualityTier,
         )
         val streamUri = PlaybackStreamUri.encode(request)
 
@@ -109,6 +100,30 @@ internal class MediaMetadataMapper(
             builder.setCustomCacheKey(request.cacheKey)
         }
         return builder.build()
+    }
+
+    internal fun buildStreamRequest(
+        song: Song,
+        transcodeProfile: TranscodeProfile,
+        timeOffsetSec: Int? = null,
+        estimateContentLength: Boolean = transcodeProfile.estimateContentLength,
+        qualityTier: AudioQualityTier? = null,
+    ): PlaybackStreamRequest {
+        val effectiveQualityTier = if (song.serverId.isPluginId) {
+            onPluginSongPrepared?.invoke(song)
+            qualityTier ?: AudioQualityTier.HI_RES
+        } else {
+            qualityTier
+        }
+        return PlaybackStreamRequest(
+            serverId = song.serverId,
+            songId = song.id,
+            transcodeProfile = transcodeProfile,
+            timeOffsetSec = timeOffsetSec,
+            estimateContentLength = estimateContentLength,
+            durationMs = song.durationMs,
+            qualityTier = effectiveQualityTier,
+        )
     }
 
     fun buildSongMetadata(

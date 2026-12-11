@@ -516,6 +516,11 @@ internal fun buildPlaylistContextMenuActions(
     resetCoverLabel: String? = null,
     customCoverIcon: ImageVector? = null,
     resetCoverIcon: ImageVector? = null,
+    canUnsubscribe: Boolean = false,
+    unsubscribeLabel: String? = null,
+    canDelete: Boolean = false,
+    deleteLabel: String? = null,
+    deleteIcon: ImageVector? = null,
 ): ImmutableList<AmContextMenuAction> = buildList {
     add(
         AmContextMenuAction(
@@ -566,6 +571,30 @@ internal fun buildPlaylistContextMenuActions(
             ),
         )
     }
+    if (canUnsubscribe && !unsubscribeLabel.isNullOrBlank()) {
+        add(
+            AmContextMenuAction(
+                id = "unsubscribe_playlist",
+                label = unsubscribeLabel,
+                icon = AmIcons.StarFilled,
+                isDestructive = true,
+                groupId = 3,
+                testTag = "playlist_context_unsubscribe",
+            ),
+        )
+    }
+    if (canDelete && !deleteLabel.isNullOrBlank()) {
+        add(
+            AmContextMenuAction(
+                id = "delete_playlist",
+                label = deleteLabel,
+                icon = deleteIcon,
+                isDestructive = true,
+                groupId = 3,
+                testTag = "playlist_context_delete",
+            ),
+        )
+    }
 }.toImmutableList()
 
 internal fun AmContextMenuState.showPlaylistMenu(
@@ -587,6 +616,13 @@ internal fun AmContextMenuState.showPlaylistMenu(
     resetCoverIcon: ImageVector? = null,
     onCustomizeCover: ((Playlist) -> Unit)? = null,
     onResetCover: ((Playlist) -> Unit)? = null,
+    canUnsubscribe: Boolean = false,
+    unsubscribeLabel: String? = null,
+    onUnsubscribe: ((Playlist) -> Unit)? = null,
+    canDelete: Boolean = false,
+    deleteLabel: String? = null,
+    deleteIcon: ImageVector? = null,
+    onDelete: ((Playlist) -> Unit)? = null,
 ) {
     val actions = buildPlaylistContextMenuActions(
         playlist = playlist,
@@ -596,6 +632,11 @@ internal fun AmContextMenuState.showPlaylistMenu(
         resetCoverLabel = resetCoverLabel,
         customCoverIcon = customCoverIcon,
         resetCoverIcon = resetCoverIcon,
+        canUnsubscribe = canUnsubscribe && onUnsubscribe != null,
+        unsubscribeLabel = unsubscribeLabel,
+        canDelete = canDelete && onDelete != null,
+        deleteLabel = deleteLabel,
+        deleteIcon = deleteIcon,
     )
 
     show(
@@ -620,6 +661,8 @@ internal fun AmContextMenuState.showPlaylistMenu(
                 "open_playlist" -> onOpenDetail(playlist)
                 "custom_playlist_cover" -> onCustomizeCover?.invoke(playlist)
                 "reset_playlist_cover" -> onResetCover?.invoke(playlist)
+                "unsubscribe_playlist" -> onUnsubscribe?.invoke(playlist)
+                "delete_playlist" -> onDelete?.invoke(playlist)
             }
         },
     )

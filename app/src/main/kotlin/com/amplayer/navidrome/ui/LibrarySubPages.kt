@@ -38,6 +38,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,12 +69,15 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
@@ -118,6 +122,8 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
+import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
@@ -125,6 +131,7 @@ import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiEmptyState
 
 @Composable
@@ -149,6 +156,9 @@ internal fun LibraryAlbumsScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     scrollStates: LibrarySubPageScrollStates = rememberLibrarySubPageScrollStates(),
+    pluginLibrary: PluginLibraryState? = null,
+    onOpenPluginAuth: (() -> Unit)? = null,
+    onLoadMorePluginAlbums: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -159,6 +169,12 @@ internal fun LibraryAlbumsScreen(
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val haptics = rememberAmHaptics()
     val scope = rememberCoroutineScope()
+    val isPluginSource = activeServer?.isPlugin == true
+    val scopedPluginLibrary = if (isPluginSource && pluginLibrary?.serverId == activeServer?.id) {
+        pluginLibrary
+    } else {
+        null
+    }
 
     val gridState = scrollStates.albumsGridState
     BindDockScrollMinimization(
@@ -167,6 +183,29 @@ internal fun LibraryAlbumsScreen(
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(gridState)
+
+    LaunchedEffect(
+        gridState,
+        isPluginSource,
+        scopedPluginLibrary?.isLoggedIn,
+        scopedPluginLibrary?.savedAlbums?.size,
+        scopedPluginLibrary?.albumsEnd,
+        scopedPluginLibrary?.isLoadingAlbums,
+    ) {
+        if (!isPluginSource || scopedPluginLibrary == null) return@LaunchedEffect
+        if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.albumsEnd || scopedPluginLibrary.isLoadingAlbums) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 4) {
+                onLoadMorePluginAlbums()
+            }
+        }
+    }
 
     LaunchedEffect(selectedAlbumSortOrder) {
         val previous = scrollStates.lastAlbumSortOrder
@@ -187,7 +226,7 @@ internal fun LibraryAlbumsScreen(
             albumSnapshot = albumSnapshot,
         )
     }
-    val showAzBar = selectedAlbumSortOrder == LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME
+    val showAzBar = !isPluginSource && selectedAlbumSortOrder == LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME
     val menuCheckmarkIcon = WeiloMochiIcons.checkmark()
     val openAlbumSortMenu: (Float, Rect) -> Unit = { anchorY, bounds ->
         haptics.tick()
@@ -238,36 +277,40 @@ internal fun LibraryAlbumsScreen(
                 scope.launch { gridState.scrollToItem(targetIdx) }
             }
         },
-        trailingTopBarAction = { topBarBackdrop, canSampleBackdrop ->
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .height(36.dp)
-                    .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.TOP_CAPSULE)
-                    .testTag("library_albums_sort_button")
-                    .liquidGlassSurface(
-                        shape = AmShapes.Pill,
-                        backdrop = topBarBackdrop,
-                        canSampleBackdrop = canSampleBackdrop,
+        trailingTopBarAction = if (isPluginSource) {
+            null
+        } else {
+            { topBarBackdrop, canSampleBackdrop ->
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .height(36.dp)
+                        .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.TOP_CAPSULE)
+                        .testTag("library_albums_sort_button")
+                        .liquidGlassSurface(
+                            shape = AmShapes.Pill,
+                            backdrop = topBarBackdrop,
+                            canSampleBackdrop = canSampleBackdrop,
+                        )
+                        .amContextMenuAnchorTrigger(
+                            onTap = null,
+                            isInScrollableContainer = false,
+                            bloomShape = AmShapes.Pill,
+                            anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
+                            onOpenMenuLabel = "排序：${selectedAlbumSortOrder.pillLabel(selected = true)}",
+                            onOpenMenu = openAlbumSortMenu,
+                        )
+                        .padding(horizontal = 13.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "排序 · ${selectedAlbumSortOrder.pillLabel(selected = true)}",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    .amContextMenuAnchorTrigger(
-                        onTap = null,
-                        isInScrollableContainer = false,
-                        bloomShape = AmShapes.Pill,
-                        anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
-                        onOpenMenuLabel = "排序：${selectedAlbumSortOrder.pillLabel(selected = true)}",
-                        onOpenMenu = openAlbumSortMenu,
-                    )
-                    .padding(horizontal = 13.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "排序 · ${selectedAlbumSortOrder.pillLabel(selected = true)}",
-                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                }
             }
         },
         modifier = modifier,
@@ -289,51 +332,166 @@ internal fun LibraryAlbumsScreen(
                     collapseState = collapseState,
                 )
             }
-            libraryAllAlbumsGridItems(
-                colors = colors,
-                effectiveAlbumSortOrder = selectedAlbumSortOrder,
-                usesExternalAlbumSort = true,
-                useLocalReleaseYearFallback = false,
-                albumCount = albumCount,
-                pagedAlbums = pagedAlbums,
-                fallbackReleaseYearAlbums = emptyList(),
-                scrollStates = scrollStates,
-                isNavTransitioning = isNavTransitioning,
-                contextMenu = contextMenu,
-                playlistActions = playlistActions,
-                onSelectAlbumListType = { onSelectAlbumSortOrder(it.toLibraryAlbumSortOrder()) },
-                onSelectAlbumSortOrder = onSelectAlbumSortOrder,
-                onOpenAlbum = onOpenAlbum,
-                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
-                onPlayAlbumQuick = onPlayAlbumQuick,
-                onGoToArtists = songActions::goToArtists,
-                onToggleFavoriteAlbum = songActions::toggleStarAlbum,
-                isLocalServer = activeServer?.isLocalFolder == true,
-                localTechFilter = localTechFilter,
-                localTechFacets = localTechFacets,
-                filteredLocalSongs = filteredLocalSongs,
-                currentPlayingSongId = currentPlayingSongId,
-                isPlaying = isPlaying,
-                onUpdateLocalTechFilter = onUpdateLocalTechFilter,
-                onPlayLocalFilteredSong = onPlayLocalSongsAtIndex,
-                onOpenSongContextMenu = { song, anchorY, anchorBounds ->
-                    contextMenu?.showSongMenu(
-                        song = song,
-                        anchorYFraction = anchorY,
-                        anchorBoundsInRoot = anchorBounds,
-                        onPlaySingleSongOnly = songActions::playSingleSongOnly,
-                        onPlayNext = songActions::playNext,
-                        onPlayLater = songActions::playLater,
-                        showQueueActions = true,
-                        onToggleStar = songActions::toggleStar,
-                        onAddToPlaylist = { playlistActions.add(listOf(it)) },
-                        onGoToAlbum = songActions::goToAlbum,
-                        onGoToArtists = songActions::goToArtists,
-                        onShowMediaInfo = songActions::showMediaInfo,
-                    )
-                },
-                albumViewMode = albumViewMode,
-            )
+            if (isPluginSource) {
+                val savedAlbums = scopedPluginLibrary?.savedAlbums ?: persistentListOf()
+                when {
+                    scopedPluginLibrary?.showSignInPrompt == true && onOpenPluginAuth != null -> {
+                        item(
+                            key = "plugin_albums_signin",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            PluginLibrarySignInCard(
+                                onSignIn = onOpenPluginAuth,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
+
+                    scopedPluginLibrary?.isLoadingAlbums == true && savedAlbums.isEmpty() -> {
+                        item(
+                            key = "plugin_albums_loading",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiActivityIndicator(
+                                    size = 24.dp,
+                                    color = colors.brandPrimary,
+                                )
+                            }
+                        }
+                    }
+
+                    savedAlbums.isEmpty() -> {
+                        item(
+                            key = "plugin_albums_empty",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            MochiEmptyState(
+                                title = stringResource(R.string.plugin_library_empty_title),
+                                message = stringResource(R.string.plugin_library_empty_body),
+                                icon = {
+                                    WeiloMochiIcon(
+                                        spec = WeiloMochiIcons.Star,
+                                        selected = false,
+                                        size = 40.dp,
+                                    )
+                                },
+                                modifier = Modifier.padding(top = 24.dp),
+                            )
+                        }
+                    }
+
+                    else -> {
+                        gridItems(
+                            items = savedAlbums,
+                            key = { album -> "plugin_al_${album.id}" },
+                            contentType = { "plugin_album_card" },
+                        ) { album ->
+                            LibraryGridAlbumCard(
+                                album = album,
+                                sourceKey = "library_plugin_albums_${album.id}",
+                                onOpenAlbum = onOpenAlbum,
+                                onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                                deferColdLoad = isNavTransitioning,
+                                onLongPress = { anchorY, anchorBounds, artworkBounds, openDetail, openFromPreview ->
+                                    contextMenu?.showAlbumMenu(
+                                        album = album,
+                                        anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
+                                        isDarkSurface = colors.isDark,
+                                        backdrop = appMenuBackdrop,
+                                        accentColor = colors.brandPrimary,
+                                        previewCard = AmContextMenuAlbumPreview(
+                                            title = album.title,
+                                            subtitle = formatLibraryGridAlbumSubtitle(album),
+                                            coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.GRID_400),
+                                            sourceArtworkBoundsInRoot = artworkBounds,
+                                            sourceCornerRadiusDp = AmArtworkRadii.GridCardDp,
+                                            onPreviewClick = openFromPreview,
+                                        ),
+                                        onAddToPlaylist = playlistActions::addAlbum,
+                                        onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                                        onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                                        onOpenDetail = openDetail,
+                                        onToggleFavorite = songActions::toggleStarAlbum,
+                                        onGoToArtists = songActions::goToArtists,
+                                    )
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
+                        if (scopedPluginLibrary?.isLoadingAlbums == true) {
+                            item(
+                                key = "plugin_albums_append_loading",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WeiloMochiActivityIndicator(
+                                        size = 20.dp,
+                                        color = colors.brandPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                libraryAllAlbumsGridItems(
+                    colors = colors,
+                    effectiveAlbumSortOrder = selectedAlbumSortOrder,
+                    usesExternalAlbumSort = true,
+                    useLocalReleaseYearFallback = false,
+                    albumCount = albumCount,
+                    pagedAlbums = pagedAlbums,
+                    fallbackReleaseYearAlbums = emptyList(),
+                    scrollStates = scrollStates,
+                    isNavTransitioning = isNavTransitioning,
+                    contextMenu = contextMenu,
+                    playlistActions = playlistActions,
+                    onSelectAlbumListType = { onSelectAlbumSortOrder(it.toLibraryAlbumSortOrder()) },
+                    onSelectAlbumSortOrder = onSelectAlbumSortOrder,
+                    onOpenAlbum = onOpenAlbum,
+                    onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                    onPlayAlbumQuick = onPlayAlbumQuick,
+                    onGoToArtists = songActions::goToArtists,
+                    onToggleFavoriteAlbum = songActions::toggleStarAlbum,
+                    isLocalServer = activeServer?.isLocalFolder == true,
+                    localTechFilter = localTechFilter,
+                    localTechFacets = localTechFacets,
+                    filteredLocalSongs = filteredLocalSongs,
+                    currentPlayingSongId = currentPlayingSongId,
+                    isPlaying = isPlaying,
+                    onUpdateLocalTechFilter = onUpdateLocalTechFilter,
+                    onPlayLocalFilteredSong = onPlayLocalSongsAtIndex,
+                    onOpenSongContextMenu = { song, anchorY, anchorBounds ->
+                        contextMenu?.showSongMenu(
+                            song = song,
+                            anchorYFraction = anchorY,
+                            anchorBoundsInRoot = anchorBounds,
+                            onPlaySingleSongOnly = songActions::playSingleSongOnly,
+                            onPlayNext = songActions::playNext,
+                            onPlayLater = songActions::playLater,
+                            showQueueActions = true,
+                            onToggleStar = songActions::toggleStar,
+                            onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                            onGoToAlbum = songActions::goToAlbum,
+                            onGoToArtists = songActions::goToArtists,
+                            onShowMediaInfo = songActions::showMediaInfo,
+                        )
+                    },
+                    albumViewMode = albumViewMode,
+                )
+            }
         }
     }
 }
@@ -429,11 +587,24 @@ internal fun LibraryArtistsScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
+    isPluginSource: Boolean = false,
+    showPluginSignInPrompt: Boolean = false,
+    isLoadingPluginArtists: Boolean = false,
+    hasMorePluginArtists: Boolean = false,
+    canUnfollowPluginArtist: Boolean = false,
+    onOpenPluginAuth: (() -> Unit)? = null,
+    onLoadMorePluginArtists: () -> Unit = {},
+    onToggleFavoriteArtist: ((Artist) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val contextMenu = LocalAmContextMenuState.current
+    val appMenuBackdrop = LocalLiquidBackdrop.current
     val scope = rememberCoroutineScope()
+    val openArtistLabel = stringResource(R.string.favorites_action_open_artist)
+    val unstarLabel = stringResource(R.string.favorites_action_unstar)
+    val starLabel = stringResource(R.string.favorites_action_star)
 
     BindDockScrollMinimization(
         listState = listState,
@@ -441,6 +612,19 @@ internal fun LibraryArtistsScreen(
         allowUpwardExpand = true,
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
+
+    LaunchedEffect(listState, isPluginSource, hasMorePluginArtists, isLoadingPluginArtists, artists.size) {
+        if (!isPluginSource || !hasMorePluginArtists || isLoadingPluginArtists) return@LaunchedEffect
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 4) {
+                onLoadMorePluginArtists()
+            }
+        }
+    }
 
     val resolvedArtists = remember(sortedArtists, artists, artistLetterIndexMap) {
         if (artistLetterIndexMap.isNotEmpty() || artists.isEmpty()) {
@@ -463,7 +647,7 @@ internal fun LibraryArtistsScreen(
         collapseState = collapseState,
         onBack = onBack,
         handleSystemBack = handleSystemBack,
-        showAzBar = true,
+        showAzBar = !isPluginSource || resolvedArtists.isNotEmpty(),
         onSelectAzLetter = { letter ->
             val targetIdx = resolveClosestIndex(resolvedLetterMap, letter)
             if (targetIdx != null) {
@@ -488,59 +672,146 @@ internal fun LibraryArtistsScreen(
                     bottomPadding = 10.dp,
                 )
             }
-            itemsIndexed(
-                items = resolvedArtists,
-                key = { _, a -> a.id },
-                contentType = { _, _ -> "artist_row" },
-            ) { index, artist ->
-                val rowInteractionSource = remember { MutableInteractionSource() }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("artist_row_${artist.id}")
-                        .clip(AmHardwareShapes.ListThumb)
-                        .weiloTrackRowPressFeedback(
-                            shape = AmHardwareShapes.ListThumb,
-                            interactionSource = rowInteractionSource,
-                        )
-                        .clickable(
-                            interactionSource = rowInteractionSource,
-                            indication = null,
-                        ) { onOpenArtist(artist) }
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    ArtistAvatarArtwork(
-                        artist = artist,
-                        tier = CoverArtTier.THUMBNAIL_240,
-                        contentDescription = artist.name,
-                        shape = CircleShape,
-                        deferColdLoad = isNavTransitioning,
-                        modifier = Modifier.size(46.dp),
-                        placeholderContent = {
-                            BasicText(
-                                text = artist.name.take(1).uppercase(),
-                                style = monogramStyle,
-                            )
-                        },
-                    )
-                    Column(modifier = Modifier.weight(1f)) {
-                        BasicText(
-                            text = artist.name,
-                            style = artistNameStyle,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        BasicText(
-                            text = "${artist.albumCount} 张专辑",
-                            style = artistCountStyle,
-                            maxLines = 1,
+            when {
+                isPluginSource && showPluginSignInPrompt && onOpenPluginAuth != null -> {
+                    item(key = "plugin_artists_signin") {
+                        PluginLibrarySignInCard(
+                            onSignIn = onOpenPluginAuth,
+                            modifier = Modifier.padding(top = 8.dp),
                         )
                     }
                 }
-                if (index < resolvedArtists.lastIndex) {
-                    AmHairlineDivider(startIndent = 58.dp)
+
+                isPluginSource && isLoadingPluginArtists && resolvedArtists.isEmpty() -> {
+                    item(key = "plugin_artists_loading") {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 48.dp),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            WeiloMochiActivityIndicator(
+                                size = 24.dp,
+                                color = colors.brandPrimary,
+                            )
+                        }
+                    }
+                }
+
+                isPluginSource && resolvedArtists.isEmpty() -> {
+                    item(key = "plugin_artists_empty") {
+                        MochiEmptyState(
+                            title = stringResource(R.string.plugin_library_empty_title),
+                            message = stringResource(R.string.plugin_library_empty_body),
+                            icon = {
+                                WeiloMochiIcon(
+                                    spec = WeiloMochiIcons.People,
+                                    selected = false,
+                                    size = 40.dp,
+                                )
+                            },
+                            modifier = Modifier.padding(top = 24.dp),
+                        )
+                    }
+                }
+
+                else -> {
+                    itemsIndexed(
+                        items = resolvedArtists,
+                        key = { _, a -> a.id },
+                        contentType = { _, _ -> "artist_row" },
+                    ) { index, artist ->
+                        val rowInteractionSource = remember { MutableInteractionSource() }
+                        val rowActionModifier = if (
+                            isPluginSource && canUnfollowPluginArtist && onToggleFavoriteArtist != null
+                        ) {
+                            Modifier.amContextMenuAnchorTrigger(
+                                onTap = { onOpenArtist(artist) },
+                                onOpenMenu = { anchorY, anchorBounds ->
+                                    contextMenu?.showFavoriteArtistMenu(
+                                        artist = artist,
+                                        activeTint = colors.brandPrimary,
+                                        anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
+                                        isDarkSurface = colors.isDark,
+                                        backdrop = appMenuBackdrop,
+                                        openLabel = openArtistLabel,
+                                        unstarLabel = unstarLabel,
+                                        starLabel = starLabel,
+                                        onOpenArtist = onOpenArtist,
+                                        onToggleFavorite = onToggleFavoriteArtist,
+                                    )
+                                },
+                            )
+                        } else {
+                            Modifier.clickable(
+                                interactionSource = rowInteractionSource,
+                                indication = null,
+                            ) { onOpenArtist(artist) }
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("artist_row_${artist.id}")
+                                .clip(AmHardwareShapes.ListThumb)
+                                .weiloTrackRowPressFeedback(
+                                    shape = AmHardwareShapes.ListThumb,
+                                    interactionSource = rowInteractionSource,
+                                )
+                                .then(rowActionModifier)
+                                .padding(vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            ArtistAvatarArtwork(
+                                artist = artist,
+                                tier = CoverArtTier.THUMBNAIL_240,
+                                contentDescription = artist.name,
+                                shape = CircleShape,
+                                deferColdLoad = isNavTransitioning,
+                                modifier = Modifier.size(46.dp),
+                                placeholderContent = {
+                                    BasicText(
+                                        text = artist.name.take(1).uppercase(),
+                                        style = monogramStyle,
+                                    )
+                                },
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                BasicText(
+                                    text = artist.name,
+                                    style = artistNameStyle,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                if (!isPluginSource || artist.albumCount > 0) {
+                                    BasicText(
+                                        text = "${artist.albumCount} 张专辑",
+                                        style = artistCountStyle,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                        }
+                        if (index < resolvedArtists.lastIndex) {
+                            AmHairlineDivider(startIndent = 58.dp)
+                        }
+                    }
+                    if (isPluginSource && isLoadingPluginArtists) {
+                        item(key = "plugin_artists_append_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 16.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiActivityIndicator(
+                                    size = 20.dp,
+                                    color = colors.brandPrimary,
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -557,6 +828,11 @@ internal fun LibraryPlaylistsScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
+    pluginLibrary: PluginLibraryState? = null,
+    onOpenPluginAuth: (() -> Unit)? = null,
+    onLoadMorePluginPlaylists: () -> Unit = {},
+    onUnsubscribePluginPlaylist: ((Playlist) -> Unit)? = null,
+    onDeletePluginPlaylist: ((Playlist) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -567,9 +843,16 @@ internal fun LibraryPlaylistsScreen(
     val customArtworkController = LocalCustomArtworkController.current
     val createPlaylistServerId = activeServer?.id
     val writablePlaylistIds = rememberWritablePlaylistIds(createPlaylistServerId)
+    val isPluginSource = activeServer?.isPlugin == true
+    val scopedPluginLibrary = if (isPluginSource && pluginLibrary?.serverId == activeServer?.id) {
+        pluginLibrary
+    } else {
+        null
+    }
 
     var pendingCoverServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingCoverPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeletePlaylist by remember { mutableStateOf<Playlist?>(null) }
     val launchPlaylistCoverPicker = rememberCustomImagePicker { uri ->
         val srvId = pendingCoverServerId?.takeIf { it.isNotBlank() }?.let(::ServerId)
         val plId = pendingCoverPlaylistId?.takeIf { it.isNotBlank() }
@@ -581,8 +864,12 @@ internal fun LibraryPlaylistsScreen(
     }
     val customPlaylistCoverLabel = stringResource(R.string.custom_playlist_cover_action)
     val resetPlaylistCoverLabel = stringResource(R.string.reset_playlist_cover_action)
+    val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
+    val deletePlaylistLabel = stringResource(R.string.plugin_playlist_action_delete)
     val playlistCustomCoverIcon = WeiloMochiIcons.image(selected = false)
     val playlistResetCoverIcon = WeiloMochiIcons.refresh()
+    val playlistDeleteIcon = WeiloMochiIcons.trash(selected = false)
+    val likedHeartIcon = WeiloMochiIcons.heart(selected = true)
 
     BindDockScrollMinimization(
         listState = listState,
@@ -591,16 +878,45 @@ internal fun LibraryPlaylistsScreen(
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
 
+    LaunchedEffect(
+        listState,
+        isPluginSource,
+        scopedPluginLibrary?.isLoggedIn,
+        scopedPluginLibrary?.createdPlaylists?.size,
+        scopedPluginLibrary?.subscribedPlaylists?.size,
+        scopedPluginLibrary?.playlistsEnd,
+        scopedPluginLibrary?.isLoadingPlaylists,
+    ) {
+        if (!isPluginSource || scopedPluginLibrary == null) return@LaunchedEffect
+        if (!scopedPluginLibrary.isLoggedIn || scopedPluginLibrary.playlistsEnd || scopedPluginLibrary.isLoadingPlaylists) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 4) {
+                onLoadMorePluginPlaylists()
+            }
+        }
+    }
+
+    val canCreatePlaylist = createPlaylistServerId != null && (
+        !isPluginSource ||
+            (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsPlaylistCreate)
+        )
+
     LibrarySubPageScaffold(
         pageTitle = "播放列表",
         testTag = "library_subpage_all_playlists",
         collapseState = collapseState,
         onBack = onBack,
         handleSystemBack = handleSystemBack,
-        trailingTopBarAction = createPlaylistServerId?.let { serverId ->
+        trailingTopBarAction = if (canCreatePlaylist) {
             { topBarBackdrop, canSampleBackdrop ->
                 LiquidGlassCircleButton(
-                    onClick = { playlistActions.create(serverId) },
+                    onClick = { playlistActions.create(createPlaylistServerId) },
                     contentDescription = "新建播放列表",
                     size = AmTopChromeMetrics.ControlRowHeight,
                     style = LiquidGlassStyle.CLEAR,
@@ -618,6 +934,8 @@ internal fun LibraryPlaylistsScreen(
                     )
                 }
             }
+        } else {
+            null
         },
         modifier = modifier,
     ) { contentPadding ->
@@ -633,89 +951,329 @@ internal fun LibraryPlaylistsScreen(
                     bottomPadding = 10.dp,
                 )
             }
-            itemsIndexed(items = playlists, key = { _, p -> p.id }) { index, playlist ->
-                val canCustomizeCover = customArtworkController != null &&
-                    PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
-                val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("playlist_row_${playlist.id}")
-                        .clip(AmHardwareShapes.ListThumb)
-                        .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
-                        .amContextMenuAnchorTrigger(
-                            onTap = { onOpenPlaylist(playlist) },
-                            onOpenMenu = { anchorY, anchorBounds ->
-                                contextMenu?.showPlaylistMenu(
-                                    playlist = playlist,
-                                    anchorYFraction = anchorY,
-                                    anchorBoundsInRoot = anchorBounds,
-                                    onPlayNow = { onPlayPlaylistQuick(it, false) },
-                                    onShuffle = { onPlayPlaylistQuick(it, true) },
-                                    onOpenDetail = onOpenPlaylist,
-                                    canCustomizeCover = canCustomizeCover,
-                                    hasCustomCover = hasCustomCover,
-                                    customCoverLabel = customPlaylistCoverLabel,
-                                    resetCoverLabel = resetPlaylistCoverLabel,
-                                    customCoverIcon = playlistCustomCoverIcon,
-                                    resetCoverIcon = playlistResetCoverIcon,
-                                    onCustomizeCover = { target ->
-                                        pendingCoverServerId = target.serverId.value
-                                        pendingCoverPlaylistId = target.id
-                                        launchPlaylistCoverPicker()
-                                    },
-                                    onResetCover = { target ->
-                                        customArtworkController?.resetPlaylistCover(target.serverId, target.id)
+            if (isPluginSource) {
+                when {
+                    scopedPluginLibrary?.showSignInPrompt == true && onOpenPluginAuth != null -> {
+                        item(key = "plugin_playlists_signin") {
+                            PluginLibrarySignInCard(
+                                onSignIn = onOpenPluginAuth,
+                                modifier = Modifier.padding(top = 8.dp),
+                            )
+                        }
+                    }
+
+                    scopedPluginLibrary?.isLoadingPlaylists == true && !scopedPluginLibrary.hasAnyAccountPlaylists -> {
+                        item(key = "plugin_playlists_loading") {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiActivityIndicator(
+                                    size = 24.dp,
+                                    color = colors.brandPrimary,
+                                )
+                            }
+                        }
+                    }
+
+                    scopedPluginLibrary?.hasAnyAccountPlaylists != true -> {
+                        item(key = "plugin_playlists_empty") {
+                            MochiEmptyState(
+                                title = stringResource(R.string.plugin_library_empty_title),
+                                message = stringResource(R.string.plugin_library_empty_body),
+                                icon = {
+                                    WeiloMochiIcon(
+                                        spec = WeiloMochiIcons.Heart,
+                                        selected = false,
+                                        size = 40.dp,
+                                    )
+                                },
+                                modifier = Modifier.padding(top = 24.dp),
+                            )
+                        }
+                    }
+
+                    else -> {
+                        val likedPlaylist = scopedPluginLibrary.likedPlaylist
+                        if (likedPlaylist != null) {
+                            item(key = "plugin_playlist_liked_${likedPlaylist.id}") {
+                                val likedSubtitle = buildString {
+                                    append(stringResource(R.string.plugin_playlists_liked_badge))
+                                    if (likedPlaylist.songCount > 0) {
+                                        append(" · ${likedPlaylist.songCount} 首曲目")
+                                    }
+                                }
+                                LibraryPlaylistRow(
+                                    playlist = likedPlaylist,
+                                    subtitleText = likedSubtitle,
+                                    isNavTransitioning = isNavTransitioning,
+                                    leadingBadgeIcon = likedHeartIcon,
+                                    onTap = { onOpenPlaylist(likedPlaylist) },
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        contextMenu?.showPlaylistMenu(
+                                            playlist = likedPlaylist,
+                                            anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
+                                            onPlayNow = { onPlayPlaylistQuick(it, false) },
+                                            onShuffle = { onPlayPlaylistQuick(it, true) },
+                                            onOpenDetail = onOpenPlaylist,
+                                        )
                                     },
                                 )
-                            },
-                        )
-                        .padding(vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    PlaylistCoverArtwork(
+                            }
+                        }
+
+                        if (scopedPluginLibrary.createdPlaylists.isNotEmpty()) {
+                            item(key = "plugin_playlists_created_header") {
+                                Text(
+                                    text = stringResource(R.string.plugin_playlists_section_created),
+                                    style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.labelSecondary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 18.dp, bottom = 6.dp)
+                                        .testTag("plugin_playlists_created_header"),
+                                )
+                            }
+                            itemsIndexed(
+                                items = scopedPluginLibrary.createdPlaylists,
+                                key = { _, p -> "plugin_created_${p.id}" },
+                            ) { index, playlist ->
+                                val canDelete = scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
+                                    onDeletePluginPlaylist != null
+                                LibraryPlaylistRow(
+                                    playlist = playlist,
+                                    subtitleText = "${playlist.songCount} 首曲目",
+                                    isNavTransitioning = isNavTransitioning,
+                                    onTap = { onOpenPlaylist(playlist) },
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        contextMenu?.showPlaylistMenu(
+                                            playlist = playlist,
+                                            anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
+                                            onPlayNow = { onPlayPlaylistQuick(it, false) },
+                                            onShuffle = { onPlayPlaylistQuick(it, true) },
+                                            onOpenDetail = onOpenPlaylist,
+                                            canDelete = canDelete,
+                                            deleteLabel = deletePlaylistLabel,
+                                            deleteIcon = playlistDeleteIcon,
+                                            onDelete = { target -> pendingDeletePlaylist = target },
+                                        )
+                                    },
+                                )
+                                if (index < scopedPluginLibrary.createdPlaylists.lastIndex) {
+                                    AmHairlineDivider(startIndent = 60.dp)
+                                }
+                            }
+                        }
+
+                        if (scopedPluginLibrary.subscribedPlaylists.isNotEmpty()) {
+                            item(key = "plugin_playlists_subscribed_header") {
+                                Text(
+                                    text = stringResource(R.string.plugin_playlists_section_subscribed),
+                                    style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.labelSecondary,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 18.dp, bottom = 6.dp)
+                                        .testTag("plugin_playlists_subscribed_header"),
+                                )
+                            }
+                            itemsIndexed(
+                                items = scopedPluginLibrary.subscribedPlaylists,
+                                key = { _, p -> "plugin_subscribed_${p.id}" },
+                            ) { index, playlist ->
+                                val canUnsubscribe = scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
+                                    onUnsubscribePluginPlaylist != null
+                                LibraryPlaylistRow(
+                                    playlist = playlist,
+                                    subtitleText = "${playlist.songCount} 首曲目",
+                                    isNavTransitioning = isNavTransitioning,
+                                    onTap = { onOpenPlaylist(playlist) },
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        contextMenu?.showPlaylistMenu(
+                                            playlist = playlist,
+                                            anchorYFraction = anchorY,
+                                            anchorBoundsInRoot = anchorBounds,
+                                            onPlayNow = { onPlayPlaylistQuick(it, false) },
+                                            onShuffle = { onPlayPlaylistQuick(it, true) },
+                                            onOpenDetail = onOpenPlaylist,
+                                            canUnsubscribe = canUnsubscribe,
+                                            unsubscribeLabel = unsubscribePlaylistLabel,
+                                            onUnsubscribe = onUnsubscribePluginPlaylist,
+                                        )
+                                    },
+                                )
+                                if (index < scopedPluginLibrary.subscribedPlaylists.lastIndex) {
+                                    AmHairlineDivider(startIndent = 60.dp)
+                                }
+                            }
+                        }
+
+                        if (scopedPluginLibrary.isLoadingPlaylists) {
+                            item(key = "plugin_playlists_append_loading") {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WeiloMochiActivityIndicator(
+                                        size = 20.dp,
+                                        color = colors.brandPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                itemsIndexed(items = playlists, key = { _, p -> p.id }) { index, playlist ->
+                    val canCustomizeCover = customArtworkController != null &&
+                        PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
+                    val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
+                    LibraryPlaylistRow(
                         playlist = playlist,
-                        tier = CoverArtTier.THUMBNAIL_240,
-                        contentDescription = playlist.name,
-                        shape = AmShapes.ArtworkThumb,
-                        deferColdLoad = isNavTransitioning,
-                        modifier = Modifier.size(48.dp),
-                        placeholderContent = {
-                            Image(
-                                painter = rememberVectorPainter(AmIcons.MusicNote),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.labelTertiary),
-                                modifier = Modifier.size(20.dp),
+                        subtitleText = "${playlist.storageLabel} · ${playlist.songCount} 首曲目",
+                        isNavTransitioning = isNavTransitioning,
+                        onTap = { onOpenPlaylist(playlist) },
+                        onOpenMenu = { anchorY, anchorBounds ->
+                            contextMenu?.showPlaylistMenu(
+                                playlist = playlist,
+                                anchorYFraction = anchorY,
+                                anchorBoundsInRoot = anchorBounds,
+                                onPlayNow = { onPlayPlaylistQuick(it, false) },
+                                onShuffle = { onPlayPlaylistQuick(it, true) },
+                                onOpenDetail = onOpenPlaylist,
+                                canCustomizeCover = canCustomizeCover,
+                                hasCustomCover = hasCustomCover,
+                                customCoverLabel = customPlaylistCoverLabel,
+                                resetCoverLabel = resetPlaylistCoverLabel,
+                                customCoverIcon = playlistCustomCoverIcon,
+                                resetCoverIcon = playlistResetCoverIcon,
+                                onCustomizeCover = { target ->
+                                    pendingCoverServerId = target.serverId.value
+                                    pendingCoverPlaylistId = target.id
+                                    launchPlaylistCoverPicker()
+                                },
+                                onResetCover = { target ->
+                                    customArtworkController?.resetPlaylistCover(target.serverId, target.id)
+                                },
                             )
                         },
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = playlist.name,
-                            style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
-                            color = colors.labelPrimary,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                        Text(
-                            text = "${playlist.storageLabel} · ${playlist.songCount} 首曲目",
-                            style = AmTheme.typography.caption1.tabularNumbers,
-                            color = colors.labelSecondary,
-                        )
+                    if (index < playlists.lastIndex) {
+                        AmHairlineDivider(startIndent = 60.dp)
                     }
-                    Image(
-                        painter = rememberVectorPainter(AmIcons.ChevronRight),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(colors.labelTertiary),
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
-                if (index < playlists.lastIndex) {
-                    AmHairlineDivider(startIndent = 60.dp)
                 }
             }
         }
+    }
+
+    val deleteTarget = pendingDeletePlaylist
+    if (deleteTarget != null) {
+        WeiloMochiConfirmationDialog(
+            visible = true,
+            onDismissRequest = { pendingDeletePlaylist = null },
+            title = stringResource(R.string.plugin_playlist_delete_confirm_title),
+            message = stringResource(R.string.plugin_playlist_delete_confirm_body, deleteTarget.name),
+            actions = listOf(
+                weiloDialogAction(
+                    label = stringResource(R.string.server_settings_cancel),
+                    role = MochiDialogActionRole.Cancel,
+                ),
+                weiloDialogAction(
+                    label = deletePlaylistLabel,
+                    role = MochiDialogActionRole.Destructive,
+                    onClick = {
+                        pendingDeletePlaylist = null
+                        onDeletePluginPlaylist?.invoke(deleteTarget)
+                    },
+                ),
+            ),
+        )
+    }
+}
+
+@Composable
+private fun LibraryPlaylistRow(
+    playlist: Playlist,
+    subtitleText: String,
+    isNavTransitioning: Boolean,
+    onTap: () -> Unit,
+    onOpenMenu: (Float, Rect) -> Unit,
+    leadingBadgeIcon: ImageVector? = null,
+) {
+    val colors = AmTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("playlist_row_${playlist.id}")
+            .clip(AmHardwareShapes.ListThumb)
+            .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
+            .amContextMenuAnchorTrigger(
+                onTap = onTap,
+                onOpenMenu = onOpenMenu,
+            )
+            .padding(vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        PlaylistCoverArtwork(
+            playlist = playlist,
+            tier = CoverArtTier.THUMBNAIL_240,
+            contentDescription = playlist.name,
+            shape = AmShapes.ArtworkThumb,
+            deferColdLoad = isNavTransitioning,
+            modifier = Modifier.size(48.dp),
+            placeholderContent = {
+                Image(
+                    painter = rememberVectorPainter(leadingBadgeIcon ?: AmIcons.MusicNote),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(
+                        if (leadingBadgeIcon != null) colors.brandPrimary else colors.labelTertiary,
+                    ),
+                    modifier = Modifier.size(20.dp),
+                )
+            },
+        )
+        Column(modifier = Modifier.weight(1f)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                if (leadingBadgeIcon != null) {
+                    Image(
+                        painter = rememberVectorPainter(leadingBadgeIcon),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colors.brandPrimary),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                Text(
+                    text = playlist.name,
+                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = subtitleText,
+                style = AmTheme.typography.caption1.tabularNumbers,
+                color = colors.labelSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        Image(
+            painter = rememberVectorPainter(AmIcons.ChevronRight),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.labelTertiary),
+            modifier = Modifier.size(18.dp),
+        )
     }
 }
 
@@ -827,6 +1385,8 @@ internal fun LibraryStarredScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     gridState: LazyGridState = rememberLazyGridState(),
+    showPluginSignInPrompt: Boolean = false,
+    onOpenPluginAuth: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -943,7 +1503,17 @@ internal fun LibraryStarredScreen(
                 }
             }
 
-            when (selectedCategory) {
+            if (showPluginSignInPrompt && onOpenPluginAuth != null) {
+                item(
+                    key = "favorites_plugin_signin",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    PluginLibrarySignInCard(
+                        onSignIn = onOpenPluginAuth,
+                        modifier = Modifier.padding(top = 6.dp),
+                    )
+                }
+            } else when (selectedCategory) {
                 FavoritesCategory.SONGS -> {
                     if (starredSongs.isEmpty()) {
                         item(

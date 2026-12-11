@@ -74,10 +74,12 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
@@ -90,6 +92,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.list.MochiSwipeAction
 import ui.feice.mochi.list.MochiSwipeRow
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -132,6 +135,12 @@ fun PlaylistDetailScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     onRemoveSongFromPlaylist: ((Playlist, Song, Int) -> Unit)? = null,
+    canEditPluginPlaylistTracks: Boolean = false,
+    showPluginSubscribeAction: Boolean = false,
+    isPluginPlaylistSubscribed: Boolean = false,
+    onToggleSubscribePluginPlaylist: ((Playlist) -> Unit)? = null,
+    canDeletePluginPlaylist: Boolean = false,
+    onDeletePluginPlaylist: ((Playlist) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -175,10 +184,15 @@ fun PlaylistDetailScreen(
     val writablePlaylistIds = rememberWritablePlaylistIds(playlist?.serverId)
     val isWritablePlaylist = playlist != null &&
         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds)
+    val isEditablePluginPlaylist = playlist != null &&
+        playlist.serverId.isPluginId &&
+        !playlist.isReadOnly &&
+        canEditPluginPlaylistTracks
     val canCustomizeCover = isWritablePlaylist && customArtworkController != null
-    val canRemovePlaylistSongs = isWritablePlaylist && onRemoveSongFromPlaylist != null
+    val canRemovePlaylistSongs = (isWritablePlaylist || isEditablePluginPlaylist) && onRemoveSongFromPlaylist != null
     val hasCustomCover = playlist != null &&
         customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
+    var showDeletePlaylistConfirm by remember(playlist?.id) { mutableStateOf(false) }
     val launchCoverPicker = rememberCustomImagePicker { uri ->
         playlist?.let { target ->
             customArtworkController?.importPlaylistCover(target.serverId, target.id, uri)
@@ -186,9 +200,14 @@ fun PlaylistDetailScreen(
     }
     val customCoverLabel = stringResource(R.string.custom_playlist_cover_action)
     val resetCoverLabel = stringResource(R.string.reset_playlist_cover_action)
+    val subscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_subscribe)
+    val unsubscribePlaylistLabel = stringResource(R.string.plugin_playlist_action_unsubscribe)
+    val deletePlaylistLabel = stringResource(R.string.plugin_playlist_action_delete)
+    val removeSongLabel = stringResource(R.string.plugin_playlist_remove_song)
     val moreContentDesc = stringResource(R.string.playlist_more_content_desc)
     val customCoverIcon = WeiloMochiIcons.image(selected = false)
     val resetCoverIcon = WeiloMochiIcons.refresh()
+    val trashIcon = WeiloMochiIcons.trash(selected = false)
     val playlistMoreActions = remember(
         songs.isNotEmpty(),
         canCustomizeCover,
@@ -197,6 +216,14 @@ fun PlaylistDetailScreen(
         resetCoverLabel,
         customCoverIcon,
         resetCoverIcon,
+        showPluginSubscribeAction,
+        isPluginPlaylistSubscribed,
+        subscribePlaylistLabel,
+        unsubscribePlaylistLabel,
+        canDeletePluginPlaylist,
+        deletePlaylistLabel,
+        trashIcon,
+        colors.brandPrimary,
     ) {
         buildPlaylistDetailMoreMenuActions(
             hasSongs = songs.isNotEmpty(),
@@ -206,6 +233,14 @@ fun PlaylistDetailScreen(
             resetCoverLabel = resetCoverLabel,
             customCoverIcon = customCoverIcon,
             resetCoverIcon = resetCoverIcon,
+            showSubscribeAction = showPluginSubscribeAction && onToggleSubscribePluginPlaylist != null,
+            isSubscribed = isPluginPlaylistSubscribed,
+            subscribeLabel = subscribePlaylistLabel,
+            unsubscribeLabel = unsubscribePlaylistLabel,
+            accentColor = colors.brandPrimary,
+            canDeletePlaylist = canDeletePluginPlaylist && onDeletePluginPlaylist != null,
+            deleteLabel = deletePlaylistLabel,
+            deleteIcon = trashIcon,
         )
     }
     val handlePlaylistMoreAction: (AmContextMenuAction) -> Unit = { action ->
@@ -214,9 +249,15 @@ fun PlaylistDetailScreen(
                 playlist?.takeIf { songs.isNotEmpty() }?.let { onPlayPlaylist(it, songs, 0, false) }
             PLAYLIST_MENU_ACTION_SHUFFLE ->
                 playlist?.takeIf { songs.isNotEmpty() }?.let { onPlayPlaylist(it, songs, 0, true) }
+            PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE ->
+                playlist?.let { onToggleSubscribePluginPlaylist?.invoke(it) }
             PLAYLIST_MENU_ACTION_CUSTOM_COVER -> launchCoverPicker()
             PLAYLIST_MENU_ACTION_RESET_COVER ->
                 playlist?.let { customArtworkController?.resetPlaylistCover(it.serverId, it.id) }
+            PLAYLIST_MENU_ACTION_DELETE ->
+                if (playlist != null && canDeletePluginPlaylist) {
+                    showDeletePlaylistConfirm = true
+                }
         }
     }
 
@@ -483,6 +524,25 @@ fun PlaylistDetailScreen(
                                 onGoToAlbum = onGoToAlbum,
                                 onGoToArtists = onGoToArtists,
                                 onShowMediaInfo = onShowMediaInfo,
+                                leadingActions = if (canRemovePlaylistSongs) {
+                                    listOf(
+                                        AmContextMenuAction(
+                                            id = PLAYLIST_TRACK_ACTION_REMOVE,
+                                            label = removeSongLabel,
+                                            icon = trashIcon,
+                                            isDestructive = true,
+                                            groupId = -1,
+                                            testTag = "playlist_track_remove_${song.id}",
+                                        ),
+                                    )
+                                } else {
+                                    emptyList()
+                                },
+                                onLeadingAction = { action ->
+                                    if (action.id == PLAYLIST_TRACK_ACTION_REMOVE) {
+                                        onRemoveSongFromPlaylist?.invoke(playlist, song, index)
+                                    }
+                                },
                             )
                         }
                         val trackRowContent: @Composable () -> Unit = {
@@ -662,6 +722,29 @@ fun PlaylistDetailScreen(
             },
         )
     }
+    if (playlist != null) {
+        WeiloMochiConfirmationDialog(
+            visible = showDeletePlaylistConfirm,
+            onDismissRequest = { showDeletePlaylistConfirm = false },
+            title = stringResource(R.string.plugin_playlist_delete_confirm_title),
+            message = stringResource(R.string.plugin_playlist_delete_confirm_body, playlist.name),
+            actions = listOf(
+                weiloDialogAction(
+                    label = stringResource(R.string.server_settings_cancel),
+                    role = MochiDialogActionRole.Cancel,
+                ),
+                weiloDialogAction(
+                    label = deletePlaylistLabel,
+                    role = MochiDialogActionRole.Destructive,
+                    onClick = {
+                        showDeletePlaylistConfirm = false
+                        onDeletePluginPlaylist?.invoke(playlist)
+                        onBack()
+                    },
+                ),
+            ),
+        )
+    }
     }
 }
 
@@ -671,10 +754,13 @@ private class PlaylistTrackRowBoundsHolder {
 }
 
 private const val PLAYLIST_DETAIL_MORE_ANCHOR_ID = "playlist_detail_more_menu"
+private const val PLAYLIST_TRACK_ACTION_REMOVE = "playlist_track_remove"
 internal const val PLAYLIST_MENU_ACTION_PLAY = "playlist_action_play"
 internal const val PLAYLIST_MENU_ACTION_SHUFFLE = "playlist_action_shuffle"
+internal const val PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE = "playlist_action_toggle_subscribe"
 internal const val PLAYLIST_MENU_ACTION_CUSTOM_COVER = "playlist_action_custom_cover"
 internal const val PLAYLIST_MENU_ACTION_RESET_COVER = "playlist_action_reset_cover"
+internal const val PLAYLIST_MENU_ACTION_DELETE = "playlist_action_delete"
 
 internal fun buildPlaylistDetailMoreMenuActions(
     hasSongs: Boolean,
@@ -684,6 +770,14 @@ internal fun buildPlaylistDetailMoreMenuActions(
     resetCoverLabel: String,
     customCoverIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     resetCoverIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    showSubscribeAction: Boolean = false,
+    isSubscribed: Boolean = false,
+    subscribeLabel: String = "收藏歌单",
+    unsubscribeLabel: String = "取消收藏歌单",
+    accentColor: Color? = null,
+    canDeletePlaylist: Boolean = false,
+    deleteLabel: String = "删除歌单",
+    deleteIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasSongs) {
         add(
@@ -700,6 +794,19 @@ internal fun buildPlaylistDetailMoreMenuActions(
                 label = "随机播放",
                 icon = AmIcons.Shuffle,
                 groupId = 0,
+            ),
+        )
+    }
+    if (showSubscribeAction) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE,
+                label = if (isSubscribed) unsubscribeLabel else subscribeLabel,
+                icon = if (isSubscribed) AmIcons.StarFilled else AmIcons.StarOutline,
+                isActive = isSubscribed,
+                activeTint = accentColor,
+                groupId = 1,
+                testTag = "playlist_menu_toggle_subscribe",
             ),
         )
     }
@@ -723,6 +830,18 @@ internal fun buildPlaylistDetailMoreMenuActions(
                 isDestructive = true,
                 groupId = 1,
                 testTag = "playlist_menu_reset_cover",
+            ),
+        )
+    }
+    if (canDeletePlaylist) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_DELETE,
+                label = deleteLabel,
+                icon = deleteIcon,
+                isDestructive = true,
+                groupId = 2,
+                testTag = "playlist_menu_delete",
             ),
         )
     }

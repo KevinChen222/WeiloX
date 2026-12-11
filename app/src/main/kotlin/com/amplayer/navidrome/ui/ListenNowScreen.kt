@@ -40,6 +40,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -188,6 +189,11 @@ import ui.feice.mochi.basic.rememberMochiRefreshState
  * preserves both vertical position and every horizontal carousel's scroll offset ("为你精选",
  * built-in sections, and dynamic [HomeSectionSpec] shelves).
  */
+internal fun shouldAutoScrollHeroToDailySlot(
+    firstVisibleItemIndex: Int,
+    firstVisibleItemScrollOffset: Int,
+): Boolean = firstVisibleItemIndex <= 1 && firstVisibleItemScrollOffset == 0
+
 @Stable
 class ListenNowScrollStates(
     val vertical: LazyListState = LazyListState(),
@@ -195,6 +201,7 @@ class ListenNowScrollStates(
     val recentHistory: LazyListState = LazyListState(),
     initialSections: Map<String, LazyListState> = emptyMap(),
 ) {
+    internal var lastHasDailyHeroCard: Boolean = false
     private val sectionStates = HashMap<String, LazyListState>(initialSections)
 
     val newest: LazyListState get() = sectionState(ListenNowSectionIds.NEWEST)
@@ -440,6 +447,32 @@ fun ListenNowScreen(
             effectiveNewest = effectiveNewest,
             recommendedHeroAlbums = recommendedHeroAlbums,
         )
+    }
+
+    val hasDailyHeroCard = dailyRecommendationsHeroCard != null
+    LaunchedEffect(activeServer.id, hasDailyHeroCard) {
+        val transitionedToDaily = hasDailyHeroCard && !scrollStates.lastHasDailyHeroCard
+        scrollStates.lastHasDailyHeroCard = hasDailyHeroCard
+        if (transitionedToDaily) {
+            if (
+                shouldAutoScrollHeroToDailySlot(
+                    firstVisibleItemIndex = scrollStates.hero.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = scrollStates.hero.firstVisibleItemScrollOffset,
+                )
+            ) {
+                scrollStates.hero.scrollToItem(0)
+            }
+            withFrameNanos { }
+            if (
+                shouldAutoScrollHeroToDailySlot(
+                    firstVisibleItemIndex = scrollStates.hero.firstVisibleItemIndex,
+                    firstVisibleItemScrollOffset = scrollStates.hero.firstVisibleItemScrollOffset,
+                ) &&
+                scrollStates.hero.firstVisibleItemIndex > 0
+            ) {
+                scrollStates.hero.scrollToItem(0)
+            }
+        }
     }
 
     val favoritesTitle = stringResource(R.string.favorites_title)
@@ -792,7 +825,7 @@ fun ListenNowScreen(
                 }
             }
 
-            if (activeServer.isPlugin && displayedHeroItems.isEmpty() && displaySections.isEmpty() && !isRefreshing) {
+            if (activeServer.isPlugin && dailyRecommendationsHeroCard == null && displayedHeroItems.isEmpty() && displaySections.isEmpty() && !isRefreshing) {
                 item(key = "plugin_home_empty", contentType = "plugin_home_empty") {
                     MochiEmptyState(
                         title = stringResource(R.string.plugin_home_empty_title),

@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.flow.Flow
 
 /**
@@ -47,6 +48,7 @@ data class PlaybackSettings(
     val perDeviceProfilesEnabled: Boolean = false,
     val perDeviceProfiles: Map<AudioDeviceCategory, PerDeviceAudioProfile> = emptyMap(),
     val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
+    val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
 ) {
     init {
         require(replayGainPreAmpDb.isFinite() && replayGainPreAmpDb in MIN_PRE_AMP_DB..MAX_PRE_AMP_DB) {
@@ -139,6 +141,9 @@ interface PlaybackSettingsRepository {
 
     suspend fun updateDsdOutputMode(mode: DsdOutputMode) =
         updateSettings { it.copy(dsdOutputMode = mode) }
+
+    suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) =
+        updateSettings { it.copy(streamingQualityCeiling = tier) }
 
     suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings)
 }

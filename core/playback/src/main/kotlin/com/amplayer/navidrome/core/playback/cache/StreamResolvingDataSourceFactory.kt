@@ -27,6 +27,19 @@ import java.util.Collections
 import java.util.IdentityHashMap
 
 /**
+ * Secret-free audio metadata captured from a plugin's [ResolvedStreamMedia] for Signal Path
+ * telemetry without retaining ephemeral stream URIs or HTTP request headers.
+ */
+data class ResolvedPluginStreamTelemetry(
+    val actualQuality: AudioQualityTier,
+    val mimeType: String? = null,
+    val bitrateBps: Int? = null,
+    val sampleRateHz: Int? = null,
+    val bitDepth: Int? = null,
+    val isPreview: Boolean = false,
+)
+
+/**
  * Composite [DataSource.Factory] for logical `amplayer://stream` URIs:
  * - Delegates Subsonic servers (`!serverId.isPluginId`) directly to [SubsonicResolvingDataSourceFactory]
  *   (preserving non-blocking auth cache, 4-slot request budget, multi-endpoint failover, and TOFU TLS).
@@ -85,6 +98,7 @@ class StreamResolvingDataSourceFactory internal constructor(
 
     private val streamCacheLock = Any()
     private val resolvedStreams = LinkedHashMap<StreamCacheKey, CachedPluginStream>(32, 0.75f, true)
+    private val lastResolvedTelemetry = LinkedHashMap<StreamCacheKey, ResolvedPluginStreamTelemetry>(32, 0.75f, true)
 
     /**
      * Records a plugin [Song] (preserving `sourcePayloadJson`) in a bounded hot map before
@@ -102,25 +116,47 @@ class StreamResolvingDataSourceFactory internal constructor(
 
     /** Invalidates cached short-TTL plugin stream URLs for [serverId], or all plugins if `null`. */
     fun invalidateCachedStreams(serverId: ServerId? = null) {
-        synchronized(streamCacheLock) {
+        val invalidatedPairs = synchronized(streamCacheLock) {
+            val pairs = (resolvedStreams.keys + lastResolvedTelemetry.keys)
+                .filter { serverId == null || it.serverId == serverId }
+                .map { it.serverId to it.songId }
+                .distinct()
             if (serverId == null) {
                 resolvedStreams.clear()
+                lastResolvedTelemetry.clear()
             } else {
                 resolvedStreams.keys.removeIf { it.serverId == serverId }
+                lastResolvedTelemetry.keys.removeIf { it.serverId == serverId }
             }
+            pairs
+        }
+        val resolver = streamUrlResolver ?: return
+        invalidatedPairs.forEach { (sid, songId) ->
+            resolver.invalidateCachedStream(sid, songId)
         }
     }
 
     fun invalidateCachedStream(serverId: ServerId, songId: String) {
         synchronized(streamCacheLock) {
             resolvedStreams.keys.removeIf { it.serverId == serverId && it.songId == songId }
+            lastResolvedTelemetry.keys.removeIf { it.serverId == serverId && it.songId == songId }
         }
         streamUrlResolver?.invalidateCachedStream(serverId, songId)
     }
 
+    /** Returns non-sensitive audio telemetry from the last plugin resolution for [request]. */
+    fun peekResolvedStreamTelemetry(request: PlaybackStreamRequest): ResolvedPluginStreamTelemetry? {
+        if (!request.serverId.isPluginId || request.songId.isBlank()) return null
+        val key = StreamCacheKey(request.serverId, request.songId, request.effectiveQualityTier)
+        return synchronized(streamCacheLock) { lastResolvedTelemetry[key] }
+    }
+
     override fun close() {
         subsonicFactory.close()
-        synchronized(streamCacheLock) { resolvedStreams.clear() }
+        synchronized(streamCacheLock) {
+            resolvedStreams.clear()
+            lastResolvedTelemetry.clear()
+        }
         synchronized(songLock) { knownSongs.clear() }
     }
 
@@ -190,6 +226,7 @@ class StreamResolvingDataSourceFactory internal constructor(
             forceRefresh = forceRefresh,
         ) ?: return null
 
+        recordResolvedTelemetry(cacheKey, resolved)
         cacheResolvedStream(cacheKey, resolved)
         return resolved
     }
@@ -299,6 +336,23 @@ class StreamResolvingDataSourceFactory internal constructor(
                 return null
             }
             return entry.media
+        }
+    }
+
+    private fun recordResolvedTelemetry(key: StreamCacheKey, media: ResolvedStreamMedia) {
+        val telemetry = ResolvedPluginStreamTelemetry(
+            actualQuality = media.actualQuality,
+            mimeType = media.mimeType?.trim()?.takeIf { it.isNotEmpty() },
+            bitrateBps = media.bitrateBps?.takeIf { it > 0 },
+            sampleRateHz = media.sampleRateHz?.takeIf { it > 0 },
+            bitDepth = media.bitDepth?.takeIf { it > 0 },
+            isPreview = media.isPreview,
+        )
+        synchronized(streamCacheLock) {
+            lastResolvedTelemetry[key] = telemetry
+            while (lastResolvedTelemetry.size > MAX_CACHED_STREAMS) {
+                lastResolvedTelemetry.remove(lastResolvedTelemetry.keys.first())
+            }
         }
     }
 

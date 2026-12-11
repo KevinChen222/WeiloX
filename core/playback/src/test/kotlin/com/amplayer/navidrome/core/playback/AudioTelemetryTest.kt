@@ -6,6 +6,8 @@ import androidx.media3.common.util.UnstableApi
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -244,5 +246,43 @@ class AudioTelemetryTest {
             dsdDeliveryMode = DsdDeliveryMode.NONE,
         )
         assertEquals(PlaybackAudioDecoderMode.PCM to null, resolveObservedDecoder(rawPcmTelemetry))
+    }
+
+    @Test
+    fun mergePluginStreamTelemetryFillsGapsWithoutOverridingDecodedFormat() {
+        val pluginTelemetry = ResolvedPluginStreamTelemetry(
+            actualQuality = AudioQualityTier.HI_RES,
+            mimeType = "audio/flac",
+            bitrateBps = 2_822_400,
+            sampleRateHz = 96_000,
+            bitDepth = 24,
+        )
+
+        // Before Media3 selects a track format, plugin telemetry supplies Stage 1 metadata.
+        val fallbackOnly = mergePluginStreamTelemetry(observed = null, pluginTelemetry = pluginTelemetry)
+        assertEquals("audio/flac", fallbackOnly?.mimeType)
+        assertEquals(2_822_400, fallbackOnly?.bitrateBps)
+        assertEquals(96_000, fallbackOnly?.sampleRateHz)
+        assertEquals(24, fallbackOnly?.bitDepth)
+
+        // Observed Media3 fields take precedence while missing fields fall back cleanly.
+        val partialObserved = PlaybackAudioInput(
+            mimeType = "audio/flac",
+            sampleRateHz = 192_000,
+            channelCount = 2,
+            bitrateBps = null,
+            bitDepth = null,
+        )
+        val merged = mergePluginStreamTelemetry(observed = partialObserved, pluginTelemetry = pluginTelemetry)
+        assertEquals("audio/flac", merged?.mimeType)
+        assertEquals(192_000, merged?.sampleRateHz)
+        assertEquals(2, merged?.channelCount)
+        assertEquals(2_822_400, merged?.bitrateBps)
+        assertEquals(24, merged?.bitDepth)
+
+        // Source observation retains plugin telemetry when opened.
+        val observation = PlaybackAudioSourceObservation()
+        observation.onOpened(original = true, stream = true, pluginTelemetry = pluginTelemetry)
+        assertEquals(pluginTelemetry, observation.pluginStreamTelemetry)
     }
 }

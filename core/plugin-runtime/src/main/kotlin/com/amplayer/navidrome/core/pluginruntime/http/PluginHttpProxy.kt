@@ -47,6 +47,8 @@ data class PluginHttpRequest(
     val responseType: String = "text",
     val timeoutMs: Long = DEFAULT_TIMEOUT_MS,
     val followRedirects: Boolean = true,
+    val sendCookies: Boolean = true,
+    val saveResponseCookies: Boolean? = null,
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS: Long = 10_000L
@@ -188,18 +190,29 @@ class OkHttpPluginHttpProxy(
     ): PluginHttpResponse {
         val normalizedMethod = request.method.trim().uppercase(Locale.ROOT).ifEmpty { "GET" }
         val cookieJar = cookieJarRegistry.cookieJarFor(request.pluginId)
-        val hasExplicitCookie = request.headers.entries.any { (k, v) ->
-            k.trim().equals("cookie", ignoreCase = true) && v.isNotBlank()
+        val explicitCookieEntry = request.headers.entries.lastOrNull { (k, _) ->
+            k.trim().equals("cookie", ignoreCase = true)
         }
-        val effectiveCookieJar: okhttp3.CookieJar = if (hasExplicitCookie) {
-            object : okhttp3.CookieJar {
-                override fun saveFromResponse(url: HttpUrl, cookies: List<okhttp3.Cookie>) =
-                    cookieJar.saveFromResponse(url, cookies)
+        val hasExplicitEmptyCookie = explicitCookieEntry != null && explicitCookieEntry.value.isBlank()
+        val hasExplicitNonEmptyCookie = explicitCookieEntry != null && explicitCookieEntry.value.isNotBlank()
+        val replaceCookieHeader = request.headers.entries.any { (k, v) ->
+            k.trim().equals(HEADER_REPLACE_COOKIE, ignoreCase = true) && v.trim().equals("true", ignoreCase = true)
+        }
+        val effectiveSendCookies = request.sendCookies && !hasExplicitEmptyCookie
+        val effectiveSaveResponseCookies = request.saveResponseCookies ?: effectiveSendCookies
+
+        val effectiveCookieJar: okhttp3.CookieJar = when {
+            !effectiveSendCookies && !effectiveSaveResponseCookies -> okhttp3.CookieJar.NO_COOKIES
+            !effectiveSendCookies || hasExplicitNonEmptyCookie -> object : okhttp3.CookieJar {
+                override fun saveFromResponse(url: HttpUrl, cookies: List<okhttp3.Cookie>) {
+                    if (effectiveSaveResponseCookies) {
+                        cookieJar.saveFromResponse(url, cookies)
+                    }
+                }
 
                 override fun loadForRequest(url: HttpUrl): List<okhttp3.Cookie> = emptyList()
             }
-        } else {
-            cookieJar
+            else -> cookieJar
         }
         val effectiveTimeoutMs = request.timeoutMs.coerceIn(
             PluginHttpRequest.MIN_TIMEOUT_MS,
@@ -221,6 +234,8 @@ class OkHttpPluginHttpProxy(
             method = normalizedMethod,
             request = request,
             cookieJar = cookieJar,
+            effectiveSendCookies = effectiveSendCookies,
+            replaceCookieHeader = replaceCookieHeader,
         )
 
         val call = callClient.newCall(okRequest)
@@ -308,6 +323,8 @@ class OkHttpPluginHttpProxy(
         method: String,
         request: PluginHttpRequest,
         cookieJar: PluginEncryptedCookieJar,
+        effectiveSendCookies: Boolean,
+        replaceCookieHeader: Boolean,
     ): Request {
         val builder = Request.Builder()
             .url(parsedUrl)
@@ -332,8 +349,8 @@ class OkHttpPluginHttpProxy(
                 "cookie" -> {
                     explicitCookie = value
                 }
-                "content-length", "host", "accept-encoding" -> {
-                    // Managed safely by OkHttp (avoid mismatched framing or manual gzip decoding).
+                "content-length", "host", "accept-encoding", HEADER_REPLACE_COOKIE_LOWER -> {
+                    // Managed safely by OkHttp or host proxy directives.
                 }
                 else -> builder.header(key, value)
             }
@@ -343,18 +360,28 @@ class OkHttpPluginHttpProxy(
             builder.header("User-Agent", DEFAULT_USER_AGENT)
         }
 
-        // Merge explicit plugin Cookie header with persisted jar cookies (explicit header wins).
+        // Attach explicit plugin Cookie header; merge jar cookies only when credentials are enabled
+        // and the caller did not request cookie replacement.
         if (!explicitCookie.isNullOrBlank()) {
-            val jarCookies = cookieJar.loadForRequest(parsedUrl)
-            val merged = LinkedHashMap<String, String>()
-            for (c in jarCookies) {
-                merged[c.name] = c.value
-            }
-            for ((k, v) in PluginEncryptedCookieJar.parseCookieHeaderPairs(explicitCookie)) {
-                merged[k] = v
-            }
-            if (merged.isNotEmpty()) {
-                builder.header("Cookie", merged.entries.joinToString("; ") { (k, v) -> "$k=$v" })
+            if (!effectiveSendCookies || replaceCookieHeader) {
+                val explicitPairs = PluginEncryptedCookieJar.parseCookieHeaderPairs(explicitCookie)
+                if (explicitPairs.isNotEmpty()) {
+                    builder.header("Cookie", explicitPairs.entries.joinToString("; ") { (k, v) -> "$k=$v" })
+                } else {
+                    builder.header("Cookie", explicitCookie.trim())
+                }
+            } else {
+                val jarCookies = cookieJar.loadForRequest(parsedUrl)
+                val merged = LinkedHashMap<String, String>()
+                for (c in jarCookies) {
+                    merged[c.name] = c.value
+                }
+                for ((k, v) in PluginEncryptedCookieJar.parseCookieHeaderPairs(explicitCookie)) {
+                    merged[k] = v
+                }
+                if (merged.isNotEmpty()) {
+                    builder.header("Cookie", merged.entries.joinToString("; ") { (k, v) -> "$k=$v" })
+                }
             }
         }
 
@@ -412,6 +439,8 @@ class OkHttpPluginHttpProxy(
     }
 
     companion object {
+        private const val HEADER_REPLACE_COOKIE: String = "X-WeiloX-Replace-Cookie"
+        private const val HEADER_REPLACE_COOKIE_LOWER: String = "x-weilox-replace-cookie"
         private const val HTTP_TOO_MANY_REQUESTS: Int = 429
         private const val DEFAULT_429_FALLBACK_COOLDOWN_MS: Long = 1_000L
         private const val MAX_RESPONSE_BYTES: Long = 8L * 1024L * 1024L

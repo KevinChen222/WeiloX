@@ -26,6 +26,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import androidx.paging.LoadState
@@ -37,6 +39,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,9 +54,11 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
@@ -89,11 +94,13 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.list.MochiIndexBar
 import ui.feice.mochi.list.MochiIndexBarDefaults
 
@@ -200,6 +207,11 @@ fun LibrarySongsScreen(
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     listState: LazyListState = rememberLazyListState(),
+    pluginSongs: ImmutableList<Song>? = null,
+    pluginShowSignInPrompt: Boolean = false,
+    pluginHasMore: Boolean = false,
+    onOpenPluginAuth: (() -> Unit)? = null,
+    onLoadMorePluginSongs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     if (handleSystemBack) {
@@ -241,12 +253,26 @@ fun LibrarySongsScreen(
         }
     }
 
-    val canRefreshOnline = activeServer != null && !activeServer.isLocalFolder
-    val loadedCount = pagedSongs.itemCount
+    val isPluginMode = pluginSongs != null
+    val canRefreshOnline = activeServer != null && !activeServer.isLocalFolder && !isPluginMode
+    val loadedCount = if (isPluginMode) pluginSongs.size else pagedSongs.itemCount
     val displaySongCount = maxOf(totalSongCount, loadedCount)
-    val isInitialPagingLoad = loadedCount == 0 && pagedSongs.loadState.refresh is LoadState.Loading
+    val isInitialPagingLoad = !isPluginMode && loadedCount == 0 && pagedSongs.loadState.refresh is LoadState.Loading
     val showLoadingIndicator = isRefreshing || isInitialPagingLoad
-    val showAlphabetIndexBar = supportsLibrarySongsAlphabetIndex(selectedSortOrder) && loadedCount > 0
+    val showAlphabetIndexBar = !isPluginMode && supportsLibrarySongsAlphabetIndex(selectedSortOrder) && loadedCount > 0
+
+    LaunchedEffect(listState, isPluginMode, pluginHasMore, isRefreshing, loadedCount) {
+        if (!isPluginMode || !pluginHasMore || isRefreshing) return@LaunchedEffect
+        snapshotFlow {
+            val info = listState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
+            lastVisible to info.totalItemsCount
+        }.collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 6) {
+                onLoadMorePluginSongs()
+            }
+        }
+    }
 
     val scope = rememberCoroutineScope()
     val initialOffsetCache = remember(activeServer?.id, selectedSortOrder, displaySongCount) {
@@ -282,7 +308,7 @@ fun LibrarySongsScreen(
     }
 
     fun launchPlaybackWindow(targetIndex: Int, targetSong: Song?, shuffle: Boolean) {
-        val loadedItems = pagedSongs.itemSnapshotList.items
+        val loadedItems = if (isPluginMode) pluginSongs else pagedSongs.itemSnapshotList.items
         if (loadedItems.isEmpty()) {
             if (targetSong != null) {
                 onPlaySongsAtIndex(listOf(targetSong), 0, shuffle)
@@ -379,7 +405,11 @@ fun LibrarySongsScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "$displaySongCount 首单曲 · ${selectedSortOrder.compactLabel}",
+                            text = if (isPluginMode) {
+                                "$displaySongCount 首喜欢的单曲"
+                            } else {
+                                "$displaySongCount 首单曲 · ${selectedSortOrder.compactLabel}"
+                            },
                             style = AmTheme.typography.subhead.tabularNumbers,
                             color = colors.labelSecondary,
                             modifier = Modifier.testTag("library_songs_summary"),
@@ -424,40 +454,64 @@ fun LibrarySongsScreen(
 
             if (loadedCount == 0) {
                 item(key = "library_songs_empty") {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 44.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        if (showLoadingIndicator) {
-                            WeiloMochiActivityIndicator(
-                                size = 22.dp,
-                                color = colors.brandPrimary,
-                            )
-                            Text(
-                                text = "正在加载曲库单曲…",
-                                style = AmTheme.typography.subhead,
-                                color = colors.labelSecondary,
-                            )
-                        } else {
-                            Text(
-                                text = if (canRefreshOnline) "暂无已索引单曲" else "当前资料库暂无单曲",
-                                style = AmTheme.typography.headline,
-                                color = colors.labelPrimary,
-                            )
-                            if (canRefreshOnline) {
+                    if (isPluginMode && pluginShowSignInPrompt && onOpenPluginAuth != null) {
+                        PluginLibrarySignInCard(
+                            onSignIn = onOpenPluginAuth,
+                            modifier = Modifier.padding(top = 8.dp),
+                        )
+                    } else if (isPluginMode && !showLoadingIndicator) {
+                        MochiEmptyState(
+                            title = stringResource(R.string.plugin_library_empty_title),
+                            message = stringResource(R.string.plugin_library_empty_body),
+                            icon = {
+                                WeiloMochiIcon(
+                                    spec = WeiloMochiIcons.Heart,
+                                    selected = false,
+                                    size = 40.dp,
+                                )
+                            },
+                            modifier = Modifier.padding(top = 24.dp),
+                        )
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 44.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            if (showLoadingIndicator) {
+                                WeiloMochiActivityIndicator(
+                                    size = 22.dp,
+                                    color = colors.brandPrimary,
+                                )
                                 Text(
-                                    text = "点击下方按钮从服务器同步全部单曲到本地索引。",
+                                    text = if (isPluginMode) {
+                                        stringResource(R.string.plugin_library_loading)
+                                    } else {
+                                        "正在加载曲库单曲…"
+                                    },
                                     style = AmTheme.typography.subhead,
                                     color = colors.labelSecondary,
                                 )
-                                AmPillButton(
-                                    text = "刷新单曲",
-                                    onClick = onRefreshSongs,
-                                    modifier = Modifier.testTag("library_songs_empty_refresh"),
+                            } else {
+                                Text(
+                                    text = if (canRefreshOnline) "暂无已索引单曲" else "当前资料库暂无单曲",
+                                    style = AmTheme.typography.headline,
+                                    color = colors.labelPrimary,
                                 )
+                                if (canRefreshOnline) {
+                                    Text(
+                                        text = "点击下方按钮从服务器同步全部单曲到本地索引。",
+                                        style = AmTheme.typography.subhead,
+                                        color = colors.labelSecondary,
+                                    )
+                                    AmPillButton(
+                                        text = "刷新单曲",
+                                        onClick = onRefreshSongs,
+                                        modifier = Modifier.testTag("library_songs_empty_refresh"),
+                                    )
+                                }
                             }
                         }
                     }
@@ -466,7 +520,10 @@ fun LibrarySongsScreen(
                 items(
                     count = loadedCount,
                     key = { index ->
-                        if (index in 0 until pagedSongs.itemCount) {
+                        if (isPluginMode) {
+                            pluginSongs.getOrNull(index)?.let { "plugin_${it.serverId.value}_${it.id}" }
+                                ?: "plugin_song_oob_$index"
+                        } else if (index in 0 until pagedSongs.itemCount) {
                             pagedSongs.peek(index)?.let { "${it.serverId.value}_${it.id}" }
                                 ?: "song_placeholder_$index"
                         } else {
@@ -474,14 +531,20 @@ fun LibrarySongsScreen(
                         }
                     },
                     contentType = { index ->
-                        if (index in 0 until pagedSongs.itemCount && pagedSongs.peek(index) != null) {
+                        if (isPluginMode) {
+                            "library_song_row"
+                        } else if (index in 0 until pagedSongs.itemCount && pagedSongs.peek(index) != null) {
                             "library_song_row"
                         } else {
                             "library_song_placeholder"
                         }
                     },
                 ) { index ->
-                    val song = pagedSongs.safeGet(index)
+                    val song = if (isPluginMode) {
+                        pluginSongs.getOrNull(index)
+                    } else {
+                        pagedSongs.safeGet(index)
+                    }
                     if (song == null) {
                         LibrarySongPlaceholderRow(surfaceColor = colors.surfaceElevated)
                         if (index < loadedCount - 1) {
@@ -585,7 +648,9 @@ fun LibrarySongsScreen(
                         AmHairlineDivider(startIndent = 54.dp)
                     }
                 }
-                if (pagedSongs.loadState.append is LoadState.Loading) {
+                if ((!isPluginMode && pagedSongs.loadState.append is LoadState.Loading) ||
+                    (isPluginMode && isRefreshing && loadedCount > 0)
+                ) {
                     item(key = "library_songs_append_loading") {
                         Box(
                             modifier = Modifier
@@ -637,34 +702,36 @@ fun LibrarySongsScreen(
                         alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
                     },
             )
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .height(36.dp)
-                    .testTag("library_songs_sort_button")
-                    .liquidGlassSurface(
-                        shape = AmShapes.Pill,
-                        backdrop = topBarBackdrop,
-                        canSampleBackdrop = { topBarBackdropEnabled },
+            if (!isPluginMode) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .height(36.dp)
+                        .testTag("library_songs_sort_button")
+                        .liquidGlassSurface(
+                            shape = AmShapes.Pill,
+                            backdrop = topBarBackdrop,
+                            canSampleBackdrop = { topBarBackdropEnabled },
+                        )
+                        .amContextMenuAnchorTrigger(
+                            onTap = null,
+                            isInScrollableContainer = false,
+                            bloomShape = AmShapes.Pill,
+                            anchorId = LIBRARY_SONGS_SORT_ANCHOR_ID,
+                            onOpenMenuLabel = "排序：${selectedSortOrder.compactLabel}",
+                            onOpenMenu = openSortMenu,
+                        )
+                        .padding(horizontal = 13.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = "排序 · ${selectedSortOrder.compactLabel}",
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        color = colors.brandPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
-                    .amContextMenuAnchorTrigger(
-                        onTap = null,
-                        isInScrollableContainer = false,
-                        bloomShape = AmShapes.Pill,
-                        anchorId = LIBRARY_SONGS_SORT_ANCHOR_ID,
-                        onOpenMenuLabel = "排序：${selectedSortOrder.compactLabel}",
-                        onOpenMenu = openSortMenu,
-                    )
-                    .padding(horizontal = 13.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "排序 · ${selectedSortOrder.compactLabel}",
-                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    color = colors.brandPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                }
             }
         }
         if (showAlphabetIndexBar) {

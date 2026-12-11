@@ -25,6 +25,7 @@ import com.amplayer.navidrome.core.model.PeqFilterType
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.map
@@ -148,6 +149,10 @@ internal class DataStorePlaybackSettingsRepository(
         dataStore.edit { prefs -> prefs[KEY_DSD_OUTPUT_MODE] = mode.name }
     }
 
+    override suspend fun updateStreamingQualityCeiling(tier: AudioQualityTier) {
+        dataStore.edit { prefs -> prefs[KEY_STREAMING_QUALITY_CEILING] = tier.wireKey }
+    }
+
     override suspend fun updateSettings(transform: (PlaybackSettings) -> PlaybackSettings) {
         dataStore.edit { prefs ->
             val updated = transform(prefs.toPlaybackSettings())
@@ -175,6 +180,7 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_PER_DEVICE_PROFILES_ENABLED] = updated.perDeviceProfilesEnabled
             prefs[KEY_PER_DEVICE_PROFILES] = encodePerDeviceProfiles(updated.perDeviceProfiles)
             prefs[KEY_DSD_OUTPUT_MODE] = updated.dsdOutputMode.name
+            prefs[KEY_STREAMING_QUALITY_CEILING] = updated.streamingQualityCeiling.wireKey
         }
     }
 
@@ -286,6 +292,9 @@ internal class DataStorePlaybackSettingsRepository(
             perDeviceProfiles = decodePerDeviceProfiles(this[KEY_PER_DEVICE_PROFILES]),
             dsdOutputMode = this[KEY_DSD_OUTPUT_MODE]?.let(::parseDsdOutputMode)
                 ?: DsdOutputMode.PCM_CONVERSION,
+            streamingQualityCeiling = this[KEY_STREAMING_QUALITY_CEILING]
+                ?.let(AudioQualityTier::fromWireKey)
+                ?: AudioQualityTier.HI_RES,
         )
     }
 
@@ -345,6 +354,7 @@ internal class DataStorePlaybackSettingsRepository(
         val KEY_PER_DEVICE_PROFILES_ENABLED = booleanPreferencesKey("per_device_profiles_enabled")
         val KEY_PER_DEVICE_PROFILES = stringPreferencesKey("per_device_profiles_v1")
         val KEY_DSD_OUTPUT_MODE = stringPreferencesKey("dsd_output_mode")
+        val KEY_STREAMING_QUALITY_CEILING = stringPreferencesKey("streaming_quality_ceiling")
 
         fun encodePeqBands(bands: List<PeqBand>): String =
             bands.take(ParametricEqSettings.MAX_BANDS).joinToString(";") { band ->

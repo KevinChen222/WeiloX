@@ -149,4 +149,10 @@
     <string name="signal_badge_display_mode">播放页标签显示</string>
     <string name="signal_badge_mode_quality">音质标签</string>
     <string name="signal_badge_mode_codec">编码格式</string>
+    <string name="signal_quality_ceiling_title">音质上限</string>
+    <string name="signal_quality_ceiling_sync_hint">同步设置 · 自动向下兼容</string>
+    <string name="signal_quality_ceiling_max_hint">同步设置 · 当前曲目最高 %1$s</string>
+    <string name="signal_online_quality_title">在线播放音质</string>
+    <string name="signal_online_quality_wifi_hint">Wi-Fi · 同步设置</string>
+    <string name="signal_online_quality_cellular_hint">移动网络 · 同步设置</string>
 </resources>

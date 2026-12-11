@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.data.CustomArtworkKey
@@ -425,6 +426,10 @@ class UiSettingsViewModel internal constructor(
         scope.launch {
             uiPreferencesRepository.clearRecentSearches()
         }
+    }
+
+    fun updateStreamingQualityCeiling(tier: AudioQualityTier) {
+        scope.launch { playbackSettingsRepository.updateStreamingQualityCeiling(tier) }
     }
 
     fun updateWifiProfile(profile: TranscodeProfile) {

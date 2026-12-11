@@ -28,17 +28,21 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil3.compose.AsyncImage
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -54,15 +58,21 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.PluginAccountInfo
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
+import com.amplayer.navidrome.ui.common.ArtworkSaveGuard
+import com.amplayer.navidrome.ui.common.saveArtworkToGallery
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiAvatar
 import ui.feice.mochi.basic.MochiBarButton
 import ui.feice.mochi.basic.MochiBarIconButton
@@ -92,7 +102,9 @@ internal fun resolveAvailableAuthTabs(spec: PluginAuthSpec): List<PluginAuthTab>
     if (spec.hasUserVariables) add(PluginAuthTab.VARIABLES)
 }
 
-private enum class QrPanelPhase {
+internal const val MAX_CONSECUTIVE_QR_POLL_ERRORS: Int = 5
+
+internal enum class QrPanelPhase {
     LOADING,
     WAITING,
     SCANNED,
@@ -101,12 +113,65 @@ private enum class QrPanelPhase {
     ERROR,
 }
 
-private data class QrPanelState(
+internal data class QrPanelState(
     val phase: QrPanelPhase = QrPanelPhase.LOADING,
     val qrUrl: String? = null,
     val message: String? = null,
     val remainingFraction: Float? = null,
+    val scannedAccount: PluginAccountInfo? = null,
 )
+
+internal data class QrPollFailureStep(
+    val consecutiveErrors: Int,
+    val nextState: QrPanelState,
+    val shouldStopPolling: Boolean,
+)
+
+/**
+ * Pure transition helper for transient QR poll errors (e.g. brief socket freeze while switching to
+ * an external app on the same phone to scan from gallery). Tolerates up to
+ * [maxConsecutiveErrors] consecutive failures before entering [QrPanelPhase.ERROR].
+ */
+internal fun resolveQrPollFailureStep(
+    currentState: QrPanelState,
+    previousConsecutiveErrors: Int,
+    errorMessage: String?,
+    remainingFraction: Float?,
+    maxConsecutiveErrors: Int = MAX_CONSECUTIVE_QR_POLL_ERRORS,
+): QrPollFailureStep {
+    val nextCount = previousConsecutiveErrors + 1
+    return if (nextCount >= maxConsecutiveErrors) {
+        QrPollFailureStep(
+            consecutiveErrors = nextCount,
+            nextState = currentState.copy(
+                phase = QrPanelPhase.ERROR,
+                message = errorMessage?.takeIf { it.isNotBlank() },
+                remainingFraction = remainingFraction,
+            ),
+            shouldStopPolling = true,
+        )
+    } else {
+        QrPollFailureStep(
+            consecutiveErrors = nextCount,
+            nextState = currentState.copy(remainingFraction = remainingFraction),
+            shouldStopPolling = false,
+        )
+    }
+}
+
+internal fun shouldDimQrPlate(phase: QrPanelPhase): Boolean = when (phase) {
+    QrPanelPhase.EXPIRED,
+    QrPanelPhase.ERROR,
+    QrPanelPhase.SCANNED,
+    QrPanelPhase.AUTHORIZED,
+    -> true
+    QrPanelPhase.LOADING,
+    QrPanelPhase.WAITING,
+    -> false
+}
+
+internal fun shouldShowQrRefreshOverlay(phase: QrPanelPhase): Boolean =
+    phase == QrPanelPhase.EXPIRED || phase == QrPanelPhase.ERROR
 
 /**
  * 100% Mochi Compose 3-state plugin login sheet (`qrAuth` / `webAuth` / `userVariables`).
@@ -159,12 +224,18 @@ internal fun PluginAuthSheet(
 
     var qrReloadEpoch by remember(activePlugin.pluginId) { mutableIntStateOf(0) }
     var qrState by remember(activePlugin.pluginId) { mutableStateOf(QrPanelState()) }
+    var isSavingQr by remember(activePlugin.pluginId) { mutableStateOf(false) }
+    val qrSaveGuard = remember(activePlugin.pluginId) { ArtworkSaveGuard() }
 
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val toastController = LocalWeiloToastController.current
     val colors = AmTheme.colors
 
     val qrSuccessToast = stringResource(R.string.plugin_auth_qr_authorized)
+    val qrSavedToast = stringResource(R.string.plugin_auth_qr_saved_toast)
+    val qrSaveFailedToast = stringResource(R.string.plugin_auth_qr_save_failed_toast)
     val webSuccessToast = stringResource(R.string.plugin_auth_web_captured)
     val webMissingCookiesMsg = stringResource(R.string.plugin_auth_web_missing_cookies)
     val varsSavedToast = stringResource(R.string.plugin_auth_vars_saved)
@@ -220,8 +291,22 @@ internal fun PluginAuthSheet(
             remainingFraction = if (totalWindowMs != null) 1f else null,
         )
 
+        var consecutiveErrors = 0
+        var pollImmediatelyOnNextIteration = false
+
         while (true) {
-            delay(pollIntervalMs)
+            if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+                pollImmediatelyOnNextIteration = true
+            }
+            if (!pollImmediatelyOnNextIteration) {
+                delay(pollIntervalMs)
+                if (!lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)) {
+                    lifecycleOwner.lifecycle.currentStateFlow.first { it.isAtLeast(Lifecycle.State.STARTED) }
+                }
+            }
+            pollImmediatelyOnNextIteration = false
+
             val elapsedMs = (System.currentTimeMillis() - startedAtMs).coerceAtLeast(0L)
             val remainingFrac = totalWindowMs?.let { total ->
                 (1f - elapsedMs.toFloat() / total.toFloat()).coerceIn(0f, 1f)
@@ -235,14 +320,21 @@ internal fun PluginAuthSheet(
             }
 
             val poll = pollResult.getOrElse { error ->
-                qrState = qrState.copy(
-                    phase = QrPanelPhase.ERROR,
-                    message = error.message?.takeIf { it.isNotBlank() },
+                val step = resolveQrPollFailureStep(
+                    currentState = qrState,
+                    previousConsecutiveErrors = consecutiveErrors,
+                    errorMessage = error.message,
                     remainingFraction = remainingFrac,
                 )
-                return@LaunchedEffect
+                consecutiveErrors = step.consecutiveErrors
+                qrState = step.nextState
+                if (step.shouldStopPolling) {
+                    return@LaunchedEffect
+                }
+                continue
             }
 
+            consecutiveErrors = 0
             when (poll.status) {
                 PluginQrStatus.WAITING -> {
                     qrState = qrState.copy(
@@ -257,6 +349,7 @@ internal fun PluginAuthSheet(
                         phase = QrPanelPhase.SCANNED,
                         message = poll.message,
                         remainingFraction = remainingFrac,
+                        scannedAccount = poll.account ?: qrState.scannedAccount,
                     )
                 }
 
@@ -274,6 +367,7 @@ internal fun PluginAuthSheet(
                         phase = QrPanelPhase.AUTHORIZED,
                         message = poll.message,
                         remainingFraction = 1f,
+                        scannedAccount = poll.account ?: qrState.scannedAccount,
                     )
                     toastController.showSuccess(qrSuccessToast)
                     onAuthChanged()
@@ -406,7 +500,42 @@ internal fun PluginAuthSheet(
                                 PluginQrAuthPane(
                                     state = qrState,
                                     hint = activePlugin.authSpec.qrAuth?.hint,
+                                    isSavingQr = isSavingQr,
                                     onRefreshQr = { qrReloadEpoch += 1 },
+                                    onSaveQr = {
+                                        val targetUrl = qrState.qrUrl ?: return@PluginQrAuthPane
+                                        if (!qrSaveGuard.tryBegin()) return@PluginQrAuthPane
+                                        isSavingQr = true
+                                        coroutineScope.launch {
+                                            try {
+                                                val bitmap = withContext(Dispatchers.Default) {
+                                                    renderQrCodeToBitmap(targetUrl)
+                                                }
+                                                val saved = if (bitmap != null) {
+                                                    try {
+                                                        saveArtworkToGallery(
+                                                            context = context,
+                                                            originalBytes = null,
+                                                            fallbackBitmap = bitmap,
+                                                            title = "${activePlugin.name}_QR",
+                                                        )
+                                                    } finally {
+                                                        bitmap.recycle()
+                                                    }
+                                                } else {
+                                                    false
+                                                }
+                                                if (saved) {
+                                                    toastController.showSuccess(qrSavedToast)
+                                                } else {
+                                                    toastController.showError(qrSaveFailedToast)
+                                                }
+                                            } finally {
+                                                isSavingQr = false
+                                                qrSaveGuard.finish()
+                                            }
+                                        }
+                                    },
                                 )
                             }
 
@@ -575,120 +704,140 @@ private fun PluginAccountStatusCard(
             .testTag("plugin_auth_status_card"),
         showDividers = false,
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            val avatarUrl = account?.avatarUrl?.takeIf { it.isNotBlank() }
-            if (avatarUrl != null) {
-                MochiFramedAvatar(size = 44.dp) {
-                    AsyncImage(
-                        model = avatarUrl,
-                        contentDescription = account.nickname,
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize(),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                val avatarUrl = account?.avatarUrl?.takeIf { it.isNotBlank() }
+                if (avatarUrl != null) {
+                    MochiFramedAvatar(size = 44.dp) {
+                        AsyncImage(
+                            model = avatarUrl,
+                            contentDescription = account.nickname,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                } else if (authState.loggedIn && !account?.nickname.isNullOrBlank()) {
+                    MochiAvatar(
+                        initials = account.nickname.orEmpty().trim().take(1).uppercase(),
+                        size = 44.dp,
                     )
+                } else {
+                    MochiFramedAvatar(size = 44.dp) {
+                        WeiloMochiIcon(
+                            spec = WeiloMochiIcons.PersonCircle,
+                            selected = authState.loggedIn,
+                            size = 24.dp,
+                            tint = if (authState.loggedIn) successGreen else colors.labelSecondary,
+                        )
+                    }
                 }
-            } else if (authState.loggedIn && !account?.nickname.isNullOrBlank()) {
-                MochiAvatar(
-                    initials = account.nickname.orEmpty().trim().take(1).uppercase(),
-                    size = 44.dp,
-                )
-            } else {
-                MochiFramedAvatar(size = 44.dp) {
-                    WeiloMochiIcon(
-                        spec = WeiloMochiIcons.PersonCircle,
-                        selected = authState.loggedIn,
-                        size = 24.dp,
-                        tint = if (authState.loggedIn) successGreen else colors.labelSecondary,
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = displayTitle,
+                            style = MochiTheme.textStyles.body.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.labelPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
+                        )
+                        account?.vipLabel?.takeIf { it.isNotBlank() }?.let { vip ->
+                            Box(
+                                modifier = Modifier
+                                    .clip(MochiCapsule)
+                                    .background(colors.brandContainer, MochiCapsule)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            ) {
+                                Text(
+                                    text = vip,
+                                    style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.brandText,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                )
+                            }
+                        }
+                    }
+                    val subtitle = authState.message?.takeIf { it.isNotBlank() }
+                        ?: if (authState.loggedIn) {
+                            stringResource(R.string.plugin_logged_in_badge)
+                        } else {
+                            stringResource(R.string.plugin_auth_status_guest_hint)
+                        }
+                    Text(
+                        text = subtitle,
+                        style = MochiTheme.textStyles.footnote,
+                        color = if (authState.loggedIn) successGreen else colors.labelSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
+            if (supportsStatusRefresh || canLogout) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text(
-                        text = displayTitle,
-                        style = MochiTheme.textStyles.body.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.labelPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false),
-                    )
-                    account?.vipLabel?.takeIf { it.isNotBlank() }?.let { vip ->
-                        Box(
+                    if (supportsStatusRefresh) {
+                        WeiloMochiButton(
+                            onClick = onRefreshStatus,
+                            enabled = !isCheckingStatus && !isLoggingOut,
+                            loading = isCheckingStatus,
+                            style = MochiButtonStyle.Tonal,
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             modifier = Modifier
-                                .clip(MochiCapsule)
-                                .background(colors.brandContainer, MochiCapsule)
-                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                                .weight(1f)
+                                .testTag("plugin_auth_verify_btn"),
                         ) {
                             Text(
-                                text = vip,
-                                style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
-                                color = colors.brandText,
+                                text = stringResource(R.string.plugin_auth_refresh_status),
+                                style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
                                 maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
-                }
-                val subtitle = authState.message?.takeIf { it.isNotBlank() }
-                    ?: if (authState.loggedIn) {
-                        stringResource(R.string.plugin_logged_in_badge)
-                    } else {
-                        stringResource(R.string.plugin_auth_status_guest_hint)
-                    }
-                Text(
-                    text = subtitle,
-                    style = MochiTheme.textStyles.footnote,
-                    color = if (authState.loggedIn) successGreen else colors.labelSecondary,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                if (supportsStatusRefresh) {
-                    WeiloMochiButton(
-                        onClick = onRefreshStatus,
-                        enabled = !isCheckingStatus && !isLoggingOut,
-                        loading = isCheckingStatus,
-                        style = MochiButtonStyle.Tonal,
-                        minHeight = 32.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("plugin_auth_verify_btn"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.plugin_auth_refresh_status),
-                            style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                        )
-                    }
-                }
-                if (canLogout) {
-                    WeiloMochiButton(
-                        onClick = onRequestLogout,
-                        enabled = !isLoggingOut,
-                        loading = isLoggingOut,
-                        style = MochiButtonStyle.Tonal,
-                        destructive = true,
-                        minHeight = 32.dp,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("plugin_auth_logout_btn"),
-                    ) {
-                        Text(
-                            text = stringResource(R.string.plugin_auth_logout),
-                            style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                        )
+                    if (canLogout) {
+                        WeiloMochiButton(
+                            onClick = onRequestLogout,
+                            enabled = !isLoggingOut,
+                            loading = isLoggingOut,
+                            style = MochiButtonStyle.Tonal,
+                            destructive = true,
+                            minHeight = 36.dp,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("plugin_auth_logout_btn"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.plugin_auth_logout),
+                                style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
                 }
             }
@@ -700,11 +849,20 @@ private fun PluginAccountStatusCard(
 private fun PluginQrAuthPane(
     state: QrPanelState,
     hint: String?,
+    isSavingQr: Boolean,
     onRefreshQr: () -> Unit,
+    onSaveQr: () -> Unit,
 ) {
     val colors = AmTheme.colors
     val successGreen = if (colors.isDark) WeiloSwitchGreenDark else WeiloSwitchGreenLight
     val scrollState = rememberScrollState()
+    val scannedNickname = state.scannedAccount?.nickname?.takeIf { it.isNotBlank() }
+    val scannedAvatarUrl = state.scannedAccount?.avatarUrl?.takeIf { it.isNotBlank() }
+    val scannedPrompt = if (scannedNickname != null) {
+        stringResource(R.string.plugin_auth_qr_scanned_as, scannedNickname)
+    } else {
+        stringResource(R.string.plugin_auth_qr_scanned)
+    }
 
     Column(
         modifier = Modifier
@@ -721,27 +879,28 @@ private fun PluginQrAuthPane(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 22.dp),
+                    .padding(horizontal = 16.dp, vertical = 20.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 when {
                     state.qrUrl != null -> {
-                        val isExpired = state.phase == QrPanelPhase.EXPIRED
+                        val showRefreshOverlay = shouldShowQrRefreshOverlay(state.phase)
                         val isScanned = state.phase == QrPanelPhase.SCANNED
                         val isAuthorized = state.phase == QrPanelPhase.AUTHORIZED
                         PluginQrCodeCanvas(
                             qrUrl = state.qrUrl,
-                            dimmed = isExpired || isScanned || isAuthorized,
+                            dimmed = shouldDimQrPlate(state.phase),
                             modifier = Modifier.testTag("plugin_auth_qr_image"),
                             overlayContent = when {
-                                isExpired -> {
+                                showRefreshOverlay -> {
                                     {
                                         WeiloMochiButton(
                                             onClick = onRefreshQr,
                                             style = MochiButtonStyle.Filled,
                                             minHeight = 38.dp,
                                             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("plugin_auth_qr_overlay_refresh_btn"),
                                         ) {
                                             Text(
                                                 text = stringResource(R.string.plugin_auth_qr_refresh),
@@ -754,12 +913,37 @@ private fun PluginQrAuthPane(
 
                                 isScanned || isAuthorized -> {
                                     {
-                                        WeiloMochiIcon(
-                                            spec = WeiloMochiIcons.CheckmarkCircle,
-                                            selected = true,
-                                            size = 54.dp,
-                                            tint = successGreen,
-                                        )
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                        ) {
+                                            if (scannedAvatarUrl != null) {
+                                                MochiFramedAvatar(size = 56.dp) {
+                                                    AsyncImage(
+                                                        model = scannedAvatarUrl,
+                                                        contentDescription = scannedNickname,
+                                                        contentScale = ContentScale.Crop,
+                                                        modifier = Modifier.fillMaxSize(),
+                                                    )
+                                                }
+                                            } else {
+                                                WeiloMochiIcon(
+                                                    spec = WeiloMochiIcons.CheckmarkCircle,
+                                                    selected = true,
+                                                    size = 54.dp,
+                                                    tint = successGreen,
+                                                )
+                                            }
+                                            if (scannedNickname != null) {
+                                                Text(
+                                                    text = scannedNickname,
+                                                    style = MochiTheme.textStyles.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
+                                        }
                                     }
                                 }
 
@@ -835,7 +1019,7 @@ private fun PluginQrAuthPane(
                             )
                             Text(
                                 text = state.message?.takeIf { it.isNotBlank() }
-                                    ?: stringResource(R.string.plugin_auth_qr_scanned),
+                                    ?: scannedPrompt,
                                 style = MochiTheme.textStyles.subhead.copy(
                                     fontWeight = FontWeight.Medium,
                                     textAlign = TextAlign.Center,
@@ -890,29 +1074,64 @@ private fun PluginQrAuthPane(
                     }
                 }
 
-                WeiloMochiButton(
-                    onClick = onRefreshQr,
-                    enabled = state.phase != QrPanelPhase.LOADING && state.phase != QrPanelPhase.AUTHORIZED,
-                    style = MochiButtonStyle.Tonal,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("plugin_auth_qr_refresh_btn"),
+                val canSaveQr = state.qrUrl != null &&
+                    (state.phase == QrPanelPhase.WAITING || state.phase == QrPanelPhase.SCANNED)
+                WeiloMochiButtonGroup(
+                    modifier = Modifier.fillMaxWidth(),
+                    spacing = 8.dp,
                 ) {
-                    WeiloMochiIcon(
-                        spec = WeiloMochiIcons.Reload,
-                        size = 16.dp,
-                    )
-                    Text(
-                        text = stringResource(R.string.plugin_auth_qr_refresh),
-                        style = MochiTheme.textStyles.subhead.copy(fontWeight = FontWeight.SemiBold),
-                    )
+                    WeiloMochiButton(
+                        onClick = onSaveQr,
+                        enabled = canSaveQr && !isSavingQr,
+                        loading = isSavingQr,
+                        style = MochiButtonStyle.Tonal,
+                        minHeight = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("plugin_auth_qr_save_btn"),
+                    ) {
+                        WeiloMochiIcon(
+                            spec = WeiloMochiIcons.Download,
+                            size = 15.dp,
+                        )
+                        Text(
+                            text = stringResource(R.string.plugin_auth_qr_save),
+                            style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    WeiloMochiButton(
+                        onClick = onRefreshQr,
+                        enabled = state.phase != QrPanelPhase.LOADING && state.phase != QrPanelPhase.AUTHORIZED,
+                        style = MochiButtonStyle.Tonal,
+                        minHeight = 42.dp,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("plugin_auth_qr_refresh_btn"),
+                    ) {
+                        WeiloMochiIcon(
+                            spec = WeiloMochiIcons.Reload,
+                            size = 15.dp,
+                        )
+                        Text(
+                            text = stringResource(R.string.plugin_auth_qr_refresh),
+                            style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
 
         if (state.phase == QrPanelPhase.SCANNED) {
             WeiloMochiTipBanner(
-                title = stringResource(R.string.plugin_auth_qr_scanned),
+                title = scannedPrompt,
                 tone = WeiloTipBannerTone.Success,
             )
         } else if (state.phase == QrPanelPhase.ERROR) {

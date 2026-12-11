@@ -1,13 +1,16 @@
 package com.amplayer.navidrome.core.source
 
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -245,5 +248,150 @@ class SourceContractsTest {
             sha256Digest = "deadbeef",
         )
         assertEquals(PluginRequestPolicy.DEFAULT, preview.requestPolicy)
+    }
+
+    @Test
+    fun v2030AccountLibraryDailyRecoMutationsAndQualityContracts() = runBlocking {
+        // All 14 new capability flags default to false for backward compatibility
+        val defaultCaps = SourceCapabilities()
+        assertFalse(defaultCaps.supportsUserPlaylists)
+        assertFalse(defaultCaps.supportsUserLikedSongs)
+        assertFalse(defaultCaps.supportsUserSavedAlbums)
+        assertFalse(defaultCaps.supportsUserFollowedArtists)
+        assertFalse(defaultCaps.supportsUserRecentSongs)
+        assertFalse(defaultCaps.supportsDailyRecommendSongs)
+        assertFalse(defaultCaps.supportsDailyRecommendPlaylists)
+        assertFalse(defaultCaps.supportsPersonalFm)
+        assertFalse(defaultCaps.supportsSongLikeMutation)
+        assertFalse(defaultCaps.supportsCollectionSaveMutation)
+        assertFalse(defaultCaps.supportsPlaylistCreate)
+        assertFalse(defaultCaps.supportsPlaylistEditTracks)
+        assertFalse(defaultCaps.supportsPlaylistDelete)
+        assertFalse(defaultCaps.supportsQualityCatalog)
+        assertFalse(defaultCaps.supportsAnyUserLibrary)
+        assertFalse(defaultCaps.supportsAnyDailyRecommend)
+
+        assertTrue(defaultCaps.copy(supportsUserPlaylists = true).supportsAnyUserLibrary)
+        assertTrue(defaultCaps.copy(supportsDailyRecommendSongs = true).supportsAnyDailyRecommend)
+        assertTrue(defaultCaps.copy(supportsDailyRecommendPlaylists = true).supportsAnyDailyRecommend)
+
+        // AudioQualityTier ceiling order and display subtitles
+        assertEquals(
+            listOf(
+                AudioQualityTier.HI_RES,
+                AudioQualityTier.LOSSLESS,
+                AudioQualityTier.HIGH,
+                AudioQualityTier.STANDARD,
+                AudioQualityTier.LOW,
+            ),
+            AudioQualityTier.CEILING_ORDER,
+        )
+        for (tier in AudioQualityTier.entries) {
+            assertTrue(tier.displaySubtitle.isNotBlank())
+        }
+
+        // Optional telemetry fields on ResolvedStreamMedia
+        val telemetryStream = ResolvedStreamMedia(
+            uri = "https://cdn.example.invalid/hires.flac",
+            actualQuality = AudioQualityTier.HI_RES,
+            bitrateBps = 2_822_400,
+            sampleRateHz = 96_000,
+            bitDepth = 24,
+        )
+        assertEquals(2_822_400, telemetryStream.bitrateBps)
+        assertEquals(96_000, telemetryStream.sampleRateHz)
+        assertEquals(24, telemetryStream.bitDepth)
+
+        // New data models and validations
+        val serverId = ServerId.forPlugin("demo-account")
+        val song = Song(id = "s1", serverId = serverId, title = "Track", displayArtist = "Artist")
+        val playlist = Playlist(id = "p1", serverId = serverId, name = "Created")
+        val userPlaylists = PluginUserPlaylistsPage(
+            likedPlaylist = Playlist(id = "p-liked", serverId = serverId, name = "Liked"),
+            created = persistentListOf(playlist),
+            subscribed = persistentListOf(),
+            page = 1,
+            isEnd = true,
+        )
+        assertFalse(userPlaylists.isEmpty)
+        assertTrue(PluginUserPlaylistsPage().isEmpty)
+        assertThrows(IllegalArgumentException::class.java) {
+            PluginUserPlaylistsPage(page = 0)
+        }
+
+        val daily = PluginDailyRecommendSongs(
+            songs = persistentListOf(song),
+            title = "Daily",
+            subtitle = "Fresh picks",
+            dateLabel = "2026-12-11",
+            reasonBySongId = persistentMapOf("s1" to "Similar taste"),
+        )
+        assertFalse(daily.isEmpty)
+        assertEquals("Similar taste", daily.reasonBySongId["s1"])
+
+        assertEquals(PluginCollectionType.PLAYLIST, PluginCollectionType.fromWireKey("sheet"))
+        assertEquals(PluginCollectionType.ALBUM, PluginCollectionType.fromWireKey("album"))
+        assertEquals(PluginCollectionType.ARTIST, PluginCollectionType.fromWireKey("artist"))
+        assertEquals(PluginPlaylistGroup.entries.size, 3)
+
+        val saveResult = PluginCollectionSaveResult(saved = true, message = "Saved")
+        assertTrue(saveResult.saved)
+
+        val createReq = PluginPlaylistCreateRequest(title = "My List", description = "Desc", isPrivate = true)
+        assertEquals("My List", createReq.title)
+        assertThrows(IllegalArgumentException::class.java) {
+            PluginPlaylistCreateRequest(title = "   ")
+        }
+
+        // Typed error codes and exception
+        assertEquals(PluginErrorCode.AUTH_REQUIRED, PluginErrorCode.fromWireKey("auth_required"))
+        assertEquals(PluginErrorCode.AUTH_EXPIRED, PluginErrorCode.fromWireKey("auth-expired"))
+        assertEquals(PluginErrorCode.RATE_LIMITED, PluginErrorCode.fromWireKey("RATE_LIMITED"))
+        val ex = PluginSourceException(PluginErrorCode.AUTH_EXPIRED, "Session expired")
+        assertEquals(PluginErrorCode.AUTH_EXPIRED, ex.code)
+        assertEquals("Session expired", ex.message)
+
+        // Default MusicSource & SourceRegistry methods fail cleanly / return empty without overriding
+        val minimalSource = object : MusicSource {
+            override val serverId: ServerId = serverId
+            override val displayName: String = "Minimal"
+            override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia? = null
+        }
+        val registry = object : SourceRegistry {
+            override val sources: StateFlow<ImmutableList<MusicSource>> =
+                MutableStateFlow(persistentListOf(minimalSource))
+
+            override fun getSource(serverId: ServerId): MusicSource? =
+                if (serverId == this@SourceContractsTest.let { minimalSource.serverId }) minimalSource else null
+
+            override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+        }
+
+        assertTrue(registry.getUserPlaylists(serverId).isFailure)
+        assertTrue(registry.getUserLikedSongs(serverId).isFailure)
+        assertTrue(registry.getUserLikedSongIds(serverId).isFailure)
+        assertTrue(registry.getUserSavedAlbums(serverId).isFailure)
+        assertTrue(registry.getUserFollowedArtists(serverId).isFailure)
+        assertTrue(registry.getUserRecentSongs(serverId).isFailure)
+        assertTrue(registry.getDailyRecommendSongs(serverId).isFailure)
+        assertTrue(registry.getDailyRecommendPlaylists(serverId).isFailure)
+        assertTrue(registry.getPersonalFm(serverId).isFailure)
+        assertTrue(registry.setSongLiked(serverId, song, true).isFailure)
+        assertTrue(registry.checkCollectionSaved(serverId, PluginCollectionType.ALBUM, "a1").isFailure)
+        assertTrue(registry.setCollectionSaved(serverId, PluginCollectionType.ALBUM, "a1", true).isFailure)
+        assertTrue(registry.createPlaylist(serverId, createReq).isFailure)
+        assertTrue(registry.deletePlaylist(serverId, playlist).isFailure)
+        assertTrue(registry.addSongsToPlaylist(serverId, playlist, listOf(song)).isFailure)
+        assertTrue(registry.removeSongsFromPlaylist(serverId, playlist, listOf(song)).isFailure)
+        assertEquals(persistentListOf<AudioQualityTier>(), registry.getAvailableQualities(serverId, song).getOrThrow())
+
+        val missingServerId = ServerId.forPlugin("missing")
+        assertTrue(registry.getUserPlaylists(missingServerId).isFailure)
+        assertTrue(registry.getAvailableQualities(missingServerId, song).isFailure)
     }
 }

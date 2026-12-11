@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
+import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import java.io.File
 import java.io.IOException
 import java.net.URI
@@ -53,6 +54,7 @@ data class AudioRoutePlan(
     val songId: String? = null,
     val localUri: String? = null,
     val isSourceOriginal: Boolean? = null,
+    val pluginStreamTelemetry: ResolvedPluginStreamTelemetry? = null,
 )
 
 /**
@@ -78,6 +80,7 @@ class UnifiedAudioDataSourceFactory(
     private val offlineFileIsOriginal: (ServerId, String, File) -> Boolean? = { _, _, _ -> null },
     private val shouldBypassStreamCache: (PlaybackStreamRequest) -> Boolean = { false },
     private val pluginStreamCacheCheck: ((PlaybackStreamRequest) -> Boolean)? = null,
+    private val pluginStreamTelemetryLookup: ((PlaybackStreamRequest) -> ResolvedPluginStreamTelemetry?)? = null,
 ) : DataSource.Factory {
 
     private val offlineBlockedFactory = DataSource.Factory { OfflineBlockedDataSource() }
@@ -105,6 +108,7 @@ class UnifiedAudioDataSourceFactory(
         planResolver = { rawUri, position, explicitKey ->
             resolveEffectivePlan(rawUri = rawUri, position = position, explicitKey = explicitKey)
         },
+        pluginStreamTelemetryLookup = pluginStreamTelemetryLookup,
         onOpened = onOpened,
     )
 
@@ -145,8 +149,11 @@ class UnifiedAudioDataSourceFactory(
             localFile = localFile,
             songId = request?.songId,
             isSourceOriginal = request?.let {
-                if (localFile == null) it.transcodeProfile.isOriginalStream
-                else offlineFileIsOriginal(it.serverId, it.songId, localFile)
+                when {
+                    localFile != null -> offlineFileIsOriginal(it.serverId, it.songId, localFile)
+                    it.serverId.isPluginId -> true
+                    else -> it.transcodeProfile.isOriginalStream
+                }
             },
         )
     }
@@ -211,6 +218,7 @@ private class UnifiedRoutingDataSource(
     private val offlineOnlyCacheFactory: DataSource.Factory,
     private val directNetworkFactory: DataSource.Factory,
     private val planResolver: (rawUri: String, position: Long, explicitKey: String?) -> AudioRoutePlan,
+    private val pluginStreamTelemetryLookup: ((PlaybackStreamRequest) -> ResolvedPluginStreamTelemetry?)?,
     private val onOpened: ((AudioRoutePlan) -> Unit)?,
 ) : DataSource {
 
@@ -261,7 +269,16 @@ private class UnifiedRoutingDataSource(
 
         transferListeners.forEach { delegate.addTransferListener(it) }
         activeDelegate = delegate
-        return delegate.open(effectiveSpec).also { onOpened?.invoke(plan) }
+        return delegate.open(effectiveSpec).also {
+            val resolvedPlan = if (pluginStreamTelemetryLookup != null && plan.target != AudioRouteTarget.LOCAL_OFFLINE_FILE) {
+                val request = PlaybackStreamUri.decode(dataSpec.uri.toString())
+                val telemetry = request?.takeIf { it.serverId.isPluginId }?.let(pluginStreamTelemetryLookup)
+                if (telemetry != null) plan.copy(pluginStreamTelemetry = telemetry) else plan
+            } else {
+                plan
+            }
+            onOpened?.invoke(resolvedPlan)
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =

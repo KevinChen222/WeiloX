@@ -132,6 +132,7 @@ internal data class PersistedCookieRecord(
     val secure: Boolean = false,
     val httpOnly: Boolean = false,
     val hostOnly: Boolean = false,
+    val updatedAtMs: Long = 0L,
 ) {
     fun storageKey(): String = "${domain.lowercase(Locale.ROOT)}|$path|$name"
 
@@ -176,7 +177,7 @@ internal data class PersistedCookieRecord(
     companion object {
         const val MAX_COOKIE_EXPIRY_MS: Long = 253_402_300_799_999L
 
-        fun fromOkHttpCookie(cookie: Cookie): PersistedCookieRecord = PersistedCookieRecord(
+        fun fromOkHttpCookie(cookie: Cookie, updatedAtMs: Long = 0L): PersistedCookieRecord = PersistedCookieRecord(
             name = cookie.name,
             value = cookie.value,
             domain = cookie.domain.lowercase(Locale.ROOT),
@@ -185,6 +186,7 @@ internal data class PersistedCookieRecord(
             secure = cookie.secure,
             httpOnly = cookie.httpOnly,
             hostOnly = cookie.hostOnly,
+            updatedAtMs = updatedAtMs,
         )
     }
 }
@@ -219,13 +221,22 @@ class PluginEncryptedCookieJar(
             val now = clockMs()
             var changed = false
             for (cookie in cookies) {
-                val record = PersistedCookieRecord.fromOkHttpCookie(cookie)
+                val record = PersistedCookieRecord.fromOkHttpCookie(cookie, updatedAtMs = now)
                 val key = record.storageKey()
                 if (cookie.expiresAt <= now) {
                     if (records.remove(key) != null) changed = true
                 } else {
-                    val previous = records.put(key, record)
-                    if (previous != record) changed = true
+                    val previous = records.remove(key)
+                    records[key] = record
+                    if (previous == null ||
+                        previous.value != record.value ||
+                        previous.expiresAtMs != record.expiresAtMs ||
+                        previous.secure != record.secure ||
+                        previous.httpOnly != record.httpOnly ||
+                        previous.hostOnly != record.hostOnly
+                    ) {
+                        changed = true
+                    }
                 }
             }
             if (changed) {
@@ -243,42 +254,80 @@ class PluginEncryptedCookieJar(
             if (removedExpired) {
                 persistLocked()
             }
-            return records.values
-                .asSequence()
-                .filter { it.matches(url, now) }
-                .mapNotNull { it.toOkHttpCookie() }
-                .toList()
+            val bestByName = LinkedHashMap<String, Pair<Int, PersistedCookieRecord>>()
+            var index = 0
+            for (record in records.values) {
+                val idx = index++
+                if (!record.matches(url, now)) continue
+                val existing = bestByName[record.name]
+                if (existing == null || isPreferredOver(record, idx, existing.second, existing.first)) {
+                    bestByName[record.name] = idx to record
+                }
+            }
+            return bestByName.values.mapNotNull { (_, record) -> record.toOkHttpCookie() }
         }
     }
 
     /**
      * Imports cookies captured from an isolated WebView (`webAuth`) or returned by `qrAuth.pollQr`.
+     *
+     * Collapses redundant subdomains covered by a parent domain (`sub.endsWith(".$parent")`) so
+     * multi-domain auth imports never cause duplicate `Cookie` headers or stale subdomain pinning.
+     * Pass [clearBeforeImport] = `true` to atomically replace stale session cookies (e.g. fresh QR
+     * `AUTHORIZED` login).
      */
     fun importCookies(
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String? = null,
         defaultDomains: List<String> = emptyList(),
+        clearBeforeImport: Boolean = false,
     ) {
         synchronized(lock) {
             ensureLoadedLocked()
+            val now = clockMs()
             var changed = false
+            if (clearBeforeImport && records.isNotEmpty()) {
+                records.clear()
+                changed = true
+            }
 
+            val normalizedByDomain = LinkedHashMap<String, LinkedHashMap<String, String>>()
             for ((rawDomain, nameValues) in cookiesByDomain) {
                 val normalizedDomain = normalizeCookieDomain(rawDomain) ?: continue
+                val bucket = normalizedByDomain.getOrPut(normalizedDomain) { LinkedHashMap() }
                 for ((rawName, rawValue) in nameValues) {
                     val name = rawName.trim()
                     if (name.isEmpty()) continue
+                    bucket[name] = rawValue.trim()
+                }
+            }
+
+            // Process parent (shorter) domains before subdomains so redundant subdomain copies are skipped.
+            val sortedDomains = normalizedByDomain.keys.sortedBy { it.length }
+            for (domain in sortedDomains) {
+                val nameValues = normalizedByDomain[domain].orEmpty()
+                for ((name, value) in nameValues) {
+                    val coveredByParent = sortedDomains.any { parent ->
+                        parent.length < domain.length &&
+                            domain.endsWith(".$parent") &&
+                            normalizedByDomain[parent]?.get(name) == value
+                    }
+                    if (coveredByParent) continue
+                    if (removeCoveredSubdomainRecordsLocked(parentDomain = domain, cookieName = name)) {
+                        changed = true
+                    }
                     val record = PersistedCookieRecord(
                         name = name,
-                        value = rawValue.trim(),
-                        domain = normalizedDomain,
+                        value = value,
+                        domain = domain,
                         path = "/",
                         expiresAtMs = PersistedCookieRecord.MAX_COOKIE_EXPIRY_MS,
                         secure = false,
                         httpOnly = false,
                         hostOnly = false,
+                        updatedAtMs = now,
                     )
-                    if (records.put(record.storageKey(), record) != record) {
+                    if (putRecordLocked(record)) {
                         changed = true
                     }
                 }
@@ -286,12 +335,15 @@ class PluginEncryptedCookieJar(
 
             if (!rawCookieHeader.isNullOrBlank()) {
                 val parsedPairs = parseCookieHeaderPairs(rawCookieHeader)
-                val targetDomains = defaultDomains
+                val rawTargetDomains = defaultDomains
                     .mapNotNull(::normalizeCookieDomain)
-                    .ifEmpty { cookiesByDomain.keys.mapNotNull(::normalizeCookieDomain) }
-                    .distinct()
+                    .ifEmpty { normalizedByDomain.keys.toList() }
+                val targetDomains = collapseRedundantSubdomains(rawTargetDomains)
                 for (domain in targetDomains) {
                     for ((name, value) in parsedPairs) {
+                        if (removeCoveredSubdomainRecordsLocked(parentDomain = domain, cookieName = name)) {
+                            changed = true
+                        }
                         val record = PersistedCookieRecord(
                             name = name,
                             value = value,
@@ -301,8 +353,9 @@ class PluginEncryptedCookieJar(
                             secure = false,
                             httpOnly = false,
                             hostOnly = false,
+                            updatedAtMs = now,
                         )
-                        if (records.put(record.storageKey(), record) != record) {
+                        if (putRecordLocked(record)) {
                             changed = true
                         }
                     }
@@ -313,6 +366,54 @@ class PluginEncryptedCookieJar(
                 persistLocked()
             }
         }
+    }
+
+    private fun putRecordLocked(record: PersistedCookieRecord): Boolean {
+        val key = record.storageKey()
+        val previous = records.remove(key)
+        records[key] = record
+        return previous == null ||
+            previous.value != record.value ||
+            previous.expiresAtMs != record.expiresAtMs ||
+            previous.secure != record.secure ||
+            previous.httpOnly != record.httpOnly ||
+            previous.hostOnly != record.hostOnly
+    }
+
+    private fun removeCoveredSubdomainRecordsLocked(parentDomain: String, cookieName: String): Boolean {
+        var removed = false
+        val iterator = records.entries.iterator()
+        while (iterator.hasNext()) {
+            val rec = iterator.next().value
+            if (!rec.hostOnly &&
+                rec.path == "/" &&
+                rec.name == cookieName &&
+                rec.domain.endsWith(".$parentDomain")
+            ) {
+                iterator.remove()
+                removed = true
+            }
+        }
+        return removed
+    }
+
+    private fun isPreferredOver(
+        candidate: PersistedCookieRecord,
+        candidateIdx: Int,
+        incumbent: PersistedCookieRecord,
+        incumbentIdx: Int,
+    ): Boolean {
+        if (candidate.hostOnly != incumbent.hostOnly) return candidate.hostOnly
+        if (candidate.domain.length != incumbent.domain.length) {
+            return candidate.domain.length > incumbent.domain.length
+        }
+        if (candidate.path.length != incumbent.path.length) {
+            return candidate.path.length > incumbent.path.length
+        }
+        if (candidate.updatedAtMs != incumbent.updatedAtMs) {
+            return candidate.updatedAtMs > incumbent.updatedAtMs
+        }
+        return candidateIdx > incumbentIdx
     }
 
     /**
@@ -402,6 +503,15 @@ class PluginEncryptedCookieJar(
             }
             cleaned = cleaned.substringBefore('/').substringBefore(':').trimStart('.')
             return cleaned.takeIf { it.isNotEmpty() }
+        }
+
+        internal fun collapseRedundantSubdomains(domains: Collection<String>): List<String> {
+            val unique = domains.mapNotNull(::normalizeCookieDomain).distinct()
+            return unique.filter { candidate ->
+                unique.none { other ->
+                    other != candidate && candidate.endsWith(".$other")
+                }
+            }
         }
 
         internal fun parseCookieHeaderPairs(rawHeader: String): Map<String, String> {

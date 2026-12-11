@@ -1,5 +1,11 @@
 package com.amplayer.navidrome.ui.player
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -29,8 +35,15 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -41,23 +54,49 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSegmentedControl
+import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackOutputDevice
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.PlaybackPcmChanges
+import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
+import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
+import com.amplayer.navidrome.ui.settings.cellularPresets
+import com.amplayer.navidrome.ui.settings.includingCurrent
+import com.amplayer.navidrome.ui.settings.profileLabel
+import com.amplayer.navidrome.ui.settings.streamingQualityCeilingLabel
+import com.amplayer.navidrome.ui.settings.wifiPresets
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.effect.glow.mochiPressGlow
+import ui.feice.mochi.effect.glow.rememberMochiGlowState
 import ui.feice.mochi.effect.mask.mochiScrollFadeMask
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListStatusChip
+import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.theme.MochiTheme
 
 private val SignalEmerald = Color(0xFF30D158)
@@ -66,6 +105,102 @@ private val SignalAmber = Color(0xFFFF9F0A)
 private val SignalNeutral = Color(0xB8FFFFFF)
 private val SignalBadgeShape: Shape = RoundedCornerShape(6.dp)
 private val SignalOverviewShape: Shape = RoundedCornerShape(16.dp)
+private const val SIGNAL_PATH_QUALITY_ANCHOR_ID = "signal_path_quality_ceiling_menu"
+private const val SIGNAL_CEILING_ACTION_PREFIX = "signal_ceiling:"
+private const val SIGNAL_TRANSCODE_ACTION_PREFIX = "signal_transcode:"
+
+internal enum class SignalPathQualitySelectorMode {
+    PLUGIN_CEILING,
+    SUBSONIC_WIFI,
+    SUBSONIC_CELLULAR,
+    HIDDEN,
+}
+
+internal fun resolveSignalPathQualitySelectorMode(
+    song: Song?,
+    isMeteredNetwork: Boolean,
+): SignalPathQualitySelectorMode = when {
+    song == null || song.serverId.isLocalFolderId -> SignalPathQualitySelectorMode.HIDDEN
+    song.serverId.isPluginId -> SignalPathQualitySelectorMode.PLUGIN_CEILING
+    isMeteredNetwork -> SignalPathQualitySelectorMode.SUBSONIC_CELLULAR
+    else -> SignalPathQualitySelectorMode.SUBSONIC_WIFI
+}
+
+internal fun parseSongAvailableQualityTiers(sourcePayloadJson: String?): Set<AudioQualityTier> {
+    val raw = sourcePayloadJson?.trim()?.takeIf { it.isNotEmpty() } ?: return emptySet()
+    val obj = runCatching { Json.parseToJsonElement(raw) as? JsonObject }.getOrNull() ?: return emptySet()
+    val qualitiesEl = obj["qualities"] ?: return emptySet()
+    val tiers = LinkedHashSet<AudioQualityTier>()
+    when (qualitiesEl) {
+        is JsonObject -> {
+            qualitiesEl.keys.forEach { key ->
+                AudioQualityTier.fromWireKey(key)?.let(tiers::add)
+            }
+        }
+        is JsonArray -> {
+            qualitiesEl.forEach { element ->
+                val token = (element as? JsonPrimitive)?.content
+                AudioQualityTier.fromWireKey(token)?.let(tiers::add)
+            }
+        }
+        else -> Unit
+    }
+    return tiers
+}
+
+internal fun buildSignalPathCeilingMenuActions(
+    current: AudioQualityTier,
+    selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
+    unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
+    accentColor: Color? = null,
+): ImmutableList<AmContextMenuAction> = AudioQualityTier.CEILING_ORDER.map { tier ->
+    val isSelected = tier == current
+    AmContextMenuAction(
+        id = "$SIGNAL_CEILING_ACTION_PREFIX${tier.wireKey}",
+        label = streamingQualityCeilingLabel(tier),
+        subtitle = tier.displaySubtitle,
+        icon = if (isSelected) selectedIcon else unselectedIcon,
+        isActive = isSelected,
+        activeTint = accentColor,
+        testTag = "signal_quality_option_${tier.wireKey}",
+    )
+}.toImmutableList()
+
+internal fun resolveSignalPathCeilingAction(actionId: String): AudioQualityTier? {
+    if (!actionId.startsWith(SIGNAL_CEILING_ACTION_PREFIX)) return null
+    return AudioQualityTier.fromWireKey(actionId.removePrefix(SIGNAL_CEILING_ACTION_PREFIX))
+}
+
+internal fun buildSignalPathTranscodeMenuActions(
+    presets: List<TranscodeProfile>,
+    current: TranscodeProfile,
+    selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
+    unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
+    accentColor: Color? = null,
+): ImmutableList<AmContextMenuAction> {
+    val effectiveCurrent = presets.firstOrNull { it.cacheKeySegment == current.cacheKeySegment } ?: current
+    return includingCurrent(presets, effectiveCurrent).map { profile ->
+        val isSelected = profile.cacheKeySegment == effectiveCurrent.cacheKeySegment
+        AmContextMenuAction(
+            id = "$SIGNAL_TRANSCODE_ACTION_PREFIX${profile.cacheKeySegment}",
+            label = profileLabel(profile),
+            icon = if (isSelected) selectedIcon else unselectedIcon,
+            isActive = isSelected,
+            activeTint = accentColor,
+            testTag = "signal_quality_option_${profile.cacheKeySegment}",
+        )
+    }.toImmutableList()
+}
+
+internal fun resolveSignalPathTranscodeAction(
+    presets: List<TranscodeProfile>,
+    current: TranscodeProfile,
+    actionId: String,
+): TranscodeProfile? {
+    if (!actionId.startsWith(SIGNAL_TRANSCODE_ACTION_PREFIX)) return null
+    val key = actionId.removePrefix(SIGNAL_TRANSCODE_ACTION_PREFIX)
+    return includingCurrent(presets, current).firstOrNull { it.cacheKeySegment == key }
+}
 
 private val PipelineShortNameResIds = listOf(
     R.string.signal_flow_source,
@@ -116,6 +251,10 @@ internal fun NowPlayingMediaInfoDialog(
     onDismiss: () -> Unit,
     badgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
     onSelectBadgeMode: (NowPlayingBadgeMode) -> Unit = {},
+    playbackSettings: PlaybackSettings = PlaybackSettings(),
+    onUpdateStreamingQualityCeiling: (AudioQualityTier) -> Unit = {},
+    onUpdateWifiProfile: (TranscodeProfile) -> Unit = {},
+    onUpdateCellularProfile: (TranscodeProfile) -> Unit = {},
     devices: Flow<PlaybackOutputDevice?> = PlaybackOutputRoutes.devices,
     visible: Boolean = true,
     anchorBoundsInRoot: Rect? = null,
@@ -237,6 +376,12 @@ internal fun NowPlayingMediaInfoDialog(
 
         val scrollState = rememberScrollState()
         val overscroll = rememberMochiOverscrollEffect()
+        val qualitySelectorMode = remember(playbackState.currentSong, playbackState.isMeteredNetwork) {
+            resolveSignalPathQualitySelectorMode(
+                song = playbackState.currentSong,
+                isMeteredNetwork = playbackState.isMeteredNetwork,
+            )
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -247,6 +392,19 @@ internal fun NowPlayingMediaInfoDialog(
                 .padding(top = 12.dp, bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
+            if (qualitySelectorMode != SignalPathQualitySelectorMode.HIDDEN) {
+                SignalPathQualityCeilingCard(
+                    mode = qualitySelectorMode,
+                    currentSong = playbackState.currentSong,
+                    resolvedQualityTier = telemetry?.resolvedQualityTier,
+                    playbackSettings = playbackSettings,
+                    backdrop = backdrop,
+                    onUpdateStreamingQualityCeiling = onUpdateStreamingQualityCeiling,
+                    onUpdateWifiProfile = onUpdateWifiProfile,
+                    onUpdateCellularProfile = onUpdateCellularProfile,
+                )
+            }
+
             SignalFlowOverviewBar(stageTones = overallStatus.stageTones)
 
             SignalPathBadgeModeCard(
@@ -310,6 +468,249 @@ internal fun NowPlayingMediaInfoDialog(
                 tone = overallStatus.stageTones[4],
                 statusBadge = overallStatus.stageStatusLabels[4],
             )
+        }
+    }
+}
+
+@Composable
+private fun SignalPathQualityCeilingCard(
+    mode: SignalPathQualitySelectorMode,
+    currentSong: Song?,
+    resolvedQualityTier: AudioQualityTier?,
+    playbackSettings: PlaybackSettings,
+    backdrop: LiquidBackdrop?,
+    onUpdateStreamingQualityCeiling: (AudioQualityTier) -> Unit,
+    onUpdateWifiProfile: (TranscodeProfile) -> Unit,
+    onUpdateCellularProfile: (TranscodeProfile) -> Unit,
+) {
+    val contextMenu = LocalAmContextMenuState.current
+    val view = LocalView.current
+    val colors = AmTheme.colors
+    val reduceMotion = mochiReduceMotion()
+    val glowState = rememberMochiGlowState()
+    val valueScaleSpring = rememberScaledMochiSpring(AmMotion.Settle)
+    val checkmarkIcon = WeiloMochiIcons.checkmark()
+    val chevronExpandIcon = WeiloMochiIcons.chevronExpand()
+
+    val availableTiers = remember(currentSong?.sourcePayloadJson) {
+        parseSongAvailableQualityTiers(currentSong?.sourcePayloadJson)
+    }
+    val highestTrackTier = remember(availableTiers) {
+        AudioQualityTier.CEILING_ORDER.firstOrNull { it in availableTiers }
+    }
+
+    val title: String
+    val subtitle: String
+    val currentValueLabel: String
+    val actions: ImmutableList<AmContextMenuAction>
+    val onSelectAction: (AmContextMenuAction) -> Unit
+
+    when (mode) {
+        SignalPathQualitySelectorMode.PLUGIN_CEILING -> {
+            title = stringResource(R.string.signal_quality_ceiling_title)
+            subtitle = when {
+                resolvedQualityTier != null ->
+                    "实际播放：${streamingQualityCeilingLabel(resolvedQualityTier)} · 同步设置"
+                highestTrackTier != null ->
+                    stringResource(R.string.signal_quality_ceiling_max_hint, highestTrackTier.displayName)
+                else ->
+                    stringResource(R.string.signal_quality_ceiling_sync_hint)
+            }
+            val currentCeiling = playbackSettings.streamingQualityCeiling
+            currentValueLabel = streamingQualityCeilingLabel(currentCeiling)
+            actions = remember(currentCeiling, checkmarkIcon, colors.brandPrimary) {
+                buildSignalPathCeilingMenuActions(
+                    current = currentCeiling,
+                    selectedIcon = checkmarkIcon,
+                    accentColor = colors.brandPrimary,
+                )
+            }
+            onSelectAction = { action ->
+                resolveSignalPathCeilingAction(action.id)?.let { selected ->
+                    if (selected != currentCeiling) {
+                        onUpdateStreamingQualityCeiling(selected)
+                    }
+                }
+            }
+        }
+
+        SignalPathQualitySelectorMode.SUBSONIC_WIFI -> {
+            title = stringResource(R.string.signal_online_quality_title)
+            subtitle = stringResource(R.string.signal_online_quality_wifi_hint)
+            val currentWifi = playbackSettings.wifiProfile
+            currentValueLabel = profileLabel(currentWifi)
+            actions = remember(currentWifi, checkmarkIcon, colors.brandPrimary) {
+                buildSignalPathTranscodeMenuActions(
+                    presets = wifiPresets,
+                    current = currentWifi,
+                    selectedIcon = checkmarkIcon,
+                    accentColor = colors.brandPrimary,
+                )
+            }
+            onSelectAction = { action ->
+                resolveSignalPathTranscodeAction(wifiPresets, currentWifi, action.id)?.let { selected ->
+                    if (selected.cacheKeySegment != currentWifi.cacheKeySegment) {
+                        onUpdateWifiProfile(selected)
+                    }
+                }
+            }
+        }
+
+        SignalPathQualitySelectorMode.SUBSONIC_CELLULAR -> {
+            title = stringResource(R.string.signal_online_quality_title)
+            subtitle = stringResource(R.string.signal_online_quality_cellular_hint)
+            val currentCellular = playbackSettings.cellularProfile
+            currentValueLabel = profileLabel(currentCellular)
+            actions = remember(currentCellular, checkmarkIcon, colors.brandPrimary) {
+                buildSignalPathTranscodeMenuActions(
+                    presets = cellularPresets,
+                    current = currentCellular,
+                    selectedIcon = checkmarkIcon,
+                    accentColor = colors.brandPrimary,
+                )
+            }
+            onSelectAction = { action ->
+                resolveSignalPathTranscodeAction(cellularPresets, currentCellular, action.id)?.let { selected ->
+                    if (selected.cacheKeySegment != currentCellular.cacheKeySegment) {
+                        onUpdateCellularProfile(selected)
+                    }
+                }
+            }
+        }
+
+        SignalPathQualitySelectorMode.HIDDEN -> return
+    }
+
+    val interactive = actions.isNotEmpty() && contextMenu != null
+    val triggerContentDesc = "$title：$currentValueLabel"
+
+    WeiloMochiListCard(
+        onDarkGlass = true,
+        animateHeight = false,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("signal_path_quality_ceiling_card"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = subtitle,
+                    style = MochiTheme.textStyles.labelSmall,
+                    color = Color.White.copy(alpha = 0.62f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .heightIn(min = 38.dp)
+                    .testTag("signal_path_quality_ceiling_trigger")
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = triggerContentDesc
+                    }
+                    .liquidMenuTrigger(
+                        enabled = interactive,
+                        isInScrollableContainer = true,
+                        bloomShape = MochiCapsule,
+                        bloomLiftScale = 1.06f,
+                        anchorId = SIGNAL_PATH_QUALITY_ANCHOR_ID,
+                        accessibilityActionLabel = triggerContentDesc,
+                        onOpen = { bounds ->
+                            val rootHeight = view.height.coerceAtLeast(1).toFloat()
+                            val anchorYFraction = if (bounds.isEmpty || !bounds.center.y.isFinite()) {
+                                0.35f
+                            } else {
+                                (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+                            }
+                            contextMenu?.show(
+                                actions = actions,
+                                anchorYFraction = anchorYFraction,
+                                anchorBoundsInRoot = bounds,
+                                anchorId = SIGNAL_PATH_QUALITY_ANCHOR_ID,
+                                isDarkSurface = true,
+                                backdrop = backdrop,
+                                preferredWidthDp = 244f,
+                                panelTestTag = "signal_path_quality_ceiling_menu",
+                                onAction = onSelectAction,
+                            )
+                        },
+                    ),
+                contentAlignment = Alignment.CenterEnd,
+            ) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 34.dp)
+                        .clip(MochiCapsule)
+                        .background(
+                            color = Color.White.copy(alpha = 0.12f),
+                            shape = MochiCapsule,
+                        )
+                        .then(
+                            if (interactive && !reduceMotion) {
+                                Modifier.mochiPressGlow(state = glowState, shape = MochiCapsule)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .border(
+                            width = 0.5.dp,
+                            color = Color.White.copy(alpha = 0.22f),
+                            shape = MochiCapsule,
+                        )
+                        .padding(start = 12.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    AnimatedContent(
+                        targetState = currentValueLabel,
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                fadeIn(AmMotion.Fade) togetherWith fadeOut(AmMotion.FadeOut)
+                            } else {
+                                (fadeIn(AmMotion.Fade) + scaleIn(valueScaleSpring, initialScale = 0.94f)) togetherWith
+                                    (fadeOut(AmMotion.FadeOut) + scaleOut(valueScaleSpring, targetScale = 0.94f))
+                            }
+                        },
+                        label = "signal_quality_picker_value",
+                    ) { valueText ->
+                        Text(
+                            text = valueText,
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.testTag("signal_path_quality_ceiling_value"),
+                        )
+                    }
+                    Image(
+                        painter = rememberVectorPainter(chevronExpandIcon),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.78f)),
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+            }
         }
     }
 }

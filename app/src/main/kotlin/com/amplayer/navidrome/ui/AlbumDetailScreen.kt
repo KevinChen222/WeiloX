@@ -1466,12 +1466,14 @@ fun AlbumDetailScreen(
                                 }
                                 outcome.showNotice(toastController)
                             },
-                            onToggleFavorite = { targetAlbum ->
-                                onToggleFavoriteAlbum?.invoke(targetAlbum)
-                                toastController.showSuccess(
-                                    if (targetAlbum.isStarred) "已取消收藏专辑" else "已收藏专辑",
-                                    targetAlbum.title,
-                                )
+                            onToggleFavorite = onToggleFavoriteAlbum?.let { handler ->
+                                { targetAlbum ->
+                                    handler(targetAlbum)
+                                    toastController.showSuccess(
+                                        if (targetAlbum.isStarred) "已取消收藏专辑" else "已收藏专辑",
+                                        targetAlbum.title,
+                                    )
+                                }
                             },
                             onShare = { targetAlbum ->
                                 ShareMediaHelper.shareAlbum(context, targetAlbum)

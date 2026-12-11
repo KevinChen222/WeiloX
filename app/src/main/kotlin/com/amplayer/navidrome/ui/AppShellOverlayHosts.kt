@@ -832,6 +832,7 @@ private fun SettingsModalHost(
         onSelectGlassTier = uiSettingsViewModel::setGlassTier,
         onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
         onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
+        onUpdateStreamingQualityCeiling = uiSettingsViewModel::updateStreamingQualityCeiling,
         onUpdateReplayGainMode = uiSettingsViewModel::updateReplayGainMode,
         onUpdateReplayGainPreAmpDb = uiSettingsViewModel::updateReplayGainPreAmpDb,
         onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
@@ -1226,6 +1227,9 @@ private fun NowPlayingFullScreenHost(
             onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
             onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
             onSetNowPlayingBadgeMode = uiSettingsViewModel::setNowPlayingBadgeMode,
+            onUpdateStreamingQualityCeiling = uiSettingsViewModel::updateStreamingQualityCeiling,
+            onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
+            onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
         )
     }
     val navigationActions = remember(activeServerId, libraryBrowseViewModel, navigator, songActions) {

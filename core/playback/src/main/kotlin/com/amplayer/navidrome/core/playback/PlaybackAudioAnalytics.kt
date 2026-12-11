@@ -14,6 +14,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.common.util.Util
 import androidx.media3.decoder.ffmpeg.FfmpegLibrary
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.dsp.CodecFloatRepackedTo24
 import androidx.media3.exoplayer.DecoderReuseEvaluation
 import androidx.media3.exoplayer.analytics.AnalyticsListener
@@ -136,21 +137,9 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             timeline.getUidOfPeriod(periodIndex) != key.period.periodUid
         ) return null
 
-        // The selected format is useful before the renderer begins reading this period.
-        val selected = player.currentTracks.groups.firstNotNullOfOrNull { group ->
-            if (group.type != C.TRACK_TYPE_AUDIO) null
-            else (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat)
-        } ?: return null
-        val telemetry = tracker.snapshot(
-            key = key,
-            selectedInput = selected.toAudioInput(),
-            selectedApeDecoder = selected.customData as? ApeDecoderObservation,
-            selectedDsdDelivery = selected.customData as? DsdDeliveryObservation,
-        )
-            ?: return null
-        val (mode, decoderName) = resolveObservedDecoder(telemetry)
         val local = item.localConfiguration
         val tag = local?.tag as? PlaybackAudioSourceObservation
+        val pluginTelemetry = tag?.pluginStreamTelemetry
         val isLocal = local?.uri?.scheme == "file" || local?.uri?.scheme == "content"
         val sourceKind = when {
             isLocal -> PlaybackAudioSourceKind.LOCAL_FILE
@@ -159,7 +148,45 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             else -> null
         }
         val routeSnapshot = PlaybackOutputRoutes.currentTelemetrySnapshot()
+
+        // The selected format is useful before the renderer begins reading this period.
+        val selected = player.currentTracks.groups.firstNotNullOfOrNull { group ->
+            if (group.type != C.TRACK_TYPE_AUDIO) null
+            else (0 until group.length).firstOrNull(group::isTrackSelected)?.let(group::getTrackFormat)
+        }
+        if (selected == null) {
+            val fallbackInput = mergePluginStreamTelemetry(observed = null, pluginTelemetry = pluginTelemetry)
+            if (fallbackInput == null && pluginTelemetry == null) return null
+            return PlaybackAudioTelemetry(
+                queueItemId = key.queueItemId,
+                input = fallbackInput,
+                isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
+                sourceKind = sourceKind,
+                backendKind = routeSnapshot?.backendKind,
+                hardwareSampleRateHz = routeSnapshot?.hardwareSampleRateHz,
+                hardwarePcmEncoding = routeSnapshot?.hardwarePcmEncoding,
+                negotiatedSampleRateHz = routeSnapshot?.negotiatedSampleRateHz,
+                negotiatedPcmEncoding = routeSnapshot?.negotiatedPcmEncoding,
+                supportsBitPerfectMixer = routeSnapshot?.supportsBitPerfectMixer,
+                dopFallbackReason = routeSnapshot?.dopFallbackReason,
+                mixerStatus = routeSnapshot?.mixerStatus,
+                mixerDetail = routeSnapshot?.mixerDetail,
+                bufferCapacityFrames = routeSnapshot?.bufferCapacityFrames,
+                xRunCount = routeSnapshot?.xRunCount,
+                bluetoothCodecLabel = routeSnapshot?.bluetoothCodecLabel,
+                resolvedQualityTier = pluginTelemetry?.actualQuality,
+            )
+        }
+        val telemetry = tracker.snapshot(
+            key = key,
+            selectedInput = selected.toAudioInput(),
+            selectedApeDecoder = selected.customData as? ApeDecoderObservation,
+            selectedDsdDelivery = selected.customData as? DsdDeliveryObservation,
+        )
+            ?: return null
+        val (mode, decoderName) = resolveObservedDecoder(telemetry)
         return telemetry.copy(
+            input = mergePluginStreamTelemetry(observed = telemetry.input, pluginTelemetry = pluginTelemetry),
             decoderName = decoderName,
             decoderMode = mode,
             isSourceOriginal = if (isLocal) true else tag?.isSourceOriginal,
@@ -176,6 +203,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             bufferCapacityFrames = routeSnapshot?.bufferCapacityFrames,
             xRunCount = routeSnapshot?.xRunCount,
             bluetoothCodecLabel = routeSnapshot?.bluetoothCodecLabel,
+            resolvedQualityTier = pluginTelemetry?.actualQuality,
         )
     }
 
@@ -190,6 +218,34 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
         if (id.isAd || windowIndex !in 0 until windowCount) return null
         return AudioPeriodKey(getWindow(windowIndex, window).mediaItem.mediaId, id)
     }
+}
+
+internal fun mergePluginStreamTelemetry(
+    observed: PlaybackAudioInput?,
+    pluginTelemetry: ResolvedPluginStreamTelemetry?,
+): PlaybackAudioInput? {
+    if (pluginTelemetry == null) return observed
+    val fallbackMime = pluginTelemetry.mimeType?.trim()?.takeIf { it.isNotEmpty() }
+    val fallbackBitrate = pluginTelemetry.bitrateBps?.takeIf { it > 0 }
+    val fallbackSampleRate = pluginTelemetry.sampleRateHz?.takeIf { it > 0 }
+    val fallbackBitDepth = pluginTelemetry.bitDepth?.takeIf { it > 0 }
+    if (observed == null) {
+        if (fallbackMime == null && fallbackBitrate == null && fallbackSampleRate == null && fallbackBitDepth == null) {
+            return null
+        }
+        return PlaybackAudioInput(
+            mimeType = fallbackMime,
+            bitrateBps = fallbackBitrate,
+            sampleRateHz = fallbackSampleRate,
+            bitDepth = fallbackBitDepth,
+        )
+    }
+    return observed.copy(
+        mimeType = observed.mimeType?.takeIf { it.isNotBlank() } ?: fallbackMime,
+        bitrateBps = observed.bitrateBps?.takeIf { it > 0 } ?: fallbackBitrate,
+        sampleRateHz = observed.sampleRateHz?.takeIf { it > 0 } ?: fallbackSampleRate,
+        bitDepth = observed.bitDepth?.takeIf { it > 0 } ?: fallbackBitDepth,
+    )
 }
 
 @UnstableApi

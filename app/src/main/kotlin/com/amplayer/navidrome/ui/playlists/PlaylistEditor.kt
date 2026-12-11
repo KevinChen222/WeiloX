@@ -7,11 +7,15 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.PlaylistPrivacyException
 import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedException
 import com.amplayer.navidrome.core.subsonic.isPlaylistPermissionDenied
 import com.amplayer.navidrome.ui.AlbumCacheCompleteness
 import com.amplayer.navidrome.ui.classifyAlbumCacheCompleteness
+import com.amplayer.navidrome.ui.plugin.isPluginAuthFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.channels.Channel
@@ -44,12 +48,23 @@ internal class PlaylistEditor(
     private val scope: CoroutineScope,
     private val library: LibraryRepository,
     private val onSongsAddedToPlaylist: (ServerId, List<Song>) -> Unit = { _, _ -> },
+    private val sourceRegistry: SourceRegistry? = null,
+    private val onPluginPlaylistCreated: (Playlist) -> Unit = {},
+    private val onPluginPlaylistTracksMutated: (ServerId, String, String?) -> Unit = { _, _, _ -> },
 ) : PlaylistActions {
     private val mutableDraft = MutableStateFlow<PlaylistDraft?>(null)
     val draft = mutableDraft.asStateFlow()
     private val feedback = Channel<String>(Channel.BUFFERED)
     val messages = feedback.receiveAsFlow()
     private var activeServer: ServerId? = null
+    internal var onPluginCreatedCallback: (Playlist) -> Unit = onPluginPlaylistCreated
+    internal var onPluginTracksMutatedCallback: (ServerId, String, String?) -> Unit = onPluginPlaylistTracksMutated
+
+    private fun pluginCapabilities(serverId: ServerId): SourceCapabilities? =
+        if (serverId.isPluginId) sourceRegistry?.capabilitiesFor(serverId) else null
+
+    private fun defaultDeviceOnlyFor(serverId: ServerId): Boolean =
+        serverId.isLocalFolderId || (serverId.isPluginId && pluginCapabilities(serverId)?.supportsPlaylistCreate != true)
 
     fun setServer(id: ServerId?) {
         if (activeServer == id) return
@@ -58,14 +73,26 @@ internal class PlaylistEditor(
     }
 
     override fun create(serverId: ServerId) {
-        if (canOpen(serverId)) mutableDraft.value = PlaylistDraft(serverId, emptyList(), creating = true)
+        if (canOpen(serverId)) {
+            mutableDraft.value = PlaylistDraft(
+                serverId = serverId,
+                songs = emptyList(),
+                creating = true,
+                deviceOnly = defaultDeviceOnlyFor(serverId),
+            )
+        }
     }
 
     override fun add(songs: List<Song>) {
         val id = songs.firstOrNull()?.serverId ?: return notify("没有可添加的歌曲")
         if (!canOpen(id)) return
         if (songs.any { it.serverId != id }) return notify("请选择同一音乐库的歌曲")
-        mutableDraft.value = PlaylistDraft(id, songs.toList(), creating = false)
+        mutableDraft.value = PlaylistDraft(
+            serverId = id,
+            songs = songs.toList(),
+            creating = false,
+            deviceOnly = defaultDeviceOnlyFor(id),
+        )
     }
 
     override fun addAlbum(album: Album) {
@@ -74,17 +101,22 @@ internal class PlaylistEditor(
         mutableDraft.value = loading
         scope.launch {
             try {
-                val cached = library.observeAlbumDetail(album.serverId, album.id).first()
-                // An album summary or partially cached search result is not the entire track list.
-                val detail = when (classifyAlbumCacheCompleteness(album, cached)) {
-                    is AlbumCacheCompleteness.Complete -> cached!!
-                    is AlbumCacheCompleteness.UnknownCompleteness -> {
-                        val refreshed = library.refreshAlbumDetail(album.serverId, album.id).getOrNull()
-                        refreshed?.takeIf { it.songs.isNotEmpty() } ?: cached!!
+                val detail = if (album.serverId.isPluginId) {
+                    sourceRegistry?.getAlbumDetail(album.serverId, album)?.getOrThrow()?.toAlbumWithSongs()
+                        ?: error("Plugin runtime unavailable")
+                } else {
+                    val cached = library.observeAlbumDetail(album.serverId, album.id).first()
+                    // An album summary or partially cached search result is not the entire track list.
+                    when (classifyAlbumCacheCompleteness(album, cached)) {
+                        is AlbumCacheCompleteness.Complete -> cached!!
+                        is AlbumCacheCompleteness.UnknownCompleteness -> {
+                            val refreshed = library.refreshAlbumDetail(album.serverId, album.id).getOrNull()
+                            refreshed?.takeIf { it.songs.isNotEmpty() } ?: cached!!
+                        }
+                        is AlbumCacheCompleteness.Partial,
+                        AlbumCacheCompleteness.Empty,
+                        -> library.refreshAlbumDetail(album.serverId, album.id).getOrThrow()
                     }
-                    is AlbumCacheCompleteness.Partial,
-                    AlbumCacheCompleteness.Empty,
-                    -> library.refreshAlbumDetail(album.serverId, album.id).getOrThrow()
                 }
                 if (mutableDraft.value !== loading) return@launch
                 mutableDraft.value = null
@@ -108,6 +140,28 @@ internal class PlaylistEditor(
         }
         val device = playlist.isDevicePlaylist
         if (playlist.serverId.isLocalFolderId && !device) return
+        if (playlist.serverId.isPluginId && !device) {
+            if (pluginCapabilities(playlist.serverId)?.supportsPlaylistEditTracks != true) {
+                notify("当前插件不支持编辑歌单曲目")
+                return
+            }
+            scope.launch {
+                try {
+                    sourceRegistry?.removeSongsFromPlaylist(playlist.serverId, playlist, listOf(song))?.getOrThrow()
+                        ?: error("Plugin runtime unavailable")
+                    onPluginTracksMutatedCallback(playlist.serverId, playlist.id, song.id)
+                    notify("已从「${playlist.name}」移除")
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    notify(
+                        if (isPluginAuthFailure(e)) "登录已过期，请重新登录"
+                        else "无法从歌单移除歌曲，请稍后重试",
+                    )
+                }
+            }
+            return
+        }
         scope.launch {
             try {
                 val removed = if (device) {
@@ -138,7 +192,11 @@ internal class PlaylistEditor(
     fun newWithSongs() = edit { it.copy(creating = true, error = null, fallbackName = null) }
 
     fun chooseDevice(only: Boolean) = edit {
-        it.copy(deviceOnly = it.serverId.isLocalFolderId || only, error = null, fallbackName = null)
+        it.copy(
+            deviceOnly = defaultDeviceOnlyFor(it.serverId) || only,
+            error = null,
+            fallbackName = null,
+        )
     }
 
     fun dismiss() { if (mutableDraft.value?.busy != true) mutableDraft.value = null }
@@ -160,6 +218,20 @@ internal class PlaylistEditor(
 
     private fun createNamed(current: PlaylistDraft, name: String, deviceOnly: Boolean) {
         submit(current, name, deviceOnly) {
+            if (current.serverId.isPluginId && !deviceOnly) {
+                val registry = sourceRegistry ?: error("Plugin runtime unavailable")
+                val created = registry.createPlaylist(
+                    current.serverId,
+                    PluginPlaylistCreateRequest(title = name),
+                ).getOrThrow()
+                if (current.songs.isNotEmpty() &&
+                    pluginCapabilities(current.serverId)?.supportsPlaylistEditTracks == true
+                ) {
+                    registry.addSongsToPlaylist(current.serverId, created, current.songs).getOrThrow()
+                }
+                onPluginCreatedCallback(created)
+                return@submit "已创建歌单「${created.name}」"
+            }
             if (deviceOnly) library.createDevicePlaylist(current.serverId, name, current.songs).getOrThrow()
             else library.createOnlinePlaylist(current.serverId, name, current.songs).getOrThrow()
             if (current.songs.isNotEmpty()) {
@@ -175,6 +247,15 @@ internal class PlaylistEditor(
         if (playlist.serverId != current.serverId || current.songs.isEmpty()) return
         val device = playlist.isDevicePlaylist
         if (current.serverId.isLocalFolderId && !device) return
+        if (current.serverId.isPluginId && !device) {
+            submit(current, playlist.name, deviceOnly = false) {
+                val registry = sourceRegistry ?: error("Plugin runtime unavailable")
+                registry.addSongsToPlaylist(current.serverId, playlist, current.songs).getOrThrow()
+                onPluginTracksMutatedCallback(current.serverId, playlist.id, null)
+                "已添加到「${playlist.name}」"
+            }
+            return
+        }
         submit(current, playlist.name, device) {
             val result = if (device) library.addSongsToDevicePlaylist(current.serverId, playlist.id, current.songs)
             else library.addSongsToOnlinePlaylist(current.serverId, playlist.id, current.songs)
@@ -218,10 +299,15 @@ internal class PlaylistEditor(
                         else -> null
                     }
                     mutableDraft.value = current.copy(
-                        error = reason?.let {
-                            if (current.creating) "${it}可改存为仅本设备歌单。"
-                            else "${it}可将所选歌曲另存为仅本设备歌单「$name」。"
-                        } ?: if (deviceOnly) "本设备保存失败，请稍后重试" else "保存失败，请检查连接或稍后重试",
+                        error = when {
+                            isPluginAuthFailure(e) -> "登录已过期，请重新登录"
+                            reason != null -> {
+                                if (current.creating) "${reason}可改存为仅本设备歌单。"
+                                else "${reason}可将所选歌曲另存为仅本设备歌单「$name」。"
+                            }
+                            deviceOnly -> "本设备保存失败，请稍后重试"
+                            else -> "保存失败，请检查连接或稍后重试"
+                        },
                         fallbackName = name.takeIf { reason != null },
                     )
                 }

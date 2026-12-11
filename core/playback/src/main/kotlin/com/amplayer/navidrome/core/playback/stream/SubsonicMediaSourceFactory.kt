@@ -82,7 +82,11 @@ class SubsonicMediaSourceFactory(
         val baseSource = if (sourceObservation != null && routingFactory != null) {
             val observedDataSource = DataSource.Factory {
                 routingFactory.createDataSource { plan ->
-                    sourceObservation.onOpened(plan.isSourceOriginal, plan.target != AudioRouteTarget.LOCAL_OFFLINE_FILE)
+                    sourceObservation.onOpened(
+                        original = plan.isSourceOriginal,
+                        stream = plan.target != AudioRouteTarget.LOCAL_OFFLINE_FILE,
+                        pluginTelemetry = plan.pluginStreamTelemetry,
+                    )
                 }
             }
             progressiveSources(observedDataSource).createMediaSource(mediaItem)

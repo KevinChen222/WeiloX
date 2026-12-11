@@ -130,6 +130,69 @@ interface MusicSource {
 
     suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? = null
 
+    // --- User Account Library (in-memory only, zero Room writes) ---
+
+    suspend fun getUserPlaylists(page: Int = 1): Result<PluginUserPlaylistsPage> =
+        Result.failure(UnsupportedOperationException("User playlists unsupported by ${serverId.value}"))
+
+    suspend fun getUserLikedSongs(page: Int = 1): Result<PluginCatalogPage<Song>> =
+        Result.failure(UnsupportedOperationException("User liked songs unsupported by ${serverId.value}"))
+
+    suspend fun getUserLikedSongIds(): Result<ImmutableSet<String>> =
+        Result.failure(UnsupportedOperationException("User liked song IDs unsupported by ${serverId.value}"))
+
+    suspend fun getUserSavedAlbums(page: Int = 1): Result<PluginCatalogPage<Album>> =
+        Result.failure(UnsupportedOperationException("User saved albums unsupported by ${serverId.value}"))
+
+    suspend fun getUserFollowedArtists(page: Int = 1): Result<PluginCatalogPage<Artist>> =
+        Result.failure(UnsupportedOperationException("User followed artists unsupported by ${serverId.value}"))
+
+    suspend fun getUserRecentSongs(limit: Int = 100): Result<ImmutableList<Song>> =
+        Result.failure(UnsupportedOperationException("User recent songs unsupported by ${serverId.value}"))
+
+    // --- Official Daily Recommendations & Discovery ---
+
+    suspend fun getDailyRecommendSongs(): Result<PluginDailyRecommendSongs> =
+        Result.failure(UnsupportedOperationException("Daily recommended songs unsupported by ${serverId.value}"))
+
+    suspend fun getDailyRecommendPlaylists(): Result<ImmutableList<Playlist>> =
+        Result.failure(UnsupportedOperationException("Daily recommended playlists unsupported by ${serverId.value}"))
+
+    suspend fun getPersonalFm(): Result<ImmutableList<Song>> =
+        Result.failure(UnsupportedOperationException("Personal FM unsupported by ${serverId.value}"))
+
+    // --- Optional Account Mutations ---
+
+    suspend fun setSongLiked(song: Song, liked: Boolean): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("Song like mutation unsupported by ${serverId.value}"))
+
+    suspend fun checkCollectionSaved(type: PluginCollectionType, targetId: String): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("Collection saved check unsupported by ${serverId.value}"))
+
+    suspend fun setCollectionSaved(
+        type: PluginCollectionType,
+        targetId: String,
+        saved: Boolean,
+    ): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("Collection save mutation unsupported by ${serverId.value}"))
+
+    suspend fun createPlaylist(request: PluginPlaylistCreateRequest): Result<Playlist> =
+        Result.failure(UnsupportedOperationException("Playlist creation unsupported by ${serverId.value}"))
+
+    suspend fun deletePlaylist(playlist: Playlist): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Playlist deletion unsupported by ${serverId.value}"))
+
+    suspend fun addSongsToPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Playlist track addition unsupported by ${serverId.value}"))
+
+    suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> =
+        Result.failure(UnsupportedOperationException("Playlist track removal unsupported by ${serverId.value}"))
+
+    // --- Optional Quality Candidate Query ---
+
+    suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> =
+        Result.success(persistentListOf())
+
     fun cancelInFlightWork() {}
 }
 
@@ -189,5 +252,126 @@ interface SourceRegistry : PluginSessionIsolator {
         page: Int = 1,
     ): Result<PluginArtistDetail> =
         getSource(serverId)?.getArtistDetail(artist = artist, page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getUserPlaylists(
+        serverId: ServerId,
+        page: Int = 1,
+    ): Result<PluginUserPlaylistsPage> =
+        getSource(serverId)?.getUserPlaylists(page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getUserLikedSongs(
+        serverId: ServerId,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Song>> =
+        getSource(serverId)?.getUserLikedSongs(page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getUserLikedSongIds(
+        serverId: ServerId,
+    ): Result<ImmutableSet<String>> =
+        getSource(serverId)?.getUserLikedSongIds()
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getUserSavedAlbums(
+        serverId: ServerId,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Album>> =
+        getSource(serverId)?.getUserSavedAlbums(page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getUserFollowedArtists(
+        serverId: ServerId,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Artist>> =
+        getSource(serverId)?.getUserFollowedArtists(page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getUserRecentSongs(
+        serverId: ServerId,
+        limit: Int = 100,
+    ): Result<ImmutableList<Song>> =
+        getSource(serverId)?.getUserRecentSongs(limit = limit)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getDailyRecommendSongs(
+        serverId: ServerId,
+    ): Result<PluginDailyRecommendSongs> =
+        getSource(serverId)?.getDailyRecommendSongs()
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getDailyRecommendPlaylists(
+        serverId: ServerId,
+    ): Result<ImmutableList<Playlist>> =
+        getSource(serverId)?.getDailyRecommendPlaylists()
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getPersonalFm(
+        serverId: ServerId,
+    ): Result<ImmutableList<Song>> =
+        getSource(serverId)?.getPersonalFm()
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun setSongLiked(
+        serverId: ServerId,
+        song: Song,
+        liked: Boolean,
+    ): Result<Boolean> =
+        getSource(serverId)?.setSongLiked(song = song, liked = liked)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun checkCollectionSaved(
+        serverId: ServerId,
+        type: PluginCollectionType,
+        targetId: String,
+    ): Result<Boolean> =
+        getSource(serverId)?.checkCollectionSaved(type = type, targetId = targetId)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun setCollectionSaved(
+        serverId: ServerId,
+        type: PluginCollectionType,
+        targetId: String,
+        saved: Boolean,
+    ): Result<Boolean> =
+        getSource(serverId)?.setCollectionSaved(type = type, targetId = targetId, saved = saved)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun createPlaylist(
+        serverId: ServerId,
+        request: PluginPlaylistCreateRequest,
+    ): Result<Playlist> =
+        getSource(serverId)?.createPlaylist(request = request)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun deletePlaylist(
+        serverId: ServerId,
+        playlist: Playlist,
+    ): Result<Unit> =
+        getSource(serverId)?.deletePlaylist(playlist = playlist)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun addSongsToPlaylist(
+        serverId: ServerId,
+        playlist: Playlist,
+        songs: List<Song>,
+    ): Result<Unit> =
+        getSource(serverId)?.addSongsToPlaylist(playlist = playlist, songs = songs)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun removeSongsFromPlaylist(
+        serverId: ServerId,
+        playlist: Playlist,
+        songs: List<Song>,
+    ): Result<Unit> =
+        getSource(serverId)?.removeSongsFromPlaylist(playlist = playlist, songs = songs)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getAvailableQualities(
+        serverId: ServerId,
+        song: Song,
+    ): Result<ImmutableList<AudioQualityTier>> =
+        getSource(serverId)?.getAvailableQualities(song = song)
             ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
 }

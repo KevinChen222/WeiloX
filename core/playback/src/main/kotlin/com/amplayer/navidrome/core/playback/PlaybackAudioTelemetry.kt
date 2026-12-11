@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.OutputBackendKind
+import com.amplayer.navidrome.core.source.AudioQualityTier
 
 /** Observations from the primary player for one queue entry. Null fields have no confirmed value. */
 data class PlaybackAudioTelemetry(
@@ -34,6 +35,8 @@ data class PlaybackAudioTelemetry(
     val supportsBitPerfectMixer: Boolean? = null,
     /** Honest diagnostic reason when user-requested DoP falls back to DSD→PCM. */
     val dopFallbackReason: String? = null,
+    /** Actual stream quality tier reported by a plugin resolver, when available. */
+    val resolvedQualityTier: AudioQualityTier? = null,
 )
 
 enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }

@@ -23,17 +23,21 @@ import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginCollectionType
+import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrAuthSpec
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
+import com.amplayer.navidrome.core.source.PluginQrStatus
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
@@ -41,6 +45,7 @@ import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginTopListGroup
+import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.PluginUserVariableSpec
 import com.amplayer.navidrome.core.source.PluginWebAuthSpec
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
@@ -61,11 +66,13 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
@@ -124,6 +131,20 @@ private data class PersistedCapabilitiesDto(
     val supportsBitPerfectOutput: Boolean = true,
     val supportsCrossfade: Boolean = true,
     val attributionBrandLabel: String? = null,
+    val supportsUserPlaylists: Boolean = false,
+    val supportsUserLikedSongs: Boolean = false,
+    val supportsUserSavedAlbums: Boolean = false,
+    val supportsUserFollowedArtists: Boolean = false,
+    val supportsUserRecentSongs: Boolean = false,
+    val supportsDailyRecommendSongs: Boolean = false,
+    val supportsDailyRecommendPlaylists: Boolean = false,
+    val supportsPersonalFm: Boolean = false,
+    val supportsSongLikeMutation: Boolean = false,
+    val supportsCollectionSaveMutation: Boolean = false,
+    val supportsPlaylistCreate: Boolean = false,
+    val supportsPlaylistEditTracks: Boolean = false,
+    val supportsPlaylistDelete: Boolean = false,
+    val supportsQualityCatalog: Boolean = false,
 )
 
 @Serializable
@@ -216,11 +237,21 @@ class DefaultPluginManager(
     private val _installedPlugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(persistentListOf())
     override val installedPlugins: StateFlow<ImmutableList<InstalledPlugin>> = _installedPlugins.asStateFlow()
 
+    private val _authRevision = MutableStateFlow(0L)
+    override val authRevision: StateFlow<Long> = _authRevision.asStateFlow()
+
     private val _sources = MutableStateFlow<ImmutableList<MusicSource>>(persistentListOf())
     override val sources: StateFlow<ImmutableList<MusicSource>> = _sources.asStateFlow()
 
+    @Volatile
+    private var registryMigrationJob: Job? = null
+
     init {
         loadFromDisk()
+    }
+
+    internal suspend fun awaitRegistryMigration() {
+        registryMigrationJob?.join()
     }
 
     // ==================== PluginManager ====================
@@ -400,7 +431,7 @@ class DefaultPluginManager(
         val (plugin, code) = requirePluginAndCode(pluginId)
         val state = authCoordinator.saveUserVariables(pluginId, code, plugin.authSpec, values)
         invalidateStreamsForServer(plugin.serverId)
-        updateAuthState(pluginId, state)
+        updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
 
@@ -415,7 +446,11 @@ class DefaultPluginManager(
         val (pollResult, updatedState) = authCoordinator.pollQrLogin(pluginId, code, plugin.authSpec, key)
         if (updatedState != null) {
             invalidateStreamsForServer(plugin.serverId)
-            updateAuthState(pluginId, updatedState)
+            updateAuthState(
+                pluginId = pluginId,
+                state = updatedState,
+                forceBumpRevision = pollResult.status == PluginQrStatus.AUTHORIZED,
+            )
         }
         pollResult
     }
@@ -434,14 +469,14 @@ class DefaultPluginManager(
             rawCookieHeader = rawCookieHeader,
         )
         invalidateStreamsForServer(plugin.serverId)
-        updateAuthState(pluginId, state)
+        updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
 
     override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = runCatching {
         val (plugin, code) = requirePluginAndCode(pluginId)
         val state = authCoordinator.refreshAuthStatus(pluginId, code, plugin.authSpec)
-        updateAuthState(pluginId, state)
+        updateAuthState(pluginId, state, forceBumpRevision = false)
         state
     }
 
@@ -449,7 +484,7 @@ class DefaultPluginManager(
         val (plugin, code) = requirePluginAndCode(pluginId)
         val state = authCoordinator.logoutPlugin(pluginId, code, plugin.authSpec)
         invalidateStreamsForServer(plugin.serverId)
-        updateAuthState(pluginId, state)
+        updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
 
@@ -628,11 +663,20 @@ class DefaultPluginManager(
             plugin to code
         }
 
-    private suspend fun updateAuthState(pluginId: String, state: PluginAuthState) {
+    private suspend fun updateAuthState(
+        pluginId: String,
+        state: PluginAuthState,
+        forceBumpRevision: Boolean = false,
+    ) {
         mutationMutex.withLock {
             val current = recordsById[pluginId] ?: return
+            val changed = current.authState.loggedIn != state.loggedIn ||
+                current.authState.account != state.account
             recordsById[pluginId] = current.copy(authState = state, updatedAtEpochMs = clockMs())
             rebuildPublishedStateLocked()
+            if (forceBumpRevision || changed) {
+                _authRevision.value = _authRevision.value + 1L
+            }
         }
     }
 
@@ -653,10 +697,84 @@ class DefaultPluginManager(
             httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
         }
         rebuildPublishedStateLocked()
+
+        if (fileDto.version < CURRENT_REGISTRY_VERSION && recordsById.isNotEmpty()) {
+            val candidates = recordsById.values.mapNotNull { plugin ->
+                val script = codeById[plugin.pluginId] ?: return@mapNotNull null
+                Triple(plugin.pluginId, plugin.srcUrl, script)
+            }
+            if (candidates.isNotEmpty()) {
+                registryMigrationJob = flightScope.launch {
+                    silentlyReinspectLegacyPlugins(candidates)
+                }
+            }
+        }
     }
 
-    private fun persistRegistryLocked() {
+    /**
+     * Silently re-inspects installed scripts when migrating `registry.json` from v1 to v2 so
+     * already-installed plugins discover newly added capability flags automatically without
+     * re-importing or touching Keystore-encrypted cookies, `userVariables`, or auth state.
+     */
+    private suspend fun silentlyReinspectLegacyPlugins(
+        candidates: List<Triple<String, String?, String>>,
+    ) {
+        var allSucceeded = true
+        var anyUpdated = false
+        for ((pluginId, srcUrl, scriptCode) in candidates) {
+            val preview = runCatching {
+                musicFreeAdapter.inspectScript(sourceCode = scriptCode, srcUrl = srcUrl)
+            }.getOrNull()
+            if (preview == null) {
+                allSucceeded = false
+                continue
+            }
+            mutationMutex.withLock {
+                val latest = recordsById[pluginId] ?: return@withLock
+                if (codeById[pluginId] != scriptCode) return@withLock
+                val normalizedPolicy = preview.requestPolicy.normalized()
+                val effectiveCapabilities = if (preview.kind == PluginKind.PRIMARY) {
+                    normalizedPolicy.applyTo(preview.capabilities)
+                } else {
+                    preview.capabilities
+                }
+                recordsById[pluginId] = latest.copy(
+                    name = preview.name,
+                    author = preview.author ?: latest.author,
+                    version = preview.version ?: latest.version,
+                    description = preview.description ?: latest.description,
+                    srcUrl = preview.srcUrl ?: latest.srcUrl,
+                    kind = preview.kind,
+                    capabilities = effectiveCapabilities,
+                    supportedSearchTypes = preview.supportedSearchTypes,
+                    declaredDomains = preview.declaredDomains,
+                    authSpec = preview.authSpec,
+                    requestPolicy = normalizedPolicy,
+                    lxEnhancerInfo = preview.lxEnhancerInfo?.copy(
+                        pluginId = latest.pluginId,
+                        enabled = latest.enabled,
+                    ),
+                    updatedAtEpochMs = clockMs(),
+                )
+                httpProxy.updatePluginPolicy(pluginId, normalizedPolicy)
+                anyUpdated = true
+            }
+        }
+        mutationMutex.withLock {
+            if (anyUpdated) {
+                rebuildPublishedStateLocked()
+            }
+            if (allSucceeded) {
+                persistRegistryLocked(version = CURRENT_REGISTRY_VERSION)
+            } else if (anyUpdated) {
+                persistRegistryLocked(version = LEGACY_REGISTRY_VERSION)
+            }
+        }
+    }
+
+    private fun persistRegistryLocked(version: Int = CURRENT_REGISTRY_VERSION) {
         val dto = PluginRegistryFileDto(
+            version = version,
             plugins = recordsById.values.map(InstalledPlugin::toDto),
         )
         fileStore.writePlainText(
@@ -711,6 +829,7 @@ class DefaultPluginManager(
                 scriptCode = scriptCode,
                 userVariables = vars(),
                 capabilities = capabilities,
+                isLoggedIn = pluginSnapshot.authState.loggedIn,
             )
         }
 
@@ -917,12 +1036,233 @@ class DefaultPluginManager(
             return null
         }
 
+        override suspend fun getUserPlaylists(page: Int): Result<PluginUserPlaylistsPage> {
+            if (!capabilities.supportsUserPlaylists) return super.getUserPlaylists(page)
+            return runCatching {
+                musicFreeAdapter.getUserPlaylists(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    capabilities = capabilities,
+                    page = page,
+                )
+            }
+        }
+
+        override suspend fun getUserLikedSongs(page: Int): Result<PluginCatalogPage<Song>> {
+            if (!capabilities.supportsUserLikedSongs) return super.getUserLikedSongs(page)
+            return runCatching {
+                musicFreeAdapter.getUserLikedSongs(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    page = page,
+                )
+            }
+        }
+
+        override suspend fun getUserLikedSongIds(): Result<ImmutableSet<String>> {
+            if (!capabilities.supportsUserLikedSongs) return super.getUserLikedSongIds()
+            return runCatching {
+                musicFreeAdapter.getUserLikedSongIds(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                )
+            }
+        }
+
+        override suspend fun getUserSavedAlbums(page: Int): Result<PluginCatalogPage<Album>> {
+            if (!capabilities.supportsUserSavedAlbums) return super.getUserSavedAlbums(page)
+            return runCatching {
+                musicFreeAdapter.getUserSavedAlbums(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    page = page,
+                )
+            }
+        }
+
+        override suspend fun getUserFollowedArtists(page: Int): Result<PluginCatalogPage<Artist>> {
+            if (!capabilities.supportsUserFollowedArtists) return super.getUserFollowedArtists(page)
+            return runCatching {
+                musicFreeAdapter.getUserFollowedArtists(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    page = page,
+                )
+            }
+        }
+
+        override suspend fun getUserRecentSongs(limit: Int): Result<ImmutableList<Song>> {
+            if (!capabilities.supportsUserRecentSongs) return super.getUserRecentSongs(limit)
+            return runCatching {
+                musicFreeAdapter.getUserRecentSongs(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    limit = limit,
+                )
+            }
+        }
+
+        override suspend fun getDailyRecommendSongs(): Result<PluginDailyRecommendSongs> {
+            if (!capabilities.supportsDailyRecommendSongs) return super.getDailyRecommendSongs()
+            return runCatching {
+                musicFreeAdapter.getDailyRecommendSongs(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                )
+            }
+        }
+
+        override suspend fun getDailyRecommendPlaylists(): Result<ImmutableList<Playlist>> {
+            if (!capabilities.supportsDailyRecommendPlaylists) return super.getDailyRecommendPlaylists()
+            return runCatching {
+                musicFreeAdapter.getDailyRecommendPlaylists(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                )
+            }
+        }
+
+        override suspend fun getPersonalFm(): Result<ImmutableList<Song>> {
+            if (!capabilities.supportsPersonalFm) return super.getPersonalFm()
+            return runCatching {
+                musicFreeAdapter.getPersonalFm(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                )
+            }
+        }
+
+        override suspend fun setSongLiked(song: Song, liked: Boolean): Result<Boolean> {
+            if (!capabilities.supportsSongLikeMutation) return super.setSongLiked(song, liked)
+            return runCatching {
+                musicFreeAdapter.setSongLiked(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    song = song,
+                    liked = liked,
+                )
+            }
+        }
+
+        override suspend fun checkCollectionSaved(type: PluginCollectionType, targetId: String): Result<Boolean> {
+            if (!capabilities.supportsCollectionSaveMutation) return super.checkCollectionSaved(type, targetId)
+            return runCatching {
+                musicFreeAdapter.checkCollectionSaved(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    type = type,
+                    targetId = targetId,
+                )
+            }
+        }
+
+        override suspend fun setCollectionSaved(
+            type: PluginCollectionType,
+            targetId: String,
+            saved: Boolean,
+        ): Result<Boolean> {
+            if (!capabilities.supportsCollectionSaveMutation) return super.setCollectionSaved(type, targetId, saved)
+            return runCatching {
+                musicFreeAdapter.setCollectionSaved(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    type = type,
+                    targetId = targetId,
+                    saved = saved,
+                )
+            }
+        }
+
+        override suspend fun createPlaylist(request: PluginPlaylistCreateRequest): Result<Playlist> {
+            if (!capabilities.supportsPlaylistCreate) return super.createPlaylist(request)
+            return runCatching {
+                musicFreeAdapter.createPlaylist(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    request = request,
+                    capabilities = capabilities,
+                )
+            }
+        }
+
+        override suspend fun deletePlaylist(playlist: Playlist): Result<Unit> {
+            if (!capabilities.supportsPlaylistDelete) return super.deletePlaylist(playlist)
+            return runCatching {
+                musicFreeAdapter.deletePlaylist(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    playlist = playlist,
+                )
+            }
+        }
+
+        override suspend fun addSongsToPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
+            if (!capabilities.supportsPlaylistEditTracks) return super.addSongsToPlaylist(playlist, songs)
+            return runCatching {
+                musicFreeAdapter.addSongsToPlaylist(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    playlist = playlist,
+                    songs = songs,
+                )
+            }
+        }
+
+        override suspend fun removeSongsFromPlaylist(playlist: Playlist, songs: List<Song>): Result<Unit> {
+            if (!capabilities.supportsPlaylistEditTracks) return super.removeSongsFromPlaylist(playlist, songs)
+            return runCatching {
+                musicFreeAdapter.removeSongsFromPlaylist(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    playlist = playlist,
+                    songs = songs,
+                )
+            }
+        }
+
+        override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runCatching {
+            musicFreeAdapter.getAvailableQualities(
+                pluginId = pluginSnapshot.pluginId,
+                scriptCode = scriptCode,
+                userVariables = vars(),
+                song = song,
+                supportsQualityCatalog = capabilities.supportsQualityCatalog,
+            )
+        }
+
         override fun cancelInFlightWork() {
             jsEngine.cancelPluginTasks(pluginSnapshot.pluginId)
         }
     }
 
     private companion object {
+        const val LEGACY_REGISTRY_VERSION = 1
+        const val CURRENT_REGISTRY_VERSION = 2
         const val REGISTRY_RELATIVE_PATH = "registry.json"
 
         fun scriptRelativePath(pluginId: String): String = "scripts/$pluginId.js"
@@ -955,6 +1295,20 @@ private fun InstalledPlugin.toDto(): PersistedPluginRecordDto = PersistedPluginR
         supportsBitPerfectOutput = capabilities.supportsBitPerfectOutput,
         supportsCrossfade = capabilities.supportsCrossfade,
         attributionBrandLabel = capabilities.attributionBrandLabel,
+        supportsUserPlaylists = capabilities.supportsUserPlaylists,
+        supportsUserLikedSongs = capabilities.supportsUserLikedSongs,
+        supportsUserSavedAlbums = capabilities.supportsUserSavedAlbums,
+        supportsUserFollowedArtists = capabilities.supportsUserFollowedArtists,
+        supportsUserRecentSongs = capabilities.supportsUserRecentSongs,
+        supportsDailyRecommendSongs = capabilities.supportsDailyRecommendSongs,
+        supportsDailyRecommendPlaylists = capabilities.supportsDailyRecommendPlaylists,
+        supportsPersonalFm = capabilities.supportsPersonalFm,
+        supportsSongLikeMutation = capabilities.supportsSongLikeMutation,
+        supportsCollectionSaveMutation = capabilities.supportsCollectionSaveMutation,
+        supportsPlaylistCreate = capabilities.supportsPlaylistCreate,
+        supportsPlaylistEditTracks = capabilities.supportsPlaylistEditTracks,
+        supportsPlaylistDelete = capabilities.supportsPlaylistDelete,
+        supportsQualityCatalog = capabilities.supportsQualityCatalog,
     ),
     supportedSearchTypes = supportedSearchTypes.map { it.name },
     declaredDomains = declaredDomains.toList(),
@@ -1015,6 +1369,20 @@ private fun PersistedPluginRecordDto.toDomain(authState: PluginAuthState): Insta
             supportsBitPerfectOutput = capabilities.supportsBitPerfectOutput,
             supportsCrossfade = capabilities.supportsCrossfade,
             attributionBrandLabel = capabilities.attributionBrandLabel,
+            supportsUserPlaylists = capabilities.supportsUserPlaylists,
+            supportsUserLikedSongs = capabilities.supportsUserLikedSongs,
+            supportsUserSavedAlbums = capabilities.supportsUserSavedAlbums,
+            supportsUserFollowedArtists = capabilities.supportsUserFollowedArtists,
+            supportsUserRecentSongs = capabilities.supportsUserRecentSongs,
+            supportsDailyRecommendSongs = capabilities.supportsDailyRecommendSongs,
+            supportsDailyRecommendPlaylists = capabilities.supportsDailyRecommendPlaylists,
+            supportsPersonalFm = capabilities.supportsPersonalFm,
+            supportsSongLikeMutation = capabilities.supportsSongLikeMutation,
+            supportsCollectionSaveMutation = capabilities.supportsCollectionSaveMutation,
+            supportsPlaylistCreate = capabilities.supportsPlaylistCreate,
+            supportsPlaylistEditTracks = capabilities.supportsPlaylistEditTracks,
+            supportsPlaylistDelete = capabilities.supportsPlaylistDelete,
+            supportsQualityCatalog = capabilities.supportsQualityCatalog,
         ),
     )
     val domainAuthSpec = PluginAuthSpec(

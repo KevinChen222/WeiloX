@@ -9,7 +9,9 @@ import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import kotlinx.collections.immutable.ImmutableList
 
@@ -75,6 +77,9 @@ data class NowPlayingAudioActions(
     val onSetPerDeviceProfilesEnabled: (Boolean) -> Unit = {},
     val onUpdatePerDeviceProfile: (PerDeviceAudioProfile) -> Unit = {},
     val onSetNowPlayingBadgeMode: (NowPlayingBadgeMode) -> Unit = {},
+    val onUpdateStreamingQualityCeiling: (AudioQualityTier) -> Unit = {},
+    val onUpdateWifiProfile: (TranscodeProfile) -> Unit = {},
+    val onUpdateCellularProfile: (TranscodeProfile) -> Unit = {},
 )
 
 /**

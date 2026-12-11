@@ -380,9 +380,10 @@ fun AppleMusicAppShell(
                     // Layer 3: Debug-only floating performance HUD (eliminated in Release)
                     DebugPerfHudOverlay()
 
-                    PlaylistEditorHost(playlistEditorViewModel, activeServerId)
+                    PlaylistEditorHost(playlistEditorViewModel, activeServerId, libraryBrowseViewModel)
                     CustomArtworkFeedbackHost(uiSettingsViewModel)
                     AlbumPlaybackNoticeHost(libraryBrowseViewModel)
+                    PluginMutationNoticeHost(libraryBrowseViewModel)
 
                     // Global dialogs
                     AppShellGlobalDialogsHost(
@@ -687,6 +688,20 @@ private fun AlbumPlaybackNoticeHost(libraryBrowseViewModel: LibraryBrowseViewMod
                         context.getString(R.string.album_quick_play_load_failed),
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginMutationNoticeHost(libraryBrowseViewModel: LibraryBrowseViewModel) {
+    val toastController = LocalWeiloToastController.current
+    LaunchedEffect(libraryBrowseViewModel, toastController) {
+        libraryBrowseViewModel.pluginMutationNotices.collect { notice ->
+            if (notice.isError) {
+                toastController.showError(notice.message)
+            } else {
+                toastController.showInfo(notice.message)
             }
         }
     }

@@ -20,7 +20,10 @@ import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.util.Optional
 import javax.inject.Inject
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CancellationException
@@ -45,11 +48,13 @@ internal val Playlist.storageLabel: String
 class PlaylistEditorViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val dailyRecommendationStore: DailyRecommendationStore,
+    optionalSourceRegistry: Optional<SourceRegistry>,
 ) : ViewModel() {
     internal val editor = PlaylistEditor(
         scope = viewModelScope,
         library = library,
         onSongsAddedToPlaylist = ::recordAddToPlaylistIntent,
+        sourceRegistry = optionalSourceRegistry.orElse(null),
     )
     internal fun writablePlaylists(id: ServerId) = library.observeWritablePlaylists(id)
     internal fun writablePlaylistIds(id: ServerId): Flow<Set<String>> =
@@ -84,9 +89,19 @@ class PlaylistEditorViewModel @Inject constructor(
 }
 
 @Composable
-internal fun PlaylistEditorHost(viewModel: PlaylistEditorViewModel, activeServer: ServerId?) {
+internal fun PlaylistEditorHost(
+    viewModel: PlaylistEditorViewModel,
+    activeServer: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel? = null,
+) {
     val editor = viewModel.editor
-    SideEffect { editor.setServer(activeServer) }
+    SideEffect {
+        editor.setServer(activeServer)
+        if (libraryBrowseViewModel != null) {
+            editor.onPluginCreatedCallback = libraryBrowseViewModel::onPluginPlaylistCreated
+            editor.onPluginTracksMutatedCallback = libraryBrowseViewModel::onPluginPlaylistTracksMutated
+        }
+    }
     val toastController = LocalWeiloToastController.current
     LaunchedEffect(editor, toastController) {
         editor.messages.collect { message ->
@@ -99,6 +114,7 @@ internal fun PlaylistEditorHost(viewModel: PlaylistEditorViewModel, activeServer
                     message.startsWith("没有") ||
                     message.startsWith("请选择") ||
                     message.startsWith("请切换") ||
+                    message.startsWith("登录已过期") ||
                     message.contains("不匹配") -> toastController.showError(message)
                 else -> toastController.showInfo(message)
             }
@@ -112,10 +128,24 @@ internal fun PlaylistEditorHost(viewModel: PlaylistEditorViewModel, activeServer
     }
     val current = lastDraft ?: return
     val visible = activeDraft != null
+    val pluginLibrary = libraryBrowseViewModel?.pluginLibraryState?.collectAsStateWithLifecycle()?.value
     key(current.serverId) {
-        val playlists = if (current.creating || !visible) emptyList() else {
+        val localAndSubsonicPlaylists = if (current.creating || !visible) emptyList() else {
             remember(viewModel, current.serverId) { viewModel.writablePlaylists(current.serverId) }
                 .collectAsStateWithLifecycle(initialValue = persistentListOf()).value
+        }
+        val isPlugin = current.serverId.isPluginId
+        val pluginReady = isPlugin && pluginLibrary?.serverId == current.serverId && pluginLibrary.isLoggedIn
+        val canCreatePluginPlaylist = pluginReady && pluginLibrary?.capabilities?.supportsPlaylistCreate == true
+        val canEditPluginTracks = pluginReady && pluginLibrary?.capabilities?.supportsPlaylistEditTracks == true
+        val playlists = remember(isPlugin, canEditPluginTracks, pluginLibrary?.createdPlaylists, localAndSubsonicPlaylists) {
+            if (!isPlugin) {
+                localAndSubsonicPlaylists
+            } else {
+                val created = if (canEditPluginTracks) pluginLibrary?.createdPlaylists.orEmpty() else emptyList()
+                val deviceOnly = localAndSubsonicPlaylists.filter { it.isDevicePlaylist }
+                (created + deviceOnly).distinctBy { it.id }
+            }
         }
         PlaylistEditorDialog(
             visible = visible,
@@ -125,7 +155,7 @@ internal fun PlaylistEditorHost(viewModel: PlaylistEditorViewModel, activeServer
             playlists = playlists,
             busy = current.busy,
             error = current.error,
-            online = !current.serverId.isLocalFolderId,
+            online = !current.serverId.isLocalFolderId && (!isPlugin || canCreatePluginPlaylist),
             deviceOnly = current.deviceOnly,
             onDeviceOnlyChange = editor::chooseDevice,
             offerDeviceFallback = current.fallbackName != null,

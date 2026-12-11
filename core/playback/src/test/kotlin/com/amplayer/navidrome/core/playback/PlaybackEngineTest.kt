@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.model.AuthMode
+import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.LyricLine
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
@@ -34,6 +35,7 @@ import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
@@ -60,6 +62,7 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleSubmissionSink
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.ServerDraft
@@ -1041,6 +1044,8 @@ class PlaybackEngineTest {
         artworkFetcher: (suspend (Song) -> Pair<ByteArray?, String?>)? = null,
         isOplusNativeLyricsPlatform: Boolean = false,
         recommendationStore: RecommendationListenStore? = null,
+        onPluginQualityCeilingChanged: ((serverId: ServerId?, songId: String?) -> Unit)? = null,
+        qualityAwareMediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?, AudioQualityTier?) -> MediaItem)? = null,
     ): TestHarness {
         val dispatcher = StandardTestDispatcher(scheduler)
         val managerScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -1147,10 +1152,13 @@ class PlaybackEngineTest {
             artworkFetcher = artworkFetcher ?: metadataMapper::fetchBoundedArtworkBytes,
             isOplusNativeLyricsPlatform = isOplusNativeLyricsPlatform,
             recommendationStore = recommendationStore,
+            onPluginQualityCeilingChanged = onPluginQualityCeilingChanged,
+            qualityAwareMediaItemFactory = qualityAwareMediaItemFactory,
         )
         return TestHarness(
             engine = engine,
             servers = servers,
+            settingsRepo = settingsRepo,
             persistence = persistence,
             downloadStore = downloadStore,
             player = RecordingExoPlayer(emitPlaybackEvents),
@@ -1163,6 +1171,7 @@ class PlaybackEngineTest {
     private class TestHarness(
         val engine: PlaybackEngine,
         val servers: FakeServerRepository,
+        val settingsRepo: FakePlaybackSettingsRepository,
         val persistence: FakePersistenceRepository,
         val downloadStore: TrackingOfflineDownloadStore,
         val player: RecordingExoPlayer,
@@ -1559,8 +1568,12 @@ class PlaybackEngineTest {
     private class FakePlaybackSettingsRepository(initialSettings: PlaybackSettings) : PlaybackSettingsRepository {
         private val flow = MutableStateFlow(initialSettings)
         override val settings: Flow<PlaybackSettings> = flow.asStateFlow()
-        override suspend fun updateWifiProfile(profile: TranscodeProfile) = Unit
-        override suspend fun updateCellularProfile(profile: TranscodeProfile) = Unit
+        override suspend fun updateWifiProfile(profile: TranscodeProfile) {
+            flow.update { it.copy(wifiProfile = profile) }
+        }
+        override suspend fun updateCellularProfile(profile: TranscodeProfile) {
+            flow.update { it.copy(cellularProfile = profile) }
+        }
         override suspend fun updateReplayGainMode(mode: ReplayGainMode) = Unit
         override suspend fun updateReplayGainPreAmpDb(preAmpDb: Double) = Unit
         override suspend fun updateCrossfadeDurationSec(seconds: Int) = Unit
@@ -2265,6 +2278,129 @@ class PlaybackEngineTest {
             harness.engine.onAudioOutputStallFallback(lostBufferedMs = 1_500L, resumePositionMs = 0L)
             testScheduler.runCurrent()
             assertEquals(1, harness.player.seekHistory.size)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun streamingQualityCeiling_unblocksHiResAndRepreparesPluginTrackPreservingPosition() = runTest {
+        val pluginServerId = ServerId.forPlugin("demo-source")
+        val pluginServer = ServerConfig(
+            id = pluginServerId,
+            name = "Demo Plugin",
+            kind = ServerKind.PLUGIN,
+            primaryUrl = "https://plugin.local/demo-source",
+            username = "plugin",
+            authMode = AuthMode.OPEN_SUBSONIC_API_KEY,
+        )
+        val builtMediaItems = mutableListOf<Pair<String, AudioQualityTier?>>()
+        val invalidations = mutableListOf<Pair<ServerId?, String?>>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = pluginServer,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(
+                wifiProfile = TranscodeProfile.DataSaver,
+                streamingQualityCeiling = AudioQualityTier.HI_RES,
+            ),
+            onPluginQualityCeilingChanged = { sid, songId -> invalidations += sid to songId },
+            qualityAwareMediaItemFactory = { item, _, _, qualityTier ->
+                builtMediaItems += item.song.id to qualityTier
+                MediaItem.Builder().setMediaId(item.queueItemId).build()
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            val song1 = song(pluginServerId, "p1")
+            val song2 = song(pluginServerId, "p2")
+            harness.engine.playSongs(listOf(song1, song2))
+            testScheduler.runCurrent()
+
+            assertEquals(
+                listOf("p1" to AudioQualityTier.HI_RES, "p2" to AudioQualityTier.HI_RES),
+                builtMediaItems,
+            )
+            assertEquals(AudioQualityTier.HI_RES, harness.engine.uiState.value.streamingQualityCeiling)
+            val prepareCallsBeforeSwitch = harness.player.prepareCalls
+
+            // Advance playback position before switching ceiling from Signal Path / Settings.
+            harness.player.setPosition(42_500L)
+            builtMediaItems.clear()
+            invalidations.clear()
+
+            harness.engine.setStreamingQualityCeiling(AudioQualityTier.STANDARD)
+            testScheduler.runCurrent()
+
+            assertEquals(listOf(pluginServerId to "p1"), invalidations)
+            assertEquals(
+                listOf("p1" to AudioQualityTier.STANDARD, "p2" to AudioQualityTier.STANDARD),
+                builtMediaItems,
+            )
+            assertEquals(prepareCallsBeforeSwitch + 1, harness.player.prepareCalls)
+            assertEquals(42_500L, harness.player.lastStartPositionMs)
+            assertTrue(harness.player.playWhenReady)
+            assertEquals(AudioQualityTier.STANDARD, harness.engine.uiState.value.streamingQualityCeiling)
+
+            // Subsonic wifiProfile update must NOT reload active plugin playback.
+            val prepareCallsAfterPluginSwitch = harness.player.prepareCalls
+            harness.settingsRepo.updateWifiProfile(TranscodeProfile(AudioFormat.FLAC, 0))
+            testScheduler.runCurrent()
+            assertEquals(prepareCallsAfterPluginSwitch, harness.player.prepareCalls)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun subsonicActiveProfileChange_repreparesSubsonicTrackButPluginCeilingChangeDoesNot() = runTest {
+        val builtProfiles = mutableListOf<TranscodeProfile>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(
+                wifiProfile = TranscodeProfile.WiFiDefault,
+                cellularProfile = TranscodeProfile.DataSaver,
+                streamingQualityCeiling = AudioQualityTier.HI_RES,
+            ),
+            qualityAwareMediaItemFactory = { item, profile, _, qualityTier ->
+                assertNull(qualityTier)
+                builtProfiles += profile
+                MediaItem.Builder().setMediaId(item.queueItemId).build()
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            harness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            testScheduler.runCurrent()
+            harness.player.setPosition(30_000L)
+            val initialPrepares = harness.player.prepareCalls
+
+            // Changing plugin streamingQualityCeiling must not disturb Subsonic playback.
+            harness.engine.setStreamingQualityCeiling(AudioQualityTier.LOW)
+            testScheduler.runCurrent()
+            assertEquals(initialPrepares, harness.player.prepareCalls)
+            assertEquals(AudioQualityTier.LOW, harness.engine.uiState.value.streamingQualityCeiling)
+
+            // Changing inactive cellularProfile while unmetered must not disturb Wi-Fi playback.
+            harness.settingsRepo.updateCellularProfile(TranscodeProfile(AudioFormat.MP3, 192))
+            testScheduler.runCurrent()
+            assertEquals(initialPrepares, harness.player.prepareCalls)
+
+            // Changing active wifiProfile seamlessly reprepares Subsonic track preserving position.
+            builtProfiles.clear()
+            val newWifiProfile = TranscodeProfile(AudioFormat.OPUS, 160)
+            harness.settingsRepo.updateWifiProfile(newWifiProfile)
+            testScheduler.runCurrent()
+
+            assertEquals(initialPrepares + 1, harness.player.prepareCalls)
+            assertEquals(30_000L, harness.player.lastStartPositionMs)
+            assertEquals(listOf(newWifiProfile), builtProfiles)
         } finally {
             harness.close()
         }

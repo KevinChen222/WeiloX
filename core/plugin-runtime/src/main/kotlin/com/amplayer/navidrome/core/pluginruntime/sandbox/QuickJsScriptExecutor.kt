@@ -126,6 +126,7 @@ class QuickJsScriptExecutor(
 
                 val settledResultJson = AtomicReference<String?>(null)
                 val settledError = AtomicReference<String?>(null)
+                val settledErrorCode = AtomicReference<String?>(null)
                 val settled = AtomicBoolean(false)
 
                 bindHostPrimitives(
@@ -138,6 +139,7 @@ class QuickJsScriptExecutor(
                     activeRequestIds = activeRequestIds,
                     settledResultJson = settledResultJson,
                     settledError = settledError,
+                    settledErrorCode = settledErrorCode,
                     settled = settled,
                 )
 
@@ -167,7 +169,11 @@ class QuickJsScriptExecutor(
                     if (settled.get()) {
                         val err = settledError.get()
                         if (err != null) {
-                            PluginJsEvalResult(ok = false, errorMessage = err, errorCode = "JS_ERROR")
+                            PluginJsEvalResult(
+                                ok = false,
+                                errorMessage = err,
+                                errorCode = settledErrorCode.get() ?: "JS_ERROR",
+                            )
                         } else {
                             PluginJsEvalResult(ok = true, resultJson = settledResultJson.get() ?: "null")
                         }
@@ -237,6 +243,7 @@ class QuickJsScriptExecutor(
         activeRequestIds: MutableSet<String>,
         settledResultJson: AtomicReference<String?>,
         settledError: AtomicReference<String?>,
+        settledErrorCode: AtomicReference<String?>,
         settled: AtomicBoolean,
     ) {
         qjs.asyncFunction("__hostHttpRequest") { args ->
@@ -346,6 +353,7 @@ class QuickJsScriptExecutor(
         qjs.function("__hostRejectResult") { args ->
             if (settled.compareAndSet(false, true)) {
                 settledError.set(args.getOrNull(0)?.toString() ?: "Unknown JavaScript error")
+                settledErrorCode.set(args.getOrNull(1)?.toString()?.trim()?.takeIf { it.isNotEmpty() })
             }
             Unit
         }
@@ -397,7 +405,13 @@ class QuickJsScriptExecutor(
                         'search', 'getMediaSource', 'getLyric', 'getAlbumInfo', 'getMusicSheetInfo',
                         'getArtistWorks', 'getTopLists', 'getTopListDetail', 'getRecommendSheetTags',
                         'getRecommendSheetsByTag', 'importMusicSheet', 'importMusicItem',
-                        'getAuthStatus', 'logout'
+                        'getAuthStatus', 'logout',
+                        'getUserPlaylists', 'getUserLikedSongs', 'getUserLikedSongIds',
+                        'getUserSavedAlbums', 'getUserFollowedArtists', 'getUserRecentSongs',
+                        'getDailyRecommendSongs', 'getDailyRecommendPlaylists', 'getPersonalFm',
+                        'setSongLiked', 'checkCollectionSaved', 'setCollectionSaved',
+                        'createPlaylist', 'deletePlaylist', 'addSongsToPlaylist', 'removeSongsFromPlaylist',
+                        'getAvailableQualities'
                       ];
                       for (var i = 0; i < candidates.length; i++) {
                         if (typeof p[candidates[i]] === 'function') methods.push(candidates[i]);
@@ -499,7 +513,9 @@ class QuickJsScriptExecutor(
                     .then(function(res) {
                       __hostResolveResult(JSON.stringify(res === undefined ? null : res));
                     }, function(err) {
-                      __hostRejectResult(err && err.message ? String(err.message) : String(err));
+                      var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
+                      var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
+                      __hostRejectResult(msg, code);
                     });
                 })();
                 """.trimIndent()
@@ -527,7 +543,9 @@ class QuickJsScriptExecutor(
                     .then(function(res) {
                       __hostResolveResult(JSON.stringify(res === undefined ? null : res));
                     }, function(err) {
-                      __hostRejectResult(err && err.message ? String(err.message) : String(err));
+                      var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
+                      var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
+                      __hostRejectResult(msg, code);
                     });
                 })();
                 """.trimIndent()

@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.Flow
@@ -279,6 +280,9 @@ internal class DefaultPlaybackController(
 
     override fun setDsdOutputMode(mode: DsdOutputMode) =
         playbackEngine.setDsdOutputMode(mode)
+
+    override fun setStreamingQualityCeiling(tier: AudioQualityTier) =
+        playbackEngine.setStreamingQualityCeiling(tier)
 
     private fun ensureConnectedForPlayback() {
         if (controllerFuture == null) {

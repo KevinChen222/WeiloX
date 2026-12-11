@@ -85,10 +85,14 @@
     <string name="plugin_auth_qr_loading">正在生成二维码…</string>
     <string name="plugin_auth_qr_waiting">请使用对应客户端扫描上方二维码</string>
     <string name="plugin_auth_qr_scanned">已扫码，请在客户端确认登录</string>
+    <string name="plugin_auth_qr_scanned_as">已扫码（%1$s），请在客户端确认登录</string>
     <string name="plugin_auth_qr_expired">二维码已过期</string>
     <string name="plugin_auth_qr_authorized">登录成功</string>
     <string name="plugin_auth_qr_error">二维码登录失败</string>
     <string name="plugin_auth_qr_refresh">刷新二维码</string>
+    <string name="plugin_auth_qr_save">保存二维码</string>
+    <string name="plugin_auth_qr_saved_toast">二维码已保存到相册</string>
+    <string name="plugin_auth_qr_save_failed_toast">保存二维码失败，请重试</string>
     <string name="plugin_auth_qr_security_note">登录 Cookie 按插件独立加密存放，与其他音源完全隔离。</string>
 
     <!-- WebView Auth -->
@@ -115,6 +119,26 @@
     <string name="plugin_home_empty_title">开始探索</string>
     <string name="plugin_home_empty_body">下拉刷新加载推荐内容，或前往搜索页检索单曲、专辑、艺人及歌单。</string>
     <string name="plugin_home_retry">刷新</string>
+
+    <!-- Plugin Account Library & Daily Recommendations -->
+    <string name="plugin_daily_hero_eyebrow">官方日推</string>
+    <string name="plugin_daily_default_subtitle">根据你的音乐口味每日更新</string>
+    <string name="plugin_library_signin_title">登录账号以同步资料库</string>
+    <string name="plugin_library_signin_body">登录后即可同步自建歌单、收藏歌单、收藏专辑、关注艺人、喜欢单曲与官方每日推荐。</string>
+    <string name="plugin_library_signin_action">去登录</string>
+    <string name="plugin_library_saved_albums_title">收藏专辑</string>
+    <string name="plugin_playlists_liked_badge">喜欢</string>
+    <string name="plugin_playlists_section_created">自建歌单</string>
+    <string name="plugin_playlists_section_subscribed">收藏歌单</string>
+    <string name="plugin_playlist_action_subscribe">收藏歌单</string>
+    <string name="plugin_playlist_action_unsubscribe">取消收藏歌单</string>
+    <string name="plugin_playlist_action_delete">删除歌单</string>
+    <string name="plugin_playlist_delete_confirm_title">删除歌单？</string>
+    <string name="plugin_playlist_delete_confirm_body">将从账号中删除「%1$s」，此操作不可撤销。</string>
+    <string name="plugin_playlist_remove_song">从歌单移除</string>
+    <string name="plugin_library_empty_title">暂无内容</string>
+    <string name="plugin_library_empty_body">账号中收藏或创建的内容将自动同步显示在此处。</string>
+    <string name="plugin_library_loading">正在加载账号资料库…</string>
 
     <!-- Backup v5 -->
     <string name="settings_backup_menu_export_v5">导出完整备份（v5）</string>

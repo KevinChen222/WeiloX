@@ -94,9 +94,9 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 - **独立果冻弹性物理与交互细节**：**MiniPlayer 长按直开滑选快捷菜单**与单容器连续果冻形变、分体底栏双弹簧拖尾滑块与 4 态搜索无缝变形、卡片锚点原位齐边展开液态菜单、沉浸式专辑/艺人详情页与悬浮设置中心。
 
 ### 7. 隔离音源插件运行时（纯开源宿主，零内置第三方音源）
-- **系统级进程隔离与流控保护**：用户按需导入的社区脚本运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程中，内核剥离网络与文件权限，受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、按插件并发与 HTTP 429 `Retry-After` 退避及同曲单飞去重保护。
-- **兼容主流插件协议与原生体验**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、HTTP 403/410 自动刷新与逐字 YRC 歌词）、可选 LX Music v2.0+ 高音质解析增强器挂载，以及由原生 Mochi UI 渲染的三态登录（扫码 / 隔离 WebView / 加密参数表单）。
-- **零泄漏安全存储**：插件 Cookie 与变量按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。完整规范见 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
+- **系统级进程隔离与流控保护**：用户按需导入的社区脚本运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程中，内核剥离网络与文件权限，受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、按插件并发与 HTTP 429 `Retry-After` 退避、匿名请求 Cookie 隔离及同曲单飞去重保护。
+- **账号资料库同步、官方日推与信号路径音质上限**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、HTTP 403/410 自动刷新与逐字 YRC 歌词）、可选 LX Music v2.0+ 高音质增强器挂载与原生 Mochi 三态登录（匿名扫码与相册保存 / 隔离 WebView / 加密参数表单）；支持纯内存零 Room 污染的账号资料库同步（我喜欢的音乐 / 自建与收藏歌单 / 收藏专辑 / 关注艺人 / 最近播放）、主页首卡官方每日推荐、可选双向收藏与歌单编辑，并在正在播放页「信号路径」顶置**液态玻璃音质上限菜单**（`Hi-Res` / 无损 / 极高 / 标准 / 流畅，与设置页 1:1 双向同步并支持原位无缝切流）。
+- **零泄漏安全存储**：插件 Cookie（自动去重与父域收敛）与变量按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。完整规范见 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)。
 
 ### 8. 桌面小组件、四款图标切换与备份 v5
 - 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的本地备份与恢复（**v5**：兼容 v1–v4，插件仅导出无凭据元数据清单）。
@@ -112,8 +112,9 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 
 - **[WeiloX 音源插件开发指南（`docs/PLUGIN_DEVELOPMENT_GUIDE.md`）](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)**
   - **沙箱边界与安全约束**：`:source_sandbox` 隔离进程、QuickJS 看门狗/内存限制、宿主 OkHttp 代理与 Keystore AES-256-GCM 凭据隔离。
-  - **MusicFree 一级音源契约（`IPluginDefine`）**：元数据字段、检索、主页货架映射、流解析与 HTTP 403/410 自动刷新、逐字 YRC 歌词与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
-  - **MeiloX 风格三态认证协议**：`userVariables`、`webAuth`（隔离 WebView）、`qrAuth`（纯本地二维码绘制与五态轮询）、`getAuthStatus` / `logout`。
+  - **MusicFree 一级音源契约（`IPluginDefine`）**：元数据字段、检索、主页货架映射、`getMediaSource` 第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless` 及音频遥测）与 HTTP 403/410 自动刷新、逐字 YRC 歌词与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
+  - **账号资料库、官方日推与双向写入契约（可选）**：`getUserPlaylists`（喜欢 / 自建 / 收藏分组）、`getUserLikedSongs` / `getUserLikedSongIds`、`getUserSavedAlbums`、`getUserFollowedArtists`、`getUserRecentSongs`、`getDailyRecommendSongs`、`getDailyRecommendPlaylists`、`getPersonalFm`、可选收藏/歌单编辑钩子与标准结构化错误码 `PluginErrorCode`。
+  - **MeiloX 风格三态认证协议与 Cookie 卫生**：`userVariables`、`webAuth`（隔离 WebView）、`qrAuth`（纯本地 4 模块静区二维码与相册保存、前后台感知容错轮询）、匿名请求 `withCredentials: false` / 单一父域 `cookieDomains` 规范、`getAuthStatus` / `logout`。
   - **LX Music v2.0+ 增强器契约（`globalThis.lx`）**：支持的 `lx` API、挂载至主音源、音质自动向下兼容与无感回退。
   - **并发控制与防风控最佳实践**：宿主默认 3 并发闸门、同曲流/歌词单飞去重、HTTP 429 `Retry-After` 自动冷却与插件可选 `requestPolicy` 声明。
   - **完整沙箱 Shims 清单与最小可运行模板**：覆盖 `axios`、`crypto-js`（JCA）、`cheerio`（Jsoup）、`qs`、`he`、`dayjs`、`big-integer`、`Buffer`、`URL` 等内置模块与排查清单。

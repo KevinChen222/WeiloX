@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenResult
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
@@ -69,6 +70,7 @@ internal class PlaybackIoCoordinator(
         data class UpdatePerDeviceProfilesEnabled(val enabled: Boolean) : SettingsCommand
         data class UpdatePerDeviceProfile(val profile: PerDeviceAudioProfile) : SettingsCommand
         data class UpdateDsdOutputMode(val mode: DsdOutputMode) : SettingsCommand
+        data class UpdateStreamingQualityCeiling(val tier: AudioQualityTier) : SettingsCommand
         data class ApplyTransform(val label: String, val transform: (PlaybackSettings) -> PlaybackSettings) : SettingsCommand
     }
 
@@ -119,6 +121,7 @@ internal class PlaybackIoCoordinator(
                 is SettingsCommand.UpdatePerDeviceProfilesEnabled -> "updatePerDeviceProfilesEnabled(${cmd.enabled})"
                 is SettingsCommand.UpdatePerDeviceProfile -> "updatePerDeviceProfile(${cmd.profile.category})"
                 is SettingsCommand.UpdateDsdOutputMode -> "updateDsdOutputMode(${cmd.mode})"
+                is SettingsCommand.UpdateStreamingQualityCeiling -> "updateStreamingQualityCeiling(${cmd.tier})"
                 is SettingsCommand.ApplyTransform -> cmd.label
             }
         },
@@ -141,6 +144,8 @@ internal class PlaybackIoCoordinator(
                     settingsRepository.updatePerDeviceProfilesEnabled(cmd.enabled)
                 is SettingsCommand.UpdatePerDeviceProfile -> settingsRepository.updatePerDeviceProfile(cmd.profile)
                 is SettingsCommand.UpdateDsdOutputMode -> settingsRepository.updateDsdOutputMode(cmd.mode)
+                is SettingsCommand.UpdateStreamingQualityCeiling ->
+                    settingsRepository.updateStreamingQualityCeiling(cmd.tier)
                 is SettingsCommand.ApplyTransform -> settingsRepository.updateSettings(cmd.transform)
             }
         },
@@ -274,6 +279,10 @@ internal class PlaybackIoCoordinator(
 
     fun setDsdOutputMode(mode: DsdOutputMode) {
         settingsLane.enqueue(SettingsCommand.UpdateDsdOutputMode(mode))
+    }
+
+    fun setStreamingQualityCeiling(tier: AudioQualityTier) {
+        settingsLane.enqueue(SettingsCommand.UpdateStreamingQualityCeiling(tier))
     }
 
     fun applySettingsTransform(label: String, transform: (PlaybackSettings) -> PlaybackSettings) {
