@@ -1,21 +1,26 @@
 /**
- * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.32)
+ * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.35)
  *
- * Clean-room type definitions matching WeiloX `:core:source` and `:core:plugin-runtime` v2.0.32
- * (`isolatedProcess` QuickJS ES2020+ sandbox).
+ * Clean-room type definitions matching WeiloX `:core:source` and `:core:plugin-runtime` v2.0.35
+ * (`isolatedProcess` QuickJS ES2020+ sandbox, supporting both multi-file `.zip`/`.wlxplugin`
+ * modular plugin packages with `plugin.json` + relative `require('./...')` and classic single-file `.js` scripts).
  *
  * Zero-build IDE autocomplete in plain JavaScript plugins:
  * ```js
- * /** @type {import('./weilox-plugin').WeiloXPlugin} *\/
+ * /** @type {import('../weilox-plugin').WeiloXPlugin} *\/
  * module.exports = {
- *   platform: "Example Music",
- *   minHostVersion: "2.0.32",
- *   // ...
+ *   // In a `.zip` package, static metadata (`name`, `minHostVersion`, `networkPolicy`, ...) lives in `plugin.json`.
+ *   // In a single-file `.js` plugin, declare `platform`, `minHostVersion`, etc. directly on `module.exports`.
+ *   ...require("./catalog"),
+ *   ...require("./playback"),
  * };
  * ```
  *
- * Verify any plugin script locally inside WeiloX's real JVM QuickJS sandbox:
- *   ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=path/to/your-plugin.js
+ * Verify any plugin script, `.zip`/`.wlxplugin` archive, or unpacked package folder locally:
+ *   ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
+ *
+ * Pack a modular plugin folder into a distributable `.zip`:
+ *   ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip
  */
 
 // ============================================================================
@@ -488,9 +493,42 @@ export interface LyricResult {
 // 5. Primary MusicFree + WeiloX Plugin Definition (`module.exports`)
 // ============================================================================
 
+/**
+ * Declarative `plugin.json` manifest for WeiloX v2.0.35+ multi-file `.zip` / `.wlxplugin` packages.
+ * See `plugin.manifest.schema.json` for Draft-07 JSON Schema validation and IDE autocomplete.
+ */
+export interface WeiloXPluginManifest {
+  $schema?: string;
+  schemaVersion?: 1;
+  /** Optional explicit plugin id (`^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$`, no `..`). Omit to match single-file `platform` slug for zero-loss in-place upgrades. */
+  id?: string;
+  name: string;
+  version?: string;
+  author?: string;
+  description?: string;
+  kind?: "primary" | "lx_enhancer";
+  /** Relative POSIX path to CommonJS entry module (default `"index.js"`, e.g. `"src/index.js"`). */
+  main?: string;
+  /** Relative POSIX path to PNG/WebP/JPEG icon (`<= 128 KiB`, SVG/XML rejected). */
+  icon?: string;
+  minHostVersion?: string;
+  minAppVersion?: string;
+  srcUrl?: string;
+  cacheControl?: UrlCachePolicy | "cache" | "no-cache";
+  audioByteCachePolicy?: AudioByteCachePolicy;
+  supportedSearchType?: PluginSearchType[];
+  primaryKey?: string[];
+  networkPolicy?: PluginNetworkPolicy;
+  requestPolicy?: PluginRequestPolicy;
+  requestHeaders?: PluginRequestHeaderRule[];
+  userVariables?: PluginUserVariableSpec[];
+  webAuth?: PluginWebAuthSpec;
+  qrAuth?: Pick<PluginQrAuthSpec, "pollIntervalMs" | "hint">;
+}
+
 export interface WeiloXPlugin {
-  /** Required display name; deterministically derives `pluginId` (`mf_<slug|hash>`) and `plugin:<id>`. */
-  platform: string;
+  /** Required display name for single-file `.js` scripts; optional in `.zip` packages when declared via `plugin.json` `name`. */
+  platform?: string;
   author?: string;
   version?: string;
   appVersion?: string;
@@ -918,12 +956,8 @@ export interface WeiloXBuffer extends Uint8Array {
   readUInt32LE(offset?: number): number;
   readInt32BE(offset?: number): number;
   readInt32LE(offset?: number): number;
-  writeUInt16BE(value: number, offset?: number): number;
-  writeUInt16LE(value: number, offset?: number): number;
   writeUInt32BE(value: number, offset?: number): number;
   writeUInt32LE(value: number, offset?: number): number;
-  writeInt32BE(value: number, offset?: number): number;
-  writeInt32LE(value: number, offset?: number): number;
 }
 
 export interface WeiloXAxiosConfig {
@@ -974,6 +1008,10 @@ export interface WeiloXAxiosInstance {
 declare global {
   const env: WeiloXEnv;
   const lx: LxGlobal;
+  /** Current module's POSIX path inside a multi-file `.zip` package (e.g. `"src/catalog.js"`). */
+  const __filename: string;
+  /** Current module's POSIX directory inside a multi-file `.zip` package (e.g. `"src"`). */
+  const __dirname: string;
 
   function fetch(
     input: string | URL | { url: string; [key: string]: unknown },
@@ -1033,4 +1071,6 @@ declare global {
       | "buffer"
       | "url"
   ): any;
+  /** Relative CommonJS module import inside multi-file `.zip` packages (`.js`, `.cjs`, `.json`, `/index.js`). */
+  function require(relativePath: `./${string}` | `../${string}`): any;
 }

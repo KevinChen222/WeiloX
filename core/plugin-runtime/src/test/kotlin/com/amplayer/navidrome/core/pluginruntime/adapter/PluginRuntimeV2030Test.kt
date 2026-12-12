@@ -524,9 +524,9 @@ class PluginRuntimeV2030Test {
                 assertEquals("persisted_secret_999", freshCookieRegistry.cookieJarFor(installed.pluginId).snapshotCookieMap()["SESSION_ID"])
                 assertEquals("persisted_secret_999", freshVarsStore.getVariables(installed.pluginId)["SESSION_ID"])
 
-                // Persisted registry.json is now upgraded to version 4.
+                // Persisted registry.json is now upgraded to version 5.
                 val persistedJson = fileStore.readPlainText("registry.json").orEmpty()
-                assertTrue("Expected registry.json bumped to version 4, got $persistedJson", persistedJson.contains("\"version\":4"))
+                assertTrue("Expected registry.json bumped to version 5, got $persistedJson", persistedJson.contains("\"version\":5"))
             } finally {
                 freshEngine.close()
             }

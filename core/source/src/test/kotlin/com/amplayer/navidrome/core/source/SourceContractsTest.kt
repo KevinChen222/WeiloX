@@ -1029,4 +1029,64 @@ class SourceContractsTest {
         assertTrue(registry.getPlaylistSongs(missingServerId, playlist, page = 1).isFailure)
         assertTrue(registry.getAlbumSongs(missingServerId, album, page = 1).isFailure)
     }
+
+    @Test
+    fun v2035MultiFilePluginPackageContractsAndDefaults() {
+        val serverId = ServerId.forPlugin("v2035-zip-demo")
+
+        // InstalledPlugin defaults cleanly to SINGLE_JS with 1 file and null iconFilePath.
+        val legacyInstalled = InstalledPlugin(
+            pluginId = "v2035-zip-demo",
+            serverId = serverId,
+            name = "Legacy Script",
+        )
+        assertEquals(PluginPackageFormat.SINGLE_JS, legacyInstalled.packageFormat)
+        assertFalse(legacyInstalled.isZipPackage)
+        assertNull(legacyInstalled.iconFilePath)
+        assertEquals(1, legacyInstalled.packageFileCount)
+
+        val zipInstalled = InstalledPlugin(
+            pluginId = "v2035-zip-demo",
+            serverId = serverId,
+            name = "Modular Pkg",
+            packageFormat = PluginPackageFormat.ZIP_PACKAGE,
+            iconFilePath = "/tmp/weilox_plugins/packages/v2035-zip-demo/icon.png",
+            packageFileCount = 8,
+        )
+        assertEquals(PluginPackageFormat.ZIP_PACKAGE, zipInstalled.packageFormat)
+        assertTrue(zipInstalled.isZipPackage)
+        assertEquals("/tmp/weilox_plugins/packages/v2035-zip-demo/icon.png", zipInstalled.iconFilePath)
+        assertEquals(8, zipInstalled.packageFileCount)
+
+        // PluginPreviewInfo defaults cleanly and preserves value equality with Base64 strings.
+        val zipPreviewA = PluginPreviewInfo(
+            pluginId = "v2035-zip-demo",
+            name = "Modular Pkg",
+            sourceCode = "module.exports = {};",
+            sha256Digest = "abc123",
+            packageFormat = PluginPackageFormat.ZIP_PACKAGE,
+            iconBase64 = "iVBORw0KGgo=",
+            packageFileCount = 8,
+            packageBytesBase64 = "UEsDBAo=",
+        )
+        val zipPreviewB = zipPreviewA.copy()
+        assertEquals(zipPreviewA, zipPreviewB)
+        assertEquals(zipPreviewA.hashCode(), zipPreviewB.hashCode())
+        assertTrue(zipPreviewA.isZipPackage)
+
+        // PluginBackupEntry localPackageBase64 defaults to null and serializes/deserializes cleanly.
+        val legacyBackupJson = """{"pluginId":"mf_demo","name":"Demo"}"""
+        val decodedLegacy = Json.decodeFromString<PluginBackupEntry>(legacyBackupJson)
+        assertNull(decodedLegacy.localScriptSource)
+        assertNull(decodedLegacy.localPackageBase64)
+
+        val zipBackup = PluginBackupEntry(
+            pluginId = "v2035-zip-demo",
+            name = "Modular Pkg",
+            version = "1.0.0",
+            localPackageBase64 = "UEsDBAo=",
+        )
+        val encodedZipBackup = Json.encodeToString(zipBackup)
+        assertEquals(zipBackup, Json.decodeFromString<PluginBackupEntry>(encodedZipBackup))
+    }
 }

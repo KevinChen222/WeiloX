@@ -61,6 +61,12 @@ data class PluginJsEvalRequest(
     val lxInfoJson: String? = null,
     /** JSON-encoded `lx.currentScriptInfo` metadata object. */
     val lxScriptInfoJson: String? = null,
+    /** Normalized POSIX relative path of the entry module for multi-file packages (e.g. `src/index.js`). */
+    val entryModulePath: String? = null,
+    /** Normalized POSIX relative path -> UTF-8 source/JSON content map for multi-file packages. */
+    val packageModules: Map<String, String> = emptyMap(),
+    /** Optional JSON-encoded locale catalog (`{"zh-CN":{...},"en":{...}}`) merged from `locales/<lang>.json`. */
+    val packageLocalesJson: String? = null,
     val limits: PluginWatchdogLimits = PluginWatchdogLimits(),
 )
 

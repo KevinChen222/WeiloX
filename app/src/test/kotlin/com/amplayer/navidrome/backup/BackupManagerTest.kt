@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.local.LocalScannerConfig
 import java.io.ByteArrayInputStream
+import java.util.Base64
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
@@ -1021,6 +1022,55 @@ class BackupManagerTest {
             includePlugins = false,
         )
         assertTrue(none.isEmpty())
+    }
+
+    @Test
+    fun v5LocalZipPackageBase64RoundTripsValidatesSizeAndRejectsInvalidBase64() {
+        val zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03)
+        val zipBase64 = Base64.getEncoder().encodeToString(zipBytes)
+        val payload = AmPlayerBackupPayload(
+            schemaVersion = AmPlayerBackupPayload.CURRENT_SCHEMA_VERSION,
+            exportedAtEpochMs = 1_735_200_000_000L,
+            includedSections = setOf(BackupSectionSelection.SECTION_PLUGINS),
+            plugins = listOf(
+                PluginBackupEntry(
+                    pluginId = "modular-demo",
+                    name = "Modular Demo",
+                    srcUrl = null,
+                    version = "3.0.0",
+                    enabled = true,
+                    kind = PluginKind.PRIMARY,
+                    localPackageBase64 = zipBase64,
+                ),
+            ),
+        )
+
+        val encoded = BackupManager.encode(payload)
+        assertFalse(encoded.contains("cookie", ignoreCase = true))
+        assertFalse(encoded.contains("userVariables", ignoreCase = true))
+
+        val decoded = BackupManager.decode(encoded).getOrThrow()
+        val plan = BackupManager.prepareRestorePlan(decoded)
+        assertEquals(zipBase64, plan.plugins.single().localPackageBase64)
+        assertNull(plan.plugins.single().localScriptSource)
+
+        val availability = decoded.computeRestoreAvailability()
+        assertTrue(availability.availableSelection.plugins)
+        assertEquals(1, availability.pluginCount)
+        assertEquals(1, availability.embeddedLocalScriptCount)
+
+        // Malformed Base64 must fail validation
+        val badBase64Payload = payload.copy(
+            plugins = listOf(payload.plugins.single().copy(localPackageBase64 = "!!!not-base64!!!")),
+        )
+        assertTrue(BackupManager.decode(BackupManager.encode(badBase64Payload)).isFailure)
+
+        // Oversized (> 2 MiB) localPackageBase64 must fail validation
+        val oversizedBase64 = Base64.getEncoder().encodeToString(ByteArray(BackupManager.MAX_PLUGIN_PACKAGE_BYTES + 4))
+        val oversizedPayload = payload.copy(
+            plugins = listOf(payload.plugins.single().copy(localPackageBase64 = oversizedBase64)),
+        )
+        assertTrue(BackupManager.decode(BackupManager.encode(oversizedPayload)).isFailure)
     }
 
     private class TestServerRepository(private val entries: List<ServerBackupEntry> = emptyList()) : ServerRepository {

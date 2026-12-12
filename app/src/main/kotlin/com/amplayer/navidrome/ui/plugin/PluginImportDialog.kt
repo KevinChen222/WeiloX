@@ -39,6 +39,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
@@ -49,6 +50,9 @@ import ui.feice.mochi.basic.Text
 import ui.feice.mochi.theme.MochiTheme
 
 internal val PLUGIN_SCRIPT_MIME_TYPES: Array<String> = arrayOf(
+    "application/zip",
+    "application/x-zip-compressed",
+    "application/octet-stream",
     "application/javascript",
     "text/javascript",
     "application/x-javascript",
@@ -76,7 +80,7 @@ internal fun PluginUrlImportDialog(
         if (!trimmed.startsWith("https://", ignoreCase = true) &&
             !trimmed.startsWith("http://", ignoreCase = true)
         ) {
-            localError = "请输入有效的 http(s):// 脚本链接"
+            localError = "请输入有效的 http(s):// 插件链接"
         } else {
             localError = null
             onFetchPreview(trimmed)
@@ -215,6 +219,17 @@ internal fun PluginImportConfirmDialog(
         formatPluginRequestPolicySummary(shown.requestPolicy)
     }
 
+    val packageFormatSummary = formatPluginPackageFormatSummary(
+        packageFormat = shown.packageFormat,
+        packageFileCount = shown.packageFileCount,
+        zipPackageLabel = if (shown.packageFileCount <= 1) {
+            stringResource(R.string.plugin_format_zip_package_single)
+        } else {
+            stringResource(R.string.plugin_format_zip_package, shown.packageFileCount)
+        },
+        singleJsLabel = stringResource(R.string.plugin_format_single_js),
+    )
+
     val isHostCompatible = remember(shown.minHostVersion, currentHostVersion) {
         PluginHostVersionComparator.isHostCompatible(
             minHostVersion = shown.minHostVersion,
@@ -239,11 +254,12 @@ internal fun PluginImportConfirmDialog(
         onDismissRequest = { if (!isConfirming) onDismiss() },
         title = dialogTitle,
         icon = {
-            WeiloMochiIcon(
-                spec = if (hasPermissionExpansion) WeiloMochiIcons.Warning else WeiloMochiIcons.ExtensionPuzzle,
-                selected = true,
-                tint = colors.brandPrimary,
-                size = 28.dp,
+            PluginIconBadge(
+                iconBase64 = shown.iconBase64,
+                size = 44.dp,
+                isEnhancer = shown.kind == PluginKind.LX_ENHANCER,
+                hasPermissionWarning = hasPermissionExpansion,
+                modifier = Modifier.testTag("plugin_import_confirm_icon"),
             )
         },
         dismissOnOutsideTap = !isConfirming,
@@ -332,6 +348,11 @@ internal fun PluginImportConfirmDialog(
                                         R.string.plugin_import_meta_kind_primary
                                     },
                                 ),
+                            )
+                            PreviewMetaRow(
+                                label = stringResource(R.string.plugin_import_meta_format),
+                                value = packageFormatSummary,
+                                modifier = Modifier.testTag("plugin_import_meta_format_row"),
                             )
                             PreviewMetaRow(
                                 label = stringResource(R.string.plugin_import_meta_author),
@@ -473,14 +494,28 @@ internal fun formatPluginRequestPolicySummary(policy: PluginRequestPolicy): Stri
     return parts.joinToString(" · ")
 }
 
+/**
+ * Formats a concise localized summary distinguishing modular `.zip` packages from single `.js` scripts.
+ */
+internal fun formatPluginPackageFormatSummary(
+    packageFormat: PluginPackageFormat,
+    packageFileCount: Int,
+    zipPackageLabel: String = "模块化插件包 · ${packageFileCount.coerceAtLeast(1)} 个文件",
+    singleJsLabel: String = "单文件脚本",
+): String = when (packageFormat) {
+    PluginPackageFormat.ZIP_PACKAGE -> zipPackageLabel
+    PluginPackageFormat.SINGLE_JS -> singleJsLabel
+}
+
 @Composable
 private fun PreviewMetaRow(
     label: String,
     value: String,
+    modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.Top,
     ) {

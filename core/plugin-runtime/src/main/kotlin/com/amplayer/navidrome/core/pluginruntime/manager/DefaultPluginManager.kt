@@ -13,6 +13,10 @@ import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
+import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginPackageManifest
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginZipExtractor
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
@@ -37,6 +41,7 @@ import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
@@ -70,6 +75,9 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamUrlResolver
+import java.net.URI
+import java.util.Base64
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.collections.immutable.ImmutableList
@@ -94,6 +102,8 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 
 @Serializable
 private data class PersistedUserVarDto(
@@ -176,6 +186,16 @@ private data class PersistedLxInfoDto(
 )
 
 @Serializable
+private data class PersistedPackageIndexDto(
+    val entryModulePath: String,
+    val modulePaths: List<String> = emptyList(),
+    val localeLangs: List<String> = emptyList(),
+    val iconFileName: String? = null,
+    val iconRelativePath: String? = null,
+    val fileCount: Int = 1,
+)
+
+@Serializable
 private data class PersistedPluginRecordDto(
     val pluginId: String,
     val name: String,
@@ -202,6 +222,11 @@ private data class PersistedPluginRecordDto(
     val lxInfo: PersistedLxInfoDto? = null,
     val installedAtEpochMs: Long = 0L,
     val updatedAtEpochMs: Long = 0L,
+    val packageFormat: PluginPackageFormat = PluginPackageFormat.SINGLE_JS,
+    val entryModulePath: String? = null,
+    val iconFileName: String? = null,
+    val packageFileCount: Int = 1,
+    val contentSha256: String? = null,
 )
 
 private data class PluginUpdateHttpMeta(
@@ -267,6 +292,10 @@ class DefaultPluginManager(
     private val updateHttpMetaById = ConcurrentHashMap<String, PluginUpdateHttpMeta>()
     private val pendingUpdateMetaBySha = ConcurrentHashMap<String, PluginUpdateHttpMeta>()
     private val codeById = ConcurrentHashMap<String, String>()
+    private val codeBundleById = ConcurrentHashMap<String, PluginCodeBundle>()
+    private val contentSha256ById = ConcurrentHashMap<String, String>()
+    private val iconFileNameById = ConcurrentHashMap<String, String>()
+    private val packageIndexById = ConcurrentHashMap<String, PersistedPackageIndexDto>()
     private val sourcesByServerId = ConcurrentHashMap<ServerId, MusicSource>()
     private val streamCache = ConcurrentHashMap<StreamCacheKey, ResolvedStreamMedia>()
     private val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -308,6 +337,35 @@ class DefaultPluginManager(
         )
     }
 
+    override suspend fun previewPluginFromBytes(
+        bytes: ByteArray,
+        fileName: String?,
+        srcUrl: String?,
+    ): Result<PluginPreviewInfo> = runCatching {
+        require(bytes.isNotEmpty()) { "Plugin file is empty" }
+        val lowerName = fileName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val treatAsZip = PluginZipExtractor.isZipBytes(bytes) ||
+            lowerName.endsWith(".zip") ||
+            lowerName.endsWith(".wlxplugin")
+        if (treatAsZip) {
+            val extracted = PluginZipExtractor.extractFromZipBytes(bytes)
+            val existingIds = mutationMutex.withLock { recordsById.keys.toSet() }
+            musicFreeAdapter.inspectPackage(
+                pkg = extracted,
+                srcUrl = srcUrl,
+                existingPluginIds = existingIds,
+            )
+        } else {
+            require(bytes.none { it == 0.toByte() }) {
+                "Unsupported binary file; import a .zip/.wlxplugin package or a UTF-8 .js script"
+            }
+            previewPluginFromSource(
+                sourceCode = bytes.toString(Charsets.UTF_8),
+                srcUrl = srcUrl,
+            ).getOrThrow()
+        }
+    }
+
     override suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> = runCatching {
         val (preview, meta) = fetchRemotePreviewWithMeta(url)
         if (meta.etag != null || meta.lastModified != null) {
@@ -329,16 +387,21 @@ class DefaultPluginManager(
                 requestId = "install_${clockMs()}",
                 method = "GET",
                 url = trimmedUrl,
-                responseType = "text",
+                responseType = "arraybuffer",
                 timeoutMs = 12_000L,
             ),
         )
         if (response.error != null || response.status !in 200..299) {
-            error("Failed to download plugin script (HTTP ${response.status}): ${response.error ?: response.statusText}")
+            error("Failed to download plugin (HTTP ${response.status}): ${response.error ?: response.statusText}")
         }
-        val body = response.bodyText?.takeIf { it.isNotBlank() }
-            ?: error("Downloaded plugin script is empty")
-        val preview = previewPluginFromSource(body, srcUrl = trimmedUrl).getOrThrow()
+        val rawBytes = decodeResponseBytes(response)
+            ?.takeIf { it.isNotEmpty() }
+            ?: error("Downloaded plugin payload is empty")
+        val preview = previewPluginFromBytes(
+            bytes = rawBytes,
+            fileName = extractFileNameFromUrl(trimmedUrl),
+            srcUrl = trimmedUrl,
+        ).getOrThrow()
         val meta = PluginUpdateHttpMeta(
             etag = response.headers["etag"]?.trim()?.takeIf { it.isNotEmpty() },
             lastModified = response.headers["last-modified"]?.trim()?.takeIf { it.isNotEmpty() },
@@ -366,6 +429,50 @@ class DefaultPluginManager(
             if (pendingMeta != null) {
                 updateHttpMetaById[preview.pluginId] = pendingMeta
             }
+
+            val iconFileName: String?
+            val iconFilePath: String?
+            val effectiveFileCount: Int
+            val codeBundle: PluginCodeBundle
+
+            if (preview.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
+                val rawZipB64 = preview.packageBytesBase64?.takeIf { it.isNotBlank() }
+                    ?: error("Missing modular package archive bytes in preview")
+                val rawZipBytes = Base64.getDecoder().decode(rawZipB64)
+                val extracted = PluginZipExtractor.extractFromZipBytes(rawZipBytes)
+                val persisted = persistExtractedPackageLocked(preview.pluginId, extracted)
+                // Clean obsolete single-file script on in-place upgrade (secrets/ cookies/ storage untouched!).
+                fileStore.deletePlainFile(scriptRelativePath(preview.pluginId))
+
+                iconFileName = persisted.iconFileName
+                iconFilePath = persisted.iconFileName?.let { fname ->
+                    fileStore.resolvePlainFile(packageFileRelativePath(preview.pluginId, fname)).absolutePath
+                }
+                effectiveFileCount = extracted.fileCount
+                codeBundle = PluginCodeBundle(
+                    entryCode = extracted.modules.getValue(extracted.entryModulePath),
+                    entryModulePath = extracted.entryModulePath,
+                    packageModules = extracted.modules,
+                    packageLocalesJson = MusicFreePluginAdapter.encodeLocalesJson(extracted.locales),
+                )
+                packageIndexById[preview.pluginId] = persisted
+                if (iconFileName != null) {
+                    iconFileNameById[preview.pluginId] = iconFileName
+                } else {
+                    iconFileNameById.remove(preview.pluginId)
+                }
+            } else {
+                fileStore.deletePlainDirectory(packageDirRelativePath(preview.pluginId))
+                packageIndexById.remove(preview.pluginId)
+                iconFileNameById.remove(preview.pluginId)
+                fileStore.writePlainText(scriptRelativePath(preview.pluginId), preview.sourceCode)
+
+                iconFileName = null
+                iconFilePath = null
+                effectiveFileCount = 1
+                codeBundle = PluginCodeBundle(entryCode = preview.sourceCode)
+            }
+
             val installed = InstalledPlugin(
                 pluginId = preview.pluginId,
                 serverId = ServerId.forPlugin(preview.pluginId),
@@ -392,10 +499,14 @@ class DefaultPluginManager(
                 lxEnhancerInfo = preview.lxEnhancerInfo,
                 installedAtEpochMs = existing?.installedAtEpochMs ?: now,
                 updatedAtEpochMs = now,
+                packageFormat = preview.packageFormat,
+                iconFilePath = iconFilePath,
+                packageFileCount = effectiveFileCount,
             )
 
-            fileStore.writePlainText(scriptRelativePath(installed.pluginId), preview.sourceCode)
-            codeById[installed.pluginId] = preview.sourceCode
+            codeById[installed.pluginId] = codeBundle.entryCode
+            codeBundleById[installed.pluginId] = codeBundle
+            contentSha256ById[installed.pluginId] = preview.sha256Digest
             recordsById[installed.pluginId] = installed
             httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
             httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
@@ -422,14 +533,15 @@ class DefaultPluginManager(
     }
 
     override suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> = runCatching {
-        val (current, currentCode) = mutationMutex.withLock {
+        val (current, currentDigest) = mutationMutex.withLock {
             val rec = recordsById[pluginId] ?: error("Plugin '$pluginId' is not installed")
-            rec to codeById[pluginId].orEmpty()
+            val digest = contentSha256ById[pluginId]
+                ?: MusicFreePluginAdapter.sha256Hex(codeById[pluginId].orEmpty().trim())
+            rec to digest
         }
         val srcUrl = current.srcUrl?.takeIf { it.isNotBlank() }
             ?: error("Plugin '${current.name}' has no update URL")
         val (preview, remoteMeta) = fetchRemotePreviewWithMeta(srcUrl)
-        val currentDigest = MusicFreePluginAdapter.sha256Hex(currentCode.trim())
         val now = clockMs()
 
         if (preview.sha256Digest == currentDigest) {
@@ -579,7 +691,7 @@ class DefaultPluginManager(
                     method = "GET",
                     url = srcUrl,
                     headers = condHeaders,
-                    responseType = "text",
+                    responseType = "arraybuffer",
                     timeoutMs = 10_000L,
                     sendCookies = false,
                     saveResponseCookies = false,
@@ -602,7 +714,12 @@ class DefaultPluginManager(
                 )
                 continue
             }
-            if (getResp.error != null || getResp.status !in 200..299 || getResp.bodyText.isNullOrBlank()) {
+            val rawBytes = if (getResp.error == null && getResp.status in 200..299) {
+                decodeResponseBytes(getResp)?.takeIf { it.isNotEmpty() }
+            } else {
+                null
+            }
+            if (rawBytes == null) {
                 results.add(
                     PluginUpdateAvailability(
                         pluginId = plugin.pluginId,
@@ -614,10 +731,14 @@ class DefaultPluginManager(
                 continue
             }
 
-            val body = getResp.bodyText
-            val currentCode = codeById[plugin.pluginId].orEmpty()
-            val newSha = MusicFreePluginAdapter.sha256Hex(body.trim())
-            val oldSha = MusicFreePluginAdapter.sha256Hex(currentCode.trim())
+            val isZipRemote = PluginZipExtractor.isZipBytes(rawBytes)
+            val newSha = if (isZipRemote) {
+                MusicFreePluginAdapter.sha256BytesHex(rawBytes)
+            } else {
+                MusicFreePluginAdapter.sha256Hex(rawBytes.toString(Charsets.UTF_8).trim())
+            }
+            val oldSha = contentSha256ById[plugin.pluginId]
+                ?: MusicFreePluginAdapter.sha256Hex(codeById[plugin.pluginId].orEmpty().trim())
             val respMeta = PluginUpdateHttpMeta(
                 etag = getResp.headers["etag"]?.trim()?.takeIf { it.isNotEmpty() },
                 lastModified = getResp.headers["last-modified"]?.trim()?.takeIf { it.isNotEmpty() },
@@ -631,11 +752,20 @@ class DefaultPluginManager(
                 availableVersion = null
             } else {
                 val inspected = runCatching {
-                    musicFreeAdapter.inspectScript(
-                        sourceCode = body,
-                        srcUrl = srcUrl,
-                        enforceMinHostVersion = false,
-                    )
+                    if (isZipRemote) {
+                        val extracted = PluginZipExtractor.extractFromZipBytes(rawBytes)
+                        musicFreeAdapter.inspectPackage(
+                            pkg = extracted,
+                            srcUrl = srcUrl,
+                            enforceMinHostVersion = false,
+                        )
+                    } else {
+                        musicFreeAdapter.inspectScript(
+                            sourceCode = rawBytes.toString(Charsets.UTF_8),
+                            srcUrl = srcUrl,
+                            enforceMinHostVersion = false,
+                        )
+                    }
                 }.getOrNull()
                 val candidateVersion = inspected?.version?.trim()?.takeIf { it.isNotEmpty() }
                 availableVersion = when {
@@ -707,8 +837,13 @@ class DefaultPluginManager(
             invalidateStreamsForServer(removed.serverId)
             cancelFlightsForServer(removed.serverId)
             codeById.remove(pluginId)
+            codeBundleById.remove(pluginId)
+            contentSha256ById.remove(pluginId)
+            iconFileNameById.remove(pluginId)
+            packageIndexById.remove(pluginId)
             updateHttpMetaById.remove(pluginId)
             fileStore.deletePlainFile(scriptRelativePath(pluginId))
+            fileStore.deletePlainDirectory(packageDirRelativePath(pluginId))
             authCoordinator.clearAllAuthData(pluginId)
             encryptedStorage?.clear(pluginId)
             fileStore.deletePluginDirectory(pluginId)
@@ -763,22 +898,34 @@ class DefaultPluginManager(
         pluginId: String,
         values: Map<String, String>,
     ): Result<PluginAuthState> = runCatching {
-        val (plugin, code) = requirePluginAndCode(pluginId)
-        val state = authCoordinator.saveUserVariables(pluginId, code, plugin.authSpec, values)
+        val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val state = authCoordinator.saveUserVariables(
+            pluginId = pluginId,
+            scriptCode = bundle.entryCode,
+            authSpec = plugin.authSpec,
+            values = values,
+            codeBundle = bundle,
+        )
         invalidateStreamsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
 
     override suspend fun startQrLogin(pluginId: String): Result<PluginQrSession> = runCatching {
-        val (plugin, code) = requirePluginAndCode(pluginId)
+        val (plugin, bundle) = requirePluginAndBundle(pluginId)
         require(plugin.authSpec.hasQrAuth) { "Plugin '${plugin.name}' does not support QR login" }
-        authCoordinator.startQrLogin(pluginId, code)
+        authCoordinator.startQrLogin(pluginId, bundle.entryCode, codeBundle = bundle)
     }
 
     override suspend fun pollQrLogin(pluginId: String, key: String): Result<PluginQrPollResult> = runCatching {
-        val (plugin, code) = requirePluginAndCode(pluginId)
-        val (pollResult, updatedState) = authCoordinator.pollQrLogin(pluginId, code, plugin.authSpec, key)
+        val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val (pollResult, updatedState) = authCoordinator.pollQrLogin(
+            pluginId = pluginId,
+            scriptCode = bundle.entryCode,
+            authSpec = plugin.authSpec,
+            key = key,
+            codeBundle = bundle,
+        )
         if (updatedState != null) {
             invalidateStreamsForServer(plugin.serverId)
             updateAuthState(
@@ -795,13 +942,14 @@ class DefaultPluginManager(
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
     ): Result<PluginAuthState> = runCatching {
-        val (plugin, code) = requirePluginAndCode(pluginId)
+        val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val state = authCoordinator.submitWebAuthCookies(
             pluginId = pluginId,
-            scriptCode = code,
+            scriptCode = bundle.entryCode,
             authSpec = plugin.authSpec,
             cookiesByDomain = cookiesByDomain,
             rawCookieHeader = rawCookieHeader,
+            codeBundle = bundle,
         )
         invalidateStreamsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
@@ -809,15 +957,25 @@ class DefaultPluginManager(
     }
 
     override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = runCatching {
-        val (plugin, code) = requirePluginAndCode(pluginId)
-        val state = authCoordinator.refreshAuthStatus(pluginId, code, plugin.authSpec)
+        val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val state = authCoordinator.refreshAuthStatus(
+            pluginId = pluginId,
+            scriptCode = bundle.entryCode,
+            authSpec = plugin.authSpec,
+            codeBundle = bundle,
+        )
         updateAuthState(pluginId, state, forceBumpRevision = false)
         state
     }
 
     override suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> = runCatching {
-        val (plugin, code) = requirePluginAndCode(pluginId)
-        val state = authCoordinator.logoutPlugin(pluginId, code, plugin.authSpec)
+        val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val state = authCoordinator.logoutPlugin(
+            pluginId = pluginId,
+            scriptCode = bundle.entryCode,
+            authSpec = plugin.authSpec,
+            codeBundle = bundle,
+        )
         invalidateStreamsForServer(plugin.serverId)
         snapshotCacheStore?.clearPlugin(pluginId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
@@ -827,9 +985,17 @@ class DefaultPluginManager(
     override suspend fun exportBackupManifest(includeLocalScripts: Boolean): List<PluginBackupEntry> =
         mutationMutex.withLock {
             recordsById.values.map { plugin ->
-                val localScriptSource = if (includeLocalScripts && plugin.srcUrl.isNullOrBlank()) {
+                val includeLocalPayload = includeLocalScripts && plugin.srcUrl.isNullOrBlank()
+                val localScriptSource = if (includeLocalPayload && plugin.packageFormat == PluginPackageFormat.SINGLE_JS) {
                     codeById[plugin.pluginId]?.takeIf { it.isNotBlank() }
                         ?: fileStore.readPlainText(scriptRelativePath(plugin.pluginId))?.takeIf { it.isNotBlank() }
+                } else {
+                    null
+                }
+                val localPackageBase64 = if (includeLocalPayload && plugin.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
+                    repackInstalledPackageZipLocked(plugin.pluginId)
+                        ?.takeIf { it.size <= PluginZipExtractor.MAX_BACKUP_ZIP_BYTES }
+                        ?.let { Base64.getEncoder().encodeToString(it) }
                 } else {
                     null
                 }
@@ -843,6 +1009,7 @@ class DefaultPluginManager(
                     attachedEnhancerId = plugin.attachedEnhancerId,
                     kind = plugin.kind,
                     localScriptSource = localScriptSource,
+                    localPackageBase64 = localPackageBase64,
                 )
             }
         }
@@ -862,7 +1029,23 @@ class DefaultPluginManager(
                 } else {
                     null
                 }
-                val imported = importedFromUrl ?: if (!entry.localScriptSource.isNullOrBlank()) {
+                val importedFromPackage = importedFromUrl ?: if (!entry.localPackageBase64.isNullOrBlank()) {
+                    runCatching {
+                        val decodedZip = Base64.getDecoder().decode(entry.localPackageBase64!!.trim())
+                        require(decodedZip.size <= PluginZipExtractor.MAX_BACKUP_ZIP_BYTES) {
+                            "Backup localPackageBase64 exceeds 2 MiB limit"
+                        }
+                        val preview = previewPluginFromBytes(
+                            bytes = decodedZip,
+                            fileName = "${entry.pluginId}.zip",
+                            srcUrl = entry.srcUrl?.takeIf { it.isNotBlank() },
+                        ).getOrThrow()
+                        confirmInstallPlugin(preview).getOrThrow()
+                    }.getOrNull()
+                } else {
+                    null
+                }
+                val imported = importedFromPackage ?: if (!entry.localScriptSource.isNullOrBlank()) {
                     previewPluginFromSource(
                         sourceCode = entry.localScriptSource!!,
                         srcUrl = entry.srcUrl?.takeIf { it.isNotBlank() },
@@ -1129,12 +1312,128 @@ class DefaultPluginManager(
         }
     }
 
-    private suspend fun requirePluginAndCode(pluginId: String): Pair<InstalledPlugin, String> =
+    private suspend fun requirePluginAndBundle(pluginId: String): Pair<InstalledPlugin, PluginCodeBundle> =
         mutationMutex.withLock {
             val plugin = recordsById[pluginId] ?: error("Plugin '$pluginId' is not installed")
-            val code = codeById[pluginId] ?: error("Plugin script for '$pluginId' is missing")
-            plugin to code
+            val bundle = codeBundleById[pluginId]
+                ?: codeById[pluginId]?.let { PluginCodeBundle(entryCode = it) }
+                ?: error("Plugin script for '$pluginId' is missing")
+            plugin to bundle
         }
+
+    private fun persistExtractedPackageLocked(
+        pluginId: String,
+        extracted: ExtractedPluginPackage,
+    ): PersistedPackageIndexDto {
+        fileStore.deletePlainDirectory(packageDirRelativePath(pluginId))
+        for ((relPath, content) in extracted.modules) {
+            fileStore.writePlainText(packageFileRelativePath(pluginId, relPath), content)
+        }
+        val iconFileName = if (extracted.iconBytes != null && !extracted.iconExtension.isNullOrBlank()) {
+            "icon.${extracted.iconExtension}".also { fname ->
+                fileStore.writePlainBytes(packageFileRelativePath(pluginId, fname), extracted.iconBytes)
+            }
+        } else {
+            null
+        }
+        val iconRelativePath = extracted.manifest.icon?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
+            runCatching { PluginZipExtractor.normalizeAndValidateEntryPath(raw) }.getOrNull()
+        }
+        val index = PersistedPackageIndexDto(
+            entryModulePath = extracted.entryModulePath,
+            modulePaths = extracted.modules.keys.sorted(),
+            localeLangs = extracted.locales.keys.sorted(),
+            iconFileName = iconFileName,
+            iconRelativePath = iconRelativePath,
+            fileCount = extracted.fileCount,
+        )
+        fileStore.writePlainText(
+            packageIndexRelativePath(pluginId),
+            json.encodeToString(PersistedPackageIndexDto.serializer(), index),
+        )
+        return index
+    }
+
+    private fun loadPersistedPackageFromDisk(
+        pluginId: String,
+        dto: PersistedPluginRecordDto,
+    ): Triple<PluginCodeBundle, PersistedPackageIndexDto, String?>? {
+        val indexRaw = fileStore.readPlainText(packageIndexRelativePath(pluginId)) ?: return null
+        val index = runCatching {
+            json.decodeFromString(PersistedPackageIndexDto.serializer(), indexRaw)
+        }.getOrNull() ?: return null
+
+        val modules = LinkedHashMap<String, String>(index.modulePaths.size)
+        for (relPath in index.modulePaths) {
+            val content = fileStore.readPlainText(packageFileRelativePath(pluginId, relPath)) ?: return null
+            modules[relPath] = content
+        }
+        val entryCode = modules[index.entryModulePath]?.takeIf { it.isNotBlank() } ?: return null
+
+        val locales = LinkedHashMap<String, Map<String, String>>(index.localeLangs.size)
+        for (lang in index.localeLangs) {
+            val rawLocale = modules["locales/$lang.json"] ?: continue
+            val obj = runCatching { json.parseToJsonElement(rawLocale).jsonObject }.getOrNull() ?: continue
+            val dict = LinkedHashMap<String, String>(obj.size)
+            for ((k, v) in obj) {
+                val prim = v as? JsonPrimitive
+                if (prim != null && prim.isString) {
+                    dict[k] = prim.content
+                }
+            }
+            if (dict.isNotEmpty()) {
+                locales[lang] = dict
+            }
+        }
+
+        val resolvedIconFileName = index.iconFileName ?: dto.iconFileName
+        val iconFilePath = resolvedIconFileName?.let { fname ->
+            fileStore.resolvePlainFile(packageFileRelativePath(pluginId, fname))
+                .takeIf { it.isFile }
+                ?.absolutePath
+        }
+        val bundle = PluginCodeBundle(
+            entryCode = entryCode,
+            entryModulePath = index.entryModulePath,
+            packageModules = modules,
+            packageLocalesJson = MusicFreePluginAdapter.encodeLocalesJson(locales),
+        )
+        return Triple(bundle, index, iconFilePath)
+    }
+
+    private fun repackInstalledPackageZipLocked(pluginId: String): ByteArray? {
+        val bundle = codeBundleById[pluginId] ?: return null
+        val index = packageIndexById[pluginId] ?: return null
+        val manifestRaw = bundle.packageModules[PluginPackageManifest.MANIFEST_FILE_NAME]
+            ?: fileStore.readPlainText(packageFileRelativePath(pluginId, PluginPackageManifest.MANIFEST_FILE_NAME))
+            ?: return null
+        val iconBytes = index.iconFileName?.let { fname ->
+            fileStore.readPlainBytes(packageFileRelativePath(pluginId, fname))
+        }
+        val iconRelPath = index.iconRelativePath ?: index.iconFileName
+        return runCatching {
+            PluginZipExtractor.packPackageFilesToZipBytes(
+                manifestRawJson = manifestRaw,
+                modules = bundle.packageModules,
+                locales = emptyMap(),
+                iconRelativePath = iconRelPath,
+                iconBytes = iconBytes,
+            )
+        }.getOrNull()
+    }
+
+    private fun decodeResponseBytes(response: com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse): ByteArray? =
+        when {
+            !response.bodyBase64.isNullOrBlank() -> runCatching {
+                Base64.getDecoder().decode(response.bodyBase64)
+            }.getOrNull()
+            !response.bodyText.isNullOrBlank() -> response.bodyText.toByteArray(Charsets.UTF_8)
+            else -> null
+        }
+
+    private fun extractFileNameFromUrl(url: String): String? = runCatching {
+        URI(url.trim()).path?.substringAfterLast('/')?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
 
     private suspend fun updateAuthState(
         pluginId: String,
@@ -1161,13 +1460,41 @@ class DefaultPluginManager(
 
         recordsById.clear()
         codeById.clear()
+        codeBundleById.clear()
+        contentSha256ById.clear()
+        iconFileNameById.clear()
+        packageIndexById.clear()
         updateHttpMetaById.clear()
         for (dto in fileDto.plugins) {
-            val code = fileStore.readPlainText(scriptRelativePath(dto.pluginId)) ?: continue
             val authState = authCoordinator.loadPersistedAuthState(dto.pluginId)
-            val installed = dto.toDomain(authState)
+            val bundle: PluginCodeBundle
+            val resolvedIconPath: String?
+            val resolvedFileCount: Int
+            if (dto.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
+                val loaded = loadPersistedPackageFromDisk(dto.pluginId, dto) ?: continue
+                bundle = loaded.first
+                val index = loaded.second
+                resolvedIconPath = loaded.third
+                resolvedFileCount = maxOf(dto.packageFileCount, index.fileCount, 1)
+                packageIndexById[dto.pluginId] = index
+                index.iconFileName?.let { iconFileNameById[dto.pluginId] = it }
+            } else {
+                val code = fileStore.readPlainText(scriptRelativePath(dto.pluginId)) ?: continue
+                bundle = PluginCodeBundle(entryCode = code)
+                resolvedIconPath = null
+                resolvedFileCount = 1
+            }
+
+            val installed = dto.toDomain(
+                authState = authState,
+                resolvedIconFilePath = resolvedIconPath,
+                resolvedPackageFileCount = resolvedFileCount,
+            )
             recordsById[installed.pluginId] = installed
-            codeById[installed.pluginId] = code
+            codeById[installed.pluginId] = bundle.entryCode
+            codeBundleById[installed.pluginId] = bundle
+            contentSha256ById[installed.pluginId] = dto.contentSha256
+                ?: MusicFreePluginAdapter.sha256Hex(bundle.entryCode.trim())
             if (dto.etag != null || dto.lastModified != null) {
                 updateHttpMetaById[installed.pluginId] = PluginUpdateHttpMeta(
                     etag = dto.etag,
@@ -1181,6 +1508,7 @@ class DefaultPluginManager(
 
         if (fileDto.version < CURRENT_REGISTRY_VERSION && recordsById.isNotEmpty()) {
             val candidates = recordsById.values.mapNotNull { plugin ->
+                if (plugin.packageFormat != PluginPackageFormat.SINGLE_JS) return@mapNotNull null
                 val script = codeById[plugin.pluginId] ?: return@mapNotNull null
                 Triple(plugin.pluginId, plugin.srcUrl, script)
             }
@@ -1270,7 +1598,12 @@ class DefaultPluginManager(
         val dto = PluginRegistryFileDto(
             version = version,
             plugins = recordsById.values.map { plugin ->
-                plugin.toDto(updateHttpMetaById[plugin.pluginId])
+                plugin.toDto(
+                    httpMeta = updateHttpMetaById[plugin.pluginId],
+                    entryModulePath = codeBundleById[plugin.pluginId]?.entryModulePath,
+                    iconFileName = iconFileNameById[plugin.pluginId],
+                    contentSha256 = contentSha256ById[plugin.pluginId],
+                )
             },
         )
         fileStore.writePlainText(
@@ -1286,10 +1619,12 @@ class DefaultPluginManager(
         val nextSources = LinkedHashMap<ServerId, MusicSource>()
         for (plugin in list) {
             if (!plugin.isPrimarySource || !plugin.enabled) continue
-            val code = codeById[plugin.pluginId] ?: continue
+            val bundle = codeBundleById[plugin.pluginId]
+                ?: codeById[plugin.pluginId]?.let { PluginCodeBundle(entryCode = it) }
+                ?: continue
             nextSources[plugin.serverId] = ManagedPluginMusicSource(
                 pluginSnapshot = plugin,
-                scriptCode = code,
+                codeBundle = bundle,
             )
         }
         sourcesByServerId.clear()
@@ -1297,22 +1632,35 @@ class DefaultPluginManager(
         _sources.value = nextSources.values.toImmutableList()
     }
 
+    private data class ResolvedEnhancerContext(
+        val info: PluginLxEnhancerInfo,
+        val codeBundle: PluginCodeBundle,
+        val byteCachePolicy: StreamCachePolicy,
+    )
+
     private fun resolveAttachedEnhancer(
         primaryPluginId: String,
-    ): Triple<PluginLxEnhancerInfo, String, StreamCachePolicy>? {
+    ): ResolvedEnhancerContext? {
         val primary = recordsById[primaryPluginId] ?: return null
         val enhancerId = primary.attachedEnhancerId ?: return null
         val enhancer = recordsById[enhancerId] ?: return null
         if (!enhancer.enabled || !enhancer.isLxEnhancer) return null
         val info = enhancer.lxEnhancerInfo ?: return null
-        val code = codeById[enhancerId] ?: return null
-        return Triple(info, code, enhancer.defaultAudioByteCachePolicy)
+        val bundle = codeBundleById[enhancerId]
+            ?: codeById[enhancerId]?.let { PluginCodeBundle(entryCode = it) }
+            ?: return null
+        return ResolvedEnhancerContext(
+            info = info,
+            codeBundle = bundle,
+            byteCachePolicy = enhancer.defaultAudioByteCachePolicy,
+        )
     }
 
     private inner class ManagedPluginMusicSource(
         private val pluginSnapshot: InstalledPlugin,
-        private val scriptCode: String,
+        private val codeBundle: PluginCodeBundle,
     ) : MusicSource {
+        private val scriptCode: String = codeBundle.entryCode
         override val serverId: ServerId = pluginSnapshot.serverId
         override val displayName: String = pluginSnapshot.name
         override val capabilities: SourceCapabilities = pluginSnapshot.capabilities
@@ -1335,6 +1683,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     capabilities = capabilities,
                     isLoggedIn = pluginSnapshot.authState.loggedIn,
+                    codeBundle = codeBundle,
                 )
             }.onSuccess { feed ->
                 if (!feed.isEmpty && isScopeStillActive(scopeBefore)) {
@@ -1356,6 +1705,7 @@ class DefaultPluginManager(
                 query = query,
                 type = type,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1367,6 +1717,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 album = album,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1378,6 +1729,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 album = album,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1391,6 +1743,7 @@ class DefaultPluginManager(
                         userVariables = vars(),
                         playlist = playlist,
                         page = page,
+                        codeBundle = codeBundle,
                     )
                 }
             } else {
@@ -1402,6 +1755,7 @@ class DefaultPluginManager(
                         userVariables = vars(),
                         playlist = playlist,
                         page = page,
+                        codeBundle = codeBundle,
                     )
                 }
             }
@@ -1423,6 +1777,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 artist = artist,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1439,6 +1794,7 @@ class DefaultPluginManager(
                 artist = artist,
                 type = type,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1453,6 +1809,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 artist = artist,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1467,6 +1824,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 artist = artist,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1478,6 +1836,7 @@ class DefaultPluginManager(
                     scriptCode = scriptCode,
                     userVariables = vars(),
                     query = query,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1487,6 +1846,7 @@ class DefaultPluginManager(
                 pluginId = pluginSnapshot.pluginId,
                 scriptCode = scriptCode,
                 userVariables = vars(),
+                codeBundle = codeBundle,
             )
         }
 
@@ -1501,6 +1861,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 tag = tag,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1510,6 +1871,7 @@ class DefaultPluginManager(
                 serverId = serverId,
                 scriptCode = scriptCode,
                 userVariables = vars(),
+                codeBundle = codeBundle,
             )
         }
 
@@ -1521,6 +1883,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 topList = topList,
                 page = page,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1531,6 +1894,7 @@ class DefaultPluginManager(
                 scriptCode = scriptCode,
                 userVariables = vars(),
                 urlLike = urlLike,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1541,6 +1905,7 @@ class DefaultPluginManager(
                 scriptCode = scriptCode,
                 userVariables = vars(),
                 urlLike = urlLike,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1558,7 +1923,7 @@ class DefaultPluginManager(
             }
 
             // 1. Optional attached LX Music v2.0+ high-quality stream enhancer takes precedence.
-            resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerCode, enhancerBytePolicy) ->
+            resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerBundle, enhancerBytePolicy) ->
                 val effectiveLxBytePolicy = if (primaryBytePolicy == StreamCachePolicy.NO_STORE ||
                     enhancerBytePolicy == StreamCachePolicy.NO_STORE
                 ) {
@@ -1569,10 +1934,11 @@ class DefaultPluginManager(
                 val enhanced = runCatching {
                     lxEnhancerAdapter.resolveStream(
                         enhancerInfo = enhancerInfo,
-                        scriptCode = enhancerCode,
+                        scriptCode = enhancerBundle.entryCode,
                         song = song,
                         qualityTier = qualityTier,
                         defaultAudioByteCachePolicy = effectiveLxBytePolicy,
+                        codeBundle = enhancerBundle,
                     )
                 }.getOrNull()
                 if (enhanced != null) {
@@ -1596,6 +1962,7 @@ class DefaultPluginManager(
                     qualityTier = qualityTier,
                     cachePolicyDefault = StreamCachePolicy.NO_STORE,
                     audioByteCachePolicyDefault = primaryBytePolicy,
+                    codeBundle = codeBundle,
                 )
             }.getOrNull()
             return primaryStream?.let { mergeStreamRequestHeaders(it, pluginSnapshot.requestHeaders) }
@@ -1641,13 +2008,19 @@ class DefaultPluginManager(
                         userVariables = vars(),
                         song = song,
                         sourceLabel = pluginSnapshot.name,
+                        codeBundle = codeBundle,
                     )
                 }.getOrNull()
                 if (primary != null && !primary.isEmpty) return primary
             }
-            resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerCode, _) ->
+            resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerBundle, _) ->
                 return runCatching {
-                    lxEnhancerAdapter.fetchLyrics(enhancerInfo, enhancerCode, song)
+                    lxEnhancerAdapter.fetchLyrics(
+                        enhancerInfo = enhancerInfo,
+                        scriptCode = enhancerBundle.entryCode,
+                        song = song,
+                        codeBundle = enhancerBundle,
+                    )
                 }.getOrNull()
             }
             return null
@@ -1664,6 +2037,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     capabilities = capabilities,
                     page = page,
+                    codeBundle = codeBundle,
                 )
             }.onSuccess { resultPage ->
                 if (page == 1 && isScopeStillActive(scopeBefore)) {
@@ -1682,6 +2056,7 @@ class DefaultPluginManager(
                     scriptCode = scriptCode,
                     userVariables = vars(),
                     page = page,
+                    codeBundle = codeBundle,
                 )
             }.onSuccess { resultPage ->
                 if (page == 1 && isScopeStillActive(scopeBefore)) {
@@ -1698,6 +2073,7 @@ class DefaultPluginManager(
                     pluginId = pluginSnapshot.pluginId,
                     scriptCode = scriptCode,
                     userVariables = vars(),
+                    codeBundle = codeBundle,
                 )
             }.onSuccess { ids ->
                 if (isScopeStillActive(scopeBefore)) {
@@ -1716,6 +2092,7 @@ class DefaultPluginManager(
                     scriptCode = scriptCode,
                     userVariables = vars(),
                     page = page,
+                    codeBundle = codeBundle,
                 )
             }.onSuccess { resultPage ->
                 if (page == 1 && isScopeStillActive(scopeBefore)) {
@@ -1734,6 +2111,7 @@ class DefaultPluginManager(
                     scriptCode = scriptCode,
                     userVariables = vars(),
                     page = page,
+                    codeBundle = codeBundle,
                 )
             }.onSuccess { resultPage ->
                 if (page == 1 && isScopeStillActive(scopeBefore)) {
@@ -1751,6 +2129,7 @@ class DefaultPluginManager(
                     scriptCode = scriptCode,
                     userVariables = vars(),
                     limit = limit,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1764,6 +2143,7 @@ class DefaultPluginManager(
                     serverId = serverId,
                     scriptCode = scriptCode,
                     userVariables = vars(),
+                    codeBundle = codeBundle,
                 )
             }.onSuccess { daily ->
                 if (!daily.isEmpty && isScopeStillActive(scopeBefore)) {
@@ -1780,6 +2160,7 @@ class DefaultPluginManager(
                     serverId = serverId,
                     scriptCode = scriptCode,
                     userVariables = vars(),
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1792,6 +2173,7 @@ class DefaultPluginManager(
                     serverId = serverId,
                     scriptCode = scriptCode,
                     userVariables = vars(),
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1805,6 +2187,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     song = song,
                     liked = liked,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1818,6 +2201,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     type = type,
                     targetId = targetId,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1836,6 +2220,7 @@ class DefaultPluginManager(
                     type = type,
                     targetId = targetId,
                     saved = saved,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1850,6 +2235,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     request = request,
                     capabilities = capabilities,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1862,6 +2248,7 @@ class DefaultPluginManager(
                     scriptCode = scriptCode,
                     userVariables = vars(),
                     playlist = playlist,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1875,6 +2262,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     playlist = playlist,
                     songs = songs,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1888,6 +2276,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     playlist = playlist,
                     songs = songs,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1902,6 +2291,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     playlist = playlist,
                     newTitle = newTitle,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1922,6 +2312,7 @@ class DefaultPluginManager(
                     playlist = playlist,
                     fromIndex = fromIndex,
                     toIndex = toIndex,
+                    codeBundle = codeBundle,
                 )
             }
         }
@@ -1933,6 +2324,7 @@ class DefaultPluginManager(
                 userVariables = vars(),
                 song = song,
                 supportsQualityCatalog = capabilities.supportsQualityCatalog,
+                codeBundle = codeBundle,
             )
         }
 
@@ -1943,15 +2335,24 @@ class DefaultPluginManager(
 
     private companion object {
         const val LEGACY_REGISTRY_VERSION = 1
-        const val CURRENT_REGISTRY_VERSION = 4
+        const val CURRENT_REGISTRY_VERSION = 5
         const val UPDATE_CHECK_INTERVAL_MS: Long = 24L * 60L * 60L * 1_000L
         const val REGISTRY_RELATIVE_PATH = "registry.json"
+        const val PACKAGE_INDEX_FILE_NAME = "package_index.json"
 
         fun scriptRelativePath(pluginId: String): String = "scripts/$pluginId.js"
+        fun packageDirRelativePath(pluginId: String): String = "packages/$pluginId"
+        fun packageIndexRelativePath(pluginId: String): String = "packages/$pluginId/$PACKAGE_INDEX_FILE_NAME"
+        fun packageFileRelativePath(pluginId: String, relativePath: String): String = "packages/$pluginId/$relativePath"
     }
 }
 
-private fun InstalledPlugin.toDto(httpMeta: PluginUpdateHttpMeta? = null): PersistedPluginRecordDto = PersistedPluginRecordDto(
+private fun InstalledPlugin.toDto(
+    httpMeta: PluginUpdateHttpMeta? = null,
+    entryModulePath: String? = null,
+    iconFileName: String? = null,
+    contentSha256: String? = null,
+): PersistedPluginRecordDto = PersistedPluginRecordDto(
     pluginId = pluginId,
     name = name,
     author = author,
@@ -2046,9 +2447,18 @@ private fun InstalledPlugin.toDto(httpMeta: PluginUpdateHttpMeta? = null): Persi
     },
     installedAtEpochMs = installedAtEpochMs,
     updatedAtEpochMs = updatedAtEpochMs,
+    packageFormat = packageFormat,
+    entryModulePath = entryModulePath,
+    iconFileName = iconFileName,
+    packageFileCount = packageFileCount,
+    contentSha256 = contentSha256,
 )
 
-private fun PersistedPluginRecordDto.toDomain(authState: PluginAuthState): InstalledPlugin {
+private fun PersistedPluginRecordDto.toDomain(
+    authState: PluginAuthState,
+    resolvedIconFilePath: String? = null,
+    resolvedPackageFileCount: Int = packageFileCount.coerceAtLeast(1),
+): InstalledPlugin {
     val backendMode = runCatching { PlaybackBackendMode.valueOf(capabilities.playbackBackendMode) }
         .getOrDefault(PlaybackBackendMode.MEDIA3_URL)
     val normalizedPolicy = requestPolicy.normalized()
@@ -2177,5 +2587,8 @@ private fun PersistedPluginRecordDto.toDomain(authState: PluginAuthState): Insta
         lxEnhancerInfo = domainLxInfo,
         installedAtEpochMs = installedAtEpochMs,
         updatedAtEpochMs = updatedAtEpochMs,
+        packageFormat = packageFormat,
+        iconFilePath = resolvedIconFilePath,
+        packageFileCount = resolvedPackageFileCount,
     )
 }

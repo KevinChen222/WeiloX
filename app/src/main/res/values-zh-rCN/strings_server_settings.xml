@@ -93,14 +93,14 @@
     <string name="server_onboarding_connect_server_title">连接音乐服务器</string>
     <string name="server_onboarding_connect_server_subtitle">Navidrome / OpenSubsonic 自建媒体库</string>
     <string name="server_onboarding_import_plugin_title">导入音源插件</string>
-    <string name="server_onboarding_import_plugin_subtitle">从本地 .js 文件或链接导入隔离插件音源</string>
+    <string name="server_onboarding_import_plugin_subtitle">从本地 .zip / .js 文件或链接导入隔离插件音源</string>
     <string name="server_onboarding_local_music_title">扫描本地音乐</string>
     <string name="server_onboarding_local_music_subtitle">选择本机音乐文件夹，支持无损与 CUE</string>
     <string name="server_onboarding_restore_backup_title">从备份恢复</string>
     <string name="server_onboarding_restore_backup_subtitle">导入 WeiloX 备份，按分类自由勾选恢复</string>
     <string name="server_onboarding_plugin_page_header">选择插件导入方式</string>
-    <string name="server_onboarding_plugin_file_subtitle">从本机文件管理器选取 .js 插件脚本</string>
-    <string name="server_onboarding_plugin_url_subtitle">输入 HTTPS 插件直链获取元数据并预览</string>
+    <string name="server_onboarding_plugin_file_subtitle">从本机文件管理器选取 .zip 插件包或 .js 脚本</string>
+    <string name="server_onboarding_plugin_url_subtitle">输入 HTTPS 插件直链（.zip / .js）获取元数据并预览</string>
     <string name="server_onboarding_plugin_enhancer_hint">已导入高音质增强器「%1$s」。请再导入一级音源插件或连接音乐服务器即可进入应用。</string>
     <string name="server_onboarding_plugin_subtitle">音源插件</string>
     <string name="server_onboarding_plugin_runtime_unavailable">当前环境暂不支持插件运行时。</string>

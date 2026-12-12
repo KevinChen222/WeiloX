@@ -43,6 +43,7 @@ import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.ui.settings.formatBackupRestoreFailureMessage
 import com.amplayer.navidrome.ui.settings.formatV2DowngradeWarningMessage
 import java.io.File
+import java.util.Base64
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -988,6 +989,76 @@ class BackupTransferTest {
         }
     }
 
+    @Test
+    fun localZipPackageBase64RespectsDefaultOffToggleAndRoundTripsWhenOptedIn() = withTempUiPrefs { uiPrefs ->
+        val zipBytes = byteArrayOf(0x50, 0x4B, 0x03, 0x04, 0x14, 0x00, 0x00, 0x00, 0x0A, 0x0B)
+        val zipBase64 = Base64.getEncoder().encodeToString(zipBytes)
+        val secretToken = "TOP_SECRET_PLUGIN_COOKIE_VALUE"
+        val sourcePlugins = InMemoryPluginManager(
+            manifest = listOf(
+                PluginBackupEntry(
+                    pluginId = "local-zip-demo",
+                    name = "Local Zip Demo",
+                    srcUrl = null,
+                    version = "3.0.0",
+                    enabled = true,
+                    kind = PluginKind.PRIMARY,
+                ),
+            ),
+            localPackageBase64ById = mapOf("local-zip-demo" to zipBase64),
+            secretValues = mapOf("cookie" to secretToken),
+        )
+        val sourceTransfer = BackupTransfer(
+            uiPreferences = uiPrefs,
+            playback = InMemoryPlaybackSettingsRepository(),
+            lyrics = InMemoryLyricsPreferencesRepository(),
+            servers = IdempotentServerRepository(),
+            pluginManager = sourcePlugins,
+        )
+
+        val counts = sourceTransfer.inspectExportCounts()
+        assertEquals(1, counts.pluginCount)
+        assertEquals(1, counts.localOnlyPluginCount)
+        assertTrue(counts.hasLocalOnlyPlugins)
+
+        // Default selection (includeLocalPluginScripts = false) MUST strip localPackageBase64 and secrets
+        val defaultExport = sourceTransfer.snapshot(BackupSectionSelection.All)
+        val defaultJson = BackupManager.encode(defaultExport)
+        assertFalse(defaultJson.contains(secretToken))
+        assertEquals(null, defaultExport.plugins.single().localPackageBase64)
+        assertEquals(null, defaultExport.plugins.single().localScriptSource)
+
+        // Opt-in selection preserves localPackageBase64 end-to-end while STILL excluding secrets
+        val optedInExport = sourceTransfer.snapshot(
+            BackupSectionSelection.All.copy(includeLocalPluginScripts = true),
+        )
+        val optedInJson = BackupManager.encode(optedInExport)
+        assertFalse(optedInJson.contains(secretToken))
+        assertEquals(zipBase64, optedInExport.plugins.single().localPackageBase64)
+
+        val decoded = BackupManager.decode(optedInJson).getOrThrow()
+        assertEquals(1, decoded.computeRestoreAvailability().embeddedLocalScriptCount)
+
+        runWithTempUiPrefs { targetUiPrefs ->
+            val targetPlugins = InMemoryPluginManager()
+            val targetServers = IdempotentServerRepository()
+            val targetTransfer = BackupTransfer(
+                uiPreferences = targetUiPrefs,
+                playback = InMemoryPlaybackSettingsRepository(),
+                lyrics = InMemoryLyricsPreferencesRepository(),
+                servers = targetServers,
+                pluginManager = targetPlugins,
+            )
+            targetTransfer.restore(
+                payload = decoded,
+                selection = BackupSectionSelection.None.copy(plugins = true),
+            )
+            assertEquals(1, targetPlugins.restoredManifest.size)
+            assertEquals(zipBase64, targetPlugins.restoredManifest.single().localPackageBase64)
+            assertTrue(targetServers.currentConfigs().any { it.id == ServerId.forPlugin("local-zip-demo") })
+        }
+    }
+
     private class InMemoryLocalScannerBackupStore(
         var current: LocalScannerConfig = LocalScannerConfig(),
     ) : LocalScannerBackupStore {
@@ -1000,6 +1071,7 @@ class BackupTransferTest {
     private class InMemoryPluginManager(
         private val manifest: List<PluginBackupEntry> = emptyList(),
         private val localScriptSources: Map<String, String> = emptyMap(),
+        private val localPackageBase64ById: Map<String, String> = emptyMap(),
         private val secretValues: Map<String, String> = emptyMap(),
     ) : PluginManager {
         private val _installedPlugins = MutableStateFlow<ImmutableList<InstalledPlugin>>(
@@ -1023,9 +1095,12 @@ class BackupTransferTest {
         override suspend fun exportBackupManifest(includeLocalScripts: Boolean): List<PluginBackupEntry> =
             manifest.map { entry ->
                 if (includeLocalScripts && entry.srcUrl.isNullOrBlank()) {
-                    entry.copy(localScriptSource = localScriptSources[entry.pluginId])
+                    entry.copy(
+                        localScriptSource = localScriptSources[entry.pluginId],
+                        localPackageBase64 = localPackageBase64ById[entry.pluginId],
+                    )
                 } else {
-                    entry.copy(localScriptSource = null)
+                    entry.copy(localScriptSource = null, localPackageBase64 = null)
                 }
             }
 

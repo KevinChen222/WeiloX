@@ -1,0 +1,97 @@
+{
+  "$schema": "../plugin.manifest.schema.json",
+  "schemaVersion": 1,
+  "name": "WeiloX SDK Modular Demo",
+  "version": "2.0.35",
+  "author": "WeiloX Community SDK",
+  "description": "plugin.description",
+  "kind": "primary",
+  "main": "src/index.js",
+  "icon": "icon.png",
+  "minHostVersion": "2.0.35",
+  "srcUrl": "https://api.example.com/plugins/weilox-sdk-demo-pkg.zip",
+  "cacheControl": "no-store",
+  "audioByteCachePolicy": "allow",
+  "supportedSearchType": ["music", "album", "artist", "sheet"],
+  "primaryKey": ["id"],
+  "networkPolicy": {
+    "allowedHosts": [
+      "example.com",
+      "api.example.com",
+      "cdn.example.com",
+      "img.example.com",
+      "auth.example.com",
+      "docs.example.com"
+    ],
+    "allowPrivateNetwork": false
+  },
+  "requestPolicy": {
+    "maxConcurrentRequests": 3,
+    "minRequestIntervalMs": 100,
+    "respectRetryAfter": true,
+    "allowPreload": true,
+    "allowDownload": true
+  },
+  "requestHeaders": [
+    {
+      "hosts": ["img.example.com"],
+      "kinds": ["image"],
+      "headers": {
+        "Referer": "https://api.example.com/",
+        "X-Demo-Region": "{var:region}"
+      }
+    },
+    {
+      "hosts": ["cdn.example.com"],
+      "kinds": ["audio"],
+      "headers": {
+        "Referer": "https://api.example.com/",
+        "Authorization": "Bearer {var:apiToken}",
+        "X-Device-Id": "{storage:deviceId}"
+      }
+    }
+  ],
+  "userVariables": [
+    {
+      "key": "apiToken",
+      "name": "var.apiToken.name",
+      "hint": "var.apiToken.hint",
+      "type": "password",
+      "secret": true,
+      "helpUrl": "https://docs.example.com/plugin-tokens"
+    },
+    {
+      "key": "region",
+      "name": "var.region.name",
+      "hint": "var.region.hint",
+      "type": "select",
+      "options": [
+        { "value": "global", "label": "var.region.global" },
+        { "value": "east", "label": "var.region.east" }
+      ]
+    },
+    {
+      "key": "requireTokenForStream",
+      "name": "var.requireToken.name",
+      "hint": "var.requireToken.hint",
+      "type": "boolean"
+    },
+    {
+      "key": "displayTag",
+      "name": "var.displayTag.name",
+      "hint": "var.displayTag.hint",
+      "type": "text"
+    }
+  ],
+  "webAuth": {
+    "loginUrl": "https://auth.example.com/login",
+    "cookieDomains": ["example.com"],
+    "requiredCookies": ["demo_session"],
+    "captureCookies": ["demo_session"],
+    "hint": "auth.web.hint"
+  },
+  "qrAuth": {
+    "pollIntervalMs": 1500,
+    "hint": "auth.qr.hint"
+  }
+}

@@ -26,6 +26,18 @@ enum class PluginKind {
 }
 
 /**
+ * Packaging format of an installed or previewed plugin.
+ */
+@Serializable
+enum class PluginPackageFormat {
+    /** Classic single-file CommonJS `.js` script (MusicFree or LX Music v2.0+). */
+    SINGLE_JS,
+
+    /** Multi-file modular `.zip` / `.wlxplugin` package with `plugin.json` manifest. */
+    ZIP_PACKAGE,
+}
+
+/**
  * Metadata describing an installed LX Music v2.0+ stream-URL enhancer script.
  */
 data class PluginLxEnhancerInfo(
@@ -74,14 +86,19 @@ data class InstalledPlugin(
     val minHostVersion: String? = null,
     val availableUpdateVersion: String? = null,
     val lastUpdateCheckMs: Long = 0L,
+    val packageFormat: PluginPackageFormat = PluginPackageFormat.SINGLE_JS,
+    val iconFilePath: String? = null,
+    val packageFileCount: Int = 1,
 ) {
     init {
         require(pluginId.isNotBlank()) { "InstalledPlugin pluginId must not be blank" }
         require(name.isNotBlank()) { "InstalledPlugin name must not be blank" }
+        require(packageFileCount >= 1) { "InstalledPlugin packageFileCount must be >= 1" }
     }
 
     val isPrimarySource: Boolean get() = kind == PluginKind.PRIMARY
     val isLxEnhancer: Boolean get() = kind == PluginKind.LX_ENHANCER
+    val isZipPackage: Boolean get() = packageFormat == PluginPackageFormat.ZIP_PACKAGE
     val hasAvailableUpdate: Boolean get() = !availableUpdateVersion.isNullOrBlank()
 }
 
@@ -110,12 +127,19 @@ data class PluginPreviewInfo(
     val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
     val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
     val minHostVersion: String? = null,
+    val packageFormat: PluginPackageFormat = PluginPackageFormat.SINGLE_JS,
+    val iconBase64: String? = null,
+    val packageFileCount: Int = 1,
+    val packageBytesBase64: String? = null,
 ) {
     init {
         require(pluginId.isNotBlank()) { "PluginPreviewInfo pluginId must not be blank" }
         require(name.isNotBlank()) { "PluginPreviewInfo name must not be blank" }
         require(sourceCode.isNotBlank()) { "PluginPreviewInfo sourceCode must not be blank" }
+        require(packageFileCount >= 1) { "PluginPreviewInfo packageFileCount must be >= 1" }
     }
+
+    val isZipPackage: Boolean get() = packageFormat == PluginPackageFormat.ZIP_PACKAGE
 }
 
 /**
@@ -145,9 +169,10 @@ data class PluginImportResult(
  * Portable, secret-free plugin manifest record included in Backup v5 exports.
  * Cookies, tokens, and `userVariables` are intentionally excluded by design.
  *
- * [localScriptSource] is populated only when the user explicitly opts in via
- * `exportBackupManifest(includeLocalScripts = true)` for local-file-imported plugins
- * (`srcUrl.isNullOrBlank()`), and never contains runtime credentials or cookies.
+ * [localScriptSource] (for local single-file `.js` plugins) and [localPackageBase64] (for local
+ * `.zip` / `.wlxplugin` packages `<= 2 MiB`) are populated only when the user explicitly opts in
+ * via `exportBackupManifest(includeLocalScripts = true)` for local-file-imported plugins
+ * (`srcUrl.isNullOrBlank()`), and never contain runtime credentials or cookies.
  */
 @Serializable
 data class PluginBackupEntry(
@@ -159,6 +184,7 @@ data class PluginBackupEntry(
     val attachedEnhancerId: String? = null,
     val kind: PluginKind = PluginKind.PRIMARY,
     val localScriptSource: String? = null,
+    val localPackageBase64: String? = null,
 )
 
 /**
@@ -179,6 +205,19 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
         sourceCode: String,
         srcUrl: String? = null,
     ): Result<PluginPreviewInfo>
+
+    /**
+     * Inspects raw bytes of either a `.zip` / `.wlxplugin` multi-file modular plugin package
+     * (detected via ZIP local header magic `PK\x03\x04`) or a UTF-8 single-file `.js` script.
+     */
+    suspend fun previewPluginFromBytes(
+        bytes: ByteArray,
+        fileName: String? = null,
+        srcUrl: String? = null,
+    ): Result<PluginPreviewInfo> = previewPluginFromSource(
+        sourceCode = bytes.toString(Charsets.UTF_8),
+        srcUrl = srcUrl,
+    )
 
     suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo>
 

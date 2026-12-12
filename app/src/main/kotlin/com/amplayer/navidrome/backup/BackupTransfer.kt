@@ -215,7 +215,11 @@ internal class BackupTransfer internal constructor(
             pluginManager?.exportBackupManifest(includeLocalScripts = includeLocalScripts)
                 .orEmpty()
                 .let { list ->
-                    if (includeLocalScripts) list else list.map { it.copy(localScriptSource = null) }
+                    if (includeLocalScripts) {
+                        list
+                    } else {
+                        list.map { it.copy(localScriptSource = null, localPackageBase64 = null) }
+                    }
                 }
         } else {
             emptyList()

@@ -63,12 +63,14 @@ import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PLUGIN_SCRIPT_MIME_TYPES
+import com.amplayer.navidrome.ui.plugin.PluginIconBadge
 import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
 import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
@@ -83,6 +85,7 @@ import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import com.amplayer.navidrome.ui.settings.rememberBackupImportTrigger
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.shape.MochiRoundedRectangle
@@ -141,7 +144,7 @@ internal fun formatOnboardingSavedServerSubtitle(
  * ends:
  * 1. **Connect Music Server** (Navidrome / OpenSubsonic) -> pushes [OnboardingStep.SUBSONIC_SERVER]
  *    with the identical multi-route editor shared with [AddServerScreen].
- * 2. **Import Audio Source Plugin** (`.js` file or HTTPS URL) -> pushes
+ * 2. **Import Audio Source Plugin** (`.zip` package, `.js` script, or HTTPS URL) -> pushes
  *    [OnboardingStep.PLUGIN_IMPORT], runs isolated sandbox preview + clean-room confirmation, and
  *    activates `plugin:<id>` directly into the main app shell.
  * 3. **Scan Local Music** -> launches SAF document tree picker and activates the local library.
@@ -185,6 +188,8 @@ fun OnboardingServerScreen(
 
     val pluginImportState = pluginViewModel?.importState?.collectAsStateWithLifecycle()?.value
         ?: PluginImportUiState()
+    val installedPlugins = pluginViewModel?.installedPlugins?.collectAsStateWithLifecycle()?.value
+        ?: persistentListOf()
 
     LaunchedEffect(pluginImportState.pendingPreview) {
         if (pluginImportState.pendingPreview != null) {
@@ -298,6 +303,7 @@ fun OnboardingServerScreen(
                 OnboardingStep.HUB -> {
                     OnboardingWelcomeHubPage(
                         savedServers = savedServers,
+                        installedPlugins = installedPlugins,
                         formEnabled = formEnabled,
                         busy = busy,
                         displayedError = displayedError,
@@ -500,6 +506,7 @@ fun OnboardingServerScreen(
 @Composable
 private fun OnboardingWelcomeHubPage(
     savedServers: ImmutableList<ServerConfig>,
+    installedPlugins: ImmutableList<InstalledPlugin> = persistentListOf(),
     formEnabled: Boolean,
     busy: Boolean,
     displayedError: String?,
@@ -577,11 +584,15 @@ private fun OnboardingWelcomeHubPage(
         if (savedServers.isNotEmpty()) {
             item(key = "onboarding_saved_section") {
                 val pluginSubtitleText = stringResource(R.string.server_onboarding_plugin_subtitle)
+                val pluginsByServerId = remember(installedPlugins) {
+                    installedPlugins.associateBy { it.serverId }
+                }
                 WeiloMochiListSection(
                     header = stringResource(R.string.server_onboarding_saved_header),
                     animateHeight = false,
                 ) {
                     savedServers.forEach { server ->
+                        val pluginMeta = pluginsByServerId[server.id]
                         val localSubtitle = if (server.isLocalFolder) {
                             stringResource(
                                 R.string.server_onboarding_local_folder_subtitle,
@@ -610,11 +621,21 @@ private fun OnboardingWelcomeHubPage(
                             subtitle = subtitle,
                             value = stringResource(R.string.server_onboarding_connect_action),
                             leading = {
-                                OnboardingIconTile(
-                                    spec = iconSpec,
-                                    tint = iconTint,
-                                    selected = true,
-                                )
+                                if (server.isPlugin) {
+                                    PluginIconBadge(
+                                        iconFilePath = pluginMeta?.iconFilePath,
+                                        size = 32.dp,
+                                        isEnhancer = pluginMeta?.isLxEnhancer == true,
+                                        enabled = pluginMeta?.enabled != false,
+                                        cacheKeyToken = pluginMeta?.updatedAtEpochMs?.toString(),
+                                    )
+                                } else {
+                                    OnboardingIconTile(
+                                        spec = iconSpec,
+                                        tint = iconTint,
+                                        selected = true,
+                                    )
+                                }
                             },
                             chevron = true,
                             enabled = formEnabled,

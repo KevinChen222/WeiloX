@@ -831,7 +831,7 @@ class PluginRuntimeV2032Test {
             assertTrue(migrated.capabilities.supportsPlaylistReorder)
             assertEquals("keepVal", encryptedStorage.getString(installed.pluginId, "keepKey"))
             assertEquals("secret_v3", varsStore.getVariables(installed.pluginId)["TOKEN"])
-            assertTrue(fileStore.readPlainText("registry.json").orEmpty().contains("\"version\":4"))
+            assertTrue(fileStore.readPlainText("registry.json").orEmpty().contains("\"version\":5"))
         }
 
     private fun createDispatcher(): Dispatcher = object : Dispatcher() {

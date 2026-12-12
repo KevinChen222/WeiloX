@@ -75,9 +75,37 @@ class PluginEncryptedFileStore(
         atomicWriteText(file, content)
     }
 
+    fun readPlainBytes(relativePath: String): ByteArray? {
+        val file = resolveSafeRelative(relativePath)
+        if (!file.isFile) return null
+        return runCatching { file.readBytes() }.getOrNull()
+    }
+
+    fun writePlainBytes(relativePath: String, bytes: ByteArray) {
+        val file = resolveSafeRelative(relativePath)
+        file.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        atomicWriteBytes(file, bytes)
+    }
+
     fun deletePlainFile(relativePath: String) {
         resolveSafeRelative(relativePath).delete()
     }
+
+    fun deletePlainDirectory(relativePath: String) {
+        val cleaned = relativePath.trim().trimStart('/').trimEnd('/').replace('\\', '/')
+        require(cleaned.isNotEmpty() && !cleaned.contains("..")) {
+            "Relative directory path must be a non-empty child path"
+        }
+        val target = resolveSafeRelative(cleaned)
+        if (target.canonicalFile == rootDir.canonicalFile) {
+            throw IllegalArgumentException("Refusing to delete plugin storage root directory")
+        }
+        if (target.exists()) {
+            target.deleteRecursively()
+        }
+    }
+
+    fun resolvePlainFile(relativePath: String): File = resolveSafeRelative(relativePath)
 
     private fun lockFor(pluginId: String): Any =
         locks.computeIfAbsent(sanitizeSegment(pluginId)) { Any() }
@@ -95,13 +123,17 @@ class PluginEncryptedFileStore(
     }
 
     private fun atomicWriteText(target: File, content: String) {
+        atomicWriteBytes(target, content.toByteArray(Charsets.UTF_8))
+    }
+
+    private fun atomicWriteBytes(target: File, bytes: ByteArray) {
         val parent = target.parentFile ?: rootDir
         if (!parent.exists()) parent.mkdirs()
         val temp = File(parent, "${target.name}.tmp.${System.nanoTime()}")
         try {
-            temp.writeText(content, Charsets.UTF_8)
+            temp.writeBytes(bytes)
             if (!temp.renameTo(target)) {
-                target.writeText(content, Charsets.UTF_8)
+                target.writeBytes(bytes)
                 temp.delete()
             }
         } catch (t: Throwable) {

@@ -8,6 +8,9 @@ import com.amplayer.navidrome.core.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
+import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginPackageManifest
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
@@ -28,6 +31,7 @@ import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
@@ -57,6 +61,7 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import java.net.URI
 import java.security.MessageDigest
+import java.util.Base64
 import java.util.Locale
 import kotlin.math.roundToLong
 import kotlinx.collections.immutable.ImmutableList
@@ -332,6 +337,289 @@ class MusicFreePluginAdapter(
         )
     }
 
+    /**
+     * Inspects an extracted `.zip` / `.wlxplugin` multi-file modular plugin package inside the
+     * sandbox, merging declarative `plugin.json` metadata/policies/auth specs with runtime functions
+     * exported by the entry module and external `locales/<lang>.json` dictionaries.
+     */
+    suspend fun inspectPackage(
+        pkg: ExtractedPluginPackage,
+        srcUrl: String? = null,
+        existingPluginIds: Set<String> = emptySet(),
+        enforceMinHostVersion: Boolean = true,
+    ): PluginPreviewInfo {
+        val manifest = pkg.manifest
+        val entryCode = pkg.modules[pkg.entryModulePath]?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw PluginScriptException("Package entry module '${pkg.entryModulePath}' is missing or empty")
+        val sha256 = sha256BytesHex(pkg.rawZipBytes)
+        val activeLanguage = languageProvider()
+        val localesJson = encodeLocalesJson(pkg.locales)
+        val effectiveHomepage = srcUrl?.takeIf { it.isNotBlank() } ?: manifest.srcUrl.orEmpty()
+
+        val evalResult = jsEngine.evaluate(
+            PluginJsEvalRequest(
+                pluginId = "inspect_${sha256.take(10)}",
+                mode = PluginEvalMode.INSPECT_PLUGIN,
+                scriptCode = entryCode,
+                language = activeLanguage,
+                entryModulePath = pkg.entryModulePath,
+                packageModules = pkg.modules,
+                packageLocalesJson = localesJson,
+                lxScriptInfoJson = json.encodeToString(
+                    buildJsonObject {
+                        put("name", JsonPrimitive(manifest.name))
+                        put("description", JsonPrimitive(manifest.description.orEmpty()))
+                        put("version", JsonPrimitive(manifest.version.orEmpty()))
+                        put("author", JsonPrimitive(manifest.author.orEmpty()))
+                        put("homepage", JsonPrimitive(effectiveHomepage))
+                        put("rawScript", JsonPrimitive(entryCode))
+                    },
+                ),
+                limits = limits,
+            ),
+        )
+        if (!evalResult.ok || evalResult.resultJson.isNullOrBlank()) {
+            throw PluginScriptException(
+                message = evalResult.errorMessage ?: "Failed to inspect modular plugin package",
+                errorCode = evalResult.errorCode,
+            )
+        }
+
+        val root = json.parseToJsonElement(evalResult.resultJson).jsonObject
+        val jsFormat = root.str("format") ?: "MUSICFREE"
+        val resolvedKind = if (manifest.resolvedKind() == PluginKind.LX_ENHANCER || jsFormat == "LX_ENHANCER") {
+            PluginKind.LX_ENHANCER
+        } else {
+            PluginKind.PRIMARY
+        }
+        val prefix = if (resolvedKind == PluginKind.LX_ENHANCER) "lx" else "mf"
+        val pluginId = manifest.normalizedId
+            ?: buildDeterministicPluginId(prefix = prefix, rawName = manifest.name)
+        val extractedDomains = extractDeclaredDomainsFromPackage(pkg, root)
+        val tr: (String?) -> String? = { raw -> translateWithLocales(raw, pkg.locales, activeLanguage) }
+        val iconBase64 = pkg.iconBytes?.let { Base64.getEncoder().encodeToString(it) }
+        val packageBytesBase64 = Base64.getEncoder().encodeToString(pkg.rawZipBytes)
+
+        if (resolvedKind == PluginKind.LX_ENHANCER) {
+            val inited = root["lxInited"] as? JsonObject
+            val minHostVersion = manifest.effectiveMinHostVersion
+                ?: inited?.str("minHostVersion")?.trim()?.takeIf { it.isNotEmpty() }
+                ?: inited?.str("minAppVersion")?.trim()?.takeIf { it.isNotEmpty() }
+            if (enforceMinHostVersion) {
+                assertHostVersionCompatible(minHostVersion, activeLanguage)
+            }
+            val networkPolicy = manifest.networkPolicy?.toDomain()
+                ?: parseNetworkPolicy(inited?.get("networkPolicy") as? JsonObject)
+            val rawHeaderRules = manifest.requestHeaders?.map { it.toDomain() }
+                ?: parseRawRequestHeaders(inited?.get("requestHeaders") as? JsonArray)
+            val validatedRequestHeaders = PluginRequestHeadersMatcher.validateRules(
+                rawRules = rawHeaderRules,
+                declaredDomains = extractedDomains,
+                networkPolicy = networkPolicy,
+            )
+            val sourcesObj = inited?.get("sources") as? JsonObject
+            val sourceKeys = LinkedHashSet<String>()
+            val qualitiesMap = LinkedHashMap<String, ImmutableList<AudioQualityTier>>()
+            if (sourcesObj != null) {
+                for ((key, value) in sourcesObj) {
+                    val normKey = key.trim().lowercase(Locale.ROOT)
+                    if (normKey.isEmpty()) continue
+                    sourceKeys.add(normKey)
+                    val obj = value as? JsonObject
+                    val rawQuals = (obj?.get("qualitys") as? JsonArray)
+                        ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+                        .orEmpty()
+                    val tiers = rawQuals.mapNotNull { AudioQualityTier.fromWireKey(it) }.distinct()
+                    qualitiesMap[normKey] = tiers.toImmutableList()
+                }
+            }
+            val description = tr(manifest.description)?.takeIf { it.isNotBlank() }
+            val effectiveSrcUrl = srcUrl?.takeIf { it.isNotBlank() } ?: manifest.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
+            val lxInfo = PluginLxEnhancerInfo(
+                pluginId = pluginId,
+                name = manifest.name.trim(),
+                version = manifest.version?.trim()?.takeIf { it.isNotEmpty() },
+                author = manifest.author?.trim()?.takeIf { it.isNotEmpty() },
+                description = description,
+                srcUrl = effectiveSrcUrl,
+                supportedSourceKeys = sourceKeys.toImmutableSet(),
+                supportedQualitiesBySource = qualitiesMap.toImmutableMap(),
+                enabled = true,
+            )
+            val warnings = buildList {
+                if (root["hasRequestHandler"]?.jsonPrimitive?.booleanOrNull != true) {
+                    add("脚本未注册 lx.on(EVENT_NAMES.request) 处理函数")
+                }
+                addAll(validatedRequestHeaders.warnings)
+            }.toImmutableList()
+            val lxDefaultByteCachePolicy = StreamCachePolicy.fromWireKey(manifest.audioByteCachePolicy)
+                ?: StreamCachePolicy.fromWireKey(inited?.str("audioByteCachePolicy"))
+                ?: StreamCachePolicy.ALLOW
+            return PluginPreviewInfo(
+                pluginId = pluginId,
+                name = manifest.name.trim(),
+                author = manifest.author?.trim()?.takeIf { it.isNotEmpty() },
+                version = manifest.version?.trim()?.takeIf { it.isNotEmpty() },
+                description = description,
+                srcUrl = effectiveSrcUrl,
+                kind = PluginKind.LX_ENHANCER,
+                capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+                    supportsSearch = false,
+                    supportsHomeFeed = false,
+                    supportsDownload = false,
+                    supportsPreload = false,
+                ),
+                declaredDomains = extractedDomains.toImmutableList(),
+                lxEnhancerInfo = lxInfo,
+                sourceCode = entryCode,
+                sha256Digest = sha256,
+                warnings = warnings,
+                replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
+                defaultAudioByteCachePolicy = lxDefaultByteCachePolicy,
+                networkPolicy = networkPolicy,
+                requestHeaders = validatedRequestHeaders.rules,
+                minHostVersion = minHostVersion,
+                packageFormat = PluginPackageFormat.ZIP_PACKAGE,
+                iconBase64 = iconBase64,
+                packageFileCount = pkg.fileCount,
+                packageBytesBase64 = packageBytesBase64,
+            )
+        }
+
+        val minHostVersion = manifest.effectiveMinHostVersion
+            ?: root.str("minHostVersion")?.trim()?.takeIf { it.isNotEmpty() }
+        if (enforceMinHostVersion) {
+            assertHostVersionCompatible(minHostVersion, activeLanguage)
+        }
+        val methods = (root["methods"] as? JsonArray)
+            ?.mapNotNull { it.jsonPrimitive.contentOrNull }
+            ?.toSet()
+            .orEmpty()
+
+        val searchTypes = (
+            manifest.supportedSearchType?.mapNotNull { PluginSearchType.fromMusicFreeKey(it) }
+                ?: (root["supportedSearchType"] as? JsonArray)
+                    ?.mapNotNull { PluginSearchType.fromMusicFreeKey(it.jsonPrimitive.contentOrNull) }
+            )
+            .orEmpty()
+            .toSet()
+            .ifEmpty {
+                if ("search" in methods) setOf(PluginSearchType.SONG) else emptySet()
+            }
+
+        val jsAuthSpec = parseAuthSpec(root, methods)
+        val mergedUserVars = manifest.userVariables
+            ?.mapNotNull { it.toDomain(tr) }
+            ?.toImmutableList()
+            ?: jsAuthSpec.userVariables
+        val mergedWebAuth = manifest.webAuth?.toDomain(tr) ?: jsAuthSpec.webAuth
+        val hasJsQrHandlers = root["qrAuth"] is JsonObject
+        val mergedQrAuth = if (hasJsQrHandlers) {
+            manifest.qrAuth?.toDomain(tr) ?: jsAuthSpec.qrAuth
+        } else {
+            null
+        }
+        val authSpec = PluginAuthSpec(
+            userVariables = mergedUserVars,
+            webAuth = mergedWebAuth,
+            qrAuth = mergedQrAuth,
+            supportsAuthStatus = "getAuthStatus" in methods,
+            supportsLogout = "logout" in methods,
+        )
+
+        val requestPolicy = manifest.requestPolicy?.toDomain()
+            ?: parseRequestPolicy(root["requestPolicy"] as? JsonObject)
+        val networkPolicy = manifest.networkPolicy?.toDomain()
+            ?: parseNetworkPolicy(root["networkPolicy"] as? JsonObject)
+        val rawHeaderRules = manifest.requestHeaders?.map { it.toDomain() }
+            ?: parseRawRequestHeaders(root["requestHeaders"] as? JsonArray)
+        val validatedRequestHeaders = PluginRequestHeadersMatcher.validateRules(
+            rawRules = rawHeaderRules,
+            declaredDomains = extractedDomains,
+            networkPolicy = networkPolicy,
+        )
+        val defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(manifest.audioByteCachePolicy)
+            ?: StreamCachePolicy.fromWireKey(root.str("audioByteCachePolicy"))
+            ?: StreamCachePolicy.ALLOW
+
+        val supportsStream = "getMediaSource" in methods
+        val supportsTopLists = "getTopLists" in methods
+        val supportsRecommend = "getRecommendSheetsByTag" in methods
+        val supportsDailyRecommendPlaylists = "getDailyRecommendPlaylists" in methods
+        val baseCapabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(
+            supportsDownload = supportsStream,
+            supportsStreamCache = supportsStream && defaultAudioByteCachePolicy == StreamCachePolicy.ALLOW,
+            supportsPreload = supportsStream,
+            supportsFullCatalogSync = false,
+            supportsSearch = "search" in methods,
+            supportsLyrics = "getLyric" in methods,
+            supportsHomeFeed = supportsTopLists || supportsRecommend || supportsDailyRecommendPlaylists,
+            supportsTopLists = supportsTopLists,
+            supportsRecommendSheets = supportsRecommend,
+            supportsImportLink = "importMusicSheet" in methods || "importMusicItem" in methods,
+            supportsUserAuth = authSpec.hasAnyAuthMethod,
+            supportsUserPlaylists = "getUserPlaylists" in methods,
+            supportsUserLikedSongs = "getUserLikedSongs" in methods || "getUserLikedSongIds" in methods,
+            supportsUserSavedAlbums = "getUserSavedAlbums" in methods,
+            supportsUserFollowedArtists = "getUserFollowedArtists" in methods,
+            supportsUserRecentSongs = "getUserRecentSongs" in methods,
+            supportsDailyRecommendSongs = "getDailyRecommendSongs" in methods,
+            supportsDailyRecommendPlaylists = supportsDailyRecommendPlaylists,
+            supportsPersonalFm = "getPersonalFm" in methods,
+            supportsSongLikeMutation = "setSongLiked" in methods,
+            supportsCollectionSaveMutation = "setCollectionSaved" in methods,
+            supportsPlaylistCreate = "createPlaylist" in methods,
+            supportsPlaylistEditTracks = "addSongsToPlaylist" in methods || "removeSongsFromPlaylist" in methods,
+            supportsPlaylistDelete = "deletePlaylist" in methods,
+            supportsQualityCatalog = "getAvailableQualities" in methods,
+            supportsSearchSuggestions = "getSearchSuggestions" in methods,
+            supportsPlaylistRename = "renamePlaylist" in methods,
+            supportsPlaylistReorder = "reorderPlaylistTracks" in methods,
+        )
+        val capabilities = requestPolicy.applyTo(baseCapabilities).let { merged ->
+            if (supportsStream) merged else merged.copy(supportsDownload = false, supportsPreload = false)
+        }
+
+        val warnings = buildList {
+            if (!supportsStream) add("脚本未导出 getMediaSource，仅支持浏览或需配合 LX 增强器")
+            if ("search" !in methods) add("脚本未导出 search 方法")
+            if (manifest.qrAuth != null && !hasJsQrHandlers) {
+                add("plugin.json 声明了 qrAuth，但入口模块未导出 qrAuth.createQr / pollQr")
+            }
+            addAll(validatedRequestHeaders.warnings)
+        }.toImmutableList()
+
+        return PluginPreviewInfo(
+            pluginId = pluginId,
+            name = manifest.name.trim(),
+            author = manifest.author?.trim()?.takeIf { it.isNotEmpty() } ?: root.str("author"),
+            version = manifest.version?.trim()?.takeIf { it.isNotEmpty() } ?: root.str("version"),
+            description = tr(manifest.description)?.takeIf { it.isNotBlank() } ?: root.str("description"),
+            srcUrl = srcUrl?.takeIf { it.isNotBlank() }
+                ?: manifest.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
+                ?: root.str("srcUrl"),
+            kind = PluginKind.PRIMARY,
+            capabilities = capabilities,
+            supportedSearchTypes = searchTypes.toImmutableSet(),
+            declaredDomains = extractedDomains.toImmutableList(),
+            authSpec = authSpec,
+            requestPolicy = requestPolicy,
+            defaultAudioByteCachePolicy = defaultAudioByteCachePolicy,
+            networkPolicy = networkPolicy,
+            requestHeaders = validatedRequestHeaders.rules,
+            minHostVersion = minHostVersion,
+            sourceCode = entryCode,
+            sha256Digest = sha256,
+            warnings = warnings,
+            replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
+            packageFormat = PluginPackageFormat.ZIP_PACKAGE,
+            iconBase64 = iconBase64,
+            packageFileCount = pkg.fileCount,
+            packageBytesBase64 = packageBytesBase64,
+        )
+    }
+
     private fun assertHostVersionCompatible(minHostVersion: String?, language: String) {
         if (minHostVersion.isNullOrBlank()) return
         val currentHost = hostVersionProvider()
@@ -353,6 +641,7 @@ class MusicFreePluginAdapter(
         query: String,
         type: PluginSearchType,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginSearchResult {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -365,6 +654,7 @@ class MusicFreePluginAdapter(
                 add(JsonPrimitive(safePage))
                 add(JsonPrimitive(type.musicFreeKey))
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: return PluginSearchResult(query = query, type = type, page = safePage, isEnd = true)
@@ -423,6 +713,7 @@ class MusicFreePluginAdapter(
         qualityTier: AudioQualityTier,
         cachePolicyDefault: StreamCachePolicy = StreamCachePolicy.NO_STORE,
         audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW,
+        codeBundle: PluginCodeBundle? = null,
     ): ResolvedStreamMedia? {
         val itemJson = restoreSongPayload(song)
         val raw = callMethod(
@@ -440,6 +731,7 @@ class MusicFreePluginAdapter(
                     },
                 )
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject ?: return null
         val url = normalizeHttpUrl(obj.str("url")) ?: return null
@@ -490,6 +782,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         song: Song,
         sourceLabel: String? = null,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginRawLyrics? {
         val itemJson = restoreSongPayload(song)
         val raw = callMethod(
@@ -498,6 +791,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getLyric",
             args = buildJsonArray { add(itemJson) },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject ?: return null
         val rawLrc = obj.str("rawLrc") ?: obj.str("lrc")
@@ -521,6 +815,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         album: Album,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginAlbumDetail {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -532,6 +827,7 @@ class MusicFreePluginAdapter(
                 add(restoreAlbumPayload(album))
                 add(JsonPrimitive(safePage))
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: return PluginAlbumDetail(
@@ -571,6 +867,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         album: Album,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Song> = getAlbumInfo(
         pluginId = pluginId,
         serverId = serverId,
@@ -578,6 +875,7 @@ class MusicFreePluginAdapter(
         userVariables = userVariables,
         album = album,
         page = page,
+        codeBundle = codeBundle,
     ).page
 
     suspend fun getMusicSheetInfo(
@@ -587,6 +885,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         playlist: Playlist,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginPlaylistDetail {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -598,6 +897,7 @@ class MusicFreePluginAdapter(
                 add(restorePlaylistPayload(playlist))
                 add(JsonPrimitive(safePage))
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: return PluginPlaylistDetail(
@@ -644,6 +944,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         playlist: Playlist,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Song> = getMusicSheetInfo(
         pluginId = pluginId,
         serverId = serverId,
@@ -651,6 +952,7 @@ class MusicFreePluginAdapter(
         userVariables = userVariables,
         playlist = playlist,
         page = page,
+        codeBundle = codeBundle,
     ).page
 
     suspend fun getTopLists(
@@ -658,6 +960,7 @@ class MusicFreePluginAdapter(
         serverId: ServerId,
         scriptCode: String,
         userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<PluginTopListGroup> {
         val raw = callMethod(
             pluginId = pluginId,
@@ -665,6 +968,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getTopLists",
             args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
         )
         val groupsArr = raw as? JsonArray ?: return persistentListOf()
         val groups = ArrayList<PluginTopListGroup>()
@@ -689,6 +993,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         topList: Playlist,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginPlaylistDetail {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -700,6 +1005,7 @@ class MusicFreePluginAdapter(
                 add(restorePlaylistPayload(topList))
                 add(JsonPrimitive(safePage))
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: return PluginPlaylistDetail(
@@ -741,6 +1047,7 @@ class MusicFreePluginAdapter(
         artist: Artist,
         type: PluginSearchType,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginSearchResult {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -753,6 +1060,7 @@ class MusicFreePluginAdapter(
                 add(JsonPrimitive(safePage))
                 add(JsonPrimitive(type.musicFreeKey))
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: return PluginSearchResult(query = artist.name, type = type, page = safePage, isEnd = true)
@@ -789,6 +1097,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         artist: Artist,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Album> {
         val safePage = page.coerceAtLeast(1)
         val result = getArtistWorks(
@@ -799,6 +1108,7 @@ class MusicFreePluginAdapter(
             artist = artist,
             type = PluginSearchType.ALBUM,
             page = safePage,
+            codeBundle = codeBundle,
         )
         return PluginCatalogPage(
             items = result.albums,
@@ -814,6 +1124,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         artist: Artist,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Song> {
         val safePage = page.coerceAtLeast(1)
         val result = getArtistWorks(
@@ -824,6 +1135,7 @@ class MusicFreePluginAdapter(
             artist = artist,
             type = PluginSearchType.SONG,
             page = safePage,
+            codeBundle = codeBundle,
         )
         return PluginCatalogPage(
             items = result.songs,
@@ -839,14 +1151,15 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         artist: Artist,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginArtistDetail {
         val safePage = page.coerceAtLeast(1)
         val songsPage = runCatching {
-            getArtistSongs(pluginId, serverId, scriptCode, userVariables, artist, safePage)
+            getArtistSongs(pluginId, serverId, scriptCode, userVariables, artist, safePage, codeBundle = codeBundle)
         }.getOrDefault(PluginCatalogPage(page = safePage, isEnd = true))
         val albumsPage = if (safePage == 1) {
             runCatching {
-                getArtistAlbums(pluginId, serverId, scriptCode, userVariables, artist, 1)
+                getArtistAlbums(pluginId, serverId, scriptCode, userVariables, artist, 1, codeBundle = codeBundle)
             }.getOrDefault(PluginCatalogPage(page = 1, isEnd = true))
         } else {
             PluginCatalogPage(page = 1, isEnd = true)
@@ -869,6 +1182,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         query: String,
+        codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<String> {
         val trimmed = query.trim()
         if (trimmed.isEmpty()) return persistentListOf()
@@ -878,6 +1192,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getSearchSuggestions",
             args = buildJsonArray { add(JsonPrimitive(trimmed)) },
+            codeBundle = codeBundle,
         )
         val arr = when (raw) {
             is JsonArray -> raw
@@ -908,6 +1223,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         playlist: Playlist,
         newTitle: String,
+        codeBundle: PluginCodeBundle? = null,
     ): Playlist {
         val trimmedTitle = newTitle.trim()
         require(trimmedTitle.isNotEmpty()) { "New playlist title must not be blank" }
@@ -920,6 +1236,7 @@ class MusicFreePluginAdapter(
                 add(restorePlaylistPayload(playlist))
                 add(JsonPrimitive(trimmedTitle))
             },
+            codeBundle = codeBundle,
         )
         assertMutationSucceeded(raw, methodName = "renamePlaylist")
         val updatedFallback = playlist.copy(name = trimmedTitle)
@@ -946,6 +1263,7 @@ class MusicFreePluginAdapter(
         playlist: Playlist,
         fromIndex: Int,
         toIndex: Int,
+        codeBundle: PluginCodeBundle? = null,
     ) {
         require(fromIndex >= 0 && toIndex >= 0) { "Track reorder indices must be >= 0" }
         if (fromIndex == toIndex) return
@@ -959,6 +1277,7 @@ class MusicFreePluginAdapter(
                 add(JsonPrimitive(fromIndex))
                 add(JsonPrimitive(toIndex))
             },
+            codeBundle = codeBundle,
         )
         assertMutationSucceeded(raw, methodName = "reorderPlaylistTracks")
     }
@@ -967,6 +1286,7 @@ class MusicFreePluginAdapter(
         pluginId: String,
         scriptCode: String,
         userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginRecommendTagGroups {
         val raw = callMethod(
             pluginId = pluginId,
@@ -974,6 +1294,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getRecommendSheetTags",
             args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject ?: return PluginRecommendTagGroups()
         val pinned = (obj["pinned"] as? JsonArray)
@@ -1001,6 +1322,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         tag: PluginRecommendTag?,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Playlist> {
         val safePage = page.coerceAtLeast(1)
         val tagArg: JsonElement = if (tag != null) {
@@ -1023,6 +1345,7 @@ class MusicFreePluginAdapter(
                 add(tagArg)
                 add(JsonPrimitive(safePage))
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject ?: return PluginCatalogPage(page = safePage, isEnd = true)
         val declaredIsEnd = obj.bool("isEnd") ?: true
@@ -1043,6 +1366,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         urlLike: String,
+        codeBundle: PluginCodeBundle? = null,
     ): PlaylistWithSongs {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1050,6 +1374,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "importMusicSheet",
             args = buildJsonArray { add(JsonPrimitive(urlLike)) },
+            codeBundle = codeBundle,
         )
         val songs: List<Song>
         val playlist: Playlist
@@ -1097,6 +1422,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         urlLike: String,
+        codeBundle: PluginCodeBundle? = null,
     ): Song {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1104,6 +1430,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "importMusicItem",
             args = buildJsonArray { add(JsonPrimitive(urlLike)) },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: throw PluginScriptException("importMusicItem returned empty result")
@@ -1120,6 +1447,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         capabilities: SourceCapabilities,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginUserPlaylistsPage {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -1128,6 +1456,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getUserPlaylists",
             args = buildJsonArray { add(JsonPrimitive(safePage)) },
+            codeBundle = codeBundle,
         )
         val createdEditable = capabilities.supportsPlaylistEditTracks
 
@@ -1239,6 +1568,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Song> {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -1247,6 +1577,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getUserLikedSongs",
             args = buildJsonArray { add(JsonPrimitive(safePage)) },
+            codeBundle = codeBundle,
         )
         val (arr, declaredIsEnd) = extractArrayAndIsEnd(raw)
         val songs = arr.mapIndexedNotNull { idx, elem ->
@@ -1269,6 +1600,7 @@ class MusicFreePluginAdapter(
         pluginId: String,
         scriptCode: String,
         userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
     ): ImmutableSet<String> {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1276,6 +1608,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getUserLikedSongIds",
             args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
         )
         val arr = when (raw) {
             is JsonArray -> raw
@@ -1298,6 +1631,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Album> {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -1306,6 +1640,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getUserSavedAlbums",
             args = buildJsonArray { add(JsonPrimitive(safePage)) },
+            codeBundle = codeBundle,
         )
         val (arr, declaredIsEnd) = extractArrayAndIsEnd(raw)
         val albums = arr.mapNotNull { elem ->
@@ -1324,6 +1659,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         page: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Artist> {
         val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
@@ -1332,6 +1668,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getUserFollowedArtists",
             args = buildJsonArray { add(JsonPrimitive(safePage)) },
+            codeBundle = codeBundle,
         )
         val (arr, declaredIsEnd) = extractArrayAndIsEnd(raw)
         val artists = arr.mapNotNull { elem ->
@@ -1350,6 +1687,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         limit: Int,
+        codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<Song> {
         val safeLimit = limit.coerceIn(1, 500)
         val raw = callMethod(
@@ -1358,6 +1696,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getUserRecentSongs",
             args = buildJsonArray { add(JsonPrimitive(safeLimit)) },
+            codeBundle = codeBundle,
         )
         val arr = when (raw) {
             is JsonArray -> raw
@@ -1376,6 +1715,7 @@ class MusicFreePluginAdapter(
         serverId: ServerId,
         scriptCode: String,
         userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginDailyRecommendSongs {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1383,6 +1723,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getDailyRecommendSongs",
             args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
         val arr = when (raw) {
@@ -1426,6 +1767,7 @@ class MusicFreePluginAdapter(
         serverId: ServerId,
         scriptCode: String,
         userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<Playlist> {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1433,6 +1775,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getDailyRecommendPlaylists",
             args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
         )
         val arr = when (raw) {
             is JsonArray -> raw
@@ -1449,6 +1792,7 @@ class MusicFreePluginAdapter(
         serverId: ServerId,
         scriptCode: String,
         userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<Song> {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1456,6 +1800,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "getPersonalFm",
             args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
         )
         val arr = when (raw) {
             is JsonArray -> raw
@@ -1473,6 +1818,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         song: Song,
         liked: Boolean,
+        codeBundle: PluginCodeBundle? = null,
     ): Boolean {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1483,6 +1829,7 @@ class MusicFreePluginAdapter(
                 add(restoreSongPayload(song))
                 add(JsonPrimitive(liked))
             },
+            codeBundle = codeBundle,
         )
         return parseMutationBooleanResult(raw, defaultValue = liked, methodName = "setSongLiked", valueKey = "liked")
     }
@@ -1493,6 +1840,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         type: PluginCollectionType,
         targetId: String,
+        codeBundle: PluginCodeBundle? = null,
     ): Boolean {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1503,6 +1851,7 @@ class MusicFreePluginAdapter(
                 add(JsonPrimitive(type.wireKey))
                 add(buildJsonObject { put("id", JsonPrimitive(targetId)) })
             },
+            codeBundle = codeBundle,
         )
         return when (raw) {
             is JsonPrimitive -> raw.booleanOrNull ?: false
@@ -1522,6 +1871,7 @@ class MusicFreePluginAdapter(
         type: PluginCollectionType,
         targetId: String,
         saved: Boolean,
+        codeBundle: PluginCodeBundle? = null,
     ): Boolean {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1533,6 +1883,7 @@ class MusicFreePluginAdapter(
                 add(buildJsonObject { put("id", JsonPrimitive(targetId)) })
                 add(JsonPrimitive(saved))
             },
+            codeBundle = codeBundle,
         )
         return parseMutationBooleanResult(
             raw = raw,
@@ -1549,6 +1900,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         request: PluginPlaylistCreateRequest,
         capabilities: SourceCapabilities,
+        codeBundle: PluginCodeBundle? = null,
     ): Playlist {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1564,6 +1916,7 @@ class MusicFreePluginAdapter(
                     },
                 )
             },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: throw PluginScriptException("createPlaylist returned empty result")
@@ -1593,6 +1946,7 @@ class MusicFreePluginAdapter(
         scriptCode: String,
         userVariables: Map<String, String>,
         playlist: Playlist,
+        codeBundle: PluginCodeBundle? = null,
     ) {
         val raw = callMethod(
             pluginId = pluginId,
@@ -1600,6 +1954,7 @@ class MusicFreePluginAdapter(
             userVariables = userVariables,
             methodPath = "deletePlaylist",
             args = buildJsonArray { add(restorePlaylistPayload(playlist)) },
+            codeBundle = codeBundle,
         )
         assertMutationSucceeded(raw, methodName = "deletePlaylist")
     }
@@ -1610,6 +1965,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         playlist: Playlist,
         songs: List<Song>,
+        codeBundle: PluginCodeBundle? = null,
     ) {
         if (songs.isEmpty()) return
         val raw = callMethod(
@@ -1621,6 +1977,7 @@ class MusicFreePluginAdapter(
                 add(restorePlaylistPayload(playlist))
                 add(buildJsonArray { songs.forEach { add(restoreSongPayload(it)) } })
             },
+            codeBundle = codeBundle,
         )
         assertMutationSucceeded(raw, methodName = "addSongsToPlaylist")
     }
@@ -1631,6 +1988,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         playlist: Playlist,
         songs: List<Song>,
+        codeBundle: PluginCodeBundle? = null,
     ) {
         if (songs.isEmpty()) return
         val raw = callMethod(
@@ -1642,6 +2000,7 @@ class MusicFreePluginAdapter(
                 add(restorePlaylistPayload(playlist))
                 add(buildJsonArray { songs.forEach { add(restoreSongPayload(it)) } })
             },
+            codeBundle = codeBundle,
         )
         assertMutationSucceeded(raw, methodName = "removeSongsFromPlaylist")
     }
@@ -1652,6 +2011,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         song: Song,
         supportsQualityCatalog: Boolean,
+        codeBundle: PluginCodeBundle? = null,
     ): ImmutableList<AudioQualityTier> {
         if (supportsQualityCatalog) {
             val raw = callMethod(
@@ -1660,6 +2020,7 @@ class MusicFreePluginAdapter(
                 userVariables = userVariables,
                 methodPath = "getAvailableQualities",
                 args = buildJsonArray { add(restoreSongPayload(song)) },
+                codeBundle = codeBundle,
             )
             val parsed = parseQualityTierList(raw)
             if (parsed.isNotEmpty()) {
@@ -1751,12 +2112,13 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         capabilities: SourceCapabilities,
         isLoggedIn: Boolean = false,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginHomeShelfFeed {
         val dailyPlaylists = if (capabilities.supportsDailyRecommendPlaylists &&
             (isLoggedIn || !capabilities.supportsUserAuth)
         ) {
             runCatching {
-                getDailyRecommendPlaylists(pluginId, serverId, scriptCode, userVariables)
+                getDailyRecommendPlaylists(pluginId, serverId, scriptCode, userVariables, codeBundle = codeBundle)
             }.getOrDefault(persistentListOf())
         } else {
             persistentListOf()
@@ -1764,25 +2126,41 @@ class MusicFreePluginAdapter(
 
         var recommendPlaylists = if (capabilities.supportsRecommendSheets) {
             runCatching {
-                getRecommendSheetsByTag(pluginId, serverId, scriptCode, userVariables, tag = null, page = 1).items
+                getRecommendSheetsByTag(
+                    pluginId,
+                    serverId,
+                    scriptCode,
+                    userVariables,
+                    tag = null,
+                    page = 1,
+                    codeBundle = codeBundle,
+                ).items
             }.getOrDefault(persistentListOf())
         } else {
             persistentListOf()
         }
         if (recommendPlaylists.isEmpty() && capabilities.supportsRecommendSheets) {
             val firstTag = runCatching {
-                getRecommendSheetTags(pluginId, scriptCode, userVariables).pinned.firstOrNull()
+                getRecommendSheetTags(pluginId, scriptCode, userVariables, codeBundle = codeBundle).pinned.firstOrNull()
             }.getOrNull()
             if (firstTag != null) {
                 recommendPlaylists = runCatching {
-                    getRecommendSheetsByTag(pluginId, serverId, scriptCode, userVariables, tag = firstTag, page = 1).items
+                    getRecommendSheetsByTag(
+                        pluginId,
+                        serverId,
+                        scriptCode,
+                        userVariables,
+                        tag = firstTag,
+                        page = 1,
+                        codeBundle = codeBundle,
+                    ).items
                 }.getOrDefault(persistentListOf())
             }
         }
 
         val topListGroups = if (capabilities.supportsTopLists) {
             runCatching {
-                getTopLists(pluginId, serverId, scriptCode, userVariables)
+                getTopLists(pluginId, serverId, scriptCode, userVariables, codeBundle = codeBundle)
             }.getOrDefault(persistentListOf())
         } else {
             persistentListOf()
@@ -1910,6 +2288,7 @@ class MusicFreePluginAdapter(
         userVariables: Map<String, String>,
         methodPath: String,
         args: JsonArray,
+        codeBundle: PluginCodeBundle? = null,
     ): JsonElement {
         val varsJson = json.encodeToString(userVariables)
         val storageJson = encryptedStorage?.getSnapshotJson(pluginId) ?: "{}"
@@ -1917,12 +2296,15 @@ class MusicFreePluginAdapter(
             PluginJsEvalRequest(
                 pluginId = pluginId,
                 mode = PluginEvalMode.CALL_MUSICFREE_METHOD,
-                scriptCode = scriptCode,
+                scriptCode = codeBundle?.entryCode ?: scriptCode,
                 methodPath = methodPath,
                 argsJson = json.encodeToString(JsonArray.serializer(), args),
                 userVariablesJson = varsJson,
                 storageJson = storageJson,
                 language = languageProvider(),
+                entryModulePath = codeBundle?.entryModulePath,
+                packageModules = codeBundle?.packageModules.orEmpty(),
+                packageLocalesJson = codeBundle?.packageLocalesJson,
                 limits = limits,
             ),
         )
@@ -2309,12 +2691,44 @@ class MusicFreePluginAdapter(
         return domains.toList()
     }
 
+    private fun extractDeclaredDomainsFromPackage(
+        pkg: ExtractedPluginPackage,
+        inspectRoot: JsonObject,
+    ): List<String> {
+        val domains = LinkedHashSet<String>()
+        pkg.manifest.webAuth?.let { web ->
+            web.cookieDomains.forEach { raw ->
+                val normalized = extractHost(raw)
+                    ?: raw.trim().substringAfter("://").substringBefore('/').substringBefore(':').trimStart('.').lowercase(Locale.ROOT)
+                if (normalized.isNotEmpty()) domains.add(normalized)
+            }
+            extractHost(web.loginUrl)?.let(domains::add)
+        }
+        (inspectRoot["webAuth"] as? JsonObject)?.let { web ->
+            web.strList("cookieDomains").forEach { raw ->
+                val normalized = extractHost(raw)
+                    ?: raw.trim().substringAfter("://").substringBefore('/').substringBefore(':').trimStart('.').lowercase(Locale.ROOT)
+                if (normalized.isNotEmpty()) domains.add(normalized)
+            }
+            web.str("loginUrl")?.let { extractHost(it)?.let(domains::add) }
+        }
+        for ((path, content) in pkg.modules) {
+            if (path == PluginPackageManifest.MANIFEST_FILE_NAME || path.startsWith("locales/")) continue
+            URL_REGEX.findAll(content).forEach { match ->
+                extractHost(match.value)?.let { host ->
+                    if (domains.size < MAX_DECLARED_DOMAINS) domains.add(host)
+                }
+            }
+        }
+        return domains.toList()
+    }
+
     private fun extractHost(url: String): String? = runCatching {
         URI(url.trim()).host?.lowercase(Locale.ROOT)?.takeIf { it.isNotBlank() && it.contains('.') }
     }.getOrNull()
 
     companion object {
-        const val DEFAULT_HOST_VERSION: String = "2.0.34"
+        const val DEFAULT_HOST_VERSION: String = "2.0.35"
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
         private const val MAX_SOURCE_PAYLOAD_CHARS: Int = 65_536
         private const val MAX_DECLARED_DOMAINS: Int = 24
@@ -2396,9 +2810,66 @@ class MusicFreePluginAdapter(
             }
         }
 
-        internal fun sha256Hex(text: String): String {
-            val bytes = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
-            return bytes.joinToString("") { "%02x".format(it) }
+        internal fun sha256Hex(text: String): String = sha256BytesHex(text.toByteArray(Charsets.UTF_8))
+
+        internal fun sha256BytesHex(bytes: ByteArray): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+            return digest.joinToString("") { "%02x".format(it) }
+        }
+
+        internal fun encodeLocalesJson(locales: Map<String, Map<String, String>>): String? {
+            if (locales.isEmpty()) return null
+            val root = buildJsonObject {
+                for ((lang, dict) in locales) {
+                    put(
+                        lang,
+                        buildJsonObject {
+                            for ((k, v) in dict) {
+                                put(k, JsonPrimitive(v))
+                            }
+                        },
+                    )
+                }
+            }
+            return Json.encodeToString(JsonObject.serializer(), root)
+        }
+
+        internal fun translateWithLocales(
+            raw: String?,
+            locales: Map<String, Map<String, String>>,
+            language: String,
+        ): String? {
+            val text = raw?.takeIf { it.isNotEmpty() } ?: return null
+            if (locales.isEmpty()) return text
+            val normTarget = normalizeLocaleTag(language).lowercase(Locale.ROOT)
+            val baseTarget = normTarget.substringBefore('-')
+            var prefixMatch: Map<String, String>? = null
+            var exactMatch: Map<String, String>? = null
+            for ((lang, dict) in locales) {
+                val normKey = lang.trim().lowercase(Locale.ROOT).replace('_', '-')
+                if (normKey == normTarget) {
+                    exactMatch = dict
+                    break
+                }
+                if (normKey == baseTarget || normKey.substringBefore('-') == baseTarget) {
+                    if (prefixMatch == null) prefixMatch = dict
+                }
+            }
+            val selected = exactMatch ?: prefixMatch ?: return text
+            return selected[text] ?: text
+        }
+
+        private fun normalizeLocaleTag(raw: String): String {
+            val s = raw.trim().replace('_', '-')
+            if (s.isEmpty()) return "en"
+            val lower = s.lowercase(Locale.ROOT)
+            return when {
+                lower == "zh" || lower.startsWith("zh-") -> {
+                    if ("tw" in lower || "hk" in lower || "hant" in lower) "zh-TW" else "zh-CN"
+                }
+                lower == "en" || lower.startsWith("en-") -> "en"
+                else -> s
+            }
         }
 
         internal fun normalizeHttpUrl(raw: String?): String? {

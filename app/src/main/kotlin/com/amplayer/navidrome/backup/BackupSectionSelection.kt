@@ -192,7 +192,9 @@ internal fun AmPlayerBackupPayload.computeRestoreAvailability(): BackupRestoreAv
         localFolderCount = localFolderServers.size,
         hasLocalScannerConfig = hasScannerConfig,
         pluginCount = validPlugins.size,
-        embeddedLocalScriptCount = validPlugins.count { !it.localScriptSource.isNullOrBlank() },
+        embeddedLocalScriptCount = validPlugins.count {
+            !it.localScriptSource.isNullOrBlank() || !it.localPackageBase64.isNullOrBlank()
+        },
         listeningEventCount = totalListeningEvents,
     )
 }

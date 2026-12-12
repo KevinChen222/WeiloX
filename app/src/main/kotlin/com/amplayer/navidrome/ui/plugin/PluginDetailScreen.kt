@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,6 +26,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -49,6 +51,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -131,6 +134,16 @@ internal fun PluginDetailScreen(
     val networkPolicySummary = remember(plugin.networkPolicy) {
         formatPluginNetworkPolicySummary(plugin.networkPolicy)
     }
+    val packageFormatSummary = formatPluginPackageFormatSummary(
+        packageFormat = plugin.packageFormat,
+        packageFileCount = plugin.packageFileCount,
+        zipPackageLabel = if (plugin.packageFileCount <= 1) {
+            stringResource(R.string.plugin_format_zip_package_single)
+        } else {
+            stringResource(R.string.plugin_format_zip_package, plugin.packageFileCount)
+        },
+        singleJsLabel = stringResource(R.string.plugin_format_single_js),
+    )
     val enhancerUpdatedToast = stringResource(R.string.plugin_detail_enhancer_updated)
     val tileShape = remember { MochiRoundedRectangle(7.dp) }
 
@@ -168,6 +181,87 @@ internal fun PluginDetailScreen(
                         tone = WeiloTipBannerTone.Error,
                         modifier = Modifier.testTag("plugin_detail_min_host_warning"),
                     )
+                }
+            }
+
+            item(key = "plugin_identity_header") {
+                WeiloMochiListCard(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("plugin_detail_identity_card"),
+                    showDividers = false,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        PluginIconBadge(
+                            iconFilePath = plugin.iconFilePath,
+                            size = 48.dp,
+                            isEnhancer = plugin.isLxEnhancer,
+                            enabled = plugin.enabled,
+                            cacheKeyToken = plugin.updatedAtEpochMs.toString(),
+                            modifier = Modifier.testTag("plugin_detail_icon"),
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = plugin.name,
+                                    style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+                                    color = colors.labelPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                plugin.version?.takeIf { it.isNotBlank() }?.let { version ->
+                                    Text(
+                                        text = "v$version",
+                                        style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.Medium),
+                                        color = colors.labelSecondary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = packageFormatSummary,
+                                    style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.Medium),
+                                    color = if (plugin.isZipPackage) colors.brandText else colors.labelSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier
+                                        .testTag("plugin_detail_format_badge")
+                                        .clip(AmHardwareShapes.Capsule)
+                                        .background(
+                                            color = if (plugin.isZipPackage) colors.brandContainer else colors.surfaceElevated,
+                                            shape = AmHardwareShapes.Capsule,
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp),
+                                )
+                            }
+                            plugin.description?.takeIf { it.isNotBlank() }?.let { desc ->
+                                Text(
+                                    text = desc,
+                                    style = MochiTheme.textStyles.footnote,
+                                    color = colors.labelSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -359,6 +453,11 @@ internal fun PluginDetailScreen(
                             modifier = Modifier.testTag("plugin_detail_update_row"),
                         )
                     }
+                    WeiloMochiListRow(
+                        title = stringResource(R.string.plugin_import_meta_format),
+                        value = packageFormatSummary,
+                        modifier = Modifier.testTag("plugin_detail_format_row"),
+                    )
                     WeiloMochiListRow(
                         title = stringResource(R.string.plugin_import_meta_author),
                         value = plugin.author?.takeIf { it.isNotBlank() } ?: unknownText,

@@ -35,6 +35,7 @@ import com.amplayer.navidrome.core.subsonic.validateServerBackup
 import com.amplayer.navidrome.local.LocalScannerConfig
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
+import java.util.Base64
 import java.util.Locale
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
@@ -55,7 +56,8 @@ import kotlinx.serialization.json.intOrNull
  * - v4: Per-server local listening behavior profile (90-day recommendation events + all permanent
  *   `DISLIKE` records) mapped by both `serverId` and canonical server key for cross-device restore.
  * - v5: Secret-free installed plugin metadata manifest (`pluginId`, `name`, `srcUrl`, `version`,
- *   `enabled`, `attachedEnhancerId`, `kind`) — NEVER includes cookies, tokens, or `userVariables`.
+ *   `enabled`, `attachedEnhancerId`, `kind`, and opt-in local `.js` / `.zip` bodies) — NEVER
+ *   includes cookies, tokens, or `userVariables`.
  */
 @Serializable
 data class AmPlayerBackupPayload(
@@ -192,6 +194,8 @@ object BackupManager {
     private const val LEGACY_SCHEMA_VERSION = AmPlayerBackupPayload.LEGACY_V1_SCHEMA_VERSION
     internal const val MAX_BACKUP_BYTES = 16 * 1024 * 1024
     internal const val MAX_PLUGIN_SCRIPT_CHARS = 2 * 1024 * 1024
+    internal const val MAX_PLUGIN_PACKAGE_BYTES = 2 * 1024 * 1024
+    internal const val MAX_PLUGIN_PACKAGE_BASE64_CHARS = 2_796_204
     private val sha256HexRegex = Regex("[0-9A-F]{64}")
     private val validListenOutcomes = setOf(
         DailyRecommendationListenEventEntity.QUALIFIED,
@@ -543,6 +547,19 @@ object BackupManager {
                     "Backup plugin localScriptSource exceeds size limit"
                 }
             }
+            val cleanLocalPackage = entry.localPackageBase64?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanLocalPackage != null) {
+                require(cleanLocalPackage.length <= MAX_PLUGIN_PACKAGE_BASE64_CHARS) {
+                    "Backup plugin localPackageBase64 exceeds size limit"
+                }
+                val decodedBytes = runCatching { Base64.getDecoder().decode(cleanLocalPackage) }
+                    .getOrElse {
+                        throw IllegalArgumentException("Backup plugin localPackageBase64 is not valid Base64")
+                    }
+                require(decodedBytes.isNotEmpty() && decodedBytes.size <= MAX_PLUGIN_PACKAGE_BYTES) {
+                    "Backup plugin localPackageBase64 decoded payload is out of range"
+                }
+            }
             PluginBackupEntry(
                 pluginId = cleanId,
                 name = entry.name.trim(),
@@ -552,6 +569,7 @@ object BackupManager {
                 attachedEnhancerId = entry.attachedEnhancerId?.trim()?.takeIf { it.isNotEmpty() },
                 kind = entry.kind,
                 localScriptSource = cleanLocalScript,
+                localPackageBase64 = cleanLocalPackage,
             )
         }
     }

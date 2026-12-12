@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
@@ -55,12 +56,14 @@ class LxEnhancerAdapter(
         song: Song,
         qualityTier: AudioQualityTier,
         defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
+        codeBundle: PluginCodeBundle? = null,
     ): ResolvedStreamMedia? {
         val payloadObj = parsePayload(song.sourcePayloadJson)
         val sourceKey = resolveTargetSourceKey(enhancerInfo, payloadObj) ?: return null
         val supportedTiers = enhancerInfo.supportedQualitiesBySource[sourceKey].orEmpty()
         val effectiveTier = selectEffectiveTier(qualityTier, supportedTiers)
-        val header = parseHeader(scriptCode)
+        val effectiveScriptCode = codeBundle?.entryCode ?: scriptCode
+        val header = parseHeader(effectiveScriptCode)
 
         val infoJson = buildJsonObject {
             put("type", JsonPrimitive(effectiveTier.lxMusicKey))
@@ -71,13 +74,16 @@ class LxEnhancerAdapter(
             PluginJsEvalRequest(
                 pluginId = enhancerInfo.pluginId,
                 mode = PluginEvalMode.CALL_LX_REQUEST,
-                scriptCode = scriptCode,
+                scriptCode = effectiveScriptCode,
                 storageJson = encryptedStorage?.getSnapshotJson(enhancerInfo.pluginId) ?: "{}",
                 language = languageProvider(),
                 lxSourceKey = sourceKey,
                 lxAction = "musicUrl",
                 lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
-                lxScriptInfoJson = encodeScriptInfo(header, scriptCode),
+                lxScriptInfoJson = encodeScriptInfo(header, effectiveScriptCode),
+                entryModulePath = codeBundle?.entryModulePath,
+                packageModules = codeBundle?.packageModules.orEmpty(),
+                packageLocalesJson = codeBundle?.packageLocalesJson,
                 limits = limits,
             ),
         )
@@ -152,10 +158,12 @@ class LxEnhancerAdapter(
         enhancerInfo: PluginLxEnhancerInfo,
         scriptCode: String,
         song: Song,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginRawLyrics? {
         val payloadObj = parsePayload(song.sourcePayloadJson)
         val sourceKey = resolveTargetSourceKey(enhancerInfo, payloadObj) ?: return null
-        val header = parseHeader(scriptCode)
+        val effectiveScriptCode = codeBundle?.entryCode ?: scriptCode
+        val header = parseHeader(effectiveScriptCode)
         val infoJson = buildJsonObject {
             put("musicInfo", buildLxMusicInfo(song, payloadObj, sourceKey))
         }
@@ -163,13 +171,16 @@ class LxEnhancerAdapter(
             PluginJsEvalRequest(
                 pluginId = enhancerInfo.pluginId,
                 mode = PluginEvalMode.CALL_LX_REQUEST,
-                scriptCode = scriptCode,
+                scriptCode = effectiveScriptCode,
                 storageJson = encryptedStorage?.getSnapshotJson(enhancerInfo.pluginId) ?: "{}",
                 language = languageProvider(),
                 lxSourceKey = sourceKey,
                 lxAction = "lyric",
                 lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
-                lxScriptInfoJson = encodeScriptInfo(header, scriptCode),
+                lxScriptInfoJson = encodeScriptInfo(header, effectiveScriptCode),
+                entryModulePath = codeBundle?.entryModulePath,
+                packageModules = codeBundle?.packageModules.orEmpty(),
+                packageLocalesJson = codeBundle?.packageLocalesJson,
                 limits = limits,
             ),
         )

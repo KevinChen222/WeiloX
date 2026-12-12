@@ -4,19 +4,23 @@ import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
+import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginZipExtractor
 import com.amplayer.navidrome.core.pluginruntime.sandbox.InProcessQuickJsEngine
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginKind
+import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.runBlocking
 import kotlin.system.exitProcess
 
 /**
  * Structured audit report produced by [PluginScriptVerifier] after running real JVM QuickJS
- * inspection on a plugin script.
+ * inspection on a single-file `.js` script, `.zip`/`.wlxplugin` package, or unpacked directory.
  */
 data class PluginVerificationReport(
     val passed: Boolean,
@@ -29,13 +33,22 @@ data class PluginVerificationReport(
     val enabledCapabilities: List<String> = emptyList(),
 ) {
     fun formatText(): String = buildString {
-        appendLine("=== WeiloX Plugin Script Verifier ===")
-        filePath?.let { appendLine("File        : $it") }
+        appendLine("=== WeiloX Plugin Verifier ===")
+        filePath?.let { appendLine("Target      : $it") }
         appendLine("Host Version: $hostVersion")
         val p = preview
         if (p != null) {
             appendLine("Plugin ID   : ${p.pluginId}")
             appendLine("Kind        : ${p.kind.name}")
+            val formatLabel = if (p.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
+                "ZIP_PACKAGE (${p.packageFileCount} files)"
+            } else {
+                "SINGLE_JS"
+            }
+            appendLine("Format      : $formatLabel")
+            if (p.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
+                appendLine("Icon        : ${if (!p.iconBase64.isNullOrBlank()) "bundled" else "(none)"}")
+            }
             appendLine("Name        : ${p.name}")
             appendLine("Version     : ${p.version ?: "(unspecified)"}")
             appendLine("Author      : ${p.author ?: "(unspecified)"}")
@@ -84,9 +97,10 @@ data class PluginVerificationReport(
 }
 
 /**
- * Offline, hermetic verifier that executes a WeiloX MusicFree or LX plugin script inside the real
- * JVM QuickJS sandbox and audits its metadata, capabilities, domains, `networkPolicy`,
- * `requestHeaders`, `requestPolicy`, and `minHostVersion` compatibility.
+ * Offline, hermetic verifier that executes a WeiloX single-file `.js` script, `.zip`/`.wlxplugin`
+ * modular package, or unpacked plugin directory inside the real JVM QuickJS sandbox and audits its
+ * manifest, files, capabilities, domains, `networkPolicy`, `requestHeaders`, `requestPolicy`, and
+ * `minHostVersion` compatibility.
  */
 object PluginScriptVerifier {
 
@@ -97,15 +111,22 @@ object PluginScriptVerifier {
         hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
         language: String = "en",
     ): PluginVerificationReport {
-        if (!file.isFile) {
+        if (!file.exists()) {
             return PluginVerificationReport(
                 passed = false,
                 filePath = file.absolutePath,
                 hostVersion = hostVersion,
-                errors = listOf("Plugin script file does not exist: ${file.absolutePath}"),
+                errors = listOf("Plugin file or directory does not exist: ${file.absolutePath}"),
             )
         }
-        val sourceCode = runCatching { file.readText(Charsets.UTF_8) }.getOrElse { err ->
+        if (file.isDirectory) {
+            return verifyDirectory(
+                dir = file,
+                hostVersion = hostVersion,
+                language = language,
+            )
+        }
+        val rawBytes = runCatching { file.readBytes() }.getOrElse { err ->
             return PluginVerificationReport(
                 passed = false,
                 filePath = file.absolutePath,
@@ -113,11 +134,115 @@ object PluginScriptVerifier {
                 errors = listOf("Failed to read plugin file: ${err.message ?: err::class.java.simpleName}"),
             )
         }
+        val lowerName = file.name.lowercase(Locale.ROOT)
+        if (PluginZipExtractor.isZipBytes(rawBytes) ||
+            lowerName.endsWith(".zip") ||
+            lowerName.endsWith(".wlxplugin")
+        ) {
+            return verifyPackageBytes(
+                rawZipBytes = rawBytes,
+                hostVersion = hostVersion,
+                language = language,
+                filePath = file.absolutePath,
+            )
+        }
         return verifySource(
-            sourceCode = sourceCode,
+            sourceCode = rawBytes.toString(Charsets.UTF_8),
             hostVersion = hostVersion,
             language = language,
             filePath = file.absolutePath,
+        )
+    }
+
+    fun verifyDirectory(
+        dir: File,
+        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        language: String = "en",
+    ): PluginVerificationReport {
+        val extracted = runCatching { PluginZipExtractor.extractFromDirectory(dir) }.getOrElse { err ->
+            return PluginVerificationReport(
+                passed = false,
+                filePath = dir.absolutePath,
+                hostVersion = hostVersion,
+                errors = listOf("Package validation failed: ${err.message ?: err::class.java.simpleName}"),
+            )
+        }
+        return verifyExtractedPackage(
+            extracted = extracted,
+            hostVersion = hostVersion,
+            language = language,
+            filePath = dir.absolutePath,
+        )
+    }
+
+    fun verifyPackageBytes(
+        rawZipBytes: ByteArray,
+        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        language: String = "en",
+        filePath: String? = null,
+    ): PluginVerificationReport {
+        val extracted = runCatching { PluginZipExtractor.extractFromZipBytes(rawZipBytes) }.getOrElse { err ->
+            return PluginVerificationReport(
+                passed = false,
+                filePath = filePath,
+                hostVersion = hostVersion,
+                errors = listOf("Package extraction failed: ${err.message ?: err::class.java.simpleName}"),
+            )
+        }
+        return verifyExtractedPackage(
+            extracted = extracted,
+            hostVersion = hostVersion,
+            language = language,
+            filePath = filePath,
+        )
+    }
+
+    internal fun verifyExtractedPackage(
+        extracted: ExtractedPluginPackage,
+        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        language: String = "en",
+        filePath: String? = null,
+    ): PluginVerificationReport {
+        val extraWarnings = ArrayList<String>()
+        if (extracted.rawZipBytes.size > PluginZipExtractor.MAX_BACKUP_ZIP_BYTES) {
+            extraWarnings.add(
+                "Packed ZIP size (${extracted.rawZipBytes.size / 1024} KiB) exceeds 2 MiB Backup v5 localPackageBase64 cap (runtime import still succeeds up to 4 MiB)",
+            )
+        }
+
+        val offlineProxy = OfflineInspectHttpProxy()
+        val engine = InProcessQuickJsEngine(offlineProxy)
+        val adapter = MusicFreePluginAdapter(
+            jsEngine = engine,
+            hostVersionProvider = { hostVersion },
+            languageProvider = { language },
+        )
+
+        val preview: PluginPreviewInfo = try {
+            runBlocking {
+                adapter.inspectPackage(
+                    pkg = extracted,
+                    srcUrl = null,
+                    enforceMinHostVersion = false,
+                )
+            }
+        } catch (t: Throwable) {
+            return PluginVerificationReport(
+                passed = false,
+                filePath = filePath,
+                hostVersion = hostVersion,
+                errors = listOf("Sandbox inspection failed: ${t.message ?: t::class.java.simpleName}"),
+            )
+        } finally {
+            engine.close()
+        }
+
+        return evaluatePreviewReport(
+            preview = preview,
+            hostVersion = hostVersion,
+            filePath = filePath,
+            attemptedUrls = offlineProxy.attemptedUrls,
+            initialWarnings = extraWarnings,
         )
     }
 
@@ -127,8 +252,7 @@ object PluginScriptVerifier {
         language: String = "en",
         filePath: String? = null,
     ): PluginVerificationReport {
-        val errors = ArrayList<String>()
-        val warnings = ArrayList<String>()
+        val extraWarnings = ArrayList<String>()
 
         if (sourceCode.isBlank()) {
             return PluginVerificationReport(
@@ -140,7 +264,7 @@ object PluginScriptVerifier {
         }
         val sizeBytes = sourceCode.toByteArray(Charsets.UTF_8).size
         if (sizeBytes > LARGE_SCRIPT_WARNING_BYTES) {
-            warnings.add("Plugin script is large (${sizeBytes / 1024} KiB); consider keeping scripts compact for fast sandbox startup")
+            extraWarnings.add("Plugin script is large (${sizeBytes / 1024} KiB); consider keeping scripts compact for fast sandbox startup")
         }
 
         val offlineProxy = OfflineInspectHttpProxy()
@@ -170,10 +294,56 @@ object PluginScriptVerifier {
             engine.close()
         }
 
-        if (offlineProxy.attemptedUrls.isNotEmpty()) {
+        return evaluatePreviewReport(
+            preview = preview,
+            hostVersion = hostVersion,
+            filePath = filePath,
+            attemptedUrls = offlineProxy.attemptedUrls,
+            initialWarnings = extraWarnings,
+        )
+    }
+
+    /**
+     * Validates an unpacked plugin directory inside real JVM QuickJS and packs it cleanly into
+     * [outputZip]. Throws an exception if validation fails so broken archives are never produced.
+     */
+    fun packDirectoryToZip(
+        pluginDir: File,
+        outputZip: File,
+        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        language: String = "en",
+    ): Pair<PluginVerificationReport, ExtractedPluginPackage> {
+        val extracted = PluginZipExtractor.extractFromDirectory(pluginDir)
+        val report = verifyExtractedPackage(
+            extracted = extracted,
+            hostVersion = hostVersion,
+            language = language,
+            filePath = pluginDir.absolutePath,
+        )
+        if (!report.passed) {
+            throw IllegalStateException(
+                "Refusing to pack invalid plugin directory:\n${report.formatText()}",
+            )
+        }
+        outputZip.parentFile?.let { if (!it.exists()) it.mkdirs() }
+        outputZip.writeBytes(extracted.rawZipBytes)
+        return report to extracted
+    }
+
+    private fun evaluatePreviewReport(
+        preview: PluginPreviewInfo,
+        hostVersion: String,
+        filePath: String?,
+        attemptedUrls: List<String>,
+        initialWarnings: List<String>,
+    ): PluginVerificationReport {
+        val errors = ArrayList<String>()
+        val warnings = ArrayList<String>(initialWarnings)
+
+        if (attemptedUrls.isNotEmpty()) {
             warnings.add(
                 "Script attempted outbound HTTP during top-level inspection (blocked offline): " +
-                    offlineProxy.attemptedUrls.distinct().joinToString(", "),
+                    attemptedUrls.distinct().joinToString(", "),
             )
         }
 
@@ -182,7 +352,7 @@ object PluginScriptVerifier {
         val hostCompatible = PluginHostVersionComparator.isHostCompatible(preview.minHostVersion, hostVersion)
         if (!hostCompatible) {
             errors.add(
-                "Incompatible minHostVersion: script requires WeiloX >= ${preview.minHostVersion}, current host is $hostVersion",
+                "Incompatible minHostVersion: plugin requires WeiloX >= ${preview.minHostVersion}, current host is $hostVersion",
             )
         }
 
@@ -269,12 +439,15 @@ object PluginScriptVerifier {
 
 /**
  * CLI entry point invoked by `./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=<path>`.
+ * Accepts `.js`, `.zip`, `.wlxplugin`, or an unpacked modular plugin directory.
  */
 object PluginScriptVerifierCli {
     @JvmStatic
     fun main(args: Array<String>) {
         if (args.isEmpty()) {
-            System.err.println("Usage: PluginScriptVerifierCli <plugin-file.js> [--host-version <ver>] [--lang <lang>]")
+            System.err.println(
+                "Usage: PluginScriptVerifierCli <plugin.js|plugin.zip|plugin-dir> [--host-version <ver>] [--lang <lang>]",
+            )
             exitProcess(2)
         }
         var pluginPath: String? = null
@@ -298,7 +471,7 @@ object PluginScriptVerifierCli {
             }
         }
         val targetPath = pluginPath ?: run {
-            System.err.println("Missing plugin script file argument")
+            System.err.println("Missing plugin file or directory argument")
             exitProcess(2)
         }
         val report = PluginScriptVerifier.verifyFile(
@@ -308,6 +481,62 @@ object PluginScriptVerifierCli {
         )
         println(report.formatText())
         if (!report.passed) {
+            exitProcess(1)
+        }
+    }
+}
+
+/**
+ * CLI entry point invoked by
+ * `./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=<dir> -PoutputZip=<zip>`.
+ */
+object PluginZipPackerCli {
+    @JvmStatic
+    fun main(args: Array<String>) {
+        if (args.size < 2) {
+            System.err.println(
+                "Usage: PluginZipPackerCli <plugin-dir> <output.zip> [--host-version <ver>] [--lang <lang>]",
+            )
+            exitProcess(2)
+        }
+        val positional = ArrayList<String>(2)
+        var hostVersion = MusicFreePluginAdapter.DEFAULT_HOST_VERSION
+        var language = "en"
+        var i = 0
+        while (i < args.size) {
+            when (args[i]) {
+                "--host-version" -> {
+                    hostVersion = args.getOrNull(i + 1) ?: hostVersion
+                    i += 2
+                }
+                "--lang" -> {
+                    language = args.getOrNull(i + 1) ?: language
+                    i += 2
+                }
+                else -> {
+                    positional.add(args[i])
+                    i++
+                }
+            }
+        }
+        if (positional.size < 2) {
+            System.err.println("Missing <plugin-dir> or <output.zip> argument")
+            exitProcess(2)
+        }
+        val pluginDir = File(positional[0])
+        val outputZip = File(positional[1])
+        try {
+            val (report, extracted) = PluginScriptVerifier.packDirectoryToZip(
+                pluginDir = pluginDir,
+                outputZip = outputZip,
+                hostVersion = hostVersion,
+                language = language,
+            )
+            println(report.formatText())
+            println("Packed ZIP  : ${outputZip.absolutePath}")
+            println("Archive Size: ${extracted.rawZipBytes.size} bytes (${extracted.fileCount} files)")
+        } catch (t: Throwable) {
+            System.err.println("Failed to pack plugin ZIP: ${t.message ?: t::class.java.simpleName}")
             exitProcess(1)
         }
     }

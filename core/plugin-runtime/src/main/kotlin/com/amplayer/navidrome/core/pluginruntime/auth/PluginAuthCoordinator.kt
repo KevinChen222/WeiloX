@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.pluginruntime.adapter.bool
 import com.amplayer.navidrome.core.pluginruntime.adapter.int
 import com.amplayer.navidrome.core.pluginruntime.adapter.str
 import com.amplayer.navidrome.core.pluginruntime.adapter.strList
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
@@ -94,10 +95,11 @@ class PluginAuthCoordinator(
         scriptCode: String,
         authSpec: PluginAuthSpec,
         values: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginAuthState {
         userVariablesStore.saveVariables(pluginId, values)
         syncManualVariablesIntoCookieJar(pluginId, authSpec, values)
-        return refreshAuthStatus(pluginId, scriptCode, authSpec)
+        return refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
     }
 
     suspend fun submitWebAuthCookies(
@@ -106,6 +108,7 @@ class PluginAuthCoordinator(
         authSpec: PluginAuthSpec,
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String? = null,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginAuthState {
         val webSpec = authSpec.webAuth
         val defaultDomains = webSpec?.cookieDomains?.toList().orEmpty()
@@ -129,12 +132,13 @@ class PluginAuthCoordinator(
             domains = defaultDomains,
         )
 
-        return refreshAuthStatus(pluginId, scriptCode, authSpec)
+        return refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
     }
 
     suspend fun startQrLogin(
         pluginId: String,
         scriptCode: String,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginQrSession {
         val vars = userVariablesStore.getVariables(pluginId)
         val raw = adapter.callMethod(
@@ -143,6 +147,7 @@ class PluginAuthCoordinator(
             userVariables = vars,
             methodPath = "qrAuth.createQr",
             args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: throw PluginScriptException("qrAuth.createQr() returned empty result")
@@ -159,6 +164,7 @@ class PluginAuthCoordinator(
         scriptCode: String,
         authSpec: PluginAuthSpec,
         key: String,
+        codeBundle: PluginCodeBundle? = null,
     ): Pair<PluginQrPollResult, PluginAuthState?> {
         val vars = userVariablesStore.getVariables(pluginId)
         val raw = adapter.callMethod(
@@ -167,6 +173,7 @@ class PluginAuthCoordinator(
             userVariables = vars,
             methodPath = "qrAuth.pollQr",
             args = buildJsonArray { add(JsonPrimitive(key)) },
+            codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject
             ?: return PluginQrPollResult(status = PluginQrStatus.ERROR, message = "Empty QR poll response") to null
@@ -217,7 +224,7 @@ class PluginAuthCoordinator(
                     updatedAtMs = clockMs(),
                 ).also { persistAuthState(pluginId, it) }
             } else {
-                val refreshed = refreshAuthStatus(pluginId, scriptCode, authSpec)
+                val refreshed = refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
                 if (refreshed.loggedIn) {
                     account = refreshed.account
                     refreshed
@@ -260,6 +267,7 @@ class PluginAuthCoordinator(
         pluginId: String,
         scriptCode: String,
         authSpec: PluginAuthSpec,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginAuthState {
         val now = clockMs()
         val vars = userVariablesStore.getVariables(pluginId)
@@ -271,6 +279,7 @@ class PluginAuthCoordinator(
                     userVariables = vars,
                     methodPath = "getAuthStatus",
                     args = JsonArray(emptyList()),
+                    codeBundle = codeBundle,
                 )
             }.getOrNull() as? JsonObject
 
@@ -296,6 +305,7 @@ class PluginAuthCoordinator(
         pluginId: String,
         scriptCode: String,
         authSpec: PluginAuthSpec,
+        codeBundle: PluginCodeBundle? = null,
     ): PluginAuthState {
         if (authSpec.supportsLogout) {
             val vars = userVariablesStore.getVariables(pluginId)
@@ -306,6 +316,7 @@ class PluginAuthCoordinator(
                     userVariables = vars,
                     methodPath = "logout",
                     args = JsonArray(emptyList()),
+                    codeBundle = codeBundle,
                 )
             }
         }

@@ -568,9 +568,45 @@
     }
   };
 
-  // Inline plugin i18n (`env.language` / `env.t(text)`).
+  // Inline & package-externalized plugin i18n (`env.language` / `env.t(text)`).
   var _language = 'en';
+  var _packageLocales = null;
+  var _pluginI18nCatalog = null;
   var _i18nCatalog = null;
+
+  function mergeI18nCatalogs(baseCatalog, overrideCatalog) {
+    if (!baseCatalog && !overrideCatalog) return null;
+    var merged = {};
+    function copyCatalog(src) {
+      if (!src || typeof src !== 'object') return;
+      var keys = Object.keys(src);
+      for (var i = 0; i < keys.length; i++) {
+        var lang = keys[i];
+        var dict = src[lang];
+        if (!dict || typeof dict !== 'object') continue;
+        var normLang = lang.toLowerCase().replace(/_/g, '-');
+        var existingKey = null;
+        var mKeys = Object.keys(merged);
+        for (var j = 0; j < mKeys.length; j++) {
+          if (mKeys[j].toLowerCase().replace(/_/g, '-') === normLang) {
+            existingKey = mKeys[j];
+            break;
+          }
+        }
+        var targetKey = existingKey || lang;
+        if (!merged[targetKey]) merged[targetKey] = {};
+        var dKeys = Object.keys(dict);
+        for (var k = 0; k < dKeys.length; k++) {
+          if (typeof dict[dKeys[k]] === 'string') {
+            merged[targetKey][dKeys[k]] = dict[dKeys[k]];
+          }
+        }
+      }
+    }
+    copyCatalog(baseCatalog);
+    copyCatalog(overrideCatalog);
+    return merged;
+  }
 
   function normalizeLanguageTag(raw) {
     var s = String(raw || '').trim().replace(/_/g, '-');
@@ -608,7 +644,8 @@
   function translateText(text, params, catalog) {
     if (text == null) return '';
     var key = String(text);
-    var dict = findI18nDictionary(catalog || _i18nCatalog, _language);
+    var effectiveCatalog = catalog ? mergeI18nCatalogs(_packageLocales, catalog) : _i18nCatalog;
+    var dict = findI18nDictionary(effectiveCatalog, _language);
     var out = (dict && typeof dict[key] === 'string') ? dict[key] : key;
     if (params && typeof params === 'object') {
       out = out.replace(/\{([A-Za-z0-9_.-]+)\}/g, function (m, pKey) {
@@ -623,8 +660,22 @@
   global.__setLanguage = function (lang) {
     _language = normalizeLanguageTag(lang);
   };
+  global.__setPackageLocales = function (jsonStr) {
+    try {
+      var parsed = JSON.parse(jsonStr || 'null');
+      _packageLocales = parsed && typeof parsed === 'object' ? parsed : null;
+    } catch (_) {
+      _packageLocales = null;
+    }
+    _i18nCatalog = mergeI18nCatalogs(_packageLocales, _pluginI18nCatalog);
+  };
   global.__setI18nCatalog = function (catalog) {
-    _i18nCatalog = catalog && typeof catalog === 'object' ? catalog : null;
+    _pluginI18nCatalog = catalog && typeof catalog === 'object' ? catalog : null;
+    _i18nCatalog = mergeI18nCatalogs(_packageLocales, _pluginI18nCatalog);
+  };
+  global.__getI18nLocales = function (catalog) {
+    var effective = catalog ? mergeI18nCatalogs(_packageLocales, catalog) : _i18nCatalog;
+    return effective && typeof effective === 'object' ? Object.keys(effective) : [];
   };
   global.__translateText = function (text, catalog) {
     return translateText(text, null, catalog);
@@ -2014,7 +2065,7 @@
   global.AbortController = AbortController;
   global.fetch = fetch;
 
-  // ==================== 12. CommonJS require() ====================
+  // ==================== 12. CommonJS require() & Multi-File Package Loader ====================
   var BUILTIN_MODULES = {
     'axios': axiosModule,
     'crypto-js': CryptoJS,
@@ -2045,6 +2096,158 @@
     'big-integer': bigIntegerModule,
     'buffer': { Buffer: Buffer },
     'url': { URL: URL, URLSearchParams: URLSearchParams }
+  };
+
+  var _packageModuleFactories = Object.create(null);
+  var _packageJsonModules = Object.create(null);
+  var _packageModuleCache = Object.create(null);
+  var _moduleRegisterQueue = [];
+
+  global.__setRegisterQueue = function (paths) {
+    _moduleRegisterQueue = Array.isArray(paths) ? paths.slice() : [];
+  };
+
+  global.__registerLastModule = function (factory) {
+    var nextPath = _moduleRegisterQueue.shift();
+    if (nextPath && typeof factory === 'function') {
+      _packageModuleFactories[nextPath] = factory;
+    }
+  };
+
+  global.__setPackageJsonModules = function (jsonStr) {
+    _packageJsonModules = Object.create(null);
+    try {
+      var parsed = JSON.parse(jsonStr || '{}');
+      if (parsed && typeof parsed === 'object') {
+        var keys = Object.keys(parsed);
+        for (var i = 0; i < keys.length; i++) {
+          _packageJsonModules[keys[i]] = String(parsed[keys[i]]);
+        }
+      }
+    } catch (_) {}
+  };
+
+  function posixDirname(filePath) {
+    var idx = String(filePath || '').lastIndexOf('/');
+    return idx < 0 ? '' : filePath.slice(0, idx);
+  }
+
+  function normalizePosixRelative(baseDir, relPath) {
+    var cleaned = String(relPath || '').replace(/\\/g, '/');
+    var combined = baseDir ? (baseDir + '/' + cleaned) : cleaned;
+    var rawParts = combined.split('/');
+    var stack = [];
+    for (var i = 0; i < rawParts.length; i++) {
+      var seg = rawParts[i];
+      if (!seg || seg === '.') continue;
+      if (seg === '..') {
+        if (stack.length === 0) return null;
+        stack.pop();
+      } else {
+        stack.push(seg);
+      }
+    }
+    return stack.join('/');
+  }
+
+  function hasRegisteredPackageModule(candidate) {
+    return Object.prototype.hasOwnProperty.call(_packageModuleFactories, candidate) ||
+      Object.prototype.hasOwnProperty.call(_packageJsonModules, candidate);
+  }
+
+  function resolvePackageModulePath(baseDir, specifier) {
+    var base = normalizePosixRelative(baseDir, specifier);
+    if (base === null) return null;
+    var candidates = [];
+    if (base) {
+      candidates.push(base, base + '.js', base + '.cjs', base + '.json');
+    }
+    var dirPrefix = base ? (base + '/') : '';
+    candidates.push(dirPrefix + 'index.js', dirPrefix + 'index.cjs', dirPrefix + 'index.json');
+    for (var i = 0; i < candidates.length; i++) {
+      if (hasRegisteredPackageModule(candidates[i])) {
+        return candidates[i];
+      }
+    }
+    return null;
+  }
+
+  function loadPackageModule(resolvedPath) {
+    if (Object.prototype.hasOwnProperty.call(_packageModuleCache, resolvedPath)) {
+      return _packageModuleCache[resolvedPath].exports;
+    }
+    if (Object.prototype.hasOwnProperty.call(_packageJsonModules, resolvedPath)) {
+      var parsedJson = JSON.parse(_packageJsonModules[resolvedPath]);
+      _packageModuleCache[resolvedPath] = {
+        id: resolvedPath,
+        filename: resolvedPath,
+        exports: parsedJson,
+        loaded: true
+      };
+      return parsedJson;
+    }
+    if (Object.prototype.hasOwnProperty.call(_packageModuleFactories, resolvedPath)) {
+      var mod = {
+        id: resolvedPath,
+        filename: resolvedPath,
+        exports: {},
+        loaded: false
+      };
+      // Pre-register before executing factory so circular require() receives partial exports safely.
+      _packageModuleCache[resolvedPath] = mod;
+      var modDir = posixDirname(resolvedPath);
+      var scopedReq = createScopedRequire(resolvedPath);
+      try {
+        _packageModuleFactories[resolvedPath](
+          mod,
+          mod.exports,
+          scopedReq,
+          resolvedPath,
+          modDir,
+          global.env,
+          global.process,
+          global.Buffer,
+          global.URL,
+          global.URLSearchParams,
+          global.lx,
+          global.console
+        );
+        mod.loaded = true;
+      } catch (err) {
+        delete _packageModuleCache[resolvedPath];
+        throw err;
+      }
+      return mod.exports;
+    }
+    throw new Error("Cannot find module '" + resolvedPath + "'");
+  }
+
+  function createScopedRequire(currentFilePath) {
+    var fromPath = String(currentFilePath || '');
+    var baseDir = posixDirname(fromPath);
+    return function scopedRequire(moduleName) {
+      var raw = String(moduleName || '').trim();
+      var key = raw.replace(/^node:/, '');
+      if (Object.prototype.hasOwnProperty.call(BUILTIN_MODULES, key)) {
+        return BUILTIN_MODULES[key];
+      }
+      if (raw === '.' || raw === '..' || raw.indexOf('./') === 0 || raw.indexOf('../') === 0) {
+        var resolved = resolvePackageModulePath(baseDir, raw);
+        if (!resolved) {
+          throw new Error("Cannot find module '" + raw + "' required from '" + fromPath + "'");
+        }
+        return loadPackageModule(resolved);
+      }
+      throw new Error("Cannot find module '" + raw + "' required from '" + fromPath + "'");
+    };
+  }
+
+  global.__loadPackageEntry = function (entryPath) {
+    var cleanEntry = String(entryPath || '').replace(/^\.\//, '');
+    if (!hasRegisteredPackageModule(cleanEntry)) {
+      throw new Error("Cannot find entry module '" + cleanEntry + "'");
+    }
+    return loadPackageModule(cleanEntry);
   };
 
   global.require = function require(moduleName) {

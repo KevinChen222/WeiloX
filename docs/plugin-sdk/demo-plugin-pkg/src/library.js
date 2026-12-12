@@ -1,0 +1,267 @@
+"use strict";
+
+const data = require("./data.json");
+const auth = require("./auth");
+
+const IMG_BASE = data.hosts.imgBase;
+
+function coverTemplate(slug) {
+  return IMG_BASE + "/covers/" + slug + ".jpg?w={size}&h={size}";
+}
+
+function loadState() {
+  const store = auth.safeEnv().storage;
+  const likedIds = store.get("likedIds");
+  const savedAlbums = store.get("savedAlbums");
+  const followedArtists = store.get("followedArtists");
+  const savedSheets = store.get("savedSheets");
+  const createdPlaylists = store.get("createdPlaylists");
+  return {
+    likedIds: Array.isArray(likedIds) ? likedIds.slice() : ["tr_101", "tr_201"],
+    savedAlbums: Array.isArray(savedAlbums) ? savedAlbums.slice() : ["al_aurora_1", "al_harbor_1"],
+    followedArtists: Array.isArray(followedArtists) ? followedArtists.slice() : ["ar_aurora"],
+    savedSheets: Array.isArray(savedSheets) ? savedSheets.slice() : ["pl_featured_1"],
+    createdPlaylists: Array.isArray(createdPlaylists)
+      ? createdPlaylists.slice()
+      : [
+          {
+            id: "pl_user_1",
+            title: "My Demo Mix",
+            coverImg: coverTemplate("pl-user-1"),
+            description: "Editable synthetic playlist supporting rename and reorder.",
+            artist: "Demo Listener",
+            isPrivate: false,
+            trackIds: ["tr_101", "tr_102", "tr_103"]
+          }
+        ]
+  };
+}
+
+function saveStateKey(key, value) {
+  auth.safeEnv().storage.set(key, value);
+}
+
+function findTrackById(id) {
+  for (let i = 0; i < data.tracks.length; i++) {
+    if (data.tracks[i].id === String(id)) return data.tracks[i];
+  }
+  return null;
+}
+
+function toPublicSheet(pl) {
+  return {
+    id: pl.id,
+    title: pl.title,
+    coverImg: pl.coverImg || coverTemplate("pl-default"),
+    description: pl.description || "",
+    artist: pl.artist || "Demo Listener",
+    worksNum: Array.isArray(pl.trackIds) ? pl.trackIds.length : Number(pl.worksNum || 0),
+    isPrivate: Boolean(pl.isPrivate)
+  };
+}
+
+function paginate(items, page, pageSize) {
+  const p = Math.max(1, Number(page) || 1);
+  const start = (p - 1) * pageSize;
+  const slice = items.slice(start, start + pageSize);
+  return {
+    isEnd: start + pageSize >= items.length,
+    data: slice
+  };
+}
+
+async function getUserPlaylists(page) {
+  const state = loadState();
+  const subscribed = data.sheets
+    .filter(function (s) { return state.savedSheets.indexOf(s.id) >= 0; })
+    .map(toPublicSheet);
+  return {
+    isEnd: true,
+    likedPlaylist: {
+      id: "pl_liked",
+      title: "Liked Demo Songs",
+      coverImg: coverTemplate("pl-liked"),
+      worksNum: state.likedIds.length
+    },
+    created: state.createdPlaylists.map(toPublicSheet),
+    subscribed: subscribed
+  };
+}
+
+async function getUserLikedSongIds() {
+  return { ids: loadState().likedIds };
+}
+
+async function getUserLikedSongs(page) {
+  const tracks = loadState().likedIds.map(findTrackById).filter(Boolean);
+  return paginate(tracks, page, 20);
+}
+
+async function getUserSavedAlbums(page) {
+  const saved = loadState().savedAlbums;
+  const albums = data.albums.filter(function (a) { return saved.indexOf(a.id) >= 0; });
+  return paginate(albums, page, 20);
+}
+
+async function getUserFollowedArtists(page) {
+  const followed = loadState().followedArtists;
+  const artists = data.artists.filter(function (a) { return followed.indexOf(a.id) >= 0; });
+  return paginate(artists, page, 20);
+}
+
+async function getUserRecentSongs(limit) {
+  const max = Math.max(1, Math.min(50, Number(limit) || 10));
+  return { data: data.tracks.slice(0, max) };
+}
+
+async function getDailyRecommendSongs() {
+  return {
+    title: auth.tr("daily.title"),
+    subtitle: auth.tr("daily.subtitle", { lang: auth.safeEnv().language }),
+    dateLabel: "SDK",
+    reasonBySongId: {
+      tr_101: "Hi-Res Demo Pick",
+      tr_102: "Word-Timed Lyrics Showcase",
+      tr_201: "Acoustic Reference"
+    },
+    data: [data.tracks[0], data.tracks[1], data.tracks[6]]
+  };
+}
+
+async function getDailyRecommendPlaylists() {
+  return { data: data.sheets.map(toPublicSheet) };
+}
+
+async function getPersonalFm() {
+  return { data: data.tracks.slice(0, 4) };
+}
+
+async function setSongLiked(musicItem, liked) {
+  const id = String(musicItem.id);
+  const state = loadState();
+  const next = state.likedIds.filter(function (x) { return x !== id; });
+  if (liked) next.unshift(id);
+  saveStateKey("likedIds", next);
+  return { ok: true, liked: Boolean(liked) };
+}
+
+async function checkCollectionSaved(type, item) {
+  const id = String(item.id);
+  const state = loadState();
+  const list = type === "album"
+    ? state.savedAlbums
+    : (type === "artist" ? state.followedArtists : state.savedSheets);
+  return { saved: list.indexOf(id) >= 0 };
+}
+
+async function setCollectionSaved(type, item, saved) {
+  const id = String(item.id);
+  const state = loadState();
+  const key = type === "album"
+    ? "savedAlbums"
+    : (type === "artist" ? "followedArtists" : "savedSheets");
+  const next = state[key].filter(function (x) { return x !== id; });
+  if (saved) next.unshift(id);
+  saveStateKey(key, next);
+  return { ok: true, saved: Boolean(saved) };
+}
+
+async function createPlaylist(options) {
+  const state = loadState();
+  const created = {
+    id: "pl_user_" + (state.createdPlaylists.length + 2),
+    title: String(options.title || "Untitled Playlist").trim(),
+    coverImg: coverTemplate("pl-user-new"),
+    description: String(options.description || ""),
+    artist: "Demo Listener",
+    isPrivate: Boolean(options.isPrivate),
+    trackIds: []
+  };
+  state.createdPlaylists.push(created);
+  saveStateKey("createdPlaylists", state.createdPlaylists);
+  return toPublicSheet(created);
+}
+
+async function deletePlaylist(sheetItem) {
+  const id = String(sheetItem.id);
+  const state = loadState();
+  const next = state.createdPlaylists.filter(function (p) { return p.id !== id; });
+  saveStateKey("createdPlaylists", next);
+  return { ok: true };
+}
+
+async function addSongsToPlaylist(sheetItem, musicItems) {
+  const id = String(sheetItem.id);
+  const state = loadState();
+  const target = state.createdPlaylists.find(function (p) { return p.id === id; });
+  if (!target) return { ok: false, message: "Playlist not found" };
+  const incoming = (musicItems || []).map(function (m) { return String(m.id); });
+  for (let i = 0; i < incoming.length; i++) {
+    if (target.trackIds.indexOf(incoming[i]) < 0) target.trackIds.push(incoming[i]);
+  }
+  saveStateKey("createdPlaylists", state.createdPlaylists);
+  return { ok: true };
+}
+
+async function removeSongsFromPlaylist(sheetItem, musicItems) {
+  const id = String(sheetItem.id);
+  const state = loadState();
+  const target = state.createdPlaylists.find(function (p) { return p.id === id; });
+  if (!target) return { ok: false, message: "Playlist not found" };
+  const removeSet = (musicItems || []).map(function (m) { return String(m.id); });
+  target.trackIds = target.trackIds.filter(function (tid) { return removeSet.indexOf(tid) < 0; });
+  saveStateKey("createdPlaylists", state.createdPlaylists);
+  return { ok: true };
+}
+
+async function renamePlaylist(sheetItem, newTitle) {
+  const id = String(sheetItem.id);
+  const trimmed = String(newTitle || "").trim();
+  if (!trimmed) return { ok: false, message: "Title must not be blank" };
+  const state = loadState();
+  const target = state.createdPlaylists.find(function (p) { return p.id === id; });
+  if (!target) return { ok: false, message: "Playlist not found" };
+  target.title = trimmed;
+  saveStateKey("createdPlaylists", state.createdPlaylists);
+  return { ok: true, playlist: toPublicSheet(target) };
+}
+
+async function reorderPlaylistTracks(sheetItem, fromIndex, toIndex) {
+  const id = String(sheetItem.id);
+  const state = loadState();
+  const target = state.createdPlaylists.find(function (p) { return p.id === id; });
+  if (!target || !Array.isArray(target.trackIds)) return { ok: false, message: "Playlist not found" };
+  const len = target.trackIds.length;
+  if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len) {
+    return { ok: false, message: "Index out of bounds" };
+  }
+  const moved = target.trackIds.splice(fromIndex, 1)[0];
+  target.trackIds.splice(toIndex, 0, moved);
+  saveStateKey("createdPlaylists", state.createdPlaylists);
+  return { ok: true };
+}
+
+module.exports = {
+  loadState: loadState,
+  findTrackById: findTrackById,
+  toPublicSheet: toPublicSheet,
+  paginate: paginate,
+  getUserPlaylists: getUserPlaylists,
+  getUserLikedSongIds: getUserLikedSongIds,
+  getUserLikedSongs: getUserLikedSongs,
+  getUserSavedAlbums: getUserSavedAlbums,
+  getUserFollowedArtists: getUserFollowedArtists,
+  getUserRecentSongs: getUserRecentSongs,
+  getDailyRecommendSongs: getDailyRecommendSongs,
+  getDailyRecommendPlaylists: getDailyRecommendPlaylists,
+  getPersonalFm: getPersonalFm,
+  setSongLiked: setSongLiked,
+  checkCollectionSaved: checkCollectionSaved,
+  setCollectionSaved: setCollectionSaved,
+  createPlaylist: createPlaylist,
+  deletePlaylist: deletePlaylist,
+  addSongsToPlaylist: addSongsToPlaylist,
+  removeSongsFromPlaylist: removeSongsFromPlaylist,
+  renamePlaylist: renamePlaylist,
+  reorderPlaylistTracks: reorderPlaylistTracks
+};

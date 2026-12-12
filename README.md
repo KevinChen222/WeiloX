@@ -95,12 +95,13 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 - **独立果冻弹性物理与交互细节**：**MiniPlayer 长按直开滑选快捷菜单**与单容器连续果冻形变、分体底栏双弹簧拖尾滑块与 4 态搜索无缝变形、卡片锚点原位齐边展开液态菜单、沉浸式专辑/艺人详情页与悬浮设置中心。
 
 ### 7. 隔离音源插件运行时（纯开源宿主，零内置第三方音源）
-- **系统级进程隔离、强制网络白名单与流控保护**：用户按需导入的社区脚本运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程（支持 SHA-256 预编译字节码 LRU 缓存，仍保持每次调用纯净隔离 VM），内核剥离网络与文件权限；受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、强制 `networkPolicy` 域名白名单与逐跳重定向/SSRF 防护、跨主机敏感头剥离、更新增权差异确认、按插件并发与 HTTP 429 `Retry-After` 退避、匿名请求 Cookie 隔离及同曲单飞去重保护。
-- **全功能曲库同步、艺人全量专辑分页、官方日推与信号路径音质上限**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、声明式 `requestHeaders` 与 `{size}` 封面缩放、HTTP 403/410 自动刷新、结构化逐字歌词 JSON / YRC、`fetch` / `AbortController` 与内联 `i18n`）、可选 LX Music v2.0+ 高音质增强器挂载与原生 Mochi 三态登录（匿名扫码与相册保存 / 隔离 WebView / 类型化 `userVariables` 表单与 `SETUP_REQUIRED` 一键跳转）；支持纯内存零 Room 污染的账号资料库同步（我喜欢的音乐 / 自建与收藏歌单 / 收藏专辑 / 关注艺人 / 最近播放）、艺人详情多页全量专辑分页、主页首卡官方每日推荐、搜索联想与双向收藏/歌单重命名/曲目排序，支持 24 小时节流检查更新与确认式 `weilox://install-plugin` Deep Link，并在正在播放页「信号路径」顶置**液态玻璃音质上限菜单**（`Hi-Res` / 无损 / 极高 / 标准 / 流畅，与设置页 1:1 双向同步并支持原位无缝切流）。
-- **零泄漏安全存储**：插件 Cookie（自动去重与父域收敛）、`userVariables` 与加密 KV `env.storage`（`kv_storage.enc`）按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。完整规范与社区 SDK 见 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md) 与 [`docs/plugin-sdk/`](./docs/plugin-sdk/demo-plugin.js)。
+- **多文件模块化 `.zip` / `.wlxplugin` 插件包与单文件脚本双兼容**：原生支持模块化 `.zip` / `.wlxplugin` 插件包（含 `plugin.json` 声明式清单、`icon.png` 自定义光栅图标、`locales/*.json` 外置多语言与**零构建原生相对 `require('./...')`**，支持从旧单文件 `.js` 同名原地无损升级并 100% 保留登录态），同时完全向后兼容存量单文件 MusicFree `.js` 与 LX Music v2.0+ 脚本。
+- **系统级进程隔离、强制网络白名单与流控保护**：用户按需导入的插件运行于独立 `isolatedProcess`（`:source_sandbox`）QuickJS 沙箱进程（按模块内容 SHA-256 预编译字节码 LRU 缓存，仍保持每次调用纯净隔离 VM），内核剥离网络与文件权限；受单次 3 秒 / 总计 20 秒双看门狗、32 MiB 堆 / 1 MiB 栈、`.zip` 解压安全红线（`<= 4 MiB` / `64` 文件 / 禁二进制与 Zip Slip / 图标 `<= 128 KiB`）、强制 `networkPolicy` 域名白名单与逐跳重定向/SSRF 防护、跨主机敏感头剥离、更新增权差异确认、按插件并发与 HTTP 429 `Retry-After` 退避、匿名请求 Cookie 隔离及同曲单飞去重保护。
+- **全功能曲库同步、艺人全量专辑分页、官方日推与信号路径音质上限**：兼容 MusicFree CommonJS 一级音源插件（含无损 `sourcePayloadJson` 透传、声明式 `requestHeaders` 与 `{size}` 封面缩放、HTTP 403/410 自动刷新、结构化逐字歌词 JSON / YRC、`fetch` / `AbortController` 与 `locales/*.json` / 内联 `i18n`）、可选 LX Music v2.0+ 高音质增强器挂载与原生 Mochi 三态登录（匿名扫码与相册保存 / 隔离 WebView / 类型化 `userVariables` 表单与 `SETUP_REQUIRED` 一键跳转）；支持纯内存零 Room 污染的账号资料库同步（我喜欢的音乐 / 自建与收藏歌单 / 收藏专辑 / 关注艺人 / 最近播放）、艺人详情多页全量专辑分页、主页首卡官方每日推荐、搜索联想与双向收藏/歌单重命名/曲目排序，支持 24 小时节流检查更新与确认式 `weilox://install-plugin` Deep Link，并在正在播放页「信号路径」顶置**液态玻璃音质上限菜单**（`Hi-Res` / 无损 / 极高 / 标准 / 流畅，与设置页 1:1 双向同步并支持原位无缝切流）。
+- **零泄漏安全存储**：插件 Cookie（自动去重与父域收敛）、`userVariables` 与加密 KV `env.storage`（`kv_storage.enc`）按插件隔离并经 Android Keystore AES-256-GCM 加密存放于 `noBackupFilesDir`，绝不纳入云同步或 Backup v5 备份。100% 独立完整的开发规范与净室 SDK 见 [《WeiloX 音源插件开发指南》](./docs/PLUGIN_DEVELOPMENT_GUIDE.md) 与 [`docs/plugin-sdk/demo-plugin-pkg/`](./docs/plugin-sdk/demo-plugin-pkg/plugin.json)。
 
 ### 8. 桌面小组件、四款图标切换与可选分项备份 v5
-- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**六大分类可选备份与恢复（v5）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地脚本文本，默认关闭） / 每日推荐与听歌画像」，完整兼容 v1–v4，且绝不导出任何插件 Cookie、Token 或变量凭据。
+- 提供 **Glance 2×2 / 4×2** 桌面小组件、App Shortcuts、**四款自适应与主题桌面图标切换**（默认 **`8MAN-W2`**，可选 `8MAN-N` / `8MAN-W` / `8MAN`，支持升级自动收敛防双图标），以及基于系统存储访问框架（SAF）的**六大分类可选备份与恢复（v5）**：导出与恢复均支持按需勾选「外观与界面偏好 / 音频、音质与 Hi-Fi / 音乐服务器配置 / 本地曲库目录 / 已安装插件清单（可选包含无凭据本地 `.zip` / `.js` 插件包，默认关闭） / 每日推荐与听歌画像」，完整兼容 v1–v4，且绝不导出任何插件 Cookie、Token 或变量凭据。
 
 ---
 
@@ -111,19 +112,22 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 
 如果你希望为自建音频服务、开源曲库或自定义数据源编写适配脚本，请查阅完整的开发者文档：
 
-- **[WeiloX 音源插件开发指南（`docs/PLUGIN_DEVELOPMENT_GUIDE.md`）](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)**
-  - **沙箱边界与网络安全**：`:source_sandbox` 隔离进程、QuickJS 字节码缓存与双看门狗、强制 `networkPolicy` 逐跳重定向/SSRF 校验、更新增权确认、Keystore AES-256-GCM 凭据与 `env.storage` 加密 KV 隔离。
-  - **MusicFree 一级音源契约（`IPluginDefine`，34 项钩子）**：`minHostVersion` 版本门控、声明式 `requestHeaders` 与 `{size}` 封面模板、多页 `getArtistWorks` 艺人专辑/曲目分页、`getMediaSource` 第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless` 及音频遥测）、`audioByteCachePolicy` 与短时效 URL `cacheControl` 解耦、跨源音频/规范化封面/SWR 快照缓存与 HTTP 403/410 自动刷新、结构化逐字歌词 JSON `lines` / YRC 与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
-  - **账号资料库、官方日推、内联 `i18n` 与双向写入契约（可选）**：`getUserPlaylists`（喜欢 / 自建 / 收藏分组）、`getUserLikedSongs` / `getUserLikedSongIds`、`getUserSavedAlbums`、`getUserFollowedArtists`、`getUserRecentSongs`、`getDailyRecommendSongs`、`getDailyRecommendPlaylists`、`getPersonalFm`、搜索联想 `getSearchSuggestions`、歌单编辑/重命名/曲目排序钩子、内联 `i18n`（`env.language` / `env.t`）与标准错误码 `PluginErrorCode`（含 `SETUP_REQUIRED`）。
-  - **MeiloX 风格三态认证协议与 Cookie 卫生**：类型化 `userVariables`（`text`/`password`/`boolean`/`select` + HTTPS `helpUrl`）、`webAuth`（隔离 WebView）、`qrAuth`（纯本地 4 模块静区二维码与相册保存、前后台感知容错轮询）、匿名请求 `withCredentials: false` / 单一父域 `cookieDomains` 规范、`getAuthStatus` / `logout`。
-  - **LX Music v2.0+ 增强器契约（`globalThis.lx`）**：支持的 `lx` API、`@minHostVersion` / `networkPolicy` / `requestHeaders`、挂载至主音源、音质自动向下兼容与无感回退。
-  - **并发控制与防风控最佳实践**：宿主默认 3 并发闸门、同曲流/歌词单飞去重、HTTP 429 `Retry-After` 自动冷却与插件可选 `requestPolicy` 声明。
-  - **完整沙箱 Shims 清单与最小可运行模板**：覆盖 `fetch` / `Headers` / `Response` / `AbortController`、`env.storage`、`axios`、`crypto-js`（JCA）、`cheerio`（Jsoup）、`qs`、`he`、`dayjs`、`big-integer`、`Buffer`、`URL` 等内置模块与排查清单。
-- **官方净室社区插件 SDK（`docs/plugin-sdk/`）与本地校验 CLI**：
-  - **[`docs/plugin-sdk/weilox-plugin.d.ts`](./docs/plugin-sdk/weilox-plugin.d.ts)**：完整 TypeScript / JSDoc 类型声明，在 `.js` 中通过 `/** @type {import('./weilox-plugin').WeiloXPlugin} */` 零构建获得全量 IDE 自动补全。
-  - **[`docs/plugin-sdk/demo-plugin.js`](./docs/plugin-sdk/demo-plugin.js)**：100% 合成数据、零网络依赖的全能力示例插件，可直接导入 WeiloX 调试全部视图或运行真实 JVM QuickJS 沙箱自检：
+- **[WeiloX 音源插件开发指南（`docs/PLUGIN_DEVELOPMENT_GUIDE.md`）](./docs/PLUGIN_DEVELOPMENT_GUIDE.md)**（100% 独立自包含规范，单文件即可指导开发者或 AI 从零编写合规插件）
+  - **模块化 `.zip` / `.wlxplugin` 插件包（推荐）**：`plugin.json` 清单规范、自定义 `icon.png`、`locales/*.json` 外置多语言、零构建原生相对 `require('./...')`（`.js`/`.cjs`/`.json` 与循环引用）、`4 MiB / 64 文件 / 禁二进制` 安全红线，以及单文件 `.js` 同名无损原地升级保留登录态。
+  - **沙箱边界与网络安全**：`:source_sandbox` 隔离进程、按模块 QuickJS 字节码缓存与双看门狗、强制 `networkPolicy` 逐跳重定向/SSRF 校验、更新增权确认、Keystore AES-256-GCM 凭据与 `env.storage` 加密 KV 隔离。
+  - **MusicFree 一级音源契约（34 项钩子）**：`minHostVersion` 版本门控、声明式 `requestHeaders` 与 `{size}` 封面模板、多页 `getArtistWorks` / 歌单 / 专辑分页、`getMediaSource` 第 3 参数 `options.qualityTier`（区分 `hires` 与 `lossless` 及音频遥测）、`audioByteCachePolicy` 与短时效 URL `cacheControl` 解耦、HTTP 403/410 自动刷新、结构化逐字歌词 JSON `lines` / YRC 与 `±600 ms` 翻译对齐、无损 `sourcePayloadJson` 透传。
+  - **账号资料库、官方日推与三态认证**：账号资料库/日推/双向写入钩子、类型化 `userVariables`（`text`/`password`/`boolean`/`select` + HTTPS `helpUrl`）、`webAuth`（隔离 WebView）、`qrAuth`（端侧本地二维码与相册保存、匿名防风控轮询）与 10 项标准错误码 `PluginErrorCode`（含 `SETUP_REQUIRED`）。
+  - **LX Music v2.0+ 增强器契约（`globalThis.lx`）、并发防风控与完整沙箱 Shims 清单**：覆盖 `fetch`/`AbortController`/`axios`/`crypto-js`/`cheerio`/`qs`/`he`/`dayjs`/`big-integer`/`Buffer`/`URL`/`env.storage`、可运行内联模板与交付前自检清单。
+- **官方净室社区插件 SDK（`docs/plugin-sdk/`）与本地校验 / 打包 CLI**：
+  - **[`docs/plugin-sdk/plugin.manifest.schema.json`](./docs/plugin-sdk/plugin.manifest.schema.json)**：Draft-07 JSON Schema，为 `plugin.json` 提供全量 IDE 自动补全与校验。
+  - **[`docs/plugin-sdk/weilox-plugin.d.ts`](./docs/plugin-sdk/weilox-plugin.d.ts)**：完整 TypeScript / JSDoc 类型声明，在 `.js` 中零构建获得全量 IDE 自动补全。
+  - **[`docs/plugin-sdk/demo-plugin-pkg/`](./docs/plugin-sdk/demo-plugin-pkg/plugin.json)**（模块化 `.zip` 模板，含 `icon.png`、`locales/*.json` 与 7 个模块化源码文件）及 **[`docs/plugin-sdk/demo-plugin.js`](./docs/plugin-sdk/demo-plugin.js)**（单文件模板）：100% 合成数据、零网络依赖，支持真机调试与本地 JVM QuickJS 一键审计/打包：
     ```bash
-    ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin.js --no-daemon
+    # 校验未打包目录、.zip/.wlxplugin 或单文件 .js
+    ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg --no-daemon
+
+    # 校验并一键打包为干净的 .zip 插件包
+    ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
     ```
 
 ---

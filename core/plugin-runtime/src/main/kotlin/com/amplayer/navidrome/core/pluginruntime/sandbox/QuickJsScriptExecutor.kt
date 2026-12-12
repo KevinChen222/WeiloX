@@ -60,6 +60,7 @@ class QuickJsScriptExecutor(
     private val cryptoBridge: PluginCryptoBridge = PluginCryptoBridge(),
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val bytecodeCacheCapacity: Int = DEFAULT_BYTECODE_CACHE_CAPACITY,
+    private val moduleBytecodeCacheCapacity: Int = DEFAULT_MODULE_BYTECODE_CACHE_CAPACITY,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -73,6 +74,10 @@ class QuickJsScriptExecutor(
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
             size > bytecodeCacheCapacity.coerceAtLeast(1)
     }
+    private val moduleBytecodeLru = object : LinkedHashMap<String, ByteArray>(32, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, ByteArray>?): Boolean =
+            size > moduleBytecodeCacheCapacity.coerceAtLeast(1)
+    }
     private val bootstrapCacheHits = AtomicLong(0L)
     private val bootstrapCacheMisses = AtomicLong(0L)
     private val scriptCacheHits = AtomicLong(0L)
@@ -83,7 +88,7 @@ class QuickJsScriptExecutor(
             bootstrapCompiled = cachedBootstrapBytecode != null,
             bootstrapHits = bootstrapCacheHits.get(),
             bootstrapMisses = bootstrapCacheMisses.get(),
-            scriptCacheSize = scriptBytecodeLru.size,
+            scriptCacheSize = scriptBytecodeLru.size + moduleBytecodeLru.size,
             scriptHits = scriptCacheHits.get(),
             scriptMisses = scriptCacheMisses.get(),
         )
@@ -93,6 +98,7 @@ class QuickJsScriptExecutor(
         cachedBootstrapSha256 = null
         cachedBootstrapBytecode = null
         scriptBytecodeLru.clear()
+        moduleBytecodeLru.clear()
         bootstrapCacheHits.set(0L)
         bootstrapCacheMisses.set(0L)
         scriptCacheHits.set(0L)
@@ -206,6 +212,13 @@ class QuickJsScriptExecutor(
                             filename = "lang.js",
                         )
                     }
+                    if (!request.packageLocalesJson.isNullOrBlank()) {
+                        val escapedLocales = json.encodeToString(request.packageLocalesJson)
+                        qjs.evaluate<Any?>(
+                            "globalThis.__setPackageLocales($escapedLocales);",
+                            filename = "locales.js",
+                        )
+                    }
                     if (request.userVariablesJson.isNotBlank()) {
                         val escapedVars = json.encodeToString(request.userVariablesJson)
                         qjs.evaluate<Any?>(
@@ -229,8 +242,12 @@ class QuickJsScriptExecutor(
                     }
 
                     jsTurnStartNanos.set(System.nanoTime())
-                    val pluginBytecode = getOrCompilePluginBytecode(qjs, request)
-                    qjs.evaluate<Any?>(pluginBytecode)
+                    if (isMultiFilePackage(request)) {
+                        registerPackageModules(qjs, request.packageModules)
+                    } else {
+                        val pluginBytecode = getOrCompilePluginBytecode(qjs, request)
+                        qjs.evaluate<Any?>(pluginBytecode)
+                    }
 
                     val runnerScript = buildRunnerScript(request)
                     jsTurnStartNanos.set(System.nanoTime())
@@ -461,6 +478,70 @@ class QuickJsScriptExecutor(
         return compiled
     }
 
+    private fun isMultiFilePackage(request: PluginJsEvalRequest): Boolean =
+        request.mode != PluginEvalMode.EVAL_RAW &&
+            request.packageModules.isNotEmpty() &&
+            !request.entryModulePath.isNullOrBlank()
+
+    private suspend fun registerPackageModules(
+        qjs: QuickJs,
+        packageModules: Map<String, String>,
+    ) {
+        val jsonModules = LinkedHashMap<String, String>()
+        val jsModules = ArrayList<Pair<String, String>>()
+        for (path in packageModules.keys.sorted()) {
+            val content = packageModules.getValue(path)
+            if (path.endsWith(".json", ignoreCase = true)) {
+                jsonModules[path] = content.removePrefix("\uFEFF")
+            } else if (path.endsWith(".js", ignoreCase = true) || path.endsWith(".cjs", ignoreCase = true)) {
+                jsModules.add(path to content)
+            }
+        }
+        if (jsonModules.isNotEmpty()) {
+            val mapJson = json.encodeToString(jsonModules)
+            val escapedMapJson = json.encodeToString(mapJson)
+            qjs.evaluate<Any?>(
+                "globalThis.__setPackageJsonModules($escapedMapJson);",
+                filename = "pkg_json_modules.js",
+            )
+        }
+        if (jsModules.isNotEmpty()) {
+            val pathsJson = json.encodeToString(jsModules.map { it.first })
+            qjs.evaluate<Any?>(
+                "globalThis.__setRegisterQueue($pathsJson);",
+                filename = "pkg_register_queue.js",
+            )
+            for ((path, source) in jsModules) {
+                val bytecode = getOrCompilePackageModuleBytecode(qjs, path, source)
+                qjs.evaluate<Any?>(bytecode)
+            }
+        }
+    }
+
+    private fun getOrCompilePackageModuleBytecode(
+        qjs: QuickJs,
+        modulePath: String,
+        sourceCode: String,
+    ): ByteArray {
+        val cleaned = sourceCode.removePrefix("\uFEFF")
+        val cacheKey = "mod:" + sha256Hex(cleaned)
+        synchronized(bytecodeCacheLock) {
+            val cached = moduleBytecodeLru[cacheKey]
+            if (cached != null) {
+                scriptCacheHits.incrementAndGet()
+                return cached
+            }
+        }
+        scriptCacheMisses.incrementAndGet()
+        val wrapped =
+            "globalThis.__registerLastModule(function(module, exports, require, __filename, __dirname, env, process, Buffer, URL, URLSearchParams, lx, console) {\n$cleaned\n});"
+        val compiled = qjs.compile(wrapped, filename = modulePath, asModule = false)
+        synchronized(bytecodeCacheLock) {
+            moduleBytecodeLru[cacheKey] = compiled
+        }
+        return compiled
+    }
+
     private fun getOrCompilePluginBytecode(qjs: QuickJs, request: PluginJsEvalRequest): ByteArray {
         val isRaw = request.mode == PluginEvalMode.EVAL_RAW
         val cleaned = request.scriptCode.removePrefix("\uFEFF")
@@ -487,6 +568,22 @@ class QuickJsScriptExecutor(
     }
 
     private fun buildRunnerScript(request: PluginJsEvalRequest): String {
+        val multiFile = isMultiFilePackage(request)
+        val loadExportedSnippet = if (multiFile) {
+            val entryPathLit = json.encodeToString(request.entryModulePath.orEmpty())
+            """
+                var __rawExported = globalThis.__loadPackageEntry($entryPathLit);
+                var exported = __rawExported && __rawExported.default ? __rawExported.default : __rawExported;
+            """.trimIndent()
+        } else {
+            """
+                var module = { exports: {} };
+                var exports = module.exports;
+                globalThis.__pluginEntry(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
+                var exported = module.exports && module.exports.default ? module.exports.default : module.exports;
+            """.trimIndent()
+        }
+
         return when (request.mode) {
             PluginEvalMode.EVAL_RAW -> """
                 (function() {
@@ -508,12 +605,9 @@ class QuickJsScriptExecutor(
                 (function() {
                   Promise.resolve()
                     .then(async function() {
-                      var module = { exports: {} };
-                      var exports = module.exports;
-                      globalThis.__pluginEntry(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
+                      $loadExportedSnippet
                       // Allow microtasks (e.g., async lx.send('inited', ...)) to flush.
                       await Promise.resolve();
-                      var exported = module.exports && module.exports.default ? module.exports.default : module.exports;
                       var lxState = globalThis.__getLxState();
                       var isLx = !!(lxState && (lxState.inited || lxState.hasRequestHandler)) && !(exported && typeof exported.platform === 'string' && exported.platform.length > 0);
                       if (isLx) {
@@ -636,7 +730,7 @@ class QuickJsScriptExecutor(
                       }
                       var minHostVersion = typeof p.minHostVersion === 'string' ? p.minHostVersion
                         : (typeof p.minAppVersion === 'string' ? p.minAppVersion : null);
-                      var i18nLocales = p.i18n && typeof p.i18n === 'object' ? Object.keys(p.i18n) : [];
+                      var i18nLocales = globalThis.__getI18nLocales(p.i18n);
                       return {
                         format: 'MUSICFREE',
                         platform: typeof p.platform === 'string' ? p.platform : null,
@@ -675,10 +769,8 @@ class QuickJsScriptExecutor(
                   var __args = JSON.parse($argsJsonLit);
                   Promise.resolve()
                     .then(async function() {
-                      var module = { exports: {} };
-                      var exports = module.exports;
-                      globalThis.__pluginEntry(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
-                      var plugin = module.exports && module.exports.default ? module.exports.default : module.exports;
+                      $loadExportedSnippet
+                      var plugin = exported;
                       if (plugin && plugin.i18n && typeof plugin.i18n === 'object') {
                         globalThis.__setI18nCatalog(plugin.i18n);
                       }
@@ -716,9 +808,7 @@ class QuickJsScriptExecutor(
                   var __info = JSON.parse($infoJsonLit);
                   Promise.resolve()
                     .then(async function() {
-                      var module = { exports: {} };
-                      var exports = module.exports;
-                      globalThis.__pluginEntry(module, exports, globalThis.require, globalThis.env, globalThis.process, globalThis.Buffer, globalThis.URL, globalThis.URLSearchParams, globalThis.lx, globalThis.console);
+                      $loadExportedSnippet
                       await Promise.resolve();
                       return await globalThis.__invokeLxRequest(__source, __action, __info);
                     })
@@ -739,6 +829,7 @@ class QuickJsScriptExecutor(
         const val WATCHDOG_POLL_MS: Long = 50L
         const val WORKER_OS_STACK_BYTES: Long = 2L * 1024L * 1024L
         const val DEFAULT_BYTECODE_CACHE_CAPACITY: Int = 8
+        const val DEFAULT_MODULE_BYTECODE_CACHE_CAPACITY: Int = 64
 
         @Volatile
         private var cachedBootstrap: String? = null

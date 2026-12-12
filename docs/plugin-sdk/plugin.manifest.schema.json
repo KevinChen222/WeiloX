@@ -1,0 +1,385 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/KevinChen222/WeiloX/main/docs/plugin-sdk/plugin.manifest.schema.json",
+  "title": "WeiloX Modular Plugin Package Manifest (plugin.json)",
+  "description": "Declarative manifest schema (schemaVersion = 1) for WeiloX v2.0.35+ multi-file .zip / .wlxplugin modular plugin packages. Supplies static metadata, security policies, auth specifications, and typed user variables while the CommonJS entry module (`main`) supplies runtime functions.",
+  "type": "object",
+  "required": ["name"],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "Optional JSON Schema reference for IDE autocomplete and validation (ignored at runtime).",
+      "examples": ["../plugin.manifest.schema.json"]
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "default": 1,
+      "description": "Manifest schema version. Currently must be 1."
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$",
+      "not": {
+        "pattern": "\\.\\."
+      },
+      "description": "Optional explicit plugin identifier (2-64 chars, letters/digits/._-, no '..'; lowercased by host). Omit this field to derive the exact same deterministic pluginId from `name` as single-file `platform`, enabling zero-loss in-place upgrades from legacy single-file `.js` plugins while preserving encrypted cookies, userVariables, and env.storage."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "pattern": "\\S",
+      "description": "Required non-blank display name of the plugin. When `id` is omitted, deterministically derives `pluginId` (`mf_<slug|sha256_12>` for primary or `lx_<slug|sha256_12>` for lx_enhancer)."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Plugin version string (SemVer recommended, e.g. \"1.0.0\"). Displayed in import preview, plugin details, and update checks.",
+      "examples": ["1.0.0", "2.0.35"]
+    },
+    "author": {
+      "type": "string",
+      "description": "Plugin author or maintainer name displayed in import preview and plugin detail screens."
+    },
+    "description": {
+      "type": "string",
+      "description": "Short plugin description or i18n key resolved automatically against `locales/<lang>.json`."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["primary", "lx_enhancer"],
+      "default": "primary",
+      "description": "Plugin kind: `primary` for MusicFree/WeiloX independent catalog & playback sources, or `lx_enhancer` for LX Music v2.0+ high-resolution stream resolver enhancers."
+    },
+    "main": {
+      "type": "string",
+      "default": "index.js",
+      "pattern": "^(?!/)(?!.*\\.\\.)(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\\.(?:js|cjs)$",
+      "description": "Relative POSIX path inside the package to the CommonJS entry script (`.js` or `.cjs`, e.g. \"src/index.js\").",
+      "examples": ["index.js", "src/index.js"]
+    },
+    "icon": {
+      "type": "string",
+      "pattern": "^(?!/)(?!.*\\.\\.)(?:[A-Za-z0-9._-]+/)*[A-Za-z0-9._-]+\\.(?:png|webp|jpg|jpeg)$",
+      "description": "Optional relative POSIX path to a raster icon image bundled in the package (`<= 128 KiB`, PNG/WebP/JPEG magic bytes only; SVG/XML rejected). Rendered with G2 rounded corners across import preview, source switcher, server management, and plugin detail views.",
+      "examples": ["icon.png", "assets/icon.webp"]
+    },
+    "minHostVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)?$",
+      "description": "Minimum compatible WeiloX host version (SemVer, e.g. \"2.0.35\"). Older hosts reject installation with an actionable upgrade prompt (`UNSUPPORTED`).",
+      "examples": ["2.0.35"]
+    },
+    "minAppVersion": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)?$",
+      "description": "Backward-compatible alias for `minHostVersion` (used only when `minHostVersion` is omitted)."
+    },
+    "srcUrl": {
+      "type": "string",
+      "format": "uri",
+      "pattern": "^https?://.+",
+      "description": "Optional remote HTTPS/HTTP URL pointing to the distributable `.zip` / `.wlxplugin` package for 24-hour throttled update checks and one-tap updates.",
+      "examples": ["https://api.example.com/plugins/example-music.zip"]
+    },
+    "cacheControl": {
+      "type": "string",
+      "enum": ["cache", "allow", "no-cache", "no-store", "no_store"],
+      "description": "Controls ephemeral stream URL memory reuse (`\"no-store\"` disables cross-play reuse of short-lived signed URLs). Decoupled from `audioByteCachePolicy` and does NOT prevent caching full non-preview audio bytes."
+    },
+    "audioByteCachePolicy": {
+      "type": "string",
+      "enum": ["allow", "no-store", "no_store"],
+      "default": "allow",
+      "description": "Default Media3 SimpleCache disk byte-caching policy for full non-preview tracks (`\"allow\"` enables zero-network cross-source replay hits; `\"no-store\"` bypasses SimpleCache). Preview clips (`isPreview: true`) always bypass SimpleCache."
+    },
+    "supportedSearchType": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["music", "album", "artist", "sheet"]
+      },
+      "description": "Supported search tabs for primary plugins. If omitted and `search` is exported, defaults to `[\"music\"]`."
+    },
+    "primaryKey": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Optional MusicFree compatibility list of primary identifier fields (e.g. `[\"id\"]`)."
+    },
+    "networkPolicy": {
+      "$ref": "#/definitions/networkPolicy"
+    },
+    "requestPolicy": {
+      "$ref": "#/definitions/requestPolicy"
+    },
+    "requestHeaders": {
+      "type": "array",
+      "description": "Declarative media request header rules applied by WeiloX when fetching artwork (`\"image\"`) or audio streams (`\"audio\"`).",
+      "items": {
+        "$ref": "#/definitions/requestHeaderRule"
+      }
+    },
+    "userVariables": {
+      "type": "array",
+      "description": "Typed native Mochi configuration form fields stored encrypted in Android Keystore AES-256-GCM (`noBackupFilesDir`, excluded from Backup v5).",
+      "items": {
+        "$ref": "#/definitions/userVariable"
+      }
+    },
+    "webAuth": {
+      "$ref": "#/definitions/webAuth"
+    },
+    "qrAuth": {
+      "$ref": "#/definitions/qrAuth"
+    }
+  },
+  "definitions": {
+    "networkPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Host-enforced outbound HTTP allowlist and SSRF protection validated on both the initial request and every 301/302/303/307/308 redirect hop.",
+      "properties": {
+        "allowedHosts": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "description": "Allowed destination hostnames: exact host (`\"api.example.com\"`) or subdomain wildcard (`\"*.cdn.example.com\"`, which matches subdomains only). Avoid bare `*`.",
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "pattern": "\\S"
+          }
+        },
+        "allowPrivateNetwork": {
+          "type": "boolean",
+          "default": false,
+          "description": "Keep `false` for public services so loopback/LAN/link-local/CGNAT/DNS-rebinding targets are blocked. Set `true` only for self-hosted LAN services (triggers explicit user confirmation)."
+        }
+      }
+    },
+    "requestPolicy": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Optional per-plugin rate-limiting, Retry-After cooldown, and preload/download capability overrides enforced by `OkHttpPluginHttpProxy`.",
+      "properties": {
+        "maxConcurrentRequests": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 8,
+          "default": 3,
+          "description": "Maximum concurrent outbound HTTP requests for this plugin (host-clamped to 1..8, default 3)."
+        },
+        "minRequestIntervalMs": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 5000,
+          "default": 0,
+          "description": "Minimum pacing interval in milliseconds between consecutive outbound requests (host-clamped to 0..5000 ms, default 0)."
+        },
+        "respectRetryAfter": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true (default), honors HTTP 429 `Retry-After` response headers up to a 10,000 ms cooldown cap."
+        },
+        "allowPreload": {
+          "type": ["boolean", "null"],
+          "description": "Optional override for next-track stream preloading (`false` disables 15s-ahead stream pre-resolution)."
+        },
+        "allowDownload": {
+          "type": ["boolean", "null"],
+          "description": "Optional override for offline track downloading (`false` hides/blocks offline downloads for this plugin)."
+        }
+      }
+    },
+    "requestHeaderRule": {
+      "type": "object",
+      "required": ["hosts", "kinds", "headers"],
+      "additionalProperties": false,
+      "description": "Declarative image/audio request header rule. Bare `*` hosts, hop-by-hop headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE`, `Trailer`, `Proxy-Connection`), and CR/LF/NUL characters are rejected. Values support lazy `{var:<key>}` and `{storage:<key>}` placeholders (omitted automatically when empty).",
+      "properties": {
+        "hosts": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "not": {
+              "const": "*"
+            }
+          },
+          "description": "Target hosts or subdomain wildcards (must stay within the plugin's `networkPolicy` / declared domain scope)."
+        },
+        "kinds": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["image", "audio"]
+          },
+          "description": "Media channels to attach these headers to: `\"image\"` (cover art) and/or `\"audio\"` (stream & offline download; explicit headers returned by `getMediaSource` take precedence)."
+        },
+        "headers": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "string"
+          },
+          "description": "HTTP header key-value pairs. Supports `{var:<key>}` and `{storage:<key>}` lazy placeholders."
+        }
+      }
+    },
+    "variableOption": {
+      "oneOf": [
+        {
+          "type": "string",
+          "minLength": 1
+        },
+        {
+          "type": "object",
+          "required": ["value"],
+          "additionalProperties": false,
+          "properties": {
+            "value": {
+              "type": "string",
+              "description": "Persisted option value returned by `env.getUserVariables()`."
+            },
+            "label": {
+              "type": "string",
+              "description": "Display label or i18n key resolved against `locales/<lang>.json`."
+            }
+          }
+        }
+      ]
+    },
+    "userVariable": {
+      "type": "object",
+      "required": ["key"],
+      "additionalProperties": false,
+      "description": "Single typed configuration field rendered in WeiloX's native Mochi `PluginAuthSheet`. All values are persisted encrypted as strings (`\"true\"` / `\"false\"` for `boolean`).",
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Unique variable key read via `env.getUserVariables()[key]`."
+        },
+        "name": {
+          "type": "string",
+          "description": "Field display label or i18n key resolved against `locales/<lang>.json` (defaults to `key`)."
+        },
+        "hint": {
+          "type": "string",
+          "description": "Helper description or i18n key resolved against `locales/<lang>.json`."
+        },
+        "secret": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, forces masked password input (`type = \"password\"`)."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["text", "password", "boolean", "select"],
+          "default": "text",
+          "description": "Native Mochi input control type (`text`, `password`, `boolean` switch, or `select` menu)."
+        },
+        "options": {
+          "type": "array",
+          "description": "Selectable choices when `type` is `\"select\"`. Empty options gracefully fall back to `text`.",
+          "items": {
+            "$ref": "#/definitions/variableOption"
+          }
+        },
+        "helpUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://.+",
+          "description": "Optional HTTPS-only external help link displayed next to the field (non-HTTPS URLs are ignored)."
+        },
+        "link": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https://.+",
+          "description": "Alias for `helpUrl` (used only when `helpUrl` is omitted)."
+        }
+      }
+    },
+    "webAuth": {
+      "type": "object",
+      "required": ["loginUrl"],
+      "additionalProperties": false,
+      "description": "Isolated WebView cookie capture specification.",
+      "properties": {
+        "loginUrl": {
+          "type": "string",
+          "format": "uri",
+          "pattern": "^https?://.+",
+          "description": "Initial login URL loaded inside the isolated WebView pane."
+        },
+        "userAgent": {
+          "type": "string",
+          "description": "Optional custom User-Agent override for the isolated WebView."
+        },
+        "cookieDomains": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Domains to scan for cookies. Prefer a single common root parent domain (e.g. `[\"example.com\"]`) to prevent duplicate subdomain cookies."
+        },
+        "requiredCookies": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Cookie names that must all be present to automatically trigger login capture."
+        },
+        "captureCookies": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Allowlist of cookie names to capture (always includes `requiredCookies`). Omit or leave empty to capture all cookies on target domains."
+        },
+        "targetCookieVariable": {
+          "type": "string",
+          "description": "Optional `userVariables` key to also mirror the captured `k1=v1; k2=v2` cookie string into."
+        },
+        "hint": {
+          "type": "string",
+          "description": "User-facing guidance text or i18n key displayed above the WebView."
+        }
+      }
+    },
+    "qrAuth": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Declarative metadata for native QR login. Runtime `createQr()` and `pollQr(key)` functions must be exported on `module.exports.qrAuth` in the `main` JS entry.",
+      "properties": {
+        "pollIntervalMs": {
+          "type": "integer",
+          "minimum": 500,
+          "default": 2000,
+          "description": "QR status polling interval in milliseconds (minimum 500 ms; UI effective floor 1000 ms; default 2000 ms)."
+        },
+        "hint": {
+          "type": "string",
+          "description": "User-facing guidance text or i18n key displayed under the generated QR code."
+        }
+      }
+    }
+  }
+}

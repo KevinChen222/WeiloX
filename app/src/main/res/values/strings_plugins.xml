@@ -10,14 +10,14 @@
     <string name="plugin_not_logged_in_badge">Guest</string>
 
     <!-- Add / Import -->
-    <string name="plugin_add_from_file">Import Local Plugin (.js)</string>
-    <string name="plugin_add_from_url">Import Plugin from URL</string>
+    <string name="plugin_add_from_file">Import Local Plugin (.zip / .js)</string>
+    <string name="plugin_add_from_url">Import from URL (.zip / .js)</string>
     <string name="plugin_manage_or_import">Manage or Import Plugins</string>
     <string name="plugin_import_url_title">Import Plugin from URL</string>
-    <string name="plugin_import_url_message">Enter a direct HTTPS link to a JavaScript audio source script.</string>
-    <string name="plugin_import_url_placeholder">https://example.com/plugin.js</string>
+    <string name="plugin_import_url_message">Enter a direct HTTPS link to a plugin package (.zip) or JavaScript script (.js).</string>
+    <string name="plugin_import_url_placeholder">https://example.com/plugin.zip</string>
     <string name="plugin_import_url_action">Fetch &amp; Preview</string>
-    <string name="plugin_import_parsing">Inspecting plugin script…</string>
+    <string name="plugin_import_parsing">Inspecting plugin package…</string>
     <string name="plugin_import_confirm_title">Confirm Plugin Import</string>
     <string name="plugin_import_confirm_action">Import Plugin</string>
     <string name="plugin_import_disclaimer">WeiloX only provides an isolated script sandbox and bundles no third-party catalogs. Only import scripts from sources you trust and comply with applicable laws and terms.</string>
@@ -27,6 +27,10 @@
     <string name="plugin_import_meta_kind">Type</string>
     <string name="plugin_import_meta_kind_primary">Primary Audio Source</string>
     <string name="plugin_import_meta_kind_enhancer">High-Quality Stream Enhancer</string>
+    <string name="plugin_import_meta_format">Format</string>
+    <string name="plugin_format_zip_package">Modular package · %1$d files</string>
+    <string name="plugin_format_zip_package_single">Modular package · 1 file</string>
+    <string name="plugin_format_single_js">Single-file script</string>
     <string name="plugin_import_meta_capabilities">Capabilities</string>
     <string name="plugin_import_meta_domains">Declared Domains</string>
     <string name="plugin_import_meta_auth_modes">Auth Modes</string>
@@ -34,8 +38,8 @@
     <string name="plugin_import_meta_none">None declared</string>
     <string name="plugin_import_unknown">Unknown</string>
     <string name="plugin_import_success">Plugin imported: %1$s</string>
-    <string name="plugin_import_file_read_error">Could not read the selected file.</string>
-    <string name="plugin_import_file_too_large">Script file exceeds the size limit.</string>
+    <string name="plugin_import_file_read_error">Could not read the selected plugin file.</string>
+    <string name="plugin_import_file_too_large">Plugin file exceeds the size limit (max 4.5 MB).</string>
 
     <!-- Plugin Detail & Management -->
     <string name="plugin_detail_title">Plugin Settings</string>
@@ -51,7 +55,7 @@
     <string name="plugin_detail_enhancer_empty_hint">Import an enhancer script first to attach high-quality stream resolution.</string>
     <string name="plugin_detail_enhancer_detach">Detach Enhancer</string>
     <string name="plugin_detail_enhancer_updated">Enhancer updated</string>
-    <string name="plugin_detail_script_section">Script &amp; Lifecycle</string>
+    <string name="plugin_detail_script_section">Package &amp; Lifecycle</string>
     <string name="plugin_detail_enabled_title">Enable Plugin</string>
     <string name="plugin_detail_enabled_subtitle">Disabled plugins stay hidden from quick switching and stream resolution.</string>
     <string name="plugin_detail_update_url">Update from URL</string>
@@ -143,7 +147,7 @@
     <!-- Backup v5 -->
     <string name="settings_backup_menu_export_v5">Export Full Backup (v5)</string>
     <string name="settings_backup_downgrade_export_v5">Export Full Backup (v5)</string>
-    <string name="settings_backup_restore_plugins_suffix"> Also includes %1$d plugin metadata entries (re-import local scripts &amp; sign in again; secrets are never backed up).</string>
+    <string name="settings_backup_restore_plugins_suffix"> Also includes %1$d plugin metadata entries (re-import non-embedded local packages/scripts &amp; sign in again; secrets are never backed up).</string>
 
     <!-- v2.0.32: Artist Full Discography Pagination -->
     <string name="artist_albums_loaded_count">%1$d loaded</string>

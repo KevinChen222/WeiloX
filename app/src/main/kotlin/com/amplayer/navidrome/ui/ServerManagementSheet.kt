@@ -102,6 +102,7 @@ import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PLUGIN_SCRIPT_MIME_TYPES
 import com.amplayer.navidrome.ui.plugin.PluginAuthSheet
 import com.amplayer.navidrome.ui.plugin.PluginDetailScreen
+import com.amplayer.navidrome.ui.plugin.PluginIconBadge
 import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
 import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
@@ -881,15 +882,13 @@ fun ServerManagementScreen(
                                                                 subtitle = badgeStatus,
                                                                 chevron = true,
                                                                 leading = {
-                                                                    WeiloMochiIcon(
-                                                                        spec = if (plugin.isLxEnhancer) {
-                                                                            WeiloMochiIcons.Sparkles
-                                                                        } else {
-                                                                            WeiloMochiIcons.ExtensionPuzzle
-                                                                        },
-                                                                        selected = plugin.enabled,
-                                                                        tint = if (plugin.enabled) colors.brandPrimary else colors.labelTertiary,
-                                                                        size = 18.dp,
+                                                                    PluginIconBadge(
+                                                                        iconFilePath = plugin.iconFilePath,
+                                                                        size = 30.dp,
+                                                                        isEnhancer = plugin.isLxEnhancer,
+                                                                        enabled = plugin.enabled,
+                                                                        cacheKeyToken = plugin.updatedAtEpochMs.toString(),
+                                                                        modifier = Modifier.testTag("installed_plugin_icon_${plugin.pluginId}"),
                                                                     )
                                                                 },
                                                                 trailing = if (plugin.hasAvailableUpdate) {
@@ -1162,6 +1161,10 @@ private fun ServerOverviewCard(
         }
     }
 
+    val showTypeBadge = server.isLocalFolder || server.isPlugin
+    val showUpdateBadge = pluginMeta?.hasAvailableUpdate == true
+    val hasStatusBadges = showTypeBadge || isActive || showUpdateBadge
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -1175,7 +1178,7 @@ private fun ServerOverviewCard(
             .padding(end = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Column(
+        Row(
             modifier = Modifier
                 .weight(1f)
                 .testTag("server_row_${server.id.value}")
@@ -1187,71 +1190,97 @@ private fun ServerOverviewCard(
                     ),
                     onClick = onOpenDetail,
                 )
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(5.dp),
+                .padding(start = 16.dp, end = 10.dp, top = 14.dp, bottom = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor, CircleShape),
+            if (server.isPlugin) {
+                PluginIconBadge(
+                    iconFilePath = pluginMeta?.iconFilePath,
+                    size = 36.dp,
+                    isEnhancer = pluginMeta?.isLxEnhancer == true,
+                    enabled = pluginMeta?.enabled != false,
+                    cacheKeyToken = pluginMeta?.updatedAtEpochMs?.toString(),
+                    modifier = Modifier.testTag("server_card_plugin_icon_${server.id.value}"),
                 )
-                Text(
-                    text = server.name,
-                    style = AmTheme.typography.headline,
-                    color = colors.labelPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false),
-                )
-                if (server.isLocalFolder || server.isPlugin) {
-                    Text(
-                        text = stringResource(
-                            if (server.isPlugin) R.string.plugin_badge_label else R.string.server_settings_local,
-                        ),
-                        style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.Medium),
-                        color = colors.labelSecondary,
-                        modifier = Modifier
-                            .clip(AmHardwareShapes.Capsule)
-                            .background(colors.surfaceElevated, AmHardwareShapes.Capsule)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
-                if (isActive) {
-                    Text(
-                        text = stringResource(R.string.server_settings_active),
-                        style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandText,
-                        modifier = Modifier
-                            .clip(AmHardwareShapes.Capsule)
-                            .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
-                if (pluginMeta?.hasAvailableUpdate == true) {
-                    Text(
-                        text = stringResource(R.string.plugin_update_available_badge),
-                        style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandText,
-                        modifier = Modifier
-                            .testTag("server_card_plugin_update_badge_${pluginMeta.pluginId}")
-                            .clip(AmHardwareShapes.Capsule)
-                            .background(colors.brandContainer, AmHardwareShapes.Capsule)
-                            .padding(horizontal = 7.dp, vertical = 2.dp),
-                    )
-                }
             }
-            Text(
-                text = subtitle,
-                style = AmTheme.typography.caption1.tabularNumbers,
-                color = colors.labelSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .clip(CircleShape)
+                            .background(dotColor, CircleShape),
+                    )
+                    Text(
+                        text = server.name,
+                        style = AmTheme.typography.headline,
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                }
+                if (hasStatusBadges) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (showTypeBadge) {
+                            Text(
+                                text = stringResource(
+                                    if (server.isPlugin) R.string.plugin_badge_label else R.string.server_settings_local,
+                                ),
+                                style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.Medium),
+                                color = colors.labelSecondary,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(AmHardwareShapes.Capsule)
+                                    .background(colors.surfaceElevated, AmHardwareShapes.Capsule)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (isActive) {
+                            Text(
+                                text = stringResource(R.string.server_settings_active),
+                                style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.brandText,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .clip(AmHardwareShapes.Capsule)
+                                    .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                        if (showUpdateBadge && pluginMeta != null) {
+                            Text(
+                                text = stringResource(R.string.plugin_update_available_badge),
+                                style = AmTheme.typography.badgeMicro.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.brandText,
+                                maxLines = 1,
+                                modifier = Modifier
+                                    .testTag("server_card_plugin_update_badge_${pluginMeta.pluginId}")
+                                    .clip(AmHardwareShapes.Capsule)
+                                    .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                }
+                Text(
+                    text = subtitle,
+                    style = AmTheme.typography.caption1.tabularNumbers,
+                    color = colors.labelSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
         }
 
         when {
@@ -1347,18 +1376,18 @@ private fun PluginImportActionsCard(
                     .padding(horizontal = 14.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     WeiloMochiButton(
                         onClick = onImportFile,
                         enabled = !isParsing,
                         style = MochiButtonStyle.Filled,
                         minHeight = 42.dp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .testTag("plugin_import_local_btn"),
                     ) {
                         WeiloMochiIcon(
@@ -1368,7 +1397,7 @@ private fun PluginImportActionsCard(
                         )
                         Text(
                             text = stringResource(R.string.plugin_add_from_file),
-                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.onBrandPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1379,9 +1408,9 @@ private fun PluginImportActionsCard(
                         enabled = !isParsing,
                         style = MochiButtonStyle.Tonal,
                         minHeight = 42.dp,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                         modifier = Modifier
-                            .weight(1f)
+                            .fillMaxWidth()
                             .testTag("plugin_import_url_btn"),
                     ) {
                         WeiloMochiIcon(
@@ -1391,7 +1420,7 @@ private fun PluginImportActionsCard(
                         )
                         Text(
                             text = stringResource(R.string.plugin_add_from_url),
-                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.brandText,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

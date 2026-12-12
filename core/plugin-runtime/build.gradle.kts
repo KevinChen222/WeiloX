@@ -96,7 +96,7 @@ dependencies {
 
 tasks.register<JavaExec>("verifyPluginScript") {
     group = "verification"
-    description = "Verifies a WeiloX plugin script inside the JVM QuickJS sandbox (capabilities, domains, networkPolicy, requestHeaders, requestPolicy, minHostVersion)."
+    description = "Verifies a WeiloX plugin (.js script, .zip/.wlxplugin package, or unpacked directory) inside the JVM QuickJS sandbox."
     dependsOn(extractQuickJsHostNative, "compileDebugUnitTestKotlin", "processDebugJavaRes")
     mainClass.set("com.amplayer.navidrome.core.pluginruntime.verifier.PluginScriptVerifierCli")
 
@@ -115,7 +115,7 @@ tasks.register<JavaExec>("verifyPluginScript") {
         val rawPath = project.findProperty("pluginFile")?.toString()?.trim().orEmpty()
         if (rawPath.isEmpty()) {
             throw GradleException(
-                "Missing -PpluginFile=<path>. Example: ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin.js",
+                "Missing -PpluginFile=<path>. Example: ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg",
             )
         }
         val resolved = File(rawPath).let { candidate ->
@@ -125,10 +125,61 @@ tasks.register<JavaExec>("verifyPluginScript") {
                 else -> project.file(rawPath)
             }
         }
-        if (!resolved.isFile) {
-            throw GradleException("Plugin script file not found: ${resolved.absolutePath}")
+        if (!resolved.exists()) {
+            throw GradleException("Plugin file or directory not found: ${resolved.absolutePath}")
         }
         val cliArgs = mutableListOf(resolved.absolutePath)
+        project.findProperty("hostVersion")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            cliArgs.add("--host-version")
+            cliArgs.add(it)
+        }
+        project.findProperty("lang")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
+            cliArgs.add("--lang")
+            cliArgs.add(it)
+        }
+        args = cliArgs
+    }
+}
+
+tasks.register<JavaExec>("packPluginZip") {
+    group = "build"
+    description = "Validates a modular WeiloX plugin directory inside the JVM QuickJS sandbox and packs it into a clean .zip archive."
+    dependsOn(extractQuickJsHostNative, "compileDebugUnitTestKotlin", "processDebugJavaRes")
+    mainClass.set("com.amplayer.navidrome.core.pluginruntime.verifier.PluginZipPackerCli")
+
+    val unitTestTask = tasks.named<Test>("testDebugUnitTest")
+    classpath = files(
+        unitTestTask.map { it.classpath },
+        layout.projectDirectory.dir("src/main/resources"),
+    )
+    systemProperty(
+        "com.dokar.quickjs.library.path",
+        extractedQuickJsNativeDir.get().asFile.absolutePath,
+    )
+    systemProperty("com.dokar.quickjs.library.name", hostNativeLibFileName)
+
+    doFirst {
+        val rawDir = project.findProperty("pluginDir")?.toString()?.trim().orEmpty()
+        val rawOut = project.findProperty("outputZip")?.toString()?.trim().orEmpty()
+        if (rawDir.isEmpty() || rawOut.isEmpty()) {
+            throw GradleException(
+                "Missing -PpluginDir=<dir> and/or -PoutputZip=<zip>. Example: ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip",
+            )
+        }
+        val resolvedDir = File(rawDir).let { candidate ->
+            when {
+                candidate.isAbsolute -> candidate
+                rootProject.file(rawDir).exists() -> rootProject.file(rawDir)
+                else -> project.file(rawDir)
+            }
+        }
+        if (!resolvedDir.isDirectory) {
+            throw GradleException("Plugin directory not found: ${resolvedDir.absolutePath}")
+        }
+        val resolvedOut = File(rawOut).let { candidate ->
+            if (candidate.isAbsolute) candidate else rootProject.file(rawOut)
+        }
+        val cliArgs = mutableListOf(resolvedDir.absolutePath, resolvedOut.absolutePath)
         project.findProperty("hostVersion")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
             cliArgs.add("--host-version")
             cliArgs.add(it)

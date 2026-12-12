@@ -1,0 +1,18 @@
+{
+  "plugin.description": "WeiloX v2.0.35 modular .zip plugin package clean-room starter (zero-network synthetic catalog, relative require, custom icon, externalized locales)",
+  "var.apiToken.name": "Demo API Token",
+  "var.apiToken.hint": "Optional; leave empty with strict token check enabled to test SETUP_REQUIRED",
+  "var.region.name": "Demo Region",
+  "var.region.hint": "Demonstrates SELECT control and declarative header {var:region}",
+  "var.region.global": "Global Default",
+  "var.region.east": "East Node",
+  "var.requireToken.name": "Require API Token (SETUP_REQUIRED demo)",
+  "var.requireToken.hint": "When enabled without a token, getMediaSource throws SETUP_REQUIRED",
+  "var.displayTag.name": "Custom Tag",
+  "var.displayTag.hint": "Demonstrates standard TEXT variable input",
+  "auth.web.hint": "Example isolated WebView login hint (synthetic demo config)",
+  "auth.qr.hint": "Demonstrates local QR rendering and stateless 3-step polling (offline simulation)",
+  "daily.title": "Daily Picks",
+  "daily.subtitle": "Synthetic daily mix for your demo account (locale: {lang})",
+  "err.setup": "Please configure Demo API Token in plugin parameters or disable strict token check."
+}

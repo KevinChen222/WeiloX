@@ -302,7 +302,7 @@ class PluginRuntimeV2031Test {
             assertEquals(StreamCachePolicy.ALLOW, migrated.defaultAudioByteCachePolicy)
             assertTrue("Auth state must stay logged in", migrated.authState.loggedIn)
             assertEquals("acct_one", varsStore.getVariables(installed.pluginId)["SESSION_ID"])
-            assertTrue(fileStore.readPlainText("registry.json").orEmpty().contains("\"version\":4"))
+            assertTrue(fileStore.readPlainText("registry.json").orEmpty().contains("\"version\":5"))
         }
 
     @Test

@@ -1,0 +1,72 @@
+/**
+ * WeiloX Clean-Room Multi-File Modular Plugin Package Entry (`src/index.js`)
+ *
+ * Static metadata (`name`, `version`, `minHostVersion`, `icon`, `networkPolicy`,
+ * `requestPolicy`, `requestHeaders`, `userVariables`, `webAuth`, `qrAuth` config)
+ * lives declaratively in `../plugin.json`, and localized strings live in `../locales/*.json`.
+ * This entry wires all 34 runtime hooks across focused CommonJS modules via relative `require()`.
+ *
+ * Verify locally inside WeiloX's real JVM QuickJS sandbox:
+ *   ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
+ *
+ * Pack into a ready-to-import `.zip` plugin package:
+ *   ./gradlew :core:plugin-runtime:packPluginZip \
+ *     -PpluginDir=docs/plugin-sdk/demo-plugin-pkg \
+ *     -PoutputZip=/tmp/weilox-sdk-demo.zip
+ */
+"use strict";
+
+const auth = require("./auth");
+const catalog = require("./catalog");
+const library = require("./library");
+const playback = require("./playback");
+const lyrics = require("./lyrics");
+
+/** @type {import('../../weilox-plugin').WeiloXPlugin} */
+module.exports = {
+  // Authentication runtime hooks (declarative webAuth/qrAuth/userVariables metadata lives in plugin.json)
+  qrAuth: {
+    createQr: auth.createQr,
+    pollQr: auth.pollQr
+  },
+  getAuthStatus: auth.getAuthStatus,
+  logout: auth.logout,
+
+  // Search, discovery, charts, details & multi-page pagination
+  search: catalog.search,
+  getSearchSuggestions: catalog.getSearchSuggestions,
+  getRecommendSheetTags: catalog.getRecommendSheetTags,
+  getRecommendSheetsByTag: catalog.getRecommendSheetsByTag,
+  getTopLists: catalog.getTopLists,
+  getTopListDetail: catalog.getTopListDetail,
+  getAlbumInfo: catalog.getAlbumInfo,
+  getMusicSheetInfo: catalog.getMusicSheetInfo,
+  getArtistWorks: catalog.getArtistWorks,
+  importMusicSheet: catalog.importMusicSheet,
+  importMusicItem: catalog.importMusicItem,
+
+  // Playback stream resolution & structured word-timed lyrics
+  getMediaSource: playback.getMediaSource,
+  getAvailableQualities: playback.getAvailableQualities,
+  getLyric: lyrics.getLyric,
+
+  // Account library, official daily recommendations & bidirectional mutations
+  getUserPlaylists: library.getUserPlaylists,
+  getUserLikedSongIds: library.getUserLikedSongIds,
+  getUserLikedSongs: library.getUserLikedSongs,
+  getUserSavedAlbums: library.getUserSavedAlbums,
+  getUserFollowedArtists: library.getUserFollowedArtists,
+  getUserRecentSongs: library.getUserRecentSongs,
+  getDailyRecommendSongs: library.getDailyRecommendSongs,
+  getDailyRecommendPlaylists: library.getDailyRecommendPlaylists,
+  getPersonalFm: library.getPersonalFm,
+  setSongLiked: library.setSongLiked,
+  checkCollectionSaved: library.checkCollectionSaved,
+  setCollectionSaved: library.setCollectionSaved,
+  createPlaylist: library.createPlaylist,
+  deletePlaylist: library.deletePlaylist,
+  addSongsToPlaylist: library.addSongsToPlaylist,
+  removeSongsFromPlaylist: library.removeSongsFromPlaylist,
+  renamePlaylist: library.renamePlaylist,
+  reorderPlaylistTracks: library.reorderPlaylistTracks
+};

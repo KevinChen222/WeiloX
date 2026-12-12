@@ -1,0 +1,321 @@
+{
+  "hosts": {
+    "apiBase": "https://api.example.com",
+    "cdnBase": "https://cdn.example.com",
+    "imgBase": "https://img.example.com",
+    "authBase": "https://auth.example.com"
+  },
+  "artists": [
+    {
+      "id": "ar_aurora",
+      "name": "Aurora Synth",
+      "avatar": "https://img.example.com/covers/artist-aurora.jpg?w={size}&h={size}",
+      "albumNum": 6,
+      "albumCount": 6,
+      "worksNum": 6
+    },
+    {
+      "id": "ar_harbor",
+      "name": "Harbor Echoes",
+      "avatar": "https://img.example.com/covers/artist-harbor.jpg?w={size}&h={size}",
+      "albumNum": 2,
+      "albumCount": 2,
+      "worksNum": 2
+    }
+  ],
+  "albums": [
+    {
+      "id": "al_aurora_1",
+      "title": "Glass Horizon",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "artwork": "https://img.example.com/covers/al-aurora-1.jpg?w={size}&h={size}",
+      "date": "2026-03-15",
+      "year": 2026,
+      "worksNum": 3,
+      "description": "Synthetic flagship Hi-Res demo album."
+    },
+    {
+      "id": "al_aurora_2",
+      "title": "Midnight Refraction",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "artwork": "https://img.example.com/covers/al-aurora-2.jpg?w={size}&h={size}",
+      "date": "2025-09-20",
+      "year": 2025,
+      "worksNum": 2,
+      "description": "Page-1 synthetic album #2."
+    },
+    {
+      "id": "al_aurora_3",
+      "title": "Northern Pulse",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "artwork": "https://img.example.com/covers/al-aurora-3.jpg?w={size}&h={size}",
+      "date": "2024-11-08",
+      "year": 2024,
+      "worksNum": 2,
+      "description": "Page-1 synthetic album #3."
+    },
+    {
+      "id": "al_aurora_4",
+      "title": "Prism Resonance",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "artwork": "https://img.example.com/covers/al-aurora-4.jpg?w={size}&h={size}",
+      "date": "2023-06-12",
+      "year": 2023,
+      "worksNum": 2,
+      "description": "Page-1 synthetic album #4."
+    },
+    {
+      "id": "al_aurora_5",
+      "title": "Silver Solitude",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "artwork": "https://img.example.com/covers/al-aurora-5.jpg?w={size}&h={size}",
+      "date": "2022-04-02",
+      "year": 2022,
+      "worksNum": 2,
+      "description": "Page-2 synthetic album proving multi-page artist album pagination."
+    },
+    {
+      "id": "al_aurora_6",
+      "title": "First Dawn (Archive Edition)",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "artwork": "https://img.example.com/covers/al-aurora-6.jpg?w={size}&h={size}",
+      "date": "2021-01-19",
+      "year": 2021,
+      "worksNum": 2,
+      "description": "Page-2 classic catalog album."
+    },
+    {
+      "id": "al_harbor_1",
+      "title": "Tidewater Signals",
+      "artist": "Harbor Echoes",
+      "artistId": "ar_harbor",
+      "artists": [{ "id": "ar_harbor", "name": "Harbor Echoes" }],
+      "artwork": "https://img.example.com/covers/al-harbor-1.jpg?w={size}&h={size}",
+      "date": "2025-07-04",
+      "year": 2025,
+      "worksNum": 2,
+      "description": "Ambient acoustic synthetic album."
+    },
+    {
+      "id": "al_harbor_2",
+      "title": "Lantern Pier",
+      "artist": "Harbor Echoes",
+      "artistId": "ar_harbor",
+      "artists": [{ "id": "ar_harbor", "name": "Harbor Echoes" }],
+      "artwork": "https://img.example.com/covers/al-harbor-2.jpg?w={size}&h={size}",
+      "date": "2024-02-14",
+      "year": 2024,
+      "worksNum": 1,
+      "description": "Acoustic late-night sessions."
+    }
+  ],
+  "tracks": [
+    {
+      "id": "tr_101",
+      "title": "Refraction Overture",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "album": "Glass Horizon",
+      "albumId": "al_aurora_1",
+      "artwork": "https://img.example.com/covers/al-aurora-1.jpg?w={size}&h={size}",
+      "duration": 214,
+      "trackNumber": 1,
+      "year": 2026,
+      "qualities": ["hires", "lossless", "high", "standard"],
+      "recommendReason": "Hi-Res Demo Pick",
+      "mediaKey": "aurora-101",
+      "lxSource": "example"
+    },
+    {
+      "id": "tr_102",
+      "title": "Velvet Drift",
+      "artist": "Aurora Synth / Harbor Echoes",
+      "artistId": "ar_aurora",
+      "artists": [
+        { "id": "ar_aurora", "name": "Aurora Synth" },
+        { "id": "ar_harbor", "name": "Harbor Echoes" }
+      ],
+      "album": "Glass Horizon",
+      "albumId": "al_aurora_1",
+      "artwork": "https://img.example.com/covers/al-aurora-1.jpg?w={size}&h={size}",
+      "duration": 248,
+      "trackNumber": 2,
+      "year": 2026,
+      "qualities": ["hires", "lossless", "high", "standard"],
+      "recommendReason": "Word-Timed Lyrics Showcase",
+      "mediaKey": "aurora-102",
+      "lxSource": "example"
+    },
+    {
+      "id": "tr_103",
+      "title": "Clear Signal",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "album": "Glass Horizon",
+      "albumId": "al_aurora_1",
+      "artwork": "https://img.example.com/covers/al-aurora-1.jpg?w={size}&h={size}",
+      "duration": 196,
+      "trackNumber": 3,
+      "year": 2026,
+      "qualities": ["lossless", "high", "standard"],
+      "mediaKey": "aurora-103",
+      "lxSource": "example"
+    },
+    {
+      "id": "tr_104",
+      "title": "Nightfall Prism",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "album": "Midnight Refraction",
+      "albumId": "al_aurora_2",
+      "artwork": "https://img.example.com/covers/al-aurora-2.jpg?w={size}&h={size}",
+      "duration": 230,
+      "trackNumber": 1,
+      "year": 2025,
+      "qualities": ["hires", "lossless", "high", "standard"],
+      "mediaKey": "aurora-104",
+      "lxSource": "example"
+    },
+    {
+      "id": "tr_105",
+      "title": "Silver Solitude Theme",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "album": "Silver Solitude",
+      "albumId": "al_aurora_5",
+      "artwork": "https://img.example.com/covers/al-aurora-5.jpg?w={size}&h={size}",
+      "duration": 262,
+      "trackNumber": 1,
+      "year": 2022,
+      "qualities": ["lossless", "high", "standard"],
+      "mediaKey": "aurora-105",
+      "lxSource": "example"
+    },
+    {
+      "id": "tr_106",
+      "title": "First Dawn Prelude",
+      "artist": "Aurora Synth",
+      "artistId": "ar_aurora",
+      "artists": [{ "id": "ar_aurora", "name": "Aurora Synth" }],
+      "album": "First Dawn (Archive Edition)",
+      "albumId": "al_aurora_6",
+      "artwork": "https://img.example.com/covers/al-aurora-6.jpg?w={size}&h={size}",
+      "duration": 205,
+      "trackNumber": 1,
+      "year": 2021,
+      "qualities": ["high", "standard"],
+      "mediaKey": "aurora-106",
+      "lxSource": "example"
+    },
+    {
+      "id": "tr_201",
+      "title": "Harbor Lights",
+      "artist": "Harbor Echoes",
+      "artistId": "ar_harbor",
+      "artists": [{ "id": "ar_harbor", "name": "Harbor Echoes" }],
+      "album": "Tidewater Signals",
+      "albumId": "al_harbor_1",
+      "artwork": "https://img.example.com/covers/al-harbor-1.jpg?w={size}&h={size}",
+      "duration": 221,
+      "trackNumber": 1,
+      "year": 2025,
+      "qualities": ["hires", "lossless", "high", "standard"],
+      "recommendReason": "Acoustic Reference",
+      "mediaKey": "harbor-201",
+      "lxSource": "example"
+    },
+    {
+      "id": "tr_202",
+      "title": "Lantern Glow",
+      "artist": "Harbor Echoes",
+      "artistId": "ar_harbor",
+      "artists": [{ "id": "ar_harbor", "name": "Harbor Echoes" }],
+      "album": "Lantern Pier",
+      "albumId": "al_harbor_2",
+      "artwork": "https://img.example.com/covers/al-harbor-2.jpg?w={size}&h={size}",
+      "duration": 189,
+      "trackNumber": 1,
+      "year": 2024,
+      "qualities": ["lossless", "high", "standard"],
+      "mediaKey": "harbor-202",
+      "lxSource": "example"
+    }
+  ],
+  "sheets": [
+    {
+      "id": "pl_featured_1",
+      "title": "Studio Reference Essentials",
+      "coverImg": "https://img.example.com/covers/pl-featured-1.jpg?w={size}&h={size}",
+      "description": "Curated clean-room Hi-Res demo playlist.",
+      "artist": "WeiloX SDK",
+      "worksNum": 4,
+      "trackIds": ["tr_101", "tr_102", "tr_201", "tr_104"]
+    },
+    {
+      "id": "pl_featured_2",
+      "title": "Late Night Acoustics",
+      "coverImg": "https://img.example.com/covers/pl-featured-2.jpg?w={size}&h={size}",
+      "description": "Warm synthetic acoustic sessions.",
+      "artist": "WeiloX SDK",
+      "worksNum": 3,
+      "trackIds": ["tr_201", "tr_202", "tr_105"]
+    }
+  ],
+  "suggestions": [
+    "Aurora Synth",
+    "Glass Horizon",
+    "Refraction Overture",
+    "Harbor Echoes",
+    "Velvet Drift",
+    "Silver Solitude",
+    "Studio Reference Essentials"
+  ],
+  "wordTimedLyrics": [
+    {
+      "startMs": 1000,
+      "endMs": 4200,
+      "text": "Glass light bends across the quiet sky",
+      "translation": "琉璃微光掠过静谧天际",
+      "words": [
+        { "startMs": 1000, "endMs": 1450, "text": "Glass " },
+        { "startMs": 1450, "endMs": 1950, "text": "light " },
+        { "startMs": 1950, "endMs": 2450, "text": "bends " },
+        { "startMs": 2450, "endMs": 2950, "text": "across " },
+        { "startMs": 2950, "endMs": 3300, "text": "the " },
+        { "startMs": 3300, "endMs": 3750, "text": "quiet " },
+        { "startMs": 3750, "endMs": 4200, "text": "sky" }
+      ]
+    },
+    {
+      "startMs": 5000,
+      "endMs": 8400,
+      "text": "Every note stays clear in lossless time",
+      "translation": "每个音符在无损时光里澄澈回响",
+      "words": [
+        { "startMs": 5000, "endMs": 5500, "text": "Every " },
+        { "startMs": 5500, "endMs": 6000, "text": "note " },
+        { "startMs": 6000, "endMs": 6500, "text": "stays " },
+        { "startMs": 6500, "endMs": 7000, "text": "clear " },
+        { "startMs": 7000, "endMs": 7300, "text": "in " },
+        { "startMs": 7300, "endMs": 7900, "text": "lossless " },
+        { "startMs": 7900, "endMs": 8400, "text": "time" }
+      ]
+    }
+  ]
+}

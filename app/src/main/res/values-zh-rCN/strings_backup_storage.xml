@@ -26,8 +26,8 @@
     <string name="backup_section_plugins_title">已安装插件清单</string>
     <string name="backup_section_plugins_desc">元数据、来源链接、启用态与 LX 增强器关联，绝不含 Cookie/Token/密码</string>
     <string name="backup_section_plugins_include_local_scripts_title">包含本地导入的插件脚本文本</string>
-    <string name="backup_section_plugins_include_local_scripts_desc">方便换机一键装回本地脚本，仍不含任何凭据、Cookie 或 Token。</string>
-    <string name="backup_section_plugins_include_local_scripts_none">当前无本地导入的插件脚本。</string>
+    <string name="backup_section_plugins_include_local_scripts_desc">方便换机一键装回本地 .zip 插件包或 .js 脚本，仍不含任何凭据、Cookie 或 Token。</string>
+    <string name="backup_section_plugins_include_local_scripts_none">当前无本地导入的插件包或脚本。</string>
     <string name="backup_section_listening_title">每日推荐与听歌画像</string>
     <string name="backup_section_listening_desc">近 90 天听歌行为与全部永久不喜欢记录</string>
 
@@ -35,7 +35,7 @@
     <string name="backup_section_count_servers_endpoints">%1$d 台服务器 · %2$d 条线路</string>
     <string name="backup_section_count_local_folders">%1$d 个本地库</string>
     <string name="backup_section_count_plugins">%1$d 个插件</string>
-    <string name="backup_section_count_plugins_with_scripts">%1$d 个插件 · %2$d 份本地脚本</string>
+    <string name="backup_section_count_plugins_with_scripts">%1$d 个插件 · %2$d 份本地插件</string>
     <string name="backup_section_count_listening">%1$d 条记录</string>
 
     <string name="backup_restore_sheet_title">恢复备份（v%1$d）</string>

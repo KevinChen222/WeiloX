@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.plugin
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -35,6 +36,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -80,6 +82,8 @@ class PluginSourceViewModel internal constructor(
     private val clearCoverCacheForServer: (ServerId) -> Long = { 0L },
     private val clearOtherCacheForServer: suspend (ServerId) -> Long = { 0L },
     private val clearImageMemoryCache: () -> Unit = {},
+    private val resolveUriDisplayName: suspend (Uri) -> String? = { null },
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ViewModel() {
 
     @Inject
@@ -97,12 +101,13 @@ class PluginSourceViewModel internal constructor(
         serverRepository = serverRepository,
         libraryRepository = libraryRepository,
         sessionCoordinator = sessionCoordinator,
-        readUriBytes = { uri -> readScriptBytesSafely(context, uri) },
+        readUriBytes = { uri -> readPluginBytesSafely(context, uri) },
         getString = { resId, args -> context.getString(resId, *args) },
         clearStreamCacheForServer = playbackCacheController::clearStreamCacheForServer,
         clearCoverCacheForServer = coverArtworkCache::clearForServer,
         clearOtherCacheForServer = { serverId -> otherCacheRepository.clearRemoteOtherCache(serverId) },
         clearImageMemoryCache = { clearCoilMemoryCache(context) },
+        resolveUriDisplayName = { uri -> resolveDocumentDisplayName(context, uri) },
     )
 
     val isPluginRuntimeAvailable: Boolean
@@ -171,6 +176,16 @@ class PluginSourceViewModel internal constructor(
     }
 
     fun previewLocalScriptUri(uri: Uri) {
+        previewLocalPluginBytes(
+            readBytes = { readUriBytes(uri) },
+            resolveDisplayName = { resolveUriDisplayName(uri) },
+        )
+    }
+
+    internal fun previewLocalPluginBytes(
+        readBytes: suspend () -> Result<ByteArray>,
+        resolveDisplayName: suspend () -> String? = { null },
+    ) {
         val manager = pluginManager
         if (manager == null) {
             _importState.update { it.copy(errorMessage = "插件运行时不可用") }
@@ -181,12 +196,12 @@ class PluginSourceViewModel internal constructor(
                 isLoading = true,
                 origin = PluginImportOrigin.STANDARD,
             )
-            val bytesResult = withContext(Dispatchers.IO) { readUriBytes(uri) }
-            val sourceCode = bytesResult.mapCatching { bytes ->
-                bytes.decodeToString(throwOnInvalidSequence = false)
-            }.getOrElse { err ->
+            val (bytesResult, displayName) = withContext(ioDispatcher) {
+                readBytes() to runCatchingCancellable { resolveDisplayName() }.getOrNull()
+            }
+            val rawBytes = bytesResult.getOrElse { err ->
                 val message = when (err) {
-                    is ScriptTooLargeException -> getString(R.string.plugin_import_file_too_large, emptyArray())
+                    is PluginImportTooLargeException -> getString(R.string.plugin_import_file_too_large, emptyArray())
                     else -> err.message?.takeIf { it.isNotBlank() }
                         ?: getString(R.string.plugin_import_file_read_error, emptyArray())
                 }
@@ -194,7 +209,7 @@ class PluginSourceViewModel internal constructor(
                 return@launch
             }
 
-            if (sourceCode.isBlank()) {
+            if (rawBytes.isEmpty()) {
                 _importState.update {
                     it.copy(
                         isLoading = false,
@@ -205,11 +220,21 @@ class PluginSourceViewModel internal constructor(
             }
 
             val previewResult = runCatchingCancellable {
-                manager.previewPluginFromSource(sourceCode = sourceCode, srcUrl = null).getOrThrow()
+                manager.previewPluginFromBytes(
+                    bytes = rawBytes,
+                    fileName = displayName,
+                    srcUrl = null,
+                ).getOrThrow()
             }
             previewResult.onSuccess { preview ->
                 _importState.update {
-                    it.copy(isLoading = false, pendingPreview = preview, errorMessage = null)
+                    it.copy(
+                        isLoading = false,
+                        pendingPreview = preview,
+                        pendingPermissionDiff = null,
+                        isPendingUpdate = false,
+                        errorMessage = null,
+                    )
                 }
             }.onFailure { err ->
                 _importState.update {
@@ -547,16 +572,17 @@ class PluginSourceViewModel internal constructor(
         return manager.logoutPlugin(pluginId)
     }
 
-    private class ScriptTooLargeException : IllegalArgumentException("Plugin script exceeds max size")
+    internal class PluginImportTooLargeException :
+        IllegalArgumentException("Plugin file exceeds max size")
 
     companion object {
-        private const val MAX_PLUGIN_SCRIPT_BYTES: Int = 2 * 1024 * 1024
+        internal const val MAX_PLUGIN_IMPORT_BYTES: Int = 9 * 512 * 1024 // 4.5 MiB
 
         private fun clearCoilMemoryCache(context: Context) {
             runCatching { SingletonImageLoader.get(context).memoryCache?.clear() }
         }
 
-        private fun readScriptBytesSafely(context: Context, uri: Uri): Result<ByteArray> = runCatching {
+        private fun readPluginBytesSafely(context: Context, uri: Uri): Result<ByteArray> = runCatching {
             val stream = context.contentResolver.openInputStream(uri)
                 ?: throw IllegalStateException("Unable to open selected document")
             stream.use { input ->
@@ -565,13 +591,36 @@ class PluginSourceViewModel internal constructor(
                 while (true) {
                     val read = input.read(buf)
                     if (read == -1) break
-                    if (out.size() + read > MAX_PLUGIN_SCRIPT_BYTES) {
-                        throw ScriptTooLargeException()
+                    if (out.size() + read > MAX_PLUGIN_IMPORT_BYTES) {
+                        throw PluginImportTooLargeException()
                     }
                     out.write(buf, 0, read)
                 }
                 out.toByteArray()
             }
+        }
+
+        private fun resolveDocumentDisplayName(context: Context, uri: Uri): String? {
+            val queried = runCatching {
+                context.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        if (idx >= 0) cursor.getString(idx)?.trim()?.takeIf { it.isNotEmpty() } else null
+                    } else {
+                        null
+                    }
+                }
+            }.getOrNull()
+            return queried ?: uri.lastPathSegment
+                ?.substringAfterLast('/')
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
         }
     }
 }

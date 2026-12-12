@@ -65,6 +65,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
+import com.amplayer.navidrome.ui.plugin.PluginIconBadge
 import com.kyant.capsule.ContinuousCapsule
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -460,6 +461,16 @@ internal fun QuickSourceSwitcherOverlay(
                         primaryTextColor = tokens.labelPrimary,
                         secondaryTextColor = tokens.labelSecondary,
                         accentColor = amColors.brandText,
+                        leading = {
+                            PluginIconBadge(
+                                iconFilePath = pluginMeta?.iconFilePath,
+                                size = 24.dp,
+                                isEnhancer = pluginMeta?.isLxEnhancer == true,
+                                enabled = pluginMeta?.enabled != false,
+                                cacheKeyToken = pluginMeta?.updatedAtEpochMs?.toString(),
+                                modifier = Modifier.testTag("quick_switcher_plugin_icon_${pluginServer.id.value}"),
+                            )
+                        },
                         onClick = commitTarget,
                     )
                 }
@@ -514,6 +525,7 @@ private fun QuickSwitcherRow(
     primaryTextColor: Color,
     secondaryTextColor: Color,
     accentColor: Color,
+    leading: (@Composable () -> Unit)? = null,
     onClick: (String) -> Unit,
 ) {
     Row(
@@ -538,12 +550,16 @@ private fun QuickSwitcherRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(dotColor, CircleShape),
-        )
+        if (leading != null) {
+            leading()
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(dotColor, CircleShape),
+            )
+        }
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp),

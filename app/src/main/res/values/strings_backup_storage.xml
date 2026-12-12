@@ -26,8 +26,8 @@
     <string name="backup_section_plugins_title">Installed Plugin Manifest</string>
     <string name="backup_section_plugins_desc">Plugin metadata, source URLs, enabled states, and LX enhancer bindings — never includes cookies, tokens, or passwords</string>
     <string name="backup_section_plugins_include_local_scripts_title">Include locally imported plugin script text</string>
-    <string name="backup_section_plugins_include_local_scripts_desc">Makes migrating local .js plugins to a new device effortless; still contains zero cookies, tokens, or credentials.</string>
-    <string name="backup_section_plugins_include_local_scripts_none">No locally imported plugin scripts installed.</string>
+    <string name="backup_section_plugins_include_local_scripts_desc">Makes migrating local .zip packages or .js scripts to a new device effortless; still contains zero cookies, tokens, or credentials.</string>
+    <string name="backup_section_plugins_include_local_scripts_none">No locally imported plugin packages or scripts installed.</string>
     <string name="backup_section_listening_title">Daily Recommendations &amp; Listening Profile</string>
     <string name="backup_section_listening_desc">Last 90 days of listening behavior and all permanent dislike records</string>
 
@@ -35,7 +35,7 @@
     <string name="backup_section_count_servers_endpoints">%1$d servers · %2$d routes</string>
     <string name="backup_section_count_local_folders">%1$d local libraries</string>
     <string name="backup_section_count_plugins">%1$d plugins</string>
-    <string name="backup_section_count_plugins_with_scripts">%1$d plugins · %2$d local scripts</string>
+    <string name="backup_section_count_plugins_with_scripts">%1$d plugins · %2$d local</string>
     <string name="backup_section_count_listening">%1$d records</string>
 
     <string name="backup_restore_sheet_title">Restore Backup (v%1$d)</string>
