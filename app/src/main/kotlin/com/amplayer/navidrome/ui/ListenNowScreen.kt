@@ -281,7 +281,7 @@ fun rememberListenNowScrollStates(): ListenNowScrollStates {
 fun ListenNowScreen(
     activeServer: ServerConfig,
     listenNow: ListenNowSectionsState,
-    pagedAlbums: LazyPagingItems<Album>,
+    pagedAlbums: LazyPagingItems<Album>?,
     recentHistory: ImmutableList<Song>,
     onScrollMinimizedChanged: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
@@ -590,10 +590,11 @@ fun ListenNowScreen(
         }
     }
 
-    val pagedSnapshot = remember(pagedAlbums.itemSnapshotList) {
-        pagedAlbums.itemSnapshotList.items
-            .take(12)
-            .toImmutableList()
+    val pagedSnapshot = remember(pagedAlbums?.itemSnapshotList) {
+        pagedAlbums?.itemSnapshotList?.items
+            ?.take(12)
+            ?.toImmutableList()
+            ?: persistentListOf()
     }
     val effectiveNewest = if (listenNow.newestAlbums.isNotEmpty()) listenNow.newestAlbums else pagedSnapshot
     val displayedHeroItems = remember(listenNow, effectiveNewest, recommendedHeroAlbums) {

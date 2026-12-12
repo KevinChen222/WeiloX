@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.plugin.PluginServerSyncBridge
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
 import com.amplayer.navidrome.widget.GlanceWidgetSync
 import dagger.hilt.EntryPoint
@@ -36,6 +37,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         fun offlineSyncScheduler(): OfflineSyncScheduler
         fun glanceWidgetSync(): GlanceWidgetSync
         fun serverSessionCoordinator(): ServerSessionCoordinator
+        fun pluginServerSyncBridge(): PluginServerSyncBridge
         fun optionalPluginSessionIsolator(): Optional<PluginSessionIsolator>
     }
 
@@ -60,6 +62,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         deps.serverSessionCoordinator().registerIsolationListener { nextServerId ->
             deps.optionalPluginSessionIsolator().ifPresent { it.onActiveSourceSwitched(nextServerId) }
         }
+        deps.pluginServerSyncBridge().start()
         deps.offlineSyncScheduler().startRecovery()
         deps.glanceWidgetSync().start()
         appIoScope.launch {

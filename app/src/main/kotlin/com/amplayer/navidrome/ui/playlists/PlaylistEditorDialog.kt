@@ -73,6 +73,7 @@ internal fun PlaylistEditorDialog(
     onSelect: (Playlist) -> Unit,
     onDismiss: () -> Unit,
     visible: Boolean = true,
+    hasCreatedRemotePlaylist: Boolean = false,
 ) {
     val colors = AmTheme.colors
     val detents = remember { listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large) }
@@ -123,6 +124,7 @@ internal fun PlaylistEditorDialog(
                 PlaylistEditorCreateForm(
                     initialName = initialName,
                     hasSongs = hasSongs,
+                    hasCreatedRemotePlaylist = hasCreatedRemotePlaylist,
                     online = online,
                     deviceOnly = deviceOnly,
                     onDeviceOnlyChange = onDeviceOnlyChange,
@@ -216,6 +218,7 @@ private fun PlaylistEditorPicker(
 private fun PlaylistEditorCreateForm(
     initialName: String,
     hasSongs: Boolean,
+    hasCreatedRemotePlaylist: Boolean,
     online: Boolean,
     deviceOnly: Boolean,
     onDeviceOnlyChange: (Boolean) -> Unit,
@@ -243,7 +246,7 @@ private fun PlaylistEditorCreateForm(
         modifier = Modifier.fillMaxWidth(),
         label = "歌单名称",
         placeholder = "歌单名称",
-        enabled = !busy,
+        enabled = !busy && !hasCreatedRemotePlaylist,
         singleLine = true,
         applyDialogOutset = false,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
@@ -284,6 +287,7 @@ private fun PlaylistEditorCreateForm(
     ) {
         Text(
             text = when {
+                hasCreatedRemotePlaylist && hasSongs && !deviceOnly -> "重试添加歌曲"
                 error != null && hasSongs -> "重试创建并添加"
                 error != null -> "重试创建"
                 hasSongs -> "创建并添加"

@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -49,12 +50,19 @@ class PlaylistEditorViewModel @Inject constructor(
     private val library: LibraryRepository,
     private val dailyRecommendationStore: DailyRecommendationStore,
     optionalSourceRegistry: Optional<SourceRegistry>,
+    optionalPluginManager: Optional<PluginManager>,
 ) : ViewModel() {
+    private val pluginManager: PluginManager? = optionalPluginManager.orElse(null)
     internal val editor = PlaylistEditor(
         scope = viewModelScope,
         library = library,
         onSongsAddedToPlaylist = ::recordAddToPlaylistIntent,
         sourceRegistry = optionalSourceRegistry.orElse(null),
+        isPluginLoggedIn = { serverId ->
+            pluginManager?.installedPlugins?.value
+                ?.firstOrNull { it.serverId == serverId }
+                ?.authState?.loggedIn == true
+        },
     )
     internal fun writablePlaylists(id: ServerId) = library.observeWritablePlaylists(id)
     internal fun writablePlaylistIds(id: ServerId): Flow<Set<String>> =
@@ -95,8 +103,13 @@ internal fun PlaylistEditorHost(
     libraryBrowseViewModel: LibraryBrowseViewModel? = null,
 ) {
     val editor = viewModel.editor
+    val pluginLibrary = libraryBrowseViewModel?.pluginLibraryState?.collectAsStateWithLifecycle()?.value
     SideEffect {
         editor.setServer(activeServer)
+        editor.setPluginLoginOverride(
+            serverId = activeServer?.takeIf { it.isPluginId },
+            loggedIn = pluginLibrary?.takeIf { it.serverId == activeServer }?.isLoggedIn,
+        )
         if (libraryBrowseViewModel != null) {
             editor.onPluginCreatedCallback = libraryBrowseViewModel::onPluginPlaylistCreated
             editor.onPluginTracksMutatedCallback = libraryBrowseViewModel::onPluginPlaylistTracksMutated
@@ -128,7 +141,6 @@ internal fun PlaylistEditorHost(
     }
     val current = lastDraft ?: return
     val visible = activeDraft != null
-    val pluginLibrary = libraryBrowseViewModel?.pluginLibraryState?.collectAsStateWithLifecycle()?.value
     key(current.serverId) {
         val localAndSubsonicPlaylists = if (current.creating || !visible) emptyList() else {
             remember(viewModel, current.serverId) { viewModel.writablePlaylists(current.serverId) }
@@ -136,8 +148,10 @@ internal fun PlaylistEditorHost(
         }
         val isPlugin = current.serverId.isPluginId
         val pluginReady = isPlugin && pluginLibrary?.serverId == current.serverId && pluginLibrary.isLoggedIn
-        val canCreatePluginPlaylist = pluginReady && pluginLibrary?.capabilities?.supportsPlaylistCreate == true
         val canEditPluginTracks = pluginReady && pluginLibrary?.capabilities?.supportsPlaylistEditTracks == true
+        val canCreatePluginPlaylist = pluginReady &&
+            pluginLibrary?.capabilities?.supportsPlaylistCreate == true &&
+            (current.songs.isEmpty() || canEditPluginTracks)
         val playlists = remember(isPlugin, canEditPluginTracks, pluginLibrary?.createdPlaylists, localAndSubsonicPlaylists) {
             if (!isPlugin) {
                 localAndSubsonicPlaylists
@@ -152,6 +166,7 @@ internal fun PlaylistEditorHost(
             creating = current.creating,
             initialName = current.initialName,
             hasSongs = current.songs.isNotEmpty(),
+            hasCreatedRemotePlaylist = current.createdPluginPlaylist != null,
             playlists = playlists,
             busy = current.busy,
             error = current.error,

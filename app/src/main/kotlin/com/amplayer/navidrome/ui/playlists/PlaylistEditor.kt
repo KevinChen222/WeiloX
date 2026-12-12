@@ -43,6 +43,7 @@ internal data class PlaylistDraft(
     val error: String? = null,
     val fallbackName: String? = null,
     val initialName: String = "",
+    val createdPluginPlaylist: Playlist? = null,
 )
 
 /** Main-thread editor shared by library, album, track and Now Playing actions. */
@@ -51,6 +52,7 @@ internal class PlaylistEditor(
     private val library: LibraryRepository,
     private val onSongsAddedToPlaylist: (ServerId, List<Song>) -> Unit = { _, _ -> },
     private val sourceRegistry: SourceRegistry? = null,
+    private val isPluginLoggedIn: (ServerId) -> Boolean = { false },
     private val onPluginPlaylistCreated: (Playlist) -> Unit = {},
     private val onPluginPlaylistTracksMutated: (ServerId, String, String?) -> Unit = { _, _, _ -> },
 ) : PlaylistActions {
@@ -59,18 +61,44 @@ internal class PlaylistEditor(
     private val feedback = Channel<String>(Channel.BUFFERED)
     val messages = feedback.receiveAsFlow()
     private var activeServer: ServerId? = null
+    private var pluginLoginOverride: Pair<ServerId, Boolean>? = null
     internal var onPluginCreatedCallback: (Playlist) -> Unit = onPluginPlaylistCreated
     internal var onPluginTracksMutatedCallback: (ServerId, String, String?) -> Unit = onPluginPlaylistTracksMutated
 
     private fun pluginCapabilities(serverId: ServerId): SourceCapabilities? =
         if (serverId.isPluginId) sourceRegistry?.capabilitiesFor(serverId) else null
 
-    private fun defaultDeviceOnlyFor(serverId: ServerId): Boolean =
-        serverId.isLocalFolderId || (serverId.isPluginId && pluginCapabilities(serverId)?.supportsPlaylistCreate != true)
+    private fun isPluginAuthenticated(serverId: ServerId): Boolean =
+        pluginLoginOverride?.takeIf { it.first == serverId }?.second ?: isPluginLoggedIn(serverId)
+
+    internal fun canCreateOnline(serverId: ServerId, hasSongs: Boolean = false): Boolean {
+        if (serverId.isLocalFolderId) return false
+        if (!serverId.isPluginId) return true
+        if (!isPluginAuthenticated(serverId)) return false
+        val caps = pluginCapabilities(serverId) ?: return false
+        if (!caps.supportsPlaylistCreate) return false
+        return !hasSongs || caps.supportsPlaylistEditTracks
+    }
+
+    private fun defaultDeviceOnlyFor(serverId: ServerId, hasSongs: Boolean = false): Boolean =
+        !canCreateOnline(serverId = serverId, hasSongs = hasSongs)
+
+    fun setPluginLoginOverride(serverId: ServerId?, loggedIn: Boolean?) {
+        pluginLoginOverride = if (serverId != null && loggedIn != null) serverId to loggedIn else null
+        val current = mutableDraft.value
+        if (current != null && !current.busy && current.serverId == serverId &&
+            !current.deviceOnly && defaultDeviceOnlyFor(current.serverId, current.songs.isNotEmpty())
+        ) {
+            mutableDraft.value = current.copy(deviceOnly = true)
+        }
+    }
 
     fun setServer(id: ServerId?) {
         if (activeServer == id) return
         activeServer = id
+        if (pluginLoginOverride?.first != id) {
+            pluginLoginOverride = null
+        }
         mutableDraft.value = null
     }
 
@@ -80,7 +108,7 @@ internal class PlaylistEditor(
                 serverId = serverId,
                 songs = emptyList(),
                 creating = true,
-                deviceOnly = defaultDeviceOnlyFor(serverId),
+                deviceOnly = defaultDeviceOnlyFor(serverId, hasSongs = false),
             )
         }
     }
@@ -89,11 +117,12 @@ internal class PlaylistEditor(
         val id = songs.firstOrNull()?.serverId ?: return notify("没有可添加的歌曲")
         if (!canOpen(id)) return
         if (songs.any { it.serverId != id }) return notify("请选择同一音乐库的歌曲")
+        val snapshotSongs = songs.toList()
         mutableDraft.value = PlaylistDraft(
             serverId = id,
-            songs = songs.toList(),
+            songs = snapshotSongs,
             creating = false,
-            deviceOnly = defaultDeviceOnlyFor(id),
+            deviceOnly = defaultDeviceOnlyFor(id, hasSongs = snapshotSongs.isNotEmpty()),
         )
     }
 
@@ -199,11 +228,21 @@ internal class PlaylistEditor(
         }
     }
 
-    fun newWithSongs() = edit { it.copy(creating = true, error = null, fallbackName = null) }
+    fun newWithSongs() = edit {
+        it.copy(
+            creating = true,
+            deviceOnly = it.deviceOnly || defaultDeviceOnlyFor(it.serverId, it.songs.isNotEmpty()),
+            error = null,
+            fallbackName = null,
+        )
+    }
 
     fun chooseDevice(only: Boolean) = edit {
+        val forcedDeviceOnly = defaultDeviceOnlyFor(it.serverId, it.songs.isNotEmpty())
+        val nextDeviceOnly = forcedDeviceOnly || only
         it.copy(
-            deviceOnly = defaultDeviceOnlyFor(it.serverId) || only,
+            deviceOnly = nextDeviceOnly,
+            createdPluginPlaylist = if (nextDeviceOnly) null else it.createdPluginPlaylist,
             error = null,
             fallbackName = null,
         )
@@ -213,9 +252,9 @@ internal class PlaylistEditor(
 
     fun createNamed(input: String) {
         val current = mutableDraft.value?.takeIf { it.creating && !it.busy } ?: return
-        val name = input.trim()
-        if (name.isEmpty()) return edit { it.copy(error = "请输入歌单名称") }
-        createNamed(current, name, current.deviceOnly)
+        val effectiveName = current.createdPluginPlaylist?.name ?: input.trim()
+        if (effectiveName.isEmpty()) return edit { it.copy(error = "请输入歌单名称") }
+        createNamed(current, effectiveName, current.deviceOnly)
     }
 
     fun saveFallback(input: String? = null) {
@@ -223,31 +262,65 @@ internal class PlaylistEditor(
         val previousName = current.fallbackName ?: return
         val name = if (current.creating && input != null) input.trim() else previousName
         if (name.isEmpty()) return edit { it.copy(error = "请输入歌单名称") }
-        createNamed(current.copy(creating = true, deviceOnly = true, initialName = name), name, deviceOnly = true)
+        createNamed(
+            current.copy(
+                creating = true,
+                deviceOnly = true,
+                initialName = name,
+                createdPluginPlaylist = null,
+            ),
+            name,
+            deviceOnly = true,
+        )
     }
 
     private fun createNamed(current: PlaylistDraft, name: String, deviceOnly: Boolean) {
-        submit(current, name, deviceOnly) {
-            if (current.serverId.isPluginId && !deviceOnly) {
+        val effectiveDeviceOnly = deviceOnly || defaultDeviceOnlyFor(current.serverId, current.songs.isNotEmpty())
+        var createdForRetry: Playlist? = current.createdPluginPlaylist?.takeIf { !effectiveDeviceOnly }
+        submit(
+            current = current.copy(deviceOnly = effectiveDeviceOnly),
+            name = name,
+            deviceOnly = effectiveDeviceOnly,
+            resolveFailedDraft = { failedBase, err ->
+                val committed = createdForRetry
+                if (committed != null) {
+                    failedBase.copy(
+                        createdPluginPlaylist = committed,
+                        initialName = committed.name,
+                        error = if (isPluginAuthFailure(err)) {
+                            "歌单已创建，登录已过期，请重新登录后重试添加歌曲"
+                        } else {
+                            "歌单已创建，添加歌曲失败，请重试"
+                        },
+                        fallbackName = committed.name,
+                    )
+                } else {
+                    failedBase
+                }
+            },
+        ) {
+            if (current.serverId.isPluginId && !effectiveDeviceOnly) {
                 val registry = sourceRegistry ?: error("Plugin runtime unavailable")
-                val created = registry.createPlaylist(
+                val created = createdForRetry ?: registry.createPlaylist(
                     current.serverId,
                     PluginPlaylistCreateRequest(title = name),
-                ).getOrThrow()
-                if (current.songs.isNotEmpty() &&
-                    pluginCapabilities(current.serverId)?.supportsPlaylistEditTracks == true
-                ) {
-                    registry.addSongsToPlaylist(current.serverId, created, current.songs).getOrThrow()
+                ).getOrThrow().also { newlyCreated ->
+                    createdForRetry = newlyCreated
+                    onPluginCreatedCallback(newlyCreated)
                 }
-                onPluginCreatedCallback(created)
+                if (current.songs.isNotEmpty()) {
+                    registry.addSongsToPlaylist(current.serverId, created, current.songs).getOrThrow()
+                    onPluginTracksMutatedCallback(current.serverId, created.id, null)
+                    onSongsAddedToPlaylist(current.serverId, current.songs)
+                }
                 return@submit "已创建歌单「${created.name}」"
             }
-            if (deviceOnly) library.createDevicePlaylist(current.serverId, name, current.songs).getOrThrow()
+            if (effectiveDeviceOnly) library.createDevicePlaylist(current.serverId, name, current.songs).getOrThrow()
             else library.createOnlinePlaylist(current.serverId, name, current.songs).getOrThrow()
             if (current.songs.isNotEmpty()) {
                 onSongsAddedToPlaylist(current.serverId, current.songs)
             }
-            val where = if (deviceOnly) "本设备歌单" else "私有歌单"
+            val where = if (effectiveDeviceOnly) "本设备歌单" else "私有歌单"
             "已创建${where}「$name」"
         }
     }
@@ -281,7 +354,13 @@ internal class PlaylistEditor(
         }
     }
 
-    private fun submit(current: PlaylistDraft, name: String, deviceOnly: Boolean, write: suspend () -> String) {
+    private fun submit(
+        current: PlaylistDraft,
+        name: String,
+        deviceOnly: Boolean,
+        resolveFailedDraft: (PlaylistDraft, Exception) -> PlaylistDraft = { draft, _ -> draft },
+        write: suspend () -> String,
+    ) {
         val pending = current.copy(busy = true, error = null, fallbackName = null)
         mutableDraft.value = pending
         scope.launch {
@@ -308,7 +387,7 @@ internal class PlaylistEditor(
                         e is PlaylistPrivacyException -> "服务器未确认私有，新建的远端歌单已撤销。"
                         else -> null
                     }
-                    mutableDraft.value = current.copy(
+                    val baseFailed = current.copy(
                         error = when {
                             isPluginAuthFailure(e) -> "登录已过期，请重新登录"
                             reason != null -> {
@@ -320,6 +399,7 @@ internal class PlaylistEditor(
                         },
                         fallbackName = name.takeIf { reason != null },
                     )
+                    mutableDraft.value = resolveFailedDraft(baseFailed, e)
                 }
             }
         }
