@@ -202,7 +202,11 @@ class StreamResolvingDataSourceFactory internal constructor(
         val cached = peekFreshCachedStream(
             StreamCacheKey(request.serverId, request.songId, request.effectiveQualityTier),
         )
-        return cached != null && !cached.allowAudioByteCache
+        return cached != null && (
+            !cached.allowAudioByteCache ||
+                cached.drm != null ||
+                cached.effectiveStreamFormat != com.amplayer.navidrome.core.source.StreamMediaFormat.PROGRESSIVE
+            )
     }
 
     /**
@@ -213,8 +217,6 @@ class StreamResolvingDataSourceFactory internal constructor(
         forceRefresh: Boolean = false,
     ): ResolvedStreamMedia? {
         if (!request.serverId.isPluginId || request.songId.isBlank()) return null
-        val capabilities = sourceCapabilitiesLookup(request.serverId)
-        if (capabilities?.isDelegatedDrm == true) return null
 
         val qualityTier = request.effectiveQualityTier
         val cacheKey = StreamCacheKey(request.serverId, request.songId, qualityTier)
@@ -278,7 +280,9 @@ class StreamResolvingDataSourceFactory internal constructor(
         if (shouldBypassStreamCache(request)) return false
         val resolved = resolvePluginStreamBlocking(request, forceRefresh = false)
             ?: return false
-        return resolved.allowAudioByteCache
+        return resolved.allowAudioByteCache &&
+            resolved.drm == null &&
+            resolved.effectiveStreamFormat == com.amplayer.navidrome.core.source.StreamMediaFormat.PROGRESSIVE
     }
 
     /**

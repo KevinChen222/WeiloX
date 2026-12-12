@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.di
 
+import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -24,4 +25,7 @@ abstract class PluginSourceAppModule {
 
     @BindsOptionalOf
     abstract fun optionalPluginSessionIsolator(): PluginSessionIsolator
+
+    @BindsOptionalOf
+    abstract fun optionalPluginDrmLicenseResolver(): PluginDrmLicenseResolver
 }

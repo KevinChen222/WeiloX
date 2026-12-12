@@ -96,6 +96,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.ensureActive
@@ -151,6 +152,8 @@ internal class PlaybackEngine(
     private val onPluginQualityCeilingChanged: ((serverId: ServerId?, songId: String?) -> Unit)? = null,
     private val qualityAwareMediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?, AudioQualityTier?) -> MediaItem)? = null,
     private val podcastResumeTracker: PodcastResumeTracker? = null,
+    private val pluginAuthRevision: StateFlow<Long>? = null,
+    private val onPluginAuthRevisionChanged: (() -> Unit)? = null,
 ) {
     private data class QueueRestoreRequest(
         val serverId: ServerId,
@@ -523,6 +526,8 @@ internal class PlaybackEngine(
                 if (pluginQualityChanged && (hasAppliedInitialSettings || activeSong != null)) {
                     val pluginServerId = activeSong?.serverId?.takeIf { it.isPluginId }
                         ?: activeServerId?.takeIf { it.isPluginId }
+                    nextTrackPreloader?.cancel()
+                    audioAnalytics?.clear()
                     onPluginQualityCeilingChanged?.invoke(
                         pluginServerId,
                         activeSong?.takeIf { it.serverId.isPluginId }?.id,
@@ -547,6 +552,14 @@ internal class PlaybackEngine(
                 }
                 refreshUiState()
                 initialSettingsApplied.complete(Unit)
+            }
+        }
+
+        pluginAuthRevision?.let { revisionFlow ->
+            mainScope.launch {
+                revisionFlow.drop(1).collectLatest {
+                    invalidatePluginPlaybackAfterAuthChange()
+                }
             }
         }
 
@@ -1120,9 +1133,13 @@ internal class PlaybackEngine(
         val local = exo.currentMediaItem?.localConfiguration
         val request = local?.uri?.toString()?.let(PlaybackStreamUri::decode)
         val source = local?.tag as? PlaybackAudioSourceObservation
-        val isTranscoded = request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
-        val supportsTranscodeOffset = !currentSettings.offlineMode && serversById[song.serverId]
-            ?.capabilities?.supportsTranscodeOffset == true
+        val isPluginTrack = song.serverId.isPluginId
+        val isTranscoded = !isPluginTrack &&
+            request?.transcodeProfile?.isOriginalStream == false &&
+            source?.routedToStream == true
+        val supportsTranscodeOffset = !isPluginTrack &&
+            !currentSettings.offlineMode &&
+            serversById[song.serverId]?.capabilities?.supportsTranscodeOffset == true
 
         val bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0L)
         val baseOffsetMs = seekController.seekBaseOffsetMs
@@ -1492,6 +1509,49 @@ internal class PlaybackEngine(
             prepareImmediately = true,
         )
         lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
+    }
+
+    /**
+     * Cascades plugin authentication / user-variable / logout changes across:
+     * 1) `StreamResolvingDataSourceFactory` 30s no-store handoff cache & old telemetry;
+     * 2) `NextTrackStreamPreloader`;
+     * 3) ExoPlayer's currently prepared/loaded plugin queue items so a song previewed <30s ago
+     *    never reuses its preview URL or stale prepared timeline after pairing/login.
+     */
+    @MainThread
+    internal fun invalidatePluginPlaybackAfterAuthChange() {
+        onPluginAuthRevisionChanged?.invoke()
+        nextTrackPreloader?.cancel()
+        val snapshot = queueManager.currentSnapshot
+        val hasPluginItems = snapshot.items.any { it.song.serverId.isPluginId }
+        if (!hasPluginItems) return
+        val exo = player
+        val currentIsPreview = isCurrentItemPreview(exo)
+        audioAnalytics?.clear()
+        effects.cancelCrossfade()
+        effects.resetCrossfadeAttempt()
+        if (exo == null || exo.mediaItemCount == 0) {
+            if (currentIsPreview) {
+                queueManager.updatePositionMs(0L)
+            }
+            refreshUiState(forceSnapClock = true)
+            return
+        }
+        val wasActivelyPlaying = exo.playWhenReady &&
+            exo.playbackState != Player.STATE_IDLE &&
+            exo.playbackState != Player.STATE_ENDED
+        val currentSong = snapshot.currentItem?.song
+        if (currentIsPreview || !wasActivelyPlaying) {
+            queueManager.updatePositionMs(0L)
+        } else if (currentSong != null) {
+            queueManager.updatePositionMs(currentEffectivePositionMs(exo, currentSong))
+        }
+        loadSnapshotIntoPlayer(
+            snapshot = queueManager.currentSnapshot,
+            autoPlay = wasActivelyPlaying,
+            prepareImmediately = wasActivelyPlaying,
+        )
+        refreshUiState(forceSnapClock = true)
     }
 
     fun setBufferProfile(profile: AudioBufferProfile) {
@@ -2089,11 +2149,45 @@ internal class PlaybackEngine(
         )
     }
 
+    private fun isCurrentItemPreview(exo: Player?): Boolean {
+        val currentId = queueManager.currentSnapshot.currentItem?.queueItemId ?: return false
+        val item = exo?.currentMediaItem?.takeIf { it.mediaId == currentId } ?: return false
+        val tag = item.localConfiguration?.tag as? PlaybackAudioSourceObservation
+        return tag?.pluginStreamTelemetry?.isPreview == true
+    }
+
     private fun resolveDurationMs(exo: Player?, song: Song?): Long {
         val currentId = queueManager.currentSnapshot.currentItem?.queueItemId
-        val exoDuration = exo?.takeIf { it.currentMediaItem?.mediaId == currentId }?.duration?.takeIf { it > 0L }
+        val matchedExo = exo?.takeIf { it.currentMediaItem?.mediaId == currentId }
+        val exoDuration = matchedExo?.duration?.takeIf { it != C.TIME_UNSET && it > 0L }
         val baseOffsetMs = if (seekController.activeQueueItemId == currentId) seekController.seekBaseOffsetMs else 0L
-        return exoDuration?.let { baseOffsetMs + it } ?: (song?.durationMs ?: 0L)
+        if (exoDuration != null) {
+            return baseOffsetMs + exoDuration
+        }
+        if (isCurrentItemPreview(matchedExo)) {
+            // Preview clip (e.g. 30s sample): never substitute full 4-minute song metadata duration.
+            return 0L
+        }
+        return song?.durationMs ?: 0L
+    }
+
+    private fun resolveCurrentItemSeekable(exo: Player?, song: Song?): Boolean {
+        if (song == null) return false
+        val currentId = queueManager.currentSnapshot.currentItem?.queueItemId ?: return false
+        if (exo == null || exo.playbackState == Player.STATE_IDLE || exo.currentMediaItem?.mediaId != currentId) {
+            return true
+        }
+        if (exo.isCurrentMediaItemSeekable) return true
+        // Non-plugin Subsonic transcoded streams remain seekable via server-side timeOffsetSec.
+        if (!song.serverId.isPluginId && !currentSettings.offlineMode) {
+            val local = exo.currentMediaItem?.localConfiguration
+            val request = local?.uri?.toString()?.let(PlaybackStreamUri::decode)
+            val source = local?.tag as? PlaybackAudioSourceObservation
+            val isTranscoded = request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
+            val supportsTranscodeOffset = serversById[song.serverId]?.capabilities?.supportsTranscodeOffset == true
+            if (isTranscoded && supportsTranscodeOffset) return true
+        }
+        return false
     }
 
     private fun ExoPlayer.indexOfMediaId(id: String): Int =
@@ -2207,6 +2301,7 @@ internal class PlaybackEngine(
         lastTelemetryRefreshElapsedMs = elapsedRealtimeMsProvider()
         val profile = activeTranscodeProfile()
         val audioTelemetry = exo?.let { audioAnalytics?.snapshot(it, snapshot.currentItem?.queueItemId) }
+        val isSeekableNow = resolveCurrentItemSeekable(exo, currentSong)
 
         _uiState.update { prev ->
             prev.copy(
@@ -2231,6 +2326,7 @@ internal class PlaybackEngine(
                 outputBackendPreference = currentSettings.outputBackendPreference,
                 dsdOutputMode = currentSettings.dsdOutputMode,
                 streamingQualityCeiling = currentSettings.streamingQualityCeiling,
+                isCurrentItemSeekable = isSeekableNow,
                 bufferProfile = currentSettings.bufferProfile,
                 dspSettings = currentSettings.dspSettings,
                 perDeviceProfilesEnabled = currentSettings.perDeviceProfilesEnabled,

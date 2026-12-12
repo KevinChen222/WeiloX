@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.common
 
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.subsonic.CertificatePinMismatchException
 import com.amplayer.navidrome.core.subsonic.ConflictingCertificatePinException
@@ -15,6 +16,7 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.util.Locale
 import javax.net.ssl.SSLException
 
 internal typealias StringResourceResolver = (Int, Array<out Any>) -> String
@@ -27,7 +29,11 @@ internal object ErrorMessages {
     fun formatDetailLoadError(
         error: Throwable,
         getString: StringResourceResolver,
+        languageTag: String = Locale.getDefault().language,
     ): String {
+        if (isLocalHelperConnectionRefused(error)) {
+            return PluginLocalHelperUnavailableException.localizedMessage(languageTag)
+        }
         val pluginError = error.findCause<PluginSourceException>()
         if (pluginError != null) {
             val customMsg = pluginError.message
@@ -74,6 +80,13 @@ internal object ErrorMessages {
                 getString(R.string.detail_load_error_network, emptyArray())
             else -> getString(R.string.detail_load_error_generic, emptyArray())
         }
+    }
+
+    internal fun isLocalHelperConnectionRefused(error: Throwable): Boolean {
+        if (error.findCause<PluginLocalHelperUnavailableException>() != null) return true
+        val connectEx = error.findCause<ConnectException>() ?: return false
+        val msg = connectEx.message?.lowercase(Locale.ROOT).orEmpty()
+        return msg.contains("127.0.0.1") || msg.contains("localhost") || msg.contains("::1")
     }
 
     fun formatConnectionError(

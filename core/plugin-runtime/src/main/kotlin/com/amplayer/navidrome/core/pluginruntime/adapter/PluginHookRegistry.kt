@@ -53,6 +53,7 @@ internal object PluginHookRegistry {
     const val GET_LIBRARY_SECTIONS = "getLibrarySections"
     const val GET_LIBRARY_SECTION_ITEMS = "getLibrarySectionItems"
     const val GET_HOME_SECTIONS = "getHomeSections"
+    const val ACQUIRE_DRM_LICENSE = "acquireDrmLicense"
 
     val ALL_HOOKS: List<String> = listOf(
         SEARCH, GET_MEDIA_SOURCE, GET_LYRIC, GET_ALBUM_INFO, GET_MUSIC_SHEET_INFO,
@@ -68,6 +69,7 @@ internal object PluginHookRegistry {
         GET_SEARCH_SUGGESTIONS, RENAME_PLAYLIST, REORDER_PLAYLIST_TRACKS,
         GET_PODCAST_INFO, GET_PODCAST_EPISODES, GET_USER_SUBSCRIBED_PODCASTS, GET_RECOMMEND_PODCASTS,
         GET_LIBRARY_SECTIONS, GET_LIBRARY_SECTION_ITEMS, GET_HOME_SECTIONS,
+        ACQUIRE_DRM_LICENSE,
     )
 
     fun synthesizePrimaryCapabilities(

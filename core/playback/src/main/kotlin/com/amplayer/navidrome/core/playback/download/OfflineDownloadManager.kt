@@ -744,8 +744,8 @@ class OfflineDownloadManager internal constructor(
             downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
             return
         }
-        if (initial.isPreview) {
-            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, PREVIEW_STREAM_REJECTED_MESSAGE)
+        rejectUnsupportedPluginDownload(initial)?.let { rejectionMessage ->
+            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, rejectionMessage)
             pendingSongsByKey.remove(key)
             return
         }
@@ -772,8 +772,8 @@ class OfflineDownloadManager internal constructor(
             resolver.invalidateCachedStream(record.serverId, record.songId)
             val refreshed = resolver.resolveStream(song = song, qualityTier = qualityTier, forceRefresh = true)
                 ?: throw error
-            if (refreshed.isPreview) {
-                downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, PREVIEW_STREAM_REJECTED_MESSAGE)
+            rejectUnsupportedPluginDownload(refreshed)?.let { rejectionMessage ->
+                downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, rejectionMessage)
                 pendingSongsByKey.remove(key)
                 return
             }
@@ -791,6 +791,17 @@ class OfflineDownloadManager internal constructor(
 
         completeDownload(record, storageDirs.tempPartFileFor(targetFile), targetFile, total)
         pendingSongsByKey.remove(key)
+    }
+
+    private fun rejectUnsupportedPluginDownload(
+        resolved: com.amplayer.navidrome.core.source.ResolvedStreamMedia,
+    ): String? = when {
+        resolved.isPreview -> PREVIEW_STREAM_REJECTED_MESSAGE
+        resolved.drm != null -> DRM_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE
+        resolved.effectiveStreamFormat != com.amplayer.navidrome.core.source.StreamMediaFormat.PROGRESSIVE ->
+            ADAPTIVE_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE
+        !resolved.allowDownload -> DOWNLOAD_UNSUPPORTED_MESSAGE
+        else -> null
     }
 
     internal fun pluginDownloadQualityTier(record: OfflineDownloadRecord): AudioQualityTier =
@@ -917,5 +928,7 @@ class OfflineDownloadManager internal constructor(
         const val MISSING_LOCAL_FILE_MESSAGE: String = "本地离线文件已丢失"
         const val DOWNLOAD_UNSUPPORTED_MESSAGE: String = "当前音源不支持离线下载"
         const val PREVIEW_STREAM_REJECTED_MESSAGE: String = "试听片段不支持离线下载"
+        const val DRM_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE: String = "DRM 保护音频不支持离线下载"
+        const val ADAPTIVE_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE: String = "流媒体分段格式暂不支持离线下载"
     }
 }

@@ -307,22 +307,28 @@ internal fun resolveSignalPathOverallStatus(
             playbackState.playbackSpeed != 1f
         )
 
-    val sourceIsLossless = mediaInfo.isSourceLossless ||
-        mediaInfo.isLosslessBadge ||
-        mediaInfo.sourceRows.any { (label, value) ->
-            label == R.string.signal_source_quality && value.resource == R.string.signal_hi_res
-        } || mediaInfo.badgeLabel.contains("无损") ||
-        mediaInfo.badgeLabel.contains("Lossless", ignoreCase = true) ||
-        mediaInfo.badgeLabel.contains("FLAC", ignoreCase = true) ||
-        mediaInfo.badgeLabel.contains("ALAC", ignoreCase = true) ||
-        mediaInfo.badgeLabel.contains("DSD", ignoreCase = true) ||
-        mediaInfo.badgeLabel.contains("WAV", ignoreCase = true)
-    val sourceTone = if (sourceIsLossless) SignalPathTone.BIT_PERFECT else SignalPathTone.NEUTRAL
-    val sourceStatus: SignalPathText? = if (mediaInfo.isAtmos) {
-        SignalPathText(literal = "Dolby Atmos")
-    } else {
-        mediaInfo.badgeLabel.takeIf { it.isNotBlank() }?.let { SignalPathText(literal = it) }
+    val isPreview = telemetry?.isPreview == true
+    val sourceIsLossless = !isPreview && (
+        mediaInfo.isSourceLossless ||
+            mediaInfo.isLosslessBadge ||
+            mediaInfo.sourceRows.any { (label, value) ->
+                label == R.string.signal_source_quality && value.resource == R.string.signal_hi_res
+            } || mediaInfo.badgeLabel.contains("无损") ||
+            mediaInfo.badgeLabel.contains("Lossless", ignoreCase = true) ||
+            mediaInfo.badgeLabel.contains("FLAC", ignoreCase = true) ||
+            mediaInfo.badgeLabel.contains("ALAC", ignoreCase = true) ||
+            mediaInfo.badgeLabel.contains("DSD", ignoreCase = true) ||
+            mediaInfo.badgeLabel.contains("WAV", ignoreCase = true)
+        )
+    val sourceTone = when {
+        isPreview -> SignalPathTone.WARNING
+        sourceIsLossless -> SignalPathTone.BIT_PERFECT
+        else -> SignalPathTone.NEUTRAL
     }
+    val sourceStatus: SignalPathText? = resolveSignalPathSourceStatus(
+        mediaInfo = mediaInfo,
+        isPreview = isPreview,
+    )
 
     val decoderTone = when {
         telemetry?.isSourceOriginal == false -> SignalPathTone.WARNING
@@ -433,4 +439,28 @@ private fun PlaybackPcmEncoding.isFloatEncoding(): Boolean = when (this) {
     PlaybackPcmEncoding.PCM_DOUBLE_BIG_ENDIAN,
     -> true
     else -> false
+}
+
+internal fun resolveSignalPathSourceStatus(
+    mediaInfo: PlayerMediaInfo,
+    isPreview: Boolean,
+    languageTag: String = java.util.Locale.getDefault().language,
+): SignalPathText? {
+    if (isPreview) {
+        val previewTag = if (languageTag.startsWith("zh", ignoreCase = true)) "试听" else "Preview"
+        val base = mediaInfo.badgeLabel.trim()
+        val literal = if (base.isEmpty() || base.equals(DEFAULT_QUALITY_BADGE_LABEL, ignoreCase = true)) {
+            previewTag
+        } else if (base.contains("试听") || base.contains("Preview", ignoreCase = true)) {
+            base
+        } else {
+            "$previewTag · $base"
+        }
+        return SignalPathText(literal = literal)
+    }
+    return if (mediaInfo.isAtmos) {
+        SignalPathText(literal = "Dolby Atmos")
+    } else {
+        mediaInfo.badgeLabel.takeIf { it.isNotBlank() }?.let { SignalPathText(literal = it) }
+    }
 }

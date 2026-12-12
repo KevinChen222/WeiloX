@@ -27,6 +27,7 @@ import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginCustomSectionPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
@@ -40,6 +41,7 @@ import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginTopListGroup
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
@@ -413,7 +415,7 @@ internal class ManagedPluginMusicSource(
                 }
         }
 
-        val primaryStream = runCatching {
+        val primaryStream = try {
             val bundle = bundleProvider()
             musicFreeAdapter.getMediaSource(
                 pluginId = pluginSnapshot.pluginId,
@@ -424,9 +426,25 @@ internal class ManagedPluginMusicSource(
                 cachePolicyDefault = pluginSnapshot.defaultUrlCachePolicy,
                 audioByteCachePolicyDefault = primaryBytePolicy,
                 codeBundle = bundle,
+                networkPolicy = pluginSnapshot.networkPolicy,
             )
-        }.getOrNull()
+        } catch (structured: PluginSourceException) {
+            throw structured
+        } catch (_: Throwable) {
+            null
+        }
         return primaryStream?.let { mergeStreamRequestHeaders(it, pluginSnapshot.requestHeaders) }
+    }
+
+    internal suspend fun acquireDrmLicense(request: PluginDrmLicenseRequest): Result<ByteArray> = runCatching {
+        val bundle = bundleProvider()
+        musicFreeAdapter.acquireDrmLicense(
+            pluginId = pluginSnapshot.pluginId,
+            scriptCode = bundle.entryCode,
+            userVariables = vars(),
+            request = request,
+            codeBundle = bundle,
+        )
     }
 
     override suspend fun resolveArtwork(

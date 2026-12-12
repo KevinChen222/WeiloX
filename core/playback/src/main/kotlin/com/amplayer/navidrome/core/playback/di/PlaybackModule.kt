@@ -62,6 +62,8 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
+import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -110,6 +112,12 @@ internal abstract class PlaybackOptionalBindingsModule {
 
     @BindsOptionalOf
     abstract fun bindOptionalPluginSnapshotStorageController(): PluginSnapshotStorageController
+
+    @BindsOptionalOf
+    abstract fun bindOptionalPluginDrmLicenseResolver(): PluginDrmLicenseResolver
+
+    @BindsOptionalOf
+    abstract fun bindOptionalPluginManager(): PluginManager
 }
 
 internal class OfflineModeFlagHolder(
@@ -337,7 +345,7 @@ internal object PlaybackModule {
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             onPluginSongPrepared = upstreamFactory::registerSong,
             pluginPreloadPolicyChecker = { request ->
-                upstreamFactory.resolvePluginStream(request)?.allowAudioByteCache == true
+                upstreamFactory.resolvePluginStream(request)?.effectiveAllowPreload == true
             },
         )
     }
@@ -346,9 +354,15 @@ internal object PlaybackModule {
     @Singleton
     fun provideSubsonicMediaSourceFactory(
         unifiedDataSourceFactory: UnifiedAudioDataSourceFactory,
+        streamResolvingFactory: StreamResolvingDataSourceFactory,
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
+        drmLicenseResolver: Optional<PluginDrmLicenseResolver>,
     ): SubsonicMediaSourceFactory = SubsonicMediaSourceFactory(
         unifiedDataSourceFactory = unifiedDataSourceFactory,
         loadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
+        streamResolvingFactory = streamResolvingFactory,
+        pluginOkHttpClient = pluginOkHttpClient,
+        drmLicenseResolver = drmLicenseResolver.orElse(null),
     )
 
     @Provides
@@ -496,6 +510,7 @@ internal object PlaybackModule {
         nextTrackPreloader: NextTrackStreamPreloader,
         streamResolvingFactory: StreamResolvingDataSourceFactory,
         podcastResumeTracker: PodcastResumeTracker,
+        pluginManager: Optional<PluginManager>,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -541,6 +556,10 @@ internal object PlaybackModule {
                 streamResolvingFactory.invalidateCachedStream(serverId, songId)
             }
             streamResolvingFactory.invalidateCachedStreams(serverId)
+        },
+        pluginAuthRevision = pluginManager.orElse(null)?.authRevision,
+        onPluginAuthRevisionChanged = {
+            streamResolvingFactory.invalidateCachedStreams(null)
         },
     )
 

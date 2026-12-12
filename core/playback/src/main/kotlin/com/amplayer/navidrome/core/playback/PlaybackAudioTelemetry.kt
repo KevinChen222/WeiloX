@@ -37,6 +37,8 @@ data class PlaybackAudioTelemetry(
     val dopFallbackReason: String? = null,
     /** Actual stream quality tier reported by a plugin resolver, when available. */
     val resolvedQualityTier: AudioQualityTier? = null,
+    /** Whether the active stream is a preview clip (e.g. guest 30s sample). */
+    val isPreview: Boolean = false,
 )
 
 enum class PlaybackAudioSourceKind { LOCAL_FILE, OFFLINE_DOWNLOAD, STREAM_OR_CACHE }

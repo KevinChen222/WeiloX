@@ -15,7 +15,8 @@
     'getAvailableQualities',
     'getSearchSuggestions', 'renamePlaylist', 'reorderPlaylistTracks',
     'getPodcastInfo', 'getPodcastEpisodes', 'getUserSubscribedPodcasts', 'getRecommendPodcasts',
-    'getLibrarySections', 'getLibrarySectionItems', 'getHomeSections'
+    'getLibrarySections', 'getLibrarySectionItems', 'getHomeSections',
+    'acquireDrmLicense'
   ];
 
   function loadExportedPlugin(cfg) {

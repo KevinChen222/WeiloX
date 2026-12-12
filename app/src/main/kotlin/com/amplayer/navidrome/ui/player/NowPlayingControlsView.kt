@@ -897,12 +897,24 @@ internal fun NowPlayingProgressSection(
 ) {
     val haptics = rememberAmHaptics()
     val durationMs = playbackState.durationMs
+    val canScrub = isProgressScrubEnabled(
+        durationMs = durationMs,
+        isCurrentItemSeekable = playbackState.isCurrentItemSeekable,
+    )
+    val isPreviewStream = playbackState.currentAudioTelemetry()?.isPreview == true
     val positionMsState: State<Long> = positionSource?.positionMsFlow?.collectAsStateWithLifecycle()
         ?: rememberUpdatedState(playbackState.positionMs)
     val isScrubbingState = remember(currentSong?.id) { mutableStateOf(false) }
     val scrubFractionState = remember(currentSong?.id) { mutableFloatStateOf(0f) }
     val pendingSeekState = remember(currentSong?.id) { mutableStateOf<PendingScrubberSeek?>(null) }
     val pendingSeekEpochState = remember(currentSong?.id) { mutableIntStateOf(0) }
+
+    LaunchedEffect(canScrub) {
+        if (!canScrub) {
+            isScrubbingState.value = false
+            pendingSeekState.value = null
+        }
+    }
 
     val activePendingSeek = pendingSeekState.value
     LaunchedEffect(currentSong?.id, activePendingSeek?.epoch) {
@@ -919,12 +931,12 @@ internal fun NowPlayingProgressSection(
 
     var scrubberActive by remember { mutableStateOf(false) }
     val timeScaleState = animateFloatAsState(
-        targetValue = if (scrubberActive) 1.045f else 1f,
+        targetValue = if (scrubberActive && canScrub) 1.045f else 1f,
         animationSpec = spring(dampingRatio = 0.60f, stiffness = 220f),
         label = "np_time_scale",
     )
     val timeAlphaState = animateFloatAsState(
-        targetValue = if (scrubberActive) {
+        targetValue = if (scrubberActive && canScrub) {
             vibrantColors.timestampScrubAlpha
         } else {
             vibrantColors.timestampRestAlpha
@@ -946,12 +958,17 @@ internal fun NowPlayingProgressSection(
                 )
             },
             onValueChange = { frac ->
+                if (!canScrub) return@AmElasticSlider
                 onScrubInteraction()
                 pendingSeekState.value = null
                 isScrubbingState.value = true
                 scrubFractionState.floatValue = frac
             },
             onValueChangeFinished = { frac ->
+                if (!canScrub) {
+                    isScrubbingState.value = false
+                    return@AmElasticSlider
+                }
                 onScrubInteraction()
                 isScrubbingState.value = false
                 if (durationMs > 0L) {
@@ -968,13 +985,13 @@ internal fun NowPlayingProgressSection(
                     onSeekTo(targetMs)
                 }
             },
-            enabled = durationMs > 0L,
+            enabled = canScrub,
             inactiveTrackHeight = 7.dp,
             activeTrackHeight = 13.dp,
             touchTargetHeight = 26.dp,
             onActiveStateChanged = { active ->
-                scrubberActive = active
-                if (!active) {
+                scrubberActive = active && canScrub
+                if (!active || !canScrub) {
                     isScrubbingState.value = false
                 }
             },
@@ -1002,11 +1019,14 @@ internal fun NowPlayingProgressSection(
             )
 
             if (currentSong != null) {
-                val badgeSnapshot = remember(mediaInfo.isAtmos, mediaInfo.isLosslessBadge, mediaInfo.badgeLabel) {
+                val badgeSnapshot = remember(mediaInfo.isAtmos, mediaInfo.isLosslessBadge, mediaInfo.badgeLabel, isPreviewStream) {
                     QualityBadgeSnapshot(
-                        isAtmos = mediaInfo.isAtmos,
-                        isLossless = mediaInfo.isLosslessBadge,
-                        label = buildQualityBadgeLabel(mediaInfo),
+                        isAtmos = mediaInfo.isAtmos && !isPreviewStream,
+                        isLossless = mediaInfo.isLosslessBadge && !isPreviewStream,
+                        label = formatPreviewQualityBadgeLabel(
+                            baseLabel = buildQualityBadgeLabel(mediaInfo),
+                            isPreview = isPreviewStream,
+                        ),
                     )
                 }
                 val badgeModifier = Modifier
@@ -1117,6 +1137,28 @@ private data class QualityBadgeSnapshot(
     val isLossless: Boolean,
     val label: AnnotatedString,
 )
+
+internal fun isProgressScrubEnabled(
+    durationMs: Long,
+    isCurrentItemSeekable: Boolean,
+): Boolean = durationMs > 0L && isCurrentItemSeekable
+
+internal fun formatPreviewQualityBadgeLabel(
+    baseLabel: AnnotatedString,
+    isPreview: Boolean,
+    languageTag: String = java.util.Locale.getDefault().language,
+): AnnotatedString {
+    if (!isPreview) return baseLabel
+    val prefix = if (languageTag.startsWith("zh", ignoreCase = true)) "试听" else "Preview"
+    val raw = baseLabel.text.trim()
+    if (raw.isEmpty() || raw.equals(DEFAULT_QUALITY_BADGE_LABEL, ignoreCase = true)) {
+        return AnnotatedString(prefix)
+    }
+    if (raw.contains("试听") || raw.contains("Preview", ignoreCase = true)) {
+        return baseLabel
+    }
+    return AnnotatedString("$prefix · $raw")
+}
 
 private val ElapsedTimestampFormatter: (Long) -> String = { sec ->
     formatPlayerTime(sec * 1_000L)

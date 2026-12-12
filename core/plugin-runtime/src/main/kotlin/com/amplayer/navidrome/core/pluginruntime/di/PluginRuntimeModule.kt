@@ -205,4 +205,8 @@ internal object PluginRuntimeModule {
     @Provides
     @Singleton
     fun providePluginOutboundUrlGuard(impl: DefaultPluginManager): PluginOutboundUrlGuard = impl
+
+    @Provides
+    @Singleton
+    fun providePluginDrmLicenseResolver(impl: DefaultPluginManager): com.amplayer.navidrome.core.source.PluginDrmLicenseResolver = impl
 }

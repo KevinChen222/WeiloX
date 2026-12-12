@@ -24,6 +24,8 @@ import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
+import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginKind
@@ -63,8 +65,9 @@ import kotlinx.serialization.json.Json
 
 /**
  * Facade implementing [PluginManager], [SourceRegistry], [StreamUrlResolver], [ArtworkUrlResolver],
- * [PluginLyricsResolver], and [PluginOutboundUrlGuard], delegating storage, registry migration,
- * remote updates, stream single-flight coordination, and source execution to focused collaborators.
+ * [PluginLyricsResolver], [PluginOutboundUrlGuard], and [PluginDrmLicenseResolver], delegating
+ * storage, registry migration, remote updates, stream single-flight coordination, and source
+ * execution to focused collaborators.
  */
 class DefaultPluginManager(
     private val fileStore: PluginEncryptedFileStore,
@@ -82,7 +85,8 @@ class DefaultPluginManager(
     StreamUrlResolver,
     ArtworkUrlResolver,
     PluginLyricsResolver,
-    PluginOutboundUrlGuard {
+    PluginOutboundUrlGuard,
+    PluginDrmLicenseResolver {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -260,6 +264,7 @@ class DefaultPluginManager(
                 if (nextScope != previousScope) snapshotCacheStore?.clearScope(pluginId, nextScope)
             }
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
+            streamCoordinator.cancelFlightsForServer(plugin.serverId)
             updateAuthState(pluginId, state, forceBumpRevision = true)
             state
         }
@@ -275,6 +280,7 @@ class DefaultPluginManager(
         val (pollResult, updatedState) = authCoordinator.pollQrLogin(pluginId, bundle.entryCode, plugin.authSpec, key, bundle)
         if (updatedState != null) {
             streamCoordinator.invalidateStreamsForServer(plugin.serverId)
+            streamCoordinator.cancelFlightsForServer(plugin.serverId)
             updateAuthState(pluginId, updatedState, forceBumpRevision = pollResult.status == PluginQrStatus.AUTHORIZED)
         }
         pollResult
@@ -299,6 +305,7 @@ class DefaultPluginManager(
         snapshotCacheStore?.clearScope(pluginId, previousScope)
         if (nextScope != previousScope) snapshotCacheStore?.clearScope(pluginId, nextScope)
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
+        streamCoordinator.cancelFlightsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
     }
@@ -314,6 +321,7 @@ class DefaultPluginManager(
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val state = authCoordinator.logoutPlugin(pluginId, bundle.entryCode, plugin.authSpec, bundle)
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
+        streamCoordinator.cancelFlightsForServer(plugin.serverId)
         snapshotCacheStore?.clearPlugin(pluginId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
@@ -467,6 +475,11 @@ class DefaultPluginManager(
         streamCoordinator.resolveArtwork(serverId, coverArtId, sizePx)
 
     override suspend fun fetchRawLyrics(song: Song): PluginRawLyrics? = streamCoordinator.fetchRawLyrics(song)
+
+    override suspend fun acquireDrmLicense(
+        serverId: ServerId,
+        request: PluginDrmLicenseRequest,
+    ): Result<ByteArray> = streamCoordinator.acquireDrmLicense(serverId, request)
 
     // ==================== Internal Wiring ====================
 

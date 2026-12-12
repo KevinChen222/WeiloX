@@ -1,8 +1,30 @@
 package com.amplayer.navidrome.core.source
 
 import com.amplayer.navidrome.core.model.ServerId
+import java.io.IOException
 import java.net.InetAddress
 import java.util.Locale
+
+/**
+ * Thrown when a loopback (`127.0.0.1` / `localhost` / `::1`) connection to a user's local playback
+ * helper is actively refused (`ECONNREFUSED`). Must never be retried in a loop, silently downgraded
+ * to preview, or misreported as subscription/auth expiration.
+ */
+class PluginLocalHelperUnavailableException(
+    val host: String,
+    val port: Int? = null,
+    message: String = localizedMessage(Locale.getDefault().language),
+    cause: Throwable? = null,
+) : IOException(message, cause) {
+    companion object {
+        const val MESSAGE_ZH: String = "连接不到本机播放助手，请打开助手或检查配对码"
+        const val MESSAGE_EN: String =
+            "Cannot connect to the local playback helper. Open the helper app or check the pairing code."
+
+        fun localizedMessage(languageTag: String? = Locale.getDefault().language): String =
+            if (languageTag?.startsWith("zh", ignoreCase = true) == true) MESSAGE_ZH else MESSAGE_EN
+    }
+}
 
 /**
  * Host-internal HTTP request header used to propagate the originating plugin [ServerId] across

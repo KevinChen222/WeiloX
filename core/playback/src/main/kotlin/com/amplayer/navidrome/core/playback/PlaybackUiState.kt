@@ -50,6 +50,7 @@ data class PlaybackUiState(
     val activeDeviceCategory: AudioDeviceCategory? = null,
     val dsdOutputMode: DsdOutputMode = DsdOutputMode.PCM_CONVERSION,
     val streamingQualityCeiling: AudioQualityTier = AudioQualityTier.HI_RES,
+    val isCurrentItemSeekable: Boolean = true,
 ) {
     val hasQueue: Boolean
         get() = queueSnapshot.items.isNotEmpty()

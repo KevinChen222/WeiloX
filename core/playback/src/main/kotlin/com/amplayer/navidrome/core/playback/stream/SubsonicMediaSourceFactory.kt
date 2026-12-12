@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback.stream
 
 import android.net.Uri
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
@@ -17,6 +18,7 @@ import androidx.media3.extractor.text.SubtitleParser
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
+import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.download.AudioRouteTarget
 import com.amplayer.navidrome.core.playback.download.UnifiedAudioDataSourceFactory
 import com.amplayer.navidrome.core.playback.media.aiff.AiffExtractor
@@ -28,26 +30,34 @@ import com.amplayer.navidrome.core.playback.media.dsd.DsdExtractor
 import com.amplayer.navidrome.core.playback.media.opus.OggOpusPaddingExtractor
 import com.amplayer.navidrome.core.playback.media.wavpack.WavPackExtractor
 import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
+import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
+import okhttp3.OkHttpClient
 
 /**
  * Custom Media3 [MediaSource.Factory] coordinating:
  * 1. Three-tier routing via [unifiedDataSourceFactory]:
  *    `Local Offline File (FileDataSource)` > `SimpleCache` > `Remote (@StreamingOkHttpClient)` (M6.2/M6.3).
- * 2. NAS HDD spin-up & weak-network resilient exponential backoff via [NasResilientLoadErrorPolicy] (M7.5).
- * 3. [DurationInjectingMediaSource] wrapping so real-time transcoded streams without
+ * 2. Lazy async plugin stream resolution via [PluginAdaptiveMediaSource] supporting native HLS,
+ *    DASH, Progressive (including chunked fragmented MP4), and Android MediaDrm (Widevine / ClearKey).
+ * 3. NAS HDD spin-up & weak-network resilient exponential backoff via [NasResilientLoadErrorPolicy] (M7.5).
+ * 4. [DurationInjectingMediaSource] wrapping so real-time transcoded streams without
  *    `Content-Length` still expose a catalog duration until the extractor reports one (M2.4).
  */
 @UnstableApi
 class SubsonicMediaSourceFactory(
     private val unifiedDataSourceFactory: DataSource.Factory,
     private var loadErrorHandlingPolicy: LoadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
+    private val streamResolvingFactory: StreamResolvingDataSourceFactory? = null,
+    private val pluginOkHttpClient: OkHttpClient? = null,
+    private val drmLicenseResolver: PluginDrmLicenseResolver? = null,
 ) : MediaSource.Factory {
 
     private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
+    private val extractorsFactory = AudioExtractorsFactory()
     private val sourceFactory = progressiveSources(unifiedDataSourceFactory)
 
     private fun progressiveSources(dataSources: DataSource.Factory) =
-        DefaultMediaSourceFactory(dataSources, AudioExtractorsFactory())
+        DefaultMediaSourceFactory(dataSources, extractorsFactory)
             .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
             .apply { drmSessionManagerProvider?.let(::setDrmSessionManagerProvider) }
 
@@ -67,7 +77,11 @@ class SubsonicMediaSourceFactory(
         return this
     }
 
-    override fun getSupportedTypes(): IntArray = sourceFactory.supportedTypes
+    override fun getSupportedTypes(): IntArray = intArrayOf(
+        C.CONTENT_TYPE_DASH,
+        C.CONTENT_TYPE_HLS,
+        C.CONTENT_TYPE_OTHER,
+    )
 
     override fun createMediaSource(mediaItem: MediaItem): MediaSource {
         if (mediaItem.isLocalApeItem() && !runCatching { FfmpegLibrary.supportsFormat(LOCAL_APE_MIME) }.getOrDefault(false)) {
@@ -79,6 +93,48 @@ class SubsonicMediaSourceFactory(
 
         val sourceObservation = mediaItem.localConfiguration?.tag as? PlaybackAudioSourceObservation
         val routingFactory = unifiedDataSourceFactory as? UnifiedAudioDataSourceFactory
+
+        // For non-downloaded plugin streams, use PluginAdaptiveMediaSource so HLS/DASH manifests
+        // and Widevine/ClearKey MediaDrm configs are resolved asynchronously before child attach.
+        if (request != null &&
+            request.serverId.isPluginId &&
+            streamResolvingFactory != null &&
+            pluginOkHttpClient != null
+        ) {
+            val prePlan = routingFactory?.resolvePlan(uriString)
+            if (prePlan?.target != AudioRouteTarget.LOCAL_OFFLINE_FILE) {
+                val observedCacheableFactory = if (sourceObservation != null && routingFactory != null) {
+                    DataSource.Factory {
+                        routingFactory.createDataSource { plan ->
+                            sourceObservation.onOpened(
+                                original = plan.isSourceOriginal,
+                                stream = plan.target != AudioRouteTarget.LOCAL_OFFLINE_FILE,
+                                pluginTelemetry = plan.pluginStreamTelemetry,
+                            )
+                        }
+                    }
+                } else {
+                    unifiedDataSourceFactory
+                }
+                val directProgressiveFactory = DataSource.Factory {
+                    streamResolvingFactory.createDataSource()
+                }
+                return PluginAdaptiveMediaSource(
+                    mediaItem = mediaItem,
+                    request = request,
+                    injectedDurationMs = request.durationMs.coerceAtLeast(0L),
+                    streamResolvingFactory = streamResolvingFactory,
+                    cacheableProgressiveDataSourceFactory = observedCacheableFactory,
+                    directProgressiveDataSourceFactory = directProgressiveFactory,
+                    pluginOkHttpClient = pluginOkHttpClient,
+                    drmLicenseResolver = drmLicenseResolver,
+                    loadErrorHandlingPolicy = loadErrorHandlingPolicy,
+                    extractorsFactory = extractorsFactory,
+                    sourceObservation = sourceObservation,
+                )
+            }
+        }
+
         val baseSource = if (sourceObservation != null && routingFactory != null) {
             val observedDataSource = DataSource.Factory {
                 routingFactory.createDataSource { plan ->
@@ -104,7 +160,7 @@ class SubsonicMediaSourceFactory(
 }
 
 @UnstableApi
-private class AudioExtractorsFactory(
+internal class AudioExtractorsFactory(
     private val defaults: ExtractorsFactory = DefaultExtractorsFactory(),
 ) : ExtractorsFactory by defaults {
     override fun createExtractors(): Array<Extractor> = withAudioExtractors(defaults.createExtractors())

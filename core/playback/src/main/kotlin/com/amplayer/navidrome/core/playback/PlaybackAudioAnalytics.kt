@@ -175,6 +175,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
                 xRunCount = routeSnapshot?.xRunCount,
                 bluetoothCodecLabel = routeSnapshot?.bluetoothCodecLabel,
                 resolvedQualityTier = pluginTelemetry?.actualQuality,
+                isPreview = pluginTelemetry?.isPreview == true,
             )
         }
         val telemetry = tracker.snapshot(
@@ -204,6 +205,7 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
             xRunCount = routeSnapshot?.xRunCount,
             bluetoothCodecLabel = routeSnapshot?.bluetoothCodecLabel,
             resolvedQualityTier = pluginTelemetry?.actualQuality,
+            isPreview = pluginTelemetry?.isPreview == true,
         )
     }
 
@@ -220,28 +222,40 @@ internal class PlaybackAudioAnalytics : DefaultAnalyticsCollector(Clock.DEFAULT)
     }
 }
 
+private val MP4_CONTAINER_MIMES = setOf(
+    "audio/mp4",
+    "video/mp4",
+    "application/mp4",
+    "audio/m4a",
+    "audio/x-m4a",
+)
+
 internal fun mergePluginStreamTelemetry(
     observed: PlaybackAudioInput?,
     pluginTelemetry: ResolvedPluginStreamTelemetry?,
 ): PlaybackAudioInput? {
     if (pluginTelemetry == null) return observed
-    val fallbackMime = pluginTelemetry.mimeType?.trim()?.takeIf { it.isNotEmpty() }
+    val rawFallbackMime = pluginTelemetry.mimeType?.trim()?.takeIf { it.isNotEmpty() }
+    val fallbackIsContainerMp4 = rawFallbackMime?.substringBefore(';')?.trim()?.lowercase() in MP4_CONTAINER_MIMES
     val fallbackBitrate = pluginTelemetry.bitrateBps?.takeIf { it > 0 }
     val fallbackSampleRate = pluginTelemetry.sampleRateHz?.takeIf { it > 0 }
     val fallbackBitDepth = pluginTelemetry.bitDepth?.takeIf { it > 0 }
     if (observed == null) {
-        if (fallbackMime == null && fallbackBitrate == null && fallbackSampleRate == null && fallbackBitDepth == null) {
+        if (rawFallbackMime == null && fallbackBitrate == null && fallbackSampleRate == null && fallbackBitDepth == null) {
             return null
         }
         return PlaybackAudioInput(
-            mimeType = fallbackMime,
+            mimeType = rawFallbackMime,
+            containerMimeType = rawFallbackMime.takeIf { fallbackIsContainerMp4 },
             bitrateBps = fallbackBitrate,
             sampleRateHz = fallbackSampleRate,
             bitDepth = fallbackBitDepth,
         )
     }
     return observed.copy(
-        mimeType = observed.mimeType?.takeIf { it.isNotBlank() } ?: fallbackMime,
+        mimeType = observed.mimeType?.takeIf { it.isNotBlank() } ?: rawFallbackMime,
+        containerMimeType = observed.containerMimeType?.takeIf { it.isNotBlank() }
+            ?: rawFallbackMime.takeIf { fallbackIsContainerMp4 },
         bitrateBps = observed.bitrateBps?.takeIf { it > 0 } ?: fallbackBitrate,
         sampleRateHz = observed.sampleRateHz?.takeIf { it > 0 } ?: fallbackSampleRate,
         bitDepth = observed.bitDepth?.takeIf { it > 0 } ?: fallbackBitDepth,

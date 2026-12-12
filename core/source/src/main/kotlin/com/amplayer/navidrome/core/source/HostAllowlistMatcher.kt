@@ -218,6 +218,32 @@ object HostAllowlistMatcher {
         return false
     }
 
+    /**
+     * Returns `true` strictly for host-local loopback literals/names (`127.0.0.0/8`, `::1`,
+     * IPv4-mapped `::ffff:127.x.x.x`, `localhost`, `*.localhost`, `ip6-localhost`, `ip6-loopback`).
+     * Used to bypass external HTTP proxies and classify local helper `ECONNREFUSED` errors.
+     */
+    fun isLoopbackHost(rawHost: String): Boolean {
+        val normalized = normalizeHost(rawHost) ?: return false
+        if (normalized in RESERVED_LOCAL_HOSTNAMES || normalized.endsWith(".localhost")) {
+            return true
+        }
+        if (normalized.contains(':')) {
+            val addr = parseIpv6Literal(normalized) ?: return false
+            if (addr.isLoopbackAddress) return true
+            val bytes = addr.address
+            if (bytes.size == 16) {
+                val isIpv4Mapped = (0 until 10).all { bytes[it].toInt() == 0 } &&
+                    (bytes[10].toInt() and 0xFF) == 0xFF &&
+                    (bytes[11].toInt() and 0xFF) == 0xFF
+                if (isIpv4Mapped && (bytes[12].toInt() and 0xFF) == 127) return true
+            }
+            return false
+        }
+        val ipv4 = parseIpv4Literal(normalized) ?: return false
+        return (ipv4[0].toInt() and 0xFF) == 127
+    }
+
     fun isPrivateOrReservedAddress(
         address: InetAddress,
         allowTunFakeIp: Boolean = false,

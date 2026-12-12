@@ -4,16 +4,27 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.HostAccessDecision
+import com.amplayer.navidrome.core.source.HostAllowlistMatcher
+import com.amplayer.navidrome.core.source.PluginDrmConfig
+import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
+import com.amplayer.navidrome.core.source.PluginDrmScheme
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
 import com.amplayer.navidrome.core.source.PluginStructuredLyricWord
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamCachePolicy
+import com.amplayer.navidrome.core.source.StreamMediaFormat
+import java.util.Base64
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
@@ -24,8 +35,8 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 
 /**
- * Handles stream media URL resolution, raw/word-synced lyrics resolution, quality catalog queries,
- * and `{size}` + declarative header artwork resolution.
+ * Handles stream media URL resolution, DRM license hook execution, raw/word-synced lyrics
+ * resolution, quality catalog queries, and `{size}` + declarative header artwork resolution.
  */
 internal class PluginMediaDelegate(
     private val invoker: PluginMethodInvoker,
@@ -41,6 +52,7 @@ internal class PluginMediaDelegate(
         cachePolicyDefault: StreamCachePolicy = StreamCachePolicy.NO_STORE,
         audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW,
         codeBundle: PluginCodeBundle? = null,
+        networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
     ): ResolvedStreamMedia? {
         val itemJson = payloadCodec.restoreSongPayload(song)
         val raw = invoker.callMethod(
@@ -79,14 +91,25 @@ internal class PluginMediaDelegate(
             ?.takeIf { it > 0 }
         val bitDepth = (obj.int("bitDepth") ?: obj.int("bitsPerSample"))
             ?.takeIf { it > 0 }
+        val streamFormat = StreamMediaFormat.fromWireKey(
+            obj.str("streamFormat") ?: obj.str("formatType"),
+        ) ?: StreamMediaFormat.PROGRESSIVE
+        val drm = parseDrmConfig(obj["drm"], networkPolicy)
+
         val parsedUrlPolicy = StreamCachePolicy.fromWireKey(
             obj.str("cacheControl") ?: obj.str("urlCachePolicy"),
         ) ?: cachePolicyDefault
-        val effectiveUrlCachePolicy = if (isPreview) StreamCachePolicy.NO_STORE else parsedUrlPolicy
+        val effectiveUrlCachePolicy = if (isPreview || drm != null) StreamCachePolicy.NO_STORE else parsedUrlPolicy
         val parsedBytePolicy = StreamCachePolicy.fromWireKey(
             obj.str("audioByteCachePolicy"),
         ) ?: audioByteCachePolicyDefault
-        val effectiveAudioByteCachePolicy = if (isPreview) StreamCachePolicy.NO_STORE else parsedBytePolicy
+        val effectiveAudioByteCachePolicy = if (isPreview || drm != null) {
+            StreamCachePolicy.NO_STORE
+        } else {
+            parsedBytePolicy
+        }
+        val explicitAllowDownload = obj.bool("allowDownload") ?: true
+        val explicitAllowPreload = obj.bool("allowPreload") ?: true
 
         return ResolvedStreamMedia(
             uri = url,
@@ -100,7 +123,127 @@ internal class PluginMediaDelegate(
             sampleRateHz = sampleRateHz,
             bitDepth = bitDepth,
             audioByteCachePolicy = effectiveAudioByteCachePolicy,
+            streamFormat = streamFormat,
+            drm = drm,
+            allowDownload = if (drm != null) false else explicitAllowDownload,
+            allowPreload = if (drm != null) false else explicitAllowPreload,
         )
+    }
+
+    /**
+     * Executes the optional `acquireDrmLicense(request)` sandbox hook.
+     * License challenges, returned keys, and headers are never logged.
+     */
+    suspend fun acquireDrmLicense(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        request: PluginDrmLicenseRequest,
+        codeBundle: PluginCodeBundle? = null,
+    ): ByteArray {
+        val requestJson = buildJsonObject {
+            put("scheme", JsonPrimitive(request.scheme.wireKey))
+            put("keyRequestBase64", JsonPrimitive(request.keyRequestBase64))
+            request.defaultUrl?.takeIf { it.isNotBlank() }?.let { put("defaultUrl", JsonPrimitive(it)) }
+            put("requestType", JsonPrimitive(request.requestType))
+            request.contextJson?.takeIf { it.isNotBlank() }?.let { rawCtx ->
+                val parsedCtx = runCatching { CONTEXT_JSON.parseToJsonElement(rawCtx) }.getOrNull()
+                put("context", parsedCtx ?: JsonPrimitive(rawCtx))
+            }
+        }
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.ACQUIRE_DRM_LICENSE,
+            args = buildJsonArray { add(requestJson) },
+            codeBundle = codeBundle,
+        )
+        val licenseBase64 = when (raw) {
+            is JsonPrimitive -> raw.contentOrNull?.trim()
+            is JsonObject -> (raw.str("licenseBase64") ?: raw.str("license"))?.trim()
+            else -> null
+        }?.takeIf { it.isNotEmpty() }
+            ?: throw PluginSourceException(
+                code = PluginErrorCode.INVALID_RESPONSE,
+                message = "Plugin acquireDrmLicense returned an empty license payload",
+            )
+        return decodeBase64Flexible(licenseBase64)
+            ?: throw PluginSourceException(
+                code = PluginErrorCode.INVALID_RESPONSE,
+                message = "Plugin acquireDrmLicense returned invalid base64 license data",
+            )
+    }
+
+    private fun parseDrmConfig(
+        element: JsonElement?,
+        networkPolicy: PluginNetworkPolicy,
+    ): PluginDrmConfig? {
+        if (element == null || element is JsonNull) return null
+        val drmObj = element as? JsonObject ?: return null
+        val scheme = PluginDrmScheme.fromWireKey(drmObj.str("scheme"))
+            ?: throw PluginSourceException(
+                code = PluginErrorCode.UNSUPPORTED,
+                message = "Unsupported DRM scheme declared by plugin",
+            )
+        val rawLicenseUrl = drmObj.str("licenseUrl") ?: drmObj.str("url")
+        val licenseUrl = if (!rawLicenseUrl.isNullOrBlank()) {
+            val normalized = PluginPayloadCodec.normalizeHttpUrl(rawLicenseUrl)
+                ?: throw PluginSourceException(
+                    code = PluginErrorCode.INVALID_RESPONSE,
+                    message = "Invalid DRM licenseUrl declared by plugin",
+                )
+            val host = HostAllowlistMatcher.extractHost(normalized)
+                ?: throw PluginSourceException(
+                    code = PluginErrorCode.INVALID_RESPONSE,
+                    message = "Invalid DRM licenseUrl host declared by plugin",
+                )
+            val decision = HostAllowlistMatcher.checkHostAccess(host, networkPolicy)
+            if (decision != HostAccessDecision.ALLOWED) {
+                throw PluginSourceException(
+                    code = PluginErrorCode.UNSUPPORTED,
+                    message = "DRM licenseUrl host '$host' is blocked by plugin networkPolicy ($decision)",
+                )
+            }
+            normalized
+        } else {
+            null
+        }
+        val licenseHeaders = PluginPayloadCodec.parseStringMap(
+            (drmObj["licenseHeaders"] as? JsonObject) ?: (drmObj["headers"] as? JsonObject),
+        )
+        val serverCertificateBase64 = (drmObj.str("serverCertificateBase64") ?: drmObj.str("serverCertificate"))
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        val multiSession = drmObj.bool("multiSession") ?: false
+        val usePluginLicenseHook = drmObj.bool("usePluginLicenseHook") ?: false
+        val keyRequestContextJson = drmObj["context"]
+            ?.takeUnless { it is JsonNull }
+            ?.let { elem -> if (elem is JsonPrimitive && elem.isString) elem.content else elem.toString() }
+            ?: drmObj.str("keyRequestContextJson")
+        return PluginDrmConfig(
+            scheme = scheme,
+            licenseUrl = licenseUrl,
+            licenseHeaders = licenseHeaders,
+            serverCertificateBase64 = serverCertificateBase64,
+            multiSession = multiSession,
+            usePluginLicenseHook = usePluginLicenseHook,
+            keyRequestContextJson = keyRequestContextJson,
+        )
+    }
+
+    private fun decodeBase64Flexible(raw: String): ByteArray? {
+        val cleaned = raw.replace(WHITESPACE_REGEX, "")
+        if (cleaned.isEmpty()) return null
+        val standard = cleaned.replace('-', '+').replace('_', '/')
+        val padded = when (standard.length % 4) {
+            2 -> "$standard=="
+            3 -> "$standard="
+            else -> standard
+        }
+        return runCatching { Base64.getDecoder().decode(padded) }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
     }
 
     suspend fun getLyric(
@@ -202,6 +345,8 @@ internal class PluginMediaDelegate(
 
     companion object {
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
+        private val CONTEXT_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
+        private val WHITESPACE_REGEX = Regex("\\s+")
 
         fun parseStructuredLyricLines(element: JsonElement?): List<PluginStructuredLyricLine> {
             val array = element as? JsonArray ?: return emptyList()

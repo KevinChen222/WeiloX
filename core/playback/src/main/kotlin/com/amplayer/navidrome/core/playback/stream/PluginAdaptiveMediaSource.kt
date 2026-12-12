@@ -1,0 +1,363 @@
+package com.amplayer.navidrome.core.playback.stream
+
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.Timeline
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.CompositeMediaSource
+import androidx.media3.exoplayer.source.MediaPeriod
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.upstream.Allocator
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import androidx.media3.extractor.ExtractorsFactory
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
+import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
+import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
+import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
+import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.StreamMediaFormat
+import java.io.IOException
+import java.net.URI
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import okhttp3.Call
+import okhttp3.OkHttpClient
+
+/**
+ * Lazy [CompositeMediaSource] wrapper for `amplayer://stream` plugin media items.
+ *
+ * Resolves [ResolvedStreamMedia] asynchronously off the playback/main thread during
+ * [prepareSourceInternal] and attaches the concrete child [MediaSource] on the playback thread:
+ * - [StreamMediaFormat.HLS] -> [HlsMediaSource] (bypassing `SimpleCache`)
+ * - [StreamMediaFormat.DASH] -> [DashMediaSource] (bypassing `SimpleCache`)
+ * - [StreamMediaFormat.PROGRESSIVE] -> [ProgressiveMediaSource] with [AudioExtractorsFactory]
+ *   (bypassing `SimpleCache` whenever `drm != null` or `!resolved.allowAudioByteCache`)
+ * - When `resolved.drm != null` -> attaches [PluginDrmSessionManagerFactory] + [PluginMediaDrmCallback]
+ * - Wraps with [DurationInjectingMediaSource] only for non-preview streams with known catalog duration
+ *   so preview clips always display their actual decoded clip duration rather than full song metadata.
+ */
+@UnstableApi
+internal class PluginAdaptiveMediaSource(
+    private val mediaItem: MediaItem,
+    private val request: PlaybackStreamRequest,
+    private val injectedDurationMs: Long,
+    private val streamResolvingFactory: StreamResolvingDataSourceFactory,
+    private val cacheableProgressiveDataSourceFactory: DataSource.Factory,
+    private val directProgressiveDataSourceFactory: DataSource.Factory,
+    private val pluginOkHttpClient: OkHttpClient,
+    private val drmLicenseResolver: PluginDrmLicenseResolver?,
+    private val loadErrorHandlingPolicy: LoadErrorHandlingPolicy,
+    private val extractorsFactory: ExtractorsFactory,
+    private val sourceObservation: PlaybackAudioSourceObservation? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val resolveTimeoutMs: Long = StreamResolvingDataSourceFactory.DEFAULT_RESOLVE_TIMEOUT_MS,
+) : CompositeMediaSource<Unit>() {
+
+    private var resolveScope: CoroutineScope? = null
+    private var resolveJob: Job? = null
+    private var playbackHandler: Handler? = null
+    private var activeChildSource: MediaSource? = null
+    private var preparationError: IOException? = null
+    private var isReleased: Boolean = true
+
+    override fun getMediaItem(): MediaItem = mediaItem
+
+    override fun prepareSourceInternal(mediaTransferListener: TransferListener?) {
+        super.prepareSourceInternal(mediaTransferListener)
+        isReleased = false
+        preparationError = null
+        activeChildSource = null
+        val handler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
+        playbackHandler = handler
+
+        resolveJob?.cancel()
+        val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
+        resolveScope = scope
+        resolveJob = scope.launch {
+            val outcome = try {
+                val resolved = withTimeout(resolveTimeoutMs) {
+                    streamResolvingFactory.resolvePluginStream(
+                        request = request,
+                        forceRefresh = false,
+                    )
+                }
+                if (resolved != null) {
+                    Result.success(resolved)
+                } else {
+                    Result.failure(
+                        IOException(
+                            "Unable to resolve plugin stream for song=${request.songId} server=${request.serverId.value}",
+                        ),
+                    )
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Throwable) {
+                Result.failure(error)
+            }
+
+            handler.post {
+                if (isReleased) return@post
+                outcome.onSuccess { resolved ->
+                    attachResolvedChildSourceOnPlaybackThread(resolved)
+                }.onFailure { error ->
+                    preparationError = error as? IOException
+                        ?: IOException(error.message ?: error.javaClass.simpleName, error)
+                }
+            }
+        }
+    }
+
+    override fun maybeThrowSourceInfoRefreshError() {
+        preparationError?.let { throw it }
+        super.maybeThrowSourceInfoRefreshError()
+    }
+
+    override fun onChildSourceInfoRefreshed(
+        childSourceId: Unit,
+        mediaSource: MediaSource,
+        newTimeline: Timeline,
+    ) {
+        refreshSourceInfo(newTimeline)
+    }
+
+    override fun createPeriod(
+        id: MediaSource.MediaPeriodId,
+        allocator: Allocator,
+        startPositionUs: Long,
+    ): MediaPeriod {
+        val child = requireNotNull(activeChildSource) {
+            "PluginAdaptiveMediaSource child source is not prepared"
+        }
+        return child.createPeriod(id, allocator, startPositionUs)
+    }
+
+    override fun releasePeriod(mediaPeriod: MediaPeriod) {
+        activeChildSource?.releasePeriod(mediaPeriod)
+    }
+
+    override fun releaseSourceInternal() {
+        isReleased = true
+        resolveJob?.cancel()
+        resolveJob = null
+        resolveScope = null
+        playbackHandler?.removeCallbacksAndMessages(null)
+        playbackHandler = null
+        preparationError = null
+        super.releaseSourceInternal()
+        activeChildSource = null
+    }
+
+    private fun attachResolvedChildSourceOnPlaybackThread(resolved: ResolvedStreamMedia) {
+        val telemetry = ResolvedPluginStreamTelemetry(
+            actualQuality = resolved.actualQuality,
+            mimeType = resolved.mimeType?.trim()?.takeIf { it.isNotEmpty() },
+            bitrateBps = resolved.bitrateBps?.takeIf { it > 0 },
+            sampleRateHz = resolved.sampleRateHz?.takeIf { it > 0 },
+            bitDepth = resolved.bitDepth?.takeIf { it > 0 },
+            isPreview = resolved.isPreview,
+        )
+        sourceObservation?.onOpened(
+            original = true,
+            stream = true,
+            pluginTelemetry = telemetry,
+        )
+
+        val drmSessionManager = resolved.drm?.let { drmConfig ->
+            val callback = PluginMediaDrmCallback(
+                serverId = request.serverId,
+                drmConfig = drmConfig,
+                pluginOkHttpClient = pluginOkHttpClient,
+                drmLicenseResolver = drmLicenseResolver,
+            )
+            PluginDrmSessionManagerFactory.create(drmConfig = drmConfig, callback = callback)
+        }
+
+        val effectiveFormat = resolved.effectiveStreamFormat
+        val childBase: MediaSource = when (effectiveFormat) {
+            StreamMediaFormat.HLS -> {
+                val segmentFactory = createDirectSegmentDataSourceFactory(resolved)
+                val hlsFactory = HlsMediaSource.Factory(segmentFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                if (drmSessionManager != null) {
+                    hlsFactory.setDrmSessionManagerProvider { drmSessionManager }
+                }
+                val hlsItem = mediaItem.buildUpon()
+                    .setUri(Uri.parse(resolved.uri))
+                    .setMimeType(MimeTypes.APPLICATION_M3U8)
+                    .setCustomCacheKey(null)
+                    .build()
+                hlsFactory.createMediaSource(hlsItem)
+            }
+
+            StreamMediaFormat.DASH -> {
+                val segmentFactory = createDirectSegmentDataSourceFactory(resolved)
+                val dashFactory = DashMediaSource.Factory(segmentFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                if (drmSessionManager != null) {
+                    dashFactory.setDrmSessionManagerProvider { drmSessionManager }
+                }
+                val dashItem = mediaItem.buildUpon()
+                    .setUri(Uri.parse(resolved.uri))
+                    .setMimeType(MimeTypes.APPLICATION_MPD)
+                    .setCustomCacheKey(null)
+                    .build()
+                dashFactory.createMediaSource(dashItem)
+            }
+
+            StreamMediaFormat.PROGRESSIVE -> {
+                val bypassSimpleCache = resolved.drm != null || !resolved.allowAudioByteCache
+                val dataSourceFactory = if (bypassSimpleCache) {
+                    directProgressiveDataSourceFactory
+                } else {
+                    cacheableProgressiveDataSourceFactory
+                }
+                val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                if (drmSessionManager != null) {
+                    progressiveFactory.setDrmSessionManagerProvider { drmSessionManager }
+                }
+                val progressiveItem = if (bypassSimpleCache) {
+                    mediaItem.buildUpon().setCustomCacheKey(null).build()
+                } else {
+                    mediaItem
+                }
+                progressiveFactory.createMediaSource(progressiveItem)
+            }
+        }
+
+        // Preview clips must expose their actual decoded clip duration (e.g. 30s) rather than the
+        // full track metadata duration. Non-preview chunked streams without Content-Length/sidx
+        // retain fallback duration injection until the extractor reports an authoritative duration.
+        val wrappedChild = if (!resolved.isPreview && injectedDurationMs > 0L) {
+            DurationInjectingMediaSource(childBase, injectedDurationMs)
+        } else {
+            childBase
+        }
+        activeChildSource = wrappedChild
+        prepareChildSource(Unit, wrappedChild)
+    }
+
+    private fun createDirectSegmentDataSourceFactory(resolved: ResolvedStreamMedia): DataSource.Factory {
+        val baseOkHttpFactory = OkHttpDataSource.Factory(
+            Call.Factory { httpRequest -> pluginOkHttpClient.newCall(httpRequest) },
+        )
+        val manifestOrigin = parseOriginKey(resolved.uri)
+        return DataSource.Factory {
+            PluginDirectSegmentDataSource(
+                delegate = baseOkHttpFactory.createDataSource(),
+                serverId = request.serverId,
+                manifestOrigin = manifestOrigin,
+                resolvedHeaders = resolved.headers,
+            )
+        }
+    }
+
+    companion object {
+        internal fun selectChildMode(resolved: ResolvedStreamMedia): ChildPlaybackPlan {
+            val format = resolved.effectiveStreamFormat
+            val bypassSimpleCache = resolved.drm != null ||
+                !resolved.allowAudioByteCache ||
+                format != StreamMediaFormat.PROGRESSIVE
+            return ChildPlaybackPlan(
+                format = format,
+                bypassSimpleCache = bypassSimpleCache,
+                requiresDrmSessionManager = resolved.drm != null,
+                injectCatalogDurationFallback = !resolved.isPreview,
+            )
+        }
+
+        internal data class ChildPlaybackPlan(
+            val format: StreamMediaFormat,
+            val bypassSimpleCache: Boolean,
+            val requiresDrmSessionManager: Boolean,
+            val injectCatalogDurationFallback: Boolean,
+        )
+
+        private fun parseOriginKey(rawUrl: String): String? = runCatching {
+            val uri = URI(rawUrl.trim())
+            val scheme = uri.scheme?.lowercase() ?: return@runCatching null
+            val host = uri.host?.lowercase() ?: return@runCatching null
+            val port = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
+            "$scheme://$host:$port"
+        }.getOrNull()
+    }
+}
+
+/**
+ * Wraps an `OkHttpDataSource` for HLS/DASH manifest + segment fetches so every request carries the
+ * internal plugin [ServerId] header (enforcing [PluginOutboundUrlGuard] on every segment hop) and
+ * forwards non-sensitive resolved headers while scoping sensitive credential headers to the
+ * manifest's origin.
+ */
+@UnstableApi
+private class PluginDirectSegmentDataSource(
+    private val delegate: DataSource,
+    private val serverId: ServerId,
+    private val manifestOrigin: String?,
+    private val resolvedHeaders: Map<String, String>,
+) : DataSource {
+
+    override fun addTransferListener(transferListener: TransferListener) {
+        delegate.addTransferListener(transferListener)
+    }
+
+    override fun open(dataSpec: DataSpec): Long {
+        val targetOrigin = parseUriOrigin(dataSpec.uri)
+        val sameOrigin = manifestOrigin == null || targetOrigin == manifestOrigin
+        val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders.size + resolvedHeaders.size + 1)
+        dataSpec.httpRequestHeaders.forEach { (k, v) ->
+            if (k.isNotBlank()) merged[k] = v
+        }
+        resolvedHeaders.forEach { (k, v) ->
+            if (k.isBlank()) return@forEach
+            val isSensitive = k.equals("Cookie", ignoreCase = true) ||
+                k.equals("Authorization", ignoreCase = true) ||
+                k.equals("Proxy-Authorization", ignoreCase = true)
+            if (!isSensitive || sameOrigin) {
+                merged[k] = v
+            }
+        }
+        val guardedHeaders = PluginOutboundUrlGuard.attachInternalServerIdHeader(merged, serverId)
+        val guardedSpec = dataSpec.buildUpon()
+            .setHttpRequestHeaders(guardedHeaders)
+            .setKey(null)
+            .build()
+        return delegate.open(guardedSpec)
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+        delegate.read(buffer, offset, length)
+
+    override fun getUri(): Uri? = delegate.uri
+
+    override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+
+    override fun close() = delegate.close()
+
+    private fun parseUriOrigin(uri: Uri): String? {
+        val scheme = uri.scheme?.lowercase() ?: return null
+        val host = uri.host?.lowercase() ?: return null
+        val port = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
+        return "$scheme://$host:$port"
+    }
+}

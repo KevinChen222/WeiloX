@@ -149,7 +149,7 @@ public final class FfmpegAudioRenderer extends DecoderAudioRenderer<FfmpegAudioD
     } else if (!FfmpegLibrary.supportsFormat(mimeType)
         || getOutputEncoding(format) == C.ENCODING_INVALID) {
       return C.FORMAT_UNSUPPORTED_SUBTYPE;
-    } else if (format.cryptoType != C.CRYPTO_TYPE_NONE) {
+    } else if (format.cryptoType != C.CRYPTO_TYPE_NONE || format.drmInitData != null) {
       return C.FORMAT_UNSUPPORTED_DRM;
     } else {
       return C.FORMAT_HANDLED;

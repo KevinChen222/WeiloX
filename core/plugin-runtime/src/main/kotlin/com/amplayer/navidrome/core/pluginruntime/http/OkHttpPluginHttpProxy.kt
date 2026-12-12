@@ -2,9 +2,16 @@ package com.amplayer.navidrome.core.pluginruntime.http
 
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
+import com.amplayer.navidrome.core.source.HostAllowlistMatcher
+import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import java.io.IOException
+import java.net.ConnectException
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
@@ -142,8 +149,11 @@ class OkHttpPluginHttpProxy(
             PluginHttpRequest.MAX_TIMEOUT_MS,
         )
 
+        val isInitialLoopback = HostAllowlistMatcher.isLoopbackHost(parsedUrl.host)
         val initialClient = baseClient.newBuilder()
             .dns(redirectAndSsrfGuard.createGuardedDns(networkPolicy))
+            .proxySelector(createLoopbackBypassProxySelector())
+            .retryOnConnectionFailure(!isInitialLoopback)
             .followRedirects(false)
             .followSslRedirects(false)
             .connectTimeout(effectiveTimeoutMs, TimeUnit.MILLISECONDS)
@@ -292,10 +302,23 @@ class OkHttpPluginHttpProxy(
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
+            val isLoopback = HostAllowlistMatcher.isLoopbackHost(currentUrl.host)
+            val safeUrl = if (isLoopback) {
+                "${currentUrl.scheme}://${currentUrl.host}:${currentUrl.port}"
+            } else {
+                currentUrl.toString()
+            }
+            val safeError = if (isLoopback && hasConnectException(t)) {
+                PluginLocalHelperUnavailableException.localizedMessage()
+            } else if (isLoopback) {
+                t::class.java.simpleName
+            } else {
+                t.message ?: t::class.java.simpleName
+            }
             return PluginHttpResponse(
                 status = 0,
-                url = currentUrl.toString(),
-                error = t.message ?: t::class.java.simpleName,
+                url = safeUrl,
+                error = safeError,
             )
         }
     }
@@ -468,6 +491,38 @@ class OkHttpPluginHttpProxy(
         internal fun parseRetryAfterMs(headerValue: String?, nowMs: Long): Long =
             PluginTrafficController.parseRetryAfterMs(headerValue, nowMs)
 
+        private fun hasConnectException(error: Throwable): Boolean {
+            var cur: Throwable? = error
+            var depth = 0
+            while (cur != null && depth < 12) {
+                if (cur is ConnectException) return true
+                cur = cur.cause
+                depth++
+            }
+            return false
+        }
+
+        internal fun createLoopbackBypassProxySelector(
+            delegateProvider: () -> ProxySelector? = ProxySelector::getDefault,
+        ): ProxySelector = object : ProxySelector() {
+            override fun select(uri: URI?): List<Proxy> {
+                val host = uri?.host
+                if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) {
+                    return listOf(Proxy.NO_PROXY)
+                }
+                return runCatching { delegateProvider()?.select(uri) }
+                    .getOrNull()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: listOf(Proxy.NO_PROXY)
+            }
+
+            override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
+                val host = uri?.host
+                if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) return
+                runCatching { delegateProvider()?.connectFailed(uri, sa, ioe) }
+            }
+        }
+
         fun createDefaultPluginOkHttpClient(): OkHttpClient {
             val dispatcher = Dispatcher().apply {
                 maxRequests = 32
@@ -476,6 +531,7 @@ class OkHttpPluginHttpProxy(
             return OkHttpClient.Builder()
                 .dispatcher(dispatcher)
                 .connectionPool(ConnectionPool(8, 3, TimeUnit.MINUTES))
+                .proxySelector(createLoopbackBypassProxySelector())
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(15, TimeUnit.SECONDS)
                 .writeTimeout(15, TimeUnit.SECONDS)

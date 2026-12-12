@@ -22,8 +22,10 @@ import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginCustomSectionPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
 import com.amplayer.navidrome.core.source.PluginPodcastDetail
@@ -312,8 +314,23 @@ class MusicFreePluginAdapter(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>, song: Song, qualityTier: AudioQualityTier,
         cachePolicyDefault: StreamCachePolicy = StreamCachePolicy.NO_STORE,
         audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW, codeBundle: PluginCodeBundle? = null,
+        networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
     ): ResolvedStreamMedia? = mediaDelegate.getMediaSource(
-        pluginId, scriptCode, userVariables, song, qualityTier, cachePolicyDefault, audioByteCachePolicyDefault, codeBundle,
+        pluginId, scriptCode, userVariables, song, qualityTier, cachePolicyDefault, audioByteCachePolicyDefault, codeBundle, networkPolicy,
+    )
+
+    suspend fun acquireDrmLicense(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        request: PluginDrmLicenseRequest,
+        codeBundle: PluginCodeBundle? = null,
+    ): ByteArray = mediaDelegate.acquireDrmLicense(
+        pluginId = pluginId,
+        scriptCode = scriptCode,
+        userVariables = userVariables,
+        request = request,
+        codeBundle = codeBundle,
     )
 
     suspend fun getLyric(

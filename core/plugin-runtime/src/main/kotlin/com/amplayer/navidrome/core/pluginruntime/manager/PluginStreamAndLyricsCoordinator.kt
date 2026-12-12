@@ -7,10 +7,14 @@ import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
+import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamUrlResolver
@@ -40,7 +44,8 @@ private data class LyricsFlightKey(
 
 /**
  * Coordinates single-flight stream/lyrics deduplication, bounded 256-entry `allowUrlCache` stream
- * URL caching, artwork fallback resolution, and [PluginOutboundUrlGuard] policy lookup.
+ * URL caching, DRM license acquisition hook dispatch, artwork fallback resolution, and
+ * [PluginOutboundUrlGuard] policy lookup.
  */
 internal class PluginStreamAndLyricsCoordinator(
     private val sourceLookup: (ServerId) -> MusicSource?,
@@ -51,7 +56,8 @@ internal class PluginStreamAndLyricsCoordinator(
 ) : StreamUrlResolver,
     ArtworkUrlResolver,
     PluginLyricsResolver,
-    PluginOutboundUrlGuard {
+    PluginOutboundUrlGuard,
+    PluginDrmLicenseResolver {
 
     private val streamCacheLock = Any()
     private val streamCache = object : LinkedHashMap<StreamCacheKey, ResolvedStreamMedia>(32, 0.75f, true) {
@@ -69,6 +75,20 @@ internal class PluginStreamAndLyricsCoordinator(
 
     override fun supports(serverId: ServerId): Boolean =
         serverId.isPluginId && sourceLookup(serverId) != null
+
+    override suspend fun acquireDrmLicense(
+        serverId: ServerId,
+        request: PluginDrmLicenseRequest,
+    ): Result<ByteArray> {
+        val managedSource = sourceLookup(serverId) as? ManagedPluginMusicSource
+            ?: return Result.failure(
+                PluginSourceException(
+                    code = PluginErrorCode.UNAVAILABLE,
+                    message = "Plugin source '${serverId.value}' is unavailable for DRM license acquisition",
+                ),
+            )
+        return managedSource.acquireDrmLicense(request)
+    }
 
     override suspend fun resolveStream(
         song: Song,

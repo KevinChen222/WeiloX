@@ -3,10 +3,17 @@ package com.amplayer.navidrome.core.subsonic
 import com.amplayer.navidrome.core.model.AppBrand
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.HostAccessDecision
+import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.INTERNAL_PLUGIN_SERVER_ID_HEADER
+import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import java.io.IOException
+import java.net.ConnectException
 import java.net.InetAddress
+import java.net.Proxy
+import java.net.ProxySelector
+import java.net.SocketAddress
+import java.net.URI
 import java.net.UnknownHostException
 import java.util.ArrayDeque
 import java.util.Locale
@@ -30,6 +37,8 @@ import okhttp3.Response
  * - Enforces per-plugin [PluginOutboundUrlGuard] (`allowedHosts` + SSRF/DNS-rebinding block) across
  *   initial requests, DNS lookups, 30x redirects, and pooled connections while stripping the
  *   internal `X-WeiloX-Internal-Server-Id` header before wire transmission.
+ * - Routes host-local loopback requests (`127.0.0.1` / `::1` / `localhost`) with [Proxy.NO_PROXY]
+ *   so external HTTP proxies never intercept local helper tickets.
  * - Preserves plugin-supplied `User-Agent`, `Referer`, `Cookie`, and custom headers on the initial
  *   origin while stripping `Cookie`, `Authorization`, and `Proxy-Authorization` whenever an HTTP
  *   redirect (`301`/`302`/`303`/`307`/`308`) crosses hosts, ports, or downgrades HTTPS -> HTTP.
@@ -47,6 +56,31 @@ class PluginOutboundBlockedException(
     val decision: HostAccessDecision,
     message: String,
 ) : IOException(message)
+
+/**
+ * [ProxySelector] that forces [Proxy.NO_PROXY] for loopback addresses (`127.0.0.1`, `::1`,
+ * `localhost`) while preserving system proxy selection for public internet hosts.
+ */
+internal class LoopbackBypassProxySelector(
+    private val delegateProvider: () -> ProxySelector? = ProxySelector::getDefault,
+) : ProxySelector() {
+    override fun select(uri: URI?): List<Proxy> {
+        val host = uri?.host
+        if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) {
+            return listOf(Proxy.NO_PROXY)
+        }
+        return runCatching { delegateProvider()?.select(uri) }
+            .getOrNull()
+            ?.takeIf { it.isNotEmpty() }
+            ?: listOf(Proxy.NO_PROXY)
+    }
+
+    override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
+        val host = uri?.host
+        if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) return
+        runCatching { delegateProvider()?.connectFailed(uri, sa, ioe) }
+    }
+}
 
 /**
  * Factory creating dedicated [OkHttpClient] instances for plugin artwork & media streaming.
@@ -79,6 +113,7 @@ object PluginOkHttpClientFactory {
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .dns(effectiveDns)
+            .proxySelector(LoopbackBypassProxySelector())
             .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
             .writeTimeout(writeTimeoutSeconds, TimeUnit.SECONDS)
@@ -126,6 +161,8 @@ private object ActivePluginCallScope {
  * 1. Extracts [INTERNAL_PLUGIN_SERVER_ID_HEADER] into a [ServerId] request tag.
  * 2. Unconditionally strips [INTERNAL_PLUGIN_SERVER_ID_HEADER] before any further processing.
  * 3. Validates the initial URL against [guard] and binds [ActivePluginCallScope] for DNS checks.
+ * 4. Maps loopback `ConnectException` (`ECONNREFUSED`) into [PluginLocalHelperUnavailableException]
+ *    without leaking ticket paths or headers.
  */
 private class InternalServerIdTagAndGuardInterceptor(
     private val guard: PluginOutboundUrlGuard?,
@@ -157,8 +194,31 @@ private class InternalServerIdTagAndGuardInterceptor(
         }
 
         return ActivePluginCallScope.withServerId(serverId) {
-            chain.proceed(sanitizedRequest)
+            try {
+                chain.proceed(sanitizedRequest)
+            } catch (e: IOException) {
+                val targetUrl = sanitizedRequest.url
+                if (HostAllowlistMatcher.isLoopbackHost(targetUrl.host) && hasConnectExceptionCause(e)) {
+                    throw PluginLocalHelperUnavailableException(
+                        host = targetUrl.host,
+                        port = targetUrl.port,
+                        cause = e,
+                    )
+                }
+                throw e
+            }
         }
+    }
+
+    private fun hasConnectExceptionCause(error: Throwable): Boolean {
+        var cur: Throwable? = error
+        var depth = 0
+        while (cur != null && depth < 12) {
+            if (cur is ConnectException) return true
+            cur = cur.cause
+            depth++
+        }
+        return false
     }
 }
 

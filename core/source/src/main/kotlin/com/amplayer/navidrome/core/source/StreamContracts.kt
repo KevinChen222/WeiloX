@@ -104,6 +104,126 @@ enum class StreamCachePolicy {
 }
 
 /**
+ * Transport / container packaging format of a resolved audio stream.
+ */
+enum class StreamMediaFormat(val wireKey: String) {
+    PROGRESSIVE("progressive"),
+    HLS("hls"),
+    DASH("dash"),
+    ;
+
+    companion object {
+        private val HLS_MIMES = setOf(
+            "application/x-mpegurl",
+            "application/vnd.apple.mpegurl",
+            "audio/mpegurl",
+            "audio/x-mpegurl",
+        )
+        private const val DASH_MIME = "application/dash+xml"
+
+        fun fromWireKey(raw: String?): StreamMediaFormat? {
+            val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            return when (cleaned) {
+                "progressive", "direct", "http" -> PROGRESSIVE
+                "hls", "m3u8" -> HLS
+                "dash", "mpd" -> DASH
+                else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
+            }
+        }
+
+        /**
+         * Resolves the effective [StreamMediaFormat]: explicit [HLS] or [DASH] declarations win;
+         * otherwise infers HLS from `.m3u8` / `application/x-mpegURL` / `application/vnd.apple.mpegurl`
+         * and DASH from `.mpd` / `application/dash+xml`, defaulting to [PROGRESSIVE].
+         */
+        fun infer(
+            explicit: StreamMediaFormat?,
+            mimeType: String?,
+            uri: String?,
+        ): StreamMediaFormat {
+            if (explicit == HLS || explicit == DASH) return explicit
+            val normalizedMime = mimeType
+                ?.substringBefore(';')
+                ?.trim()
+                ?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() }
+            if (normalizedMime != null) {
+                if (normalizedMime in HLS_MIMES) return HLS
+                if (normalizedMime == DASH_MIME) return DASH
+            }
+            val pathPart = uri
+                ?.trim()
+                ?.substringBefore('#')
+                ?.substringBefore('?')
+                ?.lowercase(Locale.ROOT)
+                .orEmpty()
+            if (pathPart.endsWith(".m3u8")) return HLS
+            if (pathPart.endsWith(".mpd")) return DASH
+            return explicit ?: PROGRESSIVE
+        }
+    }
+}
+
+/**
+ * Standard Android MediaDrm schemes supported by the clean-room Media3 host pipeline.
+ */
+enum class PluginDrmScheme(val wireKey: String) {
+    WIDEVINE("widevine"),
+    CLEARKEY("clearkey"),
+    ;
+
+    companion object {
+        fun fromWireKey(raw: String?): PluginDrmScheme? {
+            val cleaned = raw?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() } ?: return null
+            return when (cleaned) {
+                "widevine", "edef8ba9-79d6-4ace-a3c8-27dcd51d21ed" -> WIDEVINE
+                "clearkey", "clear_key", "clear-key", "e2719d58-a985-b3c9-781a-b030af78d30e" -> CLEARKEY
+                else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
+            }
+        }
+    }
+}
+
+/**
+ * Declarative per-stream MediaDrm configuration returned by a plugin's `getMediaSource`.
+ * Sensitive license headers, server certificates, and context payloads must never be logged.
+ */
+data class PluginDrmConfig(
+    val scheme: PluginDrmScheme,
+    val licenseUrl: String? = null,
+    val licenseHeaders: Map<String, String> = emptyMap(),
+    val serverCertificateBase64: String? = null,
+    val multiSession: Boolean = false,
+    val usePluginLicenseHook: Boolean = false,
+    val keyRequestContextJson: String? = null,
+)
+
+/**
+ * Pure-JVM DRM license challenge passed from Media3's `MediaDrmCallback.executeKeyRequest` into
+ * a plugin's optional `acquireDrmLicense(request)` sandbox hook.
+ */
+data class PluginDrmLicenseRequest(
+    val scheme: PluginDrmScheme,
+    val keyRequestBase64: String,
+    val defaultUrl: String? = null,
+    val requestType: String = "initial",
+    val contextJson: String? = null,
+)
+
+/**
+ * Resolves MediaDrm license responses through an installed plugin's sandboxed `acquireDrmLicense`
+ * hook when [PluginDrmConfig.usePluginLicenseHook] is enabled.
+ */
+interface PluginDrmLicenseResolver {
+    fun supports(serverId: ServerId): Boolean = serverId.isPluginId
+
+    suspend fun acquireDrmLicense(
+        serverId: ServerId,
+        request: PluginDrmLicenseRequest,
+    ): Result<ByteArray>
+}
+
+/**
  * Ephemeral resolved media stream descriptor returned by [StreamUrlResolver].
  * Raw stream URIs must never be persisted to Room or playback queue snapshots.
  *
@@ -126,25 +246,41 @@ data class ResolvedStreamMedia(
     val sampleRateHz: Int? = null,
     val bitDepth: Int? = null,
     val audioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
+    val streamFormat: StreamMediaFormat = StreamMediaFormat.PROGRESSIVE,
+    val drm: PluginDrmConfig? = null,
+    val allowDownload: Boolean = drm == null,
+    val allowPreload: Boolean = drm == null,
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }
     }
+
+    /** Effective stream container/manifest format after MIME and URI extension inference. */
+    val effectiveStreamFormat: StreamMediaFormat
+        get() = StreamMediaFormat.infer(streamFormat, mimeType, uri)
 
     /** Whether the ephemeral stream URL itself may be reused beyond immediate open. */
     val allowUrlCache: Boolean
         get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview
 
     /**
-     * Whether audio bytes may be persisted in Media3 `SimpleCache`. Preview clips are always
-     * excluded regardless of [audioByteCachePolicy].
+     * Whether audio bytes may be persisted in Media3 `SimpleCache`. Preview clips and DRM-protected
+     * streams are always excluded regardless of [audioByteCachePolicy].
      */
     val allowAudioByteCache: Boolean
-        get() = audioByteCachePolicy == StreamCachePolicy.ALLOW && !isPreview
+        get() = audioByteCachePolicy == StreamCachePolicy.ALLOW && !isPreview && drm == null
 
     /** Alias for [allowAudioByteCache] used by `SimpleCache` routing and preload checks. */
     val allowDiskCache: Boolean
         get() = allowAudioByteCache
+
+    /** Whether progressive offline downloads are permitted for this resolved stream. */
+    val effectiveAllowDownload: Boolean
+        get() = allowDownload && !isPreview && drm == null && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
+
+    /** Whether progressive `CacheWriter` next-track preloading is permitted for this stream. */
+    val effectiveAllowPreload: Boolean
+        get() = allowPreload && allowAudioByteCache && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
 
     fun isExpiredAt(
         nowEpochMs: Long,

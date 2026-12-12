@@ -7,6 +7,9 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.amplayer.navidrome.core.playback.download.OfflineModeUnavailableException
+import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.subsonic.PluginOutboundBlockedException
 import com.amplayer.navidrome.core.subsonic.httpRetryAfterMillis
 import java.io.EOFException
 import java.io.FileNotFoundException
@@ -97,6 +100,9 @@ class NasResilientLoadErrorPolicy(
             while (current != null) {
                 when (current) {
                     is OfflineModeUnavailableException,
+                    is PluginLocalHelperUnavailableException,
+                    is PluginOutboundBlockedException,
+                    is PluginSourceException,
                     is ParserException,
                     is FileNotFoundException,
                     -> return false
