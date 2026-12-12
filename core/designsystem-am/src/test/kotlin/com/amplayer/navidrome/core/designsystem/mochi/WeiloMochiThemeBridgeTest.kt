@@ -602,5 +602,17 @@ class WeiloMochiThemeBridgeTest {
         assertSame(r16, r16.toHardwareClipShape())
         assertSame(CircleShape, CircleShape.toHardwareClipShape())
         assertSame(RectangleShape, RectangleShape.toHardwareClipShape())
+
+        // Small <=10dp shapes use hardware RoundedCornerShape to eliminate CPU SW Path Mask explosion
+        // and stay instantiable on JDK 17 JVM without loading JDK 21 Capsule Continuity bytecode.
+        assertTrue(AmArtworkRadii.GridCardShape is RoundedCornerShape)
+        assertTrue(AmArtworkRadii.ListThumbShape is RoundedCornerShape)
+        assertTrue(AmArtworkRadii.QueueThumbShape is RoundedCornerShape)
+        assertTrue(AmArtworkRadii.MiniPlayerThumbShape is RoundedCornerShape)
+        assertTrue(AmShapes.SearchField is RoundedCornerShape)
+        assertTrue(AmShapes.Badge is RoundedCornerShape)
+        assertEquals(16f, AmArtworkRadii.HeroCardDp, 1e-4f)
+        assertEquals(12f, AmArtworkRadii.DetailHeroDp, 1e-4f)
+        assertEquals(26.dp, AmShapes.SettingsSectionCardRadius)
     }
 }

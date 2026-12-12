@@ -295,17 +295,21 @@ fun AmNowPlayingArtwork(
                         expandProgress = expand,
                     ) * handoffAlpha * strength
                 }
-                .drawBehind {
+                .drawWithCache {
                     val radius = size.maxDimension * 0.63f
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colorStops = shadowColorStops,
-                            center = Offset(size.width * 0.5f, size.height * 0.54f),
-                            radius = radius,
-                        ),
+                    val center = Offset(size.width * 0.5f, size.height * 0.54f)
+                    val ambientBrush = Brush.radialGradient(
+                        colorStops = shadowColorStops,
+                        center = center,
                         radius = radius,
-                        center = Offset(size.width * 0.5f, size.height * 0.54f),
                     )
+                    onDrawBehind {
+                        drawCircle(
+                            brush = ambientBrush,
+                            radius = radius,
+                            center = center,
+                        )
+                    }
                 },
         )
 

@@ -235,29 +235,41 @@ class FluidArtworkBackgroundTest {
     }
 
     @Test
-    fun `AGSL orbital multi-lobe shader declares orbital uniforms, multi-layer cover mesh, domain warp, vignette, and triangular dither`() {
+    fun `AGSL orbital multi-lobe shader uses hoisted uniforms, fp16 math, single-eval cover mesh, exp2 lobes, and dual-axis TPDF dither`() {
         val src = AGSL_FLUID_SHADER_SRC
-        assertTrue(src.contains("uniform float2 uResolution;"))
-        assertTrue(src.contains("uniform float uTime;"))
+        assertTrue(src.contains("uniform float2 uInvResolution;"))
         assertTrue(src.contains("uniform float uCrossfade;"))
-        assertTrue(src.contains("uniform float uDarkenFactor;"))
+        assertTrue(src.contains("uniform float4 uCoverXform;"))
+        assertTrue(src.contains("uniform float4 uWarp1Phases;"))
+        assertTrue(src.contains("uniform float4 uWarp2Phases;"))
+        assertTrue(src.contains("uniform float2 uRibbonPhase;"))
+        assertTrue(src.contains("uniform float4 uPos01;"))
+        assertTrue(src.contains("uniform float4 uPos23;"))
+        assertTrue(src.contains("uniform float4 uPosHiLo;"))
+        assertTrue(src.contains("uniform float4 uLobeWeights;"))
+        assertTrue(src.contains("uniform float4 uLobeDecays;"))
+        assertTrue(src.contains("uniform float4 uHiLoParams;"))
         assertTrue(src.contains("uniform float3 uColor0;"))
         assertTrue(src.contains("uniform float3 uColor1;"))
         assertTrue(src.contains("uniform float3 uColor2;"))
         assertTrue(src.contains("uniform float3 uColor3;"))
-        assertTrue(src.contains("uniform float4 uWeights;"))
+        assertTrue(src.contains("uniform float3 uColorHi;"))
+        assertTrue(src.contains("uniform float3 uColorLo;"))
+        assertTrue(src.contains("uniform float4 uToneParams;"))
+        assertTrue(src.contains("uniform float2 uVignetteParams;"))
         assertTrue(src.contains("uniform shader uOldTex;"))
         assertTrue(src.contains("uniform shader uNewTex;"))
-        assertTrue(src.contains("float lobeKernel("))
-        assertTrue(src.contains("float2 w1 ="))
-        assertTrue(src.contains("float2 w2 ="))
-        assertTrue(src.contains("float3 layerA ="))
-        assertTrue(src.contains("float3 layerB ="))
-        assertTrue(src.contains("float3 layerC ="))
+        assertTrue(src.contains("half fastLobe("))
+        assertTrue(src.contains("exp2("))
+        assertTrue(src.contains("half2 w1 ="))
+        assertTrue(src.contains("half2 w2 ="))
+        assertTrue(src.contains("half3 layerA ="))
+        assertFalse("Steady state must avoid extra cover layer evals", src.contains("layerB ="))
+        assertFalse("Steady state must avoid 3rd cover layer eval", src.contains("layerC ="))
         assertTrue(src.contains("ribbonGlow"))
-        assertTrue(src.contains("colorHi"))
-        assertTrue(src.contains("colorLo"))
-        assertTrue(src.contains("smoothstep(0.48, 0.98, uv.y)"))
+        assertTrue(src.contains("smoothstep(half(0.48), half(0.98), half(uv.y))"))
+        assertTrue(src.contains("ignA"))
+        assertTrue(src.contains("ignB"))
         assertTrue(src.contains("triDither"))
         assertFalse("Must not collapse horizontal lobe space via p.x *= aspect", src.contains("p.x *= aspect"))
     }
@@ -455,5 +467,44 @@ class FluidArtworkBackgroundTest {
 
         // Paused shadow softens gracefully to 0.08f max
         assertEquals(0.08f, computeAmbientShadowAlpha(breathFraction = 0f, expandProgress = 1.0f), 1e-5f)
+    }
+
+    @Test
+    fun `float-precision fluid generators preserve sub-8bit gradients and select RGBA_F16 on API 29+`() {
+        assertTrue(FluidArtworkProcessor.supportsFloat16Textures(sdkInt = 29))
+        assertTrue(FluidArtworkProcessor.supportsFloat16Textures(sdkInt = 35))
+        assertFalse(FluidArtworkProcessor.supportsFloat16Textures(sdkInt = 28))
+
+        val darkOled = ArtworkPalette.DefaultStandard.copy(
+            coverArtId = "srv:oled-smooth",
+            isDarkTheme = true,
+            isOledMode = true,
+            fluidAnchors = persistentListOf(
+                Color(0xFF141820),
+                Color(0xFF1C222B),
+                Color(0xFF0E1218),
+                Color(0xFF12161E),
+            ),
+        )
+        val floats = FluidArtworkProcessor.createProportionalFluidFloats(darkOled, size = 48)
+        assertEquals(48 * 48 * 4, floats.size)
+        // Verify unquantized sub-1/255 float steps exist between adjacent texels on a narrow OLED gradient
+        var hasSub8BitDelta = false
+        for (i in 0 until 48 * 47) {
+            val delta = kotlin.math.abs(floats[i * 4] - floats[(i + 1) * 4])
+            if (delta > 1e-6f && delta < (1f / 255f)) {
+                hasSub8BitDelta = true
+                break
+            }
+        }
+        assertTrue("Float texel field must retain sub-1/255 precision without 8-bit plateaus", hasSub8BitDelta)
+
+        val a = floatArrayOf(0.10f, 0.20f, 0.30f, 1f)
+        val b = floatArrayOf(0.30f, 0.40f, 0.50f, 1f)
+        val mid = FluidArtworkProcessor.blendFloatsRgba(a, b, 0.5f)
+        assertEquals(0.20f, mid[0], 1e-5f)
+        assertEquals(0.30f, mid[1], 1e-5f)
+        assertEquals(0.40f, mid[2], 1e-5f)
+        assertEquals(1.0f, mid[3], 1e-5f)
     }
 }

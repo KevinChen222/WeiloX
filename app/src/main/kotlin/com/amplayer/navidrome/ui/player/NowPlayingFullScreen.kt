@@ -869,6 +869,25 @@ fun NowPlayingFullScreen(
     )
     val isInternalBackdropNeeded = isMorphSettled &&
         (subView != NowPlayingSubView.CONTROLS || isWideLayout || playbackState.errorMessage != null)
+    val allowLyricsBackdropThrottleStatic = isExpanded &&
+        isMorphSettled &&
+        !isWideLayout &&
+        subView == NowPlayingSubView.LYRICS &&
+        !showLyricsControlsSheet &&
+        !isLyricsAutoHideBlocked &&
+        !isAnchoredOverlayMounted &&
+        playbackState.errorMessage == null &&
+        lyricsState.track?.isEmpty != true
+    val lyricsBackdropEpochNanos = remember(
+        ambient.palette,
+        ambient.bitmap,
+        colors.isDark,
+        colors.isOled,
+        subView,
+        allowLyricsBackdropThrottleStatic,
+    ) {
+        System.nanoTime()
+    }
     val baseGlassEnv = LocalLiquidGlassEnvironment.current
     val nowPlayingGlassEnv = remember(baseGlassEnv) {
         resolveNowPlayingLiquidGlassEnvironment(baseGlassEnv)
@@ -910,6 +929,18 @@ fun NowPlayingFullScreen(
                 .liquidGlassSource(
                     backdrop = activeNowPlayingBackdrop,
                     enabled = isInternalBackdropNeeded,
+                    freezeRecording = {
+                        if (!allowLyricsBackdropThrottleStatic ||
+                            detailProgress.isRunning ||
+                            detailProgress.value < 0.995f
+                        ) {
+                            false
+                        } else {
+                            val elapsedNanos = (System.nanoTime() - lyricsBackdropEpochNanos).coerceAtLeast(0L)
+                            elapsedNanos >= 1_100_000_000L &&
+                                (elapsedNanos % 200_000_000L) >= 34_000_000L
+                        }
+                    },
                 )
                 .testTag("fluid_artwork_background"),
         )
@@ -1804,10 +1835,20 @@ private fun NowPlayingBackdropLayer(
     isPausedByModal: Boolean,
     modifier: Modifier = Modifier,
 ) {
-    val darkenBoost = if (isWideLayout) {
-        0.14f
-    } else {
-        0.25f * detailProgressProvider().coerceIn(0f, 1f)
+    val darkenBoost by remember(isWideLayout, detailProgressProvider) {
+        derivedStateOf {
+            if (isWideLayout) {
+                0.14f
+            } else {
+                val raw = detailProgressProvider().coerceIn(0f, 1f)
+                val snapped = when {
+                    raw <= 0.005f -> 0f
+                    raw >= 0.995f -> 1f
+                    else -> (raw * 16f + 0.5f).toInt() / 16f
+                }
+                0.25f * snapped
+            }
+        }
     }
     FluidArtworkBackground(
         palette = ambient.palette,

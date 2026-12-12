@@ -12,12 +12,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
@@ -694,8 +696,20 @@ fun ListenNowScreen(
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
+    val density = LocalDensity.current
+    val statusBarInsets = WindowInsets.statusBars
+    val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {
+        {
+            statusBarInsets.getTop(density) + with(density) {
+                (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 64.dp).roundToPx()
+            }
+        }
+    }
     val topBarBackdrop = rememberLiquidBackdrop()
-    val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
+    var isTopBarGlassVisible by remember { mutableStateOf(false) }
+    val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
+        !isOccludedByAlbumZoom &&
+        browseBackdropAllowed()
     val homeTopChromeKey = remember { AlbumZoomTopChromeKey() }
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()
     val hoistedMusicalNotes = WeiloMochiIcons.musicalNotes(selected = false)
@@ -726,6 +740,7 @@ fun ListenNowScreen(
                     } else {
                         null
                     },
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
                 .mochiRefreshHold(refreshState)
                 .background(colors.bgCanvas)
@@ -1256,6 +1271,7 @@ fun ListenNowScreen(
             collapseState = collapseState,
             backdrop = topBarBackdrop,
             canSampleBackdrop = { topBarBackdropEnabled },
+            onGlassVisibleChanged = { isTopBarGlassVisible = it },
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .albumZoomSourceTopChrome(homeTopChromeKey),
@@ -1282,6 +1298,7 @@ private fun ListenNowPinnedTopBar(
     collapseState: AmLargeTitleCollapseState,
     backdrop: LiquidBackdrop,
     canSampleBackdrop: () -> Boolean,
+    onGlassVisibleChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     AmPinnedGlassTopBar(
@@ -1290,6 +1307,7 @@ private fun ListenNowPinnedTopBar(
         modifier = modifier,
         backdrop = backdrop,
         canSampleBackdrop = canSampleBackdrop,
+        onGlassVisibleChanged = onGlassVisibleChanged,
         useProgressiveScrim = true,
         showCollapsedTitle = false,
     )

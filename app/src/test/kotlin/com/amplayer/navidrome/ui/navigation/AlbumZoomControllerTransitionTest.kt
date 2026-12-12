@@ -29,6 +29,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.coroutines.resume
+import kotlin.math.hypot
 
 /**
  * Deterministic frame-stepped JVM unit tests verifying:
@@ -1216,15 +1217,26 @@ class AlbumZoomControllerTransitionTest {
     }
 
     @Test
-    fun `shouldReRecordProxiedTopChrome freezes pristine snapshot unless cold resized or scrolled`() {
+    fun `shouldReRecordProxiedTopChrome freezes pristine snapshot unless cold resized scrolled or actively transitioning`() {
         val barSize = IntSize(1440, 270)
-        // Normal Open/Close without Layer 0 scroll -> stays frozen (0 white-hole glass tint snap)
+        // Settled/idle without Layer 0 scroll -> stays frozen when not transitioning
         assertFalse(
             shouldReRecordProxiedTopChrome(
                 hasRecorded = true,
                 recordedSize = barSize,
                 currentSize = barSize,
                 hasScrolledSource = false,
+                isTransitioning = false,
+            ),
+        )
+        // Active zoom transition while proxied chrome is visible -> must re-record live blur
+        assertTrue(
+            shouldReRecordProxiedTopChrome(
+                hasRecorded = true,
+                recordedSize = barSize,
+                currentSize = barSize,
+                hasScrolledSource = false,
+                isTransitioning = true,
             ),
         )
         // Cold (never recorded yet) -> must record
@@ -1254,13 +1266,14 @@ class AlbumZoomControllerTransitionTest {
                 hasScrolledSource = true,
             ),
         )
-        // Zero size guard -> never records empty layer
+        // Zero size guard -> never records empty layer even while transitioning or scrolled
         assertFalse(
             shouldReRecordProxiedTopChrome(
                 hasRecorded = false,
                 recordedSize = IntSize.Zero,
                 currentSize = IntSize(0, 270),
                 hasScrolledSource = true,
+                isTransitioning = true,
             ),
         )
 
@@ -1372,6 +1385,200 @@ class AlbumZoomControllerTransitionTest {
             clock.advanceFrames(120)
             assertFalse(controller.isActive)
             assertFalse(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `resolveBackdropPatchPlacement tracks live flying frame during CLOSING instead of pre-loading static top blur slot`() {
+        val clock = ManualFrameClock()
+        val (controller, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val album = testAlbum("alb-top-blur-live")
+            val halfBehindBlurRect = Rect(40f, 60f, 520f, 540f)
+            val anchor = AlbumZoomAnchor(
+                sourceKey = "library_all_alb-top-blur-live",
+                boundsInRoot = halfBehindBlurRect,
+                visibleBoundsInRoot = halfBehindBlurRect,
+                topChromeKey = libraryKey,
+            )
+            val fullViewportSize = Size(1080f, 2400f)
+            val topBlurBandSize = Size(1080f, 180f)
+            val heroRect = Rect(175f, 460f, 906f, 1191f)
+            controller.isHostComposed = true
+            controller.hostViewportSize = fullViewportSize
+            controller.densityPxPerDp = 3f
+            controller.defaultHeroBoundsInHost = heroRect
+
+            // Open Frame 0: frame.artworkRect starts on source slot behind top blur
+            controller.open(album, anchor)
+            controller.setHeroArtworkComposed(true)
+            controller.heroArtworkBoundsInRoot = heroRect
+            val openFrame0 = controller.resolveCurrentFrame()!!
+            val openPatch0 = resolveBackdropPatchPlacement(
+                frame = openFrame0,
+                hostOriginInRoot = Offset.Zero,
+                backdropOriginInRoot = Offset.Zero,
+                backdropSize = topBlurBandSize,
+                dissolveAlpha = controller.dissolveAlpha,
+            )
+            assertNotNull(openPatch0)
+            assertEquals(halfBehindBlurRect.top, openPatch0!!.artworkBoundsInBackdrop.top, 0.5f)
+
+            // Settle -> patch turns off
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, controller.phase)
+            assertFalse(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+
+            // Close: once p < 0.44, while flying cover is still below topBlurBandSize, top blur must NOT pre-load cover!
+            controller.dismissWithSpring()
+            var sawMidAirNoPreloadInTopBlur = false
+            var sawLiveEntryIntoTopBlur = false
+            repeat(120) {
+                clock.advanceFrame()
+                if (!controller.isActive) return@repeat
+                if (controller.shouldPatchSourceTopChromeBackdrop(libraryKey)) {
+                    val frame = controller.resolveCurrentFrame()!!
+                    val fullPatch = resolveBackdropPatchPlacement(
+                        frame = frame,
+                        hostOriginInRoot = Offset.Zero,
+                        backdropOriginInRoot = Offset.Zero,
+                        backdropSize = fullViewportSize,
+                        dissolveAlpha = controller.dissolveAlpha,
+                    )
+                    assertNotNull(fullPatch)
+                    assertEquals(frame.artworkRect.top, fullPatch!!.artworkBoundsInBackdrop.top, 0.1f)
+                    assertEquals(frame.artworkRect.left, fullPatch.artworkBoundsInBackdrop.left, 0.1f)
+
+                    val topBandPatch = resolveBackdropPatchPlacement(
+                        frame = frame,
+                        hostOriginInRoot = Offset.Zero,
+                        backdropOriginInRoot = Offset.Zero,
+                        backdropSize = topBlurBandSize,
+                        dissolveAlpha = controller.dissolveAlpha,
+                    )
+                    if (frame.artworkRect.top >= topBlurBandSize.height) {
+                        assertNull(
+                            "Cover still below top blur band must NOT pre-load inside top blur",
+                            topBandPatch,
+                        )
+                        assertTrue(frame.artworkRect.top > halfBehindBlurRect.top + 80f)
+                        sawMidAirNoPreloadInTopBlur = true
+                    } else if (frame.artworkRect.top > halfBehindBlurRect.top + 20f) {
+                        assertNotNull(
+                            "Live ascending cover entering top blur band must patch at flying rect",
+                            topBandPatch,
+                        )
+                        assertEquals(frame.artworkRect.top, topBandPatch!!.artworkBoundsInBackdrop.top, 0.1f)
+                        sawLiveEntryIntoTopBlur = true
+                    }
+                }
+            }
+            assertTrue("Expected frames with p < 0.44 while cover was still below top blur", sawMidAirNoPreloadInTopBlur)
+            assertTrue("Expected frames tracking live cover entry into top blur", sawLiveEntryIntoTopBlur)
+            clock.advanceFrames(60)
+            assertFalse(controller.isActive)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `resolveBackdropPatchPlacement tracks fling-return offsetPx tail after progress settles near zero and applies viewportClip`() {
+        val clock = ManualFrameClock()
+        val (controller, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val album = testAlbum("alb-fling-top-blur")
+            val halfBehindBlurRect = Rect(40f, -40f, 520f, 440f)
+            val clippedLeftVisible = Rect(64f, -40f, 520f, 440f)
+            val anchor = AlbumZoomAnchor(
+                sourceKey = "home_shelf_alb-fling-top-blur",
+                boundsInRoot = halfBehindBlurRect,
+                visibleBoundsInRoot = clippedLeftVisible,
+                topChromeKey = libraryKey,
+            )
+            val fullViewportSize = Size(1080f, 2400f)
+            val topBlurBandSize = Size(1080f, 260f)
+            val heroRect = Rect(175f, 330f, 906f, 1061f)
+            controller.isHostComposed = true
+            controller.hostViewportSize = fullViewportSize
+            controller.densityPxPerDp = 3f
+            controller.defaultHeroBoundsInHost = heroRect
+
+            controller.open(album, anchor)
+            controller.setHeroArtworkComposed(true)
+            controller.heroArtworkBoundsInRoot = heroRect
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, controller.phase)
+
+            assertTrue(controller.beginCoverDrag())
+            controller.updateCoverDrag(Offset(80f, 360f), 1080f, 2400f)
+            controller.endCoverDrag(Offset(80f, 360f), Offset(600f, 2200f), 3f)
+            assertEquals(JellyZoomPhase.CLOSING, controller.phase)
+
+            var sawFlingOffsetTailWithLowProgress = false
+            var sawClippedReentry = false
+            repeat(180) {
+                clock.advanceFrame()
+                if (!controller.isActive) return@repeat
+                val offDist = hypot(controller.offsetPx.x, controller.offsetPx.y)
+                if (controller.progress < 0.08f && offDist > 40f) {
+                    sawFlingOffsetTailWithLowProgress = true
+                    assertTrue(controller.isTransitioning)
+                    assertTrue(controller.shouldPatchSourceTopChromeBackdrop(libraryKey))
+                    assertTrue(
+                        shouldReRecordProxiedTopChrome(
+                            hasRecorded = true,
+                            recordedSize = IntSize(1080, 260),
+                            currentSize = IntSize(1080, 260),
+                            hasScrolledSource = false,
+                            isTransitioning = controller.isTransitioning,
+                        ),
+                    )
+                    val frame = checkNotNull(controller.resolveCurrentFrame())
+                    val centerDisplacement = hypot(
+                        frame.artworkRect.center.x - halfBehindBlurRect.center.x,
+                        frame.artworkRect.center.y - halfBehindBlurRect.center.y,
+                    )
+                    assertTrue(
+                        "Fling-return cover must stay displaced instead of snapping to resting slot (disp=$centerDisplacement, p=${controller.progress}, off=${controller.offsetPx})",
+                        centerDisplacement > 25f,
+                    )
+                    val fullPatch = resolveBackdropPatchPlacement(
+                        frame = frame,
+                        hostOriginInRoot = Offset.Zero,
+                        backdropOriginInRoot = Offset.Zero,
+                        backdropSize = fullViewportSize,
+                        dissolveAlpha = controller.dissolveAlpha,
+                    )
+                    val patch = checkNotNull(fullPatch)
+                    assertEquals(frame.artworkRect.top, patch.artworkBoundsInBackdrop.top, 0.1f)
+                    assertEquals(frame.artworkRect.left, patch.artworkBoundsInBackdrop.left, 0.1f)
+                    val expectedClip = frame.viewportClipRect
+                    val actualClip = patch.viewportClipInBackdrop
+                    if (expectedClip != null && actualClip != null) {
+                        assertEquals(expectedClip.left, actualClip.left, 0.1f)
+                        sawClippedReentry = true
+                    }
+                    if (frame.artworkRect.top >= topBlurBandSize.height) {
+                        val topPatch = resolveBackdropPatchPlacement(
+                            frame = frame,
+                            hostOriginInRoot = Offset.Zero,
+                            backdropOriginInRoot = Offset.Zero,
+                            backdropSize = topBlurBandSize,
+                            dissolveAlpha = controller.dissolveAlpha,
+                        )
+                        assertNull(topPatch)
+                    }
+                }
+            }
+            assertTrue("Expected slow FlingReturnOffsetProfile tail while progress < 0.08", sawFlingOffsetTailWithLowProgress)
+            assertTrue("Expected viewportClipRect propagation during low-progress reentry", sawClippedReentry)
+            clock.advanceFrames(120)
+            assertFalse(controller.isActive)
         } finally {
             scope.cancel()
         }

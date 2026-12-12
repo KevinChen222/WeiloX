@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import com.amplayer.navidrome.ui.settings.CustomAvatarSettingsSection
 import com.amplayer.navidrome.ui.settings.CustomFontSettingsSection
@@ -62,6 +63,9 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.computeDockSearchImeLiftPx
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.rememberScaledMochiSpring
@@ -591,6 +595,7 @@ internal fun AppShellModalOverlayHost(
     lyricsViewModel: LyricsViewModel,
     downloadsViewModel: DownloadsViewModel,
     navState: AppShellNavigationState,
+    onSettledModalOcclusionChanged: (Boolean) -> Unit = {},
 ) {
     // Remembered outside the conditional branch so closing & reopening Settings/Downloads/Servers
     // preserves exact scroll offset.
@@ -630,8 +635,25 @@ internal fun AppShellModalOverlayHost(
     var lastConfirmedFolderRemoval by remember { mutableStateOf<ConfirmedLocalFolderRemoval?>(null) }
     var nextFolderRemovalId by remember { mutableLongStateOf(0L) }
     val modalBackdrop = rememberLiquidBackdrop()
+    val modalBackdropTracker = rememberModalBackdropDemandTracker()
     val hasRenderedModal = navState.renderedModalOverlay != AppShellModalOverlay.NONE
+    val isSettledModalOccluding by remember(navState, modalProgress) {
+        derivedStateOf {
+            navState.modalOverlay != AppShellModalOverlay.NONE &&
+                navState.renderedModalOverlay != AppShellModalOverlay.NONE &&
+                !modalProgress.isRunning &&
+                modalProgress.value >= 0.999f &&
+                settingsDragProgress <= 0.001f
+        }
+    }
+    LaunchedEffect(isSettledModalOccluding) {
+        onSettledModalOcclusionChanged(isSettledModalOccluding)
+    }
+    DisposableEffect(Unit) {
+        onDispose { onSettledModalOcclusionChanged(false) }
+    }
 
+    CompositionLocalProvider(LocalModalBackdropDemandTracker provides modalBackdropTracker) {
     ServerRemovalOverlayHost(
         serverSessionViewModel = serverSessionViewModel,
         navState = navState,
@@ -667,7 +689,10 @@ internal fun AppShellModalOverlayHost(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .liquidGlassSource(modalBackdrop, enabled = confirmationVisible),
+                .liquidGlassSource(
+                    backdrop = modalBackdrop,
+                    enabled = confirmationVisible || modalBackdropTracker.isActive,
+                ),
         ) {
             Box(
                 modifier = Modifier
@@ -691,67 +716,72 @@ internal fun AppShellModalOverlayHost(
                     }
                     .then(modalDismissPointerGuard),
             ) {
-                IosParallaxNavHost(
-                    targetState = activeModalToRender,
-                    isRootSwitch = false,
-                    isForward = navState.modalNavForward,
-                    contentKey = { it.name },
-                    containerColor = Color.Transparent,
-                ) { modalScreen ->
-                    when (modalScreen) {
-                        AppShellModalOverlay.SETTINGS -> {
-                            SettingsModalHost(
-                                serverSessionViewModel = serverSessionViewModel,
-                                libraryBrowseViewModel = libraryBrowseViewModel,
-                                uiSettingsViewModel = uiSettingsViewModel,
-                                lyricsViewModel = lyricsViewModel,
-                                downloadsViewModel = downloadsViewModel,
-                                navState = navState,
-                                listState = settingsListState,
-                                confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
-                                onDismissDragProgress = { settingsDragProgress = it },
-                            )
-                        }
+                CompositionLocalProvider(LocalLiquidBackdrop provides modalBackdrop) {
+                    ProvideWeiloMochiBackdrop(modalBackdrop) {
+                        IosParallaxNavHost(
+                            targetState = activeModalToRender,
+                            isRootSwitch = false,
+                            isForward = navState.modalNavForward,
+                            contentKey = { it.name },
+                            containerColor = Color.Transparent,
+                        ) { modalScreen ->
+                            when (modalScreen) {
+                                AppShellModalOverlay.SETTINGS -> {
+                                    SettingsModalHost(
+                                        serverSessionViewModel = serverSessionViewModel,
+                                        libraryBrowseViewModel = libraryBrowseViewModel,
+                                        uiSettingsViewModel = uiSettingsViewModel,
+                                        lyricsViewModel = lyricsViewModel,
+                                        downloadsViewModel = downloadsViewModel,
+                                        navState = navState,
+                                        listState = settingsListState,
+                                        confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
+                                        onDismissDragProgress = { settingsDragProgress = it },
+                                    )
+                                }
 
-                        AppShellModalOverlay.DOWNLOADS -> {
-                            DownloadsModalHost(
-                                serverSessionViewModel = serverSessionViewModel,
-                                uiSettingsViewModel = uiSettingsViewModel,
-                                downloadsViewModel = downloadsViewModel,
-                                navState = navState,
-                                listState = downloadsListState,
-                            )
-                        }
+                                AppShellModalOverlay.DOWNLOADS -> {
+                                    DownloadsModalHost(
+                                        serverSessionViewModel = serverSessionViewModel,
+                                        uiSettingsViewModel = uiSettingsViewModel,
+                                        downloadsViewModel = downloadsViewModel,
+                                        navState = navState,
+                                        listState = downloadsListState,
+                                    )
+                                }
 
-                        AppShellModalOverlay.SERVERS -> {
-                            ServersModalHost(
-                                serverSessionViewModel = serverSessionViewModel,
-                                libraryBrowseViewModel = libraryBrowseViewModel,
-                                navState = navState,
-                                listState = serverListState,
-                                confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
-                            )
-                        }
+                                AppShellModalOverlay.SERVERS -> {
+                                    ServersModalHost(
+                                        serverSessionViewModel = serverSessionViewModel,
+                                        libraryBrowseViewModel = libraryBrowseViewModel,
+                                        navState = navState,
+                                        listState = serverListState,
+                                        confirmedLocalFolderRemoval = lastConfirmedFolderRemoval,
+                                    )
+                                }
 
-                        AppShellModalOverlay.LICENSES -> {
-                            OpenSourceLicensesScreen(
-                                onBack = {
-                                    val backTarget = if (isSignedIn) {
-                                        AppShellModalOverlay.SETTINGS
-                                    } else {
-                                        AppShellModalOverlay.NONE
-                                    }
-                                    navState.openModal(backTarget, forward = false)
-                                },
-                                listState = licensesListState,
-                            )
-                        }
+                                AppShellModalOverlay.LICENSES -> {
+                                    OpenSourceLicensesScreen(
+                                        onBack = {
+                                            val backTarget = if (isSignedIn) {
+                                                AppShellModalOverlay.SETTINGS
+                                            } else {
+                                                AppShellModalOverlay.NONE
+                                            }
+                                            navState.openModal(backTarget, forward = false)
+                                        },
+                                        listState = licensesListState,
+                                    )
+                                }
 
-                        AppShellModalOverlay.NONE -> Unit
+                                AppShellModalOverlay.NONE -> Unit
+                            }
+                        }
                     }
                 }
             }
         }
+    }
     }
 }
 

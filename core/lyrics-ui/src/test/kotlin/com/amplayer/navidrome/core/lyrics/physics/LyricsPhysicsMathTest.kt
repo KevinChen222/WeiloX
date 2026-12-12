@@ -482,4 +482,26 @@ class LyricsPhysicsMathTest {
             ),
         )
     }
+
+    @Test
+    fun cappedRenderBlurCurvePreservesProgressionWithin18PxBudget() {
+        assertEquals(0f, LyricsPhysicsMath.renderBlurRadiusDpForSignedDistance(0), 0.001f)
+        val r1 = LyricsPhysicsMath.renderBlurRadiusDpForSignedDistance(1)
+        val r2 = LyricsPhysicsMath.renderBlurRadiusDpForSignedDistance(2)
+        val r5 = LyricsPhysicsMath.renderBlurRadiusDpForSignedDistance(5)
+        assertTrue(r1 > 0f && r1 < r2 && r2 < r5)
+
+        val d5on4x = LyricsPhysicsMath.targetRenderBlurRadiusPx(
+            isSynced = true,
+            isFocused = false,
+            clearBlurImmediately = false,
+            signedDistance = 5,
+            density = 4f,
+        )
+        assertEquals(LyricsPhysicsMath.MAX_RENDER_BLUR_PX, d5on4x, 0.001f)
+
+        assertEquals(0f, LyricsPhysicsMath.quantizeRenderBlurRadiusPx(0.4f), 0.001f)
+        assertEquals(1.5f, LyricsPhysicsMath.quantizeRenderBlurRadiusPx(1.2f), 0.001f)
+        assertEquals(18f, LyricsPhysicsMath.quantizeRenderBlurRadiusPx(28f), 0.001f)
+    }
 }

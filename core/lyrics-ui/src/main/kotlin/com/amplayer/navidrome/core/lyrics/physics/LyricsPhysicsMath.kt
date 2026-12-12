@@ -55,6 +55,8 @@ object LyricsPhysicsMath {
     const val BLUR_DELTA_PX: Float = 3f
     const val BLUR_STEPS_PER_PX: Int = 2
     const val MAX_CACHED_BLUR_PX: Int = 48
+    const val MAX_RENDER_BLUR_PX: Float = 18f
+    const val RENDER_BLUR_STEP_PX: Float = 1.5f
     const val FOCUS_TRANSITION_DURATION_MS: Int = 260
     const val BLUR_SHARPEN_DURATION_MS: Int = 320
     const val BLUR_EXIT_DURATION_MS: Int = 150
@@ -387,6 +389,53 @@ object LyricsPhysicsMath {
             signedDistance = signedDistance,
             density = density,
         )
+    }
+
+    /**
+     * Compact GPU render blur curve in dp that preserves progressive depth steps while keeping the
+     * maximum Skia blur kernel within [MAX_RENDER_BLUR_PX] (`18px`) on 3x–3.5x displays.
+     */
+    fun renderBlurRadiusDpForSignedDistance(signedDistance: Int): Float = when {
+        signedDistance == 0 -> 0f
+        signedDistance > 0 -> when (signedDistance) {
+            1 -> 2.4f
+            2 -> 3.6f
+            3 -> 4.8f
+            4 -> 5.4f
+            else -> 6.0f
+        }
+        else -> when (-signedDistance) {
+            1 -> 4.0f
+            2 -> 5.2f
+            else -> 5.8f
+        }
+    }
+
+    /**
+     * Target GPU depth-blur radius in pixels capped at [MAX_RENDER_BLUR_PX] (`18px`) for 120Hz.
+     */
+    fun targetRenderBlurRadiusPx(
+        isSynced: Boolean,
+        isFocused: Boolean,
+        clearBlurImmediately: Boolean,
+        signedDistance: Int,
+        density: Float,
+    ): Float {
+        if (!isSynced || isFocused || clearBlurImmediately || signedDistance == 0) return 0f
+        return (renderBlurRadiusDpForSignedDistance(signedDistance) * density.coerceAtLeast(0f))
+            .coerceAtMost(MAX_RENDER_BLUR_PX)
+    }
+
+    /**
+     * Quantizes a GPU blur radius onto `1.5px` steps (`[0, 1.5, 3.0, ..., 18.0]`) so blurred rows
+     * share at most 12 pre-cached `BlurEffect` instances while transitioning smoothly.
+     */
+    fun quantizeRenderBlurRadiusPx(radiusPx: Float): Float {
+        if (!radiusPx.isFinite() || radiusPx <= 0f) return 0f
+        val capped = radiusPx.coerceAtMost(MAX_RENDER_BLUR_PX)
+        val step = (capped / RENDER_BLUR_STEP_PX).roundToInt()
+        if (step <= 0) return 0f
+        return (step * RENDER_BLUR_STEP_PX).coerceAtMost(MAX_RENDER_BLUR_PX)
     }
 
     /**

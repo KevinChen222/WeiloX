@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.navigation
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -242,22 +243,102 @@ internal const val SOURCE_TOP_CHROME_SCROLL_DRIFT_THRESHOLD_PX: Float = 2f
 
 /**
  * Pure decision helper controlling when a proxied source top-chrome [GraphicsLayer] should
- * re-record vs stay frozen on its pristine pre-tap artwork-refracted snapshot:
- * - While proxied with no Layer-0 scroll (`hasScrolledSource == false`) and matching size,
- *   returns `false` so `hiddenSourceKey` blanking the tapped card never turns glass buttons white.
- * - Returns `true` if no snapshot exists yet, viewport size changed, or the user actively scrolled
- *   Layer 0 underneath (`> 2px` anchor drift) during interruptible `CLOSING`.
+ * re-record vs stay frozen:
+ * - Returns `false` if no valid viewport size is measured yet.
+ * - Returns `true` if no snapshot exists yet or viewport size changed.
+ * - Returns `true` when actively transitioning (`OPENING`/`CLOSING` while `proxyAlpha > 0.001f`)
+ *   so `AmTopProgressiveScrim` reflects the moving flying cover instead of pre-loading/freezing
+ *   the resting cover blur, or when the user actively scrolls Layer 0 underneath.
  */
 internal fun shouldReRecordProxiedTopChrome(
     hasRecorded: Boolean,
     recordedSize: IntSize,
     currentSize: IntSize,
     hasScrolledSource: Boolean,
+    isTransitioning: Boolean = false,
 ): Boolean {
     if (currentSize.width <= 0 || currentSize.height <= 0) return false
     if (!hasRecorded) return true
     if (recordedSize != currentSize) return true
-    return hasScrolledSource
+    return hasScrolledSource || isTransitioning
+}
+
+/**
+ * Computed backdrop-space geometry & opacity for patching the live flying album artwork inside
+ * a source screen's offscreen top-bar `LiquidBackdrop` recording pass.
+ */
+@Immutable
+internal data class BackdropPatchPlacement(
+    val artworkBoundsInBackdrop: Rect,
+    val cornerDp: Float,
+    val alpha: Float,
+    val viewportClipInBackdrop: Rect?,
+)
+
+/**
+ * Converts the active zoom [frame]'s live flying `artworkRect` (and optional `viewportClipRect`)
+ * from [AlbumZoomTransitionHost]-local coordinates into the source `LiquidBackdrop`'s draw-scope
+ * coordinates, returning `null` if hidden or completely outside [backdropSize] / viewport clip.
+ */
+internal fun resolveBackdropPatchPlacement(
+    frame: JellyZoomFrame,
+    hostOriginInRoot: Offset,
+    backdropOriginInRoot: Offset,
+    backdropSize: Size,
+    dissolveAlpha: Float,
+): BackdropPatchPlacement? {
+    if (!frame.isSharedArtworkVisible) return null
+    val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 1f
+    val safeSharedAlpha = if (frame.sharedArtworkAlpha.isFinite()) {
+        frame.sharedArtworkAlpha.coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+    val effectiveAlpha = (safeSharedAlpha * safeDissolve).coerceIn(0f, 1f)
+    if (effectiveAlpha <= 0.001f) return null
+
+    val hostToBackdropDx = hostOriginInRoot.x - backdropOriginInRoot.x
+    val hostToBackdropDy = hostOriginInRoot.y - backdropOriginInRoot.y
+    val artwork = frame.artworkRect
+    val left = artwork.left + hostToBackdropDx
+    val top = artwork.top + hostToBackdropDy
+    val right = artwork.right + hostToBackdropDx
+    val bottom = artwork.bottom + hostToBackdropDy
+    val width = right - left
+    val height = bottom - top
+    if (!width.isFinite() || !height.isFinite() || width <= 0.5f || height <= 0.5f) return null
+    if (!backdropSize.width.isFinite() || !backdropSize.height.isFinite()) return null
+    if (bottom <= 0f || top >= backdropSize.height || right <= 0f || left >= backdropSize.width) {
+        return null
+    }
+
+    val clipInBackdrop = frame.viewportClipRect?.let { clip ->
+        val clipLeft = clip.left + hostToBackdropDx
+        val clipTop = clip.top + hostToBackdropDy
+        val clipRight = clip.right + hostToBackdropDx
+        val clipBottom = clip.bottom + hostToBackdropDy
+        if (
+            !clipLeft.isFinite() || !clipTop.isFinite() ||
+            !clipRight.isFinite() || !clipBottom.isFinite() ||
+            clipRight <= clipLeft + 0.5f ||
+            clipBottom <= clipTop + 0.5f ||
+            bottom <= clipTop ||
+            top >= clipBottom ||
+            right <= clipLeft ||
+            left >= clipRight
+        ) {
+            return null
+        }
+        Rect(left = clipLeft, top = clipTop, right = clipRight, bottom = clipBottom)
+    }
+
+    val cornerDp = if (frame.artworkCornerDp.isFinite()) frame.artworkCornerDp.coerceAtLeast(0f) else 0f
+    return BackdropPatchPlacement(
+        artworkBoundsInBackdrop = Rect(left = left, top = top, right = right, bottom = bottom),
+        cornerDp = cornerDp,
+        alpha = effectiveAlpha,
+        viewportClipInBackdrop = clipInBackdrop,
+    )
 }
 
 /**

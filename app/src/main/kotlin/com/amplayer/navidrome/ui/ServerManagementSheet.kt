@@ -28,8 +28,10 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -60,7 +62,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuSurfaceTokens
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
@@ -70,6 +74,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
@@ -425,6 +430,7 @@ fun ServerManagementScreen(
     val colors = AmTheme.colors
     val backdrop = rememberLiquidBackdrop()
     val overviewTopBarBackdrop = rememberLiquidBackdrop()
+    val serverBackdropTracker = rememberModalBackdropDemandTracker()
     val addSourceController = rememberMochiAnchoredMenuController()
     val routePickerController = rememberMochiAnchoredMenuController()
     var addSourceAnchorBounds by remember { mutableStateOf<Rect?>(null) }
@@ -434,7 +440,11 @@ fun ServerManagementScreen(
         showAddSourceMenu ||
         addSourceController.isOverlayMounted ||
         routePickerServer != null ||
-        routePickerController.isOverlayMounted
+        routePickerController.isOverlayMounted ||
+        showPluginUrlDialog ||
+        pluginImportState.pendingPreview != null ||
+        quickAuthPlugin != null ||
+        serverBackdropTracker.isActive
     val isCollapsingAnchoredMenu = deleting == null &&
         resetting == null &&
         !showAddSourceMenu &&
@@ -474,7 +484,12 @@ fun ServerManagementScreen(
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val overviewTopClearance = computeSettingsSubPageTopClearance(statusBarTop)
 
-    ServerConfirmationHost(
+    CompositionLocalProvider(
+        LocalLiquidBackdrop provides backdrop,
+        LocalModalBackdropDemandTracker provides serverBackdropTracker,
+    ) {
+        ProvideWeiloMochiBackdrop(backdrop) {
+            ServerConfirmationHost(
         modifier = modifier.fillMaxSize(),
         confirmation = when {
             deleting != null -> ServerConfirmation.deleteLibrary(deleting.name)
@@ -682,6 +697,15 @@ fun ServerManagementScreen(
 
                         ServerManagementSubPage.Overview -> {
                             val isNavTransitioning = LocalIsNavTransitioning.current
+                            val isOverviewScrolled by remember(listState) {
+                                derivedStateOf {
+                                    listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+                                }
+                            }
+                            val overviewTopBarBackdropEnabled = isOverviewScrolled ||
+                                isNavTransitioning ||
+                                confirmationVisible ||
+                                hasOverlay
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
@@ -693,7 +717,7 @@ fun ServerManagementScreen(
                                         .fillMaxSize()
                                         .liquidGlassSource(
                                             backdrop = overviewTopBarBackdrop,
-                                            enabled = true,
+                                            enabled = overviewTopBarBackdropEnabled,
                                             freezeRecording = { isNavTransitioning || confirmationVisible || hasOverlay },
                                         )
                                         .testTag("server_management_list"),
@@ -945,7 +969,12 @@ fun ServerManagementScreen(
                                     backTestTag = "server_back_button",
                                     backEnabled = !formState.isSubmitting,
                                     topBarBackdrop = overviewTopBarBackdrop,
-                                    canSampleBackdrop = { !isNavTransitioning && !confirmationVisible && !hasOverlay },
+                                    canSampleBackdrop = {
+                                        !isNavTransitioning &&
+                                            !confirmationVisible &&
+                                            !hasOverlay &&
+                                            isOverviewScrolled
+                                    },
                                     trailingAction = {
                                         var latestAddBounds by remember { mutableStateOf<Rect?>(null) }
                                         LiquidGlassCircleButton(
@@ -961,7 +990,12 @@ fun ServerManagementScreen(
                                             style = if (colors.isDark) LiquidGlassStyle.ON_ARTWORK else LiquidGlassStyle.CLEAR,
                                             backdrop = overviewTopBarBackdrop,
                                             allowVerticalScrollYield = false,
-                                            canSampleBackdrop = { !isNavTransitioning && !confirmationVisible && !hasOverlay },
+                                            canSampleBackdrop = {
+                                                !isNavTransitioning &&
+                                                    !confirmationVisible &&
+                                                    !hasOverlay &&
+                                                    isOverviewScrolled
+                                            },
                                             modifier = Modifier
                                                 .align(Alignment.CenterEnd)
                                                 .testTag("add_source_button")
@@ -1092,6 +1126,8 @@ fun ServerManagementScreen(
                 },
                 onDismiss = { routePickerServerId = null },
             )
+        }
+    }
         }
     }
 }
@@ -1699,7 +1735,6 @@ internal data class ServerConfirmation(
 }
 
 @Composable
-@Suppress("UNUSED_PARAMETER")
 internal fun ServerConfirmationHost(
     confirmation: ServerConfirmation?,
     onDismiss: () -> Unit,
@@ -1719,13 +1754,17 @@ internal fun ServerConfirmationHost(
             content(visible)
         }
         if (activeConfirmation != null) {
-            ServerDestructiveDialog(
-                confirmation = activeConfirmation,
-                visible = visible,
-                isSubmitting = isSubmitting,
-                onDismiss = onDismiss,
-                onConfirm = onConfirm,
-            )
+            ProvideWeiloMochiBackdrop(backdrop) {
+                CompositionLocalProvider(LocalLiquidBackdrop provides backdrop) {
+                    ServerDestructiveDialog(
+                        confirmation = activeConfirmation,
+                        visible = visible,
+                        isSubmitting = isSubmitting,
+                        onDismiss = onDismiss,
+                        onConfirm = onConfirm,
+                    )
+                }
+            }
         }
     }
 }

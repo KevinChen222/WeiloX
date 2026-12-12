@@ -2,6 +2,9 @@ package com.amplayer.navidrome.core.lyrics.ui
 
 import android.os.SystemClock
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.EaseInOut
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
@@ -43,6 +46,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -51,21 +55,28 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.isSpecified
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmCustomFontFamily
 import com.amplayer.navidrome.core.lyrics.physics.LyricsOptimisticSeekGuard
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
 import com.amplayer.navidrome.core.lyrics.physics.LyricsSmoothPlaybackClock
 import com.amplayer.navidrome.core.lyrics.physics.LyricsSweepMath
 import com.amplayer.navidrome.core.lyrics.physics.rememberLyricsDepthBlurPool
+import com.amplayer.navidrome.core.model.LyricLine
+import com.amplayer.navidrome.core.model.VoiceAgent
 import com.amplayer.navidrome.core.model.LyricsTrack
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.coroutineScope
@@ -74,18 +85,18 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 /**
  * Live Lyrics viewport.
  *
- * - Per-line independent spring vertical placement inside a [LookaheadScope] (`stiffness = 165f`,
- *   `dampingRatio = 0.90f`) with exact `+50ms` per-row top-to-bottom staggered wave delay on
- *   forward auto-advance (capped at 8 rows; cancelled immediately on drag or snap jump).
- * - Density-scaled depth-of-field blur (`0.5px` quantized cache up to `48px` / 96 lazy slots) and
- *   calibrated `BlendMode.Plus` alpha ladder with asymmetric sharpen (`320ms`) / exit (`150ms`)
- *   timing, clearing immediately to `0dp` blur and `0.42f` alpha during manual browsing.
- * - Multi-stop `DstIn` top (`~68dp`) and bottom (`~72dp` controls visible -> `~132dp` fullscreen
- *   focus mode) viewport dissolve without shifting the active lyric vertical anchor.
+ * - Pure-Kotlin GPU `translationY` staggered wave spring (`stiffness = 165f..235f`,
+ *   `dampingRatio = 0.90f`, `+50ms` top-to-bottom delay capped at 8 rows = `400ms`) driven by a
+ *   single `withFrameNanos` choreographer loop without `LookaheadScope` relayouts.
+ * - Density-scaled depth-of-field blur (capped at `18px` across `1.5px` quantized `TileMode.Clamp`
+ *   slots) and calibrated `BlendMode.Plus` alpha ladder, clearing immediately on manual browsing.
+ * - Pre-allocated `DstIn` edge fade gradients for top (`~68dp`) and bottom (`~72dp..~132dp`)
+ *   dissolve without per-frame gradient allocations.
  */
 @Composable
 fun AppleMusicLyricsView(
@@ -135,9 +146,13 @@ fun AppleMusicLyricsView(
     val latestIsActive by rememberUpdatedState(isLyricsVisiblyActive)
     val latestShowFloatingActionButtons by rememberUpdatedState(showFloatingActionButtons)
     val latestFloatingControlsAlphaProvider by rememberUpdatedState(floatingControlsAlphaProvider)
+    val latestOnSeekTo by rememberUpdatedState(onSeekTo)
+    val latestOnOpenShareSheet by rememberUpdatedState(onOpenShareSheet)
     val floatingButtonsVisibility = remember(track) {
         LyricsFloatingActionMath.resolveButtonsVisibility(track)
     }
+    val sharedTextMeasurer = rememberTextMeasurer(cacheSize = 256)
+    val sharedSweepShaderCache = remember { KaraokeSweepShaderCache() }
     val latestFloatingButtonsVisibility by rememberUpdatedState(floatingButtonsVisibility)
 
     var viewportBoxCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
@@ -164,8 +179,11 @@ fun AppleMusicLyricsView(
         }
     }
 
-    DisposableEffect(blurPool) {
-        onDispose { blurPool.clear() }
+    DisposableEffect(blurPool, sharedSweepShaderCache) {
+        onDispose {
+            blurPool.clear()
+            sharedSweepShaderCache.clear()
+        }
     }
 
     Box(
@@ -236,15 +254,20 @@ fun AppleMusicLyricsView(
             LazyListState(firstVisibleItemIndex = initialFocus.firstIndex.coerceAtLeast(0))
         }
         val manualScroll = remember(trackKey) { LyricManualScrollState() }
+        val waveChain = remember(trackKey) { LyricsWaveSpringChain() }
+        val layoutCache = remember(trackKey) { LyricsLineLayoutCache(maxEntries = 192) }
         val lyricAlpha = remember(trackKey) { Animatable(1f) }
-        var placementGeneration by remember(trackKey) { mutableIntStateOf(0) }
 
         var focusState by remember(trackKey) { mutableStateOf(initialFocus) }
         var scrollAnchorIndex by remember(trackKey) { mutableIntStateOf(initialFocus.firstIndex) }
         val redrawSignalState = remember(trackKey) { mutableLongStateOf(0L) }
         val redrawSignalProvider = remember(redrawSignalState) { { redrawSignalState.longValue } }
-        var previousScrollAnchorIndex by remember(trackKey) { mutableIntStateOf(initialFocus.firstIndex) }
-        var isForwardWaveCascade by remember(trackKey) { mutableStateOf(false) }
+        val lastAutoScrolledAnchorRef = remember(trackKey) { intArrayOf(initialFocus.firstIndex) }
+        val suppressWaveOnNextScrollRef = remember(trackKey) { booleanArrayOf(false) }
+
+        DisposableEffect(layoutCache) {
+            onDispose { layoutCache.clear() }
+        }
 
         LaunchedEffect(trackKey, userOffsetMs) {
             smoothClock.reset()
@@ -255,24 +278,35 @@ fun AppleMusicLyricsView(
             latestOnActiveLineIndexChanged?.invoke(focusState.firstIndex)
         }
 
-        LaunchedEffect(trackKey, scrollAnchorIndex) {
-            val nextIndex = scrollAnchorIndex
-            val prevIndex = previousScrollAnchorIndex
-            previousScrollAnchorIndex = nextIndex
-            val isUserManuallyScrolling = manualScroll.isBrowsing || manualScroll.isDragging
-            isForwardWaveCascade = track.isSynced &&
-                latestIsActive &&
-                !isUserManuallyScrolling &&
-                !animationsDisabled &&
-                prevIndex >= 0 &&
-                nextIndex > prevIndex &&
-                (nextIndex - prevIndex) <= 2
+        // Drive all staggered row wave offsets on a single Choreographer frame loop; idles at 0%
+        // CPU/GPU as soon as all tracked rows settle.
+        LaunchedEffect(waveChain, animationsDisabled, isStarted, isLyricsVisiblyActive) {
+            if (animationsDisabled || !isStarted || !isLyricsVisiblyActive) {
+                waveChain.reset()
+                return@LaunchedEffect
+            }
+            snapshotFlow { waveChain.isActive }.collect { active ->
+                if (!active) return@collect
+                var prevNanos = 0L
+                while (waveChain.isActive) {
+                    withFrameNanos { frameNanos ->
+                        val dt = if (prevNanos == 0L) {
+                            1f / 120f
+                        } else {
+                            (frameNanos - prevNanos) / 1_000_000_000f
+                        }
+                        prevNanos = frameNanos
+                        waveChain.advance(dt)
+                    }
+                }
+            }
         }
 
         // Track drag interactions and coordinate the 5000ms grace timer + fling settle.
-        LaunchedEffect(listState, manualScroll, isActive, isStarted) {
+        LaunchedEffect(listState, manualScroll, waveChain, isActive, isStarted) {
             if (!isActive || !isStarted) {
                 manualScroll.onHidden()
+                waveChain.reset()
                 return@LaunchedEffect
             }
             try {
@@ -282,6 +316,7 @@ fun AppleMusicLyricsView(
                             when (interaction) {
                                 is DragInteraction.Start -> {
                                     optimisticSeek.cancel()
+                                    waveChain.reset()
                                     manualScroll.onDragStarted()
                                 }
                                 is DragInteraction.Stop,
@@ -345,18 +380,71 @@ fun AppleMusicLyricsView(
             }
         }
 
-        val nestedScrollConnection = remember(manualScroll) {
+        val nestedScrollConnection = remember(manualScroll, waveChain) {
             object : NestedScrollConnection {
                 override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                     if (source == NestedScrollSource.UserInput) {
                         val deltaY = available.y
                         if (deltaY != 0f && latestIsActive) {
+                            waveChain.reset()
                             manualScroll.onUserScroll()
                         }
                         latestOnUserVerticalPreScroll?.invoke(deltaY)
                     }
                     return Offset.Zero
                 }
+            }
+        }
+
+        val targetBrowsingInactiveAlpha = when {
+            !track.isSynced -> LyricsPhysicsMath.ACTIVE_LINE_LUMINANCE
+            manualScroll.isBrowsing -> LyricsPhysicsMath.BROWSING_INACTIVE_LINE_LUMINANCE
+            else -> LyricsPhysicsMath.KARAOKE_INACTIVE_ALPHA
+        }
+        val browsingInactiveAlphaState = animateFloatAsState(
+            targetValue = targetBrowsingInactiveAlpha,
+            animationSpec = if (animationsDisabled) {
+                snap()
+            } else {
+                tween(
+                    durationMillis = LyricsPhysicsMath.BLUR_EXIT_DURATION_MS,
+                    easing = EaseInOut,
+                )
+            },
+            label = "lyricsBrowsingInactiveAlpha",
+        )
+        val browsingInactiveAlphaProvider = remember(browsingInactiveAlphaState) {
+            { browsingInactiveAlphaState.value }
+        }
+
+        val stableOnLineClick = remember(
+            trackKey,
+            track.lines,
+            manualScroll,
+            optimisticSeek,
+            smoothClock,
+            redrawSignalState,
+        ) {
+            { clicked: LyricLine ->
+                manualScroll.onLineSelected()
+                suppressWaveOnNextScrollRef[0] = true
+                val now = SystemClock.uptimeMillis()
+                optimisticSeek.beginPreview(clicked.startTimeMs, now)
+                smoothClock.rebase(clicked.startTimeMs, now)
+                val nextFocus = LyricsPhysicsMath.resolveFocusState(
+                    lines = track.lines,
+                    positionMs = clicked.startTimeMs,
+                    offsetMs = 0L,
+                )
+                focusState = nextFocus
+                scrollAnchorIndex = nextFocus.firstIndex
+                latestOnSeekTo(clicked.startTimeMs)
+                redrawSignalState.longValue += 1L
+            }
+        }
+        val stableOnLineLongClick = remember(trackKey) {
+            { lineIdx: Int, _: LyricLine ->
+                latestOnOpenShareSheet(lineIdx)
             }
         }
 
@@ -367,15 +455,158 @@ fun AppleMusicLyricsView(
                 .nestedScroll(nestedScrollConnection),
         ) {
             val viewportMaxHeight = maxHeight
-            val keepAliveZone = if (animationsDisabled) 0.dp else viewportMaxHeight.coerceAtMost(720.dp)
+            val viewportWidthPx = if (constraints.hasBoundedWidth) {
+                constraints.maxWidth
+            } else {
+                with(density) { maxWidth.roundToPx() }
+            }
+            val keepAliveZone = if (animationsDisabled) 0.dp else viewportMaxHeight.coerceAtMost(112.dp)
             val keepAliveZonePx = with(density) { keepAliveZone.roundToPx() }
             val lyricTopOffsetPx = with(density) { lyricTopOffset.roundToPx() }
 
+            // Pre-warm TextMeasurer + PreparedKaraokeLine layout cache in small idle batches (2 lines
+            // per frame) while not scrolling so approaching rows incur zero shaping cost.
+            val currentLyricsFontFamily = LocalAmCustomFontFamily.current ?: FontFamily.Default
+            LaunchedEffect(
+                trackKey,
+                track.lines,
+                viewportWidthPx,
+                isExpandedLayout,
+                currentLyricsFontFamily,
+                isLyricsVisiblyActive,
+                sharedTextMeasurer,
+                layoutCache,
+            ) {
+                if (viewportWidthPx <= 0 || track.lines.isEmpty() || !isLyricsVisiblyActive) return@LaunchedEffect
+                val mainFontSize = if (isExpandedLayout) 34.sp else 29.sp
+                val bgFontSize = (mainFontSize.value * LyricsPhysicsMath.BG_VOCAL_FONT_SCALE).sp
+                val mainStyleStart = createMainLyricsTextStyle(currentLyricsFontFamily, mainFontSize, TextAlign.Start)
+                val mainStyleEnd = createMainLyricsTextStyle(currentLyricsFontFamily, mainFontSize, TextAlign.End)
+                val bgStyleStart = createBgLyricsTextStyle(currentLyricsFontFamily, bgFontSize, TextAlign.Start)
+                val bgStyleEnd = createBgLyricsTextStyle(currentLyricsFontFamily, bgFontSize, TextAlign.End)
+                val sidePadPx = with(density) {
+                    LyricsPhysicsMath.LYRICS_ROW_HORIZONTAL_PADDING_DP.dp.roundToPx()
+                }
+                val innerWidthPx = (viewportWidthPx - sidePadPx * 2).coerceAtLeast(1)
+                val maxLiftDp = LyricsPhysicsMath.SYLLABLE_LIFT_DP +
+                    abs(LyricsPhysicsMath.LONG_SYLLABLE_MAX_FLOAT_DP)
+                val topHeadroomPx = with(density) { (maxLiftDp + 2f).dp.toPx() }
+                val maxLiftPx = with(density) { maxLiftDp.dp.toPx() }
+                val glowOutsetPx = with(density) {
+                    (LyricsPhysicsMath.LONG_SYLLABLE_GLOW_BLUR_DP * 1.6f).dp.toPx()
+                }
+                val autospaceGapPx = with(density) {
+                    if (mainFontSize.isSpecified) (mainFontSize * CJK_LATIN_AUTOSPACE_EM).toPx() else 0f
+                }
+                val bgMaxLiftDp = maxLiftDp * LyricsPhysicsMath.BG_VOCAL_LIFT_SCALE
+                val bgHeadroomPx = with(density) { (bgMaxLiftDp + 2f).dp.toPx() }
+                val bgMaxLiftPx = with(density) { bgMaxLiftDp.dp.toPx() }
+                val bgAutospaceGapPx = with(density) {
+                    if (bgFontSize.isSpecified) (bgFontSize * CJK_LATIN_AUTOSPACE_EM).toPx() else 0f
+                }
+
+                // Wait for initial render pass to settle before warming remaining lines.
+                withFrameNanos { }
+
+                val total = track.lines.size
+                val anchor = scrollAnchorIndex.coerceIn(0, total - 1)
+                val visited = BooleanArray(total)
+                val orderedIndices = IntArray(total)
+                var writePos = 0
+                orderedIndices[writePos++] = anchor
+                visited[anchor] = true
+                var offset = 1
+                while (writePos < total) {
+                    val fwd = anchor + offset
+                    if (fwd < total && !visited[fwd]) {
+                        visited[fwd] = true
+                        orderedIndices[writePos++] = fwd
+                    }
+                    val bwd = anchor - offset
+                    if (bwd >= 0 && !visited[bwd]) {
+                        visited[bwd] = true
+                        orderedIndices[writePos++] = bwd
+                    }
+                    offset += 1
+                }
+
+                var warmedInBatch = 0
+                for (i in 0 until total) {
+                    if (listState.isScrollInProgress || waveChain.isActive) {
+                        snapshotFlow { !listState.isScrollInProgress && !waveChain.isActive }
+                            .first { it }
+                    }
+                    val line = track.lines[orderedIndices[i]]
+                    if (line.isInterlude || line.text.isEmpty()) continue
+                    val isSecondary = line.voiceAgent == VoiceAgent.SECONDARY
+                    val isRtl = containsRtlCharacters(line.text) ||
+                        line.words.any { containsRtlCharacters(it.text) }
+                    val isRightAligned = if (isSecondary) !isRtl else isRtl
+                    val mainStyle = if (isRightAligned) mainStyleEnd else mainStyleStart
+                    val bgStyle = if (isRightAligned) bgStyleEnd else bgStyleStart
+                    val widthPx = (innerWidthPx * if (isSecondary) 0.86f else 0.92f)
+                        .roundToInt()
+                        .coerceAtLeast(1)
+
+                    if (line.isWordSynced) {
+                        layoutCache.getOrMeasureKaraoke(
+                            line = line,
+                            textMeasurer = sharedTextMeasurer,
+                            textStyle = mainStyle,
+                            maxWidthPx = widthPx,
+                            isRightAligned = isRightAligned,
+                            topHeadroomPx = topHeadroomPx,
+                            maxLiftPx = maxLiftPx,
+                            glowOutsetPx = glowOutsetPx,
+                            autospaceGapPx = autospaceGapPx,
+                        )
+                    } else {
+                        val styled = layoutCache.getOrBuildAutospacedText(line.text, mainFontSize)
+                        layoutCache.getOrMeasurePlain(
+                            text = line.text,
+                            autospacedText = styled,
+                            textMeasurer = sharedTextMeasurer,
+                            textStyle = mainStyle,
+                            maxWidthPx = widthPx,
+                        )
+                    }
+                    for (bgLine in line.backgroundLines) {
+                        if (bgLine.text.isEmpty()) continue
+                        if (bgLine.isWordSynced) {
+                            layoutCache.getOrMeasureKaraoke(
+                                line = bgLine,
+                                textMeasurer = sharedTextMeasurer,
+                                textStyle = bgStyle,
+                                maxWidthPx = widthPx,
+                                isRightAligned = isRightAligned,
+                                topHeadroomPx = bgHeadroomPx,
+                                maxLiftPx = bgMaxLiftPx,
+                                glowOutsetPx = glowOutsetPx,
+                                autospaceGapPx = bgAutospaceGapPx,
+                            )
+                        } else {
+                            val styledBg = layoutCache.getOrBuildAutospacedText(bgLine.text, bgFontSize)
+                            layoutCache.getOrMeasurePlain(
+                                text = bgLine.text,
+                                autospacedText = styledBg,
+                                textMeasurer = sharedTextMeasurer,
+                                textStyle = bgStyle,
+                                maxWidthPx = widthPx,
+                            )
+                        }
+                    }
+
+                    warmedInBatch += 1
+                    if (warmedInBatch >= 2) {
+                        warmedInBatch = 0
+                        withFrameNanos { }
+                    }
+                }
+            }
+
             // Auto-scroll to the active scroll anchor (which may lead vocal start slightly during
-            // active playback) using scrollBy (so Lookahead springPlacement animates each line
-            // independently) or a quick fade-snap for long jumps.
-            // Gated on isLyricsVisiblyActive so outgoing/collapsed/backgrounded panels never run
-            // programmatic fade+scroll or prematurely clear returnToPlaybackPending.
+            // active playback) via atomic scrollBy + GPU wave spring counter-offset, or quick
+            // cross-fade snap for long jumps.
             LaunchedEffect(
                 isLyricsVisiblyActive,
                 scrollAnchorIndex,
@@ -409,6 +640,11 @@ fun AppleMusicLyricsView(
                 ) {
                     return@LaunchedEffect
                 }
+
+                val prevAnchorIndex = lastAutoScrolledAnchorRef[0]
+                val waveSuppressed = suppressWaveOnNextScrollRef[0]
+                suppressWaveOnNextScrollRef[0] = false
+                lastAutoScrolledAnchorRef[0] = targetIndex
 
                 val layout = listState.layoutInfo
                 val visibleStart = layout.viewportStartOffset + keepAliveZonePx
@@ -446,7 +682,7 @@ fun AppleMusicLyricsView(
                     }
                     if (shouldSnap) {
                         listState.scrollToItem(index = targetIndex, scrollOffset = 0)
-                        placementGeneration += 1
+                        waveChain.reset()
                     } else {
                         val currentLayout = listState.layoutInfo
                         val targetItem = currentLayout.visibleItemsInfo.firstOrNull { it.index == targetIndex }
@@ -454,11 +690,33 @@ fun AppleMusicLyricsView(
                             val anchor = currentLayout.viewportStartOffset + lyricTopOffsetPx + keepAliveZonePx
                             val delta = (targetItem.offset - anchor).toFloat()
                             if (abs(delta) > 0.5f) {
-                                listState.scrollBy(delta)
+                                val consumedDelta = listState.scrollBy(delta)
+                                val currentFocus = focusState
+                                val focusStart = currentFocus.allIndices.firstOrNull() ?: targetIndex
+                                val focusEnd = currentFocus.allIndices.lastOrNull() ?: targetIndex
+                                val isAutoAdvance = track.isSynced &&
+                                    latestIsActive &&
+                                    !waveSuppressed &&
+                                    !manualScroll.isBrowsing &&
+                                    !animationsDisabled &&
+                                    prevAnchorIndex >= 0 &&
+                                    targetIndex > prevAnchorIndex &&
+                                    (targetIndex - prevAnchorIndex) <= 2
+                                val adaptiveStiffness = LyricsPhysicsMath.adaptiveSpringStiffness(
+                                    LyricsPhysicsMath.lineIntervalBefore(track.lines, targetIndex),
+                                )
+                                waveChain.onScrollShift(
+                                    deltaPx = consumedDelta,
+                                    focusStartIndex = focusStart,
+                                    focusEndIndex = focusEnd,
+                                    isAutoAdvance = isAutoAdvance,
+                                    stiffness = adaptiveStiffness,
+                                    animationsDisabled = animationsDisabled,
+                                )
                             }
                         } else {
                             listState.scrollToItem(index = targetIndex, scrollOffset = 0)
-                            placementGeneration += 1
+                            waveChain.reset()
                         }
                     }
                     true
@@ -528,6 +786,7 @@ fun AppleMusicLyricsView(
                 Modifier
             }
 
+            val hasEdgeFadeConfigured = topFadeHeight > 0.5.dp || bottomFadeHeight > 0.5.dp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -537,257 +796,213 @@ fun AppleMusicLyricsView(
                     }
                     .then(lowerHalfTapModifier),
             ) {
-                LookaheadScope {
-                    val isSnapMode = animationsDisabled ||
-                        manualScroll.isDragging ||
-                        (manualScroll.isBrowsing && listState.isScrollInProgress)
-                    val adaptiveStiffness = remember(track, scrollAnchorIndex) {
-                        if (!track.isSynced) {
-                            LyricsPhysicsMath.SPRING_PLACEMENT_BASE_STIFFNESS
-                        } else {
-                            LyricsPhysicsMath.adaptiveSpringStiffness(
-                                LyricsPhysicsMath.lineIntervalBefore(track.lines, scrollAnchorIndex),
-                            )
-                        }
-                    }
-
-                    LazyColumn(
-                        state = listState,
-                        contentPadding = PaddingValues(
-                            start = 0.dp,
-                            end = 0.dp,
-                            top = lyricTopOffset + keepAliveZone,
-                            bottom = keepAliveZone,
-                        ),
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .graphicsLayer {
-                                compositingStrategy = CompositingStrategy.Offscreen
-                                blendMode = BlendMode.Plus
-                                alpha = lyricAlpha.value
+                val isBrowsingNow = manualScroll.isBrowsing
+                val isManualScrollingNow = isBrowsingNow && listState.isScrollInProgress
+                LazyColumn(
+                    state = listState,
+                    contentPadding = PaddingValues(
+                        start = 0.dp,
+                        end = 0.dp,
+                        top = lyricTopOffset + keepAliveZone,
+                        bottom = keepAliveZone,
+                    ),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val currentAlpha = lyricAlpha.value
+                            compositingStrategy = if (hasEdgeFadeConfigured || currentAlpha < 0.999f) {
+                                CompositingStrategy.Offscreen
+                            } else {
+                                CompositingStrategy.Auto
                             }
-                            .drawWithCache {
-                                val topFadePx = topFadeHeight.toPx().coerceIn(0f, size.height * 0.45f)
-                                val baseBottomFadePx = bottomFadeHeight.toPx()
-                                val controlsVisibleFadePx =
-                                    LyricsPhysicsMath.BOTTOM_EDGE_FADE_CONTROLS_VISIBLE_DP.dp.toPx()
-                                val fullscreenFadePx = maxOf(
-                                    baseBottomFadePx,
-                                    LyricsPhysicsMath.BOTTOM_EDGE_FADE_FULLSCREEN_DP.dp.toPx(),
-                                )
-                                val topFadeBrush = if (topFadePx > 0.5f) {
-                                    Brush.verticalGradient(
-                                        0.00f to Color.Transparent,
-                                        0.30f to Color.Black.copy(alpha = 0.22f),
-                                        0.65f to Color.Black.copy(alpha = 0.72f),
-                                        1.00f to Color.Black,
-                                        startY = 0f,
-                                        endY = topFadePx,
-                                    )
-                                } else {
-                                    null
-                                }
-                                var cachedBottomFadePx = -1f
-                                var cachedBottomFadeStartY = 0f
-                                var cachedBottomFadeBrush: Brush? = null
-                                var cachedControlsStops = Offset.Unspecified
-                                var cachedControlsBrush: Brush? = null
-                                onDrawWithContent {
-                                    if (size.width <= 0f || size.height <= 0f) return@onDrawWithContent
-                                    clipRect {
-                                        this@onDrawWithContent.drawContent()
-                                        // Draw ONLY the narrow top and bottom dissolve strips with
-                                        // BlendMode.DstIn instead of overdrawing the entire middle
-                                        // 70–80% of the viewport every frame.
-                                        if (topFadeBrush != null) {
+                            blendMode = BlendMode.Plus
+                            alpha = currentAlpha
+                        }
+                        .drawWithCache {
+                            val topFadePx = topFadeHeight.toPx().coerceIn(0f, size.height * 0.45f)
+                            val baseBottomFadePx = bottomFadeHeight.toPx()
+                            val controlsVisibleFadePx =
+                                LyricsPhysicsMath.BOTTOM_EDGE_FADE_CONTROLS_VISIBLE_DP.dp.toPx()
+                            val fullscreenFadePx = maxOf(
+                                baseBottomFadePx,
+                                LyricsPhysicsMath.BOTTOM_EDGE_FADE_FULLSCREEN_DP.dp.toPx(),
+                            )
+                            onDrawWithContent {
+                                if (size.width <= 0f || size.height <= 0f) return@onDrawWithContent
+                                clipRect {
+                                    this@onDrawWithContent.drawContent()
+                                    if (topFadePx > 0.5f) {
+                                        withTransform({
+                                            scale(
+                                                scaleX = 1f,
+                                                scaleY = topFadePx / UNIT_MASK_SPAN_PX,
+                                                pivot = Offset.Zero,
+                                            )
+                                        }) {
                                             drawRect(
-                                                brush = topFadeBrush,
+                                                brush = UNIT_TOP_EDGE_FADE_BRUSH,
                                                 topLeft = Offset.Zero,
-                                                size = Size(size.width, topFadePx),
+                                                size = Size(size.width, UNIT_MASK_SPAN_PX),
                                                 blendMode = BlendMode.DstIn,
                                             )
                                         }
-                                        val rawRange = latestControlsFadeRange(size.height)
-                                        val controlsVisibility = if (rawRange != null && rawRange.start.isFinite()) {
-                                            ((size.height - rawRange.start) /
-                                                (size.height * 0.25f).coerceAtLeast(1f))
-                                                .coerceIn(0f, 1f)
-                                        } else {
-                                            0f
-                                        }
-                                        val effectiveBottomFadePx = (if (rawRange != null) {
-                                            fullscreenFadePx +
-                                                (controlsVisibleFadePx - fullscreenFadePx) * controlsVisibility
-                                        } else {
-                                            baseBottomFadePx
-                                        }).coerceIn(0f, (size.height - topFadePx).coerceAtLeast(0f))
+                                    }
+                                    val rawRange = latestControlsFadeRange(size.height)
+                                    val controlsVisibility = if (rawRange != null && rawRange.start.isFinite()) {
+                                        ((size.height - rawRange.start) /
+                                            (size.height * 0.25f).coerceAtLeast(1f))
+                                            .coerceIn(0f, 1f)
+                                    } else {
+                                        0f
+                                    }
+                                    val effectiveBottomFadePx = (if (rawRange != null) {
+                                        fullscreenFadePx +
+                                            (controlsVisibleFadePx - fullscreenFadePx) * controlsVisibility
+                                    } else {
+                                        baseBottomFadePx
+                                    }).coerceIn(0f, (size.height - topFadePx).coerceAtLeast(0f))
 
-                                        if (effectiveBottomFadePx > 0.5f) {
-                                            if (abs(cachedBottomFadePx - effectiveBottomFadePx) > 0.25f) {
-                                                cachedBottomFadePx = effectiveBottomFadePx
-                                                val startY = (size.height - effectiveBottomFadePx).coerceAtLeast(topFadePx)
-                                                cachedBottomFadeStartY = startY
-                                                cachedBottomFadeBrush = Brush.verticalGradient(
-                                                    0.00f to Color.Black,
-                                                    0.25f to Color.Black.copy(alpha = 0.80f),
-                                                    0.55f to Color.Black.copy(alpha = 0.36f),
-                                                    0.82f to Color.Black.copy(alpha = 0.08f),
-                                                    1.00f to Color.Transparent,
-                                                    startY = startY,
-                                                    endY = size.height,
+                                    if (effectiveBottomFadePx > 0.5f) {
+                                        val startY = (size.height - effectiveBottomFadePx).coerceAtLeast(topFadePx)
+                                        val bandHeight = (size.height - startY).coerceAtLeast(0f)
+                                        if (bandHeight > 0.5f) {
+                                            withTransform({
+                                                translate(left = 0f, top = startY)
+                                                scale(
+                                                    scaleX = 1f,
+                                                    scaleY = bandHeight / UNIT_MASK_SPAN_PX,
+                                                    pivot = Offset.Zero,
                                                 )
-                                            }
-                                            cachedBottomFadeBrush?.let { brush ->
+                                            }) {
                                                 drawRect(
-                                                    brush = brush,
-                                                    topLeft = Offset(0f, cachedBottomFadeStartY),
-                                                    size = Size(size.width, (size.height - cachedBottomFadeStartY).coerceAtLeast(0f)),
+                                                    brush = UNIT_BOTTOM_EDGE_FADE_BRUSH,
+                                                    topLeft = Offset.Zero,
+                                                    size = Size(size.width, UNIT_MASK_SPAN_PX),
                                                     blendMode = BlendMode.DstIn,
                                                 )
                                             }
                                         }
-                                        if (rawRange != null &&
-                                            rawRange.start < size.height &&
-                                            rawRange.endInclusive > rawRange.start
-                                        ) {
-                                            val controlsRange = LyricsPhysicsMath.resolveBottomControlsFadeRange(
-                                                rawRange = rawRange,
-                                                viewportHeightPx = size.height,
-                                                toolbarClearancePx = 0f,
-                                                extraFadeLeadPx = 0f,
-                                            )
-                                            val desiredEnd = controlsRange.endInclusive.coerceIn(0f, size.height)
-                                            val desiredStart = minOf(
-                                                controlsRange.start,
-                                                (desiredEnd - controlsVisibleFadePx).coerceAtLeast(0f),
-                                            ).coerceIn(0f, desiredEnd)
-                                            if (desiredEnd > desiredStart) {
-                                                val stops = Offset(desiredStart, desiredEnd)
-                                                if (cachedControlsStops != stops) {
-                                                    cachedControlsStops = stops
-                                                    cachedControlsBrush = Brush.verticalGradient(
-                                                        0.00f to Color.Black,
-                                                        0.25f to Color.Black.copy(alpha = 0.80f),
-                                                        0.55f to Color.Black.copy(alpha = 0.36f),
-                                                        0.82f to Color.Black.copy(alpha = 0.08f),
-                                                        1.00f to Color.Transparent,
-                                                        startY = desiredStart,
-                                                        endY = desiredEnd,
-                                                    )
-                                                }
-                                                cachedControlsBrush?.let { brush ->
-                                                    drawRect(
-                                                        brush = brush,
-                                                        topLeft = Offset(0f, desiredStart),
-                                                        size = Size(size.width, desiredEnd - desiredStart),
-                                                        blendMode = BlendMode.DstIn,
-                                                    )
-                                                }
-                                                val clearHeight = (size.height - desiredEnd).coerceAtLeast(0f)
-                                                if (clearHeight > 0.5f) {
-                                                    drawRect(
-                                                        color = Color.Transparent,
-                                                        topLeft = Offset(0f, desiredEnd),
-                                                        size = Size(size.width, clearHeight),
-                                                        blendMode = BlendMode.Clear,
-                                                    )
-                                                }
+                                    }
+                                    if (rawRange != null &&
+                                        rawRange.start < size.height &&
+                                        rawRange.endInclusive > rawRange.start
+                                    ) {
+                                        val controlsRange = LyricsPhysicsMath.resolveBottomControlsFadeRange(
+                                            rawRange = rawRange,
+                                            viewportHeightPx = size.height,
+                                            toolbarClearancePx = 0f,
+                                            extraFadeLeadPx = 0f,
+                                        )
+                                        val desiredEnd = controlsRange.endInclusive.coerceIn(0f, size.height)
+                                        val desiredStart = minOf(
+                                            controlsRange.start,
+                                            (desiredEnd - controlsVisibleFadePx).coerceAtLeast(0f),
+                                        ).coerceIn(0f, desiredEnd)
+                                        val bandHeight = desiredEnd - desiredStart
+                                        if (bandHeight > 0.5f) {
+                                            withTransform({
+                                                translate(left = 0f, top = desiredStart)
+                                                scale(
+                                                    scaleX = 1f,
+                                                    scaleY = bandHeight / UNIT_MASK_SPAN_PX,
+                                                    pivot = Offset.Zero,
+                                                )
+                                            }) {
+                                                drawRect(
+                                                    brush = UNIT_BOTTOM_EDGE_FADE_BRUSH,
+                                                    topLeft = Offset.Zero,
+                                                    size = Size(size.width, UNIT_MASK_SPAN_PX),
+                                                    blendMode = BlendMode.DstIn,
+                                                )
+                                            }
+                                        }
+                                        if (desiredEnd > desiredStart) {
+                                            val clearHeight = (size.height - desiredEnd).coerceAtLeast(0f)
+                                            if (clearHeight > 0.5f) {
+                                                drawRect(
+                                                    color = Color.Transparent,
+                                                    topLeft = Offset(0f, desiredEnd),
+                                                    size = Size(size.width, clearHeight),
+                                                    blendMode = BlendMode.Clear,
+                                                )
                                             }
                                         }
                                     }
                                 }
                             }
-                            .layout { measurable, constraints ->
-                                val extraHeightPx = (keepAliveZone * 2).roundToPx()
-                                val placeable = measurable.measure(
-                                    constraints.copy(
-                                        maxHeight = constraints.maxHeight + extraHeightPx,
-                                    ),
-                                )
-                                layout(constraints.maxWidth, constraints.maxHeight) {
-                                    placeable.place(0, -keepAliveZone.roundToPx())
-                                }
-                            }
-                            .testTag("lyrics_lazy_column"),
-                    ) {
-                        itemsIndexed(
-                            items = track.lines,
-                            key = { index, line -> "${trackKey}_${index}_${line.startTimeMs}_${line.isInterlude}" },
-                        ) { index, line ->
-                            val isFocused = index in focusState.allIndices
-                            val distance = if (track.isSynced) {
-                                LyricsPhysicsMath.distanceFromFocus(rowIndex = index, focus = focusState)
-                            } else {
-                                0
-                            }
-                            val signedDistance = if (track.isSynced) {
-                                LyricsPhysicsMath.signedDistanceFromFocus(rowIndex = index, focus = focusState)
-                            } else {
-                                0
-                            }
-                            val waveSignedDistance = if (track.isSynced && scrollAnchorIndex >= 0) {
-                                index - scrollAnchorIndex
-                            } else {
-                                signedDistance
-                            }
-                            val waveDelayMs = LyricsPhysicsMath.waveCascadeDelayMs(
-                                signedDistance = waveSignedDistance,
-                                isAutoAdvance = isForwardWaveCascade && !isSnapMode && !manualScroll.isBrowsing,
-                            )
-
-                            LyricsLineRow(
-                                rowIndex = index,
-                                isFocused = isFocused,
-                                distanceFromFocus = distance,
-                                signedDistanceFromFocus = signedDistance,
-                                line = line,
-                                isSynced = track.isSynced,
-                                isPlaying = isPlaying && isLyricsVisiblyActive,
-                                isBrowsing = manualScroll.isBrowsing,
-                                isManualScrolling = manualScroll.isBrowsing && listState.isScrollInProgress,
-                                animationsDisabled = animationsDisabled,
-                                showTranslation = showTranslation,
-                                showRomanization = showRomanization,
-                                offsetMs = track.offsetMs,
-                                positionProvider = smoothedPositionProvider,
-                                redrawSignal = 0L,
-                                redrawSignalProvider = redrawSignalProvider,
-                                blurPool = blurPool,
-                                isExpandedLayout = isExpandedLayout,
-                                onLineClick = { clicked ->
-                                    manualScroll.onLineSelected()
-                                    isForwardWaveCascade = false
-                                    val now = SystemClock.uptimeMillis()
-                                    optimisticSeek.beginPreview(clicked.startTimeMs, now)
-                                    smoothClock.rebase(clicked.startTimeMs, now)
-                                    val nextFocus = LyricsPhysicsMath.resolveFocusState(
-                                        lines = track.lines,
-                                        positionMs = clicked.startTimeMs,
-                                        offsetMs = 0L,
-                                    )
-                                    focusState = nextFocus
-                                    scrollAnchorIndex = nextFocus.firstIndex
-                                    onSeekTo(clicked.startTimeMs)
-                                    redrawSignalState.longValue += 1L
-                                },
-                                onLineLongClick = { lineIdx, _ -> onOpenShareSheet(lineIdx) },
-                                modifier = Modifier.lyricsSpringPlacement(
-                                    lookaheadScope = this@LookaheadScope,
-                                    itemKey = "${trackKey}_${index}_${line.startTimeMs}_$placementGeneration",
-                                    isSnapMode = isSnapMode,
-                                    stiffness = adaptiveStiffness,
-                                    waveDelayMs = waveDelayMs,
+                        }
+                        .layout { measurable, constraints ->
+                            val extraHeightPx = (keepAliveZone * 2).roundToPx()
+                            val placeable = measurable.measure(
+                                constraints.copy(
+                                    maxHeight = constraints.maxHeight + extraHeightPx,
                                 ),
                             )
+                            layout(constraints.maxWidth, constraints.maxHeight) {
+                                placeable.place(0, -keepAliveZone.roundToPx())
+                            }
+                        }
+                        .testTag("lyrics_lazy_column"),
+                ) {
+                    itemsIndexed(
+                        items = track.lines,
+                        key = { index, line -> "${trackKey}_${index}_${line.startTimeMs}_${line.isInterlude}" },
+                    ) { index, line ->
+                        val isFocused = index in focusState.allIndices
+                        val distance = if (track.isSynced) {
+                            minOf(
+                                LyricsPhysicsMath.distanceFromFocus(rowIndex = index, focus = focusState),
+                                5,
+                            )
+                        } else {
+                            0
+                        }
+                        val signedDistance = if (track.isSynced) {
+                            LyricsPhysicsMath.signedDistanceFromFocus(rowIndex = index, focus = focusState)
+                                .coerceIn(-2, 5)
+                        } else {
+                            0
                         }
 
-                        item(key = "lyrics_bottom_spacer") {
-                            Spacer(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height((viewportMaxHeight * 0.72f).coerceAtLeast(240.dp)),
-                            )
-                        }
+                        LyricsLineRow(
+                            rowIndex = index,
+                            isFocused = isFocused,
+                            distanceFromFocus = distance,
+                            signedDistanceFromFocus = signedDistance,
+                            line = line,
+                            isSynced = track.isSynced,
+                            isPlaying = isPlaying && isLyricsVisiblyActive,
+                            isBrowsing = isBrowsingNow,
+                            isManualScrolling = isManualScrollingNow,
+                            animationsDisabled = animationsDisabled,
+                            showTranslation = showTranslation,
+                            showRomanization = showRomanization,
+                            offsetMs = track.offsetMs,
+                            positionProvider = smoothedPositionProvider,
+                            redrawSignal = 0L,
+                            redrawSignalProvider = redrawSignalProvider,
+                            blurPool = blurPool,
+                            isExpandedLayout = isExpandedLayout,
+                            onLineClick = stableOnLineClick,
+                            onLineLongClick = stableOnLineLongClick,
+                            viewportWidthPx = viewportWidthPx,
+                            browsingInactiveAlphaProvider = browsingInactiveAlphaProvider,
+                            sharedTextMeasurer = sharedTextMeasurer,
+                            layoutCache = layoutCache,
+                            sharedSweepShaderCache = sharedSweepShaderCache,
+                            modifier = Modifier.lyricsWaveOffset(
+                                chain = waveChain,
+                                rowIndex = index,
+                            ),
+                        )
+                    }
+
+                    item(key = "lyrics_bottom_spacer") {
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height((viewportMaxHeight * 0.72f).coerceAtLeast(240.dp)),
+                        )
                     }
                 }
             }
@@ -908,6 +1123,27 @@ private suspend fun runInterruptibleLyricJump(
     }.join()
     completed
 }
+
+private const val UNIT_MASK_SPAN_PX: Float = 1000f
+
+private val UNIT_TOP_EDGE_FADE_BRUSH: Brush = Brush.verticalGradient(
+    0.00f to Color.Transparent,
+    0.30f to Color.Black.copy(alpha = 0.22f),
+    0.65f to Color.Black.copy(alpha = 0.72f),
+    1.00f to Color.Black,
+    startY = 0f,
+    endY = UNIT_MASK_SPAN_PX,
+)
+
+private val UNIT_BOTTOM_EDGE_FADE_BRUSH: Brush = Brush.verticalGradient(
+    0.00f to Color.Black,
+    0.25f to Color.Black.copy(alpha = 0.80f),
+    0.55f to Color.Black.copy(alpha = 0.36f),
+    0.82f to Color.Black.copy(alpha = 0.08f),
+    1.00f to Color.Transparent,
+    startY = 0f,
+    endY = UNIT_MASK_SPAN_PX,
+)
 
 private const val SNAP_FADE_OUT_MS: Int = 120
 private const val SNAP_FADE_IN_MS: Int = 180

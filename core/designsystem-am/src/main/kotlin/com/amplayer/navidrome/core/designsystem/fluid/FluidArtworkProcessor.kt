@@ -1,11 +1,15 @@
 package com.amplayer.navidrome.core.designsystem.fluid
 
 import android.graphics.Bitmap
+import android.graphics.ColorSpace
 import android.os.Build
+import android.util.Half
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.max
@@ -300,6 +304,107 @@ object FluidArtworkProcessor {
         return out
     }
 
+    /** Returns `true` when Android `RGBA_F16` fluid textures are supported (`API 29+`). */
+    internal fun supportsFloat16Textures(sdkInt: Int = Build.VERSION.SDK_INT): Boolean =
+        sdkInt >= Build.VERSION_CODES.Q
+
+    /**
+     * Linearly blends two same-sized RGBA float texel buffers at [fraction] in `[0f, 1f]`.
+     */
+    internal fun blendFloatsRgba(
+        oldFloats: FloatArray,
+        newFloats: FloatArray,
+        fraction: Float,
+    ): FloatArray {
+        val t = fraction.coerceIn(0f, 1f)
+        if (t <= 0.001f) return oldFloats.copyOf()
+        if (t >= 0.999f || oldFloats.size != newFloats.size) return newFloats.copyOf()
+        val inv = 1f - t
+        val out = FloatArray(oldFloats.size)
+        for (i in oldFloats.indices) {
+            out[i] = (oldFloats[i] * inv + newFloats[i] * t).coerceIn(0f, 1f)
+        }
+        return out
+    }
+
+    /**
+     * Quantizes an interleaved RGBA float buffer `[r, g, b, a, ...]` into packed `ARGB_8888` ints.
+     */
+    internal fun floatsToArgbPixels(rgba: FloatArray): IntArray {
+        val count = rgba.size / 4
+        val out = IntArray(count)
+        for (i in 0 until count) {
+            val base = i * 4
+            val r = (rgba[base] * 255f).roundToInt().coerceIn(0, 255)
+            val g = (rgba[base + 1] * 255f).roundToInt().coerceIn(0, 255)
+            val b = (rgba[base + 2] * 255f).roundToInt().coerceIn(0, 255)
+            out[i] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        return out
+    }
+
+    private fun floatsToBitmap(
+        rgba: FloatArray,
+        size: Int,
+        sdkInt: Int = Build.VERSION.SDK_INT,
+    ): Bitmap {
+        if (supportsFloat16Textures(sdkInt)) {
+            val fp16 = runCatching {
+                val count = size * size
+                val byteBuffer = ByteBuffer.allocateDirect(count * 8).order(ByteOrder.nativeOrder())
+                val shortBuffer = byteBuffer.asShortBuffer()
+                for (i in 0 until count * 4) {
+                    shortBuffer.put(Half.toHalf(rgba[i]))
+                }
+                byteBuffer.rewind()
+                Bitmap.createBitmap(
+                    size,
+                    size,
+                    Bitmap.Config.RGBA_F16,
+                    false,
+                    ColorSpace.get(ColorSpace.Named.SRGB),
+                ).apply {
+                    copyPixelsFromBuffer(byteBuffer)
+                }
+            }.getOrNull()
+            if (fp16 != null) return fp16
+        }
+        val pixels = floatsToArgbPixels(rgba)
+        return Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).apply {
+            setPixels(pixels, 0, size, 0, 0, size, size)
+        }
+    }
+
+    private fun bitmapToFloats(bitmap: Bitmap): FloatArray {
+        val w = bitmap.width
+        val h = bitmap.height
+        val count = w * h
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && bitmap.config == Bitmap.Config.RGBA_F16) {
+            val bytes = ByteBuffer.allocateDirect(count * 8).order(ByteOrder.nativeOrder())
+            bitmap.copyPixelsToBuffer(bytes)
+            bytes.rewind()
+            val shorts = bytes.asShortBuffer()
+            val out = FloatArray(count * 4)
+            for (i in out.indices) {
+                val f = Half.toFloat(shorts.get(i))
+                out[i] = if (f.isFinite()) f.coerceIn(0f, 1f) else 0f
+            }
+            return out
+        }
+        val pixels = IntArray(count)
+        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
+        val out = FloatArray(count * 4)
+        for (i in 0 until count) {
+            val c = pixels[i]
+            val base = i * 4
+            out[base] = ((c ushr 16) and 0xFF) / 255f
+            out[base + 1] = ((c ushr 8) and 0xFF) / 255f
+            out[base + 2] = (c and 0xFF) / 255f
+            out[base + 3] = 1f
+        }
+        return out
+    }
+
     /**
      * Snapshots an in-progress crossfade between [oldTexture] and [newTexture] at [fraction].
      */
@@ -314,29 +419,22 @@ object FluidArtworkProcessor {
         val w = newTexture.width
         val h = newTexture.height
         if (oldTexture.width != w || oldTexture.height != h) return newTexture
-        val oldPx = IntArray(w * h)
-        val newPx = IntArray(w * h)
-        oldTexture.getPixels(oldPx, 0, w, 0, 0, w, h)
-        newTexture.getPixels(newPx, 0, w, 0, 0, w, h)
-        val blended = blendPixelsArgb(oldPx, newPx, t)
-        val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        out.setPixels(blended, 0, w, 0, 0, w, h)
-        return out
+        val oldFloats = bitmapToFloats(oldTexture)
+        val newFloats = bitmapToFloats(newTexture)
+        val blended = blendFloatsRgba(oldFloats, newFloats, t)
+        return floatsToBitmap(blended, size = w)
     }
 
     /**
-     * Pure Kotlin generator synthesizing a smooth [size]x[size] ARGB pixel field directly from
-     * [ArtworkPalette.fluidAnchors] and their cover-area [ArtworkPalette.fluidWeights].
-     *
-     * Four Gaussian color pools are weighted and sized by each anchor's cover-area proportion so
-     * the AGSL multi-vortex fluid reproduces the cover's authentic dominant-vs-accent color ratios
-     * with zero photographic blotching or text bleed, while staying strictly inside the HCT tone
-     * bounds of [ArtworkPalette.fluidAnchors].
+     * Synthesizes a smooth [size]x[size] RGBA float texel field (`4 * size * size` floats in `[0, 1]`)
+     * directly from [ArtworkPalette.fluidAnchors] and [ArtworkPalette.fluidWeights] without
+     * premature 8-bit quantization.
      */
-    fun createProportionalFluidPixels(
+    internal fun createProportionalFluidFloats(
         palette: ArtworkPalette,
         size: Int = TEXTURE_SIZE,
-    ): IntArray {
+    ): FloatArray {
+        if (size <= 0) return FloatArray(0)
         val anchors = palette.fluidAnchors
         val fallback = if (palette.isDarkTheme || palette.isOledMode) Color(0xFF2B1D26) else Color(0xFF5D6570)
         val c0 = anchors.getOrElse(0) { fallback }
@@ -353,9 +451,9 @@ object FluidArtworkProcessor {
         val weightSum = rawWeights.sum().coerceAtLeast(1e-4f)
         val weights = FloatArray(4) { idx -> rawWeights[idx] / weightSum }
 
-        val rVals = FloatArray(4) { idx -> colors[idx].red * 255f }
-        val gVals = FloatArray(4) { idx -> colors[idx].green * 255f }
-        val bVals = FloatArray(4) { idx -> colors[idx].blue * 255f }
+        val rVals = FloatArray(4) { idx -> colors[idx].red }
+        val gVals = FloatArray(4) { idx -> colors[idx].green }
+        val bVals = FloatArray(4) { idx -> colors[idx].blue }
 
         // Four well-separated lobe centers keeping dominant, accent, and deep anchors distinct
         // across the 48x48 field without collapsing into an over-averaged midtone soup.
@@ -366,7 +464,7 @@ object FluidArtworkProcessor {
             1f / (2f * sigma * sigma)
         }
 
-        val pixels = IntArray(size * size)
+        val out = FloatArray(size * size * 4)
         val denom = (size - 1).coerceAtLeast(1).toFloat()
         for (y in 0 until size) {
             val v = y / denom
@@ -388,36 +486,38 @@ object FluidArtworkProcessor {
                     bAcc += bVals[k] * influence
                 }
                 val invW = if (wAcc > 1e-6f) 1f / wAcc else 1f
-                val r = (rAcc * invW).roundToInt().coerceIn(0, 255)
-                val g = (gAcc * invW).roundToInt().coerceIn(0, 255)
-                val b = (bAcc * invW).roundToInt().coerceIn(0, 255)
-                pixels[rowOffset + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                val base = (rowOffset + x) * 4
+                out[base] = (rAcc * invW).coerceIn(0f, 1f)
+                out[base + 1] = (gAcc * invW).coerceIn(0f, 1f)
+                out[base + 2] = (bAcc * invW).coerceIn(0f, 1f)
+                out[base + 3] = 1f
             }
         }
-        return pixels
+        return out
     }
 
     /**
-     * Pure Kotlin cover-derived fluid texture synthesizer:
-     * 1. Bilinearly resamples [sourcePixels] (`sourceWidth x sourceHeight`) to `[size] x [size]`,
-     *    alpha-compositing transparent texels onto the palette's primary anchor.
-     * 2. Applies 3-pass separable box blur (`radius = 4` at `48x48`, equivalent Gaussian `sigma ~ 4.5px`)
-     *    so album typography, sharp edges, and block artifacts melt completely while preserving real
-     *    multi-color artwork pockets.
-     * 3. Applies chroma vitality lift and theme-aware luminance shaping (Light/Dark/OLED) with a subtle
-     *    proportional-palette anchor blend so white, pitch-black, and vivid covers all remain lush,
-     *    contrasty, and readable behind white lyrics.
+     * Pure Kotlin generator synthesizing a smooth [size]x[size] ARGB pixel field directly from
+     * [ArtworkPalette.fluidAnchors] and their cover-area [ArtworkPalette.fluidWeights].
      */
-    fun createCoverFluidPixels(
+    fun createProportionalFluidPixels(
+        palette: ArtworkPalette,
+        size: Int = TEXTURE_SIZE,
+    ): IntArray = floatsToArgbPixels(createProportionalFluidFloats(palette = palette, size = size))
+
+    /**
+     * Float-precision cover-derived fluid texel synthesizer (`4 * size * size` RGBA floats in `[0, 1]`).
+     */
+    internal fun createCoverFluidFloats(
         sourcePixels: IntArray,
         sourceWidth: Int,
         sourceHeight: Int,
         palette: ArtworkPalette,
         size: Int = TEXTURE_SIZE,
-    ): IntArray {
-        if (size <= 0) return IntArray(0)
+    ): FloatArray {
+        if (size <= 0) return FloatArray(0)
         if (sourceWidth <= 0 || sourceHeight <= 0 || sourcePixels.size < sourceWidth * sourceHeight) {
-            return createProportionalFluidPixels(palette = palette, size = size)
+            return createProportionalFluidFloats(palette = palette, size = size)
         }
 
         val count = size * size
@@ -427,9 +527,9 @@ object FluidArtworkProcessor {
         val fbG = fallbackColor.green
         val fbB = fallbackColor.blue
 
-        var rBuf = FloatArray(count)
-        var gBuf = FloatArray(count)
-        var bBuf = FloatArray(count)
+        val rBuf = FloatArray(count)
+        val gBuf = FloatArray(count)
+        val bBuf = FloatArray(count)
 
         val dstDenom = (size - 1).coerceAtLeast(1).toFloat()
         val maxSrcX = sourceWidth - 1
@@ -491,12 +591,11 @@ object FluidArtworkProcessor {
         // 2. 3-pass separable box blur approximating silky Gaussian (sigma ~ 4.5px at 48x48)
         val radius = (size / 12).coerceIn(2, 5)
         val kernelInv = 1f / (radius * 2 + 1)
-        var tmpR = FloatArray(count)
-        var tmpG = FloatArray(count)
-        var tmpB = FloatArray(count)
+        val tmpR = FloatArray(count)
+        val tmpG = FloatArray(count)
+        val tmpB = FloatArray(count)
 
         repeat(3) {
-            // Horizontal pass: buf -> tmp
             for (y in 0 until size) {
                 val rowOffset = y * size
                 var sumR = 0f
@@ -519,7 +618,6 @@ object FluidArtworkProcessor {
                     sumB += bBuf[inIdx] - bBuf[outIdx]
                 }
             }
-            // Vertical pass: tmp -> buf
             for (x in 0 until size) {
                 var sumR = 0f
                 var sumG = 0f
@@ -544,8 +642,8 @@ object FluidArtworkProcessor {
             }
         }
 
-        // 3. Vibrant chroma lift + theme-aware tone guard preserving bright/dark pocket contrast
-        val proportionalPixels = createProportionalFluidPixels(palette = palette, size = size)
+        // 3. Vibrant chroma lift + theme-aware tone guard + float-precision proportional anchor blend
+        val proportionalFloats = createProportionalFluidFloats(palette = palette, size = size)
         val chromaGain = when {
             palette.isAchromatic -> 1.0f
             palette.isOledMode -> 1.24f
@@ -563,7 +661,7 @@ object FluidArtworkProcessor {
             else -> 0.60f
         }
 
-        val out = IntArray(count)
+        val out = FloatArray(count * 4)
         for (i in 0 until count) {
             val rawR = rBuf[i].coerceIn(0f, 1f)
             val rawG = gBuf[i].coerceIn(0f, 1f)
@@ -573,12 +671,10 @@ object FluidArtworkProcessor {
             val minC = min(rawR, min(rawG, rawB))
             val rawSat = if (maxC > 1e-4f) (maxC - minC) / maxC else 0f
 
-            // Lift chroma around luminance so blurred cover pools stay lush and never grey out
             var r = (rawLuma + (rawR - rawLuma) * chromaGain).coerceIn(0f, 1f)
             var g = (rawLuma + (rawG - rawLuma) * chromaGain).coerceIn(0f, 1f)
             var b = (rawLuma + (rawB - rawLuma) * chromaGain).coerceIn(0f, 1f)
 
-            // Contrast-preserving smooth tone shaping into theme-appropriate fluid range
             val smoothS = rawLuma * rawLuma * (3f - 2f * rawLuma)
             val shapedLuma = rawLuma * 0.65f + smoothS * 0.35f
             val targetLuma = toneMin + (toneMax - toneMin) * shapedLuma
@@ -594,27 +690,45 @@ object FluidArtworkProcessor {
                 b = fbB * 0.55f
             }
 
-            // Gentle proportional anchor blend (12% normally; up to 30% on extreme near-white/black)
-            val palArgb = proportionalPixels[i]
-            val palR = ((palArgb ushr 16) and 0xFF) / 255f
-            val palG = ((palArgb ushr 8) and 0xFF) / 255f
-            val palB = (palArgb and 0xFF) / 255f
+            val base = i * 4
+            val palR = proportionalFloats[base]
+            val palG = proportionalFloats[base + 1]
+            val palB = proportionalFloats[base + 2]
             val palMix = when {
                 rawLuma > 0.85f && rawSat < 0.14f -> 0.30f
                 rawLuma < 0.05f -> 0.26f
                 else -> 0.12f
             }
-            val finalR = (lerpFloat(r, palR, palMix) * 255f).roundToInt().coerceIn(0, 255)
-            val finalG = (lerpFloat(g, palG, palMix) * 255f).roundToInt().coerceIn(0, 255)
-            val finalB = (lerpFloat(b, palB, palMix) * 255f).roundToInt().coerceIn(0, 255)
-            out[i] = (0xFF shl 24) or (finalR shl 16) or (finalG shl 8) or finalB
+            out[base] = lerpFloat(r, palR, palMix).coerceIn(0f, 1f)
+            out[base + 1] = lerpFloat(g, palG, palMix).coerceIn(0f, 1f)
+            out[base + 2] = lerpFloat(b, palB, palMix).coerceIn(0f, 1f)
+            out[base + 3] = 1f
         }
         return out
     }
 
     /**
-     * Synthesizes a smooth, vibrant 48x48 fluid texture from an Android [artworkBitmap], safely
-     * handling hardware bitmaps and falling back to [createProportionalFluidTexture] if invalid.
+     * Pure Kotlin cover-derived fluid texture synthesizer (`ARGB_8888` projection of [createCoverFluidFloats]).
+     */
+    fun createCoverFluidPixels(
+        sourcePixels: IntArray,
+        sourceWidth: Int,
+        sourceHeight: Int,
+        palette: ArtworkPalette,
+        size: Int = TEXTURE_SIZE,
+    ): IntArray = floatsToArgbPixels(
+        createCoverFluidFloats(
+            sourcePixels = sourcePixels,
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            palette = palette,
+            size = size,
+        ),
+    )
+
+    /**
+     * Synthesizes a smooth, vibrant 48x48 (`RGBA_F16` on API 29+) fluid texture from [artworkBitmap],
+     * safely handling hardware bitmaps and falling back to [createProportionalFluidTexture] if invalid.
      */
     fun createCoverFluidTexture(
         artworkBitmap: Bitmap,
@@ -631,12 +745,12 @@ object FluidArtworkProcessor {
             artworkBitmap
         } ?: return createProportionalFluidTexture(palette = palette, size = size)
 
-        val pixels = try {
+        val floats = try {
             val w = readable.width
             val h = readable.height
             val src = IntArray(w * h)
             readable.getPixels(src, 0, w, 0, 0, w, h)
-            createCoverFluidPixels(
+            createCoverFluidFloats(
                 sourcePixels = src,
                 sourceWidth = w,
                 sourceHeight = h,
@@ -648,9 +762,7 @@ object FluidArtworkProcessor {
                 readable.recycle()
             }
         }
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        out.setPixels(pixels, 0, size, 0, 0, size, size)
-        return out
+        return floatsToBitmap(floats, size = size)
     }
 
     /**
@@ -727,18 +839,13 @@ object FluidArtworkProcessor {
     }
 
     /**
-     * Synthesizes a smooth 48x48 proportional fluid texture directly from [ArtworkPalette]
-     * anchors and cover-area weights.
+     * Synthesizes a smooth 48x48 (`RGBA_F16` on API 29+) proportional fluid texture directly from
+     * [ArtworkPalette] anchors and cover-area weights.
      */
     fun createProportionalFluidTexture(
         palette: ArtworkPalette,
         size: Int = TEXTURE_SIZE,
-    ): Bitmap {
-        val pixels = createProportionalFluidPixels(palette = palette, size = size)
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-        out.setPixels(pixels, 0, size, 0, 0, size, size)
-        return out
-    }
+    ): Bitmap = floatsToBitmap(createProportionalFluidFloats(palette = palette, size = size), size = size)
 
     /**
      * Synthesizes a smooth 48x48 proportional texture from [ArtworkPalette] as an instant

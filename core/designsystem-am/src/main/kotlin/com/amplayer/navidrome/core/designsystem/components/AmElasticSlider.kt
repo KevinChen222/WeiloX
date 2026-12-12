@@ -15,12 +15,9 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
@@ -151,7 +148,6 @@ fun AmElasticSlider(
 
     val activeProgressAnim = remember { Animatable(0f) }
     val overscrollSignedAnim = remember { Animatable(0f) }
-    val outlinePath = remember { Path() }
 
     val maxStretchPx = with(density) { maxOverscrollStretch.toPx() }
     val inactiveHeightPx = with(density) { inactiveTrackHeight.toPx() }
@@ -303,28 +299,40 @@ fun AmElasticSlider(
         val progressFraction = currentValueProvider().coerceIn(0f, 1f)
         val fillWidth = (totalWidth * progressFraction).coerceIn(0f, totalWidth)
 
-        // Single outer capsule clip so active fill ends crisply flat inside the rounded pill
-        // (matching MeiloX / Apple Music progress bar geometry near 0% and 100%).
+        // Hardware RRect + axis-aligned clipRect eliminates per-frame Path mask generation while
+        // keeping the active fill flat-cut inside the outer rounded pill near 0% and 100%.
         val trackAlpha = lerp(0.76f, 0.98f, activeT.coerceIn(0f, 1f))
-        outlinePath.reset()
-        outlinePath.addRoundRect(
-            RoundRect(
-                rect = Rect(leftExtend, trackTop, leftExtend + totalWidth, trackTop + effectiveHeight),
-                cornerRadius = corner,
-            ),
+        val trackTopLeft = Offset(leftExtend, trackTop)
+        val trackSize = Size(totalWidth, effectiveHeight)
+        drawRoundRect(
+            color = inactiveTrackColor.copy(alpha = (inactiveTrackColor.alpha * lerp(1.12f, 1.38f, activeT.coerceIn(0f, 1f))).coerceIn(0f, 0.55f)),
+            topLeft = trackTopLeft,
+            size = trackSize,
+            cornerRadius = corner,
         )
-        clipPath(outlinePath) {
-            drawRect(
-                color = inactiveTrackColor.copy(alpha = (inactiveTrackColor.alpha * lerp(1.12f, 1.38f, activeT.coerceIn(0f, 1f))).coerceIn(0f, 0.55f)),
-                topLeft = Offset(leftExtend, trackTop),
-                size = Size(totalWidth, effectiveHeight),
-            )
-            if (fillWidth > 0.5f) {
-                drawRect(
-                    color = activeTrackColor.copy(alpha = (activeTrackColor.alpha * trackAlpha).coerceIn(0f, 1f)),
-                    topLeft = Offset(leftExtend, trackTop),
-                    size = Size(fillWidth, effectiveHeight),
+        if (fillWidth > 0.5f) {
+            val activeColor = activeTrackColor.copy(alpha = (activeTrackColor.alpha * trackAlpha).coerceIn(0f, 1f))
+            if (fillWidth >= totalWidth - 0.5f) {
+                drawRoundRect(
+                    color = activeColor,
+                    topLeft = trackTopLeft,
+                    size = trackSize,
+                    cornerRadius = corner,
                 )
+            } else {
+                clipRect(
+                    left = leftExtend,
+                    top = trackTop,
+                    right = leftExtend + fillWidth,
+                    bottom = trackTop + effectiveHeight,
+                ) {
+                    drawRoundRect(
+                        color = activeColor,
+                        topLeft = trackTopLeft,
+                        size = trackSize,
+                        cornerRadius = corner,
+                    )
+                }
             }
         }
     }

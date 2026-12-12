@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -36,7 +37,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.BuildConfig
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
@@ -50,9 +53,11 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.source.InstalledPlugin
@@ -108,6 +113,8 @@ internal fun PluginDetailScreen(
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
     val topBarBackdrop = rememberLiquidBackdrop()
+    val dialogBackdrop = rememberLiquidBackdrop()
+    val dialogBackdropTracker = rememberModalBackdropDemandTracker()
     val isNavTransitioning = LocalIsNavTransitioning.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -117,7 +124,10 @@ internal fun PluginDetailScreen(
     var showEnhancerPicker by rememberSaveable(plugin.pluginId) { mutableStateOf(false) }
     var showUninstallConfirm by rememberSaveable(plugin.pluginId) { mutableStateOf(false) }
 
-    val hasActiveOverlay = showAuthSheet || showEnhancerPicker || showUninstallConfirm
+    val hasActiveOverlay = showAuthSheet ||
+        showEnhancerPicker ||
+        showUninstallConfirm ||
+        dialogBackdropTracker.isActive
     BackHandler(enabled = !hasActiveOverlay) {
         onBack()
     }
@@ -166,6 +176,10 @@ internal fun PluginDetailScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .liquidGlassSource(
+                backdrop = dialogBackdrop,
+                enabled = dialogBackdropTracker.isActive,
+            )
             .background(colors.bgGroupedPrimary)
             .testTag("plugin_detail_screen"),
     ) {
@@ -542,90 +556,97 @@ internal fun PluginDetailScreen(
         )
     }
 
-    // Mochi 3-state Login Sheet
-    PluginAuthSheet(
-        visible = showAuthSheet,
-        plugin = plugin,
-        initialTab = authInitialTab,
-        onDismissRequest = { showAuthSheet = false },
-        onStartQrLogin = onStartQrLogin,
-        onPollQrLogin = onPollQrLogin,
-        onSubmitWebAuthCookies = onSubmitWebAuthCookies,
-        onLoadUserVariables = onLoadUserVariables,
-        onSaveUserVariables = onSaveUserVariables,
-        onRefreshAuthStatus = onRefreshAuthStatus,
-        onLogout = onLogout,
-        onAuthChanged = onAuthChanged,
-    )
-
-    // Mochi Enhancer Picker Dialog
-    WeiloMochiDialog(
-        visible = showEnhancerPicker,
-        onDismissRequest = { showEnhancerPicker = false },
-        title = stringResource(R.string.plugin_detail_enhancer_picker_title),
-        modifier = Modifier.testTag("plugin_enhancer_picker_dialog"),
-        actions = listOf(
-            weiloDialogAction(
-                label = stringResource(R.string.plugin_auth_close),
-                role = MochiDialogActionRole.Cancel,
-            ),
-        ),
+    CompositionLocalProvider(
+        LocalLiquidBackdrop provides dialogBackdrop,
+        LocalModalBackdropDemandTracker provides dialogBackdropTracker,
     ) {
-        WeiloMochiDialogScrollContent(maxHeight = 260.dp) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                WeiloMochiRadioRow(
-                    selected = plugin.attachedEnhancerId == null,
-                    title = stringResource(R.string.plugin_detail_enhancer_detach),
-                    subtitle = stringResource(R.string.plugin_detail_enhancer_none),
-                    onClick = {
-                        showEnhancerPicker = false
-                        onAttachEnhancer(null)
-                        toastController.showInfo(enhancerUpdatedToast)
-                    },
-                )
-                availableEnhancers.forEach { enhancer ->
-                    WeiloMochiRadioRow(
-                        selected = plugin.attachedEnhancerId == enhancer.pluginId,
-                        title = enhancer.name,
-                        subtitle = listOfNotNull(
-                            enhancer.version?.takeIf { it.isNotBlank() }?.let { "v$it" },
-                            enhancer.author?.takeIf { it.isNotBlank() },
-                        ).joinToString(" · ").takeIf { it.isNotBlank() },
-                        enabled = enhancer.enabled,
-                        onClick = {
-                            showEnhancerPicker = false
-                            onAttachEnhancer(enhancer.pluginId)
-                            toastController.showSuccess(enhancerUpdatedToast)
-                        },
-                    )
+        ProvideWeiloMochiBackdrop(dialogBackdrop) {
+            // Mochi 3-state Login Sheet
+            PluginAuthSheet(
+                visible = showAuthSheet,
+                plugin = plugin,
+                initialTab = authInitialTab,
+                onDismissRequest = { showAuthSheet = false },
+                onStartQrLogin = onStartQrLogin,
+                onPollQrLogin = onPollQrLogin,
+                onSubmitWebAuthCookies = onSubmitWebAuthCookies,
+                onLoadUserVariables = onLoadUserVariables,
+                onSaveUserVariables = onSaveUserVariables,
+                onRefreshAuthStatus = onRefreshAuthStatus,
+                onLogout = onLogout,
+                onAuthChanged = onAuthChanged,
+            )
+
+            // Mochi Enhancer Picker Dialog
+            WeiloMochiDialog(
+                visible = showEnhancerPicker,
+                onDismissRequest = { showEnhancerPicker = false },
+                title = stringResource(R.string.plugin_detail_enhancer_picker_title),
+                modifier = Modifier.testTag("plugin_enhancer_picker_dialog"),
+                actions = listOf(
+                    weiloDialogAction(
+                        label = stringResource(R.string.plugin_auth_close),
+                        role = MochiDialogActionRole.Cancel,
+                    ),
+                ),
+            ) {
+                WeiloMochiDialogScrollContent(maxHeight = 260.dp) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        WeiloMochiRadioRow(
+                            selected = plugin.attachedEnhancerId == null,
+                            title = stringResource(R.string.plugin_detail_enhancer_detach),
+                            subtitle = stringResource(R.string.plugin_detail_enhancer_none),
+                            onClick = {
+                                showEnhancerPicker = false
+                                onAttachEnhancer(null)
+                                toastController.showInfo(enhancerUpdatedToast)
+                            },
+                        )
+                        availableEnhancers.forEach { enhancer ->
+                            WeiloMochiRadioRow(
+                                selected = plugin.attachedEnhancerId == enhancer.pluginId,
+                                title = enhancer.name,
+                                subtitle = listOfNotNull(
+                                    enhancer.version?.takeIf { it.isNotBlank() }?.let { "v$it" },
+                                    enhancer.author?.takeIf { it.isNotBlank() },
+                                ).joinToString(" · ").takeIf { it.isNotBlank() },
+                                enabled = enhancer.enabled,
+                                onClick = {
+                                    showEnhancerPicker = false
+                                    onAttachEnhancer(enhancer.pluginId)
+                                    toastController.showSuccess(enhancerUpdatedToast)
+                                },
+                            )
+                        }
+                    }
                 }
             }
+
+            // Mochi Uninstall Hold-to-Confirm Dialog
+            WeiloMochiDialog(
+                visible = showUninstallConfirm,
+                onDismissRequest = { showUninstallConfirm = false },
+                title = stringResource(R.string.plugin_detail_uninstall_title),
+                message = stringResource(R.string.plugin_detail_uninstall_body, plugin.name),
+                modifier = Modifier.testTag("plugin_uninstall_confirm_dialog"),
+                actions = listOf(
+                    weiloDialogAction(
+                        label = stringResource(R.string.server_settings_cancel),
+                        role = MochiDialogActionRole.Cancel,
+                    ),
+                    weiloDialogAction(
+                        label = stringResource(R.string.plugin_detail_uninstall),
+                        role = MochiDialogActionRole.Destructive,
+                        holdToConfirm = true,
+                        onClick = {
+                            showUninstallConfirm = false
+                            onUninstall()
+                        },
+                    ),
+                ),
+            )
         }
     }
-
-    // Mochi Uninstall Hold-to-Confirm Dialog
-    WeiloMochiDialog(
-        visible = showUninstallConfirm,
-        onDismissRequest = { showUninstallConfirm = false },
-        title = stringResource(R.string.plugin_detail_uninstall_title),
-        message = stringResource(R.string.plugin_detail_uninstall_body, plugin.name),
-        modifier = Modifier.testTag("plugin_uninstall_confirm_dialog"),
-        actions = listOf(
-            weiloDialogAction(
-                label = stringResource(R.string.server_settings_cancel),
-                role = MochiDialogActionRole.Cancel,
-            ),
-            weiloDialogAction(
-                label = stringResource(R.string.plugin_detail_uninstall),
-                role = MochiDialogActionRole.Destructive,
-                holdToConfirm = true,
-                onClick = {
-                    showUninstallConfirm = false
-                    onUninstall()
-                },
-            ),
-        ),
-    )
 }
 
 @Composable

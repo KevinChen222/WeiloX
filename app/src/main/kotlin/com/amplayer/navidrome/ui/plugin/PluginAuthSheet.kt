@@ -50,7 +50,6 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHost
 import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
-import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
@@ -68,6 +67,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloSwitchGreenDark
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloSwitchGreenLight
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
+import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiSheetBackgroundColor
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
@@ -438,12 +438,19 @@ internal fun PluginAuthSheet(
     ) {
         val sheetMenuState = rememberAmContextMenuState()
         val sheetBackdrop = rememberLiquidBackdrop()
+        val sheetMenuBackground = weiloMochiSheetBackgroundColor()
         CompositionLocalProvider(LocalLiquidBackdrop provides sheetBackdrop) {
-        ProvideWeiloMochiBackdrop(sheetBackdrop) {
         AmContextMenuHost(state = sheetMenuState) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (sheetMenuState.isOverlayActive) {
+                        Modifier.background(sheetMenuBackground)
+                    } else {
+                        Modifier
+                    },
+                )
                 .liquidGlassSource(
                     backdrop = sheetBackdrop,
                     enabled = sheetMenuState.isOverlayActive,
@@ -675,40 +682,41 @@ internal fun PluginAuthSheet(
         }
         }
         }
-        }
-    }
 
-    WeiloMochiConfirmationDialog(
-        visible = showLogoutConfirm,
-        onDismissRequest = { showLogoutConfirm = false },
-        title = stringResource(R.string.plugin_auth_logout_confirm_title),
-        message = stringResource(R.string.plugin_auth_logout_confirm_body, activePlugin.name),
-        actions = listOf(
-            weiloDialogAction(
-                label = stringResource(R.string.server_settings_cancel),
-                role = MochiDialogActionRole.Cancel,
-            ),
-            weiloDialogAction(
-                label = stringResource(R.string.plugin_auth_logout),
-                role = MochiDialogActionRole.Destructive,
-                onClick = {
-                    showLogoutConfirm = false
-                    coroutineScope.launch {
-                        isLoggingOut = true
-                        try {
-                            onLogout(activePlugin.pluginId).onSuccess {
-                                variableInputs.clear()
-                                toastController.showInfo(loggedOutToast)
-                                onAuthChanged()
+        // Compose logout confirmation inside MochiSheet so InWindowOverlay chains the full
+        // sheet surface (header + background + cards) rather than falling back to Layer-0 Browse.
+        WeiloMochiConfirmationDialog(
+            visible = showLogoutConfirm,
+            onDismissRequest = { showLogoutConfirm = false },
+            title = stringResource(R.string.plugin_auth_logout_confirm_title),
+            message = stringResource(R.string.plugin_auth_logout_confirm_body, activePlugin.name),
+            actions = listOf(
+                weiloDialogAction(
+                    label = stringResource(R.string.server_settings_cancel),
+                    role = MochiDialogActionRole.Cancel,
+                ),
+                weiloDialogAction(
+                    label = stringResource(R.string.plugin_auth_logout),
+                    role = MochiDialogActionRole.Destructive,
+                    onClick = {
+                        showLogoutConfirm = false
+                        coroutineScope.launch {
+                            isLoggingOut = true
+                            try {
+                                onLogout(activePlugin.pluginId).onSuccess {
+                                    variableInputs.clear()
+                                    toastController.showInfo(loggedOutToast)
+                                    onAuthChanged()
+                                }
+                            } finally {
+                                isLoggingOut = false
                             }
-                        } finally {
-                            isLoggingOut = false
                         }
-                    }
-                },
+                    },
+                ),
             ),
-        ),
-    )
+        )
+    }
 }
 
 @Composable

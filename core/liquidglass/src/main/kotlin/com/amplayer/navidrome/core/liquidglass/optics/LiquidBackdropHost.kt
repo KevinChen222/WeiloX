@@ -25,6 +25,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.DrawTransform
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -73,7 +74,23 @@ internal fun shouldUseSinglePassBackdropRecord(
     isFrozen: Boolean,
     hasOverlay: Boolean,
     isReleased: Boolean,
-): Boolean = !isFrozen && !hasOverlay && !isReleased
+    isHeightCapped: Boolean = false,
+): Boolean = !isFrozen && !hasOverlay && !isReleased && !isHeightCapped
+
+/**
+ * Resolves the effective recording height in pixels for [FreezableLayerBackdropNode], returning
+ * a smaller top-band cap when `maxRecordHeightPx` is positive and strictly smaller than
+ * [fullHeightPx] (e.g., top progressive blur / top corner controls recording only the header
+ * band instead of the full 1440x3120 viewport).
+ */
+internal fun resolveBackdropRecordHeightPx(
+    fullHeightPx: Int,
+    maxRecordHeightPx: Int?,
+): Int {
+    if (fullHeightPx <= 0) return 0
+    val cap = maxRecordHeightPx ?: return fullHeightPx
+    return if (cap > 0 && cap < fullHeightPx) cap else fullHeightPx
+}
 
 internal const val LAYER0_DRAW_ACTIVITY_GRACE_NS: Long = 650_000_000L
 internal const val LAYER0_SCROLL_ACTIVITY_GRACE_NS: Long = 450_000_000L
@@ -260,6 +277,7 @@ internal class FreezableLayerBackdropElement(
     val enabled: Boolean,
     val freezeRecording: (() -> Boolean)?,
     val onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
+    val maxRecordHeightPxProvider: (() -> Int)? = null,
 ) : ModifierNodeElement<FreezableLayerBackdropNode>() {
     override fun create(): FreezableLayerBackdropNode =
         FreezableLayerBackdropNode(
@@ -267,12 +285,14 @@ internal class FreezableLayerBackdropElement(
             enabled = enabled,
             freezeRecording = freezeRecording,
             onDrawOverlay = onDrawOverlay,
+            maxRecordHeightPxProvider = maxRecordHeightPxProvider,
         )
 
     override fun update(node: FreezableLayerBackdropNode) {
         val previousBackdrop = node.backdrop
         val backdropChanged = previousBackdrop !== backdrop
         val enabledChanged = node.enabled != enabled
+        val heightCapChanged = node.maxRecordHeightPxProvider != maxRecordHeightPxProvider
         val nextFrozen = freezeRecording?.invoke() == true
         val unfroze = node.lastFreezeState && !nextFrozen
         if (backdropChanged && previousBackdrop != null) {
@@ -285,6 +305,7 @@ internal class FreezableLayerBackdropElement(
         node.enabled = enabled
         node.freezeRecording = freezeRecording
         node.onDrawOverlay = onDrawOverlay
+        node.maxRecordHeightPxProvider = maxRecordHeightPxProvider
         node.lastFreezeState = nextFrozen
         if (backdrop != null) {
             if (backdrop.isSourceEnabled != enabled) {
@@ -294,11 +315,11 @@ internal class FreezableLayerBackdropElement(
             if (backdropChanged && coords != null && coords.isAttached) {
                 backdrop.layerCoordinates = coords
             }
-            if (enabled && (enabledChanged || backdropChanged || unfroze)) {
+            if (enabled && (enabledChanged || backdropChanged || unfroze || heightCapChanged)) {
                 backdrop.markLayer0Active(LAYER0_DRAW_ACTIVITY_GRACE_NS)
             }
         }
-        if (backdropChanged || enabledChanged || unfroze) {
+        if (backdropChanged || enabledChanged || unfroze || heightCapChanged) {
             node.invalidateDraw()
         }
     }
@@ -314,7 +335,8 @@ internal class FreezableLayerBackdropElement(
         return backdrop === other.backdrop &&
             enabled == other.enabled &&
             freezeRecording == other.freezeRecording &&
-            onDrawOverlay == other.onDrawOverlay
+            onDrawOverlay == other.onDrawOverlay &&
+            maxRecordHeightPxProvider == other.maxRecordHeightPxProvider
     }
 
     override fun hashCode(): Int {
@@ -322,6 +344,7 @@ internal class FreezableLayerBackdropElement(
         result = 31 * result + enabled.hashCode()
         result = 31 * result + (freezeRecording?.hashCode() ?: 0)
         result = 31 * result + (onDrawOverlay?.hashCode() ?: 0)
+        result = 31 * result + (maxRecordHeightPxProvider?.hashCode() ?: 0)
         return result
     }
 }
@@ -331,6 +354,7 @@ internal class FreezableLayerBackdropNode(
     var enabled: Boolean,
     var freezeRecording: (() -> Boolean)?,
     var onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)?,
+    var maxRecordHeightPxProvider: (() -> Int)? = null,
 ) : DelegatingNode(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
@@ -435,6 +459,11 @@ internal class FreezableLayerBackdropNode(
             drawContent()
             return
         }
+        val recordHeightPx = resolveBackdropRecordHeightPx(
+            fullHeightPx = heightPx,
+            maxRecordHeightPx = maxRecordHeightPxProvider?.invoke(),
+        )
+        val isHeightCapped = recordHeightPx in 1 until heightPx
         val density = requireDensity()
         val overlay = onDrawOverlay
         if (
@@ -442,6 +471,7 @@ internal class FreezableLayerBackdropNode(
                 isFrozen = isFrozen,
                 hasOverlay = overlay != null,
                 isReleased = activeBackdrop.graphicsLayer.isReleased,
+                isHeightCapped = isHeightCapped,
             )
         ) {
             activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
@@ -468,13 +498,25 @@ internal class FreezableLayerBackdropNode(
         } else {
             Offset.Zero
         }
-        activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, heightPx)) {
+        activeBackdrop.graphicsLayer.record(size = IntSize(widthPx, recordHeightPx)) {
             val prevDensity = drawContext.density
             drawContext.density = density
             try {
                 LiquidBackdropRecordingGuard.whileRecording(activeBackdrop.recordingToken) {
-                    this@draw.drawContent()
-                    overlay?.invoke(this, backdropOrigin)
+                    if (isHeightCapped) {
+                        clipRect(
+                            left = 0f,
+                            top = 0f,
+                            right = widthPx.toFloat(),
+                            bottom = recordHeightPx.toFloat(),
+                        ) {
+                            this@draw.drawContent()
+                            overlay?.invoke(this, backdropOrigin)
+                        }
+                    } else {
+                        this@draw.drawContent()
+                        overlay?.invoke(this, backdropOrigin)
+                    }
                 }
             } finally {
                 drawContext.density = prevDensity
@@ -572,17 +614,21 @@ fun rememberLiquidBackdrop(): LiquidBackdrop {
  * Pass [onDrawOverlay] to draw supplemental content strictly into the offscreen backdrop
  * `GraphicsLayer` (never onto the main screen) — e.g., patching a blanked shared-element card slot
  * so floating Liquid Glass controls refract real artwork rather than a white hole.
+ * Pass [maxRecordHeightPxProvider] to restrict offscreen recording to a top band (e.g., top scrim
+ * + pinned navigation bar) rather than recording the full viewport height on every scroll frame.
  */
 fun Modifier.liquidGlassSource(
     backdrop: LiquidBackdrop?,
     enabled: Boolean = true,
     freezeRecording: (() -> Boolean)? = null,
     onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)? = null,
+    maxRecordHeightPxProvider: (() -> Int)? = null,
 ): Modifier = liquidGlassSourceForSdk(
     backdrop = backdrop,
     enabled = enabled,
     freezeRecording = freezeRecording,
     onDrawOverlay = onDrawOverlay,
+    maxRecordHeightPxProvider = maxRecordHeightPxProvider,
     sdkInt = Build.VERSION.SDK_INT,
 )
 
@@ -596,6 +642,7 @@ internal fun Modifier.liquidGlassSourceForSdk(
     enabled: Boolean,
     freezeRecording: (() -> Boolean)? = null,
     onDrawOverlay: (DrawScope.(backdropOriginInRoot: Offset) -> Unit)? = null,
+    maxRecordHeightPxProvider: (() -> Int)? = null,
     sdkInt: Int = Build.VERSION.SDK_INT,
 ): Modifier =
     if (sdkInt >= Build.VERSION_CODES.TIRAMISU) {
@@ -605,6 +652,7 @@ internal fun Modifier.liquidGlassSourceForSdk(
                 enabled = enabled && backdrop != null,
                 freezeRecording = freezeRecording,
                 onDrawOverlay = onDrawOverlay,
+                maxRecordHeightPxProvider = maxRecordHeightPxProvider,
             ),
         )
     } else {

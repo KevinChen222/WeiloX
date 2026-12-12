@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.designsystem.fluid
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
+import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -29,6 +30,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -39,6 +41,7 @@ import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
@@ -361,7 +364,7 @@ private fun AgslFluidCanvas(
         }
     }
     val nativePaint = remember {
-        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     }
 
     val prevC0 = prevPalette.fluidAnchors.getOrElse(0) { fallbackColor }
@@ -382,6 +385,13 @@ private fun AgslFluidCanvas(
     val currW2 = currPalette.fluidWeights.getOrElse(2) { ArtworkPalette.DEFAULT_FLUID_WEIGHTS[2] }
     val currW3 = currPalette.fluidWeights.getOrElse(3) { ArtworkPalette.DEFAULT_FLUID_WEIGHTS[3] }
 
+    val baseGain = (1.36f - darkenFactor * 0.74f).coerceIn(0.66f, 1.32f)
+    val lumaCeiling = (0.53f - darkenFactor * 0.34f).coerceIn(0.36f, 0.53f)
+    val kneeStart = lumaCeiling * 0.78f
+    val kneeInvSpan = 1f / max(lumaCeiling - kneeStart, 0.01f)
+    val radialStrength = (0.10f + darkenFactor * 0.16f).coerceIn(0.10f, 0.18f)
+    val bottomStrength = (0.32f + darkenFactor * 0.62f).coerceIn(0.32f, 0.46f)
+
     Canvas(
         modifier = modifier
             .fillMaxSize()
@@ -392,26 +402,106 @@ private fun AgslFluidCanvas(
         if (size.width <= 0f || size.height <= 0f) return@Canvas
 
         val cf = crossfadeProvider().coerceIn(0f, 1f)
+        val t = timeProvider()
         val c0 = lerp(prevC0, currC0, cf)
         val c1 = lerp(prevC1, currC1, cf)
         val c2 = lerp(prevC2, currC2, cf)
         val c3 = lerp(prevC3, currC3, cf)
 
-        shader.setFloatUniform("uResolution", size.width, size.height)
-        shader.setFloatUniform("uTime", timeProvider())
+        val rawW0 = max(lerpFloat(prevW0, currW0, cf), 0.08f)
+        val rawW1 = max(lerpFloat(prevW1, currW1, cf), 0.08f)
+        val rawW2 = max(lerpFloat(prevW2, currW2, cf), 0.08f)
+        val rawW3 = max(lerpFloat(prevW3, currW3, cf), 0.08f)
+        val wInvSum = 1f / max(rawW0 + rawW1 + rawW2 + rawW3, 0.001f)
+        val wn0 = rawW0 * wInvSum
+        val wn1 = rawW1 * wInvSum
+        val wn2 = rawW2 * wInvSum
+        val wn3 = rawW3 * wInvSum
+
+        val sigma0 = 0.19f + wn0 * 0.12f
+        val sigma1 = 0.18f + wn1 * 0.11f
+        val sigma2 = 0.18f + wn2 * 0.11f
+        val sigma3 = 0.20f + wn3 * 0.11f
+        val decay0 = LOG2_E / max(2f * sigma0 * sigma0, 0.015f)
+        val decay1 = LOG2_E / max(2f * sigma1 * sigma1, 0.015f)
+        val decay2 = LOG2_E / max(2f * sigma2 * sigma2, 0.015f)
+        val decay3 = LOG2_E / max(2f * sigma3 * sigma3, 0.015f)
+
+        val rotAngle = t * 0.24f
+        val aspect = (size.width / size.height).coerceIn(0.42f, 2.40f)
+        val aspectMix = lerpFloat(1f, aspect, 0.28f)
+
+        val breath = 1f + 0.08f * sin(t * 0.46f + 0.7f)
+        val hiBase = lerp(c0, c1, 0.32f)
+        val hiLuma = 0.2126f * hiBase.red + 0.7152f * hiBase.green + 0.0722f * hiBase.blue
+        val hiScale = 1.38f * breath
+        val colorHiR = (lerpFloat(hiLuma, hiBase.red, 1.28f) * hiScale).coerceIn(0f, 1f)
+        val colorHiG = (lerpFloat(hiLuma, hiBase.green, 1.28f) * hiScale).coerceIn(0f, 1f)
+        val colorHiB = (lerpFloat(hiLuma, hiBase.blue, 1.28f) * hiScale).coerceIn(0f, 1f)
+        val colorLo = lerp(c3, c0, 0.22f)
+
+        shader.setFloatUniform("uInvResolution", 1f / size.width, 1f / size.height)
         shader.setFloatUniform("uCrossfade", cf)
-        shader.setFloatUniform("uDarkenFactor", darkenFactor)
+        shader.setFloatUniform(
+            "uCoverXform",
+            cos(rotAngle),
+            sin(rotAngle),
+            0.24f * sin(t * 0.33f + 0.3f),
+            0.22f * cos(t * 0.29f + 1.1f),
+        )
+        shader.setFloatUniform(
+            "uWarp1Phases",
+            t * 0.42f,
+            -t * 0.34f,
+            t * 0.38f,
+            t * 0.31f,
+        )
+        shader.setFloatUniform(
+            "uWarp2Phases",
+            -t * 0.48f + 1.25f,
+            t * 0.36f,
+            t * 0.44f + 2.35f,
+            -t * 0.33f,
+        )
+        shader.setFloatUniform("uRibbonPhase", t * 0.44f, aspectMix)
+        shader.setFloatUniform(
+            "uPos01",
+            0.24f + 0.25f * sin(t * 0.36f + 0.4f),
+            -0.06f + 0.26f * cos(t * 0.32f + 0.9f),
+            -0.26f + 0.26f * cos(t * 0.34f + 1.8f),
+            0.10f + 0.28f * sin(t * 0.39f + 0.5f),
+        )
+        shader.setFloatUniform(
+            "uPos23",
+            0.08f + 0.30f * sin(t * 0.31f + 3.1f),
+            -0.38f + 0.22f * cos(t * 0.37f + 2.2f),
+            -0.14f + 0.28f * cos(t * 0.30f + 4.4f),
+            0.36f + 0.22f * sin(t * 0.35f + 1.7f),
+        )
+        shader.setFloatUniform(
+            "uPosHiLo",
+            0.16f + 0.30f * cos(t * 0.44f + 2.6f),
+            -0.18f + 0.26f * sin(t * 0.38f + 3.7f),
+            0.18f + 0.26f * sin(t * 0.29f + 5.1f),
+            0.40f + 0.20f * cos(t * 0.33f + 0.8f),
+        )
+        shader.setFloatUniform(
+            "uLobeWeights",
+            0.65f + wn0 * 1.10f,
+            0.58f + wn1 * 1.05f,
+            0.52f + wn2 * 1.00f,
+            0.50f + wn3 * 0.90f,
+        )
+        shader.setFloatUniform("uLobeDecays", decay0, decay1, decay2, decay3)
+        shader.setFloatUniform("uHiLoParams", LOBE_DECAY_HI, 0.48f, LOBE_DECAY_LO, 0.46f)
         shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue)
         shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue)
         shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue)
         shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue)
-        shader.setFloatUniform(
-            "uWeights",
-            lerpFloat(prevW0, currW0, cf),
-            lerpFloat(prevW1, currW1, cf),
-            lerpFloat(prevW2, currW2, cf),
-            lerpFloat(prevW3, currW3, cf),
-        )
+        shader.setFloatUniform("uColorHi", colorHiR, colorHiG, colorHiB)
+        shader.setFloatUniform("uColorLo", colorLo.red * 0.48f, colorLo.green * 0.48f, colorLo.blue * 0.48f)
+        shader.setFloatUniform("uToneParams", baseGain, lumaCeiling, kneeStart, kneeInvSpan)
+        shader.setFloatUniform("uVignetteParams", radialStrength, bottomStrength)
         shader.setInputShader("uOldTex", sOld)
         shader.setInputShader("uNewTex", sNew)
 
@@ -447,18 +537,19 @@ private fun RenderEffectDriftCanvas(
             Shader.TileMode.MIRROR,
         ).asComposeRenderEffect()
     }
-    val verticalVignetteBrush = remember(darkenFactor) {
-        val topAlpha = (darkenFactor * 0.24f).coerceIn(0.02f, 0.20f)
-        val midAlpha = (darkenFactor * 0.30f).coerceIn(0.03f, 0.26f)
-        val bottomAlpha = (1f - FluidArtworkProcessor.computeVerticalVignetteFactor(0.98f, darkenFactor))
-            .coerceIn(0.32f, 0.56f)
-        Brush.verticalGradient(
-            0.0f to Color.Black.copy(alpha = topAlpha),
-            0.48f to Color.Black.copy(alpha = midAlpha),
-            0.78f to Color.Black.copy(alpha = lerpFloat(midAlpha, bottomAlpha, 0.55f)),
-            1.0f to Color.Black.copy(alpha = bottomAlpha),
+    val topAlpha = (darkenFactor * 0.24f).coerceIn(0.02f, 0.20f)
+    val midAlpha = (darkenFactor * 0.30f).coerceIn(0.03f, 0.26f)
+    val bottomAlpha = (1f - FluidArtworkProcessor.computeVerticalVignetteFactor(0.98f, darkenFactor))
+        .coerceIn(0.32f, 0.56f)
+    val vignetteColors = remember(topAlpha, midAlpha, bottomAlpha) {
+        intArrayOf(
+            Color.Black.copy(alpha = topAlpha).toArgb(),
+            Color.Black.copy(alpha = midAlpha).toArgb(),
+            Color.Black.copy(alpha = lerpFloat(midAlpha, bottomAlpha, 0.55f)).toArgb(),
+            Color.Black.copy(alpha = bottomAlpha).toArgb(),
         )
     }
+    val vignetteStops = remember { floatArrayOf(0.0f, 0.48f, 0.78f, 1.0f) }
 
     Box(
         modifier = modifier
@@ -524,7 +615,24 @@ private fun RenderEffectDriftCanvas(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(verticalVignetteBrush),
+                .drawWithCache {
+                    val ditherPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+                        shader = LinearGradient(
+                            0f,
+                            0f,
+                            0f,
+                            size.height.coerceAtLeast(1f),
+                            vignetteColors,
+                            vignetteStops,
+                            Shader.TileMode.CLAMP,
+                        )
+                    }
+                    onDrawBehind {
+                        drawIntoCanvas { canvas ->
+                            canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, ditherPaint)
+                        }
+                    }
+                },
         )
     }
 }
@@ -538,7 +646,43 @@ private fun RadialGradientFluidCanvas(
     darkenFactor: Float,
     modifier: Modifier = Modifier,
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
+    val topAlpha = (darkenFactor * 0.22f).coerceIn(0.02f, 0.20f)
+    val midAlpha = (darkenFactor * 0.28f).coerceIn(0.03f, 0.26f)
+    val bottomAlpha = (1f - FluidArtworkProcessor.computeVerticalVignetteFactor(0.98f, darkenFactor))
+        .coerceIn(0.32f, 0.56f)
+    val vignetteColors = remember(topAlpha, midAlpha, bottomAlpha) {
+        intArrayOf(
+            Color.Black.copy(alpha = topAlpha).toArgb(),
+            Color.Black.copy(alpha = midAlpha).toArgb(),
+            Color.Black.copy(alpha = lerpFloat(midAlpha, bottomAlpha, 0.55f)).toArgb(),
+            Color.Black.copy(alpha = bottomAlpha).toArgb(),
+        )
+    }
+    val vignetteStops = remember { floatArrayOf(0.0f, 0.48f, 0.78f, 1.0f) }
+
+    Canvas(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val ditherPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG).apply {
+                    shader = LinearGradient(
+                        0f,
+                        0f,
+                        0f,
+                        size.height.coerceAtLeast(1f),
+                        vignetteColors,
+                        vignetteStops,
+                        Shader.TileMode.CLAMP,
+                    )
+                }
+                onDrawWithContent {
+                    drawContent()
+                    drawIntoCanvas { canvas ->
+                        canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, ditherPaint)
+                    }
+                }
+            },
+    ) {
         val cf = crossfadeProvider().coerceIn(0f, 1f)
         val t = timeProvider()
         val fallback = if (currPalette.isDarkTheme || currPalette.isOledMode) Color(0xFF1A1A22) else Color(0xFF5D6570)
@@ -651,21 +795,12 @@ private fun RadialGradientFluidCanvas(
                 radius = maxDim * 0.36f,
             ),
         )
-
-        val topAlpha = (darkenFactor * 0.22f).coerceIn(0.02f, 0.20f)
-        val midAlpha = (darkenFactor * 0.28f).coerceIn(0.03f, 0.26f)
-        val bottomAlpha = (1f - FluidArtworkProcessor.computeVerticalVignetteFactor(0.98f, darkenFactor))
-            .coerceIn(0.32f, 0.56f)
-        drawRect(
-            brush = Brush.verticalGradient(
-                0.0f to Color.Black.copy(alpha = topAlpha),
-                0.48f to Color.Black.copy(alpha = midAlpha),
-                0.78f to Color.Black.copy(alpha = lerpFloat(midAlpha, bottomAlpha, 0.55f)),
-                1.0f to Color.Black.copy(alpha = bottomAlpha),
-            ),
-        )
     }
 }
+
+private const val LOG2_E: Float = 1.442695f
+private const val LOBE_DECAY_HI: Float = LOG2_E / (2f * 0.20f * 0.20f)
+private const val LOBE_DECAY_LO: Float = LOG2_E / (2f * 0.24f * 0.24f)
 
 private fun lerpFloat(start: Float, end: Float, fraction: Float): Float =
     start + (end - start) * fraction
@@ -684,190 +819,136 @@ private fun isPowerSaveEnabled(context: Context): Boolean = runCatching {
 }.getOrDefault(false)
 
 // Strict Android 13-16 AGSL (SkSL) syntax:
-// - Uniform shaders are sampled directly inside main() (SkSL forbids `shader` function parameters)
-// - Steady state (uCrossfade >= 0.999) skips uOldTex evaluation, halving fragment texture reads
+// - All frame-constant uTime / weight / palette / tone values are hoisted to CPU uniforms
+// - Uses half/half3 (fp16) for domain warp, single-eval 48x48 RGBA_F16 cover fluid, exp2 orbital
+//   lobes (zero divisions per lobe), and full-res float2-hashed uncorrelated dual-axis TPDF IGN
 // - Uses half(...) constructors only (zero illegal 'h' suffixes) and ordered smoothstep edges
 internal const val AGSL_FLUID_SHADER_SRC: String = """
-uniform float2 uResolution;
-uniform float uTime;
+uniform float2 uInvResolution;
 uniform float uCrossfade;
-uniform float uDarkenFactor;
+uniform float4 uCoverXform;
+uniform float4 uWarp1Phases;
+uniform float4 uWarp2Phases;
+uniform float2 uRibbonPhase;
+uniform float4 uPos01;
+uniform float4 uPos23;
+uniform float4 uPosHiLo;
+uniform float4 uLobeWeights;
+uniform float4 uLobeDecays;
+uniform float4 uHiLoParams;
 uniform float3 uColor0;
 uniform float3 uColor1;
 uniform float3 uColor2;
 uniform float3 uColor3;
-uniform float4 uWeights;
+uniform float3 uColorHi;
+uniform float3 uColorLo;
+uniform float4 uToneParams;
+uniform float2 uVignetteParams;
 uniform shader uOldTex;
 uniform shader uNewTex;
 
-float2 rotate2d(float2 uv, float angle) {
-    float s = sin(angle);
-    float c = cos(angle);
-    return float2(uv.x * c - uv.y * s, uv.x * s + uv.y * c);
-}
-
-float lobeKernel(float2 d, float sigma, float weight) {
-    float dist2 = dot(d, d);
-    float invTwoSigma2 = 1.0 / max(2.0 * sigma * sigma, 0.015);
-    float gauss = exp(-dist2 * invTwoSigma2);
-    float tail = 0.025 / (dist2 + sigma * sigma + 0.10);
-    return weight * (gauss + tail);
+half fastLobe(half2 d, half decayLog2, half weight) {
+    half dist2 = dot(d, d);
+    return weight * exp2(clamp(-dist2 * decayLog2, half(-14.0), half(0.0)));
 }
 
 half4 main(float2 fragCoord) {
-    float2 res = max(uResolution, float2(1.0, 1.0));
-    float2 uv = fragCoord / res;
-    float aspect = clamp(res.x / res.y, 0.42, 2.40);
+    float2 uv = fragCoord * uInvResolution;
+    half2 q = half2(uv - float2(0.5, 0.5));
+    half2 rotSpace = half2(q.x * half(uRibbonPhase.y), q.y);
 
-    // Normalized centered viewport coordinates preserve full horizontal & vertical lobe separation
-    // on narrow portrait phones (avoiding aspect-squash lobe collapse into flat midtone soup).
-    float2 q = uv - float2(0.5, 0.5);
-    float2 rotSpace = float2(q.x * mix(1.0, aspect, 0.28), q.y);
-
-    // Lively, silky 2-octave organic domain warping (~13-20s cycle, clearly visible within 1-2s)
-    float t = uTime;
-    float2 w1 = float2(
-        sin(q.y * 2.90 + t * 0.42) * 0.145 + cos(q.x * 2.40 - t * 0.34) * 0.115,
-        cos(q.x * 2.75 + t * 0.38) * 0.145 + sin(q.y * 2.25 + t * 0.31) * 0.115
+    // Lively, silky 2-octave organic domain warping (~13-20s cycle) in fp16
+    half2 w1 = half2(
+        sin(q.y * half(2.90) + half(uWarp1Phases.x)) * half(0.145) + cos(q.x * half(2.40) + half(uWarp1Phases.y)) * half(0.115),
+        cos(q.x * half(2.75) + half(uWarp1Phases.z)) * half(0.145) + sin(q.y * half(2.25) + half(uWarp1Phases.w)) * half(0.115)
     );
-    float2 q1 = q + w1;
-    float2 w2 = float2(
-        sin(q1.y * 4.40 - t * 0.48 + 1.25) * 0.055 + cos(q1.x * 3.80 + t * 0.36) * 0.040,
-        cos(q1.x * 4.10 + t * 0.44 + 2.35) * 0.055 + sin(q1.y * 3.60 - t * 0.33) * 0.040
+    half2 q1 = q + w1;
+    half2 w2 = half2(
+        sin(q1.y * half(4.40) + half(uWarp2Phases.x)) * half(0.055) + cos(q1.x * half(3.80) + half(uWarp2Phases.y)) * half(0.040),
+        cos(q1.x * half(4.10) + half(uWarp2Phases.z)) * half(0.055) + sin(q1.y * half(3.60) + half(uWarp2Phases.w)) * half(0.040)
     );
-    float2 wp = q + w1 + w2;
+    half2 wp = q + w1 + w2;
 
-    // 3 counter-rotating, domain-warped, stretched cover-texture layers (TileMode.MIRROR seamless)
-    float2 driftA = float2(0.24 * sin(t * 0.33 + 0.3), 0.22 * cos(t * 0.29 + 1.1));
-    float2 uvA = rotate2d(rotSpace * float2(0.76, 0.88) + w1 * 0.72 + w2 * 0.35, t * 0.24) + driftA + float2(0.5, 0.5);
+    // Single rotated, domain-warped 48x48 RGBA_F16 cover-texture layer (2 evals only during 900ms crossfade)
+    half2 coverIn = rotSpace * half2(0.76, 0.88) + w1 * half(0.76) + w2 * half(0.38);
+    half2 uvA = half2(
+        coverIn.x * half(uCoverXform.x) - coverIn.y * half(uCoverXform.y),
+        coverIn.x * half(uCoverXform.y) + coverIn.y * half(uCoverXform.x)
+    ) + half2(uCoverXform.z, uCoverXform.w) + half2(0.5, 0.5);
+    float2 coordA = float2(uvA) * 48.0;
 
-    float2 driftB = float2(0.26 * cos(t * 0.37 + 2.1), 0.24 * sin(t * 0.32 + 0.6));
-    float2 uvB = rotate2d(rotSpace * float2(0.92, 0.68) - w1 * 0.62 + w2 * 0.48, -t * 0.29 + 1.57) + driftB + float2(0.5, 0.5);
-
-    float breathScale = 0.64 + 0.07 * sin(t * 0.46 + 0.8);
-    float2 driftC = float2(0.30 * sin(t * 0.41 + 3.4), 0.26 * cos(t * 0.35 + 2.5));
-    float2 uvC = rotate2d(rotSpace * breathScale + w1 * 0.95 - w2 * 0.42, t * 0.19 - 2.10) + driftC + float2(0.5, 0.5);
-
-    float2 coordA = uvA * 48.0;
-    float2 coordB = uvB * 48.0;
-    float2 coordC = uvC * 48.0;
-
-    float3 layerA = float3(uNewTex.eval(coordA).rgb);
-    float3 layerB = float3(uNewTex.eval(coordB).rgb);
-    float3 layerC = float3(uNewTex.eval(coordC).rgb);
+    half3 layerA = half3(uNewTex.eval(coordA).rgb);
     if (uCrossfade < 0.999) {
-        layerA = mix(float3(uOldTex.eval(coordA).rgb), layerA, uCrossfade);
-        layerB = mix(float3(uOldTex.eval(coordB).rgb), layerB, uCrossfade);
-        layerC = mix(float3(uOldTex.eval(coordC).rgb), layerC, uCrossfade);
+        layerA = mix(half3(uOldTex.eval(coordA).rgb), layerA, half(uCrossfade));
     }
 
-    // Spatial flow mask interleaves counter-rotating currents without averaging hues into grey
-    float flowMaskAB = smoothstep(-0.38, 0.38, sin(wp.x * 3.10 + wp.y * 2.20 + t * 0.38));
-    float3 coverBase = mix(layerA, layerB, mix(0.22, 0.78, flowMaskAB));
-
-    // Flowing luminous warped accent ribbon from layerC
-    float cLuma = dot(layerC, float3(0.2126, 0.7152, 0.0722));
-    float ribbonMask = smoothstep(-0.25, 0.45, cos(wp.x * 2.40 - wp.y * 3.20 - t * 0.44 + 0.90));
-    float3 ribbonGlow = clamp(layerC * (0.90 + 0.50 * cLuma), float3(0.0), float3(1.0));
-    float3 coverFluid = mix(
-        coverBase,
-        float3(1.0) - (float3(1.0) - coverBase) * (float3(1.0) - ribbonGlow * 0.58),
-        ribbonMask * 0.62
+    // Flowing luminous warped accent ribbon sculpted from the single warped cover layer
+    half cLuma = dot(layerA, half3(0.2126, 0.7152, 0.0722));
+    half ribbonMask = smoothstep(half(-0.25), half(0.45), cos(wp.x * half(2.40) - wp.y * half(3.20) - half(uRibbonPhase.x) + half(0.90)));
+    half3 ribbonGlow = clamp(layerA * (half(0.90) + half(0.50) * cLuma), half3(0.0), half3(1.0));
+    half3 coverFluid = mix(
+        layerA,
+        half3(1.0) - (half3(1.0) - layerA) * (half3(1.0) - ribbonGlow * half(0.54)),
+        ribbonMask * half(0.56)
     );
 
-    // Normalize cover-area weights with balanced floor so all 4 palette pools stay vivid
-    float4 w = max(uWeights, float4(0.08));
-    float wSum = max(w.x + w.y + w.z + w.w, 0.001);
-    w /= wSum;
+    // 4 primary orbital color pools + 2 sculptural depth lobes via fast exp2 (0 divisions per lobe)
+    half k0 = fastLobe(wp - half2(uPos01.xy), half(uLobeDecays.x), half(uLobeWeights.x));
+    half k1 = fastLobe(wp - half2(uPos01.zw), half(uLobeDecays.y), half(uLobeWeights.y));
+    half k2 = fastLobe(wp - half2(uPos23.xy), half(uLobeDecays.z), half(uLobeWeights.z));
+    half k3 = fastLobe(wp - half2(uPos23.zw), half(uLobeDecays.w), half(uLobeWeights.w));
+    half kHi = fastLobe(wp - half2(uPosHiLo.xy), half(uHiLoParams.x), half(uHiLoParams.y));
+    half kLo = fastLobe(wp - half2(uPosHiLo.zw), half(uHiLoParams.z), half(uHiLoParams.w));
 
-    // 4 primary orbital color pools + 2 sculptural depth lobes (~22-30% viewport travel)
-    float2 cPos0 = float2(
-        0.24 + 0.25 * sin(t * 0.36 + 0.4),
-       -0.06 + 0.26 * cos(t * 0.32 + 0.9)
-    );
-    float2 cPos1 = float2(
-       -0.26 + 0.26 * cos(t * 0.34 + 1.8),
-        0.10 + 0.28 * sin(t * 0.39 + 0.5)
-    );
-    float2 cPos2 = float2(
-        0.08 + 0.30 * sin(t * 0.31 + 3.1),
-       -0.38 + 0.22 * cos(t * 0.37 + 2.2)
-    );
-    float2 cPos3 = float2(
-       -0.14 + 0.28 * cos(t * 0.30 + 4.4),
-        0.36 + 0.22 * sin(t * 0.35 + 1.7)
-    );
-    float2 cPosHi = float2(
-        0.16 + 0.30 * cos(t * 0.44 + 2.6),
-       -0.18 + 0.26 * sin(t * 0.38 + 3.7)
-    );
-    float2 cPosLo = float2(
-        0.18 + 0.26 * sin(t * 0.29 + 5.1),
-        0.40 + 0.20 * cos(t * 0.33 + 0.8)
-    );
+    half kSum = max(k0 + k1 + k2 + k3 + kHi + kLo, half(0.001));
+    half invKSum = half(1.0) / kSum;
+    half3 lobeColor = (
+        half3(uColor0) * k0 +
+        half3(uColor1) * k1 +
+        half3(uColor2) * k2 +
+        half3(uColor3) * k3 +
+        half3(uColorHi) * kHi +
+        half3(uColorLo) * kLo
+    ) * invKSum;
 
-    float breath = 1.0 + 0.08 * sin(t * 0.46 + 0.7);
-    float3 hiBase = mix(uColor0, uColor1, 0.32);
-    float hiLuma = dot(hiBase, float3(0.2126, 0.7152, 0.0722));
-    float3 colorHi = clamp(mix(float3(hiLuma), hiBase, 1.28) * (1.38 * breath), float3(0.0), float3(1.0));
-    float3 colorLo = mix(uColor3, uColor0, 0.22) * 0.48;
-
-    float k0 = lobeKernel(wp - cPos0, 0.19 + w.x * 0.12, 0.65 + w.x * 1.10);
-    float k1 = lobeKernel(wp - cPos1, 0.18 + w.y * 0.11, 0.58 + w.y * 1.05);
-    float k2 = lobeKernel(wp - cPos2, 0.18 + w.z * 0.11, 0.52 + w.z * 1.00);
-    float k3 = lobeKernel(wp - cPos3, 0.20 + w.w * 0.11, 0.50 + w.w * 0.90);
-    float kHi = lobeKernel(wp - cPosHi, 0.20, 0.48);
-    float kLo = lobeKernel(wp - cPosLo, 0.24, 0.46);
-
-    float kSum = max(k0 + k1 + k2 + k3 + kHi + kLo, 0.0001);
-    float3 lobeColor = (
-        uColor0 * k0 +
-        uColor1 * k1 +
-        uColor2 * k2 +
-        uColor3 * k3 +
-        colorHi * kHi +
-        colorLo * kLo
-    ) / kSum;
-
-    // Blend warped multi-layer cover mesh (62%) with vivid orbital palette pools (38%),
-    // sculpted by the moving highlight/trough field for real luminous peaks vs deep shadow pools.
-    float3 color = mix(lobeColor, coverFluid, 0.62);
-    float hiShare = kHi / kSum;
-    float loShare = kLo / kSum;
-    float sculptureGain = clamp(1.0 + hiShare * 0.42 - loShare * 0.48, 0.72, 1.24);
-    color = clamp(color * sculptureGain, float3(0.0), float3(1.0));
+    // Blend warped cover mesh (62%) with vivid orbital palette pools (38%) + luminous peak sculpture
+    half3 color = mix(lobeColor, coverFluid, half(0.62));
+    half hiShare = kHi * invKSum;
+    half loShare = kLo * invKSum;
+    half sculptureGain = clamp(half(1.0) + hiShare * half(0.42) - loShare * half(0.48), half(0.72), half(1.24));
+    color = clamp(color * sculptureGain, half3(0.0), half3(1.0));
 
     // Vibrant chroma lift around luma eliminates muddy mid-greys while leaving true neutrals clean
-    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
-    color = clamp(mix(float3(luma), color, 1.26), float3(0.0), float3(1.0));
+    half luma = dot(color, half3(0.2126, 0.7152, 0.0722));
+    color = clamp(mix(half3(luma), color, half(1.26)), half3(0.0), half3(1.0));
 
-    // Theme-aware luminous balance + readability ceiling: preserves ~46-54% highlight pockets on
-    // Now Playing and crisp ~8:1+ white lyrics contrast under darkenBoost without crushing troughs.
-    float baseGain = clamp(1.36 - uDarkenFactor * 0.74, 0.66, 1.32);
-    color *= baseGain;
-    float postLuma = dot(color, float3(0.2126, 0.7152, 0.0722));
-    float lumaCeiling = clamp(0.53 - uDarkenFactor * 0.34, 0.36, 0.53);
-    float kneeStart = lumaCeiling * 0.78;
+    // Theme-aware luminous balance + readability ceiling
+    color *= half(uToneParams.x);
+    half postLuma = dot(color, half3(0.2126, 0.7152, 0.0722));
+    half kneeStart = half(uToneParams.z);
     if (postLuma > kneeStart) {
-        float span = max(lumaCeiling - kneeStart, 0.01);
-        float excess = postLuma - kneeStart;
-        float softLuma = kneeStart + span * (excess / (excess + span));
-        color *= softLuma / max(postLuma, 0.0001);
+        half excess = postLuma - kneeStart;
+        half softLuma = kneeStart + excess / (excess * half(uToneParams.w) + half(1.0));
+        color *= softLuma / max(postLuma, half(0.0001));
     }
 
-    // Soft radial vignette (edge0 < edge1) + monotonic vertical bottom darkening (~40-45% at bottom)
-    float radialVignette = 1.0 - smoothstep(0.25, 1.35, length(uv - float2(0.5, 0.46)));
-    float radialAtten = 1.0 - (1.0 - radialVignette) * clamp(0.10 + uDarkenFactor * 0.16, 0.10, 0.18);
-    float bottomRamp = smoothstep(0.48, 0.98, uv.y);
-    float bottomStrength = clamp(0.32 + uDarkenFactor * 0.62, 0.32, 0.46);
-    float verticalAtten = 1.0 - bottomRamp * bottomStrength;
-    color *= clamp(radialAtten * verticalAtten, 0.38, 1.0);
+    // Soft radial vignette + monotonic vertical bottom darkening
+    half2 vq = half2(uv) - half2(0.5, 0.46);
+    half radialVignette = half(1.0) - smoothstep(half(0.25), half(1.35), length(vq));
+    half radialAtten = half(1.0) - (half(1.0) - radialVignette) * half(uVignetteParams.x);
+    half bottomRamp = smoothstep(half(0.48), half(0.98), half(uv.y));
+    half verticalAtten = half(1.0) - bottomRamp * half(uVignetteParams.y);
+    color *= clamp(radialAtten * verticalAtten, half(0.38), half(1.0));
 
-    // Triangular-PDF sub-LSB interleaved gradient noise dither eliminating OLED dark banding
-    float n1 = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));
-    float n2 = fract(52.9829189 * fract(dot(fragCoord + float2(17.0, 31.0), float2(0.06711056, 0.00583715))));
-    float triDither = (n1 - n2) * (0.75 / 255.0);
-    color = clamp(color + float3(triDither), float3(0.0), float3(1.0));
-    return half4(half3(color), half(1.0));
+    // Full-res float2-hashed uncorrelated dual-axis TPDF IGN dither (peak > 1.0 LSB) eradicating dark/OLED banding
+    float ignA = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));
+    float ignB = fract(52.9829189 * fract(dot(float2(fragCoord.y, fragCoord.x) * 1.13 + float2(37.0, 91.0), float2(0.06711056, 0.00583715))));
+    half3 triDither = half3(
+        half(ignA) + half(ignB) - half(1.0),
+        half(fract(ignA + 0.3333333)) + half(fract(ignB + 0.6666667)) - half(1.0),
+        half(fract(ignA + 0.6666667)) + half(fract(ignB + 0.3333333)) - half(1.0)
+    ) * half(1.15 / 255.0);
+    color = clamp(color + triDither, half3(0.0), half3(1.0));
+    return half4(color, half(1.0));
 }
 """

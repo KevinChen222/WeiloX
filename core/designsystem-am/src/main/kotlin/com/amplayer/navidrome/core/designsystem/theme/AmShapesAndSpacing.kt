@@ -54,16 +54,16 @@ object AmArtworkRadii {
         mochiG2Shape(DetailHeroDp.dp)
     }
     val GridCardShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        mochiG2Shape(GridCardDp.dp)
+        RoundedCornerShape(GridCardDp.dp)
     }
     val ListThumbShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        mochiG2Shape(ListThumbDp.dp)
+        RoundedCornerShape(ListThumbDp.dp)
     }
     val QueueThumbShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        mochiG2Shape(QueueThumbDp.dp)
+        RoundedCornerShape(QueueThumbDp.dp)
     }
     val MiniPlayerThumbShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        mochiG2Shape(MiniPlayerThumbDp.dp)
+        RoundedCornerShape(MiniPlayerThumbDp.dp)
     }
 }
 
@@ -154,14 +154,14 @@ object AmShapes {
         mochiG2Shape(MultilineInputRadius)
     }
 
-    /** Compact search input field (`10.dp`, preserved for legacy callers; single-line Mochi inputs use [Capsule]). */
+    /** Compact search input field (`10.dp` hardware RRect; single-line Mochi inputs use [Capsule]). */
     val SearchField: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        mochiG2Shape(SearchFieldRadius)
+        RoundedCornerShape(SearchFieldRadius)
     }
 
-    /** Lossless / Hi-Res audio quality micro badge (`5.dp`, G2). */
+    /** Lossless / Hi-Res audio quality micro badge (`5.dp` hardware RRect). */
     val Badge: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        mochiG2Shape(BadgeRadius)
+        RoundedCornerShape(BadgeRadius)
     }
 
     /** Full continuous capsule (`MochiCapsule`) for pills, buttons, dock capsules, switches, and segmented controls. */

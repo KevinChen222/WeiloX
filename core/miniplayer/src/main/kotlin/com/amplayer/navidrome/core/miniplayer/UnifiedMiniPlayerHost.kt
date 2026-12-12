@@ -932,12 +932,11 @@ fun UnifiedMiniPlayerHost(
                             }
                         }
                     }
-                    // Dedicated identity-scale RenderNode leaf for the 1dp hairline border inside
-                    // the hardware rounded clip: zero stroke/corner distortion during the morph.
+                    // Identity-scale hairline border inside the hardware rounded clip without allocating
+                    // a redundant full-screen RenderNode layer during morph transitions.
                     Spacer(
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer {}
                             .drawBehind {
                                 val frame = currentFrame()
                                 if (!frame.isMorphArtworkVisible) return@drawBehind

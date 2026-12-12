@@ -37,17 +37,21 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogScrollContent
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
@@ -87,6 +91,8 @@ fun OpenSourceLicensesScreen(
     val colors = AmTheme.colors
     val libraries by produceLibraries(R.raw.aboutlibraries)
     val topBarBackdrop = rememberLiquidBackdrop()
+    val dialogBackdrop = rememberLiquidBackdrop()
+    val dialogBackdropTracker = rememberModalBackdropDemandTracker()
     val isNavTransitioning = LocalIsNavTransitioning.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -99,6 +105,10 @@ fun OpenSourceLicensesScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .liquidGlassSource(
+                backdrop = dialogBackdrop,
+                enabled = dialogBackdropTracker.isActive,
+            )
             .background(colors.bgGroupedPrimary)
             .testTag("open_source_licenses_screen"),
     ) {
@@ -111,7 +121,9 @@ fun OpenSourceLicensesScreen(
                     .liquidGlassSource(
                         backdrop = topBarBackdrop,
                         enabled = true,
-                        freezeRecording = { isNavTransitioning || selectedLibrary != null },
+                        freezeRecording = {
+                            isNavTransitioning || selectedLibrary != null || dialogBackdropTracker.isActive
+                        },
                     )
                     .testTag("about_libraries_list"),
                 contentPadding = PaddingValues(
@@ -206,26 +218,35 @@ fun OpenSourceLicensesScreen(
             onBack = onBack,
             backTestTag = "licenses_back",
             topBarBackdrop = topBarBackdrop,
-            canSampleBackdrop = { !isNavTransitioning && selectedLibrary == null },
+            canSampleBackdrop = {
+                !isNavTransitioning && selectedLibrary == null && !dialogBackdropTracker.isActive
+            },
         )
     }
 
     val activeLibrary = selectedLibrary
-    WeiloMochiDialog(
-        visible = activeLibrary != null,
-        onDismissRequest = { selectedLibrary = null },
-        title = activeLibrary?.name.orEmpty(),
-        modifier = Modifier.testTag("license_detail_dialog"),
-        actions = listOf(
-            weiloDialogAction(
-                label = "关闭",
-                role = MochiDialogActionRole.Cancel,
-                onClick = { selectedLibrary = null },
-            ),
-        ),
+    CompositionLocalProvider(
+        LocalLiquidBackdrop provides dialogBackdrop,
+        LocalModalBackdropDemandTracker provides dialogBackdropTracker,
     ) {
-        if (activeLibrary != null) {
-            OpenSourceLibraryDialogContent(library = activeLibrary)
+        ProvideWeiloMochiBackdrop(dialogBackdrop) {
+            WeiloMochiDialog(
+                visible = activeLibrary != null,
+                onDismissRequest = { selectedLibrary = null },
+                title = activeLibrary?.name.orEmpty(),
+                modifier = Modifier.testTag("license_detail_dialog"),
+                actions = listOf(
+                    weiloDialogAction(
+                        label = "关闭",
+                        role = MochiDialogActionRole.Cancel,
+                        onClick = { selectedLibrary = null },
+                    ),
+                ),
+            ) {
+                if (activeLibrary != null) {
+                    OpenSourceLibraryDialogContent(library = activeLibrary)
+                }
+            }
         }
     }
 }

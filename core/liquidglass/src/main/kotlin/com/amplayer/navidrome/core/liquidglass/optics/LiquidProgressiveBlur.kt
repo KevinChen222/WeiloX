@@ -593,16 +593,16 @@ uniform float uMaxSigma;
 uniform float2 uDir;
 uniform float uApplyEdgeFade;
 
-float blurMask(float t) {
-    float u = clamp(1.0 - t, 0.0, 1.0);
-    return u * u * (3.0 - 2.0 * u);
+half blurMask(half t) {
+    half u = clamp(half(1.0) - t, half(0.0), half(1.0));
+    return u * u * (half(3.0) - half(2.0) * u);
 }
 
-float edgeAlpha(float t) {
-    if (t <= $featherStartStr) return 1.0;
-    if (t >= 1.0) return 0.0;
-    float u = clamp((1.0 - t) / (1.0 - $featherStartStr), 0.0, 1.0);
-    return u * u * (3.0 - 2.0 * u);
+half edgeAlpha(half t) {
+    if (t <= half($featherStartStr)) return half(1.0);
+    if (t >= half(1.0)) return half(0.0);
+    half u = clamp((half(1.0) - t) / half(1.0 - $featherStartStr), half(0.0), half(1.0));
+    return u * u * (half(3.0) - half(2.0) * u);
 }
 
 half4 tap(float2 p, float2 d, float2 lo, float2 hi) {
@@ -615,21 +615,21 @@ half4 main(float2 p) {
     if (p.x < 0.0 || p.y < 0.0 || p.x > uLayerSize.x || p.y > uLayerSize.y) {
         return half4(0.0);
     }
-    float t = clamp(p.y / max(uActiveHeight, 1.0), 0.0, 1.0);
-    float fade = uApplyEdgeFade > 0.5 ? edgeAlpha(t) : 1.0;
-    if (fade <= 0.001) {
+    half t = clamp(half(p.y / max(uActiveHeight, 1.0)), half(0.0), half(1.0));
+    half fade = uApplyEdgeFade > 0.5 ? edgeAlpha(t) : half(1.0);
+    if (fade <= half(0.001)) {
         return half4(0.0);
     }
     float2 lo = float2(0.5);
     float2 hi = max(lo, uLayerSize - 0.5);
-    float s = uMaxSigma * blurMask(t);
+    float s = uMaxSigma * float(blurMask(t));
     if (s < $minSigmaStr) {
-        return content.eval(clamp(p, lo, hi)) * half(fade);
+        return content.eval(clamp(p, lo, hi)) * fade;
     }
     float2 stepVec = uDir * (s * $stepStr);
     half4 acc = content.eval(clamp(p, lo, hi)) * half($w0);
     $unrolledTaps
-    return acc * half(fade);
+    return acc * fade;
 }
 """.trimIndent()
 }

@@ -104,6 +104,7 @@ internal fun AppShellBrowseHost(
     albumZoomController: AlbumZoomController,
     contextMenuState: AmContextMenuState,
     liquidBackdrop: LiquidBackdrop,
+    isOccludedByModal: Boolean = false,
 ) {
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val browseScope = rememberCoroutineScope()
@@ -178,12 +179,13 @@ internal fun AppShellBrowseHost(
         modifier = Modifier
             .fillMaxSize()
             .nestedScroll(browseNestedScrollConnection)
-            // Pause full-screen Layer-0 backdrop capture while opaque Now Playing fully occludes
-            // the browse stage; freeze offscreen recording while a context menu overlay is active
-            // so source-card hiding/revealing never re-records Layer 0 or re-bakes the dock blur.
+            // Pause full-screen Layer-0 backdrop capture while opaque Now Playing or a settled
+            // Layer-1.5 modal fully occludes the browse stage; freeze offscreen recording while a
+            // context menu overlay is active so source-card hiding/revealing never re-records
+            // Layer 0 or re-bakes the dock blur.
             .liquidGlassSource(
                 backdrop = liquidBackdrop,
-                enabled = !playerSheetState.isSettledExpanded,
+                enabled = !playerSheetState.isSettledExpanded && !isOccludedByModal,
                 freezeRecording = freezeBrowseBackdrop,
             )
             .background(AmTheme.colors.bgCanvas),

@@ -157,7 +157,7 @@ class M4PhysicsAndGlassTest {
         assertTrue(src.contains("uNewTex.eval("))
         assertTrue(src.contains("uOldTex.eval("))
         assertTrue(src.contains("uCrossfade < 0.999"))
-        assertTrue(src.contains("smoothstep(0.25, 1.35"))
+        assertTrue(src.contains("smoothstep(half(0.25), half(1.35)"))
     }
 
     @Test

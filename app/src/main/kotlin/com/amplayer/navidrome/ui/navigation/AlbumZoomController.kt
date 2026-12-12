@@ -27,11 +27,13 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
+import com.amplayer.navidrome.core.jelly.JellyZoomFrame
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
@@ -160,6 +162,8 @@ class AlbumZoomController(
     internal var screenCornerRadiusPx: Float = 0f
     internal var heroVisibleTopBoundaryPx: Float = 0f
     internal var densityPxPerDp: Float = 1f
+    internal var defaultHeroBoundsInHost: Rect = Rect.Zero
+    private val frameMemo = AlbumZoomFrameMemo()
 
     /** True while [AlbumZoomTransitionHost] is mounted in the tree and able to replay Layer D. */
     internal var isHostComposed: Boolean by mutableStateOf(false)
@@ -280,9 +284,144 @@ class AlbumZoomController(
             currentSourceTopChromeAlpha() > 0.001f
 
     /**
-     * Draws [activeCoverPainter] with exact `ContentScale.Crop` & rounded corner clip directly
-     * into the source screen's offscreen `LiquidBackdrop` `GraphicsLayer` at the live blanked card
-     * slot rect (`resolvedAnchorBoundsInRoot - backdropOriginInRoot`).
+     * Unified draw-phase single source of truth returning the memoized [JellyZoomFrame] for the
+     * active zoom session, shared between [AlbumZoomTransitionHost] (Layers A/B/C) and
+     * [drawPatchedSourceArtworkInBackdrop] so Layer C and top progressive blur track identical
+     * live artwork geometry, corners, clips, and alpha across all phases.
+     */
+    internal fun resolveCurrentFrame(
+        openingScrimAlpha: Float = activeAnchor?.openingScrimAlpha ?: 0f,
+    ): JellyZoomFrame? {
+        val anchor = activeAnchor ?: return null
+        val fullW = hostViewportSize.width
+        val fullH = hostViewportSize.height
+        if (!fullW.isFinite() || !fullH.isFinite() || fullW <= 0f || fullH <= 0f) {
+            return null
+        }
+        val fullRect = Rect(0f, 0f, fullW, fullH)
+        val dp = if (densityPxPerDp.isFinite() && densityPxPerDp > 0f) densityPxPerDp else 1f
+        val effectiveScreenCornerPx = if (screenCornerRadiusPx.isFinite() && screenCornerRadiusPx > 0f) {
+            screenCornerRadiusPx
+        } else {
+            36f * dp
+        }
+        val fallbackHeroRect = defaultHeroBoundsInHost.takeIf { !it.isEmpty } ?: run {
+            val defaultHeroSizePx = (fullW * 0.677f).coerceIn(240f * dp, 304f * dp)
+            val estimatedStatusBarTopPx = (heroVisibleTopBoundaryPx - 50f * dp).coerceAtLeast(0f)
+            val defaultHeroTopPx = estimatedStatusBarTopPx + 74f * dp
+            Rect(
+                left = (fullW - defaultHeroSizePx) * 0.5f,
+                top = defaultHeroTopPx,
+                right = (fullW + defaultHeroSizePx) * 0.5f,
+                bottom = defaultHeroTopPx + defaultHeroSizePx,
+            )
+        }
+        val measuredHeroRect = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: fallbackHeroRect
+        val useOpeningOrigin = isOpeningFromFloatingPreview
+        val liveAnchorBounds = if (useOpeningOrigin) {
+            anchor.openingBoundsInRoot ?: resolvedAnchorBoundsInRoot(anchor)
+        } else {
+            resolvedAnchorBoundsInRoot(anchor)
+        }
+        if (liveAnchorBounds.isEmpty) return null
+        val liveSourceRect = Rect(
+            left = liveAnchorBounds.left - hostOriginInRoot.x,
+            top = liveAnchorBounds.top - hostOriginInRoot.y,
+            right = liveAnchorBounds.right - hostOriginInRoot.x,
+            bottom = liveAnchorBounds.bottom - hostOriginInRoot.y,
+        )
+        val liveSourceVisibleRect = if (useOpeningOrigin) {
+            null
+        } else {
+            resolvedAnchorVisibleBoundsInRoot(anchor)?.let { visible ->
+                Rect(
+                    left = visible.left - hostOriginInRoot.x,
+                    top = visible.top - hostOriginInRoot.y,
+                    right = visible.right - hostOriginInRoot.x,
+                    bottom = visible.bottom - hostOriginInRoot.y,
+                )
+            }
+        }
+        val effectiveSourceCornerDp = if (useOpeningOrigin) {
+            anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp
+        } else {
+            anchor.cornerRadiusDp
+        }
+        val currentP = progress
+        val currentOffset = offsetPx
+        val currentPhase = phase
+        val latched = settledHandoffLatched
+        val handoff = isHandingOffToNavPush
+        val effectiveOpeningScrim = if (useOpeningOrigin) {
+            anchor.openingScrimAlpha ?: openingScrimAlpha
+        } else {
+            0f
+        }
+        return frameMemo.getOrCompute(
+            p = currentP,
+            offset = currentOffset,
+            phase = currentPhase,
+            latched = latched,
+            source = liveSourceRect,
+            sourceVisible = liveSourceVisibleRect,
+            hero = measuredHeroRect,
+            full = fullRect,
+            closingOrigin = closingOriginRect,
+            closingCorner = closingOriginCornerPx,
+            closingFromScrolledHero = closingFromScrolledHero,
+            closingFromMidOpen = closingFromMidOpen,
+            reversingFromTightClose = reversingFromTightClose,
+            sourceCornerDp = effectiveSourceCornerDp,
+            screenCornerPx = effectiveScreenCornerPx,
+            densityPxPerDp = dp,
+            isHandingOffToNavPush = handoff,
+            isOpeningFromFloatingPreview = useOpeningOrigin,
+            openingScrimAlpha = effectiveOpeningScrim,
+        ) {
+            val rawFrame = JellyZoomTransitionMath.computeFrame(
+                rawProgress = currentP,
+                offsetPx = currentOffset,
+                phase = currentPhase,
+                sourceArtworkRect = liveSourceRect,
+                fullViewportRect = fullRect,
+                targetHeroArtworkRect = measuredHeroRect,
+                sourceCornerDp = effectiveSourceCornerDp,
+                screenCornerRadiusPx = effectiveScreenCornerPx,
+                densityPxPerDp = dp,
+                settledHandoffLatched = latched,
+                closingOriginRect = closingOriginRect,
+                closingOriginCornerPx = closingOriginCornerPx,
+                sourceVisibleRect = liveSourceVisibleRect,
+                closingFromScrolledHero = closingFromScrolledHero,
+                closingFromMidOpen = closingFromMidOpen,
+                reversingFromTightClose = reversingFromTightClose,
+            )
+            refineZoomFrameForHost(
+                baseFrame = rawFrame,
+                phase = currentPhase,
+                rawProgress = currentP,
+                offsetPx = currentOffset,
+                sourceRect = liveSourceRect,
+                heroRect = measuredHeroRect,
+                fullRect = fullRect,
+                closingOriginRect = closingOriginRect,
+                closingOriginCornerPx = closingOriginCornerPx,
+                sourceCornerDp = effectiveSourceCornerDp,
+                targetHeroCornerDp = JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP,
+                densityPxPerDp = dp,
+                settledHandoffLatched = latched,
+                isHandingOffToNavPush = handoff,
+                isOpeningFromFloatingPreview = useOpeningOrigin,
+                openingScrimAlpha = effectiveOpeningScrim,
+            )
+        }
+    }
+
+    /**
+     * Draws [activeCoverPainter] with exact `ContentScale.Crop`, rounded corner clip, alpha, and
+     * viewport clip directly into the source screen's offscreen `LiquidBackdrop` `GraphicsLayer`
+     * at the LIVE flying `frame.artworkRect` (not the stationary resting card slot), so
+     * `AmTopProgressiveScrim` never pre-loads a blurred cover before the closing cover arrives.
      */
     fun drawPatchedSourceArtworkInBackdrop(
         key: AlbumZoomTopChromeKey,
@@ -292,27 +431,48 @@ class AlbumZoomController(
         if (!shouldPatchSourceTopChromeBackdrop(key)) return
         val anchor = activeAnchor ?: return
         val painter = activeCoverPainter ?: resolveSourceCoverPainter(anchor.sourceKey) ?: return
-        val liveBounds = resolvedAnchorBoundsInRoot(anchor)
-        if (liveBounds.isEmpty) return
-        val left = liveBounds.left - backdropOriginInRoot.x
-        val top = liveBounds.top - backdropOriginInRoot.y
-        val right = liveBounds.right - backdropOriginInRoot.x
-        val bottom = liveBounds.bottom - backdropOriginInRoot.y
-        val dstW = right - left
-        val dstH = bottom - top
-        if (dstW <= 0.5f || dstH <= 0.5f) return
-        if (bottom <= 0f || top >= drawScope.size.height || right <= 0f || left >= drawScope.size.width) {
-            return
+        val frame = resolveCurrentFrame()
+        val placement = if (frame != null) {
+            resolveBackdropPatchPlacement(
+                frame = frame,
+                hostOriginInRoot = hostOriginInRoot,
+                backdropOriginInRoot = backdropOriginInRoot,
+                backdropSize = drawScope.size,
+                dissolveAlpha = dissolveAlpha,
+            ) ?: return
+        } else {
+            val liveBounds = resolvedAnchorBoundsInRoot(anchor)
+            if (liveBounds.isEmpty) return
+            val left = liveBounds.left - backdropOriginInRoot.x
+            val top = liveBounds.top - backdropOriginInRoot.y
+            val right = liveBounds.right - backdropOriginInRoot.x
+            val bottom = liveBounds.bottom - backdropOriginInRoot.y
+            val dstW = right - left
+            val dstH = bottom - top
+            val effectiveAlpha = dissolveAlpha.coerceIn(0f, 1f)
+            if (dstW <= 0.5f || dstH <= 0.5f || effectiveAlpha <= 0.001f) return
+            if (bottom <= 0f || top >= drawScope.size.height || right <= 0f || left >= drawScope.size.width) {
+                return
+            }
+            BackdropPatchPlacement(
+                artworkBoundsInBackdrop = Rect(left = left, top = top, right = right, bottom = bottom),
+                cornerDp = anchor.cornerRadiusDp.coerceAtLeast(0f),
+                alpha = effectiveAlpha,
+                viewportClipInBackdrop = null,
+            )
         }
-        val cornerPx = with(drawScope) { anchor.cornerRadiusDp.coerceAtLeast(0f).dp.toPx() }
+        val bounds = placement.artworkBoundsInBackdrop
+        val dstW = bounds.width
+        val dstH = bounds.height
+        val cornerPx = with(drawScope) { placement.cornerDp.coerceAtLeast(0f).dp.toPx() }
             .coerceIn(0f, minOf(dstW, dstH) * 0.5f)
         backdropPatchClipPath.reset()
         backdropPatchClipPath.addRoundRect(
             RoundRect(
-                left = left,
-                top = top,
-                right = right,
-                bottom = bottom,
+                left = bounds.left,
+                top = bounds.top,
+                right = bounds.right,
+                bottom = bounds.bottom,
                 cornerRadius = CornerRadius(cornerPx, cornerPx),
             ),
         )
@@ -327,12 +487,49 @@ class AlbumZoomController(
             drawW = dstW
             drawH = dstH
         }
-        val dx = left + (dstW - drawW) * 0.5f
-        val dy = top + (dstH - drawH) * 0.5f
-        drawScope.clipPath(backdropPatchClipPath) {
+        val dx = bounds.left + (dstW - drawW) * 0.5f
+        val dy = bounds.top + (dstH - drawH) * 0.5f
+        val clip = placement.viewportClipInBackdrop
+        if (clip != null) {
+            drawScope.clipRect(
+                left = clip.left,
+                top = clip.top,
+                right = clip.right,
+                bottom = clip.bottom,
+            ) {
+                drawPatchedPainter(
+                    painter = painter,
+                    dx = dx,
+                    dy = dy,
+                    drawW = drawW,
+                    drawH = drawH,
+                    alpha = placement.alpha,
+                )
+            }
+        } else {
+            drawScope.drawPatchedPainter(
+                painter = painter,
+                dx = dx,
+                dy = dy,
+                drawW = drawW,
+                drawH = drawH,
+                alpha = placement.alpha,
+            )
+        }
+    }
+
+    private fun DrawScope.drawPatchedPainter(
+        painter: Painter,
+        dx: Float,
+        dy: Float,
+        drawW: Float,
+        drawH: Float,
+        alpha: Float,
+    ) {
+        clipPath(backdropPatchClipPath) {
             translate(left = dx, top = dy) {
                 with(painter) {
-                    draw(size = Size(drawW, drawH))
+                    draw(size = Size(drawW, drawH), alpha = alpha)
                 }
             }
         }
@@ -1163,7 +1360,106 @@ class AlbumZoomController(
         closingOriginCornerPx = null
         navPushHandoffTargetEntryId = null
         settledHandoffLatched = false
+        frameMemo.clear()
         phase = JellyZoomPhase.SETTLED
+    }
+
+    private class AlbumZoomFrameMemo {
+        private var lastP: Float = Float.NaN
+        private var lastOffset: Offset = Offset.Unspecified
+        private var lastPhase: JellyZoomPhase? = null
+        private var lastLatched: Boolean = false
+        private var lastSource: Rect? = null
+        private var lastSourceVisible: Rect? = null
+        private var lastHero: Rect? = null
+        private var lastFull: Rect? = null
+        private var lastClosingOrigin: Rect? = null
+        private var lastClosingCorner: Float? = null
+        private var lastClosingFromScrolledHero: Boolean = false
+        private var lastClosingFromMidOpen: Boolean = false
+        private var lastReversingFromTightClose: Boolean = false
+        private var lastSourceCornerDp: Float = Float.NaN
+        private var lastScreenCornerPx: Float = Float.NaN
+        private var lastDensityPxPerDp: Float = Float.NaN
+        private var lastHandingOffToNavPush: Boolean = false
+        private var lastOpeningFromFloatingPreview: Boolean = false
+        private var lastOpeningScrimAlpha: Float = Float.NaN
+        private var cached: JellyZoomFrame? = null
+
+        fun clear() {
+            cached = null
+        }
+
+        fun getOrCompute(
+            p: Float,
+            offset: Offset,
+            phase: JellyZoomPhase,
+            latched: Boolean,
+            source: Rect,
+            sourceVisible: Rect?,
+            hero: Rect,
+            full: Rect,
+            closingOrigin: Rect?,
+            closingCorner: Float?,
+            closingFromScrolledHero: Boolean,
+            closingFromMidOpen: Boolean,
+            reversingFromTightClose: Boolean,
+            sourceCornerDp: Float,
+            screenCornerPx: Float,
+            densityPxPerDp: Float,
+            isHandingOffToNavPush: Boolean,
+            isOpeningFromFloatingPreview: Boolean,
+            openingScrimAlpha: Float,
+            compute: () -> JellyZoomFrame,
+        ): JellyZoomFrame {
+            val prev = cached
+            if (
+                prev != null &&
+                p == lastP &&
+                offset == lastOffset &&
+                phase == lastPhase &&
+                latched == lastLatched &&
+                source == lastSource &&
+                sourceVisible == lastSourceVisible &&
+                hero == lastHero &&
+                full == lastFull &&
+                closingOrigin == lastClosingOrigin &&
+                closingCorner == lastClosingCorner &&
+                closingFromScrolledHero == lastClosingFromScrolledHero &&
+                closingFromMidOpen == lastClosingFromMidOpen &&
+                reversingFromTightClose == lastReversingFromTightClose &&
+                sourceCornerDp == lastSourceCornerDp &&
+                screenCornerPx == lastScreenCornerPx &&
+                densityPxPerDp == lastDensityPxPerDp &&
+                isHandingOffToNavPush == lastHandingOffToNavPush &&
+                isOpeningFromFloatingPreview == lastOpeningFromFloatingPreview &&
+                openingScrimAlpha == lastOpeningScrimAlpha
+            ) {
+                return prev
+            }
+            val next = compute()
+            lastP = p
+            lastOffset = offset
+            lastPhase = phase
+            lastLatched = latched
+            lastSource = source
+            lastSourceVisible = sourceVisible
+            lastHero = hero
+            lastFull = full
+            lastClosingOrigin = closingOrigin
+            lastClosingCorner = closingCorner
+            lastClosingFromScrolledHero = closingFromScrolledHero
+            lastClosingFromMidOpen = closingFromMidOpen
+            lastReversingFromTightClose = reversingFromTightClose
+            lastSourceCornerDp = sourceCornerDp
+            lastScreenCornerPx = screenCornerPx
+            lastDensityPxPerDp = densityPxPerDp
+            lastHandingOffToNavPush = isHandingOffToNavPush
+            lastOpeningFromFloatingPreview = isOpeningFromFloatingPreview
+            lastOpeningScrimAlpha = openingScrimAlpha
+            cached = next
+            return next
+        }
     }
 
     companion object {

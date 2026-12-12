@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,9 +29,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -78,6 +83,8 @@ internal fun LocalSourceDetailScreen(
 ) {
     val colors = AmTheme.colors
     val topBarBackdrop = rememberLiquidBackdrop()
+    val dialogBackdrop = rememberLiquidBackdrop()
+    val dialogBackdropTracker = rememberModalBackdropDemandTracker()
     val isNavTransitioning = LocalIsNavTransitioning.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -95,6 +102,10 @@ internal fun LocalSourceDetailScreen(
     Box(
         modifier = modifier
             .fillMaxSize()
+            .liquidGlassSource(
+                backdrop = dialogBackdrop,
+                enabled = dialogBackdropTracker.isActive,
+            )
             .background(colors.bgGroupedPrimary)
             .testTag("local_source_detail_screen"),
     ) {
@@ -104,7 +115,7 @@ internal fun LocalSourceDetailScreen(
                 .liquidGlassSource(
                     backdrop = topBarBackdrop,
                     enabled = true,
-                    freezeRecording = { isNavTransitioning },
+                    freezeRecording = { isNavTransitioning || dialogBackdropTracker.isActive },
                 )
                 .verticalScroll(rememberScrollState())
                 .padding(
@@ -189,10 +200,17 @@ internal fun LocalSourceDetailScreen(
 
             // Scanner rules available cleanly when viewing the active local source
             if (isActive) {
-                LocalScannerSettingsSection(
-                    canRescan = hasEnabledFolders && !isScanning,
-                    onRescan = onRescan,
-                )
+                CompositionLocalProvider(
+                    LocalLiquidBackdrop provides dialogBackdrop,
+                    LocalModalBackdropDemandTracker provides dialogBackdropTracker,
+                ) {
+                    ProvideWeiloMochiBackdrop(dialogBackdrop) {
+                        LocalScannerSettingsSection(
+                            canRescan = hasEnabledFolders && !isScanning,
+                            onRescan = onRescan,
+                        )
+                    }
+                }
             }
 
             errorMessage?.let { ServerFormError(it) }
@@ -268,7 +286,7 @@ internal fun LocalSourceDetailScreen(
             backTestTag = "local_source_back_button",
             backEnabled = !isSubmitting,
             topBarBackdrop = topBarBackdrop,
-            canSampleBackdrop = { !isNavTransitioning },
+            canSampleBackdrop = { !isNavTransitioning && !dialogBackdropTracker.isActive },
         )
     }
 }

@@ -159,10 +159,9 @@ private class AlbumZoomSourceArtworkNode(
  *   [GraphicsLayer] (`drawContent()` runs once) and immediately blits it via `drawLayer` so a
  *   pristine, artwork-refracted snapshot is ALREADY warm before any tap (0-frame Open blackout).
  * - While an album zoom launched from this screen is active (`shouldProxySourceTopChrome == true`),
- *   suppresses drawing on Layer 0 (`0x + 1x = 1.0x`, zero double-blend) and freezes the pristine
- *   snapshot so `hiddenSourceKey` blanking the tapped card never snaps Liquid Glass buttons white
- *   before Close Landing — re-recording only if cold, resized, or if the user actively scrolls
- *   Layer 0 underneath during interruptible `CLOSING`.
+ *   suppresses drawing on Layer 0 (`0x + 1x = 1.0x`, zero double-blend) and re-records `chromeLayer`
+ *   live from `topBarBackdrop` whenever the proxied top chrome is visible (`proxyAlpha > 0.001f`)
+ *   and motion or scrolling is active, skipping work completely while `p >= 0.44` or settled.
  */
 fun Modifier.albumZoomSourceTopChrome(
     key: AlbumZoomTopChromeKey,
@@ -208,13 +207,27 @@ fun Modifier.albumZoomSourceTopChrome(
                     return@onDrawWithContent
                 }
                 val proxyAlpha = zoomController.currentSourceTopChromeAlpha()
+                if (proxyAlpha <= 0.001f) {
+                    return@onDrawWithContent
+                }
+                val isTransitioning = zoomController.isTransitioning
+                if (isTransitioning) {
+                    // Observe fling-return offset, async painter arrival, and hero measurement so
+                    // proxied chrome re-records whenever the live patched cover updates top blur.
+                    @Suppress("UNUSED_VARIABLE")
+                    val observedOffset = zoomController.offsetPx
+                    @Suppress("UNUSED_VARIABLE")
+                    val observedPainter = zoomController.activeCoverPainter
+                    @Suppress("UNUSED_VARIABLE")
+                    val observedHeroBounds = zoomController.heroArtworkBoundsInRoot
+                }
                 if (
-                    proxyAlpha > 0.001f &&
                     shouldReRecordProxiedTopChrome(
                         hasRecorded = chromeState.hasRecorded,
                         recordedSize = chromeState.recordedSize,
                         currentSize = currentSize,
                         hasScrolledSource = zoomController.hasActiveSourceScrolled(),
+                        isTransitioning = isTransitioning,
                     )
                 ) {
                     chromeLayer.record(size = currentSize) {

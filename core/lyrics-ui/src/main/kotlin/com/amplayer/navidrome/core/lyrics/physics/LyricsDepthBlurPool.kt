@@ -54,7 +54,7 @@ class LyricsDepthBlurPool(
                 BlurEffect(
                     radiusX = quantized,
                     radiusY = quantized,
-                    edgeTreatment = TileMode.Decal,
+                    edgeTreatment = TileMode.Clamp,
                 ).also { blurEffects[slot] = it }
             }
         } else {
@@ -62,9 +62,19 @@ class LyricsDepthBlurPool(
             BlurEffect(
                 radiusX = quantized,
                 radiusY = quantized,
-                edgeTreatment = TileMode.Decal,
+                edgeTreatment = TileMode.Clamp,
             )
         }
+    }
+
+    /**
+     * Returns a cached [RenderEffect] snapped to `1.5px` steps and capped at
+     * [LyricsPhysicsMath.MAX_RENDER_BLUR_PX] (`18px`) to bound GPU blur filter cost at 120Hz.
+     */
+    fun blurEffectForRenderRadiusPx(radiusPx: Float): RenderEffect? {
+        val quantized = LyricsPhysicsMath.quantizeRenderBlurRadiusPx(radiusPx)
+        if (quantized <= 0f) return null
+        return blurEffectForRadiusPx(quantized)
     }
 
     /**

@@ -1565,4 +1565,32 @@ class LiquidGlassSafetyAndLensTest {
         )
         assertTrue("Translation-only layerBlock must emit zero extra inverse ops", ops.isEmpty())
     }
+
+    @Test
+    fun `resolveBackdropRecordHeightPx caps top-band recording height safely without single-pass mismatch`() {
+        assertEquals(3120, resolveBackdropRecordHeightPx(fullHeightPx = 3120, maxRecordHeightPx = null))
+        assertEquals(3120, resolveBackdropRecordHeightPx(fullHeightPx = 3120, maxRecordHeightPx = 0))
+        assertEquals(3120, resolveBackdropRecordHeightPx(fullHeightPx = 3120, maxRecordHeightPx = -10))
+        assertEquals(3120, resolveBackdropRecordHeightPx(fullHeightPx = 3120, maxRecordHeightPx = 4000))
+        assertEquals(420, resolveBackdropRecordHeightPx(fullHeightPx = 3120, maxRecordHeightPx = 420))
+        assertEquals(0, resolveBackdropRecordHeightPx(fullHeightPx = 0, maxRecordHeightPx = 420))
+
+        // Height-capped sources render full content on screen and record only the clipped top band
+        assertFalse(
+            shouldUseSinglePassBackdropRecord(
+                isFrozen = false,
+                hasOverlay = false,
+                isReleased = false,
+                isHeightCapped = true,
+            ),
+        )
+        assertTrue(
+            shouldUseSinglePassBackdropRecord(
+                isFrozen = false,
+                hasOverlay = false,
+                isReleased = false,
+                isHeightCapped = false,
+            ),
+        )
+    }
 }

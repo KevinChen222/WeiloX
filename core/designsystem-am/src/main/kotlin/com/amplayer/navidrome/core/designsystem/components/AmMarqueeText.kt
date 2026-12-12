@@ -30,6 +30,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 
 /**
@@ -134,6 +135,8 @@ fun AmFadingMarqueeText(
                     val staticRightMask = if (staticRightFrac > 0f) buildRightMask(staticRightFrac) else null
                     var cachedDynamicRightBucket = Int.MIN_VALUE
                     var cachedDynamicRightMask: Brush? = null
+                    var cachedLeftAlphaBucket = Int.MIN_VALUE
+                    var cachedLeftFadeMask: Brush? = null
                     val fullLeftFadeMask = if (leftFadeWidthPx > 0.5f) {
                         Brush.horizontalGradient(
                             0f to Color.Transparent,
@@ -170,14 +173,20 @@ fun AmFadingMarqueeText(
                                 val brush = if (leadingAlpha >= 0.999f) {
                                     fullLeftFadeMask
                                 } else {
-                                    Brush.horizontalGradient(
-                                        0f to Color.Black.copy(alpha = (1f - leadingAlpha).coerceIn(0f, 1f)),
-                                        0.30f to Color.Black.copy(alpha = (1f - 0.78f * leadingAlpha).coerceIn(0f, 1f)),
-                                        0.65f to Color.Black.copy(alpha = (1f - 0.38f * leadingAlpha).coerceIn(0f, 1f)),
-                                        1f to Color.Black,
-                                        startX = 0f,
-                                        endX = leftFadeWidthPx,
-                                    )
+                                    val alphaBucket = (leadingAlpha * 32f).roundToInt().coerceIn(0, 32)
+                                    if (alphaBucket != cachedLeftAlphaBucket || cachedLeftFadeMask == null) {
+                                        cachedLeftAlphaBucket = alphaBucket
+                                        val quantizedAlpha = alphaBucket / 32f
+                                        cachedLeftFadeMask = Brush.horizontalGradient(
+                                            0f to Color.Black.copy(alpha = (1f - quantizedAlpha).coerceIn(0f, 1f)),
+                                            0.30f to Color.Black.copy(alpha = (1f - 0.78f * quantizedAlpha).coerceIn(0f, 1f)),
+                                            0.65f to Color.Black.copy(alpha = (1f - 0.38f * quantizedAlpha).coerceIn(0f, 1f)),
+                                            1f to Color.Black,
+                                            startX = 0f,
+                                            endX = leftFadeWidthPx,
+                                        )
+                                    }
+                                    cachedLeftFadeMask
                                 }
                                 drawRect(
                                     brush = brush,

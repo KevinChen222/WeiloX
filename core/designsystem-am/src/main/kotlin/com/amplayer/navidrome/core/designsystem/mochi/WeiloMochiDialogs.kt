@@ -1,14 +1,20 @@
 package com.amplayer.navidrome.core.designsystem.mochi
 
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.ProvidableCompositionLocal
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.Dp
@@ -21,6 +27,9 @@ import java.util.Collections
 import java.util.WeakHashMap
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.delay
+import ui.feice.mochi.anim.MochiMotionTokens
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiConfirmationDialog
 import ui.feice.mochi.basic.MochiDialog
 import ui.feice.mochi.basic.MochiDialogAction
@@ -42,6 +51,78 @@ private val WeiloOledDialogButtonColor: Color = Color(0xFF232329)
 // Tracks actions created with dismissOnClick = false without leaking references or altering Mochi's API.
 private val NonDismissingDialogActions: MutableSet<MochiDialogAction> =
     Collections.synchronizedSet(Collections.newSetFromMap(WeakHashMap()))
+
+/**
+ * Ref-counted demand tracker allowing modal/subpage `liquidGlassSource` modifiers to remain active
+ * from Frame 0 through exit animations of any hosted [WeiloMochiDialog],
+ * [WeiloMochiConfirmationDialog], or [WeiloMochiSheet], preventing sampled backdrops from returning
+ * empty/transparent frames during presentation or dismissal.
+ */
+@Stable
+class ModalBackdropDemandTracker {
+    private var activeCount by mutableIntStateOf(0)
+
+    val isActive: Boolean
+        get() = activeCount > 0
+
+    fun acquire() {
+        activeCount++
+    }
+
+    fun release() {
+        if (activeCount > 0) {
+            activeCount--
+        }
+    }
+}
+
+val LocalModalBackdropDemandTracker: ProvidableCompositionLocal<ModalBackdropDemandTracker?> =
+    staticCompositionLocalOf { null }
+
+@Composable
+fun rememberModalBackdropDemandTracker(): ModalBackdropDemandTracker =
+    remember { ModalBackdropDemandTracker() }
+
+@Composable
+fun AcquireModalBackdropDemand(
+    active: Boolean,
+    tracker: ModalBackdropDemandTracker? = LocalModalBackdropDemandTracker.current,
+) {
+    DisposableEffect(tracker, active) {
+        if (tracker != null && active) {
+            tracker.acquire()
+            onDispose { tracker.release() }
+        } else {
+            onDispose {}
+        }
+    }
+}
+
+@Composable
+private fun rememberDialogBackdropDemandActive(visible: Boolean): Boolean {
+    val reduceMotion = mochiReduceMotion()
+    var hasOpened by remember { mutableStateOf(visible) }
+    var holdExit by remember { mutableStateOf(false) }
+    if (visible) {
+        hasOpened = true
+        holdExit = true
+    }
+    LaunchedEffect(visible, reduceMotion) {
+        if (visible) {
+            holdExit = true
+        } else if (hasOpened) {
+            try {
+                if (!reduceMotion) {
+                    Animatable(1f).animateTo(0f, MochiMotionTokens.Settle)
+                }
+                delay(32L)
+            } finally {
+                holdExit = false
+            }
+        }
+    }
+    return visible || holdExit
+}
 
 /**
  * Pure helper resolving [MochiDialogColors] with WeiloX brand red primary (`#FA233B` Light /
@@ -154,6 +235,11 @@ fun WeiloMochiDialog(
     content: (@Composable ColumnScope.() -> Unit)? = null,
 ) {
     val currentOnDismiss by rememberUpdatedState(onDismissRequest)
+    val backdropTracker = LocalModalBackdropDemandTracker.current
+    AcquireModalBackdropDemand(
+        active = rememberDialogBackdropDemandActive(visible),
+        tracker = backdropTracker,
+    )
     var suppressNextDismiss by remember { mutableStateOf(false) }
     val immutableActions: ImmutableList<MochiDialogAction> = remember(actions) {
         actions.map { action ->
@@ -178,6 +264,18 @@ fun WeiloMochiDialog(
             }
         }.toImmutableList()
     }
+    val trackedIcon: (@Composable () -> Unit)? = icon?.let { iconContent ->
+        {
+            AcquireModalBackdropDemand(active = true, tracker = backdropTracker)
+            iconContent()
+        }
+    }
+    val trackedContent: (@Composable ColumnScope.() -> Unit)? = content?.let { bodyContent ->
+        {
+            AcquireModalBackdropDemand(active = true, tracker = backdropTracker)
+            bodyContent()
+        }
+    }
 
     MochiDialog(
         visible = visible,
@@ -192,11 +290,11 @@ fun WeiloMochiDialog(
         actions = immutableActions,
         modifier = modifier,
         message = message,
-        icon = icon,
+        icon = trackedIcon,
         dismissOnOutsideTap = dismissOnOutsideTap,
         dismissOnBack = dismissOnBack,
         colors = colors,
-        content = content,
+        content = trackedContent,
     )
 }
 
@@ -232,6 +330,7 @@ fun WeiloMochiConfirmationDialog(
         return
     }
     val immutableActions = remember(actions) { actions.toImmutableList() }
+    AcquireModalBackdropDemand(active = rememberDialogBackdropDemandActive(visible))
     MochiConfirmationDialog(
         visible = visible,
         onDismissRequest = onDismissRequest,
@@ -301,6 +400,7 @@ fun WeiloMochiSheet(
             }
         }
     }
+    AcquireModalBackdropDemand(active = visible)
     WeiloMochiSheet(
         state = sheetState,
         onDismissRequest = onDismissRequest,
@@ -334,6 +434,8 @@ fun WeiloMochiSheet(
     navigator: MochiNavigator? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val backdropTracker = LocalModalBackdropDemandTracker.current
+    AcquireModalBackdropDemand(active = state.isVisible, tracker = backdropTracker)
     MochiSheet(
         state = state,
         modifier = modifier,
@@ -343,6 +445,7 @@ fun WeiloMochiSheet(
         hideNavigationBar = hideNavigationBar,
         navigator = navigator,
     ) {
+        AcquireModalBackdropDemand(active = true, tracker = backdropTracker)
         if (title != null || navigationIcon != null || actions != null) {
             MochiSheetHeader(
                 title = title.orEmpty(),

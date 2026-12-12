@@ -193,76 +193,6 @@ private fun resolveAlbumMemoryCacheEntry(
     if (bmp.isRecycled) null else MatchedAlbumCacheEntry(matchedKey, bmp)
 }.getOrNull()
 
-private class ZoomFrameMemo {
-    private var lastP: Float = Float.NaN
-    private var lastOffset: Offset = Offset.Unspecified
-    private var lastPhase: JellyZoomPhase? = null
-    private var lastLatched: Boolean = false
-    private var lastSource: Rect? = null
-    private var lastSourceVisible: Rect? = null
-    private var lastHero: Rect? = null
-    private var lastFull: Rect? = null
-    private var lastClosingOrigin: Rect? = null
-    private var lastClosingCorner: Float? = null
-    private var lastClosingFromScrolledHero: Boolean = false
-    private var lastClosingFromMidOpen: Boolean = false
-    private var lastReversingFromTightClose: Boolean = false
-    private var cached: JellyZoomFrame? = null
-
-    fun getOrCompute(
-        p: Float,
-        offset: Offset,
-        phase: JellyZoomPhase,
-        latched: Boolean,
-        source: Rect,
-        sourceVisible: Rect?,
-        hero: Rect,
-        full: Rect,
-        closingOrigin: Rect?,
-        closingCorner: Float?,
-        closingFromScrolledHero: Boolean,
-        closingFromMidOpen: Boolean,
-        reversingFromTightClose: Boolean,
-        compute: () -> JellyZoomFrame,
-    ): JellyZoomFrame {
-        val prev = cached
-        if (
-            prev != null &&
-            p == lastP &&
-            offset == lastOffset &&
-            phase == lastPhase &&
-            latched == lastLatched &&
-            source == lastSource &&
-            sourceVisible == lastSourceVisible &&
-            hero == lastHero &&
-            full == lastFull &&
-            closingOrigin == lastClosingOrigin &&
-            closingCorner == lastClosingCorner &&
-            closingFromScrolledHero == lastClosingFromScrolledHero &&
-            closingFromMidOpen == lastClosingFromMidOpen &&
-            reversingFromTightClose == lastReversingFromTightClose
-        ) {
-            return prev
-        }
-        val next = compute()
-        lastP = p
-        lastOffset = offset
-        lastPhase = phase
-        lastLatched = latched
-        lastSource = source
-        lastSourceVisible = sourceVisible
-        lastHero = hero
-        lastFull = full
-        lastClosingOrigin = closingOrigin
-        lastClosingCorner = closingCorner
-        lastClosingFromScrolledHero = closingFromScrolledHero
-        lastClosingFromMidOpen = closingFromMidOpen
-        lastReversingFromTightClose = reversingFromTightClose
-        cached = next
-        return next
-    }
-}
-
 /**
  * Three-sibling overlay host emitted directly inside Layer 0's `BoxWithConstraints` (sibling to
  * `IosParallaxNavHost` and beneath `AppShellBottomDockHost`) so `zIndex` ordering coordinates
@@ -336,6 +266,10 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 if (controller.currentSourceTopChromeAlpha() <= 0.001f) {
                     return@drawBehind
                 }
+                if (controller.isTransitioning) {
+                    @Suppress("UNUSED_VARIABLE")
+                    val observedOffset = controller.offsetPx
+                }
                 val chromeState = controller.resolveSourceTopChrome(topChromeKey)
                     ?: return@drawBehind
                 if (!chromeState.hasRecorded) return@drawBehind
@@ -380,14 +314,6 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
     // Matches AlbumDetailScreen's floating top controls: statusBars + 6dp offset + 44dp height = 50dp.
     val heroVisibleTopBoundaryPx = statusBarTopPx + with(density) { 50.dp.toPx() }
 
-    SideEffect {
-        controller.hostViewportSize = Size(fullW, fullH)
-        controller.hostOriginInRoot = hostOriginInRoot
-        controller.screenCornerRadiusPx = screenCornerRadiusPx
-        controller.heroVisibleTopBoundaryPx = heroVisibleTopBoundaryPx
-        controller.densityPxPerDp = density.density
-    }
-
     // Default hero rect matches AlbumDetailScreen's centered 67.7%-width cover (240..304dp) at
     // statusBars + 74dp top offset until onHeroArtworkBoundsChanged reports measured bounds.
     val defaultHeroSizePx = (fullW * 0.677f).coerceIn(
@@ -401,6 +327,15 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         right = (fullW + defaultHeroSizePx) * 0.5f,
         bottom = defaultHeroTopPx + defaultHeroSizePx,
     )
+
+    SideEffect {
+        controller.hostViewportSize = Size(fullW, fullH)
+        controller.hostOriginInRoot = hostOriginInRoot
+        controller.screenCornerRadiusPx = screenCornerRadiusPx
+        controller.heroVisibleTopBoundaryPx = heroVisibleTopBoundaryPx
+        controller.densityPxPerDp = density.density
+        controller.defaultHeroBoundsInHost = defaultHeroRect
+    }
 
     key(sessionId) {
         val zoomAmbient = rememberAmbientArtwork(
@@ -461,13 +396,16 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val sharedCoverPainter = loadedDetailPainter ?: loadedPreviewPainter
         val heroPreview = originalCover?.let { AlbumZoomHeroPreview(it.stableCacheKey, sharedCoverPainter) }
         SideEffect {
-            if (controller.activeCoverPainter == null && controller.isSessionActive(sessionId)) {
-                controller.activeCoverPainter = syncCachedCoverPainter ?: loadedDetailPainter
+            if (
+                controller.isSessionActive(sessionId) &&
+                sharedCoverPainter != null &&
+                controller.activeCoverPainter !== sharedCoverPainter
+            ) {
+                controller.activeCoverPainter = sharedCoverPainter
             }
         }
         val sharedShadowPainter = remember { AmGaussianShadowPainter() }
 
-        val frameMemo = remember { ZoomFrameMemo() }
         val closingDetailLayer = rememberGraphicsLayer()
         val closingDetailRecorded = remember { ClosingDetailRecordState() }
 
@@ -477,91 +415,19 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val resolvedOpeningScrimAlpha = anchor.openingScrimAlpha
             ?: resolveAmContextMenuPreviewScrimAlpha(colors.isDark)
 
-        fun currentFrame(): JellyZoomFrame {
-            // Read live unclipped & visible anchor bounds inside draw/layer phase for
-            // zero-recomposition tracking while the underlying list scrolls during open/close.
-            val useOpeningOrigin = controller.isOpeningFromFloatingPreview
-            val liveAnchorBounds = if (useOpeningOrigin) {
-                anchor.openingBoundsInRoot ?: controller.resolvedAnchorBoundsInRoot(anchor)
-            } else {
-                controller.resolvedAnchorBoundsInRoot(anchor)
-            }
-            val liveSourceRect = Rect(
-                left = liveAnchorBounds.left - hostOriginInRoot.x,
-                top = liveAnchorBounds.top - hostOriginInRoot.y,
-                right = liveAnchorBounds.right - hostOriginInRoot.x,
-                bottom = liveAnchorBounds.bottom - hostOriginInRoot.y,
-            )
-            val liveSourceVisibleRect = if (useOpeningOrigin) {
-                null
-            } else {
-                controller.resolvedAnchorVisibleBoundsInRoot(anchor)?.let { visible ->
-                    Rect(
-                        left = visible.left - hostOriginInRoot.x,
-                        top = visible.top - hostOriginInRoot.y,
-                        right = visible.right - hostOriginInRoot.x,
-                        bottom = visible.bottom - hostOriginInRoot.y,
-                    )
-                }
-            }
-            val effectiveSourceCornerDp = if (useOpeningOrigin) {
-                anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp
-            } else {
-                anchor.cornerRadiusDp
-            }
-            return frameMemo.getOrCompute(
-                p = controller.progress,
-                offset = controller.offsetPx,
-                phase = controller.phase,
-                latched = controller.settledHandoffLatched,
-                source = liveSourceRect,
-                sourceVisible = liveSourceVisibleRect,
-                hero = measuredHeroRect,
-                full = fullRect,
-                closingOrigin = controller.closingOriginRect,
-                closingCorner = controller.closingOriginCornerPx,
-                closingFromScrolledHero = controller.closingFromScrolledHero,
-                closingFromMidOpen = controller.closingFromMidOpen,
-                reversingFromTightClose = controller.reversingFromTightClose,
-            ) {
-                val rawFrame = JellyZoomTransitionMath.computeFrame(
+        fun currentFrame(): JellyZoomFrame =
+            controller.resolveCurrentFrame(openingScrimAlpha = resolvedOpeningScrimAlpha)
+                ?: JellyZoomTransitionMath.computeFrame(
                     rawProgress = controller.progress,
                     offsetPx = controller.offsetPx,
                     phase = controller.phase,
-                    sourceArtworkRect = liveSourceRect,
+                    sourceArtworkRect = Rect.Zero,
                     fullViewportRect = fullRect,
                     targetHeroArtworkRect = measuredHeroRect,
-                    sourceCornerDp = effectiveSourceCornerDp,
+                    sourceCornerDp = anchor.cornerRadiusDp,
                     screenCornerRadiusPx = screenCornerRadiusPx,
                     densityPxPerDp = density.density,
-                    settledHandoffLatched = controller.settledHandoffLatched,
-                    closingOriginRect = controller.closingOriginRect,
-                    closingOriginCornerPx = controller.closingOriginCornerPx,
-                    sourceVisibleRect = liveSourceVisibleRect,
-                    closingFromScrolledHero = controller.closingFromScrolledHero,
-                    closingFromMidOpen = controller.closingFromMidOpen,
-                    reversingFromTightClose = controller.reversingFromTightClose,
                 )
-                refineZoomFrameForHost(
-                    baseFrame = rawFrame,
-                    phase = controller.phase,
-                    rawProgress = controller.progress,
-                    offsetPx = controller.offsetPx,
-                    sourceRect = liveSourceRect,
-                    heroRect = measuredHeroRect,
-                    fullRect = fullRect,
-                    closingOriginRect = controller.closingOriginRect,
-                    closingOriginCornerPx = controller.closingOriginCornerPx,
-                    sourceCornerDp = effectiveSourceCornerDp,
-                    targetHeroCornerDp = JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP,
-                    densityPxPerDp = density.density,
-                    settledHandoffLatched = controller.settledHandoffLatched,
-                    isHandingOffToNavPush = controller.isHandingOffToNavPush,
-                    isOpeningFromFloatingPreview = useOpeningOrigin,
-                    openingScrimAlpha = resolvedOpeningScrimAlpha,
-                )
-            }
-        }
 
         val isClosing = controller.phase == JellyZoomPhase.CLOSING
         val isHandingOffToNavPush = controller.isHandingOffToNavPush

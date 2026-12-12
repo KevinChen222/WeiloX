@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -114,6 +116,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPaint
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
@@ -272,8 +275,17 @@ fun AlbumDetailScreen(
         pinThresholdDp = 285.dp,
     )
     // Single shared LiquidBackdrop on Layer A, kept live across nav transitions so glass controls
-    // stay continuously transparent with zero white/opaque fallback flash.
+    // stay continuously transparent with zero white/opaque fallback flash, while recording ONLY the
+    // top corner-chrome band instead of the full 1440x3120 scrolling track list.
     val activeGlassBackdrop = rememberLiquidBackdrop()
+    val statusBarInsets = WindowInsets.statusBars
+    val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {
+        {
+            statusBarInsets.getTop(density) + with(density) {
+                (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 64.dp).roundToPx()
+            }
+        }
+    }
 
     val album = albumDetail?.album ?: albumSummary
     val songs = albumDetail?.songs.orEmpty()
@@ -537,6 +549,7 @@ fun AlbumDetailScreen(
                         backdrop = activeGlassBackdrop,
                         enabled = true,
                         freezeRecording = { shouldFreezeBackdrop },
+                        maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                     ),
             ) {
             AmImmersiveColorBackdrop(

@@ -88,4 +88,25 @@ class LyricsDepthBlurPoolTest {
         assertNotNull(browse)
         assertNotSame(idleA, browse)
     }
+
+    @Test
+    fun renderBlurPoolCapsAt18PxIn15PxStepsAndSharesCache() {
+        val pool = LyricsDepthBlurPool(sdkInt = 34)
+        assertNull(pool.blurEffectForRenderRadiusPx(0f))
+        assertNull(pool.blurEffectForRenderRadiusPx(0.5f))
+
+        val s15a = pool.blurEffectForRenderRadiusPx(1.4f)
+        val s15b = pool.blurEffectForRenderRadiusPx(1.8f)
+        val s30 = pool.blurEffectForRenderRadiusPx(3.0f)
+        assertNotNull(s15a)
+        assertSame(s15a, s15b)
+        assertNotSame(s15a, s30)
+
+        // Radii above MAX_RENDER_BLUR_PX (18px) map to the identical capped 18px cached instance
+        val cap18 = pool.blurEffectForRenderRadiusPx(18.0f)
+        val overCap = pool.blurEffectForRenderRadiusPx(32.0f)
+        assertNotNull(cap18)
+        assertSame(cap18, overCap)
+        assertSame(cap18, pool.blurEffectForRadiusPx(18.0f))
+    }
 }

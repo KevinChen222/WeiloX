@@ -1,237 +1,348 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
-import androidx.compose.animation.core.DeferredTargetAnimation
-import androidx.compose.animation.core.ExperimentalAnimatableApi
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.snap
-import androidx.compose.animation.core.spring
-import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.runtime.MutableFloatState
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.layout.ApproachLayoutModifierNode
-import androidx.compose.ui.layout.ApproachMeasureScope
-import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.LookaheadScope
 import androidx.compose.ui.layout.Measurable
 import androidx.compose.ui.layout.MeasureResult
-import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.MeasureScope
+import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Constraints
-import androidx.compose.ui.unit.IntOffset
-import androidx.compose.ui.unit.IntSize
-import androidx.compose.ui.unit.round
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 /**
- * Per-line independent spring vertical placement modifier with top-to-bottom staggered wave delay:
+ * Pure-Kotlin staggered vertical spring controller for Apple-Music-style lyrics float-up waves.
  *
- * - Uses [LookaheadScope] + [DeferredTargetAnimation] with near-critically damped asymptotic settle
- *   (`dampingRatio = 0.90f`, `stiffness = 165f`).
- * - Applies exact `+50ms` per-row top-to-bottom [waveDelayMs] on upward auto-advance transitions
- *   (creating the elastic vertical stretch gap between consecutive rows) while cancelling/bypassing
- *   any pending delay immediately on manual scroll, reduced motion, or snap jumps ([isSnapMode]).
+ * When `LazyColumn` commits an instant `scrollBy(deltaPx)`, [onScrollShift] adds `+deltaPx` to
+ * each row's GPU `translationY` counter-offset in the same frame (preventing any visual jump),
+ * then lets a single frame-clock loop integrate each row smoothly back to `0f` using a critically
+ * damped spring with the `+50ms` per-row top-to-bottom cascade delay (`d <= -1 -> 0ms`,
+ * `d = 0 -> 50ms`, ... capped at `400ms`).
+ *
+ * All motion happens through [Modifier.lyricsWaveOffset]'s `placeWithLayer { translationY = ... }`
+ * so RenderNode translations update on the GPU without triggering `LookaheadScope` re-measurement.
  */
-internal fun Modifier.lyricsSpringPlacement(
-    lookaheadScope: LookaheadScope,
-    itemKey: Any,
-    isSnapMode: Boolean,
-    stiffness: Float,
-    waveDelayMs: Long = 0L,
-): Modifier = this then LyricsSpringPlacementElement(
-    lookaheadScope = lookaheadScope,
-    itemKey = itemKey,
-    isSnapMode = isSnapMode,
-    stiffness = stiffness,
-    waveDelayMs = waveDelayMs,
-)
+@Stable
+class LyricsWaveSpringChain {
 
-private data class LyricsSpringPlacementElement(
-    val lookaheadScope: LookaheadScope,
-    val itemKey: Any,
-    val isSnapMode: Boolean,
-    val stiffness: Float,
-    val waveDelayMs: Long,
-) : ModifierNodeElement<LyricsSpringPlacementNode>() {
-    override fun create(): LyricsSpringPlacementNode = LyricsSpringPlacementNode(
-        lookaheadScope = lookaheadScope,
-        itemKey = itemKey,
-        isSnapMode = isSnapMode,
-        stiffness = stiffness,
-        waveDelayMs = waveDelayMs,
-    )
+    internal class RowSpringSlot(val rowIndex: Int) {
+        val offsetState: MutableFloatState = mutableFloatStateOf(0f)
+        var velocityPxPerSec: Float = 0f
+        var delayRemainingSec: Float = 0f
+        var stiffness: Float = LyricsPhysicsMath.SPRING_PLACEMENT_BASE_STIFFNESS
+        var dampingRatio: Float = LyricsPhysicsMath.SPRING_PLACEMENT_DAMPING_RATIO
+        var attachedCount: Int = 0
 
-    override fun update(node: LyricsSpringPlacementNode) {
-        node.updateState(
-            newScope = lookaheadScope,
-            newKey = itemKey,
-            newSnapMode = isSnapMode,
-            newStiffness = stiffness,
-            newWaveDelayMs = waveDelayMs,
-        )
+        val isSettled: Boolean
+            get() = delayRemainingSec <= 0f &&
+                abs(offsetState.floatValue) <= SETTLE_OFFSET_PX &&
+                abs(velocityPxPerSec) <= SETTLE_VELOCITY_PX
+
+        fun resetMotion() {
+            offsetState.floatValue = 0f
+            velocityPxPerSec = 0f
+            delayRemainingSec = 0f
+        }
     }
 
-    override fun InspectorInfo.inspectableProperties() {
-        name = "lyricsSpringPlacement"
-        properties["itemKey"] = itemKey
-        properties["isSnapMode"] = isSnapMode
-        properties["stiffness"] = stiffness
-        properties["waveDelayMs"] = waveDelayMs
+    private val slots = HashMap<Int, RowSpringSlot>(32)
+    private val activeScratch = ArrayList<RowSpringSlot>(32)
+
+    var isActive: Boolean by mutableStateOf(false)
+        private set
+
+    internal fun attachRow(rowIndex: Int): RowSpringSlot {
+        val slot = slots.getOrPut(rowIndex) { RowSpringSlot(rowIndex) }
+        slot.attachedCount += 1
+        return slot
     }
-}
 
-@OptIn(ExperimentalComposeUiApi::class, ExperimentalAnimatableApi::class)
-private class LyricsSpringPlacementNode(
-    private var lookaheadScope: LookaheadScope,
-    private var itemKey: Any,
-    private var isSnapMode: Boolean,
-    private var stiffness: Float,
-    private var waveDelayMs: Long,
-) : Modifier.Node(), ApproachLayoutModifierNode {
+    internal fun detachRow(rowIndex: Int) {
+        val slot = slots[rowIndex] ?: return
+        slot.attachedCount = (slot.attachedCount - 1).coerceAtLeast(0)
+        if (slot.attachedCount == 0 && slot.isSettled) {
+            slots.remove(rowIndex)
+        }
+    }
 
-    private var offsetAnimation = DeferredTargetAnimation(IntOffset.VectorConverter)
-    private var hasInitialized = false
-    private var pendingTarget: IntOffset = IntOffset.Zero
-    private var activeTarget: IntOffset = IntOffset.Zero
-    private var isDelayPending: Boolean = false
-    private var delayJob: Job? = null
+    fun offsetForRow(rowIndex: Int): Float = slots[rowIndex]?.offsetState?.floatValue ?: 0f
 
-    fun updateState(
-        newScope: LookaheadScope,
-        newKey: Any,
-        newSnapMode: Boolean,
-        newStiffness: Float,
-        newWaveDelayMs: Long,
+    fun delayRemainingMsForRow(rowIndex: Int): Long =
+        ((slots[rowIndex]?.delayRemainingSec ?: 0f) * 1000f).toLong().coerceAtLeast(0L)
+
+    /**
+     * Records a layout scroll displacement of [deltaPx] (`LazyColumn.scrollBy(deltaPx)`) and primes
+     * the staggered top-to-bottom spring wave around `[focusStartIndex..focusEndIndex]`.
+     */
+    fun onScrollShift(
+        deltaPx: Float,
+        focusStartIndex: Int,
+        focusEndIndex: Int,
+        isAutoAdvance: Boolean,
+        stiffness: Float = LyricsPhysicsMath.SPRING_PLACEMENT_BASE_STIFFNESS,
+        dampingRatio: Float = LyricsPhysicsMath.SPRING_PLACEMENT_DAMPING_RATIO,
+        animationsDisabled: Boolean = false,
+        minTrackedIndex: Int = focusStartIndex - DEFAULT_BEFORE_WINDOW,
+        maxTrackedIndex: Int = focusEndIndex + DEFAULT_AFTER_WINDOW,
     ) {
-        lookaheadScope = newScope
-        val wasSnapMode = isSnapMode
-        isSnapMode = newSnapMode
-        stiffness = newStiffness
-        waveDelayMs = newWaveDelayMs.coerceAtLeast(0L)
-
-        if (itemKey != newKey) {
-            itemKey = newKey
-            cancelPendingDelay()
-            offsetAnimation = DeferredTargetAnimation(IntOffset.VectorConverter)
-            hasInitialized = false
+        if (animationsDisabled) {
+            reset()
             return
         }
+        if (!deltaPx.isFinite() || abs(deltaPx) <= MIN_SCROLL_DELTA_PX) return
 
-        if (newSnapMode && !wasSnapMode && isDelayPending) {
-            cancelPendingDelay()
-            activeTarget = pendingTarget
-            invalidatePlacement()
-        }
-    }
+        val safeStiffness = stiffness.coerceAtLeast(1f)
+        val safeDamping = dampingRatio.coerceIn(0.05f, 0.999f)
+        val lo = minOf(minTrackedIndex, focusStartIndex)
+        val hi = maxOf(maxTrackedIndex, focusEndIndex)
 
-    override fun onDetach() {
-        cancelPendingDelay()
-    }
-
-    private fun cancelPendingDelay() {
-        delayJob?.cancel()
-        delayJob = null
-        isDelayPending = false
-    }
-
-    private fun placementSpec() = if (!hasInitialized || isSnapMode) {
-        snap()
-    } else {
-        spring<IntOffset>(
-            dampingRatio = LyricsPhysicsMath.SPRING_PLACEMENT_DAMPING_RATIO,
-            stiffness = stiffness,
-        )
-    }
-
-    private fun updateTargetWithWaveDelay(target: IntOffset): IntOffset {
-        if (!hasInitialized || isSnapMode) {
-            cancelPendingDelay()
-            pendingTarget = target
-            activeTarget = target
-            val result = offsetAnimation.updateTarget(
-                target = target,
-                coroutineScope = coroutineScope,
-                animationSpec = snap(),
-            )
-            hasInitialized = true
-            return result
-        }
-
-        if (target != pendingTarget) {
-            val deltaY = target.y - pendingTarget.y
-            pendingTarget = target
-
-            if (isDelayPending) {
-                // Keep the in-flight wave timer running and absorb incremental layout shifts
-                // (e.g. expanding background vocals on the newly active row above).
-            } else if (waveDelayMs > 0L && deltaY < -MIN_WAVE_DELTA_PX) {
-                isDelayPending = true
-                val delayToWait = waveDelayMs
-                delayJob = coroutineScope.launch {
-                    delay(delayToWait)
-                    isDelayPending = false
-                    delayJob = null
-                    activeTarget = pendingTarget
-                    offsetAnimation.updateTarget(
-                        target = activeTarget,
-                        coroutineScope = coroutineScope,
-                        animationSpec = placementSpec(),
-                    )
-                    invalidatePlacement()
-                }
-            } else {
-                activeTarget = target
+        // Prune far offscreen detached rows before inserting the new wave window.
+        val iterator = slots.entries.iterator()
+        while (iterator.hasNext()) {
+            val slot = iterator.next().value
+            if (slot.attachedCount == 0 && (slot.rowIndex < lo - 4 || slot.rowIndex > hi + 4)) {
+                iterator.remove()
             }
         }
 
-        return offsetAnimation.updateTarget(
-            target = activeTarget,
-            coroutineScope = coroutineScope,
-            animationSpec = placementSpec(),
-        )
-    }
-
-    override fun isMeasurementApproachInProgress(lookaheadSize: IntSize): Boolean = false
-
-    override fun Placeable.PlacementScope.isPlacementApproachInProgress(
-        lookaheadCoordinates: LayoutCoordinates,
-    ): Boolean {
-        val target = with(lookaheadScope) {
-            lookaheadScopeCoordinates.localLookaheadPositionOf(lookaheadCoordinates).round()
+        // Ensure rows inside the tracked window exist even before LazyColumn places new ones.
+        for (idx in lo..hi) {
+            if (idx >= 0 && !slots.containsKey(idx)) {
+                slots[idx] = RowSpringSlot(idx)
+            }
         }
-        updateTargetWithWaveDelay(target)
-        return isDelayPending || !offsetAnimation.isIdle
+
+        var anyMotion = false
+        for (slot in slots.values) {
+            val rowIndex = slot.rowIndex
+            if (slot.attachedCount == 0 && (rowIndex < lo || rowIndex > hi)) continue
+
+            val signedDistance = when {
+                focusStartIndex < 0 || focusEndIndex < 0 -> 0
+                rowIndex < focusStartIndex -> rowIndex - focusStartIndex
+                rowIndex > focusEndIndex -> rowIndex - focusEndIndex
+                else -> 0
+            }
+            val delaySec = LyricsPhysicsMath.waveCascadeDelayMs(
+                signedDistance = signedDistance,
+                isAutoAdvance = isAutoAdvance,
+            ) / 1000f
+
+            val currentOffset = slot.offsetState.floatValue
+            val wasStill = abs(currentOffset) <= SETTLE_OFFSET_PX &&
+                abs(slot.velocityPxPerSec) <= SETTLE_VELOCITY_PX
+
+            slot.offsetState.floatValue = currentOffset + deltaPx
+            slot.stiffness = safeStiffness
+            slot.dampingRatio = safeDamping
+
+            slot.delayRemainingSec = when {
+                !isAutoAdvance -> 0f
+                wasStill -> delaySec
+                slot.delayRemainingSec > 0f -> minOf(slot.delayRemainingSec, delaySec)
+                // Already gliding from an earlier shift: keep moving with no mid-air stall.
+                else -> 0f
+            }
+            if (!slot.isSettled) {
+                anyMotion = true
+            }
+        }
+        isActive = anyMotion
     }
 
-    override fun ApproachMeasureScope.approachMeasure(
+    /**
+     * Immediately settles all offsets and pending delays on manual drag, seek snap, or track change.
+     */
+    fun reset() {
+        val iterator = slots.entries.iterator()
+        while (iterator.hasNext()) {
+            val slot = iterator.next().value
+            slot.resetMotion()
+            if (slot.attachedCount == 0) {
+                iterator.remove()
+            }
+        }
+        isActive = false
+    }
+
+    /**
+     * Advances all active springs by [deltaSeconds] using exact underdamped analytical integration.
+     * Returns `true` while any row remains above the settle threshold or waiting on its cascade delay.
+     */
+    fun advance(deltaSeconds: Float): Boolean {
+        if (!isActive) return false
+        val rawDt = if (deltaSeconds.isFinite()) {
+            deltaSeconds.coerceIn(0f, MAX_STEP_SECONDS)
+        } else {
+            0f
+        }
+        if (rawDt <= 0f) return isActive
+
+        activeScratch.clear()
+        for (slot in slots.values) {
+            activeScratch.add(slot)
+        }
+
+        var anyRemaining = false
+        for (i in 0 until activeScratch.size) {
+            val slot = activeScratch[i]
+            if (slot.isSettled) {
+                if (slot.offsetState.floatValue != 0f || slot.velocityPxPerSec != 0f) {
+                    slot.resetMotion()
+                }
+                if (slot.attachedCount == 0) {
+                    slots.remove(slot.rowIndex)
+                }
+                continue
+            }
+
+            val stepDt: Float
+            if (slot.delayRemainingSec > 0f) {
+                if (rawDt <= slot.delayRemainingSec) {
+                    slot.delayRemainingSec -= rawDt
+                    anyRemaining = true
+                    continue
+                }
+                stepDt = rawDt - slot.delayRemainingSec
+                slot.delayRemainingSec = 0f
+            } else {
+                stepDt = rawDt
+            }
+
+            if (stepDt <= 0f) {
+                anyRemaining = true
+                continue
+            }
+
+            integrateUnderdampedSpring(slot, stepDt)
+            if (slot.isSettled) {
+                slot.resetMotion()
+                if (slot.attachedCount == 0) {
+                    slots.remove(slot.rowIndex)
+                }
+            } else {
+                anyRemaining = true
+            }
+        }
+        activeScratch.clear()
+        isActive = anyRemaining
+        return anyRemaining
+    }
+
+    private fun integrateUnderdampedSpring(slot: RowSpringSlot, dt: Float) {
+        val x0 = slot.offsetState.floatValue
+        val v0 = slot.velocityPxPerSec
+        val wn = sqrt(slot.stiffness)
+        val zeta = slot.dampingRatio
+        val wd = wn * sqrt((1f - zeta * zeta).coerceAtLeast(1e-4f))
+        val decayRate = zeta * wn
+        val decay = exp(-decayRate * dt)
+
+        val c1 = x0
+        val c2 = (v0 + decayRate * x0) / wd
+        val angle = wd * dt
+        val cosA = cos(angle)
+        val sinA = sin(angle)
+
+        val newOffset = decay * (c1 * cosA + c2 * sinA)
+        val newVelocity = decay * (
+            (c2 * wd - c1 * decayRate) * cosA -
+                (c1 * wd + c2 * decayRate) * sinA
+            )
+        slot.offsetState.floatValue = newOffset
+        slot.velocityPxPerSec = newVelocity
+    }
+
+    internal companion object {
+        const val SETTLE_OFFSET_PX: Float = 0.25f
+        const val SETTLE_VELOCITY_PX: Float = 1.0f
+        const val MIN_SCROLL_DELTA_PX: Float = 0.5f
+        const val MAX_STEP_SECONDS: Float = 0.05f
+        const val DEFAULT_BEFORE_WINDOW: Int = 6
+        const val DEFAULT_AFTER_WINDOW: Int = 20
+    }
+}
+
+/**
+ * Applies the GPU-only vertical wave offset managed by [chain] for [rowIndex] via `placeWithLayer`
+ * so RenderNode `translationY` animates at 120Hz with zero relayout or DisplayList re-recording.
+ */
+internal fun Modifier.lyricsWaveOffset(
+    chain: LyricsWaveSpringChain,
+    rowIndex: Int,
+): Modifier = this then LyricsWaveOffsetElement(
+    chain = chain,
+    rowIndex = rowIndex,
+)
+
+private data class LyricsWaveOffsetElement(
+    val chain: LyricsWaveSpringChain,
+    val rowIndex: Int,
+) : ModifierNodeElement<LyricsWaveOffsetNode>() {
+
+    override fun create(): LyricsWaveOffsetNode = LyricsWaveOffsetNode(
+        chain = chain,
+        rowIndex = rowIndex,
+    )
+
+    override fun update(node: LyricsWaveOffsetNode) {
+        node.updateBinding(chain = chain, rowIndex = rowIndex)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "lyricsWaveOffset"
+        properties["rowIndex"] = rowIndex
+    }
+}
+
+private class LyricsWaveOffsetNode(
+    private var chain: LyricsWaveSpringChain,
+    private var rowIndex: Int,
+) : Modifier.Node(), LayoutModifierNode {
+
+    private var slot: LyricsWaveSpringChain.RowSpringSlot? = null
+
+    override fun onAttach() {
+        slot = chain.attachRow(rowIndex)
+    }
+
+    override fun onDetach() {
+        chain.detachRow(rowIndex)
+        slot = null
+    }
+
+    fun updateBinding(chain: LyricsWaveSpringChain, rowIndex: Int) {
+        if (this.chain === chain && this.rowIndex == rowIndex) return
+        if (isAttached) {
+            this.chain.detachRow(this.rowIndex)
+        }
+        this.chain = chain
+        this.rowIndex = rowIndex
+        slot = if (isAttached) chain.attachRow(rowIndex) else null
+        invalidatePlacement()
+    }
+
+    override fun MeasureScope.measure(
         measurable: Measurable,
         constraints: Constraints,
     ): MeasureResult {
         val placeable = measurable.measure(constraints)
         return layout(placeable.width, placeable.height) {
-            val coords = coordinates
-            if (coords != null) {
-                val target = with(lookaheadScope) {
-                    lookaheadScopeCoordinates.localLookaheadPositionOf(coords).round()
-                }
-                val animatedOffset = updateTargetWithWaveDelay(target)
-                val current = with(lookaheadScope) {
-                    lookaheadScopeCoordinates.localPositionOf(coords, Offset.Zero).round()
-                }
-                val delta = animatedOffset - current
-                placeable.place(delta.x, delta.y)
-            } else {
-                placeable.place(0, 0)
+            placeable.placeWithLayer(0, 0) {
+                translationY = slot?.offsetState?.floatValue ?: 0f
             }
         }
-    }
-
-    private companion object {
-        const val MIN_WAVE_DELTA_PX: Int = 2
     }
 }

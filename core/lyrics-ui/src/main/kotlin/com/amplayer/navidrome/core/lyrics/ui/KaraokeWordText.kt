@@ -11,7 +11,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +32,9 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -91,9 +96,12 @@ fun KaraokeWordText(
     inactiveAlphaProvider: (() -> Float)? = null,
     exitSungFadeProvider: (() -> Float)? = null,
     lineSyncHighlightProvider: (() -> Float)? = null,
+    sharedTextMeasurer: TextMeasurer? = null,
+    layoutCache: LyricsLineLayoutCache? = null,
+    sharedSweepShaderCache: KaraokeSweepShaderCache? = null,
 ) {
     val density = LocalDensity.current
-    val textMeasurer = rememberTextMeasurer(cacheSize = 64)
+    val textMeasurer = sharedTextMeasurer ?: rememberTextMeasurer(cacheSize = 64)
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
     val isStarted = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
@@ -146,11 +154,22 @@ fun KaraokeWordText(
         maxLiftPx,
         glowOutsetPx,
         autospaceGapPx,
+        layoutCache,
     ) {
         if (!line.isWordSynced || maxWidthPx <= 0) {
             null
         } else {
-            buildPreparedKaraokeLine(
+            layoutCache?.getOrMeasureKaraoke(
+                line = line,
+                textMeasurer = textMeasurer,
+                textStyle = resolvedTextStyle,
+                maxWidthPx = maxWidthPx,
+                isRightAligned = isRightAligned,
+                topHeadroomPx = topHeadroomPx,
+                maxLiftPx = maxLiftPx,
+                glowOutsetPx = glowOutsetPx,
+                autospaceGapPx = autospaceGapPx,
+            ) ?: buildPreparedKaraokeLine(
                 line = line,
                 textMeasurer = textMeasurer,
                 textStyle = resolvedTextStyle,
@@ -227,17 +246,37 @@ fun KaraokeWordText(
         }
     }
 
-    val autospacedPlainText = remember(line.text, resolvedTextStyle.fontSize, line.isWordSynced) {
+    val autospacedPlainText = remember(
+        line.text,
+        resolvedTextStyle.fontSize,
+        line.isWordSynced,
+        layoutCache,
+    ) {
         if (line.isWordSynced || line.text.isEmpty()) {
             null
         } else {
-            buildCjkLatinAutospacedText(line.text, resolvedTextStyle.fontSize)
+            layoutCache?.getOrBuildAutospacedText(line.text, resolvedTextStyle.fontSize)
+                ?: buildCjkLatinAutospacedText(line.text, resolvedTextStyle.fontSize)
         }
     }
 
-    val plainLayout = remember(line.text, autospacedPlainText, resolvedTextStyle, maxWidthPx, line.isWordSynced) {
+    val plainLayout = remember(
+        line,
+        autospacedPlainText,
+        resolvedTextStyle,
+        maxWidthPx,
+        layoutCache,
+    ) {
         if (line.isWordSynced || maxWidthPx <= 0 || line.text.isEmpty()) {
             null
+        } else if (layoutCache != null) {
+            layoutCache.getOrMeasurePlain(
+                text = line.text,
+                autospacedText = autospacedPlainText,
+                textMeasurer = textMeasurer,
+                textStyle = resolvedTextStyle,
+                maxWidthPx = maxWidthPx,
+            )
         } else if (autospacedPlainText != null) {
             textMeasurer.measure(
                 text = autospacedPlainText,
@@ -272,7 +311,18 @@ fun KaraokeWordText(
             .drawWithCache {
                 val widthInt = size.width.toInt().coerceAtLeast(1)
                 val karaoke = if (line.isWordSynced) {
-                    preparedKaraoke?.takeIf { maxWidthPx == widthInt }
+                    preparedKaraoke?.takeIf { abs(maxWidthPx - widthInt) <= 1 }
+                        ?: layoutCache?.getOrMeasureKaraoke(
+                            line = line,
+                            textMeasurer = textMeasurer,
+                            textStyle = resolvedTextStyle,
+                            maxWidthPx = widthInt,
+                            isRightAligned = isRightAligned,
+                            topHeadroomPx = topHeadroomPx,
+                            maxLiftPx = maxLiftPx,
+                            glowOutsetPx = glowOutsetPx,
+                            autospaceGapPx = autospaceGapPx,
+                        )
                         ?: buildPreparedKaraokeLine(
                             line = line,
                             textMeasurer = textMeasurer,
@@ -288,11 +338,20 @@ fun KaraokeWordText(
                     null
                 }
                 val fallbackLayout = if (karaoke == null || karaoke.rows.isEmpty()) {
-                    plainLayout?.takeIf { it.layoutInput.constraints.maxWidth == widthInt }
+                    plainLayout?.takeIf { abs(it.layoutInput.constraints.maxWidth - widthInt) <= 1 }
                         ?: run {
                             val styled = autospacedPlainText
+                                ?: layoutCache?.getOrBuildAutospacedText(line.text, resolvedTextStyle.fontSize)
                                 ?: buildCjkLatinAutospacedText(line.text, resolvedTextStyle.fontSize)
-                            if (styled != null) {
+                            if (layoutCache != null && line.text.isNotEmpty()) {
+                                layoutCache.getOrMeasurePlain(
+                                    text = line.text,
+                                    autospacedText = styled,
+                                    textMeasurer = textMeasurer,
+                                    textStyle = resolvedTextStyle,
+                                    maxWidthPx = widthInt,
+                                )
+                            } else if (styled != null) {
                                 textMeasurer.measure(
                                     text = styled,
                                     style = resolvedTextStyle,
@@ -310,7 +369,12 @@ fun KaraokeWordText(
                     null
                 }
                 val sweepShaderPool = if (karaoke != null && karaoke.rows.isNotEmpty()) {
-                    KaraokeSweepShaderPool(
+                    sharedSweepShaderCache?.acquirePool(
+                        sungColor = sungColor,
+                        unsungColor = unsungColor,
+                        featherWidthPx = sweepFeatherPx,
+                        isRtl = karaoke.isRtl,
+                    ) ?: KaraokeSweepShaderPool(
                         sungColor = sungColor,
                         unsungColor = unsungColor,
                         featherWidthPx = sweepFeatherPx,
@@ -656,69 +720,248 @@ private fun resolveRowCurrentSweepPixelX(
 }
 
 /**
- * Ping-pong 2-slot sweep shader pool avoiding `saveLayer` and per-frame gradient/array allocations:
- * - **API 33+**: AGSL `RuntimeShader` computing exact analytical cubic smoothstep across `featherWidthPx`.
- * - **API 29–32**: Pre-allocated 7-stop smoothstep `LinearGradient` translated via `Matrix.setTranslate`.
- *
- * Alternating between slot 0 and slot 1 guarantees Android 10–16 HWUI + Compose `AndroidTextPaint`
- * always observe a distinct `Shader` reference and re-snapshot uniforms/localMatrix cleanly.
+ * Shared LRU cache of shaped karaoke & plain lyric line layouts scoped to a single lyrics viewport
+ * so lines remain pre-measured across scroll recycling and idle pre-warming frames.
  */
-private class KaraokeSweepShaderPool(
+@Stable
+class LyricsLineLayoutCache(
+    private val maxEntries: Int = 192,
+) {
+    private data class AutospaceKey(
+        val text: String,
+        val fontSizeRaw: Long,
+    )
+
+    private data class KaraokeKey(
+        val line: LyricLine,
+        val widthPx: Int,
+        val isRightAligned: Boolean,
+        val style: TextStyle,
+        val topHeadroomPx: Float,
+        val maxLiftPx: Float,
+        val glowOutsetPx: Float,
+        val autospaceGapPx: Float,
+    )
+
+    private data class PlainKey(
+        val text: String,
+        val widthPx: Int,
+        val style: TextStyle,
+        val hasAutospaced: Boolean,
+    )
+
+    private val autospaceCache = object : LinkedHashMap<AutospaceKey, OptionalAutospace>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<AutospaceKey, OptionalAutospace>?): Boolean =
+            size > maxEntries
+    }
+
+    private val karaokeCache = object : LinkedHashMap<KaraokeKey, PreparedKaraokeLine>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<KaraokeKey, PreparedKaraokeLine>?): Boolean =
+            size > maxEntries
+    }
+
+    private val plainCache = object : LinkedHashMap<PlainKey, TextLayoutResult>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<PlainKey, TextLayoutResult>?): Boolean =
+            size > maxEntries
+    }
+
+    @Immutable
+    private class OptionalAutospace(val value: AnnotatedString?)
+
+    fun getOrBuildAutospacedText(
+        text: String,
+        fontSize: androidx.compose.ui.unit.TextUnit,
+    ): AnnotatedString? {
+        if (text.isEmpty()) return null
+        val key = AutospaceKey(text = text, fontSizeRaw = fontSize.value.toBits().toLong())
+        val cached = autospaceCache[key]
+        if (cached != null) return cached.value
+        val built = buildCjkLatinAutospacedText(text, fontSize)
+        autospaceCache[key] = OptionalAutospace(built)
+        return built
+    }
+
+    internal fun getOrMeasureKaraoke(
+        line: LyricLine,
+        textMeasurer: TextMeasurer,
+        textStyle: TextStyle,
+        maxWidthPx: Int,
+        isRightAligned: Boolean,
+        topHeadroomPx: Float,
+        maxLiftPx: Float,
+        glowOutsetPx: Float,
+        autospaceGapPx: Float,
+    ): PreparedKaraokeLine {
+        val normalizedStyle = textStyle.copy(color = Color.Unspecified)
+        val key = KaraokeKey(
+            line = line,
+            widthPx = maxWidthPx,
+            isRightAligned = isRightAligned,
+            style = normalizedStyle,
+            topHeadroomPx = topHeadroomPx,
+            maxLiftPx = maxLiftPx,
+            glowOutsetPx = glowOutsetPx,
+            autospaceGapPx = autospaceGapPx,
+        )
+        return karaokeCache.getOrPut(key) {
+            buildPreparedKaraokeLine(
+                line = line,
+                textMeasurer = textMeasurer,
+                textStyle = normalizedStyle,
+                maxWidthPx = maxWidthPx.toFloat(),
+                isRightAligned = isRightAligned,
+                topHeadroomPx = topHeadroomPx,
+                maxLiftPx = maxLiftPx,
+                glowOutsetPx = glowOutsetPx,
+                autospaceGapPx = autospaceGapPx,
+            )
+        }
+    }
+
+    fun getOrMeasurePlain(
+        text: String,
+        autospacedText: AnnotatedString?,
+        textMeasurer: TextMeasurer,
+        textStyle: TextStyle,
+        maxWidthPx: Int,
+    ): TextLayoutResult {
+        val normalizedStyle = textStyle.copy(color = Color.Unspecified)
+        val key = PlainKey(
+            text = text,
+            widthPx = maxWidthPx,
+            style = normalizedStyle,
+            hasAutospaced = autospacedText != null,
+        )
+        return plainCache.getOrPut(key) {
+            if (autospacedText != null) {
+                textMeasurer.measure(
+                    text = autospacedText,
+                    style = normalizedStyle,
+                    constraints = Constraints(maxWidth = maxWidthPx),
+                )
+            } else {
+                textMeasurer.measure(
+                    text = text,
+                    style = normalizedStyle,
+                    constraints = Constraints(maxWidth = maxWidthPx),
+                )
+            }
+        }
+    }
+
+    fun clear() {
+        autospaceCache.clear()
+        karaokeCache.clear()
+        plainCache.clear()
+    }
+}
+
+/**
+ * Shared sweep-shader cache holding at most a handful of pre-compiled 4-slot [KaraokeSweepShaderPool]
+ * instances across all lyric rows so scrolling rows reuse shaders with zero allocations.
+ */
+@Stable
+class KaraokeSweepShaderCache {
+    private data class PoolKey(
+        val sungArgb: Int,
+        val unsungArgb: Int,
+        val halfFeatherTenthsPx: Int,
+        val isRtl: Boolean,
+    )
+
+    private val pools = HashMap<PoolKey, KaraokeSweepShaderPool>(8)
+
+    internal fun acquirePool(
+        sungColor: Color,
+        unsungColor: Color,
+        featherWidthPx: Float,
+        isRtl: Boolean,
+    ): KaraokeSweepShaderPool {
+        val safeHalfTenths = (((featherWidthPx.coerceAtLeast(1f)) * 0.5f) * 10f).toInt()
+        val key = PoolKey(
+            sungArgb = sungColor.toArgb(),
+            unsungArgb = unsungColor.toArgb(),
+            halfFeatherTenthsPx = safeHalfTenths,
+            isRtl = isRtl,
+        )
+        return pools.getOrPut(key) {
+            KaraokeSweepShaderPool(
+                sungColor = sungColor,
+                unsungColor = unsungColor,
+                featherWidthPx = featherWidthPx,
+                isRtl = isRtl,
+            )
+        }
+    }
+
+    fun clear() {
+        pools.clear()
+    }
+}
+
+/**
+ * Per-style 4-slot shader pool driving the horizontal karaoke progressive wipe:
+ * - **API 33+**: AGSL `RuntimeShader` computing exact analytical cubic smoothstep across `featherWidthPx`.
+ * - **API 29–32**: Pre-allocated 5-stop smoothstep `LinearGradient` translated via `Matrix.setTranslate`.
+ *
+ * Rotating across 4 pre-allocated [KaraokeSweepBrush] slots guarantees Android 10–16 HWUI and
+ * Compose `AndroidTextPaint` always observe a distinct `ShaderBrush` reference without allocating
+ * any objects per frame.
+ */
+internal class KaraokeSweepShaderPool(
     sungColor: Color,
     unsungColor: Color,
     featherWidthPx: Float,
     isRtl: Boolean,
 ) {
     private val halfFeatherPx: Float = (featherWidthPx.coerceAtLeast(1f)) * 0.5f
-    private val agslSlot0: RuntimeShader?
-    private val agslSlot1: RuntimeShader?
-    private val gradientSlot0: LinearGradient?
-    private val gradientSlot1: LinearGradient?
+    private val agslSlots: Array<RuntimeShader?> = arrayOfNulls(POOL_SLOT_COUNT)
+    private val gradientSlots: Array<LinearGradient?> = arrayOfNulls(POOL_SLOT_COUNT)
+    private val brushSlots: Array<KaraokeSweepBrush?> = arrayOfNulls(POOL_SLOT_COUNT)
     private val matrix: Matrix = Matrix()
+    private val useAgsl: Boolean
     private var nextSlot: Int = 0
 
     init {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val s0 = createConfiguredAgslShader(sungColor, unsungColor, halfFeatherPx, isRtl)
-            val s1 = if (s0 != null) {
-                createConfiguredAgslShader(sungColor, unsungColor, halfFeatherPx, isRtl)
-            } else {
-                null
+        var agslReady = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        if (agslReady && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            for (i in 0 until POOL_SLOT_COUNT) {
+                val shader = createConfiguredAgslShader(sungColor, unsungColor, halfFeatherPx, isRtl)
+                if (shader == null) {
+                    agslReady = false
+                    break
+                }
+                agslSlots[i] = shader
+                brushSlots[i] = KaraokeSweepBrush(shader)
             }
-            if (s0 != null && s1 != null) {
-                agslSlot0 = s0
-                agslSlot1 = s1
-                gradientSlot0 = null
-                gradientSlot1 = null
-            } else {
-                agslSlot0 = null
-                agslSlot1 = null
-                gradientSlot0 = createSmoothstepGradient(sungColor, unsungColor, halfFeatherPx, isRtl)
-                gradientSlot1 = createSmoothstepGradient(sungColor, unsungColor, halfFeatherPx, isRtl)
+        }
+        useAgsl = agslReady
+        if (!useAgsl) {
+            for (i in 0 until POOL_SLOT_COUNT) {
+                agslSlots[i] = null
+                val grad = createSmoothstepGradient(sungColor, unsungColor, halfFeatherPx, isRtl)
+                gradientSlots[i] = grad
+                brushSlots[i] = KaraokeSweepBrush(grad)
             }
-        } else {
-            agslSlot0 = null
-            agslSlot1 = null
-            gradientSlot0 = createSmoothstepGradient(sungColor, unsungColor, halfFeatherPx, isRtl)
-            gradientSlot1 = createSmoothstepGradient(sungColor, unsungColor, halfFeatherPx, isRtl)
         }
     }
 
     fun acquireBrush(localCenterX: Float): ShaderBrush {
         val slot = nextSlot
-        nextSlot = slot xor 1
-        val runtime = if (slot == 0) agslSlot0 else agslSlot1
-        if (runtime != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            runtime.setFloatUniform("uCenter", localCenterX)
-            return KaraokeSweepBrush(shader = runtime, localCenterX = localCenterX, slot = slot)
+        nextSlot = (slot + 1) and (POOL_SLOT_COUNT - 1)
+        if (useAgsl && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            agslSlots[slot]?.setFloatUniform("uCenter", localCenterX)
+        } else {
+            gradientSlots[slot]?.let { grad ->
+                matrix.setTranslate(localCenterX, 0f)
+                grad.setLocalMatrix(matrix)
+            }
         }
-        val grad = (if (slot == 0) gradientSlot0 else gradientSlot1)!!
-        matrix.setTranslate(localCenterX, 0f)
-        grad.setLocalMatrix(matrix)
-        return KaraokeSweepBrush(shader = grad, localCenterX = localCenterX, slot = slot)
+        return brushSlots[slot]!!
     }
 
     private companion object {
+        private const val POOL_SLOT_COUNT = 4
         private const val KARAOKE_SWEEP_AGSL = """
             uniform float uCenter;
             uniform float uHalfFeather;
@@ -779,8 +1022,6 @@ private class KaraokeSweepShaderPool(
                 ).toArgb()
             }
 
-            // Smoothstep weights at t = 0, 0.25, 0.50, 0.75, 1.0:
-            // s(0.25) = 0.15625, s(0.5) = 0.5, s(0.75) = 0.84375.
             val colors = if (isRtl) {
                 intArrayOf(
                     unsungColor.toArgb(),
@@ -812,10 +1053,8 @@ private class KaraokeSweepShaderPool(
     }
 }
 
-private data class KaraokeSweepBrush(
+private class KaraokeSweepBrush(
     private val shader: Shader,
-    private val localCenterX: Float,
-    private val slot: Int,
 ) : ShaderBrush() {
     override fun createShader(size: Size): Shader = shader
 }

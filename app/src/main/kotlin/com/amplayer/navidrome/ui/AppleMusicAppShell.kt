@@ -42,10 +42,12 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePa
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amBottomChromeHeight
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalPreviewChromeOccluders
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderRegistry
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiToastHost
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloThemeRevealHost
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
@@ -61,6 +63,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.AppleMusicTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.model.Album
@@ -226,6 +229,9 @@ fun AppleMusicAppShell(
 
         val contextMenuState = rememberAmContextMenuState()
         val liquidBackdrop = rememberLiquidBackdrop()
+        val globalOverlayBackdrop = rememberLiquidBackdrop()
+        val globalOverlayTracker = rememberModalBackdropDemandTracker()
+        var isSettledModalOccludingBrowse by remember { mutableStateOf(false) }
 
         val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val bottomChromeClearance = amBottomChromeHeight(
@@ -304,105 +310,127 @@ fun AppleMusicAppShell(
                         .fillMaxSize()
                         .background(amColors.bgCanvas),
                 ) {
-                    // Base Stage (Main Content Tree + Bottom Dock) stays mounted without scaling
-                    // so LiquidBackdrop sources are never re-recorded per frame during modals.
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        AppShellBrowseHost(
-                            activeServerId = activeServerId,
-                            serverSessionViewModel = serverSessionViewModel,
-                            libraryBrowseViewModel = libraryBrowseViewModel,
-                            uiSettingsViewModel = uiSettingsViewModel,
-                            downloadsViewModel = downloadsViewModel,
-                            navState = navState,
-                            playerSheetState = playerSheetState,
-                            albumZoomController = albumZoomController,
-                            contextMenuState = contextMenuState,
-                            liquidBackdrop = liquidBackdrop,
-                        )
-
-                        val miniPlayerLongPressCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
-                            activeServerId = activeServerId,
-                            libraryBrowseViewModel = libraryBrowseViewModel,
-                            uiSettingsViewModel = uiSettingsViewModel,
-                            downloadsViewModel = downloadsViewModel,
-                            navState = navState,
-                            playerSheetState = playerSheetState,
-                            albumZoomController = albumZoomController,
-                            morphAnchors = morphAnchors,
-                            backdrop = liquidBackdrop,
-                        )
-
-                        if (isSignedIn) {
-                            AppShellBottomDockHost(
+                    // Encapsulate Layer 0 + Layer 1 + Layer 1.5 + Layer 2 as a shared source solely
+                    // when a global overlay dialog/sheet mounts, so it always samples the topmost
+                    // visible layer instead of a stale or occluded Browse backdrop.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidGlassSource(
+                                backdrop = globalOverlayBackdrop,
+                                enabled = globalOverlayTracker.isActive,
+                            )
+                            .background(amColors.bgCanvas),
+                    ) {
+                        // Base Stage (Main Content Tree + Bottom Dock) stays mounted without scaling
+                        // so LiquidBackdrop sources are never re-recorded per frame during modals.
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            AppShellBrowseHost(
+                                activeServerId = activeServerId,
+                                serverSessionViewModel = serverSessionViewModel,
                                 libraryBrowseViewModel = libraryBrowseViewModel,
+                                uiSettingsViewModel = uiSettingsViewModel,
+                                downloadsViewModel = downloadsViewModel,
+                                navState = navState,
+                                playerSheetState = playerSheetState,
+                                albumZoomController = albumZoomController,
+                                contextMenuState = contextMenuState,
+                                liquidBackdrop = liquidBackdrop,
+                                isOccludedByModal = isSettledModalOccludingBrowse,
+                            )
+
+                            val miniPlayerLongPressCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
+                                activeServerId = activeServerId,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                uiSettingsViewModel = uiSettingsViewModel,
+                                downloadsViewModel = downloadsViewModel,
                                 navState = navState,
                                 playerSheetState = playerSheetState,
                                 albumZoomController = albumZoomController,
                                 morphAnchors = morphAnchors,
-                                glassTier = glassTier,
-                                liquidBackdrop = liquidBackdrop,
-                                onBackdropDarknessProviderChanged = onDockBackdropProviderChanged,
-                                miniPlayerLongPressMenuCallbacks = miniPlayerLongPressCallbacks,
+                                backdrop = liquidBackdrop,
                             )
+
+                            if (isSignedIn) {
+                                AppShellBottomDockHost(
+                                    libraryBrowseViewModel = libraryBrowseViewModel,
+                                    navState = navState,
+                                    playerSheetState = playerSheetState,
+                                    albumZoomController = albumZoomController,
+                                    morphAnchors = morphAnchors,
+                                    glassTier = glassTier,
+                                    liquidBackdrop = liquidBackdrop,
+                                    onBackdropDarknessProviderChanged = onDockBackdropProviderChanged,
+                                    miniPlayerLongPressMenuCallbacks = miniPlayerLongPressCallbacks,
+                                )
+                            }
                         }
-                    }
 
-                    // Layer 1.5: GPU-cheap modal overlay for Settings / Downloads / Servers / Licenses
-                    AppShellModalOverlayHost(
-                        isSignedIn = isSignedIn,
-                        serverSessionViewModel = serverSessionViewModel,
-                        libraryBrowseViewModel = libraryBrowseViewModel,
-                        uiSettingsViewModel = uiSettingsViewModel,
-                        lyricsViewModel = lyricsViewModel,
-                        downloadsViewModel = downloadsViewModel,
-                        navState = navState,
-                    )
+                        // Layer 1.5: GPU-cheap modal overlay for Settings / Downloads / Servers / Licenses
+                        AppShellModalOverlayHost(
+                            isSignedIn = isSignedIn,
+                            serverSessionViewModel = serverSessionViewModel,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            lyricsViewModel = lyricsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            onSettledModalOcclusionChanged = { isSettledModalOccludingBrowse = it },
+                        )
 
-                    // Layer 2: Persistent M4/M5 Full-Screen Fluid Now Playing Sheet Overlay
-                    AppShellPlayerOverlayHost(
-                        activeServerId = activeServerId,
-                        libraryBrowseViewModel = libraryBrowseViewModel,
-                        uiSettingsViewModel = uiSettingsViewModel,
-                        lyricsViewModel = lyricsViewModel,
-                        downloadsViewModel = downloadsViewModel,
-                        navState = navState,
-                        playerSheetState = playerSheetState,
-                        albumZoomController = albumZoomController,
-                        morphAnchors = morphAnchors,
-                        isWideLayout = isWideLayout,
-                        backdropDarknessProvider = dockBackdropDarknessProvider,
-                        miniPlayerLongPressMenuCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
+                        // Layer 2: Persistent M4/M5 Full-Screen Fluid Now Playing Sheet Overlay
+                        AppShellPlayerOverlayHost(
                             activeServerId = activeServerId,
                             libraryBrowseViewModel = libraryBrowseViewModel,
                             uiSettingsViewModel = uiSettingsViewModel,
+                            lyricsViewModel = lyricsViewModel,
                             downloadsViewModel = downloadsViewModel,
                             navState = navState,
                             playerSheetState = playerSheetState,
                             albumZoomController = albumZoomController,
                             morphAnchors = morphAnchors,
-                            backdrop = liquidBackdrop,
-                        ),
-                    )
+                            isWideLayout = isWideLayout,
+                            backdropDarknessProvider = dockBackdropDarknessProvider,
+                            miniPlayerLongPressMenuCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
+                                activeServerId = activeServerId,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                uiSettingsViewModel = uiSettingsViewModel,
+                                downloadsViewModel = downloadsViewModel,
+                                navState = navState,
+                                playerSheetState = playerSheetState,
+                                albumZoomController = albumZoomController,
+                                morphAnchors = morphAnchors,
+                                backdrop = liquidBackdrop,
+                            ),
+                        )
+                    }
 
                     // Layer 3: Debug-only floating performance HUD (eliminated in Release)
                     DebugPerfHudOverlay()
 
-                    PlaylistEditorHost(playlistEditorViewModel, activeServerId, libraryBrowseViewModel)
-                    CustomArtworkFeedbackHost(uiSettingsViewModel)
-                    AlbumPlaybackNoticeHost(libraryBrowseViewModel)
-                    PluginMutationNoticeHost(libraryBrowseViewModel)
-                    PluginDeepLinkImportHost(
-                        pendingDeepLink = pendingPluginDeepLink,
-                        onConsumeDeepLink = onConsumePluginDeepLink,
-                    )
+                    CompositionLocalProvider(
+                        LocalLiquidBackdrop provides globalOverlayBackdrop,
+                        LocalModalBackdropDemandTracker provides globalOverlayTracker,
+                    ) {
+                        ProvideWeiloMochiBackdrop(globalOverlayBackdrop) {
+                            PlaylistEditorHost(playlistEditorViewModel, activeServerId, libraryBrowseViewModel)
+                            CustomArtworkFeedbackHost(uiSettingsViewModel)
+                            AlbumPlaybackNoticeHost(libraryBrowseViewModel)
+                            PluginMutationNoticeHost(libraryBrowseViewModel)
+                            PluginDeepLinkImportHost(
+                                pendingDeepLink = pendingPluginDeepLink,
+                                onConsumeDeepLink = onConsumePluginDeepLink,
+                            )
 
-                    // Global dialogs
-                    AppShellGlobalDialogsHost(
-                        activeServerId = activeServerId,
-                        libraryBrowseViewModel = libraryBrowseViewModel,
-                        navState = navState,
-                        albumZoomController = albumZoomController,
-                    )
+                            // Global dialogs
+                            AppShellGlobalDialogsHost(
+                                activeServerId = activeServerId,
+                                libraryBrowseViewModel = libraryBrowseViewModel,
+                                navState = navState,
+                                albumZoomController = albumZoomController,
+                            )
+                        }
+                    }
 
                     // Registered LAST so Back dismisses any open Context Menu before Modals or
                     // Now Playing, and isolated so menu open/close never recomposes root shell.

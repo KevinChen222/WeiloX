@@ -46,6 +46,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -91,6 +92,7 @@ import com.amplayer.navidrome.core.contextmenu.rememberAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloThemeRevealState
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
@@ -102,6 +104,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSelectFrame
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.triggerWeiloThemeChange
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
@@ -260,7 +263,6 @@ fun SettingsCenterScreen(
     val reduceMotion = mochiReduceMotion()
     // Hardware RoundedCornerShape fast path avoids 1440x3000 SW Path Mask rasterization per scroll frame.
     val sheetShape = AmHardwareShapes.SheetTop
-    val backup = backupSection ?: rememberSettingsBackupSection()
     val viewModelStoreOwner = LocalViewModelStoreOwner.current
     val perSourceStorageViewModel: UiSettingsViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
         viewModel()
@@ -286,6 +288,7 @@ fun SettingsCenterScreen(
     val settingsMenuBackdrop = rememberLiquidBackdrop()
     val rootTopBarBackdrop = rememberLiquidBackdrop()
     val settingsPopoverBackdropTracker = remember { SettingsPopoverBackdropTracker() }
+    val settingsDialogTracker = rememberModalBackdropDemandTracker()
     val isOuterNavTransitioning = LocalIsNavTransitioning.current
     val sheetOverscroll = rememberMochiOverscrollEffect()
     val dragOffsetPx = remember { Animatable(0f) }
@@ -360,15 +363,36 @@ fun SettingsCenterScreen(
         }
     }
 
+    val hasSettingsOverlay = settingsContextMenuState.isOverlayActive ||
+        settingsPopoverBackdropTracker.isActive ||
+        settingsDialogTracker.isActive
+    val isRootTopBarScrolled by remember(listState) {
+        derivedStateOf {
+            listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
+        }
+    }
+    val topBlurFadeDistancePx = with(density) { 18.dp.toPx().coerceAtLeast(1f) }
+    val rootTopBarBlurAlphaProvider: () -> Float = remember(listState, topBlurFadeDistancePx) {
+        {
+            when {
+                listState.firstVisibleItemIndex > 0 -> 1f
+                listState.firstVisibleItemScrollOffset <= 0 -> 0f
+                else -> (listState.firstVisibleItemScrollOffset.toFloat() / topBlurFadeDistancePx).coerceIn(0f, 1f)
+            }
+        }
+    }
+
     CompositionLocalProvider(
         LocalLiquidBackdrop provides settingsMenuBackdrop,
         LocalSettingsPopoverBackdropTracker provides settingsPopoverBackdropTracker,
+        LocalModalBackdropDemandTracker provides settingsDialogTracker,
     ) {
         ProvideWeiloMochiBackdrop(settingsMenuBackdrop) {
         AmContextMenuHost(
             state = settingsContextMenuState,
             modifier = modifier.fillMaxSize(),
         ) {
+            val backup = backupSection ?: rememberSettingsBackupSection()
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -410,7 +434,7 @@ fun SettingsCenterScreen(
                         .border(width = 0.6.dp, color = sheetRimColor, shape = sheetShape)
                         .liquidGlassSource(
                             backdrop = settingsMenuBackdrop,
-                            enabled = settingsContextMenuState.isOverlayActive || settingsPopoverBackdropTracker.isActive,
+                            enabled = hasSettingsOverlay,
                         )
                         .testTag("settings_center_screen"),
                 ) {
@@ -426,9 +450,11 @@ fun SettingsCenterScreen(
                         val freezeTopBlur = {
                             isOuterNavTransitioning ||
                                 isInnerNavTransitioning ||
-                                settingsContextMenuState.isOverlayActive ||
-                                settingsPopoverBackdropTracker.isActive
+                                hasSettingsOverlay
                         }
+                        val rootTopBarBackdropEnabled = isRootTopBarScrolled ||
+                            isInnerNavTransitioning ||
+                            hasSettingsOverlay
                         when (page) {
                             SettingsSubPage.ROOT -> {
                                 Box(
@@ -443,7 +469,7 @@ fun SettingsCenterScreen(
                                             .fillMaxSize()
                                             .liquidGlassSource(
                                                 backdrop = rootTopBarBackdrop,
-                                                enabled = true,
+                                                enabled = rootTopBarBackdropEnabled,
                                                 freezeRecording = freezeTopBlur,
                                             )
                                             .nestedScroll(sheetPullToDismissConnection)
@@ -860,8 +886,10 @@ fun SettingsCenterScreen(
                         AmTopProgressiveScrim(
                             modifier = Modifier.matchParentSize(),
                             baseColor = colors.bgGroupedPrimary,
+                            alphaProvider = rootTopBarBlurAlphaProvider,
                             backdrop = rootTopBarBackdrop,
                             enableProgressiveBlur = true,
+                            canSampleBackdrop = { !freezeTopBlur() && rootTopBarBackdropEnabled },
                         )
                         Column(
                             modifier = Modifier
@@ -895,7 +923,7 @@ fun SettingsCenterScreen(
                                     size = 36.dp,
                                     style = LiquidGlassStyle.CLEAR,
                                     backdrop = rootTopBarBackdrop,
-                                    canSampleBackdrop = { !freezeTopBlur() },
+                                    canSampleBackdrop = { !freezeTopBlur() && rootTopBarBackdropEnabled },
                                     modifier = Modifier
                                         .align(Alignment.CenterEnd)
                                         .testTag("settings_done_button"),
@@ -935,45 +963,44 @@ fun SettingsCenterScreen(
                     }
                 }
             }
-        }
-        }
-    }
-
-    val rebuildDialogVisible = showRebuildIndexConfirm && activeServer != null && activeServer.isSubsonic
-    var lastRebuildServer by remember { mutableStateOf<ServerConfig?>(null) }
-    if (rebuildDialogVisible) {
-        lastRebuildServer = activeServer
-    }
-    val rebuildTarget = activeServer?.takeIf { it.isSubsonic } ?: lastRebuildServer
-    if (rebuildTarget != null) {
-        WeiloMochiDialog(
-            visible = rebuildDialogVisible,
-            onDismissRequest = { showRebuildIndexConfirm = false },
-            title = "重建曲库索引",
-            message = "将清除「${rebuildTarget.name}」的本地曲库索引并重新从服务器同步，不会删除离线下载、收藏、设备歌单与本地曲库。",
-            icon = {
-                WeiloMochiIcon(
-                    spec = WeiloMochiIcons.Refresh,
-                    tint = colors.brandPrimary,
-                    size = 28.dp,
-                )
-            },
-            actions = listOf(
-                weiloDialogAction(
-                    label = "取消",
-                    role = MochiDialogActionRole.Cancel,
-                ),
-                weiloDialogAction(
-                    label = "重建",
-                    role = MochiDialogActionRole.Destructive,
-                    onClick = {
-                        DebugEventRecorder.log("SETTINGS", "RebuildCatalogIndex -> ${rebuildTarget.id.value}")
-                        onRebuildCatalogIndex()
-                        toastController.showInfo("正在重建曲库索引…")
+            val rebuildDialogVisible = showRebuildIndexConfirm && activeServer != null && activeServer.isSubsonic
+            var lastRebuildServer by remember { mutableStateOf<ServerConfig?>(null) }
+            if (rebuildDialogVisible) {
+                lastRebuildServer = activeServer
+            }
+            val rebuildTarget = activeServer?.takeIf { it.isSubsonic } ?: lastRebuildServer
+            if (rebuildTarget != null) {
+                WeiloMochiDialog(
+                    visible = rebuildDialogVisible,
+                    onDismissRequest = { showRebuildIndexConfirm = false },
+                    title = "重建曲库索引",
+                    message = "将清除「${rebuildTarget.name}」的本地曲库索引并重新从服务器同步，不会删除离线下载、收藏、设备歌单与本地曲库。",
+                    icon = {
+                        WeiloMochiIcon(
+                            spec = WeiloMochiIcons.Refresh,
+                            tint = colors.brandPrimary,
+                            size = 28.dp,
+                        )
                     },
-                ),
-            ),
-        )
+                    actions = listOf(
+                        weiloDialogAction(
+                            label = "取消",
+                            role = MochiDialogActionRole.Cancel,
+                        ),
+                        weiloDialogAction(
+                            label = "重建",
+                            role = MochiDialogActionRole.Destructive,
+                            onClick = {
+                                DebugEventRecorder.log("SETTINGS", "RebuildCatalogIndex -> ${rebuildTarget.id.value}")
+                                onRebuildCatalogIndex()
+                                toastController.showInfo("正在重建曲库索引…")
+                            },
+                        ),
+                    ),
+                )
+            }
+        }
+        }
     }
 }
 

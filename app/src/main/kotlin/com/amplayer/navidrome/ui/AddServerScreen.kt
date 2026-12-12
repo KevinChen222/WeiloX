@@ -18,6 +18,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -32,11 +33,15 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.AuthMode
@@ -87,6 +92,7 @@ internal fun AddServerScreen(
     val focus = LocalFocusManager.current
     val backdrop = rememberLiquidBackdrop()
     val topBarBackdrop = rememberLiquidBackdrop()
+    val dialogBackdropTracker = rememberModalBackdropDemandTracker()
     val isNavTransitioning = LocalIsNavTransitioning.current
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -240,71 +246,78 @@ internal fun AddServerScreen(
         }
     }
 
-    ServerTofuConfirmDialog(
-        pending = formState.pendingTofuCert,
-        onConfirm = onConfirmTofuCert,
-        onDismiss = onDismissTofuCert,
-    )
-    ServerConfirmationHost(
-        modifier = modifier.fillMaxSize(),
-        confirmation = when {
-            pendingServerRemoval && server != null -> ServerConfirmation.deleteLibrary(server.name)
-            pendingEndpointRemoval != null -> pendingEndpointRemoval?.let { index ->
-                endpoints.getOrNull(index)?.let { ep ->
-                    ServerConfirmation(
-                        R.string.server_settings_delete_fallback_title,
-                        R.string.server_settings_delete_fallback_body,
-                        ep.effectiveLabel.ifBlank { stringResource(R.string.server_settings_fallback, index + 1) },
-                    )
-                }
-            }
-            else -> null
-        },
-        backdrop = backdrop,
-        isSubmitting = busy,
-        onDismiss = {
-            pendingServerRemoval = false
-            pendingEndpointRemoval = null
-        },
-        onConfirm = {
-            if (pendingServerRemoval) {
-                pendingServerRemoval = false
-                onDelete()
-            } else {
-                pendingEndpointRemoval?.let { index ->
-                    if (ServerEndpointDraftLogic.canDelete(endpoints, index)) {
-                        val removedId = endpoints[index].id
-                        val remaining = endpoints.filterIndexed { i, _ -> i != index }
-                        endpoints = remaining
-                        expandedEndpointIds = expandedEndpointIds - removedId
-                        preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
-                            endpoints = remaining,
-                            mode = routeMode,
-                            currentPreferredId = preferredEndpointId,
-                        )
-                        showMinEnabledHint = false
-                        notifyConnectionInputEdited()
+    CompositionLocalProvider(
+        LocalLiquidBackdrop provides backdrop,
+        LocalModalBackdropDemandTracker provides dialogBackdropTracker,
+    ) {
+        ProvideWeiloMochiBackdrop(backdrop) {
+            ServerTofuConfirmDialog(
+                pending = formState.pendingTofuCert,
+                onConfirm = onConfirmTofuCert,
+                onDismiss = onDismissTofuCert,
+            )
+            ServerConfirmationHost(
+                modifier = modifier.fillMaxSize(),
+                confirmation = when {
+                    pendingServerRemoval && server != null -> ServerConfirmation.deleteLibrary(server.name)
+                    pendingEndpointRemoval != null -> pendingEndpointRemoval?.let { index ->
+                        endpoints.getOrNull(index)?.let { ep ->
+                            ServerConfirmation(
+                                R.string.server_settings_delete_fallback_title,
+                                R.string.server_settings_delete_fallback_body,
+                                ep.effectiveLabel.ifBlank { stringResource(R.string.server_settings_fallback, index + 1) },
+                            )
+                        }
                     }
-                }
-                pendingEndpointRemoval = null
-            }
-        },
-    ) { confirmationVisible ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassSource(backdrop, enabled = confirmationVisible)
-                .background(colors.bgGroupedPrimary)
-                .testTag("add_server_screen"),
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .liquidGlassSource(
-                        backdrop = topBarBackdrop,
-                        enabled = true,
-                        freezeRecording = { isNavTransitioning || confirmationVisible },
-                    )
+                    else -> null
+                },
+                backdrop = backdrop,
+                isSubmitting = busy,
+                onDismiss = {
+                    pendingServerRemoval = false
+                    pendingEndpointRemoval = null
+                },
+                onConfirm = {
+                    if (pendingServerRemoval) {
+                        pendingServerRemoval = false
+                        onDelete()
+                    } else {
+                        pendingEndpointRemoval?.let { index ->
+                            if (ServerEndpointDraftLogic.canDelete(endpoints, index)) {
+                                val removedId = endpoints[index].id
+                                val remaining = endpoints.filterIndexed { i, _ -> i != index }
+                                endpoints = remaining
+                                expandedEndpointIds = expandedEndpointIds - removedId
+                                preferredEndpointId = ServerEndpointDraftLogic.resolvePreferredEndpointId(
+                                    endpoints = remaining,
+                                    mode = routeMode,
+                                    currentPreferredId = preferredEndpointId,
+                                )
+                                showMinEnabledHint = false
+                                notifyConnectionInputEdited()
+                            }
+                        }
+                        pendingEndpointRemoval = null
+                    }
+                },
+            ) { confirmationVisible ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidGlassSource(backdrop, enabled = confirmationVisible || dialogBackdropTracker.isActive)
+                        .background(colors.bgGroupedPrimary)
+                        .testTag("add_server_screen"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidGlassSource(
+                                backdrop = topBarBackdrop,
+                                enabled = true,
+                                freezeRecording = {
+                                    isNavTransitioning || confirmationVisible || dialogBackdropTracker.isActive
+                                },
+                            )
                     .imePadding()
                     .verticalScroll(rememberScrollState())
                     .testTag("add_server_form_scroll")
@@ -687,8 +700,10 @@ internal fun AddServerScreen(
                 backTestTag = "add_server_back_button",
                 backEnabled = !busy,
                 topBarBackdrop = topBarBackdrop,
-                canSampleBackdrop = { !isNavTransitioning && !confirmationVisible },
+                canSampleBackdrop = { !isNavTransitioning && !confirmationVisible && !dialogBackdropTracker.isActive },
             )
+        }
+    }
         }
     }
 }

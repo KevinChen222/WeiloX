@@ -40,7 +40,9 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
+import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
@@ -52,9 +54,11 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressBar
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
+import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.ServerId
@@ -111,6 +115,7 @@ fun DownloadsScreen(
     val toastController = LocalWeiloToastController.current
     val backdrop = rememberLiquidBackdrop()
     val topBarBackdrop = rememberLiquidBackdrop()
+    val dialogBackdropTracker = rememberModalBackdropDemandTracker()
     val isNavTransitioning = LocalIsNavTransitioning.current
     val collapseState = rememberLargeTitleCollapseState(listState)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
@@ -128,54 +133,61 @@ fun DownloadsScreen(
 
     BackHandler(enabled = pendingClearTarget == null, onBack = onBack)
 
-    ServerConfirmationHost(
-        modifier = modifier.fillMaxSize(),
-        confirmation = pendingClearTarget?.let {
-            ServerConfirmation.text(
-                title = "清空全部离线下载？",
-                body = "将从此设备删除全部 ${downloads.size} 首永久离线文件，此操作不可恢复。仅删除本机离线文件，不会影响服务器上的原始文件。",
-                actionLabel = "确认清空",
-                cancelLabel = "取消",
-                holdToConfirm = true,
-            )
-        },
-        backdrop = backdrop,
-        isSubmitting = isClearingAllDownloads,
-        onDismiss = { pendingClearAllServerId = null },
-        onConfirm = {
-            val target = pendingClearTarget
-            if (target == null || isClearingAllDownloads) return@ServerConfirmationHost
-            val clearedCount = downloads.size
-            pendingClearAllServerId = null
-            onDeleteAllDownloads(target)
-            toastController.showSuccess(
-                title = "已清空全部离线下载",
-                subtitle = "共移除 $clearedCount 首本地离线曲目",
-            )
-        },
-    ) { confirmationVisible ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .liquidGlassSource(backdrop, enabled = confirmationVisible)
-                .testTag("downloads_screen")
-                .background(colors.bgGroupedPrimary),
-        ) {
-            val downloadsListColors = weiloMochiListColors()
-            val completedCount = remember(downloads) {
-                downloads.count { it.record.status == DownloadStatus.COMPLETED }
-            }
-            CompositionLocalProvider(LocalMochiListItemSpacing provides DownloadsListItemSpacing) {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .liquidGlassSource(
-                        backdrop = topBarBackdrop,
-                        enabled = true,
-                        freezeRecording = { confirmationVisible || isNavTransitioning },
+    CompositionLocalProvider(
+        LocalLiquidBackdrop provides backdrop,
+        LocalModalBackdropDemandTracker provides dialogBackdropTracker,
+    ) {
+        ProvideWeiloMochiBackdrop(backdrop) {
+            ServerConfirmationHost(
+                modifier = modifier.fillMaxSize(),
+                confirmation = pendingClearTarget?.let {
+                    ServerConfirmation.text(
+                        title = "清空全部离线下载？",
+                        body = "将从此设备删除全部 ${downloads.size} 首永久离线文件，此操作不可恢复。仅删除本机离线文件，不会影响服务器上的原始文件。",
+                        actionLabel = "确认清空",
+                        cancelLabel = "取消",
+                        holdToConfirm = true,
                     )
-                    .testTag("downloads_list"),
+                },
+                backdrop = backdrop,
+                isSubmitting = isClearingAllDownloads,
+                onDismiss = { pendingClearAllServerId = null },
+                onConfirm = {
+                    val target = pendingClearTarget
+                    if (target == null || isClearingAllDownloads) return@ServerConfirmationHost
+                    val clearedCount = downloads.size
+                    pendingClearAllServerId = null
+                    onDeleteAllDownloads(target)
+                    toastController.showSuccess(
+                        title = "已清空全部离线下载",
+                        subtitle = "共移除 $clearedCount 首本地离线曲目",
+                    )
+                },
+            ) { confirmationVisible ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .liquidGlassSource(backdrop, enabled = confirmationVisible || dialogBackdropTracker.isActive)
+                        .testTag("downloads_screen")
+                        .background(colors.bgGroupedPrimary),
+                ) {
+                    val downloadsListColors = weiloMochiListColors()
+                    val completedCount = remember(downloads) {
+                        downloads.count { it.record.status == DownloadStatus.COMPLETED }
+                    }
+                    CompositionLocalProvider(LocalMochiListItemSpacing provides DownloadsListItemSpacing) {
+                    LazyColumn(
+                        state = listState,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .liquidGlassSource(
+                                backdrop = topBarBackdrop,
+                                enabled = true,
+                                freezeRecording = {
+                                    confirmationVisible || dialogBackdropTracker.isActive || isNavTransitioning
+                                },
+                            )
+                            .testTag("downloads_list"),
                 contentPadding = PaddingValues(
                     start = SettingsSubPageMetrics.HorizontalPadding,
                     end = SettingsSubPageMetrics.HorizontalPadding,
@@ -501,9 +513,13 @@ fun DownloadsScreen(
                 onBack = onBack,
                 backTestTag = "downloads_back",
                 topBarBackdrop = topBarBackdrop,
-                canSampleBackdrop = { !isNavTransitioning && !confirmationVisible },
+                canSampleBackdrop = {
+                    !isNavTransitioning && !confirmationVisible && !dialogBackdropTracker.isActive
+                },
                 titleAlphaProvider = { (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f) },
             )
+        }
+    }
         }
     }
 }

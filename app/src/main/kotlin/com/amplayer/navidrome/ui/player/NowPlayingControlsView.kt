@@ -76,6 +76,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
@@ -86,7 +87,6 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.flow.StateFlow
@@ -931,7 +931,7 @@ internal fun NowPlayingProgressSection(
         animationSpec = spring(dampingRatio = 0.60f, stiffness = 220f),
         label = "np_time_alpha",
     )
-    val badgeShape = remember { ContinuousRoundedRectangle(5.dp) }
+    val badgeShape = AmHardwareShapes.Badge
 
     Column(modifier = modifier.fillMaxWidth()) {
         AmElasticSlider(
