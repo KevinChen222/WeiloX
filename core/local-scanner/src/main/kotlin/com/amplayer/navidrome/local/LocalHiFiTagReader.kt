@@ -237,14 +237,10 @@ internal object LocalHiFiTagReader {
         displayName: String,
         tagEncoding: String,
     ): LocalExtraAudioTags? {
-        val id3TotalSize = if (header.size >= 10 && ascii(header, 0, 3) == "ID3") {
-            10L + readSyncSafe32(header, 6).toLong()
-        } else {
-            0L
-        }
+        val id3TotalSize = Id3v2TagDecoder.readDeclaredId3TotalSize(header)
         val id3Tags = if (id3TotalSize in 10L..(2L * 1024L * 1024L)) {
             val buf = ByteArray(id3TotalSize.toInt())
-            if (source.readExact(buf)) LocalLegacyTagReader.read(buf.inputStream(), tagEncoding) else null
+            if (source.readExact(buf)) Id3v2TagDecoder.decodeBytes(buf, tagEncoding) else null
         } else {
             null
         }
@@ -649,7 +645,7 @@ internal object LocalHiFiTagReader {
                 chunkId.equals("ID3 ", ignoreCase = true) && chunkSize in 10L..(2L * 1024L * 1024L) -> {
                     val buf = ByteArray(chunkSize.toInt())
                     if (source.readExact(buf)) {
-                        id3Tags = LocalLegacyTagReader.read(buf.inputStream(), tagEncoding)
+                        id3Tags = Id3v2TagDecoder.decodeBytes(buf, tagEncoding)
                     }
                 }
                 chunkId == "(c) " && chunkSize in 1L..MAX_TEXT_ATOM_BYTES -> {
@@ -692,15 +688,15 @@ internal object LocalHiFiTagReader {
             val offset = dsdHeader.id3Offset!!
             val id3Len = dsdHeader.id3Size ?: -1L
             when (source) {
-                is ChannelSource -> LocalLegacyTagReader.read(
+                is ChannelSource -> Id3v2TagDecoder.decodeSlice(
                     channel = source.channel,
-                    tagEncoding = tagEncoding,
                     startOffset = offset,
                     length = id3Len,
+                    tagEncoding = tagEncoding,
                 )
                 is ByteArraySource -> if (offset < source.rawBytes.size) {
                     val end = if (id3Len > 0L) minOf(source.rawBytes.size.toLong(), offset + id3Len).toInt() else source.rawBytes.size
-                    LocalLegacyTagReader.read(source.rawBytes.copyOfRange(offset.toInt(), end).inputStream(), tagEncoding)
+                    Id3v2TagDecoder.decodeBytes(source.rawBytes.copyOfRange(offset.toInt(), end), tagEncoding)
                 } else {
                     null
                 }
@@ -988,12 +984,6 @@ internal object LocalHiFiTagReader {
 
     private fun readInt64BE(b: ByteArray, o: Int): Long =
         (readUInt32BE(b, o) shl 32) or readUInt32BE(b, o + 4)
-
-    private fun readSyncSafe32(b: ByteArray, o: Int): Int =
-        ((b[o].toInt() and 0x7F) shl 21) or
-            ((b[o + 1].toInt() and 0x7F) shl 14) or
-            ((b[o + 2].toInt() and 0x7F) shl 7) or
-            (b[o + 3].toInt() and 0x7F)
 
     private sealed interface ByteSource {
         val position: Long

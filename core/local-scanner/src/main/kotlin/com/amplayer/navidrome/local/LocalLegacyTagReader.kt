@@ -60,7 +60,7 @@ object LocalLegacyTagReader {
         val decoding = LocalTextDecoder.decoding(tagEncoding)
         try {
             channel.position(startOffset)
-            val v2 = WavRiffTagReader.readLeadingId3(channel, end, decoding)
+            val v2 = Id3v2TagDecoder.readLeadingId3(channel, end, decoding)
             val v1 = if (end - startOffset >= ID3V1_BYTES) readTrailingId3v1(channel, end, decoding) else null
             v2.copy(
                 title = v2.title ?: v1?.title,
@@ -77,7 +77,7 @@ object LocalLegacyTagReader {
 
     /** A non-seekable source can supply leading ID3v2, within a bounded scan. */
     fun read(stream: InputStream, tagEncoding: String = "AUTO"): LocalLegacyTags? = runCatching {
-        WavRiffTagReader.readLeadingId3(stream, LocalTextDecoder.decoding(tagEncoding))
+        Id3v2TagDecoder.readLeadingId3(stream, LocalTextDecoder.decoding(tagEncoding))
             .takeUnless { it == EMPTY_TAGS }
     }.getOrNull()
 

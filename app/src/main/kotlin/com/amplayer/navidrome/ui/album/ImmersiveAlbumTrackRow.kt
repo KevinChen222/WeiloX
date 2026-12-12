@@ -1,0 +1,336 @@
+package com.amplayer.navidrome.ui.album
+
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.AlbumMetadataFormatter
+import com.amplayer.navidrome.ui.SongDownloadActionOutcome
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.ShareMediaHelper
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
+import com.amplayer.navidrome.ui.playlists.PlaylistActions
+import com.amplayer.navidrome.ui.resolveSongDownloadActionOutcome
+import com.amplayer.navidrome.ui.showNotice
+import com.amplayer.navidrome.ui.showSongMenu
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
+import ui.feice.mochi.basic.Text
+
+internal val ALBUM_TRACK_NUMBER_SLOT_WIDTH = 22.dp
+internal val ALBUM_TRACK_NUMBER_TITLE_GAP = 10.dp
+internal val ALBUM_TRACK_DIVIDER_START_INDENT =
+    ALBUM_CONTENT_HORIZONTAL_PADDING + ALBUM_TRACK_NUMBER_SLOT_WIDTH + ALBUM_TRACK_NUMBER_TITLE_GAP
+internal val ALBUM_TRACK_ROW_HEIGHT = 52.dp
+internal val ALBUM_TRACK_MORE_END_PADDING = 10.dp
+
+private class TrackRowBoundsHolder {
+    var centerYFraction: Float = 0.45f
+    var boundsInRoot: Rect? = null
+}
+
+@Composable
+internal fun AlbumTrackSwipeRowItem(
+    rowKey: String,
+    localIdx: Int,
+    showBottomDivider: Boolean,
+    album: Album,
+    song: Song,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    isLightBackdrop: Boolean,
+    primaryInk: Color,
+    secondaryInk: Color,
+    trackMoreInk: Color,
+    hairlineDivider: Color,
+    ambientPalette: ArtworkPalette,
+    downloadedSongIds: ImmutableSet<String>,
+    contextMenu: AmContextMenuState?,
+    appMenuBackdrop: LiquidBackdrop?,
+    toastController: WeiloToastController,
+    playlistActions: PlaylistActions,
+    onPlay: () -> Unit,
+    onPlaySingleSongOnly: ((Song) -> Unit)?,
+    onPlayNext: (Song) -> Unit,
+    onPlayLater: (Song) -> Unit,
+    onToggleStar: (Song) -> Unit,
+    onDownloadSong: ((Song) -> Unit)?,
+    onScrollToTop: () -> Unit,
+    onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    onShowMediaInfo: (Song) -> Unit,
+    onOpenLyricsShare: ((Song) -> Unit)?,
+) {
+    val colors = AmTheme.colors
+    val context = LocalContext.current
+    val isSongDownloaded = song.id in downloadedSongIds
+    val openSongContextMenu: (Float, Rect?, String?) -> Unit = { anchorY, anchorBounds, anchorId ->
+        contextMenu?.showSongMenu(
+            song = song,
+            anchorYFraction = anchorY,
+            anchorBoundsInRoot = anchorBounds,
+            anchorId = anchorId,
+            isDarkSurface = !isLightBackdrop,
+            ambientPalette = ambientPalette,
+            backdrop = appMenuBackdrop,
+            context = context,
+            toastController = toastController,
+            isDownloaded = isSongDownloaded,
+            accentColor = colors.brandPrimary,
+            albumSubtitleFallback = album.title,
+            onPlaySingleSongOnly = onPlaySingleSongOnly,
+            onPlayNext = { target ->
+                onPlayNext(target)
+                toastController.showSuccess(
+                    context.getString(R.string.bm_toast_added_play_next),
+                    target.title,
+                )
+            },
+            onPlayLater = { target ->
+                onPlayLater(target)
+                toastController.showSuccess(
+                    context.getString(R.string.bm_toast_added_play_later),
+                    target.title,
+                )
+            },
+            showQueueActions = true,
+            onToggleStar = { target ->
+                onToggleStar(target)
+                toastController.showSuccess(
+                    context.getString(
+                        if (target.isStarred) R.string.bm_toast_unfavorited else R.string.bm_toast_favorited,
+                    ),
+                    target.title,
+                )
+            },
+            onDownload = { target ->
+                val outcome = resolveSongDownloadActionOutcome(
+                    isLocalFolder = target.serverId.isLocalFolderId,
+                    isDownloaded = target.id in downloadedSongIds,
+                    canDownload = onDownloadSong != null,
+                )
+                if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) {
+                    onDownloadSong?.invoke(target)
+                }
+                outcome.showNotice(toastController, context)
+            },
+            onShare = { target ->
+                ShareMediaHelper.shareSong(context, target)
+            },
+            onAddToPlaylist = { playlistActions.add(listOf(it)) },
+            onGoToAlbum = { _, _ -> onScrollToTop() },
+            onGoToArtists = onGoToArtists,
+            onShowMediaInfo = onShowMediaInfo,
+            onShareLyrics = {
+                if (onOpenLyricsShare != null) {
+                    onOpenLyricsShare(song)
+                } else {
+                    toastController.showInfo(
+                        context.getString(R.string.bm_toast_share_lyrics_in_player),
+                    )
+                }
+            },
+        )
+    }
+    TrackSwipeActionRow(
+        itemKey = rowKey,
+        onPlayNext = { onPlayNext(song) },
+        onPlayLater = { onPlayLater(song) },
+        idleIconTint = primaryInk.copy(alpha = 0.78f),
+        armedIconTint = colors.brandPrimary,
+    ) {
+        ImmersiveAlbumTrackRow(
+            trackNumberLabel = AlbumMetadataFormatter.formatTrackNumber(
+                trackNumber = song.trackNumber,
+                fallbackZeroBasedIndex = localIdx,
+            ),
+            song = song,
+            isCurrent = isCurrent,
+            isPlaying = isPlaying,
+            primaryColor = primaryInk,
+            secondaryColor = secondaryInk,
+            moreIconColor = trackMoreInk,
+            isLightBackdrop = isLightBackdrop,
+            onPlay = onPlay,
+            onOpenContextMenu = openSongContextMenu,
+        )
+    }
+    if (showBottomDivider) {
+        AmHairlineDivider(
+            startIndent = ALBUM_TRACK_DIVIDER_START_INDENT,
+            endIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
+            color = hairlineDivider,
+        )
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+internal fun ImmersiveAlbumTrackRow(
+    trackNumberLabel: String,
+    song: Song,
+    isCurrent: Boolean,
+    isPlaying: Boolean,
+    primaryColor: Color,
+    secondaryColor: Color,
+    moreIconColor: Color,
+    isLightBackdrop: Boolean,
+    onPlay: () -> Unit,
+    onOpenContextMenu: (Float, Rect?, String?) -> Unit,
+) {
+    val view = LocalView.current
+    val boundsHolder = remember { TrackRowBoundsHolder() }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowIndication = amTrackRowPressIndication(
+        tint = if (isLightBackdrop) Color.Black else Color.White,
+        alpha = if (isLightBackdrop) 0.08f else 0.12f,
+    )
+    val trackMenuAnchorId = "track_menu_${song.id}"
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = ALBUM_TRACK_ROW_HEIGHT)
+            .testTag("track_row_${song.id}")
+            .onGloballyPositioned { coords ->
+                val bounds = coords.boundsInRoot()
+                boundsHolder.boundsInRoot = bounds
+                val rootHeight = view.height.coerceAtLeast(1).toFloat()
+                val centerY = bounds.top + bounds.height * 0.5f
+                boundsHolder.centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+            },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // Keep row tap/long-press separate from the trailing `•••` Liquid Menu trigger so
+        // combinedClickable (Main pass) never intercepts liquidMenuTrigger's Final-pass quick tap.
+        Row(
+            modifier = Modifier
+                .weight(1f)
+                .heightIn(min = ALBUM_TRACK_ROW_HEIGHT)
+                .clip(AmHardwareShapes.SearchField)
+                .weiloTrackRowPressFeedback(
+                    shape = AmHardwareShapes.SearchField,
+                    tint = if (isLightBackdrop) Color.Black else Color.White,
+                    alpha = if (isLightBackdrop) 0.08f else 0.12f,
+                )
+                .combinedClickable(
+                    interactionSource = rowInteraction,
+                    indication = rowIndication,
+                    onClick = onPlay,
+                    onLongClick = { onOpenContextMenu(boundsHolder.centerYFraction, boundsHolder.boundsInRoot, null) },
+                ),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            // Left outer gutter (0..20dp) reserved for the starred Mochi Star indicator (centered at x=10dp)
+            Box(
+                modifier = Modifier.width(ALBUM_CONTENT_HORIZONTAL_PADDING),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (song.isStarred) {
+                    Image(
+                        painter = rememberVectorPainter(WeiloMochiIcons.star(selected = true)),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(secondaryColor),
+                        modifier = Modifier
+                            .size(10.dp)
+                            .testTag("track_row_star_${song.id}"),
+                    )
+                }
+            }
+
+            // Track number slot centered at x=31dp (20..42dp), followed by 10dp gap so title starts at x=52dp
+            Box(
+                modifier = Modifier.width(ALBUM_TRACK_NUMBER_SLOT_WIDTH),
+                contentAlignment = Alignment.Center,
+            ) {
+                if (isCurrent) {
+                    AmNowPlayingEqualizerBars(
+                        isPlaying = isPlaying,
+                        barColor = primaryColor,
+                        modifier = Modifier
+                            .semantics(mergeDescendants = true) {}
+                            .testTag("now_playing_equalizer"),
+                    )
+                } else {
+                    Text(
+                        text = trackNumberLabel,
+                        style = AmTheme.typography.body.copy(
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.Normal,
+                        ).tabularNumbers,
+                        color = secondaryColor,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.width(ALBUM_TRACK_NUMBER_TITLE_GAP))
+
+            Text(
+                text = song.title,
+                style = AmTheme.typography.body.copy(
+                    fontSize = 16.sp,
+                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                ),
+                color = primaryColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        }
+
+        AmTrackMoreButton(
+            tint = moreIconColor,
+            anchorId = trackMenuAnchorId,
+            testTag = trackMenuAnchorId,
+            onOpenMenu = { anchorY, bounds ->
+                onOpenContextMenu(anchorY, bounds, trackMenuAnchorId)
+            },
+            modifier = Modifier.padding(end = ALBUM_TRACK_MORE_END_PADDING),
+        )
+    }
+}

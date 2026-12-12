@@ -1,0 +1,326 @@
+package com.amplayer.navidrome.ui
+
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
+import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
+import com.amplayer.navidrome.ui.navigation.AlbumZoomController
+import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
+import com.amplayer.navidrome.ui.navigation.PlayerMorphAnchorState
+import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
+import com.amplayer.navidrome.ui.player.NowPlayingAudioActions
+import com.amplayer.navidrome.ui.player.NowPlayingFullScreen
+import com.amplayer.navidrome.ui.player.NowPlayingLyricsActions
+import com.amplayer.navidrome.ui.player.NowPlayingMorphCallbacks
+import com.amplayer.navidrome.ui.player.NowPlayingNavigationActions
+import com.amplayer.navidrome.ui.player.NowPlayingQueueActions
+import com.amplayer.navidrome.ui.player.NowPlayingTransportActions
+import com.amplayer.navidrome.ui.player.PlaybackPositionSource
+import com.amplayer.navidrome.ui.player.SleepTimerSource
+
+/**
+ * Layer 2 Full-Screen Fluid Now Playing Sheet host.
+ *
+ * Pre-warms [rememberAmbientArtwork] using only the `positionMs`-free [MiniPlayerSnapshot],
+ * while deferring high-frequency subscriptions (`playbackState`, `lyricsState`, `sleepTimerState`,
+ * `eqState`) into [NowPlayingFullScreenHost] inside [PlayerSheetOverlay]'s content lambda.
+ */
+@Composable
+internal fun AppShellPlayerOverlayHost(
+    activeServerId: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    lyricsViewModel: LyricsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController? = null,
+    morphAnchors: PlayerMorphAnchorState,
+    isWideLayout: Boolean,
+    backdropDarknessProvider: () -> Float? = { null },
+    miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
+    isOccludedByModal: Boolean = false,
+) {
+    val amColors = AmTheme.colors
+    val contextMenu = LocalAmContextMenuState.current
+    val miniSnapshot by libraryBrowseViewModel.miniPlayerSnapshot.collectAsStateWithLifecycle()
+    val currentMiniPlayerData = remember(miniSnapshot) { miniSnapshot?.toMiniPlayerUiData() }
+    val activeHeroCoverKey = miniSnapshot?.let { snap ->
+        "${snap.serverId.value}:${snap.coverArtId.orEmpty()}"
+    }
+
+    // Clear stale hero artwork bounds from a previous song (which may have had a different natural
+    // aspect ratio) while the sheet is collapsed so the next expand or interactive drag starts with
+    // aspect-matched fallback geometry instead of inheriting the prior track's proportions.
+    LaunchedEffect(activeHeroCoverKey, playerSheetState.isVisible) {
+        if (!playerSheetState.isVisible && morphAnchors.heroArtworkCoverKey != activeHeroCoverKey) {
+            morphAnchors.heroArtworkBounds = null
+            morphAnchors.heroArtworkCoverKey = activeHeroCoverKey
+        }
+    }
+
+    // If Now Playing transitions into an active collapse (e.g. swipe-down or predictive back while
+    // a menu was already closing), tear down any active context menu overlay immediately so no
+    // orphaned droplet/capsule lingers over the revealed Homepage at stale Now Playing coordinates.
+    LaunchedEffect(playerSheetState.isVisible, playerSheetState.morphDirection) {
+        if (playerSheetState.isVisible &&
+            playerSheetState.morphDirection == MiniPlayerMorphDirection.COLLAPSING
+        ) {
+            contextMenu?.dismissImmediately()
+        }
+    }
+
+    // Pre-warm ambient palette + 64px bitmap + 48x48 Light/Dark fluid texture before MiniPlayer expands
+    val nowPlayingAmbient = rememberAmbientArtwork(
+        serverId = miniSnapshot?.serverId,
+        coverArtId = miniSnapshot?.coverArtId,
+        isOledMode = amColors.isOled,
+        isDarkTheme = amColors.isDark,
+    )
+
+    PlayerSheetOverlay(
+        sheetState = playerSheetState,
+        enabled = activeServerId != null && miniSnapshot != null,
+        sharedCoverRequest = miniSnapshot?.let { snap ->
+            snap.coverArtId?.takeUnless(String::isBlank)?.let { coverId ->
+                SubsonicCoverRequest(snap.serverId, coverId, CoverArtTier.ORIGINAL, snap.coverAlbum)
+            }
+        },
+        sharedCoverTitle = miniSnapshot?.title,
+        miniPlayerArtworkBounds = morphAnchors.miniArtworkBounds,
+        miniContainerBounds = morphAnchors.miniContainerBounds,
+        miniPlayerArtist = miniSnapshot?.displayArtist,
+        ambientPalette = nowPlayingAmbient.palette,
+        heroArtworkBounds = morphAnchors.heroArtworkBounds,
+        isPlaying = miniSnapshot?.isPlaying ?: false,
+        compactArtworkBounds = morphAnchors.compactArtworkBounds,
+        useCompactArtworkAnchor = morphAnchors.isNowPlayingCompactArtworkActive,
+        interceptBackForSubView = morphAnchors.isNowPlayingSubViewActive,
+        miniPlayerData = currentMiniPlayerData,
+        compactMode = morphAnchors.isMiniPlayerCompact,
+        backdropDarknessProvider = backdropDarknessProvider,
+        longPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
+        isOccludedByModal = isOccludedByModal,
+    ) { expandProgress, isExpanded ->
+        NowPlayingFullScreenHost(
+            activeServerId = activeServerId,
+            libraryBrowseViewModel = libraryBrowseViewModel,
+            uiSettingsViewModel = uiSettingsViewModel,
+            lyricsViewModel = lyricsViewModel,
+            downloadsViewModel = downloadsViewModel,
+            navState = navState,
+            playerSheetState = playerSheetState,
+            albumZoomController = albumZoomController,
+            morphAnchors = morphAnchors,
+            nowPlayingAmbient = nowPlayingAmbient,
+            expandProgress = expandProgress,
+            isExpanded = isExpanded,
+            isWideLayout = isWideLayout,
+        )
+    }
+}
+
+@Composable
+private fun NowPlayingFullScreenHost(
+    activeServerId: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    lyricsViewModel: LyricsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController? = null,
+    morphAnchors: PlayerMorphAnchorState,
+    nowPlayingAmbient: AmbientArtworkState,
+    expandProgress: () -> Float,
+    isExpanded: Boolean,
+    isWideLayout: Boolean,
+) {
+    val playbackState by libraryBrowseViewModel.nowPlayingPlaybackState.collectAsStateWithLifecycle()
+    val positionSource = remember(libraryBrowseViewModel) {
+        PlaybackPositionSource(libraryBrowseViewModel.playbackPositionMs)
+    }
+    val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
+    val nowPlayingBadgeMode by uiSettingsViewModel.nowPlayingBadgeMode.collectAsStateWithLifecycle()
+    val lyricsState by lyricsViewModel.lyricsState.collectAsStateWithLifecycle()
+    val positionProvider: PositionProvider = remember(lyricsViewModel) { lyricsViewModel::currentPositionMs }
+    val recentHistory by libraryBrowseViewModel.recentHistory.collectAsStateWithLifecycle()
+    val downloadedSongIds by downloadsViewModel.downloadedSongIds.collectAsStateWithLifecycle()
+    val hasActiveSleepTimer by downloadsViewModel.hasActiveSleepTimer.collectAsStateWithLifecycle()
+    val sleepTimerSource = remember(downloadsViewModel) {
+        SleepTimerSource(downloadsViewModel.sleepTimerState)
+    }
+    val eqState by downloadsViewModel.eqState.collectAsStateWithLifecycle()
+
+    val contextMenu = LocalAmContextMenuState.current
+    val songActions = LocalSongActions.current
+    val navigator = rememberBrowseNavigator(
+        libraryBrowseViewModel = libraryBrowseViewModel,
+        navState = navState,
+        albumZoomController = albumZoomController,
+    )
+
+    val transportActions = remember(libraryBrowseViewModel) {
+        NowPlayingTransportActions(
+            onTogglePlayPause = libraryBrowseViewModel::togglePlayPause,
+            onSkipPrevious = libraryBrowseViewModel::skipToPrevious,
+            onSkipNext = libraryBrowseViewModel::skipToNext,
+            onSeekTo = libraryBrowseViewModel::seekTo,
+            onSeekBy = libraryBrowseViewModel::seekBy,
+            onToggleShuffle = libraryBrowseViewModel::toggleShuffle,
+            onCycleRepeatMode = libraryBrowseViewModel::cycleRepeatMode,
+            onToggleAutoplay = libraryBrowseViewModel::toggleAutoplay,
+            onToggleFavoriteCurrent = libraryBrowseViewModel::toggleFavoriteCurrent,
+            onDismissError = libraryBrowseViewModel::clearPlaybackError,
+        )
+    }
+    val queueActions = remember(libraryBrowseViewModel, songActions) {
+        NowPlayingQueueActions(
+            onToggleFavoriteSong = songActions::toggleStar,
+            onPlayNextSong = songActions::playNext,
+            onPlayLaterSong = songActions::playLater,
+            onSkipToQueueIndex = libraryBrowseViewModel::skipToQueueIndex,
+            onRemoveQueueItem = libraryBrowseViewModel::removeQueueItem,
+            onMoveQueueItem = libraryBrowseViewModel::moveQueueItem,
+            onPlayHistorySong = { song ->
+                if (libraryBrowseViewModel.nowPlayingPlaybackState.value.queueSnapshot.items.isNotEmpty()) {
+                    libraryBrowseViewModel.playNext(song)
+                    libraryBrowseViewModel.skipToNext()
+                } else {
+                    libraryBrowseViewModel.playSongs(listOf(song), startIndex = 0)
+                }
+            },
+        )
+    }
+    val lyricsActions = remember(lyricsViewModel) {
+        NowPlayingLyricsActions(
+            onToggleTranslation = lyricsViewModel::toggleTranslation,
+            onToggleRomanization = lyricsViewModel::toggleRomanization,
+            onAdjustOffsetMs = lyricsViewModel::adjustOffsetMs,
+            onResetOffsetMs = lyricsViewModel::resetOffsetMs,
+            onRetryFetch = lyricsViewModel::refreshLyrics,
+            onPanelVisibleChanged = lyricsViewModel::setLyricsPanelVisible,
+        )
+    }
+    val audioActions = remember(uiSettingsViewModel, downloadsViewModel) {
+        NowPlayingAudioActions(
+            onUpdateCrossfadeDurationSec = uiSettingsViewModel::updateCrossfadeDurationSec,
+            onStartSleepTimer = downloadsViewModel::startSleepTimer,
+            onStartSleepTimerEndOfTrack = downloadsViewModel::startSleepTimerEndOfTrack,
+            onCancelSleepTimer = downloadsViewModel::cancelSleepTimer,
+            onSetPlaybackSpeed = downloadsViewModel::setPlaybackSpeed,
+            onSetLockPitch = downloadsViewModel::setLockPitch,
+            onSetEqEnabled = downloadsViewModel::setEqEnabled,
+            onSelectEqPreset = downloadsViewModel::selectEqPreset,
+            onSetEqBandLevel = downloadsViewModel::setEqBandLevel,
+            onCreateSystemEqIntent = downloadsViewModel::createSystemEqualizerIntent,
+            onUpdateDspSettings = uiSettingsViewModel::updateDspSettings,
+            onSetPerDeviceProfilesEnabled = uiSettingsViewModel::setPerDeviceProfilesEnabled,
+            onUpdatePerDeviceProfile = uiSettingsViewModel::updatePerDeviceProfile,
+            onSetNowPlayingBadgeMode = uiSettingsViewModel::setNowPlayingBadgeMode,
+            onUpdateStreamingQualityCeiling = uiSettingsViewModel::updateStreamingQualityCeiling,
+            onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
+            onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
+        )
+    }
+    val navigationActions = remember(activeServerId, libraryBrowseViewModel, navigator, songActions) {
+        NowPlayingNavigationActions(
+            onGoToAlbum = { srv, albumId ->
+                if (activeServerId == srv) {
+                    navigator.openPreparedAlbum(srv, albumId)
+                }
+            },
+            onGoToArtists = { srv, refs ->
+                if (activeServerId == srv) {
+                    navigator.openPreparedArtists(srv, refs)
+                }
+            },
+            onGoToPodcast = { srv, podcastId, fallbackPodcast ->
+                if (activeServerId == srv) {
+                    navigator.openPreparedPodcast(srv, podcastId, fallbackPodcast)
+                }
+            },
+            onPrepareGoToAlbum = { srv, albumId, fallbackSummary ->
+                if (activeServerId == srv) {
+                    libraryBrowseViewModel.prepareAlbumById(
+                        serverId = srv,
+                        albumId = albumId,
+                        fallbackSummary = fallbackSummary,
+                    )
+                }
+            },
+            onPrepareGoToArtists = { srv, refs ->
+                if (activeServerId == srv && refs.size == 1) {
+                    libraryBrowseViewModel.prepareArtistByRef(srv, refs.first())
+                }
+            },
+            onPrepareGoToPodcast = { srv, podcastId, fallbackPodcast ->
+                if (activeServerId == srv) {
+                    libraryBrowseViewModel.preparePodcastById(
+                        serverId = srv,
+                        podcastId = podcastId,
+                        fallbackPodcast = fallbackPodcast,
+                    )
+                }
+            },
+            onShowMediaInfo = songActions::showMediaInfo,
+            onDownloadSong = songActions::downloadSong,
+        )
+    }
+    val morphCallbacks = remember(libraryBrowseViewModel, morphAnchors) {
+        NowPlayingMorphCallbacks(
+            onHeroArtworkBoundsChanged = { bounds ->
+                val currentCover = libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong?.let { song ->
+                    "${song.serverId.value}:${song.coverArtId.orEmpty()}"
+                }
+                morphAnchors.heroArtworkCoverKey = currentCover
+                morphAnchors.heroArtworkBounds = bounds
+            },
+            onCompactArtworkBoundsChanged = { morphAnchors.compactArtworkBounds = it },
+            onSubViewActiveChanged = { morphAnchors.isNowPlayingSubViewActive = it },
+            onCompactArtworkAnchorActiveChanged = { morphAnchors.isNowPlayingCompactArtworkActive = it },
+        )
+    }
+
+    NowPlayingFullScreen(
+        playbackState = playbackState,
+        playbackSettings = playbackSettings,
+        lyricsState = lyricsState,
+        positionProvider = positionProvider,
+        positionSource = positionSource,
+        recentHistory = recentHistory,
+        ambient = nowPlayingAmbient,
+        downloadedSongIds = downloadedSongIds,
+        expandProgress = expandProgress,
+        isExpanded = isExpanded,
+        isMorphSettled = playerSheetState.isSettledExpanded,
+        isWideLayout = isWideLayout,
+        onCollapse = {
+            contextMenu?.dismissImmediately()
+            playerSheetState.collapse()
+        },
+        transportActions = transportActions,
+        queueActions = queueActions,
+        lyricsActions = lyricsActions,
+        audioActions = audioActions,
+        navigationActions = navigationActions,
+        morphCallbacks = morphCallbacks,
+        openQueueRequestEpoch = morphAnchors.openQueueRequestEpoch,
+        hasActiveSleepTimer = hasActiveSleepTimer,
+        sleepTimerSource = sleepTimerSource,
+        eqState = eqState,
+        nowPlayingBadgeMode = nowPlayingBadgeMode,
+    )
+}

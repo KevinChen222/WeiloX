@@ -64,7 +64,6 @@ internal class RoomPlaylistStore(private val database: AmPlayerDatabase) {
     ): Boolean = database.withTransaction { details.removeFromDevice(serverId, playlistId, songId, songIndex) }
 }
 
-private const val SQLITE_SAFE_IN_CLAUSE_LIMIT = 500
 
 /** Call within a Room transaction so list observers see the new snapshot atomically. */
 internal suspend fun PlaylistDao.replaceRemotePlaylistList(serverId: ServerId, playlists: List<Playlist>) {
