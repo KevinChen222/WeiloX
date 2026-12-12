@@ -28,6 +28,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -151,15 +152,16 @@ class MusicFreeAndLxRuntimeTest {
             assertFalse(stream1.allowUrlCache)
             assertEquals(1, streamResolveCalls.get())
 
-            // Cached hit avoids re-calling JS
-            val streamCached = manager.resolveStream(song, AudioQualityTier.HIGH, forceRefresh = false)
-            assertEquals(stream1.uri, streamCached!!.uri)
-            assertEquals(1, streamResolveCalls.get())
+            // NO_STORE URL policy (`allowUrlCache == false`) must NOT persist in DefaultPluginManager.streamCache
+            val streamSecond = manager.resolveStream(song, AudioQualityTier.HIGH, forceRefresh = false)
+            assertNotNull(streamSecond)
+            assertNotEquals(stream1.uri, streamSecond!!.uri)
+            assertEquals(2, streamResolveCalls.get())
 
-            // forceRefresh (e.g. after HTTP 403/410) re-resolves fresh stream URL
+            // forceRefresh (e.g. after HTTP 403/410) also resolves a fresh stream URL
             val streamRefreshed = manager.resolveStream(song, AudioQualityTier.HIGH, forceRefresh = true)
             assertNotNull(streamRefreshed)
-            assertEquals(2, streamResolveCalls.get())
+            assertEquals(3, streamResolveCalls.get())
 
             // 5. Artwork & Lyrics resolution
             val artwork = manager.resolveArtwork(serverId, song.coverArtId!!)

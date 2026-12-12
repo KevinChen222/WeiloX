@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback.download
 import android.net.Uri
 import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
@@ -19,10 +20,12 @@ import java.io.FileOutputStream
  * strictly isolated from permanent offline downloads (`filesDir/offline_downloads/`) (M6.3).
  */
 @UnstableApi
-class StreamCacheController(
+class StreamCacheController @JvmOverloads constructor(
     private val cache: Cache,
     private val evictor: DynamicLruCacheEvictor,
     private val storageDirs: OfflineStorageDirs,
+    private val uriParser: (String) -> Uri = Uri::parse,
+    private val cacheOnlyDataSourceFactory: DataSource.Factory? = null,
 ) {
     /**
      * Returns current byte usage of `SimpleCache` (`audio_stream_cache`).
@@ -157,14 +160,14 @@ class StreamCacheController(
         val partFile = storageDirs.tempPartFileFor(targetFile)
         if (partFile.exists()) partFile.delete()
 
-        val cacheOnlySource = CacheDataSource.Factory()
+        val cacheOnlySource = (cacheOnlyDataSourceFactory ?: CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(null)
-            .setCacheWriteDataSinkFactory(null)
+            .setCacheWriteDataSinkFactory(null))
             .createDataSource()
 
         val spec = DataSpec.Builder()
-            .setUri(Uri.parse("amplayer://cache-copy/$cacheKey"))
+            .setUri(uriParser("amplayer://cache-copy/$cacheKey"))
             .setKey(cacheKey)
             .setPosition(0L)
             .setLength(contentLength)

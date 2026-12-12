@@ -142,6 +142,24 @@ class ExternalLyricsRequestsTest {
         }
     }
 
+    @Test
+    fun amllAndLrcLibSkipPodcastEpisodesWithZeroHttpRequests() = runBlocking {
+        MockWebServer().use { server ->
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            val amll = AmllTtmlDbLyricsProvider(OkHttpClient(), baseUrl = baseUrl)
+            val lrclib = LrcLibLyricsProvider(OkHttpClient(), baseUrl = baseUrl)
+            val podcastEpisode = song.copy(
+                id = "ep_404",
+                serverId = ServerId.forPlugin("podcast_src"),
+                sourcePayloadJson = """{"__weiloxMediaType":"podcast_episode","podcastId":"pod_1","episodeId":"404"}""",
+            )
+            val options = LyricsFetchOptions(enableAmllTtmlDb = true, enableLrcLib = true)
+            assertNull(amll.fetch(podcastEpisode, options))
+            assertNull(lrclib.fetch(podcastEpisode, options))
+            assertEquals("External lyrics providers must make 0 HTTP calls for podcast episodes", 0, server.requestCount)
+        }
+    }
+
     private companion object {
         val TTML = """
             <tt xmlns="http://www.w3.org/ns/ttml" xml:lang="en">

@@ -747,10 +747,32 @@ class PluginSnapshotCacheStore(
         accountScopeKey: String,
         isPlaylist: Boolean,
         id: String,
+    ): ImmutableList<PluginShelfItem> = removeRecentCollection(
+        pluginId = pluginId,
+        accountScopeKey = accountScopeKey,
+        kind = if (isPlaylist) "playlist" else "album",
+        id = id,
+    )
+
+    /**
+     * Removes a single recently played item matching `"$kind:$id"` (`"album"`, `"playlist"`,
+     * `"podcast"`, `"song"`, or `"artist"`), or a pre-qualified `"<kind>:<id>"` key when [id]
+     * already begins with a recognized prefix.
+     */
+    fun removeRecentCollection(
+        pluginId: String,
+        accountScopeKey: String,
+        kind: String,
+        id: String,
     ): ImmutableList<PluginShelfItem> {
         val safePluginId = sanitizeSegment(pluginId)
         val safeScope = sanitizeSegment(accountScopeKey)
-        val targetKey = if (isPlaylist) "playlist:$id" else "album:$id"
+        val normalizedKind = kind.trim().lowercase(Locale.ROOT).removeSuffix(":")
+        val targetKey = if (normalizedKind.isEmpty() || id.startsWith("$normalizedKind:")) {
+            id
+        } else {
+            "$normalizedKind:$id"
+        }
         return globalLock.read {
             synchronized(lockFor(safePluginId)) {
                 val existing = loadRecentCollectionsLocked(pluginId, safePluginId, safeScope)
@@ -768,6 +790,26 @@ class PluginSnapshotCacheStore(
                 updated
             }
         }
+    }
+
+    fun removeRecentPodcast(
+        pluginId: String,
+        accountScopeKey: String,
+        podcastId: String,
+    ): ImmutableList<PluginShelfItem> = removeRecentCollection(
+        pluginId = pluginId,
+        accountScopeKey = accountScopeKey,
+        kind = "podcast",
+        id = podcastId,
+    )
+
+    fun removeRecentPodcast(
+        serverId: ServerId,
+        authState: PluginAuthState,
+        podcastId: String,
+    ): ImmutableList<PluginShelfItem> {
+        val pluginId = serverId.pluginIdOrNull ?: return persistentListOf()
+        return removeRecentPodcast(pluginId, accountScopeKey(authState), podcastId)
     }
 
     // ==================== Storage Accounting & Cleanup ====================
@@ -817,6 +859,25 @@ class PluginSnapshotCacheStore(
                 if (!dir.exists()) return@synchronized 0L
                 val freed = directoryBytes(dir)
                 dir.deleteRecursively()
+                freed
+            }
+        }
+    }
+
+    /**
+     * Purges persisted and in-memory snapshots for a single `(pluginId, accountScopeKey)` scope,
+     * ensuring overwritten credentials never leak stale `"_authenticated"` or prior-account data.
+     */
+    fun clearScope(pluginId: String, accountScopeKey: String): Long {
+        val safePluginId = runCatching { sanitizeSegment(pluginId) }.getOrNull() ?: return 0L
+        val safeScope = runCatching { sanitizeSegment(accountScopeKey) }.getOrNull() ?: return 0L
+        return globalLock.read {
+            synchronized(lockFor(safePluginId)) {
+                memoryCache.keys.removeIf { it.pluginId == safePluginId && it.scopeKey == safeScope }
+                val scopeDir = File(File(rootDir, safePluginId), safeScope)
+                if (!scopeDir.exists()) return@synchronized 0L
+                val freed = directoryBytes(scopeDir)
+                scopeDir.deleteRecursively()
                 freed
             }
         }
@@ -1073,20 +1134,12 @@ class PluginSnapshotCacheStore(
         return latest
     }
 
-    internal fun sanitizePayloadJson(raw: String?): String? {
-        if (raw.isNullOrBlank()) return null
-        val parsed = runCatching { json.parseToJsonElement(raw) }.getOrNull() as? JsonObject ?: return null
-        val filtered = LinkedHashMap<String, JsonElement>(parsed.size)
-        for ((key, value) in parsed) {
-            val lower = key.trim().lowercase(Locale.ROOT)
-            if (isForbiddenSnapshotKey(lower)) continue
-            if (value is JsonArray && value.size > MAX_PAYLOAD_ARRAY_ELEMENTS) continue
-            filtered[key] = value
-        }
-        if (filtered.isEmpty()) return null
-        val encoded = json.encodeToString(JsonObject.serializer(), JsonObject(filtered))
-        return if (encoded.length <= MAX_SNAPSHOT_PAYLOAD_CHARS) encoded else null
-    }
+    internal fun sanitizePayloadJson(raw: String?): String? =
+        com.amplayer.navidrome.core.model.PluginPayloadSanitizer.sanitize(
+            raw = raw,
+            maxChars = MAX_SNAPSHOT_PAYLOAD_CHARS,
+            maxArrayElements = MAX_PAYLOAD_ARRAY_ELEMENTS,
+        )
 
     private data class MemorySlotKey(
         val pluginId: String,

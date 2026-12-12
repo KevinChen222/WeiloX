@@ -174,4 +174,55 @@ class PodcastModelsTest {
         assertEquals(QueueSourceType.PODCAST, snapshot.sourceContext?.type)
         assertFalse(snapshot.preferAlbumReplayGain)
     }
+
+    @Test
+    fun songPodcastEpisodeMetaMemoizesJsonParsingPerSongInstance() {
+        var parseCount = 0
+        onPodcastJsonParseForTest = { parseCount++ }
+        try {
+            // 1. Music track with unicode escapes (\u) in a large 50 KiB payload: parses JSON once, never again.
+            val largeUnicodeMusicPayload = buildString {
+                append("""{"id":"song_u","artist":"\u5468\u6770\u4f26","blob":"""")
+                repeat(50_000) { append('x') }
+                append("\"}")
+            }
+            val unicodeMusicSong = Song(
+                id = "song_u",
+                serverId = pluginServerId,
+                title = "Unicode Track",
+                displayArtist = "Artist",
+                sourcePayloadJson = largeUnicodeMusicPayload,
+            )
+            repeat(50) {
+                assertFalse(unicodeMusicSong.isPodcastEpisode)
+                assertNull(unicodeMusicSong.podcastEpisodeMeta)
+            }
+            assertEquals("Music payload with \\u escapes must be parsed at most once", 1, parseCount)
+
+            // 2. Podcast episode accessed repeatedly across hot paths: parses JSON once.
+            parseCount = 0
+            val episode = Song(
+                id = "ep_memo",
+                serverId = pluginServerId,
+                title = "Memoized Episode",
+                displayArtist = "Host",
+                sourcePayloadJson = """{"__weiloxMediaType":"podcast_episode","podcastId":"pod_9","podcastTitle":"Show","episodeId":"memo"}""",
+            )
+            repeat(50) {
+                assertTrue(episode.isPodcastEpisode)
+                assertEquals("pod_9", episode.podcastEpisodeMeta?.podcastId)
+            }
+            assertEquals("Podcast payload must be parsed at most once per Song instance", 1, parseCount)
+
+            // 3. data class copy() preserves equals/hashCode and evaluates fresh payload on modified copy.
+            val starredCopy = episode.copy(isStarred = true)
+            assertTrue(starredCopy.isPodcastEpisode)
+            assertEquals(2, parseCount)
+            val regularCopy = episode.copy(sourcePayloadJson = """{"id":"regular"}""")
+            assertFalse(regularCopy.isPodcastEpisode)
+            assertEquals(2, parseCount)
+        } finally {
+            onPodcastJsonParseForTest = null
+        }
+    }
 }

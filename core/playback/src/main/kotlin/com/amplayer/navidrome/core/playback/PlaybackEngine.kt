@@ -71,6 +71,7 @@ import com.amplayer.navidrome.core.playback.stream.logPlaybackFailure
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
@@ -149,6 +150,7 @@ internal class PlaybackEngine(
     private val onSourceSwitched: ((previousServerId: ServerId?) -> Unit)? = null,
     private val onPluginQualityCeilingChanged: ((serverId: ServerId?, songId: String?) -> Unit)? = null,
     private val qualityAwareMediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?, AudioQualityTier?) -> MediaItem)? = null,
+    private val podcastResumeTracker: PodcastResumeTracker? = null,
 ) {
     private data class QueueRestoreRequest(
         val serverId: ServerId,
@@ -302,6 +304,7 @@ internal class PlaybackEngine(
             } else {
                 stopProgressTicker()
                 flushPositionAsync()
+                flushPodcastPauseOrStop(clearTracking = false)
             }
         }
 
@@ -321,6 +324,9 @@ internal class PlaybackEngine(
             if (playbackState == Player.STATE_ENDED) {
                 sleepTimerController.onCurrentTrackEnded()
                 flushPositionAsync()
+                flushPodcastPauseOrStop(clearTracking = false, endedNaturally = true)
+            } else if (playbackState == Player.STATE_IDLE && !isInternalMutation) {
+                flushPodcastPauseOrStop(clearTracking = false)
             }
             refreshUiState()
         }
@@ -732,6 +738,7 @@ internal class PlaybackEngine(
         attachGeneration++
         scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
         flushPositionAsync()
+        flushPodcastPauseOrStop(clearTracking = false)
         nextTrackPreloader?.cancel()
         stopProgressTicker()
         seekController.cancelPendingSeek()
@@ -792,6 +799,7 @@ internal class PlaybackEngine(
         initialPositionMs: Long = 0L,
     ) {
         runQueueMutationWithPlayer(isCurrent) {
+            flushPodcastPauseOrStop(clearTracking = false)
             effects.cancelCrossfade()
             val snapshot = queueManager.setQueue(
                 songs = songs,
@@ -851,6 +859,7 @@ internal class PlaybackEngine(
      */
     fun playSingleSongOnly(song: Song) {
         runQueueMutationWithPlayer {
+            flushPodcastPauseOrStop(clearTracking = false)
             effects.cancelCrossfade()
             cancelAutoplayFetch()
             queueManager.setAutoplayEnabled(false)
@@ -909,6 +918,9 @@ internal class PlaybackEngine(
             val before = queueManager.currentSnapshot
             val removeIdx = before.items.indexOfFirst { it.queueItemId == queueItemId }
             if (removeIdx < 0) return@runQueueMutationWithPlayer
+            if (before.currentItem?.queueItemId == queueItemId) {
+                flushPodcastPauseOrStop(clearTracking = false)
+            }
 
             val snapshot = queueManager.removeItem(queueItemId)
             syncMediaItemsWithPlayer(snapshot)
@@ -938,6 +950,9 @@ internal class PlaybackEngine(
         runQueueMutationWithPlayer {
             val before = queueManager.currentSnapshot
             if (index !in before.items.indices) return@runQueueMutationWithPlayer
+            if (before.currentIndex != index) {
+                flushPodcastPauseOrStop(clearTracking = false)
+            }
 
             effects.cancelCrossfade()
             effects.resetCrossfadeAttempt()
@@ -1007,6 +1022,7 @@ internal class PlaybackEngine(
     }
 
     private fun stopAndClearQueueOnMain() {
+        flushPodcastPauseOrStop(clearTracking = true)
         scrobbleRecommendationSync.onQueueCleared(player)
         nextTrackPreloader?.cancel()
         effects.onPlaybackInterrupted()
@@ -1083,6 +1099,7 @@ internal class PlaybackEngine(
         if (exo == null || exo.currentMediaItem?.mediaId != currentItem.queueItemId) {
             queueManager.updatePositionMs(targetMs)
             flushPositionAsync()
+            notifyPodcastSeek(currentItem.queueItemId, song, targetMs, totalDurationMs)
             refreshUiState(forceSnapClock = true)
             return
         }
@@ -1095,6 +1112,7 @@ internal class PlaybackEngine(
             queueManager.updatePositionMs(targetMs)
             exo.seekTo(targetMs)
             flushPositionAsync()
+            notifyPodcastSeek(currentItem.queueItemId, song, targetMs, totalDurationMs)
             refreshUiState(forceSnapClock = true)
             return
         }
@@ -1121,6 +1139,7 @@ internal class PlaybackEngine(
                 }
             }
             flushPositionAsync()
+            notifyPodcastSeek(currentItem.queueItemId, song, targetMs, totalDurationMs)
             refreshUiState(forceSnapClock = true)
             return
         }
@@ -1169,6 +1188,7 @@ internal class PlaybackEngine(
             }
         }
         flushPositionAsync()
+        notifyPodcastSeek(currentItem.queueItemId, song, queueManager.currentSnapshot.positionMs, totalDurationMs)
         lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
         refreshUiState(forceSnapClock = true)
     }
@@ -1701,6 +1721,12 @@ internal class PlaybackEngine(
         notifySessionCustomLayout(snapshot)
 
         val song = currentItem?.song
+        podcastResumeTracker?.onTrackTransition(
+            incomingQueueItemId = currentId,
+            incomingSong = song,
+            incomingPositionMs = snapshot.positionMs,
+            incomingDurationMs = resolveDurationMs(player, song),
+        )
         statusBarLyricsBridge.onTrackChanged(song?.title, song?.displayArtist)
         lyricsMetadataPublisher.prepareOverlayForTrack(currentId)
         if (song != null) {
@@ -1779,7 +1805,19 @@ internal class PlaybackEngine(
             while (isActive) {
                 val exo = player?.takeIf { it.isPlaying } ?: break
                 val snapshot = queueManager.currentSnapshot
-                queueManager.updatePositionMs(currentEffectivePositionMs(exo, snapshot.currentItem?.song))
+                val currentItem = snapshot.currentItem
+                val currentSong = currentItem?.song
+                val sampledPosMs = currentEffectivePositionMs(exo, currentSong)
+                queueManager.updatePositionMs(sampledPosMs)
+                if (currentSong != null && currentSong.serverId.isPluginId && currentSong.isPodcastEpisode) {
+                    podcastResumeTracker?.onActivePlaybackTick(
+                        queueItemId = currentItem.queueItemId,
+                        song = currentSong,
+                        positionMs = sampledPosMs,
+                        durationMs = resolveDurationMs(exo, currentSong),
+                        elapsedMs = elapsedRealtimeMsProvider(),
+                    )
+                }
                 val scrobbleDelayMs = scrobbleRecommendationSync.onProgressTick(
                     exo = exo,
                     isInternalMutation = isInternalMutation,
@@ -2270,6 +2308,60 @@ internal class PlaybackEngine(
             serverId = currentSong.serverId,
             currentIndex = snapshot.currentIndex,
             positionMs = positionMs,
+        )
+    }
+
+    private fun flushPodcastPauseOrStop(
+        clearTracking: Boolean,
+        endedNaturally: Boolean = false,
+    ) {
+        val tracker = podcastResumeTracker ?: return
+        val snapshot = queueManager.currentSnapshot
+        val currentItem = snapshot.currentItem
+        val currentSong = currentItem?.song
+        if (currentSong == null || !currentSong.serverId.isPluginId || !currentSong.isPodcastEpisode) {
+            if (clearTracking) {
+                tracker.onPauseOrStop(
+                    queueItemId = null,
+                    song = null,
+                    positionMs = 0L,
+                    durationMs = 0L,
+                    elapsedMs = elapsedRealtimeMsProvider(),
+                    clearTracking = true,
+                )
+            }
+            return
+        }
+        val durationMs = resolveDurationMs(player, currentSong)
+        val rawPositionMs = currentEffectivePositionMs(player, currentSong)
+        val positionMs = if (endedNaturally && durationMs > 0L) {
+            maxOf(rawPositionMs, durationMs)
+        } else {
+            rawPositionMs
+        }
+        tracker.onPauseOrStop(
+            queueItemId = currentItem.queueItemId,
+            song = currentSong,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            elapsedMs = elapsedRealtimeMsProvider(),
+            clearTracking = clearTracking,
+        )
+    }
+
+    private fun notifyPodcastSeek(
+        queueItemId: String,
+        song: Song,
+        targetPositionMs: Long,
+        durationMs: Long,
+    ) {
+        if (!song.serverId.isPluginId || !song.isPodcastEpisode) return
+        podcastResumeTracker?.onSeek(
+            queueItemId = queueItemId,
+            song = song,
+            targetPositionMs = targetPositionMs,
+            durationMs = durationMs,
+            elapsedMs = elapsedRealtimeMsProvider(),
         )
     }
 

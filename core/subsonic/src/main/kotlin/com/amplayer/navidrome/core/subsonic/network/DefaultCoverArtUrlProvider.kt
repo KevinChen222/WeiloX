@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.subsonic.network
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.PluginCoverKeyNormalizer
 import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
@@ -63,7 +64,7 @@ internal class DefaultCoverArtUrlProvider(
                         endpointId = PLUGIN_ARTWORK_ENDPOINT_ID,
                         baseUrl = url,
                         url = url,
-                        headers = resolved.headers,
+                        headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(resolved.headers, serverId),
                     ),
                 )
             }
@@ -76,6 +77,7 @@ internal class DefaultCoverArtUrlProvider(
                     endpointId = PLUGIN_ARTWORK_ENDPOINT_ID,
                     baseUrl = directUrl,
                     url = directUrl,
+                    headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(emptyMap(), serverId),
                 ),
             )
         }

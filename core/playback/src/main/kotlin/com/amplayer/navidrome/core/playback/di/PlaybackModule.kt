@@ -52,6 +52,7 @@ import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.stream.SubsonicMediaSourceFactory
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncDelivery
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenResult
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
 import com.amplayer.navidrome.core.playback.sync.ScrobbleDiagnostics
@@ -61,6 +62,8 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
+import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.source.StreamUrlResolver
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
@@ -76,6 +79,7 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.IntoSet
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -103,6 +107,9 @@ internal abstract class PlaybackOptionalBindingsModule {
 
     @BindsOptionalOf
     abstract fun bindOptionalSourceRegistry(): SourceRegistry
+
+    @BindsOptionalOf
+    abstract fun bindOptionalPluginSnapshotStorageController(): PluginSnapshotStorageController
 }
 
 internal class OfflineModeFlagHolder(
@@ -258,6 +265,20 @@ internal object PlaybackModule {
             pluginOkHttpClient = pluginOkHttpClient,
         )
     }
+
+    @Provides
+    @IntoSet
+    fun provideOfflineDownloadPluginUninstallCleanupListener(
+        offlineDownloadManager: OfflineDownloadManager,
+    ): PluginUninstallCleanupListener = offlineDownloadManager
+
+    @Provides
+    @Singleton
+    fun providePodcastResumeTracker(
+        snapshotStorageController: Optional<PluginSnapshotStorageController>,
+    ): PodcastResumeTracker = PodcastResumeTracker(
+        snapshotStorageController = snapshotStorageController.orElse(null),
+    )
 
     @Provides
     @Singleton
@@ -472,6 +493,7 @@ internal object PlaybackModule {
         recommendationStore: DailyRecommendationStore,
         nextTrackPreloader: NextTrackStreamPreloader,
         streamResolvingFactory: StreamResolvingDataSourceFactory,
+        podcastResumeTracker: PodcastResumeTracker,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -506,6 +528,7 @@ internal object PlaybackModule {
         },
         audioManager = context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager,
         nextTrackPreloader = nextTrackPreloader,
+        podcastResumeTracker = podcastResumeTracker,
         onSourceSwitched = { previous ->
             if (previous != null && previous.isPluginId) {
                 streamResolvingFactory.invalidateCachedStreams(previous)

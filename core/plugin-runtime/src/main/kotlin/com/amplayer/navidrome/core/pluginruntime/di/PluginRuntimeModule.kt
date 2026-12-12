@@ -19,8 +19,10 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesSto
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
+import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.source.StreamUrlResolver
 import dagger.Module
@@ -28,8 +30,16 @@ import dagger.Provides
 import dagger.hilt.InstallIn
 import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
+import dagger.multibindings.Multibinds
 import java.io.File
 import javax.inject.Singleton
+
+@Module
+@InstallIn(SingletonComponent::class)
+internal abstract class PluginRuntimeMultibindingsModule {
+    @Multibinds
+    abstract fun bindPluginUninstallCleanupListeners(): Set<PluginUninstallCleanupListener>
+}
 
 @Module
 @InstallIn(SingletonComponent::class)
@@ -140,6 +150,7 @@ internal object PluginRuntimeModule {
         authCoordinator: PluginAuthCoordinator,
         snapshotCacheStore: PluginSnapshotCacheStore,
         encryptedStorage: PluginEncryptedStorage,
+        uninstallCleanupListeners: Set<@JvmSuppressWildcards PluginUninstallCleanupListener>,
     ): DefaultPluginManager = DefaultPluginManager(
         fileStore = fileStore,
         jsEngine = jsEngine,
@@ -149,6 +160,7 @@ internal object PluginRuntimeModule {
         authCoordinator = authCoordinator,
         snapshotCacheStore = snapshotCacheStore,
         encryptedStorage = encryptedStorage,
+        initialUninstallCleanupListeners = uninstallCleanupListeners,
     )
 
     @Suppress("DEPRECATION")
@@ -189,4 +201,8 @@ internal object PluginRuntimeModule {
     @Provides
     @Singleton
     fun providePluginSessionIsolator(impl: DefaultPluginManager): PluginSessionIsolator = impl
+
+    @Provides
+    @Singleton
+    fun providePluginOutboundUrlGuard(impl: DefaultPluginManager): PluginOutboundUrlGuard = impl
 }

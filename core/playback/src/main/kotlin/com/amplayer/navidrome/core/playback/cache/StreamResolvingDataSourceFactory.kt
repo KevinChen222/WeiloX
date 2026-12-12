@@ -462,9 +462,11 @@ class StreamResolvingDataSourceFactory internal constructor(
             resolved: ResolvedStreamMedia,
             mergedHeaders: Map<String, String>,
         ): DataSpec {
+            val requestHeaders = com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
+                .attachInternalServerIdHeader(mergedHeaders, request.serverId)
             val builder = original.buildUpon()
                 .setUri(uriParser(resolved.uri))
-                .setHttpRequestHeaders(mergedHeaders)
+                .setHttpRequestHeaders(requestHeaders)
             if (request.isOffsetStream || !resolved.allowAudioByteCache) {
                 builder.setKey(null)
             } else if (original.key.isNullOrBlank()) {

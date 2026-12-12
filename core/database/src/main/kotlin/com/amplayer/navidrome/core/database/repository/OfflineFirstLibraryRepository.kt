@@ -2090,7 +2090,9 @@ class OfflineFirstLibraryRepository internal constructor(
         val groupedByServer = songs.groupBy { it.serverId }
         database.withTransaction {
             groupedByServer.forEach { (serverId, serverSongs) ->
-                val uniqueSongs = serverSongs.distinctBy { it.id }
+                val uniqueSongs = serverSongs
+                    .distinctBy { it.id }
+                    .map { com.amplayer.navidrome.core.model.PluginPayloadSanitizer.sanitizePluginSongStub(it) }
                 songDao.insertMissingSongsWithRefs(
                     serverId = serverId.value,
                     songs = uniqueSongs.map { it.toEntity() },

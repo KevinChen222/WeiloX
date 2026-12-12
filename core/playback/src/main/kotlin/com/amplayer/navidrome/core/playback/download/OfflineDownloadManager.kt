@@ -17,6 +17,8 @@ import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
+import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamUrlResolver
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
@@ -66,7 +68,7 @@ class OfflineDownloadManager internal constructor(
     private val streamUrlResolver: StreamUrlResolver? = null,
     private val sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
     private val pluginOkHttpClient: OkHttpClient? = null,
-) {
+) : PluginUninstallCleanupListener {
     constructor(
         downloadStore: OfflineDownloadStore,
         coverArtUrlProvider: CoverArtUrlProvider,
@@ -288,6 +290,39 @@ class OfflineDownloadManager internal constructor(
     fun deleteAll(serverId: ServerId) {
         scope.launch {
             downloadStore.observeAll(serverId).first().forEach { delete(serverId, it.songId) }
+        }
+    }
+
+    override suspend fun onPluginUninstalled(pluginId: String, serverId: ServerId) {
+        if (!serverId.isPluginId) return
+        val jobsToCancel = activeJobs.entries
+            .filter { (key, _) -> key.serverId == serverId }
+        for ((key, job) in jobsToCancel) {
+            activeJobs.remove(key, job)
+            runCatching { job.cancelAndJoin() }
+        }
+        val pendingCommands = synchronized(commandTails) {
+            commandTails.entries
+                .filter { (key, _) -> key.serverId == serverId }
+                .map { it.value }
+        }
+        for (cmd in pendingCommands) {
+            runCatching { cmd.cancelAndJoin() }
+        }
+        wifiPausedJobs.keys.removeIf { it.serverId == serverId }
+        pendingSongsByKey.keys.removeIf { it.serverId == serverId }
+        completedFilesCache.keys.removeIf { it.serverId == serverId }
+        runCatching { downloadStore.deleteAll(serverId) }
+
+        val serverDir = storageDirs.serverDirFor(serverId)
+        if (fileSystem.exists(serverDir)) {
+            fileSystem.listFiles(serverDir).forEach { child ->
+                deleteFileChecked(child)
+            }
+            deleteFileChecked(serverDir)
+        }
+        if (serverDir.exists()) {
+            runCatching { serverDir.deleteRecursively() }
         }
     }
 
@@ -709,13 +744,18 @@ class OfflineDownloadManager internal constructor(
             downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
             return
         }
+        if (initial.isPreview) {
+            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, PREVIEW_STREAM_REJECTED_MESSAGE)
+            pendingSongsByKey.remove(key)
+            return
+        }
 
         val total = try {
             rangeDownloader.downloadToPart(
                 url = initial.uri,
                 targetFile = targetFile,
                 expectedTotalBytes = record.totalBytes,
-                headers = initial.headers,
+                headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(initial.headers, record.serverId),
                 clientOverride = pluginOkHttpClient,
                 useSubsonicTrafficTag = false,
             ) { done, size ->
@@ -732,11 +772,16 @@ class OfflineDownloadManager internal constructor(
             resolver.invalidateCachedStream(record.serverId, record.songId)
             val refreshed = resolver.resolveStream(song = song, qualityTier = qualityTier, forceRefresh = true)
                 ?: throw error
+            if (refreshed.isPreview) {
+                downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, PREVIEW_STREAM_REJECTED_MESSAGE)
+                pendingSongsByKey.remove(key)
+                return
+            }
             rangeDownloader.downloadToPart(
                 url = refreshed.uri,
                 targetFile = targetFile,
                 expectedTotalBytes = record.totalBytes,
-                headers = refreshed.headers,
+                headers = PluginOutboundUrlGuard.attachInternalServerIdHeader(refreshed.headers, record.serverId),
                 clientOverride = pluginOkHttpClient,
                 useSubsonicTrafficTag = false,
             ) { done, size ->
@@ -748,9 +793,12 @@ class OfflineDownloadManager internal constructor(
         pendingSongsByKey.remove(key)
     }
 
-    private fun pluginDownloadQualityTier(record: OfflineDownloadRecord): AudioQualityTier =
+    internal fun pluginDownloadQualityTier(record: OfflineDownloadRecord): AudioQualityTier =
         if (record.format.equals(AudioFormat.RAW.apiFormatParam, ignoreCase = true) && record.maxBitRateKbps == 0) {
-            AudioQualityTier.LOSSLESS
+            when (val ceiling = latestSettings.streamingQualityCeiling) {
+                AudioQualityTier.HI_RES, AudioQualityTier.LOSSLESS -> ceiling
+                else -> AudioQualityTier.HI_RES
+            }
         } else if (record.maxBitRateKbps >= 256) {
             AudioQualityTier.HIGH
         } else if (record.maxBitRateKbps >= 128) {
@@ -868,5 +916,6 @@ class OfflineDownloadManager internal constructor(
         const val PUBLISH_INCOMPLETE_MESSAGE: String = "保存离线文件未完成，请重试"
         const val MISSING_LOCAL_FILE_MESSAGE: String = "本地离线文件已丢失"
         const val DOWNLOAD_UNSUPPORTED_MESSAGE: String = "当前音源不支持离线下载"
+        const val PREVIEW_STREAM_REJECTED_MESSAGE: String = "试听片段不支持离线下载"
     }
 }

@@ -1,0 +1,99 @@
+package com.amplayer.navidrome.core.source
+
+import com.amplayer.navidrome.core.model.ServerId
+import java.net.InetAddress
+import java.util.Locale
+
+/**
+ * Host-internal HTTP request header used to propagate the originating plugin [ServerId] across
+ * artwork, streaming, and offline-download call sites into `@PluginOkHttpClient`.
+ *
+ * `@PluginOkHttpClient`'s outermost application interceptor extracts this header into a request
+ * tag and immediately removes it so it is never transmitted over the network.
+ */
+const val INTERNAL_PLUGIN_SERVER_ID_HEADER: String = "X-WeiloX-Internal-Server-Id"
+
+/**
+ * Pure-JVM outbound URL and DNS-resolution guard enforced by `@PluginOkHttpClient` across plugin
+ * cover art fetches, audio streaming, and offline downloads.
+ */
+interface PluginOutboundUrlGuard {
+
+    /**
+     * Resolves the active [PluginNetworkPolicy] for [serverId], falling back to
+     * [PluginNetworkPolicy.UNRESTRICTED] (public hosts allowed, private/loopback/link-local
+     * networks blocked) when [serverId] is null or unregistered.
+     */
+    fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED
+
+    /**
+     * Validates an outbound HTTP(S) target `(scheme, host, port)` before opening a connection or
+     * following a redirect hop.
+     */
+    fun checkUrlAccess(
+        serverId: ServerId?,
+        scheme: String,
+        host: String,
+        port: Int,
+    ): HostAccessDecision {
+        val normalizedScheme = scheme.trim().lowercase(Locale.ROOT)
+        if (normalizedScheme != "http" && normalizedScheme != "https") {
+            return HostAccessDecision.INVALID_HOST
+        }
+        if (port !in 1..65_535) {
+            return HostAccessDecision.INVALID_HOST
+        }
+        val policy = networkPolicyFor(serverId)
+        return HostAllowlistMatcher.checkHostAccess(
+            host = host,
+            policy = policy,
+        )
+    }
+
+    /**
+     * Validates DNS-resolved [addresses] for [host] against [serverId]'s [PluginNetworkPolicy],
+     * blocking private/loopback/link-local/CGNAT DNS-rebinding answers unless the plugin was
+     * explicitly granted `allowPrivateNetwork = true` (while preserving RFC 2544 TUN Fake-IP
+     * compatibility for public domain names).
+     */
+    fun checkResolvedAddresses(
+        serverId: ServerId?,
+        host: String,
+        addresses: Collection<InetAddress>,
+    ): HostAccessDecision {
+        if (addresses.isEmpty()) {
+            return HostAccessDecision.INVALID_HOST
+        }
+        val policy = networkPolicyFor(serverId)
+        return HostAllowlistMatcher.checkHostAccess(
+            host = host,
+            policy = policy,
+            resolvedAddresses = addresses,
+        )
+    }
+
+    companion object {
+        /** Default SSRF-enforcing guard with [PluginNetworkPolicy.UNRESTRICTED] for all requests. */
+        val DEFAULT: PluginOutboundUrlGuard = object : PluginOutboundUrlGuard {}
+
+        /**
+         * Returns a copy of [headers] with any untrusted case-insensitive
+         * [INTERNAL_PLUGIN_SERVER_ID_HEADER] entries removed and replaced by the authoritative
+         * host [serverId] value when [serverId] represents a plugin source.
+         */
+        fun attachInternalServerIdHeader(
+            headers: Map<String, String>,
+            serverId: ServerId,
+        ): Map<String, String> {
+            if (!serverId.isPluginId) return headers
+            val sanitized = LinkedHashMap<String, String>(headers.size + 1)
+            for ((name, value) in headers) {
+                if (!name.equals(INTERNAL_PLUGIN_SERVER_ID_HEADER, ignoreCase = true)) {
+                    sanitized[name] = value
+                }
+            }
+            sanitized[INTERNAL_PLUGIN_SERVER_ID_HEADER] = serverId.value
+            return sanitized
+        }
+    }
+}

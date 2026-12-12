@@ -84,60 +84,72 @@ data class PodcastEpisodeMeta(
  * Parses podcast episode metadata from [Song.sourcePayloadJson] when this song represents a
  * podcast episode (`"__weiloxMediaType": "podcast_episode"` or `"mediaType": "podcast_episode"`).
  *
- * Returns `null` safely for regular music tracks or malformed payloads.
+ * Memoized per [Song] instance so hot-path checks across playback, crossfade policy, and UI parse
+ * JSON at most once per instance. Returns `null` safely for regular music tracks or malformed payloads.
  */
 val Song.podcastEpisodeMeta: PodcastEpisodeMeta?
-    get() {
-        val raw = sourcePayloadJson?.takeIf { it.isNotBlank() } ?: return null
-        // Fast path avoids JSON parsing for regular music tracks.
-        if (!raw.contains(PODCAST_EPISODE_MEDIA_TYPE, ignoreCase = true) && !raw.contains("\\u")) {
-            return null
-        }
-        val obj = runCatching { podcastMetaJson.parseToJsonElement(raw) as? JsonObject }
-            .getOrNull()
-            ?: return null
-
-        val isPodcastType =
-            obj.payloadString("__weiloxMediaType").equals(PODCAST_EPISODE_MEDIA_TYPE, ignoreCase = true) ||
-                obj.payloadString("mediaType").equals(PODCAST_EPISODE_MEDIA_TYPE, ignoreCase = true)
-        if (!isPodcastType) {
-            return null
-        }
-
-        val podcastId = obj.payloadString("podcastId")
-            ?: albumId?.takeIf { it.isNotBlank() }
-            ?: ""
-        val podcastTitle = obj.payloadString("podcastTitle")
-            ?: obj.payloadString("podcastName")
-            ?: albumTitle?.takeIf { it.isNotBlank() }
-            ?: ""
-        val episodeId = obj.payloadString("episodeId")
-            ?: id.removePrefix(PODCAST_EPISODE_ID_PREFIX).ifBlank { id }
-        val episodeDescription = obj.payloadString("episodeDescription")
-            ?: obj.payloadString("description")
-            ?: ""
-        val publishedAtEpochMs = (obj.payloadLong("publishedAtEpochMs") ?: obj.payloadLong("publishedAt"))
-            ?.takeIf { it > 0L }
-        val episodeNumber = (obj.payloadInt("episodeNumber") ?: obj.payloadInt("serialNum"))
-            ?.takeIf { it in 1 until MAX_VALID_EPISODE_NUMBER }
-        val playCount = obj.payloadLong("playCount")?.takeIf { it >= 0L }
-
-        return PodcastEpisodeMeta(
-            podcastId = podcastId,
-            podcastTitle = podcastTitle,
-            episodeId = episodeId,
-            episodeDescription = episodeDescription,
-            publishedAtEpochMs = publishedAtEpochMs,
-            episodeNumber = episodeNumber,
-            playCount = playCount,
-        )
-    }
+    get() = memoizedPodcastEpisodeMeta
 
 /**
  * `true` when this [Song] represents a podcast episode rather than a standard music track.
  */
 val Song.isPodcastEpisode: Boolean
-    get() = podcastEpisodeMeta != null
+    get() = memoizedPodcastEpisodeMeta != null
+
+@JvmSynthetic
+internal var onPodcastJsonParseForTest: (() -> Unit)? = null
+
+internal fun parsePodcastEpisodeMeta(
+    sourcePayloadJson: String?,
+    albumId: String?,
+    albumTitle: String?,
+    songId: String,
+): PodcastEpisodeMeta? {
+    val raw = sourcePayloadJson?.takeIf { it.isNotBlank() } ?: return null
+    // Fast path avoids JSON parsing for regular music tracks without unicode escapes.
+    if (!raw.contains(PODCAST_EPISODE_MEDIA_TYPE, ignoreCase = true) && !raw.contains("\\u")) {
+        return null
+    }
+    onPodcastJsonParseForTest?.invoke()
+    val obj = runCatching { podcastMetaJson.parseToJsonElement(raw) as? JsonObject }
+        .getOrNull()
+        ?: return null
+
+    val isPodcastType =
+        obj.payloadString("__weiloxMediaType").equals(PODCAST_EPISODE_MEDIA_TYPE, ignoreCase = true) ||
+            obj.payloadString("mediaType").equals(PODCAST_EPISODE_MEDIA_TYPE, ignoreCase = true)
+    if (!isPodcastType) {
+        return null
+    }
+
+    val podcastId = obj.payloadString("podcastId")
+        ?: albumId?.takeIf { it.isNotBlank() }
+        ?: ""
+    val podcastTitle = obj.payloadString("podcastTitle")
+        ?: obj.payloadString("podcastName")
+        ?: albumTitle?.takeIf { it.isNotBlank() }
+        ?: ""
+    val episodeId = obj.payloadString("episodeId")
+        ?: songId.removePrefix(PODCAST_EPISODE_ID_PREFIX).ifBlank { songId }
+    val episodeDescription = obj.payloadString("episodeDescription")
+        ?: obj.payloadString("description")
+        ?: ""
+    val publishedAtEpochMs = (obj.payloadLong("publishedAtEpochMs") ?: obj.payloadLong("publishedAt"))
+        ?.takeIf { it > 0L }
+    val episodeNumber = (obj.payloadInt("episodeNumber") ?: obj.payloadInt("serialNum"))
+        ?.takeIf { it in 1 until MAX_VALID_EPISODE_NUMBER }
+    val playCount = obj.payloadLong("playCount")?.takeIf { it >= 0L }
+
+    return PodcastEpisodeMeta(
+        podcastId = podcastId,
+        podcastTitle = podcastTitle,
+        episodeId = episodeId,
+        episodeDescription = episodeDescription,
+        publishedAtEpochMs = publishedAtEpochMs,
+        episodeNumber = episodeNumber,
+        playCount = playCount,
+    )
+}
 
 private fun JsonObject.payloadString(key: String): String? {
     val elem = this[key] ?: return null

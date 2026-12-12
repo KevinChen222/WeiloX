@@ -253,6 +253,16 @@ data class Song(
 
     val hasMultipleArtists: Boolean
         get() = effectiveArtists.size > 1
+
+    @get:JvmSynthetic
+    internal val memoizedPodcastEpisodeMeta: PodcastEpisodeMeta? by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        parsePodcastEpisodeMeta(
+            sourcePayloadJson = sourcePayloadJson,
+            albumId = albumId,
+            albumTitle = albumTitle,
+            songId = id,
+        )
+    }
 }
 
 /**
