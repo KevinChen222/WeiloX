@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import kotlin.math.abs
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
@@ -38,7 +39,7 @@ class LrcLibLyricsProvider(
         song: Song,
         options: LyricsFetchOptions,
     ): LyricsTrack? {
-        if (!options.enableLrcLib || song.title.isBlank()) return null
+        if (!options.enableLrcLib || song.isPodcastEpisode || song.title.isBlank()) return null
 
         val payload = fetchExact(song) ?: searchBestMatch(song) ?: return null
         if (payload.instrumental) return null

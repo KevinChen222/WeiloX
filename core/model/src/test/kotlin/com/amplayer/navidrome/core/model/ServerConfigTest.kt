@@ -106,6 +106,12 @@ class ServerConfigTest {
         assertEquals(PLUGIN_SERVER_ID_PREFIX, ServerId.PLUGIN_PREFIX)
         assertEquals("plugin:demo-source", pluginId.value)
         assertEquals("demo-source", pluginId.pluginIdOrNull)
+        assertThrows(IllegalArgumentException::class.java) {
+            ServerId.forPlugin("plugin:double-prefixed")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ServerId.forPlugin("bad:id")
+        }
         assertEquals(null, remoteId.pluginIdOrNull)
         assertEquals(null, localId.pluginIdOrNull)
 

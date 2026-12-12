@@ -157,18 +157,14 @@ internal class DataStoreServerRepository(
 
     override fun disconnectAllConnections() {
         val subsonicClients = listOfNotNull(sharedOkHttpClient, streamingOkHttpClient)
-        val allClients = listOfNotNull(sharedOkHttpClient, streamingOkHttpClient, pluginOkHttpClient)
-        if (allClients.isEmpty()) return
+        if (subsonicClients.isEmpty()) return
         val executor = sharedOkHttpClient?.dispatcher?.executorService
             ?: streamingOkHttpClient?.dispatcher?.executorService
-            ?: pluginOkHttpClient?.dispatcher?.executorService
             ?: return
         runCatching {
             executor.execute {
                 for (client in subsonicClients) {
                     runCatching { client.cancelQueuedSubsonicCalls() }
-                }
-                for (client in allClients) {
                     runCatching { client.dispatcher.cancelAll() }
                     runCatching { client.connectionPool.evictAll() }
                 }

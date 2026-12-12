@@ -48,6 +48,7 @@ import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
@@ -89,8 +90,10 @@ import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArraySet
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
@@ -110,7 +113,9 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
 
 @Serializable
@@ -224,6 +229,7 @@ private data class PersistedPluginRecordDto(
     val authSpec: PersistedAuthSpecDto = PersistedAuthSpecDto(),
     val requestPolicy: PluginRequestPolicy = PluginRequestPolicy.DEFAULT,
     val defaultAudioByteCachePolicy: String = StreamCachePolicy.ALLOW.name,
+    val defaultUrlCachePolicy: String? = null,
     val networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
     val requestHeaders: List<PluginRequestHeaderRule> = emptyList(),
     val minHostVersion: String? = null,
@@ -291,12 +297,14 @@ class DefaultPluginManager(
     private val authCoordinator: PluginAuthCoordinator,
     private val snapshotCacheStore: PluginSnapshotCacheStore? = null,
     private val encryptedStorage: PluginEncryptedStorage? = null,
+    initialUninstallCleanupListeners: Set<PluginUninstallCleanupListener> = emptySet(),
     private val clockMs: () -> Long = System::currentTimeMillis,
 ) : PluginManager,
     SourceRegistry,
     StreamUrlResolver,
     ArtworkUrlResolver,
-    PluginLyricsResolver {
+    PluginLyricsResolver,
+    PluginOutboundUrlGuard {
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -305,6 +313,10 @@ class DefaultPluginManager(
 
     private val mutationMutex = Mutex()
     private val recordsById = LinkedHashMap<String, InstalledPlugin>()
+
+    @Volatile
+    private var recordsSnapshot: ImmutableMap<String, InstalledPlugin> = persistentMapOf()
+
     private val updateHttpMetaById = ConcurrentHashMap<String, PluginUpdateHttpMeta>()
     private val pendingUpdateMetaBySha = ConcurrentHashMap<String, PluginUpdateHttpMeta>()
     private val codeById = ConcurrentHashMap<String, String>()
@@ -313,7 +325,12 @@ class DefaultPluginManager(
     private val iconFileNameById = ConcurrentHashMap<String, String>()
     private val packageIndexById = ConcurrentHashMap<String, PersistedPackageIndexDto>()
     private val sourcesByServerId = ConcurrentHashMap<ServerId, MusicSource>()
-    private val streamCache = ConcurrentHashMap<StreamCacheKey, ResolvedStreamMedia>()
+    private val streamCacheLock = Any()
+    private val streamCache = object : LinkedHashMap<StreamCacheKey, ResolvedStreamMedia>(32, 0.75f, true) {
+        override fun removeEldestEntry(
+            eldest: MutableMap.MutableEntry<StreamCacheKey, ResolvedStreamMedia>?,
+        ): Boolean = size > MAX_STREAM_URL_CACHE_ENTRIES
+    }
     private val flightScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val streamFlights = ConcurrentHashMap<StreamFlightKey, Deferred<ResolvedStreamMedia?>>()
     private val lyricsFlights = ConcurrentHashMap<LyricsFlightKey, Deferred<PluginRawLyrics?>>()
@@ -332,7 +349,15 @@ class DefaultPluginManager(
     private var registryMigrationJob: Job? = null
 
     init {
+        if (initialUninstallCleanupListeners.isNotEmpty()) {
+            uninstallCleanupListeners.addAll(initialUninstallCleanupListeners)
+        }
         loadFromDisk()
+    }
+
+    override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy {
+        val pluginId = serverId?.pluginIdOrNull ?: return PluginNetworkPolicy.UNRESTRICTED
+        return recordsSnapshot[pluginId]?.networkPolicy ?: PluginNetworkPolicy.UNRESTRICTED
     }
 
     internal suspend fun awaitRegistryMigration() {
@@ -405,6 +430,8 @@ class DefaultPluginManager(
                 url = trimmedUrl,
                 responseType = "arraybuffer",
                 timeoutMs = 12_000L,
+                sendCookies = false,
+                saveResponseCookies = false,
             ),
         )
         if (response.error != null || response.status !in 200..299) {
@@ -413,9 +440,17 @@ class DefaultPluginManager(
         val rawBytes = decodeResponseBytes(response)
             ?.takeIf { it.isNotEmpty() }
             ?: error("Downloaded plugin payload is empty")
+        val remoteFileName = extractFileNameFromUrl(trimmedUrl)
+        val lowerRemoteName = remoteFileName?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val isZipPayload = PluginZipExtractor.isZipBytes(rawBytes) ||
+            lowerRemoteName.endsWith(".zip") ||
+            lowerRemoteName.endsWith(".wlxplugin")
+        require(isZipPayload || rawBytes.size <= MAX_REMOTE_SINGLE_JS_BYTES) {
+            "Remote single-file plugin script exceeds 2 MiB limit (${rawBytes.size} bytes)"
+        }
         val preview = previewPluginFromBytes(
             bytes = rawBytes,
-            fileName = extractFileNameFromUrl(trimmedUrl),
+            fileName = remoteFileName,
             srcUrl = trimmedUrl,
         ).getOrThrow()
         val meta = PluginUpdateHttpMeta(
@@ -450,12 +485,14 @@ class DefaultPluginManager(
             val iconFilePath: String?
             val effectiveFileCount: Int
             val codeBundle: PluginCodeBundle
+            var manifestCacheControl: String? = null
 
             if (preview.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
                 val rawZipB64 = preview.packageBytesBase64?.takeIf { it.isNotBlank() }
                     ?: error("Missing modular package archive bytes in preview")
                 val rawZipBytes = Base64.getDecoder().decode(rawZipB64)
                 val extracted = PluginZipExtractor.extractFromZipBytes(rawZipBytes)
+                manifestCacheControl = extracted.manifest.cacheControl
                 val persisted = persistExtractedPackageLocked(preview.pluginId, extracted)
                 // Clean obsolete single-file script on in-place upgrade (secrets/ cookies/ storage untouched!).
                 fileStore.deletePlainFile(scriptRelativePath(preview.pluginId))
@@ -489,6 +526,13 @@ class DefaultPluginManager(
                 codeBundle = PluginCodeBundle(entryCode = preview.sourceCode)
             }
 
+            val resolvedUrlCachePolicy = when {
+                preview.defaultUrlCachePolicy != StreamCachePolicy.NO_STORE -> preview.defaultUrlCachePolicy
+                manifestCacheControl != null ->
+                    StreamCachePolicy.fromWireKey(manifestCacheControl) ?: StreamCachePolicy.NO_STORE
+                else -> inferTopLevelJsUrlCachePolicy(codeBundle.entryCode)
+            }
+
             val installed = InstalledPlugin(
                 pluginId = preview.pluginId,
                 serverId = ServerId.forPlugin(preview.pluginId),
@@ -506,6 +550,7 @@ class DefaultPluginManager(
                 authState = persistedAuth,
                 requestPolicy = normalizedPolicy,
                 defaultAudioByteCachePolicy = preview.defaultAudioByteCachePolicy,
+                defaultUrlCachePolicy = resolvedUrlCachePolicy,
                 networkPolicy = normalizedNetworkPolicy,
                 requestHeaders = preview.requestHeaders,
                 minHostVersion = preview.minHostVersion,
@@ -751,6 +796,17 @@ class DefaultPluginManager(
             }
 
             val isZipRemote = PluginZipExtractor.isZipBytes(rawBytes)
+            if (!isZipRemote && rawBytes.size > MAX_REMOTE_SINGLE_JS_BYTES) {
+                results.add(
+                    PluginUpdateAvailability(
+                        pluginId = plugin.pluginId,
+                        currentVersion = plugin.version,
+                        availableVersion = plugin.availableUpdateVersion,
+                        hasUpdate = plugin.hasAvailableUpdate,
+                    ),
+                )
+                continue
+            }
             val newSha = if (isZipRemote) {
                 MusicFreePluginAdapter.sha256BytesHex(rawBytes)
             } else {
@@ -918,6 +974,8 @@ class DefaultPluginManager(
         values: Map<String, String>,
     ): Result<PluginAuthState> = runCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val previousVars = authCoordinator.getUserVariables(pluginId)
+        val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
         val state = authCoordinator.saveUserVariables(
             pluginId = pluginId,
             scriptCode = bundle.entryCode,
@@ -925,6 +983,14 @@ class DefaultPluginManager(
             values = values,
             codeBundle = bundle,
         )
+        val updatedVars = authCoordinator.getUserVariables(pluginId)
+        val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
+        if (previousVars != updatedVars || previousScope != nextScope) {
+            snapshotCacheStore?.clearScope(pluginId, previousScope)
+            if (nextScope != previousScope) {
+                snapshotCacheStore?.clearScope(pluginId, nextScope)
+            }
+        }
         invalidateStreamsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
@@ -962,6 +1028,7 @@ class DefaultPluginManager(
         rawCookieHeader: String?,
     ): Result<PluginAuthState> = runCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
         val state = authCoordinator.submitWebAuthCookies(
             pluginId = pluginId,
             scriptCode = bundle.entryCode,
@@ -970,6 +1037,11 @@ class DefaultPluginManager(
             rawCookieHeader = rawCookieHeader,
             codeBundle = bundle,
         )
+        val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
+        snapshotCacheStore?.clearScope(pluginId, previousScope)
+        if (nextScope != previousScope) {
+            snapshotCacheStore?.clearScope(pluginId, nextScope)
+        }
         invalidateStreamsForServer(plugin.serverId)
         updateAuthState(pluginId, state, forceBumpRevision = true)
         state
@@ -1252,12 +1324,12 @@ class DefaultPluginManager(
         val source = sourcesByServerId[song.serverId] ?: return null
         val cacheKey = StreamCacheKey(song.serverId, song.id, qualityTier)
         if (!forceRefresh) {
-            val cached = streamCache[cacheKey]
-            if (cached != null && !cached.isExpiredAt(clockMs())) {
+            val cached = getCachedStream(cacheKey)
+            if (cached != null) {
                 return cached
             }
         } else {
-            streamCache.remove(cacheKey)
+            removeCachedStream(cacheKey)
         }
 
         val flightKey = StreamFlightKey(
@@ -1266,32 +1338,39 @@ class DefaultPluginManager(
             qualityTier = qualityTier,
             forceRefresh = forceRefresh,
         )
+        var createdFlight: Deferred<ResolvedStreamMedia?>? = null
         val flight = streamFlights.compute(flightKey) { _, existing ->
-            if (existing != null && existing.isActive) {
+            if (existing != null && !existing.isCompleted && !existing.isCancelled) {
                 existing
             } else {
-                flightScope.async(start = CoroutineStart.LAZY) {
+                lateinit var self: Deferred<ResolvedStreamMedia?>
+                self = flightScope.async(start = CoroutineStart.LAZY) {
                     try {
                         val resolved = source.resolveStream(
                             song = song,
                             qualityTier = qualityTier,
                             forceRefresh = forceRefresh,
                         )
-                        if (resolved != null) {
-                            streamCache[cacheKey] = resolved
+                        if (resolved != null && resolved.allowUrlCache) {
+                            putCachedStream(cacheKey, resolved)
                         }
                         resolved
                     } finally {
-                        streamFlights.remove(flightKey)
+                        streamFlights.remove(flightKey, self)
                     }
                 }
+                createdFlight = self
+                self
             }
         }!!
+        createdFlight?.start()
         return flight.await()
     }
 
     override fun invalidateCachedStream(serverId: ServerId, songId: String) {
-        streamCache.keys.removeIf { it.serverId == serverId && it.songId == songId }
+        synchronized(streamCacheLock) {
+            streamCache.keys.removeIf { it.serverId == serverId && it.songId == songId }
+        }
     }
 
     // ==================== ArtworkUrlResolver ====================
@@ -1315,33 +1394,66 @@ class DefaultPluginManager(
         if (!song.serverId.isPluginId) return null
         val source = sourcesByServerId[song.serverId] ?: return null
         val flightKey = LyricsFlightKey(song.serverId, song.id)
+        var createdFlight: Deferred<PluginRawLyrics?>? = null
         val flight = lyricsFlights.compute(flightKey) { _, existing ->
-            if (existing != null && existing.isActive) {
+            if (existing != null && !existing.isCompleted && !existing.isCancelled) {
                 existing
             } else {
-                flightScope.async(start = CoroutineStart.LAZY) {
+                lateinit var self: Deferred<PluginRawLyrics?>
+                self = flightScope.async(start = CoroutineStart.LAZY) {
                     try {
                         source.fetchRawLyrics(song)
                     } finally {
-                        lyricsFlights.remove(flightKey)
+                        lyricsFlights.remove(flightKey, self)
                     }
                 }
+                createdFlight = self
+                self
             }
         }!!
+        createdFlight?.start()
         return flight.await()
     }
 
     // ==================== Internal Helpers ====================
 
+    private fun getCachedStream(cacheKey: StreamCacheKey): ResolvedStreamMedia? {
+        val now = clockMs()
+        return synchronized(streamCacheLock) {
+            val cached = streamCache[cacheKey] ?: return@synchronized null
+            if (!cached.allowUrlCache || cached.isExpiredAt(now)) {
+                streamCache.remove(cacheKey)
+                null
+            } else {
+                cached
+            }
+        }
+    }
+
+    private fun putCachedStream(cacheKey: StreamCacheKey, resolved: ResolvedStreamMedia) {
+        if (!resolved.allowUrlCache) return
+        synchronized(streamCacheLock) {
+            streamCache[cacheKey] = resolved
+        }
+    }
+
+    private fun removeCachedStream(cacheKey: StreamCacheKey) {
+        synchronized(streamCacheLock) {
+            streamCache.remove(cacheKey)
+        }
+    }
+
     private fun resolvePluginAndAccountScope(serverId: ServerId): Pair<String, String>? {
         val pluginId = serverId.pluginIdOrNull ?: return null
-        val authState = _installedPlugins.value.firstOrNull { it.pluginId == pluginId }?.authState
+        val authState = recordsSnapshot[pluginId]?.authState
             ?: authCoordinator.loadPersistedAuthState(pluginId)
         return pluginId to PluginSnapshotCacheStore.accountScopeKey(authState)
     }
 
     private fun invalidateStreamsForServer(serverId: ServerId) {
-        streamCache.keys.removeIf { it.serverId == serverId }
+        synchronized(streamCacheLock) {
+            streamCache.keys.removeIf { it.serverId == serverId }
+        }
     }
 
     private fun cancelFlightsForServer(serverId: ServerId) {
@@ -1663,6 +1775,7 @@ class DefaultPluginManager(
     }
 
     private fun rebuildPublishedStateLocked() {
+        recordsSnapshot = recordsById.toImmutableMap()
         val list = recordsById.values.toList()
         _installedPlugins.value = list.toImmutableList()
 
@@ -1691,9 +1804,10 @@ class DefaultPluginManager(
     private fun resolveAttachedEnhancer(
         primaryPluginId: String,
     ): ResolvedEnhancerContext? {
-        val primary = recordsById[primaryPluginId] ?: return null
+        val snapshot = recordsSnapshot
+        val primary = snapshot[primaryPluginId] ?: return null
         val enhancerId = primary.attachedEnhancerId ?: return null
-        val enhancer = recordsById[enhancerId] ?: return null
+        val enhancer = snapshot[enhancerId] ?: return null
         if (!enhancer.enabled || !enhancer.isLxEnhancer) return null
         val info = enhancer.lxEnhancerInfo ?: return null
         val bundle = codeBundleById[enhancerId]
@@ -1998,13 +2112,13 @@ class DefaultPluginManager(
                         )
                     }.getOrNull()
                     if (enhanced != null) {
-                        val enhancerRules = recordsById[enhancerInfo.pluginId]?.requestHeaders.orEmpty()
-                        val combinedRules = if (enhancerRules.isNotEmpty()) {
-                            pluginSnapshot.requestHeaders + enhancerRules
-                        } else {
-                            pluginSnapshot.requestHeaders
-                        }
-                        return mergeStreamRequestHeaders(enhanced, combinedRules)
+                        val enhancerRules = recordsSnapshot[enhancerInfo.pluginId]?.requestHeaders.orEmpty()
+                        return mergeEnhancedStreamRequestHeaders(
+                            stream = enhanced,
+                            primaryRules = pluginSnapshot.requestHeaders,
+                            enhancerPluginId = enhancerInfo.pluginId,
+                            enhancerRules = enhancerRules,
+                        )
                     }
                 }
             }
@@ -2017,7 +2131,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     song = song,
                     qualityTier = qualityTier,
-                    cachePolicyDefault = StreamCachePolicy.NO_STORE,
+                    cachePolicyDefault = pluginSnapshot.defaultUrlCachePolicy,
                     audioByteCachePolicyDefault = primaryBytePolicy,
                     codeBundle = codeBundle,
                 )
@@ -2040,6 +2154,47 @@ class DefaultPluginManager(
             if (declarative.isEmpty()) return stream
             val merged = PluginRequestHeadersMatcher.mergeHeaders(
                 defaults = declarative,
+                overrides = stream.headers,
+            )
+            return stream.copy(headers = merged)
+        }
+
+        private fun mergeEnhancedStreamRequestHeaders(
+            stream: ResolvedStreamMedia,
+            primaryRules: List<PluginRequestHeaderRule>,
+            enhancerPluginId: String,
+            enhancerRules: List<PluginRequestHeaderRule>,
+        ): ResolvedStreamMedia {
+            if (primaryRules.isEmpty() && enhancerRules.isEmpty()) return stream
+            val primaryDeclarative = if (primaryRules.isNotEmpty()) {
+                PluginRequestHeadersMatcher.resolveHeaders(
+                    url = stream.uri,
+                    kind = PluginRequestHeaderKind.AUDIO,
+                    rules = primaryRules,
+                    userVariables = vars(),
+                    storageLookup = { key -> encryptedStorage?.getString(pluginSnapshot.pluginId, key) },
+                )
+            } else {
+                emptyMap()
+            }
+            val enhancerDeclarative = if (enhancerRules.isNotEmpty()) {
+                PluginRequestHeadersMatcher.resolveHeaders(
+                    url = stream.uri,
+                    kind = PluginRequestHeaderKind.AUDIO,
+                    rules = enhancerRules,
+                    userVariables = authCoordinator.getUserVariables(enhancerPluginId),
+                    storageLookup = { key -> encryptedStorage?.getString(enhancerPluginId, key) },
+                )
+            } else {
+                emptyMap()
+            }
+            val combinedDeclarative = PluginRequestHeadersMatcher.mergeHeaders(
+                defaults = primaryDeclarative,
+                overrides = enhancerDeclarative,
+            )
+            if (combinedDeclarative.isEmpty()) return stream
+            val merged = PluginRequestHeadersMatcher.mergeHeaders(
+                defaults = combinedDeclarative,
                 overrides = stream.headers,
             )
             return stream.copy(headers = merged)
@@ -2524,7 +2679,7 @@ class DefaultPluginManager(
         }
 
         override suspend fun getAvailableQualities(song: Song): Result<ImmutableList<AudioQualityTier>> = runCatching {
-            musicFreeAdapter.getAvailableQualities(
+            val primaryTiers = musicFreeAdapter.getAvailableQualities(
                 pluginId = pluginSnapshot.pluginId,
                 scriptCode = scriptCode,
                 userVariables = vars(),
@@ -2532,6 +2687,17 @@ class DefaultPluginManager(
                 supportsQualityCatalog = capabilities.supportsQualityCatalog,
                 codeBundle = codeBundle,
             )
+            if (song.isPodcastEpisode) {
+                return@runCatching primaryTiers
+            }
+            val enhancer = resolveAttachedEnhancer(pluginSnapshot.pluginId)
+                ?: return@runCatching primaryTiers
+            val enhancerTiers = resolveEnhancerQualitiesForSong(enhancer.info, song)
+            if (enhancerTiers.isEmpty()) {
+                return@runCatching primaryTiers
+            }
+            val merged = (primaryTiers + enhancerTiers).toSet()
+            AudioQualityTier.CEILING_ORDER.filter { it in merged }.toImmutableList()
         }
 
         override fun cancelInFlightWork() {
@@ -2539,12 +2705,44 @@ class DefaultPluginManager(
         }
     }
 
+    private fun resolveEnhancerQualitiesForSong(
+        enhancerInfo: PluginLxEnhancerInfo,
+        song: Song,
+    ): List<AudioQualityTier> {
+        if (enhancerInfo.supportedQualitiesBySource.isEmpty()) return emptyList()
+        val payloadObj = song.sourcePayloadJson
+            ?.takeIf { it.isNotBlank() }
+            ?.let { raw -> runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull() }
+        val explicitHint = ((payloadObj?.get("lxSource") as? JsonPrimitive)?.contentOrNull
+            ?: (payloadObj?.get("source") as? JsonPrimitive)?.contentOrNull)
+            ?.trim()
+            ?.lowercase(Locale.ROOT)
+        val supported = enhancerInfo.supportedSourceKeys
+        val sourceKey = if (!explicitHint.isNullOrEmpty() && (supported.isEmpty() || explicitHint in supported)) {
+            explicitHint
+        } else {
+            supported.firstOrNull { it != "local" } ?: supported.firstOrNull() ?: "local"
+        }
+        return enhancerInfo.supportedQualitiesBySource[sourceKey].orEmpty()
+    }
+
     private companion object {
         const val LEGACY_REGISTRY_VERSION = 1
         const val CURRENT_REGISTRY_VERSION = 5
+        const val MAX_REMOTE_SINGLE_JS_BYTES: Int = 2 * 1024 * 1024
+        const val MAX_STREAM_URL_CACHE_ENTRIES: Int = 256
         const val UPDATE_CHECK_INTERVAL_MS: Long = 24L * 60L * 60L * 1_000L
         const val REGISTRY_RELATIVE_PATH = "registry.json"
         const val PACKAGE_INDEX_FILE_NAME = "package_index.json"
+        private val TOP_LEVEL_JS_CACHE_CONTROL_REGEX =
+            Regex("""(?:^|[,{\s])cacheControl\s*:\s*["']([^"']+)["']""")
+
+        fun inferTopLevelJsUrlCachePolicy(sourceCode: String): StreamCachePolicy {
+            val raw = TOP_LEVEL_JS_CACHE_CONTROL_REGEX.find(sourceCode)
+                ?.groupValues
+                ?.getOrNull(1)
+            return StreamCachePolicy.fromWireKey(raw) ?: StreamCachePolicy.NO_STORE
+        }
 
         fun scriptRelativePath(pluginId: String): String = "scripts/$pluginId.js"
         fun packageDirRelativePath(pluginId: String): String = "packages/$pluginId"
@@ -2640,6 +2838,7 @@ private fun InstalledPlugin.toDto(
     ),
     requestPolicy = requestPolicy.normalized(),
     defaultAudioByteCachePolicy = defaultAudioByteCachePolicy.name,
+    defaultUrlCachePolicy = defaultUrlCachePolicy.name,
     networkPolicy = networkPolicy.normalized(),
     requestHeaders = requestHeaders,
     minHostVersion = minHostVersion,
@@ -2797,6 +2996,8 @@ private fun PersistedPluginRecordDto.toDomain(
         requestPolicy = normalizedPolicy,
         defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(defaultAudioByteCachePolicy)
             ?: StreamCachePolicy.ALLOW,
+        defaultUrlCachePolicy = StreamCachePolicy.fromWireKey(defaultUrlCachePolicy)
+            ?: StreamCachePolicy.NO_STORE,
         networkPolicy = networkPolicy.normalized(),
         requestHeaders = requestHeaders,
         minHostVersion = minHostVersion,

@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.lyrics.parser.LyricsParserRegistry
 import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import java.io.IOException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -46,7 +47,7 @@ class AmllTtmlDbLyricsProvider(
         song: Song,
         options: LyricsFetchOptions,
     ): LyricsTrack? {
-        if (!options.enableAmllTtmlDb) return null
+        if (!options.enableAmllTtmlDb || song.isPodcastEpisode) return null
 
         val matchedFile = findMatchingTtmlFilename(song) ?: return null
         if (matchedFile.contains('/') || matchedFile.contains('\\') || matchedFile == "." || matchedFile == "..") {

@@ -37,6 +37,7 @@ value class ServerId(val value: String) {
         fun forPlugin(pluginId: String): ServerId {
             val trimmed = pluginId.trim()
             require(trimmed.isNotEmpty()) { "Plugin id must not be blank" }
+            require(':' !in trimmed) { "Plugin id must not contain ':'" }
             return ServerId("$PLUGIN_PREFIX$trimmed")
         }
     }

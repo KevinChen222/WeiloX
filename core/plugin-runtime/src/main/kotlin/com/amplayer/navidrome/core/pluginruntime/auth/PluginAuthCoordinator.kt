@@ -271,6 +271,7 @@ class PluginAuthCoordinator(
     ): PluginAuthState {
         val now = clockMs()
         val vars = userVariablesStore.getVariables(pluginId)
+        val previous = loadPersistedAuthState(pluginId)
         val state = if (authSpec.supportsAuthStatus) {
             val raw = runCatching {
                 adapter.callMethod(
@@ -291,14 +292,32 @@ class PluginAuthCoordinator(
                     updatedAtMs = now,
                 )
             } else {
-                inferAuthStateFromLocalCredentials(pluginId, authSpec, vars, now)
+                preserveAccountOnOfflineInference(
+                    inferred = inferAuthStateFromLocalCredentials(pluginId, authSpec, vars, now),
+                    previous = previous,
+                )
             }
         } else {
-            inferAuthStateFromLocalCredentials(pluginId, authSpec, vars, now)
+            preserveAccountOnOfflineInference(
+                inferred = inferAuthStateFromLocalCredentials(pluginId, authSpec, vars, now),
+                previous = previous,
+            )
         }
 
         persistAuthState(pluginId, state)
         return state
+    }
+
+    private fun preserveAccountOnOfflineInference(
+        inferred: PluginAuthState,
+        previous: PluginAuthState,
+    ): PluginAuthState = if (inferred.loggedIn && previous.loggedIn && previous.account != null) {
+        inferred.copy(
+            account = previous.account,
+            message = previous.message,
+        )
+    } else {
+        inferred
     }
 
     suspend fun logoutPlugin(

@@ -121,11 +121,12 @@ class RoomOfflineDownloadStore : OfflineDownloadStore {
 
     override suspend fun ensureSongStub(song: Song) {
         val dao = songDao ?: return
+        val sanitizedSong = com.amplayer.navidrome.core.model.PluginPayloadSanitizer.sanitizePluginSongStub(song)
         dao.insertMissingSongsWithRefs(
-            serverId = song.serverId.value,
-            songs = listOf(song.toEntity()),
-            artistRefs = song.toArtistCrossRefs(),
-            genreRefs = song.toGenreCrossRefs(),
+            serverId = sanitizedSong.serverId.value,
+            songs = listOf(sanitizedSong.toEntity()),
+            artistRefs = sanitizedSong.toArtistCrossRefs(),
+            genreRefs = sanitizedSong.toGenreCrossRefs(),
         )
     }
 

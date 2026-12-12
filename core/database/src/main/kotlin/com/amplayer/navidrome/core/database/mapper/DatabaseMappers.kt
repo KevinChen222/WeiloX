@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.PluginPayloadSanitizer
 import com.amplayer.navidrome.core.model.ReplayGainInfo
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -210,7 +211,11 @@ fun Song.toEntity(createdAtEpochMs: Long? = this.createdAtEpochMs): SongEntity =
     cuePregapFrames75 = cuePregapFrames75,
     bpm = bpm,
     playedAtEpochMs = playedAtEpochMs,
-    sourcePayloadJson = sourcePayloadJson,
+    sourcePayloadJson = if (serverId.isPluginId) {
+        PluginPayloadSanitizer.sanitize(sourcePayloadJson)
+    } else {
+        sourcePayloadJson
+    },
 )
 
 fun Song.toArtistCrossRefs(): List<SongArtistCrossRef> {

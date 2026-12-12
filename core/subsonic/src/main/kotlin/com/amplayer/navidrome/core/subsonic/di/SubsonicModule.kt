@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.preferencesDataStoreFile
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.subsonic.AndroidKeystoreCredentialCipher
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
@@ -49,6 +50,9 @@ internal annotation class ServerPreferencesDataStore
 internal abstract class SubsonicOptionalBindingsModule {
     @BindsOptionalOf
     abstract fun bindOptionalArtworkUrlResolver(): ArtworkUrlResolver
+
+    @BindsOptionalOf
+    abstract fun bindOptionalPluginOutboundUrlGuard(): PluginOutboundUrlGuard
 }
 
 @Module
@@ -105,8 +109,10 @@ internal object SubsonicModule {
     @Suppress("DEPRECATION") // The int-flags overload also supports API 29–32.
     fun providePluginOkHttpClient(
         @ApplicationContext context: Context,
+        outboundUrlGuard: Optional<PluginOutboundUrlGuard>,
     ): OkHttpClient = PluginOkHttpClientFactory.create(
         appVersionName = context.packageManager.getPackageInfo(context.packageName, 0).versionName.orEmpty(),
+        outboundUrlGuard = outboundUrlGuard.orElse(PluginOutboundUrlGuard.DEFAULT),
     )
 
     @Provides
