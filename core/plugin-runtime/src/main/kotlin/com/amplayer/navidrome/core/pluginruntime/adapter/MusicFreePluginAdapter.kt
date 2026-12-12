@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.pluginruntime.GeneratedPluginHostBuildInfo
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
 import com.amplayer.navidrome.core.pluginruntime.pkg.ManifestCustomSearchTab
@@ -194,6 +195,7 @@ class MusicFreePluginAdapter(
             if (enforceMinHostVersion) {
                 assertHostVersionCompatible(minHostVersion, activeLanguage)
             }
+            val requestPolicy = parseRequestPolicy(inited?.get("requestPolicy") as? JsonObject)
             val networkPolicy = parseNetworkPolicy(inited?.get("networkPolicy") as? JsonObject)
             val validatedRequestHeaders = PluginRequestHeadersMatcher.validateRules(
                 rawRules = parseRawRequestHeaders(inited?.get("requestHeaders") as? JsonArray),
@@ -258,6 +260,7 @@ class MusicFreePluginAdapter(
                     sha256Digest = sha256,
                     warnings = warnings,
                     replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
+                    requestPolicy = requestPolicy,
                     defaultAudioByteCachePolicy = lxDefaultByteCachePolicy,
                     networkPolicy = networkPolicy,
                     requestHeaders = validatedRequestHeaders.rules,
@@ -484,6 +487,8 @@ class MusicFreePluginAdapter(
             if (enforceMinHostVersion) {
                 assertHostVersionCompatible(minHostVersion, activeLanguage)
             }
+            val requestPolicy = manifest.requestPolicy?.toDomain()
+                ?: parseRequestPolicy(inited?.get("requestPolicy") as? JsonObject)
             val networkPolicy = manifest.networkPolicy?.toDomain()
                 ?: parseNetworkPolicy(inited?.get("networkPolicy") as? JsonObject)
             val rawHeaderRules = manifest.requestHeaders?.map { it.toDomain() }
@@ -492,6 +497,13 @@ class MusicFreePluginAdapter(
                 rawRules = rawHeaderRules,
                 declaredDomains = extractedDomains,
                 networkPolicy = networkPolicy,
+            )
+            val lxUserVariables = manifest.userVariables
+                ?.mapNotNull { it.toDomain(tr) }
+                ?.toImmutableList()
+                ?: persistentListOf()
+            val lxAuthSpec = PluginAuthSpec(
+                userVariables = lxUserVariables,
             )
             val sourcesObj = inited?.get("sources") as? JsonObject
             val sourceKeys = LinkedHashSet<String>()
@@ -545,13 +557,16 @@ class MusicFreePluginAdapter(
                         supportsHomeFeed = false,
                         supportsDownload = false,
                         supportsPreload = false,
+                        supportsUserAuth = lxAuthSpec.hasAnyAuthMethod,
                     ),
                     declaredDomains = extractedDomains.toImmutableList(),
+                    authSpec = lxAuthSpec,
                     lxEnhancerInfo = lxInfo,
                     sourceCode = entryCode,
                     sha256Digest = sha256,
                     warnings = warnings,
                     replacesExistingPluginId = pluginId.takeIf { it in existingPluginIds },
+                    requestPolicy = requestPolicy,
                     defaultAudioByteCachePolicy = lxDefaultByteCachePolicy,
                     networkPolicy = networkPolicy,
                     requestHeaders = validatedRequestHeaders.rules,
@@ -3803,16 +3818,81 @@ class MusicFreePluginAdapter(
         return encodePayloadSafely(JsonObject(merged))
     }
 
-    private fun encodePayloadSafely(raw: JsonObject): String {
+    internal fun encodePayloadSafely(raw: JsonObject): String {
         val direct = json.encodeToString(JsonObject.serializer(), raw)
         if (direct.length <= MAX_SOURCE_PAYLOAD_CHARS) return direct
-        // Strip bulky nested track lists while preserving every scalar and small nested object.
-        val trimmed = JsonObject(
-            raw.filterValues { value ->
-                value !is JsonArray || value.size <= 16
-            },
-        )
-        return json.encodeToString(JsonObject.serializer(), trimmed).take(MAX_SOURCE_PAYLOAD_CHARS)
+
+        // 1. Strip bulky nested track lists (> 16 items) while keeping scalars and small objects.
+        val working = LinkedHashMap<String, JsonElement>(raw.size)
+        for ((key, value) in raw) {
+            if (value !is JsonArray || value.size <= 16) {
+                working[key] = value
+            }
+        }
+        var encoded = json.encodeToString(JsonObject.serializer(), JsonObject(working))
+        if (encoded.length <= MAX_SOURCE_PAYLOAD_CHARS) return encoded
+
+        // 2. Truncate oversized non-essential string fields (e.g. huge HTML Show Notes) in-place
+        // so useful prefixes remain intact as valid JSON strings before dropping fields completely.
+        var truncatedStrings = false
+        for (key in working.keys.toList()) {
+            if (key in PROTECTED_PAYLOAD_KEYS) continue
+            val prim = working[key] as? JsonPrimitive ?: continue
+            if (prim.isString && prim.content.length > TRUNCATED_NON_ESSENTIAL_STRING_CHARS) {
+                working[key] = JsonPrimitive(prim.content.take(TRUNCATED_NON_ESSENTIAL_STRING_CHARS))
+                truncatedStrings = true
+            }
+        }
+        if (truncatedStrings) {
+            encoded = json.encodeToString(JsonObject.serializer(), JsonObject(working))
+            if (encoded.length <= MAX_SOURCE_PAYLOAD_CHARS) return encoded
+        }
+
+        // 3. Iteratively drop non-protected keys from largest to smallest while strictly keeping
+        // valid JSON syntax and all identity/routing/podcast keys.
+        val removableBySizeDesc = working.entries
+            .filter { (key, _) -> key !in PROTECTED_PAYLOAD_KEYS }
+            .map { (key, value) ->
+                val approxChars = json.encodeToString(JsonPrimitive.serializer(), JsonPrimitive(key)).length +
+                    json.encodeToString(JsonElement.serializer(), value).length + 2
+                key to approxChars
+            }
+            .sortedByDescending { it.second }
+
+        var estimatedLength = encoded.length
+        for ((key, approxChars) in removableBySizeDesc) {
+            if (estimatedLength <= MAX_SOURCE_PAYLOAD_CHARS) break
+            working.remove(key)
+            estimatedLength -= approxChars
+        }
+        encoded = json.encodeToString(JsonObject.serializer(), JsonObject(working))
+        if (encoded.length <= MAX_SOURCE_PAYLOAD_CHARS) return encoded
+
+        for ((key, _) in removableBySizeDesc) {
+            if (!working.containsKey(key)) continue
+            working.remove(key)
+            encoded = json.encodeToString(JsonObject.serializer(), JsonObject(working))
+            if (encoded.length <= MAX_SOURCE_PAYLOAD_CHARS) return encoded
+        }
+
+        // 4. Pathological fallback: clamp oversized protected values while keeping valid JSON syntax.
+        for (cap in intArrayOf(2_048, 256)) {
+            for (key in working.keys.toList()) {
+                val value = working[key] ?: continue
+                val prim = value as? JsonPrimitive
+                working[key] = if (prim != null && prim.isString) {
+                    if (prim.content.length > cap) JsonPrimitive(prim.content.take(cap)) else prim
+                } else if (prim != null) {
+                    prim
+                } else {
+                    val str = json.encodeToString(JsonElement.serializer(), value)
+                    if (str.length > cap) JsonPrimitive(str.take(cap)) else value
+                }
+            }
+            encoded = json.encodeToString(JsonObject.serializer(), JsonObject(working))
+            if (encoded.length <= MAX_SOURCE_PAYLOAD_CHARS) return encoded
+        }
+        return "{}"
     }
 
     private fun parseRecommendTag(obj: JsonObject?): PluginRecommendTag? {
@@ -3877,9 +3957,25 @@ class MusicFreePluginAdapter(
     }.getOrNull()
 
     companion object {
-        const val DEFAULT_HOST_VERSION: String = "2.0.36"
+        const val DEFAULT_HOST_VERSION: String = GeneratedPluginHostBuildInfo.HOST_VERSION_NAME
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
         private const val MAX_SOURCE_PAYLOAD_CHARS: Int = 65_536
+        private const val TRUNCATED_NON_ESSENTIAL_STRING_CHARS: Int = 4_096
+        private val PROTECTED_PAYLOAD_KEYS: Set<String> = setOf(
+            "__weiloxMediaType",
+            "mediaType",
+            "episodeId",
+            "podcastId",
+            "podcastTitle",
+            "id",
+            "songmid",
+            "hash",
+            "copyrightId",
+            "mediaKey",
+            "lxSource",
+            "source",
+            "platform",
+        )
         private const val MAX_DECLARED_DOMAINS: Int = 24
         private const val MAX_SEARCH_SUGGESTIONS: Int = 20
         private const val HERO_CARD_LIMIT: Int = 6

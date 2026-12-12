@@ -563,7 +563,10 @@ class PluginRuntimeV2033Test {
 
             // 6. Default host version constant stays aligned with current host version
             assertNotNull(MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
-            assertEquals("2.0.36", MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
+            assertEquals(
+                com.amplayer.navidrome.core.pluginruntime.GeneratedPluginHostBuildInfo.HOST_VERSION_NAME,
+                MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+            )
         }
 
     private fun createDispatcher(): Dispatcher = object : Dispatcher() {

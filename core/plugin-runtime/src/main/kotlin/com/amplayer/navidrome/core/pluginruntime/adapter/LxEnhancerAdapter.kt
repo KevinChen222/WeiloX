@@ -57,6 +57,7 @@ class LxEnhancerAdapter(
         qualityTier: AudioQualityTier,
         defaultAudioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
         codeBundle: PluginCodeBundle? = null,
+        userVariables: Map<String, String> = emptyMap(),
     ): ResolvedStreamMedia? {
         val payloadObj = parsePayload(song.sourcePayloadJson)
         val sourceKey = resolveTargetSourceKey(enhancerInfo, payloadObj) ?: return null
@@ -64,6 +65,7 @@ class LxEnhancerAdapter(
         val effectiveTier = selectEffectiveTier(qualityTier, supportedTiers)
         val effectiveScriptCode = codeBundle?.entryCode ?: scriptCode
         val header = parseHeader(effectiveScriptCode)
+        val userVariablesJson = if (userVariables.isEmpty()) "{}" else json.encodeToString(userVariables)
 
         val infoJson = buildJsonObject {
             put("type", JsonPrimitive(effectiveTier.lxMusicKey))
@@ -75,6 +77,7 @@ class LxEnhancerAdapter(
                 pluginId = enhancerInfo.pluginId,
                 mode = PluginEvalMode.CALL_LX_REQUEST,
                 scriptCode = effectiveScriptCode,
+                userVariablesJson = userVariablesJson,
                 storageJson = encryptedStorage?.getSnapshotJson(enhancerInfo.pluginId) ?: "{}",
                 language = languageProvider(),
                 lxSourceKey = sourceKey,
@@ -159,11 +162,13 @@ class LxEnhancerAdapter(
         scriptCode: String,
         song: Song,
         codeBundle: PluginCodeBundle? = null,
+        userVariables: Map<String, String> = emptyMap(),
     ): PluginRawLyrics? {
         val payloadObj = parsePayload(song.sourcePayloadJson)
         val sourceKey = resolveTargetSourceKey(enhancerInfo, payloadObj) ?: return null
         val effectiveScriptCode = codeBundle?.entryCode ?: scriptCode
         val header = parseHeader(effectiveScriptCode)
+        val userVariablesJson = if (userVariables.isEmpty()) "{}" else json.encodeToString(userVariables)
         val infoJson = buildJsonObject {
             put("musicInfo", buildLxMusicInfo(song, payloadObj, sourceKey))
         }
@@ -172,6 +177,7 @@ class LxEnhancerAdapter(
                 pluginId = enhancerInfo.pluginId,
                 mode = PluginEvalMode.CALL_LX_REQUEST,
                 scriptCode = effectiveScriptCode,
+                userVariablesJson = userVariablesJson,
                 storageJson = encryptedStorage?.getSnapshotJson(enhancerInfo.pluginId) ?: "{}",
                 language = languageProvider(),
                 lxSourceKey = sourceKey,
@@ -245,8 +251,12 @@ class LxEnhancerAdapter(
         val explicitHint = (payload?.str("lxSource") ?: payload?.str("source"))
             ?.trim()
             ?.lowercase(Locale.ROOT)
-        if (!explicitHint.isNullOrEmpty() && (supported.isEmpty() || explicitHint in supported)) {
-            return explicitHint
+        if (!explicitHint.isNullOrEmpty()) {
+            return if (supported.isEmpty() || explicitHint in supported) {
+                explicitHint
+            } else {
+                null
+            }
         }
         return supported.firstOrNull { it != "local" } ?: supported.firstOrNull() ?: "local"
     }

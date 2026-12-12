@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.verifier
 
+import com.amplayer.navidrome.core.pluginruntime.GeneratedPluginHostBuildInfo
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
@@ -113,25 +114,27 @@ data class PluginVerificationReport(
  */
 object PluginScriptVerifier {
 
+    const val DEFAULT_HOST_VERSION: String = GeneratedPluginHostBuildInfo.HOST_VERSION_NAME
     private const val LARGE_SCRIPT_WARNING_BYTES = 2 * 1024 * 1024
 
     fun verifyFile(
         file: File,
-        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        hostVersion: String = DEFAULT_HOST_VERSION,
         language: String = "en",
     ): PluginVerificationReport {
+        val effectiveHostVersion = hostVersion.trim().ifEmpty { DEFAULT_HOST_VERSION }
         if (!file.exists()) {
             return PluginVerificationReport(
                 passed = false,
                 filePath = file.absolutePath,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 errors = listOf("Plugin file or directory does not exist: ${file.absolutePath}"),
             )
         }
         if (file.isDirectory) {
             return verifyDirectory(
                 dir = file,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 language = language,
             )
         }
@@ -139,7 +142,7 @@ object PluginScriptVerifier {
             return PluginVerificationReport(
                 passed = false,
                 filePath = file.absolutePath,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 errors = listOf("Failed to read plugin file: ${err.message ?: err::class.java.simpleName}"),
             )
         }
@@ -150,14 +153,14 @@ object PluginScriptVerifier {
         ) {
             return verifyPackageBytes(
                 rawZipBytes = rawBytes,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 language = language,
                 filePath = file.absolutePath,
             )
         }
         return verifySource(
             sourceCode = rawBytes.toString(Charsets.UTF_8),
-            hostVersion = hostVersion,
+            hostVersion = effectiveHostVersion,
             language = language,
             filePath = file.absolutePath,
         )
@@ -165,20 +168,21 @@ object PluginScriptVerifier {
 
     fun verifyDirectory(
         dir: File,
-        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        hostVersion: String = DEFAULT_HOST_VERSION,
         language: String = "en",
     ): PluginVerificationReport {
+        val effectiveHostVersion = hostVersion.trim().ifEmpty { DEFAULT_HOST_VERSION }
         val extracted = runCatching { PluginZipExtractor.extractFromDirectory(dir) }.getOrElse { err ->
             return PluginVerificationReport(
                 passed = false,
                 filePath = dir.absolutePath,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 errors = listOf("Package validation failed: ${err.message ?: err::class.java.simpleName}"),
             )
         }
         return verifyExtractedPackage(
             extracted = extracted,
-            hostVersion = hostVersion,
+            hostVersion = effectiveHostVersion,
             language = language,
             filePath = dir.absolutePath,
         )
@@ -186,21 +190,22 @@ object PluginScriptVerifier {
 
     fun verifyPackageBytes(
         rawZipBytes: ByteArray,
-        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        hostVersion: String = DEFAULT_HOST_VERSION,
         language: String = "en",
         filePath: String? = null,
     ): PluginVerificationReport {
+        val effectiveHostVersion = hostVersion.trim().ifEmpty { DEFAULT_HOST_VERSION }
         val extracted = runCatching { PluginZipExtractor.extractFromZipBytes(rawZipBytes) }.getOrElse { err ->
             return PluginVerificationReport(
                 passed = false,
                 filePath = filePath,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 errors = listOf("Package extraction failed: ${err.message ?: err::class.java.simpleName}"),
             )
         }
         return verifyExtractedPackage(
             extracted = extracted,
-            hostVersion = hostVersion,
+            hostVersion = effectiveHostVersion,
             language = language,
             filePath = filePath,
         )
@@ -208,10 +213,11 @@ object PluginScriptVerifier {
 
     internal fun verifyExtractedPackage(
         extracted: ExtractedPluginPackage,
-        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        hostVersion: String = DEFAULT_HOST_VERSION,
         language: String = "en",
         filePath: String? = null,
     ): PluginVerificationReport {
+        val effectiveHostVersion = hostVersion.trim().ifEmpty { DEFAULT_HOST_VERSION }
         val extraWarnings = ArrayList<String>()
         if (extracted.rawZipBytes.size > PluginZipExtractor.MAX_BACKUP_ZIP_BYTES) {
             extraWarnings.add(
@@ -223,7 +229,7 @@ object PluginScriptVerifier {
         val engine = InProcessQuickJsEngine(offlineProxy)
         val adapter = MusicFreePluginAdapter(
             jsEngine = engine,
-            hostVersionProvider = { hostVersion },
+            hostVersionProvider = { effectiveHostVersion },
             languageProvider = { language },
         )
 
@@ -239,7 +245,7 @@ object PluginScriptVerifier {
             return PluginVerificationReport(
                 passed = false,
                 filePath = filePath,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 errors = listOf("Sandbox inspection failed: ${t.message ?: t::class.java.simpleName}"),
             )
         } finally {
@@ -248,7 +254,7 @@ object PluginScriptVerifier {
 
         return evaluatePreviewReport(
             preview = audit.preview,
-            hostVersion = hostVersion,
+            hostVersion = effectiveHostVersion,
             filePath = filePath,
             attemptedUrls = offlineProxy.attemptedUrls,
             initialWarnings = extraWarnings,
@@ -258,17 +264,18 @@ object PluginScriptVerifier {
 
     fun verifySource(
         sourceCode: String,
-        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        hostVersion: String = DEFAULT_HOST_VERSION,
         language: String = "en",
         filePath: String? = null,
     ): PluginVerificationReport {
+        val effectiveHostVersion = hostVersion.trim().ifEmpty { DEFAULT_HOST_VERSION }
         val extraWarnings = ArrayList<String>()
 
         if (sourceCode.isBlank()) {
             return PluginVerificationReport(
                 passed = false,
                 filePath = filePath,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 errors = listOf("Plugin script source code is empty"),
             )
         }
@@ -281,7 +288,7 @@ object PluginScriptVerifier {
         val engine = InProcessQuickJsEngine(offlineProxy)
         val adapter = MusicFreePluginAdapter(
             jsEngine = engine,
-            hostVersionProvider = { hostVersion },
+            hostVersionProvider = { effectiveHostVersion },
             languageProvider = { language },
         )
 
@@ -297,7 +304,7 @@ object PluginScriptVerifier {
             return PluginVerificationReport(
                 passed = false,
                 filePath = filePath,
-                hostVersion = hostVersion,
+                hostVersion = effectiveHostVersion,
                 errors = listOf("Sandbox inspection failed: ${t.message ?: t::class.java.simpleName}"),
             )
         } finally {
@@ -306,7 +313,7 @@ object PluginScriptVerifier {
 
         return evaluatePreviewReport(
             preview = audit.preview,
-            hostVersion = hostVersion,
+            hostVersion = effectiveHostVersion,
             filePath = filePath,
             attemptedUrls = offlineProxy.attemptedUrls,
             initialWarnings = extraWarnings,
@@ -321,13 +328,14 @@ object PluginScriptVerifier {
     fun packDirectoryToZip(
         pluginDir: File,
         outputZip: File,
-        hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
+        hostVersion: String = DEFAULT_HOST_VERSION,
         language: String = "en",
     ): Pair<PluginVerificationReport, ExtractedPluginPackage> {
+        val effectiveHostVersion = hostVersion.trim().ifEmpty { DEFAULT_HOST_VERSION }
         val extracted = PluginZipExtractor.extractFromDirectory(pluginDir)
         val report = verifyExtractedPackage(
             extracted = extracted,
-            hostVersion = hostVersion,
+            hostVersion = effectiveHostVersion,
             language = language,
             filePath = pluginDir.absolutePath,
         )
@@ -468,13 +476,13 @@ object PluginScriptVerifierCli {
             exitProcess(2)
         }
         var pluginPath: String? = null
-        var hostVersion = MusicFreePluginAdapter.DEFAULT_HOST_VERSION
+        var hostVersion = PluginScriptVerifier.DEFAULT_HOST_VERSION
         var language = "en"
         var i = 0
         while (i < args.size) {
             when (args[i]) {
                 "--host-version" -> {
-                    hostVersion = args.getOrNull(i + 1) ?: hostVersion
+                    hostVersion = args.getOrNull(i + 1)?.trim()?.takeIf { it.isNotEmpty() } ?: hostVersion
                     i += 2
                 }
                 "--lang" -> {
@@ -517,13 +525,13 @@ object PluginZipPackerCli {
             exitProcess(2)
         }
         val positional = ArrayList<String>(2)
-        var hostVersion = MusicFreePluginAdapter.DEFAULT_HOST_VERSION
+        var hostVersion = PluginScriptVerifier.DEFAULT_HOST_VERSION
         var language = "en"
         var i = 0
         while (i < args.size) {
             when (args[i]) {
                 "--host-version" -> {
-                    hostVersion = args.getOrNull(i + 1) ?: hostVersion
+                    hostVersion = args.getOrNull(i + 1)?.trim()?.takeIf { it.isNotEmpty() } ?: hostVersion
                     i += 2
                 }
                 "--lang" -> {

@@ -1,8 +1,18 @@
 import java.io.File
 import java.util.Locale
+import org.gradle.api.DefaultTask
 import org.gradle.api.GradleException
+import org.gradle.api.file.DirectoryProperty
+import org.gradle.api.file.RegularFileProperty
+import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.JavaExec
+import org.gradle.api.tasks.OutputDirectory
+import org.gradle.api.tasks.PathSensitive
+import org.gradle.api.tasks.PathSensitivity
+import org.gradle.api.tasks.TaskAction
 import org.gradle.api.tasks.testing.Test
+import org.jetbrains.kotlin.gradle.dsl.KotlinAndroidProjectExtension
 
 plugins {
     id("amplayer.android.library")
@@ -33,6 +43,68 @@ val hostNativeEntryPath = when {
 }
 val hostNativeLibFileName = hostNativeEntryPath.substringAfterLast('/')
 val extractedQuickJsNativeDir = layout.buildDirectory.dir("quickjs-host-native")
+val appBuildGradleKtsFile: File = rootProject.file("app/build.gradle.kts")
+val versionNameRegex = Regex("""\bversionName\s*=\s*"([^"]+)"""")
+
+fun extractHostVersionFromAppGradle(appGradleFile: File): String {
+    if (!appGradleFile.isFile) {
+        throw GradleException("Cannot locate app/build.gradle.kts to single-source plugin host version")
+    }
+    val content = appGradleFile.readText(Charsets.UTF_8)
+    return versionNameRegex.find(content)
+        ?.groupValues
+        ?.getOrNull(1)
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+        ?: throw GradleException("Unable to extract versionName from app/build.gradle.kts")
+}
+
+@CacheableTask
+abstract class GeneratePluginHostVersionTask : DefaultTask() {
+    @get:InputFile
+    @get:PathSensitive(PathSensitivity.NONE)
+    abstract val appBuildGradleFile: RegularFileProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun generate() {
+        val appFile = appBuildGradleFile.get().asFile
+        val content = appFile.readText(Charsets.UTF_8)
+        val version = Regex("""\bversionName\s*=\s*"([^"]+)"""")
+            .find(content)
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: throw GradleException("Unable to extract versionName from ${appFile.name}")
+        val escaped = version.replace("\\", "\\\\").replace("\"", "\\\"")
+        val pkgDir = File(outputDir.get().asFile, "com/amplayer/navidrome/core/pluginruntime")
+        pkgDir.mkdirs()
+        File(pkgDir, "GeneratedPluginHostBuildInfo.kt").writeText(
+            """
+            package com.amplayer.navidrome.core.pluginruntime
+
+            internal object GeneratedPluginHostBuildInfo {
+                const val HOST_VERSION_NAME: String = "$escaped"
+            }
+            """.trimIndent() + "\n",
+            Charsets.UTF_8,
+        )
+    }
+}
+
+val generatePluginHostVersion by tasks.registering(GeneratePluginHostVersionTask::class) {
+    appBuildGradleFile.set(appBuildGradleKtsFile)
+    outputDir.set(layout.buildDirectory.dir("generated/source/pluginHostVersion/main/kotlin"))
+}
+
+extensions.configure<KotlinAndroidProjectExtension> {
+    sourceSets.named("main") {
+        kotlin.srcDir(generatePluginHostVersion.flatMap { it.outputDir })
+    }
+}
 
 val extractQuickJsHostNative by tasks.registering(Copy::class) {
     from({
@@ -129,10 +201,13 @@ tasks.register<JavaExec>("verifyPluginScript") {
             throw GradleException("Plugin file or directory not found: ${resolved.absolutePath}")
         }
         val cliArgs = mutableListOf(resolved.absolutePath)
-        project.findProperty("hostVersion")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            cliArgs.add("--host-version")
-            cliArgs.add(it)
-        }
+        val effectiveHostVersion = project.findProperty("hostVersion")
+            ?.toString()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: extractHostVersionFromAppGradle(appBuildGradleKtsFile)
+        cliArgs.add("--host-version")
+        cliArgs.add(effectiveHostVersion)
         project.findProperty("lang")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
             cliArgs.add("--lang")
             cliArgs.add(it)
@@ -180,10 +255,13 @@ tasks.register<JavaExec>("packPluginZip") {
             if (candidate.isAbsolute) candidate else rootProject.file(rawOut)
         }
         val cliArgs = mutableListOf(resolvedDir.absolutePath, resolvedOut.absolutePath)
-        project.findProperty("hostVersion")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            cliArgs.add("--host-version")
-            cliArgs.add(it)
-        }
+        val effectiveHostVersion = project.findProperty("hostVersion")
+            ?.toString()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: extractHostVersionFromAppGradle(appBuildGradleKtsFile)
+        cliArgs.add("--host-version")
+        cliArgs.add(effectiveHostVersion)
         project.findProperty("lang")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
             cliArgs.add("--lang")
             cliArgs.add(it)

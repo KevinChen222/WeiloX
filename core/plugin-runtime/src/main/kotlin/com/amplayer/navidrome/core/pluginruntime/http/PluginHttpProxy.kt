@@ -231,12 +231,24 @@ class OkHttpPluginHttpProxy(
         val effectiveSendCookies = request.sendCookies && !hasExplicitEmptyCookie
         val effectiveSaveResponseCookies = request.saveResponseCookies ?: effectiveSendCookies
 
+        val activeExplicitCookies: LinkedHashMap<String, String>? =
+            if (effectiveSendCookies && hasExplicitNonEmptyCookie) {
+                LinkedHashMap(PluginEncryptedCookieJar.parseCookieHeaderPairs(explicitCookieEntry.value))
+            } else {
+                null
+            }
+
         val effectiveCookieJar: okhttp3.CookieJar = when {
             !effectiveSendCookies && !effectiveSaveResponseCookies -> okhttp3.CookieJar.NO_COOKIES
             !effectiveSendCookies || hasExplicitNonEmptyCookie -> object : okhttp3.CookieJar {
                 override fun saveFromResponse(url: HttpUrl, cookies: List<okhttp3.Cookie>) {
                     if (effectiveSaveResponseCookies) {
                         cookieJar.saveFromResponse(url, cookies)
+                        if (activeExplicitCookies != null) {
+                            for (cookie in cookies) {
+                                activeExplicitCookies.remove(cookie.name)
+                            }
+                        }
                     }
                 }
 
@@ -268,7 +280,13 @@ class OkHttpPluginHttpProxy(
             .callTimeout(effectiveTimeoutMs + 2_000L, TimeUnit.MILLISECONDS)
 
         val initialClient = baseCallBuilder.cookieJar(effectiveCookieJar).build()
-        val crossHostClient = baseCallBuilder.cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+        val crossHostClient by lazy(LazyThreadSafetyMode.NONE) {
+            if (effectiveCookieJar === okhttp3.CookieJar.NO_COOKIES) {
+                initialClient
+            } else {
+                initialClient.newBuilder().cookieJar(okhttp3.CookieJar.NO_COOKIES).build()
+            }
+        }
 
         var currentUrl = parsedUrl
         var currentRequest = buildOkHttpRequest(
@@ -279,7 +297,7 @@ class OkHttpPluginHttpProxy(
             effectiveSendCookies = effectiveSendCookies,
             replaceCookieHeader = replaceCookieHeader,
         )
-        var crossedHost = false
+        var crossedOrigin = false
 
         try {
             var redirectCount = 0
@@ -292,7 +310,7 @@ class OkHttpPluginHttpProxy(
                     )
                 }
 
-                val hopClient = if (crossedHost) crossHostClient else initialClient
+                val hopClient = if (crossedOrigin) crossHostClient else initialClient
                 val response = hopClient.newCall(currentRequest).awaitResponse()
 
                 if (request.followRedirects && isRedirectStatus(response.code)) {
@@ -332,15 +350,32 @@ class OkHttpPluginHttpProxy(
                         }
 
                         val hopCrossedHost = !currentUrl.host.equals(nextUrl.host, ignoreCase = true)
+                        val portChanged = currentUrl.port != nextUrl.port
                         val schemeDowngraded = currentUrl.isHttps && !nextUrl.isHttps
-                        if (hopCrossedHost) {
-                            crossedHost = true
+                        val hopCrossedOrigin = hopCrossedHost || portChanged || schemeDowngraded
+                        if (hopCrossedOrigin) {
+                            crossedOrigin = true
+                        }
+                        val refreshedSameOriginCookieHeader = if (
+                            !crossedOrigin &&
+                            activeExplicitCookies != null &&
+                            !replaceCookieHeader
+                        ) {
+                            buildMergedCookieHeader(
+                                targetUrl = nextUrl,
+                                cookieJar = cookieJar,
+                                explicitOverrides = activeExplicitCookies,
+                            )
+                        } else {
+                            null
                         }
                         currentRequest = buildRedirectRequest(
                             previous = currentRequest,
                             nextUrl = nextUrl,
                             statusCode = redirectCode,
-                            stripSensitiveHeaders = hopCrossedHost || schemeDowngraded,
+                            stripSensitiveHeaders = crossedOrigin,
+                            refreshedCookieHeader = refreshedSameOriginCookieHeader,
+                            refreshCookie = !crossedOrigin && activeExplicitCookies != null && !replaceCookieHeader,
                         )
                         currentUrl = nextUrl
                         redirectCount++
@@ -439,12 +474,20 @@ class OkHttpPluginHttpProxy(
         nextUrl: HttpUrl,
         statusCode: Int,
         stripSensitiveHeaders: Boolean,
+        refreshedCookieHeader: String? = null,
+        refreshCookie: Boolean = false,
     ): Request {
         val builder = previous.newBuilder().url(nextUrl)
         if (stripSensitiveHeaders) {
             builder.removeHeader("Authorization")
             builder.removeHeader("Proxy-Authorization")
             builder.removeHeader("Cookie")
+        } else if (refreshCookie) {
+            if (refreshedCookieHeader.isNullOrBlank()) {
+                builder.removeHeader("Cookie")
+            } else {
+                builder.header("Cookie", refreshedCookieHeader)
+            }
         }
         val prevMethod = previous.method
         val shouldSwitchToGet = when (statusCode) {
@@ -544,16 +587,13 @@ class OkHttpPluginHttpProxy(
                     builder.header("Cookie", explicitCookie.trim())
                 }
             } else {
-                val jarCookies = cookieJar.loadForRequest(parsedUrl)
-                val merged = LinkedHashMap<String, String>()
-                for (c in jarCookies) {
-                    merged[c.name] = c.value
-                }
-                for ((k, v) in PluginEncryptedCookieJar.parseCookieHeaderPairs(explicitCookie)) {
-                    merged[k] = v
-                }
-                if (merged.isNotEmpty()) {
-                    builder.header("Cookie", merged.entries.joinToString("; ") { (k, v) -> "$k=$v" })
+                val mergedHeader = buildMergedCookieHeader(
+                    targetUrl = parsedUrl,
+                    cookieJar = cookieJar,
+                    explicitOverrides = PluginEncryptedCookieJar.parseCookieHeaderPairs(explicitCookie),
+                )
+                if (!mergedHeader.isNullOrEmpty()) {
+                    builder.header("Cookie", mergedHeader)
                 }
             }
         }
@@ -575,6 +615,23 @@ class OkHttpPluginHttpProxy(
 
         builder.method(method, requestBody)
         return builder.build()
+    }
+
+    private fun buildMergedCookieHeader(
+        targetUrl: HttpUrl,
+        cookieJar: PluginEncryptedCookieJar,
+        explicitOverrides: Map<String, String>,
+    ): String? {
+        val jarCookies = cookieJar.loadForRequest(targetUrl)
+        val merged = LinkedHashMap<String, String>()
+        for (c in jarCookies) {
+            merged[c.name] = c.value
+        }
+        for ((k, v) in explicitOverrides) {
+            merged[k] = v
+        }
+        if (merged.isEmpty()) return null
+        return merged.entries.joinToString("; ") { (k, v) -> "$k=$v" }
     }
 
     private fun readBoundedResponseBytes(response: Response): ByteArray {
