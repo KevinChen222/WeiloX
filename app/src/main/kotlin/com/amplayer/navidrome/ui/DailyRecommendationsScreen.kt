@@ -119,6 +119,8 @@ import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorBanner
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import java.time.LocalDate
@@ -221,6 +223,7 @@ internal fun PluginDailyRecommendationsRouteHost(
     onBack: () -> Unit,
     onOpenAlbum: (ServerId, String, String?, AlbumZoomAnchor?) -> Unit,
     onScrollMinimizedChanged: (Boolean) -> Unit,
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
 ) {
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val contextMenu = LocalAmContextMenuState.current
@@ -343,6 +346,16 @@ internal fun PluginDailyRecommendationsRouteHost(
                     verticalRowPadding = 6.dp,
                     itemSpacing = 8.dp,
                     dividerStartIndent = DAILY_TRACK_DIVIDER_START_INDENT,
+                )
+            }
+        } else if (songs.isEmpty() && !pluginLibrary.dailySongsError.isNullOrBlank()) {
+            item(key = "plugin_daily_error") {
+                PluginErrorBanner(
+                    message = pluginLibrary.dailySongsError,
+                    remediation = pluginLibrary.dailySongsRemediation,
+                    onRetry = { libraryBrowseViewModel.refreshPluginDailyRecommendations() },
+                    onOpenPluginAuth = onOpenPluginAuth,
+                    modifier = Modifier.padding(horizontal = 0.dp, vertical = 12.dp),
                 )
             }
         } else if (songs.isEmpty()) {

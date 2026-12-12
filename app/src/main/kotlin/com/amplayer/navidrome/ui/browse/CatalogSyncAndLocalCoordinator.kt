@@ -1,0 +1,534 @@
+package com.amplayer.navidrome.ui.browse
+
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.model.LibraryTechFilter
+import com.amplayer.navidrome.core.model.LocalDirectoryListing
+import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
+import com.amplayer.navidrome.core.model.LocalTechFacets
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.QueueSourceType
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.ui.LibraryCountsState
+import com.amplayer.navidrome.ui.ListenNowLoader
+import com.amplayer.navidrome.ui.ListenNowSectionsState
+import com.amplayer.navidrome.ui.LocalFolderSessionBridge
+import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
+import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Coordinates Subsonic Listen Now / background full-catalog synchronization, catalog index rebuilds,
+ * and Local Folder scanning, file-watcher lifecycle, directory navigation, and audio-spec filtering.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class CatalogSyncAndLocalCoordinator(
+    private val scope: CoroutineScope,
+    private val serverRepository: ServerRepository,
+    private val activeServer: StateFlow<ServerConfig?>,
+    private val playbackState: StateFlow<PlaybackUiState>,
+    private val libraryRepository: LibraryRepository,
+    private val localFolderLibraryManager: LocalFolderSessionBridge,
+    private val sessionCoordinator: ServerSessionCoordinator,
+    private val uiPreferencesRepository: AppUiPreferencesRepository?,
+    private val listenNowLoader: ListenNowLoader,
+    private val refreshSlot: BrowseRefreshSlot,
+    private val listenNowSections: MutableStateFlow<ListenNowSectionsState>,
+    private val isRefreshing: MutableStateFlow<Boolean>,
+    private val libraryCounts: StateFlow<LibraryCountsState>,
+    private val allSongs: StateFlow<ImmutableList<Song>>,
+    private val detailCoordinator: DetailRouteCoordinator,
+    private val quickPlayCoordinator: QuickPlayQueueCoordinator,
+    private val fullCatalogSyncStartupDelayMs: Long,
+) {
+    private data class FullCatalogSyncToggleKey(
+        val id: ServerId,
+        val musicFolderId: String?,
+        val isSubsonic: Boolean,
+        val enabled: Boolean,
+    )
+
+    private var fullSongSyncJob: Job? = null
+    private var fullAlbumSyncJob: Job? = null
+
+    private val _isRefreshingSongs = MutableStateFlow(false)
+    val isRefreshingSongs: StateFlow<Boolean> = _isRefreshingSongs.asStateFlow()
+
+    private val _localScanStatus = MutableStateFlow<String?>(null)
+    val localScanStatus: StateFlow<String?> = _localScanStatus.asStateFlow()
+
+    private val _localFolderLocation = MutableStateFlow(LocalFolderNavLocation())
+    val localFolderLocation: StateFlow<LocalFolderNavLocation> = _localFolderLocation.asStateFlow()
+
+    private val _localDirectorySortMode = MutableStateFlow(LocalDirectorySortOrder.Default)
+    val localDirectorySortMode: StateFlow<LocalDirectorySortOrder> = _localDirectorySortMode.asStateFlow()
+
+    val localDirectoryListing: StateFlow<LocalDirectoryListing> = combine(
+        activeServer.map { server -> server?.takeIf { it.isLocalFolder }?.id }.distinctUntilChanged(),
+        _localFolderLocation,
+    ) { serverId, location ->
+        serverId to location
+    }.flatMapLatest { (serverId, location) ->
+        if (serverId == null) {
+            flowOf(
+                LocalDirectoryListing(
+                    rootId = null,
+                    currentPath = "",
+                    folders = persistentListOf(),
+                    songs = persistentListOf(),
+                ),
+            )
+        } else {
+            combine(
+                libraryRepository.observeLocalDirectoryListing(
+                    serverId = serverId,
+                    rootId = location.rootId,
+                    relativePath = location.relativePath,
+                ),
+                _localDirectorySortMode,
+            ) { listing, sortMode ->
+                listing.copy(
+                    songs = LocalFolderBrowserLogic.sortSongs(listing.songs, sortMode),
+                )
+            }.flowOn(Dispatchers.Default)
+        }
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = LocalDirectoryListing(
+            rootId = null,
+            currentPath = "",
+            folders = persistentListOf(),
+            songs = persistentListOf(),
+        ),
+    )
+
+    private val _localTechFilter = MutableStateFlow(LibraryTechFilter())
+    val localTechFilter: StateFlow<LibraryTechFilter> = _localTechFilter.asStateFlow()
+
+    val availableLocalTechFacets: StateFlow<LocalTechFacets> = activeServer
+        .map { server -> server?.takeIf { it.isLocalFolder }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(LocalTechFacets())
+            else libraryRepository.observeAvailableLocalTechFacets(serverId)
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = LocalTechFacets(),
+        )
+
+    val filteredLocalSongs: StateFlow<ImmutableList<Song>> = combine(
+        activeServer.map { server -> server?.takeIf { it.isLocalFolder }?.id }.distinctUntilChanged(),
+        _localTechFilter,
+    ) { serverId, filter ->
+        serverId to filter
+    }.flatMapLatest { (serverId, filter) ->
+        if (serverId == null || !LocalFolderBrowserLogic.isFilterActive(filter)) {
+            flowOf(persistentListOf())
+        } else {
+            libraryRepository.observeLocalSongsFiltered(serverId, filter)
+        }
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(
+            stopTimeoutMillis = 1_000L,
+            replayExpirationMillis = 0L,
+        ),
+        initialValue = persistentListOf(),
+    )
+
+    fun startObservers() {
+        scope.launch {
+            var previous: FullCatalogSyncToggleKey? = null
+            serverRepository.activeServer
+                .map { server ->
+                    server?.let {
+                        FullCatalogSyncToggleKey(
+                            id = it.id,
+                            musicFolderId = it.musicFolderId,
+                            isSubsonic = it.isSubsonic,
+                            enabled = it.backgroundCatalogSyncEnabled,
+                        ) to it
+                    }
+                }
+                .distinctUntilChangedBy { it?.first }
+                .collect { pair ->
+                    val prev = previous
+                    val next = pair?.first
+                    previous = next
+                    if (prev != null &&
+                        next != null &&
+                        prev.id == next.id &&
+                        prev.musicFolderId == next.musicFolderId &&
+                        next.isSubsonic &&
+                        prev.enabled != next.enabled
+                    ) {
+                        if (next.enabled) {
+                            launchFullCatalogSync(pair.second, sessionCoordinator.currentEpoch())
+                        } else {
+                            cancelFullCatalogSyncJobs()
+                        }
+                    }
+                }
+        }
+    }
+
+    fun applyPersistedSortMode(mode: LocalDirectorySortOrder) {
+        _localDirectorySortMode.value = mode
+    }
+
+    fun clearScanStatus() {
+        _localScanStatus.value = null
+    }
+
+    fun ensureStarredFresh(force: Boolean = false) {
+        val server = activeServer.value ?: return
+        if (!server.isSubsonic) return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+            libraryRepository.reconcileStarred(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                afterQueueDrain = force,
+            )
+        }
+    }
+
+    fun refreshAllSongs(force: Boolean = false) {
+        val server = activeServer.value ?: return
+        if (!server.isSubsonic) return
+        if (!force && (libraryCounts.value.songCount > 0 || allSongs.value.isNotEmpty())) return
+        if (_isRefreshingSongs.value) return
+        val epoch = sessionCoordinator.currentEpoch()
+        if (force) {
+            fullSongSyncJob?.cancel()
+        }
+        scope.launch {
+            if (!force) {
+                val existingCount = libraryRepository.observeSongCount(server.id).firstOrNull() ?: 0
+                if (existingCount > 0 || !sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                    return@launch
+                }
+            }
+            _isRefreshingSongs.value = true
+            try {
+                libraryRepository.refreshAllSongs(
+                    serverId = server.id,
+                    musicFolderId = server.musicFolderId,
+                    maxSongs = Int.MAX_VALUE,
+                    resetProgress = force,
+                )
+            } finally {
+                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                    _isRefreshingSongs.value = false
+                }
+            }
+        }
+    }
+
+    fun launchOnlineHomeRefresh(
+        server: ServerConfig,
+        epoch: Long,
+        force: Boolean = false,
+    ) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        val previous = refreshSlot.activeJob
+        if (previous?.isActive == true) {
+            if (!force) return
+            previous.cancel()
+        }
+        val next = scope.launch(start = CoroutineStart.LAZY) {
+            refreshSlot.homeRefreshLock.withLock {
+                refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = force)
+            }
+        }
+        refreshSlot.activeJob = next
+        next.start()
+    }
+
+    fun launchFullCatalogSync(server: ServerConfig, epoch: Long) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        cancelFullCatalogSyncJobs()
+        val albumJob = scope.launch {
+            if (fullCatalogSyncStartupDelayMs > 0L) {
+                delay(fullCatalogSyncStartupDelayMs)
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+            libraryRepository.refreshAllAlbums(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                maxAlbums = Int.MAX_VALUE,
+            )
+        }
+        fullAlbumSyncJob = albumJob
+        fullSongSyncJob = scope.launch {
+            albumJob.join()
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+            libraryRepository.refreshAllSongs(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                maxSongs = Int.MAX_VALUE,
+            )
+        }
+    }
+
+    fun cancelFullCatalogSyncJobs() {
+        fullSongSyncJob?.cancel()
+        fullSongSyncJob = null
+        fullAlbumSyncJob?.cancel()
+        fullAlbumSyncJob = null
+    }
+
+    fun rebuildActiveServerCatalogIndex() {
+        val server = activeServer.value ?: return
+        if (!server.isSubsonic) return
+        val epoch = sessionCoordinator.currentEpoch()
+        refreshSlot.cancelActive()
+        cancelFullCatalogSyncJobs()
+        detailCoordinator.clearCatalogCachesOnly()
+        listenNowSections.value = ListenNowSectionsState()
+        libraryRepository.invalidateSearch(server.id)
+        refreshSlot.activeJob = scope.launch {
+            isRefreshing.value = true
+            try {
+                libraryRepository.rebuildServerCatalogIndex(server.id)
+                if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+                refreshSlot.homeRefreshLock.withLock {
+                    refreshMetadataAndListenNow(server.id, server.musicFolderId, epoch, force = true)
+                }
+                val current = activeServer.value
+                if (current != null &&
+                    current.id == server.id &&
+                    current.isSubsonic &&
+                    current.backgroundCatalogSyncEnabled &&
+                    sessionCoordinator.isSessionCurrent(epoch, server.id)
+                ) {
+                    launchFullCatalogSync(current, epoch)
+                }
+            } finally {
+                if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                    isRefreshing.value = false
+                }
+            }
+        }
+    }
+
+    fun activateLocalFolderSession(server: ServerConfig, epoch: Long) {
+        refreshSlot.activeJob = scope.launch {
+            loadLocalListenNowSections(server.id, epoch)
+            scanAndLoadLocalFolder(server = server, epoch = epoch, force = false)
+            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                localFolderLibraryManager.startWatching(server) {
+                    if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                        loadLocalListenNowSections(server.id, epoch)
+                    }
+                }
+            }
+        }
+    }
+
+    fun launchForceLocalScan(server: ServerConfig, epoch: Long) {
+        refreshSlot.cancelActive()
+        refreshSlot.activeJob = scope.launch {
+            scanAndLoadLocalFolder(server = server, epoch = epoch, force = true)
+        }
+    }
+
+    suspend fun scanAndLoadLocalFolder(
+        server: ServerConfig,
+        epoch: Long,
+        force: Boolean,
+    ) {
+        if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
+        isRefreshing.value = true
+        _localScanStatus.value = "正在扫描本地曲库…"
+        try {
+            localFolderLibraryManager.scanFolder(server, force = force)
+            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                loadLocalListenNowSections(server.id, epoch)
+            }
+        } finally {
+            if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                isRefreshing.value = false
+                _localScanStatus.value = null
+            }
+        }
+    }
+
+    fun onAppForegrounded() {
+        val server = activeServer.value ?: return
+        if (!server.isLocalFolder) return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val summary = localFolderLibraryManager.scanFolder(server, force = false).getOrNull()
+            if (summary != null && summary.changed && sessionCoordinator.isSessionCurrent(epoch, server.id)) {
+                loadLocalListenNowSections(server.id, epoch)
+            }
+        }
+    }
+
+    fun rescanActiveLocalFolder() {
+        val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
+        rescanLocalFolder(server)
+    }
+
+    fun rescanLocalFolder(server: ServerConfig) {
+        if (!server.isLocalFolder) return
+        if (activeServer.value?.id == server.id) {
+            launchForceLocalScan(server, sessionCoordinator.currentEpoch())
+        } else {
+            scope.launch {
+                localFolderLibraryManager.scanFolder(server, force = true)
+            }
+        }
+    }
+
+    fun selectLocalFolderLocation(location: LocalFolderNavLocation) {
+        _localFolderLocation.value = location
+    }
+
+    fun navigateLocalFolderUp(): Boolean {
+        val parent = LocalFolderBrowserLogic.navigateUp(_localFolderLocation.value) ?: return false
+        _localFolderLocation.value = parent
+        return true
+    }
+
+    fun setLocalDirectorySortMode(mode: LocalDirectorySortOrder) {
+        _localDirectorySortMode.value = mode
+        uiPreferencesRepository?.let { repo ->
+            scope.launch { repo.setLocalDirectorySortOrder(mode) }
+        }
+    }
+
+    fun updateLocalTechFilter(filter: LibraryTechFilter) {
+        _localTechFilter.value = filter
+    }
+
+    fun locateCurrentPlayingInLocalFolders() {
+        val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
+        val currentSong = playbackState.value.currentSong?.takeIf { it.serverId == server.id } ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val found = libraryRepository.findSongDirectoryLocation(server.id, currentSong.id) ?: return@launch
+            if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return@launch
+            _localFolderLocation.value = LocalFolderNavLocation(
+                rootId = found.first,
+                relativePath = found.second,
+            )
+        }
+    }
+
+    fun playLocalDirectory(
+        includeSubdirectories: Boolean,
+        shuffle: Boolean = false,
+    ) {
+        val server = activeServer.value?.takeIf { it.isLocalFolder } ?: return
+        val loc = _localFolderLocation.value
+        val sortMode = _localDirectorySortMode.value
+        if (!includeSubdirectories) {
+            val songs = localDirectoryListing.value.songs
+            if (songs.isNotEmpty()) {
+                quickPlayCoordinator.playSongs(
+                    songs = songs,
+                    startIndex = 0,
+                    sourceContext = QueueSourceContext(
+                        title = loc.relativePath.substringAfterLast('/').ifBlank { server.name },
+                        type = QueueSourceType.PLAYLIST,
+                        sourceId = "local-dir:${loc.rootId.orEmpty()}:${loc.relativePath}",
+                    ),
+                    shuffle = shuffle,
+                )
+            }
+            return
+        }
+        val epoch = sessionCoordinator.currentEpoch()
+        quickPlayCoordinator.playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, server.id) },
+            fetch = {
+                val recursive = libraryRepository.getLocalDirectorySongsRecursive(
+                    serverId = server.id,
+                    rootId = loc.rootId,
+                    relativePath = loc.relativePath,
+                )
+                LocalFolderBrowserLogic.sortSongs(recursive, sortMode)
+            },
+            onCommit = { songs ->
+                if (songs.isNotEmpty()) {
+                    quickPlayCoordinator.commitPlaySongs(
+                        songs = songs,
+                        startIndex = 0,
+                        sourceContext = QueueSourceContext(
+                            title = loc.relativePath.substringAfterLast('/').ifBlank { server.name },
+                            type = QueueSourceType.PLAYLIST,
+                            sourceId = "local-dir-rec:${loc.rootId.orEmpty()}:${loc.relativePath}",
+                        ),
+                        shuffle = shuffle,
+                    )
+                }
+            },
+        )
+    }
+
+    private suspend fun loadLocalListenNowSections(serverId: ServerId, epoch: Long) {
+        listenNowLoader.loadLocalSections(
+            serverId = serverId,
+            epoch = epoch,
+            updateSections = listenNowSections::update,
+        )
+    }
+
+    private suspend fun refreshMetadataAndListenNow(
+        serverId: ServerId,
+        musicFolderId: String?,
+        epoch: Long,
+        force: Boolean = false,
+    ) {
+        listenNowLoader.refreshMetadataAndListenNow(
+            serverId = serverId,
+            musicFolderId = musicFolderId,
+            epoch = epoch,
+            force = force,
+            currentSections = listenNowSections::value,
+            updateSections = listenNowSections::update,
+            onRefreshingChanged = { isRefreshing.value = it },
+        )
+    }
+
+    fun resetSessionState() {
+        cancelFullCatalogSyncJobs()
+        _localScanStatus.value = null
+        _localFolderLocation.value = LocalFolderNavLocation()
+        _localTechFilter.value = LibraryTechFilter()
+    }
+}

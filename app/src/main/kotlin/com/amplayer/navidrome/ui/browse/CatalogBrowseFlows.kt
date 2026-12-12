@@ -1,0 +1,324 @@
+package com.amplayer.navidrome.ui.browse
+
+import androidx.paging.PagingData
+import androidx.paging.cachedIn
+import com.amplayer.navidrome.core.database.LibraryRepository
+import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
+import com.amplayer.navidrome.core.database.isDevicePlaylist
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.LibrarySongSortOrder
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.subsonic.CoverArtworkAlbum
+import com.amplayer.navidrome.core.subsonic.model.AlbumListType
+import com.amplayer.navidrome.core.subsonic.model.StarredItems
+import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
+import com.amplayer.navidrome.ui.ActiveTrackIndicator
+import com.amplayer.navidrome.ui.LibraryCountsState
+import com.amplayer.navidrome.ui.LibraryOverviewState
+import com.amplayer.navidrome.ui.MiniPlayerSnapshot
+import com.amplayer.navidrome.ui.buildLibraryOverviewState
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import com.amplayer.navidrome.ui.resolveMiniPlayerHasNext
+import com.amplayer.navidrome.ui.withoutTickingPosition
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.stateIn
+
+/**
+ * Cohesive builder for Room catalog/Paging 3 streams (strictly short-circuited on `plugin:*`
+ * servers except lightweight `observeDevicePlaylists`) and non-ticking derived playback UI slices.
+ */
+@OptIn(ExperimentalCoroutinesApi::class)
+internal class CatalogBrowseFlows(
+    scope: CoroutineScope,
+    activeServer: StateFlow<ServerConfig?>,
+    playbackState: StateFlow<PlaybackUiState>,
+    pluginLibraryState: StateFlow<PluginLibraryState>,
+    selectedAlbumSortOrder: StateFlow<LibraryAlbumSortOrder>,
+    selectedSongSortOrder: StateFlow<LibrarySongSortOrder>,
+    selectedGenre: StateFlow<String?>,
+    private val libraryRepository: LibraryRepository,
+    playbackPersistenceRepository: PlaybackPersistenceRepository,
+) {
+    val nowPlayingPlaybackState: StateFlow<PlaybackUiState> = combine(
+        playbackState.map { it.withoutTickingPosition() }.distinctUntilChanged(),
+        pluginLibraryState
+            .map { Triple(it.serverId, it.likedSongIds, it.hasLoadedLikedSongIds || it.likedSongsPage > 0) }
+            .distinctUntilChanged(),
+    ) { state, (pluginServerId, likedSongIds, hasAuthoritativeLikes) ->
+        val current = state.currentSong
+        if (current != null &&
+            current.serverId.isPluginId &&
+            current.serverId == pluginServerId &&
+            (hasAuthoritativeLikes || current.id in likedSongIds)
+        ) {
+            val liked = current.id in likedSongIds
+            if (current.isStarred != liked) state.copy(currentSong = current.copy(isStarred = liked)) else state
+        } else {
+            state
+        }
+    }.distinctUntilChanged().stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(5_000L),
+        initialValue = playbackState.value.withoutTickingPosition(),
+    )
+
+    val playbackPositionMs: StateFlow<Long> = playbackState
+        .map { it.positionMs }
+        .distinctUntilChanged()
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = playbackState.value.positionMs)
+
+    val hasCurrentSong: StateFlow<Boolean> = playbackState
+        .map { it.currentSong != null }
+        .distinctUntilChanged()
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = playbackState.value.currentSong != null)
+
+    val activeTrackIndicator: StateFlow<ActiveTrackIndicator> = playbackState
+        .map { ActiveTrackIndicator(songId = it.currentSong?.id, isPlaying = it.isPlaying) }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = ActiveTrackIndicator(
+                songId = playbackState.value.currentSong?.id,
+                isPlaying = playbackState.value.isPlaying,
+            ),
+        )
+
+    val miniPlayerSnapshot: StateFlow<MiniPlayerSnapshot?> = playbackState
+        .map { state ->
+            state.currentSong?.let { song ->
+                MiniPlayerSnapshot(
+                    songId = song.id,
+                    serverId = song.serverId,
+                    title = song.title,
+                    displayArtist = song.displayArtist,
+                    coverArtId = song.coverArtId,
+                    isPlaying = state.isPlaying,
+                    isBuffering = state.isBuffering,
+                    hasNext = resolveMiniPlayerHasNext(state),
+                    coverAlbum = CoverArtworkAlbum.from(song),
+                )
+            }
+        }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = playbackState.value.currentSong?.let { song ->
+                MiniPlayerSnapshot(
+                    songId = song.id,
+                    serverId = song.serverId,
+                    title = song.title,
+                    displayArtist = song.displayArtist,
+                    coverArtId = song.coverArtId,
+                    isPlaying = playbackState.value.isPlaying,
+                    isBuffering = playbackState.value.isBuffering,
+                    hasNext = resolveMiniPlayerHasNext(playbackState.value),
+                    coverAlbum = CoverArtworkAlbum.from(song),
+                )
+            },
+        )
+
+    val recentHistory: StateFlow<ImmutableList<Song>> = activeServer
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(persistentListOf())
+            else playbackPersistenceRepository.observeRecentHistory(serverId)
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
+
+    fun observeDevicePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
+        libraryRepository.observePlaylists(serverId)
+            .map { list -> list.filter { it.isDevicePlaylist }.toImmutableList() }
+            .distinctUntilChanged()
+
+    val devicePlaylists: StateFlow<ImmutableList<Playlist>> = activeServer
+        .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(persistentListOf()) else observeDevicePlaylists(serverId)
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
+
+    val libraryOverview: StateFlow<LibraryOverviewState> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) {
+                flowOf(LibraryOverviewState())
+            } else {
+                combine(
+                    libraryRepository.observeArtists(serverId),
+                    libraryRepository.observePlaylists(serverId),
+                    libraryRepository.observeGenres(serverId),
+                    libraryRepository.observeStarred(serverId),
+                    libraryRepository.observeMusicFolders(serverId),
+                ) { artists, playlists, genres, starred, folders ->
+                    buildLibraryOverviewState(artists, playlists, genres, starred, folders)
+                }.combine(libraryRepository.observeSongCount(serverId)) { state, songCount ->
+                    state.copy(songCount = songCount)
+                }.flowOn(Dispatchers.Default)
+            }
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = LibraryOverviewState())
+
+    val realAlbumCount: StateFlow<Int> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }
+        .distinctUntilChanged()
+        .flatMapLatest { serverPair ->
+            if (serverPair == null) flowOf(0)
+            else libraryRepository.observeAlbumCount(serverId = serverPair.first, musicFolderId = serverPair.second)
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = 0)
+
+    val libraryCounts: StateFlow<LibraryCountsState> = activeServer
+        .map { server -> server?.let { Triple(it.id, it.musicFolderId, it.isPlugin) } }
+        .distinctUntilChanged()
+        .flatMapLatest { serverSpec ->
+            if (serverSpec == null) {
+                flowOf(LibraryCountsState())
+            } else {
+                val (serverId, musicFolderId, isPlugin) = serverSpec
+                if (isPlugin) {
+                    observeDevicePlaylists(serverId)
+                        .map { deviceList -> LibraryCountsState(playlistCount = deviceList.size) }
+                        .distinctUntilChanged()
+                } else {
+                    combine(
+                        combine(
+                            libraryRepository.observePlaylistCount(serverId),
+                            libraryRepository.observePlaylists(serverId)
+                                .map { list -> list.count(::isHiddenSystemRecommendationPlaylist) }
+                                .distinctUntilChanged(),
+                        ) { totalPlaylists, hiddenSystemPlaylists ->
+                            (totalPlaylists - hiddenSystemPlaylists).coerceAtLeast(0)
+                        },
+                        libraryRepository.observeArtistCount(serverId),
+                        libraryRepository.observeAlbumCount(serverId, musicFolderId),
+                        libraryRepository.observeSongCount(serverId),
+                        libraryRepository.observeGenreCount(serverId),
+                    ) { playlists, artists, albums, songs, genres ->
+                        LibraryCountsState(
+                            playlistCount = playlists,
+                            artistCount = artists,
+                            albumCount = albums,
+                            songCount = songs,
+                            genreCount = genres,
+                        )
+                    }.combine(
+                        combine(
+                            libraryRepository.observeStarredCount(serverId),
+                            libraryRepository.observeMusicFolderCount(serverId),
+                        ) { starred, folders -> starred to folders },
+                    ) { base, (starred, folders) ->
+                        base.copy(starredCount = starred, musicFolderCount = folders)
+                    }.distinctUntilChanged()
+                }
+            }
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = LibraryCountsState())
+
+    val libraryGenres: StateFlow<ImmutableList<Genre>> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(persistentListOf()) else libraryRepository.observeGenres(serverId)
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
+
+    val starredItems: StateFlow<StarredItems> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(StarredItems()) else libraryRepository.observeStarred(serverId)
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = StarredItems())
+
+    val pagedAllSongs: Flow<PagingData<Song>> = combine(
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.id }.distinctUntilChanged(),
+        selectedSongSortOrder,
+    ) { serverId, sortOrder -> serverId to sortOrder }.flatMapLatest { (serverId, sortOrder) ->
+        if (serverId == null) flowOf(PagingData.empty())
+        else libraryRepository.pagedAllSongs(serverId = serverId, sortOrder = sortOrder)
+    }.cachedIn(scope)
+
+    val pagedRecentlyAddedAlbums: Flow<PagingData<Album>> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }
+        .distinctUntilChanged()
+        .flatMapLatest { serverPair ->
+            if (serverPair == null) {
+                flowOf(PagingData.empty())
+            } else {
+                libraryRepository.pagedAlbums(
+                    serverId = serverPair.first,
+                    sortOrder = LibraryAlbumSortOrder.RECENTLY_ADDED,
+                    musicFolderId = serverPair.second,
+                )
+            }
+        }
+        .cachedIn(scope)
+
+    val pagedAlbums: Flow<PagingData<Album>> = combine(
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        selectedAlbumSortOrder,
+    ) { serverPair, sortOrder -> serverPair to sortOrder }.flatMapLatest { (serverPair, sortOrder) ->
+        if (serverPair == null) {
+            flowOf(PagingData.empty())
+        } else {
+            libraryRepository.pagedAlbums(
+                serverId = serverPair.first,
+                sortOrder = sortOrder,
+                musicFolderId = serverPair.second,
+            )
+        }
+    }.cachedIn(scope)
+
+    val allSongs: StateFlow<ImmutableList<Song>> = combine(
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.id }.distinctUntilChanged(),
+        selectedSongSortOrder,
+    ) { serverId, sortOrder -> serverId to sortOrder }.flatMapLatest { (serverId, sortOrder) ->
+        if (serverId == null) flowOf(persistentListOf())
+        else libraryRepository.observeAllSongs(serverId = serverId, sortOrder = sortOrder)
+    }.stateIn(
+        scope = scope,
+        started = SharingStarted.WhileSubscribed(stopTimeoutMillis = 1_000L, replayExpirationMillis = 0L),
+        initialValue = persistentListOf(),
+    )
+
+    val pagedGenreAlbums: Flow<PagingData<Album>> = combine(
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        selectedGenre,
+    ) { serverPair, genre -> serverPair to genre }.flatMapLatest { (serverPair, genre) ->
+        if (serverPair == null || genre.isNullOrBlank()) {
+            flowOf(PagingData.empty())
+        } else {
+            libraryRepository.pagedAlbums(
+                serverId = serverPair.first,
+                type = AlbumListType.BY_GENRE,
+                genre = genre,
+                musicFolderId = serverPair.second,
+            )
+        }
+    }.cachedIn(scope)
+}

@@ -1,0 +1,819 @@
+package com.amplayer.navidrome.ui.search
+
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
+import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
+import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
+import com.amplayer.navidrome.core.designsystem.components.AmIcons
+import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
+import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
+import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
+import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
+import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.AlbumQuickPlayMode
+import com.amplayer.navidrome.ui.HomeShelfItem
+import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
+import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
+import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
+import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
+import com.amplayer.navidrome.ui.common.formatPodcastSubtitle
+import com.amplayer.navidrome.ui.common.fromPodcast
+import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
+import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
+import com.amplayer.navidrome.ui.showAlbumMenu
+import com.amplayer.navidrome.ui.showPodcastMenu
+import com.amplayer.navidrome.ui.showSongMenu
+import kotlin.math.abs
+import kotlinx.collections.immutable.ImmutableList
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.effect.content.MochiBlurText
+import ui.feice.mochi.effect.content.MochiBlurTransitions
+
+internal enum class SearchScopeFilter(val label: String) {
+    ALL("全部"),
+    ARTISTS("艺人"),
+    ALBUMS("专辑"),
+    SONGS("歌曲"),
+}
+
+private val GenreGradientPalettes: List<Pair<Color, Color>> = listOf(
+    Color(0xFFFA233B) to Color(0xFFFF6A5B),
+    Color(0xFF5856D6) to Color(0xFFAF52DE),
+    Color(0xFF007AFF) to Color(0xFF32ADE6),
+    Color(0xFFFF9500) to Color(0xFFFF3B30),
+    Color(0xFF30B0C7) to Color(0xFF34C759),
+    Color(0xFFE63975) to Color(0xFFFF7A9E),
+    Color(0xFF2B6CB0) to Color(0xFF4FD1C5),
+    Color(0xFF8E24AA) to Color(0xFFD81B60),
+)
+
+internal fun LazyListScope.recentSearchesListItems(
+    activeServer: ServerConfig,
+    recentSearches: ImmutableList<String>,
+    pluginSearchState: PluginSearchUiState,
+    onClearRecentSearches: () -> Unit,
+    onSelectTerm: (String) -> Unit,
+) {
+    if (recentSearches.isNotEmpty()) {
+        item(key = "recent_searches_header", contentType = "section_header") {
+            val colors = AmTheme.colors
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 20.dp, end = 20.dp, top = 4.dp, bottom = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "最近搜索",
+                    style = AmTheme.typography.headline,
+                    color = colors.labelPrimary,
+                )
+                val clearInteractionSource = remember { MutableInteractionSource() }
+                Text(
+                    text = "清除",
+                    style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                    color = colors.brandText,
+                    modifier = Modifier
+                        .testTag("clear_recent_searches")
+                        .clip(AmHardwareShapes.SearchField)
+                        .weiloTrackRowPressFeedback(
+                            shape = AmHardwareShapes.SearchField,
+                            interactionSource = clearInteractionSource,
+                            tint = colors.brandPrimary,
+                        )
+                        .clickable(
+                            interactionSource = clearInteractionSource,
+                            indication = null,
+                            onClick = onClearRecentSearches,
+                        )
+                        .padding(vertical = 2.dp, horizontal = 4.dp),
+                )
+            }
+        }
+
+        itemsIndexed(
+            items = recentSearches,
+            key = { idx, term -> "recent_term_${idx}_$term" },
+            contentType = { _, _ -> "recent_search_row" },
+        ) { index, term ->
+            val colors = AmTheme.colors
+            val recentRowInteraction = remember { MutableInteractionSource() }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weiloTrackRowPressFeedback(interactionSource = recentRowInteraction)
+                        .clickable(
+                            interactionSource = recentRowInteraction,
+                            indication = null,
+                        ) { onSelectTerm(term) }
+                        .padding(horizontal = 20.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(colors.surfaceElevated, CircleShape),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.Search),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.labelSecondary),
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                    Text(
+                        text = term,
+                        style = AmTheme.typography.body,
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Image(
+                        painter = rememberVectorPainter(AmIcons.ChevronRight),
+                        contentDescription = null,
+                        colorFilter = ColorFilter.tint(colors.labelTertiary),
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+                if (index < recentSearches.lastIndex) {
+                    AmHairlineDivider(startIndent = 66.dp)
+                }
+            }
+        }
+    } else {
+        item(key = "recent_searches_empty", contentType = "search_status") {
+            val colors = AmTheme.colors
+            Text(
+                text = when {
+                    activeServer.isPlugin && pluginSearchState.supportsAnyPodcastSearch ->
+                        "输入关键词搜索单曲、专辑、艺人、歌单或播客"
+                    activeServer.isPlugin ->
+                        "输入关键词搜索单曲、专辑、艺人或歌单"
+                    else ->
+                        "输入艺人、歌曲、专辑或流派名称开始搜索"
+                },
+                style = AmTheme.typography.subhead,
+                color = colors.labelSecondary,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
+            )
+        }
+    }
+}
+
+@Composable
+internal fun GenreBrowseCard(
+    genre: Genre,
+    coverRequest: SubsonicCoverRequest?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val palette = GenreGradientPalettes[abs(genre.name.hashCode()) % GenreGradientPalettes.size]
+    val cardInteractionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = modifier
+            .height(86.dp)
+            .testTag("genre_card_${genre.name}")
+            .weiloCardPressFeedback(shape = AmHardwareShapes.GridCard)
+            .clip(AmHardwareShapes.GridCard)
+            .background(
+                Brush.linearGradient(colors = listOf(palette.first, palette.second)),
+                AmHardwareShapes.GridCard,
+            )
+            .clickable(
+                interactionSource = cardInteractionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(start = 14.dp, end = 12.dp, top = 12.dp, bottom = 14.dp),
+    ) {
+        if (coverRequest != null) {
+            AmCoverArtwork(
+                request = coverRequest,
+                contentDescription = null,
+                shape = AmShapes.ArtworkThumb,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 12.dp, y = 10.dp)
+                    .size(58.dp)
+                    .graphicsLayer { rotationZ = 18f },
+            )
+        }
+        Text(
+            text = genre.name,
+            style = AmTheme.typography.headline.copy(
+                fontWeight = FontWeight.Bold,
+                fontSize = 16.sp,
+            ),
+            color = Color.White,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth(0.74f),
+        )
+    }
+}
+
+@Composable
+internal fun SearchSourceMetaRow(
+    sourceName: String,
+    statusLabel: String,
+) {
+    val colors = AmTheme.colors
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 20.dp, end = 20.dp, bottom = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = sourceName,
+            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
+            color = colors.labelSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+        )
+        Spacer(modifier = Modifier.width(8.dp))
+        Box(
+            modifier = Modifier
+                .testTag("search_source_badge")
+                .clip(AmHardwareShapes.Capsule)
+                .background(colors.brandContainer, AmHardwareShapes.Capsule)
+                .padding(horizontal = 10.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            MochiBlurText(
+                text = statusLabel,
+                color = colors.brandText,
+                style = AmTheme.typography.badgeMicro,
+                maxLines = 1,
+                transition = MochiBlurTransitions.Subtle,
+                contentAlignment = Alignment.Center,
+            )
+        }
+    }
+}
+
+internal fun LazyListScope.pluginSearchSongItems(
+    songs: List<Song>,
+    keyPrefix: String,
+    currentPlayingSongId: String?,
+    isPlaying: Boolean,
+    onTapSong: (Song) -> Unit,
+    onPlayNextSong: (Song) -> Unit,
+    onPlayLaterSong: (Song) -> Unit,
+    onDismissKeyboard: () -> Unit,
+) {
+    itemsIndexed(
+        items = songs,
+        key = { idx, s -> "${keyPrefix}_${idx}_${s.id}" },
+        contentType = { _, _ -> "search_song_row" },
+    ) { index, song ->
+        val colors = AmTheme.colors
+        val contextMenu = LocalAmContextMenuState.current
+        val playlistActions = LocalPlaylistActions.current
+        val songActions = LocalSongActions.current
+        val isCurrent = song.id == currentPlayingSongId
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weiloTrackRowPressFeedback()
+                .amContextMenuAnchorTrigger(
+                    onTap = { onTapSong(song) },
+                    onOpenMenu = { anchorY, anchorBounds ->
+                        contextMenu?.showSongMenu(
+                            song = song,
+                            anchorYFraction = anchorY,
+                            anchorBoundsInRoot = anchorBounds,
+                            onPlayNext = onPlayNextSong,
+                            onPlayLater = onPlayLaterSong,
+                            showQueueActions = true,
+                            onToggleStar = songActions::toggleStar,
+                            onAddToPlaylist = { target ->
+                                onDismissKeyboard()
+                                playlistActions.add(listOf(target))
+                            },
+                            onGoToAlbum = songActions::goToAlbum,
+                            onGoToPodcast = songActions::goToPodcast,
+                            onGoToArtists = songActions::goToArtists,
+                            onShowMediaInfo = songActions::showMediaInfo,
+                        )
+                    },
+                )
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AmCoverArtwork(
+                request = SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240),
+                contentDescription = song.title,
+                shape = AmShapes.ArtworkThumb,
+                modifier = Modifier.size(44.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = song.title,
+                    style = AmTheme.typography.body.copy(
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val sub = buildString {
+                    append(song.displayArtist)
+                    val albumName = song.albumTitle?.trim().orEmpty()
+                    if (albumName.isNotEmpty()) {
+                        if (isNotEmpty()) append(" · ")
+                        append(albumName)
+                    }
+                }.ifBlank { "歌曲" }
+                Text(
+                    text = sub,
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            if (isCurrent) {
+                AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+            }
+        }
+        if (index < songs.lastIndex) {
+            AmHairlineDivider(startIndent = 76.dp)
+        }
+    }
+}
+
+internal fun LazyListScope.pluginSearchPodcastEpisodeItems(
+    episodes: List<Song>,
+    keyPrefix: String,
+    currentPlayingSongId: String?,
+    isPlaying: Boolean,
+    onTapEpisode: (Song) -> Unit,
+    onPlayNextSong: (Song) -> Unit,
+    onPlayLaterSong: (Song) -> Unit,
+    onDismissKeyboard: () -> Unit,
+) {
+    itemsIndexed(
+        items = episodes,
+        key = { idx, ep -> "${keyPrefix}_${idx}_${ep.id}" },
+        contentType = { _, _ -> "search_podcast_episode_row" },
+    ) { index, episode ->
+        val colors = AmTheme.colors
+        val contextMenu = LocalAmContextMenuState.current
+        val playlistActions = LocalPlaylistActions.current
+        val songActions = LocalSongActions.current
+        val isCurrent = episode.id == currentPlayingSongId
+        val openEpisodeMenu: (Float, Rect) -> Unit = { anchorY, anchorBounds ->
+            contextMenu?.showSongMenu(
+                song = episode,
+                anchorYFraction = anchorY,
+                anchorBoundsInRoot = anchorBounds,
+                onPlayNext = onPlayNextSong,
+                onPlayLater = onPlayLaterSong,
+                showQueueActions = true,
+                onToggleStar = songActions::toggleStar,
+                onAddToPlaylist = { target ->
+                    onDismissKeyboard()
+                    playlistActions.add(listOf(target))
+                },
+                onGoToAlbum = songActions::goToAlbum,
+                onGoToPodcast = songActions::goToPodcast,
+                onGoToArtists = songActions::goToArtists,
+                onShowMediaInfo = songActions::showMediaInfo,
+            )
+        }
+        TrackSwipeActionRow(
+            itemKey = "${keyPrefix}_${index}_${episode.id}",
+            onPlayNext = { onPlayNextSong(episode) },
+            onPlayLater = { onPlayLaterSong(episode) },
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.bgCanvas)
+                    .weiloTrackRowPressFeedback()
+                    .amContextMenuAnchorTrigger(
+                        onTap = { onTapEpisode(episode) },
+                        onOpenMenu = openEpisodeMenu,
+                    )
+                    .padding(start = 20.dp, end = 8.dp, top = 8.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                AmCoverArtwork(
+                    request = SubsonicCoverRequest.from(episode, CoverArtTier.THUMBNAIL_240),
+                    contentDescription = episode.title,
+                    shape = AmShapes.ArtworkThumb,
+                    modifier = Modifier.size(46.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = episode.title,
+                        style = AmTheme.typography.body.copy(
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = if (isCurrent) colors.brandText else colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    val meta = formatEpisodeMetaLine(
+                        episode = episode,
+                        includePodcastTitle = true,
+                    ).ifBlank { episode.displayArtist.ifBlank { "播客单集" } }
+                    Text(
+                        text = meta,
+                        style = AmTheme.typography.caption1,
+                        color = colors.labelSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (isCurrent) {
+                    AmNowPlayingEqualizerBars(isPlaying = isPlaying)
+                }
+                AmTrackMoreButton(
+                    tint = colors.labelTertiary,
+                    onOpenMenu = openEpisodeMenu,
+                )
+            }
+        }
+        if (index < episodes.lastIndex) {
+            AmHairlineDivider(startIndent = 78.dp)
+        }
+    }
+}
+
+internal fun LazyListScope.pluginSearchAlbumItems(
+    albums: List<Album>,
+    keyPrefix: String,
+    onOpenAlbum: (Album) -> Unit,
+    onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
+    onDismissKeyboard: () -> Unit,
+) {
+    itemsIndexed(
+        items = albums,
+        key = { idx, al -> "${keyPrefix}_${idx}_${al.id}" },
+        contentType = { _, _ -> "search_album_row" },
+    ) { index, album ->
+        val colors = AmTheme.colors
+        val contextMenu = LocalAmContextMenuState.current
+        val playlistActions = LocalPlaylistActions.current
+        val songActions = LocalSongActions.current
+        val coverCoordsRef = remember(album.id) { arrayOfNulls<LayoutCoordinates>(1) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weiloTrackRowPressFeedback()
+                .amContextMenuAnchorTrigger(
+                    onTap = { onOpenAlbum(album) },
+                    onOpenMenu = { anchorY, anchorBounds ->
+                        val artworkBounds = coverCoordsRef[0]
+                            ?.takeIf { it.isAttached }
+                            ?.unclippedBoundsInRoot()
+                            ?.takeIf { !it.isEmpty }
+                            ?: anchorBounds
+                        contextMenu?.showAlbumMenu(
+                            album = album,
+                            anchorYFraction = anchorY,
+                            anchorBoundsInRoot = anchorBounds,
+                            previewCard = AmContextMenuAlbumPreview(
+                                title = album.title,
+                                subtitle = album.displayArtist,
+                                coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
+                                sourceArtworkBoundsInRoot = artworkBounds,
+                                sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                onPreviewClick = { _ ->
+                                    onOpenAlbum(album)
+                                    false
+                                },
+                            ),
+                            onPlayNext = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NEXT) },
+                            onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
+                            onOpenDetail = onOpenAlbum,
+                            onToggleFavorite = songActions::toggleStarAlbum,
+                            onAddToPlaylist = { target ->
+                                onDismissKeyboard()
+                                playlistActions.addAlbum(target)
+                            },
+                            onGoToArtists = songActions::goToArtists,
+                        )
+                    },
+                )
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AmCoverArtwork(
+                request = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240),
+                contentDescription = album.title,
+                shape = AmShapes.ArtworkThumb,
+                modifier = Modifier
+                    .size(46.dp)
+                    .onPlaced { coords ->
+                        if (coords.isAttached) {
+                            coverCoordsRef[0] = coords
+                        }
+                    },
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = album.title,
+                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = "专辑 · ${album.displayArtist}",
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (index < albums.lastIndex) {
+            AmHairlineDivider(startIndent = 78.dp)
+        }
+    }
+}
+
+internal fun LazyListScope.pluginSearchArtistItems(
+    artists: List<Artist>,
+    keyPrefix: String,
+    onOpenArtist: (Artist) -> Unit,
+) {
+    itemsIndexed(
+        items = artists,
+        key = { idx, a -> "${keyPrefix}_${idx}_${a.id}" },
+        contentType = { _, _ -> "search_artist_row" },
+    ) { index, artist ->
+        val colors = AmTheme.colors
+        val artistRowInteraction = remember { MutableInteractionSource() }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weiloTrackRowPressFeedback(interactionSource = artistRowInteraction)
+                .clickable(
+                    interactionSource = artistRowInteraction,
+                    indication = null,
+                ) { onOpenArtist(artist) }
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            ArtistAvatarArtwork(
+                artist = artist,
+                tier = CoverArtTier.THUMBNAIL_240,
+                contentDescription = artist.name,
+                shape = CircleShape,
+                modifier = Modifier.size(44.dp),
+                placeholderContent = {
+                    Text(
+                        text = artist.name.take(1).uppercase(),
+                        style = AmTheme.typography.headline,
+                        color = colors.brandText,
+                    )
+                },
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = artist.name,
+                    style = AmTheme.typography.body,
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = if (artist.albumCount > 0) "艺人 · ${artist.albumCount} 张专辑" else "艺人",
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                )
+            }
+        }
+        if (index < artists.lastIndex) {
+            AmHairlineDivider(startIndent = 76.dp)
+        }
+    }
+}
+
+internal fun LazyListScope.pluginSearchPlaylistItems(
+    playlists: List<Playlist>,
+    keyPrefix: String,
+    onOpenPlaylist: (Playlist) -> Unit,
+) {
+    itemsIndexed(
+        items = playlists,
+        key = { idx, pl -> "${keyPrefix}_${idx}_${pl.id}" },
+        contentType = { _, _ -> "search_playlist_row" },
+    ) { index, playlist ->
+        val colors = AmTheme.colors
+        val playlistRowInteraction = remember { MutableInteractionSource() }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weiloTrackRowPressFeedback(interactionSource = playlistRowInteraction)
+                .clickable(
+                    interactionSource = playlistRowInteraction,
+                    indication = null,
+                ) { onOpenPlaylist(playlist) }
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            PlaylistCoverArtwork(
+                playlist = playlist,
+                tier = CoverArtTier.THUMBNAIL_240,
+                contentDescription = playlist.name,
+                cornerRadius = AmArtworkRadii.ListThumbDp.dp,
+                modifier = Modifier.size(46.dp),
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = playlist.name,
+                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = HomeShelfItem.formatPlaylistShelfSubtitle(playlist),
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Image(
+                painter = rememberVectorPainter(AmIcons.ChevronRight),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        if (index < playlists.lastIndex) {
+            AmHairlineDivider(startIndent = 78.dp)
+        }
+    }
+}
+
+internal fun LazyListScope.pluginSearchPodcastItems(
+    podcasts: List<Podcast>,
+    keyPrefix: String,
+    onOpenPodcast: (Podcast) -> Unit,
+    onPlayPodcastLatest: (Podcast) -> Unit,
+    canToggleSubscribePodcast: (Podcast) -> Boolean,
+    isPodcastSubscribed: (Podcast) -> Boolean,
+    onToggleSubscribePodcast: ((Podcast) -> Unit)?,
+) {
+    itemsIndexed(
+        items = podcasts,
+        key = { idx, pc -> "${keyPrefix}_${idx}_${pc.id}" },
+        contentType = { _, _ -> "search_podcast_row" },
+    ) { index, podcast ->
+        val colors = AmTheme.colors
+        val contextMenu = LocalAmContextMenuState.current
+        val coverCoordsRef = remember(podcast.id) { arrayOfNulls<LayoutCoordinates>(1) }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weiloTrackRowPressFeedback()
+                .amContextMenuAnchorTrigger(
+                    onTap = { onOpenPodcast(podcast) },
+                    onOpenMenu = { anchorY, anchorBounds ->
+                        val artworkBounds = coverCoordsRef[0]
+                            ?.takeIf { it.isAttached }
+                            ?.unclippedBoundsInRoot()
+                            ?.takeIf { !it.isEmpty }
+                            ?: anchorBounds
+                        contextMenu?.showPodcastMenu(
+                            podcast = podcast,
+                            anchorYFraction = anchorY,
+                            anchorBoundsInRoot = anchorBounds,
+                            accentColor = colors.brandPrimary,
+                            previewCard = AmContextMenuAlbumPreview(
+                                title = podcast.title,
+                                subtitle = formatPodcastCompactMeta(podcast),
+                                coverRequest = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
+                                sourceArtworkBoundsInRoot = artworkBounds,
+                                sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                onPreviewClick = { _ ->
+                                    onOpenPodcast(podcast)
+                                    false
+                                },
+                            ),
+                            onPlayLatest = onPlayPodcastLatest,
+                            onOpenDetail = onOpenPodcast,
+                            canToggleSubscribe = canToggleSubscribePodcast(podcast),
+                            isSubscribed = isPodcastSubscribed(podcast),
+                            onToggleSubscribe = onToggleSubscribePodcast,
+                        )
+                    },
+                )
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            AmCoverArtwork(
+                request = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
+                contentDescription = podcast.title,
+                shape = AmShapes.ArtworkThumb,
+                modifier = Modifier
+                    .size(46.dp)
+                    .onPlaced { coords ->
+                        if (coords.isAttached) {
+                            coverCoordsRef[0] = coords
+                        }
+                    },
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = podcast.title,
+                    style = AmTheme.typography.body.copy(fontWeight = FontWeight.Medium),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = formatPodcastSubtitle(podcast).ifBlank { "播客" },
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Image(
+                painter = rememberVectorPainter(AmIcons.ChevronRight),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                modifier = Modifier.size(14.dp),
+            )
+        }
+        if (index < podcasts.lastIndex) {
+            AmHairlineDivider(startIndent = 78.dp)
+        }
+    }
+}

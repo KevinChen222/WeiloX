@@ -26,8 +26,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
@@ -36,6 +36,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -127,6 +128,8 @@ internal class LockFreeFrameAccumulator {
         )
     }
 
+    fun currentTotalFrames(): Int = totalFrames.get()
+
     fun resetAll() {
         totalFrames.set(0)
         jankFrames.set(0)
@@ -191,26 +194,48 @@ fun DebugPerfHudOverlay(modifier: Modifier = Modifier) {
         }
     }
 
+    val latestExpanded by rememberUpdatedState(expanded)
+    var isAnimatingExpand by remember { mutableStateOf(false) }
+    var lastObservedExpanded by remember { mutableStateOf(expanded) }
+    LaunchedEffect(expanded) {
+        if (expanded != lastObservedExpanded) {
+            lastObservedExpanded = expanded
+            isAnimatingExpand = true
+            delay(320L)
+            isAnimatingExpand = false
+        }
+    }
+
     LaunchedEffect(lifecycleOwner) {
         lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             val memInfo = Debug.MemoryInfo()
+            var hasSampledOnce = false
+            var lastSampledTotalFrames = -1
             while (isActive) {
-                val next = withContext(Dispatchers.Default) {
-                    Debug.getMemoryInfo(memInfo)
-                    val frame = accumulator.snapshotAndResetWindowMax()
-                    PerfHudSnapshot(
-                        lastFrameMs = frame.lastFrameMs,
-                        maxWindowFrameMs = frame.maxWindowFrameMs,
-                        totalFrames = frame.totalFrames,
-                        jankPercent = frame.jankPercent,
-                        slow120Percent = frame.slow120Percent,
-                        totalPssMb = memInfo.totalPss / 1024f,
-                        dalvikPssMb = memInfo.dalvikPss / 1024f,
-                        nativePssMb = memInfo.nativePss / 1024f,
-                        otherPssMb = memInfo.otherPss / 1024f,
-                    )
+                val currentTotal = accumulator.currentTotalFrames()
+                val shouldSample = !hasSampledOnce || latestExpanded || currentTotal != lastSampledTotalFrames
+                if (shouldSample) {
+                    val next = withContext(Dispatchers.Default) {
+                        Debug.getMemoryInfo(memInfo)
+                        val frame = accumulator.snapshotAndResetWindowMax()
+                        PerfHudSnapshot(
+                            lastFrameMs = frame.lastFrameMs,
+                            maxWindowFrameMs = frame.maxWindowFrameMs,
+                            totalFrames = frame.totalFrames,
+                            jankPercent = frame.jankPercent,
+                            slow120Percent = frame.slow120Percent,
+                            totalPssMb = memInfo.totalPss / 1024f,
+                            dalvikPssMb = memInfo.dalvikPss / 1024f,
+                            nativePssMb = memInfo.nativePss / 1024f,
+                            otherPssMb = memInfo.otherPss / 1024f,
+                        )
+                    }
+                    hasSampledOnce = true
+                    lastSampledTotalFrames = next.totalFrames
+                    if (next != snapshot) {
+                        snapshot = next
+                    }
                 }
-                snapshot = next
                 delay(SAMPLE_INTERVAL_MS)
             }
         }
@@ -297,7 +322,7 @@ fun DebugPerfHudOverlay(modifier: Modifier = Modifier) {
                 .clip(containerShape)
                 .background(Color(0xE0161618), containerShape)
                 .border(0.5.dp, Color(0x38FFFFFF), containerShape)
-                .animateContentSize()
+                .then(if (isAnimatingExpand) Modifier.animateContentSize() else Modifier)
                 .padding(horizontal = 10.dp, vertical = if (expanded) 8.dp else 6.dp),
         ) {
             if (!expanded) {
@@ -357,7 +382,7 @@ private fun CollapsedHudContent(
                 .size(7.dp)
                 .background(indicatorColor, CircleShape),
         )
-        Text(
+        HudText(
             text = String.format(
                 Locale.US,
                 "%.1fms · %.1f%% · %.0fMB",
@@ -405,13 +430,13 @@ private fun ExpandedHudContent(
                     .size(7.dp)
                     .background(indicatorColor, CircleShape),
             )
-            Text(
+            HudText(
                 text = "PERF HUD · 120Hz (8.33ms)",
                 style = HudMonoStyle.copy(fontWeight = FontWeight.SemiBold),
                 color = Color(0xFFFB5C74),
                 modifier = Modifier.weight(1f),
             )
-            Text(
+            HudText(
                 text = "LAB",
                 style = HudMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                 color = Color.White,
@@ -422,7 +447,7 @@ private fun ExpandedHudContent(
                     .clickable(onClick = onOpenMotionLab)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
-            Text(
+            HudText(
                 text = if (hasCrash) "CRASH" else "LOGS",
                 style = HudMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                 color = if (hasCrash) Color.White else Color(0xCCFFFFFF),
@@ -436,7 +461,7 @@ private fun ExpandedHudContent(
                     .clickable(onClick = onOpenLogs)
                     .padding(horizontal = 6.dp, vertical = 2.dp),
             )
-            Text(
+            HudText(
                 text = "RESET",
                 style = HudMonoStyle.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
                 color = Color(0xCCFFFFFF),
@@ -456,7 +481,7 @@ private fun ExpandedHudContent(
                 .verticalScroll(rememberScrollState()),
         ) {
             Spacer(modifier = Modifier.height(2.dp))
-            Text(
+            HudText(
                 text = String.format(
                     Locale.US,
                     "Frame  last %.2fms | max %.2fms | n=%d",
@@ -467,7 +492,7 @@ private fun ExpandedHudContent(
                 style = HudMonoStyle,
                 color = Color(0xEBFFFFFF),
             )
-            Text(
+            HudText(
                 text = String.format(
                     Locale.US,
                     "Slow   >8.33ms %.2f%% | Jank %.2f%%",
@@ -477,7 +502,7 @@ private fun ExpandedHudContent(
                 style = HudMonoStyle,
                 color = Color(0xEBFFFFFF),
             )
-            Text(
+            HudText(
                 text = String.format(
                     Locale.US,
                     "PSS    %.1fMB (ART %.1f / Nat %.1f / Oth %.1f)",
@@ -489,13 +514,27 @@ private fun ExpandedHudContent(
                 style = HudMonoStyle,
                 color = Color(0xCCFFFFFF),
             )
-            Text(
+            HudText(
                 text = "Guard  FG <110MB · BG <45MB · LeakCanary ON",
                 style = HudMonoStyle.copy(fontSize = 9.sp),
                 color = Color(0x8CEBEBF5),
             )
         }
     }
+}
+
+@Composable
+private fun HudText(
+    text: String,
+    style: TextStyle,
+    color: Color,
+    modifier: Modifier = Modifier,
+) {
+    BasicText(
+        text = text,
+        style = style.merge(TextStyle(color = color)),
+        modifier = modifier,
+    )
 }
 
 private val HudMonoStyle = TextStyle(

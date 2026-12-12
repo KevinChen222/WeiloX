@@ -24,7 +24,7 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -115,6 +115,7 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.Text
 
 private val PODCAST_CONTENT_HORIZONTAL_PADDING = 20.dp
 private const val PODCAST_LOAD_MORE_PREFETCH_THRESHOLD = 10
@@ -131,6 +132,7 @@ fun PodcastDetailScreen(
     isPlaying: Boolean,
     onBack: () -> Unit,
     onPlayEpisodes: (Podcast, List<Song>, startIndex: Int) -> Unit,
+    onPlayLatestEpisode: ((Podcast) -> Unit)? = null,
     showSubscribeAction: Boolean = false,
     isSubscribed: Boolean = false,
     onToggleSubscribe: ((Podcast) -> Unit)? = null,
@@ -297,9 +299,8 @@ fun PodcastDetailScreen(
 
                                 Text(
                                     text = podcast.title,
-                                    style = AmTheme.typography.title2,
+                                    style = AmTheme.typography.title2.copy(textAlign = TextAlign.Center),
                                     color = colors.labelPrimary,
-                                    textAlign = TextAlign.Center,
                                 )
 
                                 val metaSummary = remember(
@@ -320,9 +321,10 @@ fun PodcastDetailScreen(
                                 if (metaSummary.isNotEmpty()) {
                                     Text(
                                         text = metaSummary,
-                                        style = AmTheme.typography.subhead.tabularNumbers,
+                                        style = AmTheme.typography.subhead.tabularNumbers.copy(
+                                            textAlign = TextAlign.Center,
+                                        ),
                                         color = colors.labelSecondary,
-                                        textAlign = TextAlign.Center,
                                     )
                                 }
 
@@ -334,11 +336,12 @@ fun PodcastDetailScreen(
                                             .animateContentSize(),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                     ) {
-                                        Text(
+                                        BasicText(
                                             text = cleanedDesc,
-                                            style = AmTheme.typography.subhead,
-                                            color = colors.labelSecondary,
-                                            textAlign = TextAlign.Center,
+                                            style = AmTheme.typography.subhead.copy(
+                                                color = colors.labelSecondary,
+                                                textAlign = TextAlign.Center,
+                                            ),
                                             maxLines = if (descriptionExpanded) Int.MAX_VALUE else 3,
                                             overflow = TextOverflow.Ellipsis,
                                             onTextLayout = { result ->
@@ -397,12 +400,21 @@ fun PodcastDetailScreen(
                                     WeiloMochiButton(
                                         onClick = {
                                             haptics.tick()
-                                            val targetIndex = when {
-                                                inProgressResumeIndex >= 0 -> inProgressResumeIndex
-                                                sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST -> episodes.lastIndex
-                                                else -> 0
-                                            }.coerceIn(0, episodes.lastIndex)
-                                            onPlayEpisodes(podcast, episodes, targetIndex)
+                                            if (
+                                                inProgressResumeIndex < 0 &&
+                                                sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST &&
+                                                hasMoreEpisodes &&
+                                                onPlayLatestEpisode != null
+                                            ) {
+                                                onPlayLatestEpisode(podcast)
+                                            } else {
+                                                val targetIndex = when {
+                                                    inProgressResumeIndex >= 0 -> inProgressResumeIndex
+                                                    sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST -> episodes.lastIndex
+                                                    else -> 0
+                                                }.coerceIn(0, episodes.lastIndex)
+                                                onPlayEpisodes(podcast, episodes, targetIndex)
+                                            }
                                         },
                                         enabled = actionEnabled,
                                         style = MochiButtonStyle.Filled,
@@ -835,9 +847,10 @@ fun PodcastDetailScreen(
                                             if (!loadMoreEpisodesError.isNullOrBlank()) {
                                                 Text(
                                                     text = loadMoreEpisodesError,
-                                                    style = AmTheme.typography.caption1,
+                                                    style = AmTheme.typography.caption1.copy(
+                                                        textAlign = TextAlign.Center,
+                                                    ),
                                                     color = colors.labelSecondary,
-                                                    textAlign = TextAlign.Center,
                                                 )
                                             }
                                             WeiloMochiButton(
@@ -910,7 +923,13 @@ fun PodcastDetailScreen(
                                             backdrop = appMenuBackdrop,
                                             accentColor = colors.brandPrimary,
                                             onPlayLatest = { p ->
-                                                if (episodes.isNotEmpty()) {
+                                                if (
+                                                    sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST &&
+                                                    hasMoreEpisodes &&
+                                                    onPlayLatestEpisode != null
+                                                ) {
+                                                    onPlayLatestEpisode(p)
+                                                } else if (episodes.isNotEmpty()) {
                                                     val idx = if (sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST) {
                                                         episodes.lastIndex
                                                     } else {
