@@ -297,6 +297,12 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
     suspend fun exportBackupManifest(includeLocalScripts: Boolean = false): List<PluginBackupEntry>
 
     suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int>
+
+    /**
+     * Evicts reconstructible main-process caches (in-memory JS script/package module strings and
+     * inactive plugin SWR snapshot memory slots) while keeping disk files warm.
+     */
+    fun trimMemory(keepActivePluginId: String? = null) {}
 }
 
 fun List<InstalledPlugin>.primarySources(): List<InstalledPlugin> =

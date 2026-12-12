@@ -1,8 +1,11 @@
 package com.amplayer.navidrome.core.source
 
+import kotlinx.serialization.Serializable
+
 /**
  * Selects how audio playback is executed for a given [MusicSource].
  */
+@Serializable
 enum class PlaybackBackendMode {
     /** Standard Media3 ExoPlayer pipeline fed by resolved local or HTTP/HTTPS stream URIs. */
     MEDIA3_URL,
@@ -11,10 +14,70 @@ enum class PlaybackBackendMode {
     DELEGATED_DRM,
 }
 
+data class PlaybackCapabilities(
+    val playbackBackendMode: PlaybackBackendMode,
+    val supportsDownload: Boolean,
+    val supportsStreamCache: Boolean,
+    val supportsPreload: Boolean,
+    val supportsDsp: Boolean,
+    val supportsBitPerfectOutput: Boolean,
+    val supportsCrossfade: Boolean,
+    val supportsQualityCatalog: Boolean,
+)
+
+data class DiscoveryCapabilities(
+    val supportsFullCatalogSync: Boolean,
+    val supportsSearch: Boolean,
+    val supportsSearchSuggestions: Boolean,
+    val supportsLyrics: Boolean,
+    val supportsHomeFeed: Boolean,
+    val supportsTopLists: Boolean,
+    val supportsRecommendSheets: Boolean,
+    val supportsDailyRecommendSongs: Boolean,
+    val supportsDailyRecommendPlaylists: Boolean,
+    val supportsPersonalFm: Boolean,
+    val supportsImportLink: Boolean,
+)
+
+data class AccountLibraryCapabilities(
+    val supportsUserAuth: Boolean,
+    val supportsUserPlaylists: Boolean,
+    val supportsUserLikedSongs: Boolean,
+    val supportsUserSavedAlbums: Boolean,
+    val supportsUserFollowedArtists: Boolean,
+    val supportsUserRecentSongs: Boolean,
+    val supportsSongLikeMutation: Boolean,
+    val supportsCollectionSaveMutation: Boolean,
+)
+
+data class PlaylistWriteCapabilities(
+    val supportsPlaylistCreate: Boolean,
+    val supportsPlaylistEditTracks: Boolean,
+    val supportsPlaylistDelete: Boolean,
+    val supportsPlaylistRename: Boolean,
+    val supportsPlaylistReorder: Boolean,
+)
+
+data class PodcastCapabilities(
+    val supportsPodcasts: Boolean,
+    val supportsUserSubscribedPodcasts: Boolean,
+    val supportsRecommendPodcasts: Boolean,
+)
+
+data class ExtensionCapabilities(
+    val supportsCustomLibrarySections: Boolean,
+    val supportsCustomHomeSections: Boolean,
+)
+
 /**
  * Capability flags advertised by a music source so playback, caching, downloading, DSP, and UI
  * layers can gate features cleanly without hardcoding source-specific assumptions.
+ *
+ * Flat `@Serializable` primary constructor matches `registry.json` v5 wire fields 1:1, while
+ * computed sub-capability views ([playback], [discovery], [accountLibrary], [playlistWrite],
+ * [podcast], [extensions]) group related flags by domain without adding extra JSON keys.
  */
+@Serializable
 data class SourceCapabilities(
     val playbackBackendMode: PlaybackBackendMode = PlaybackBackendMode.MEDIA3_URL,
     val supportsDownload: Boolean = false,
@@ -76,6 +139,67 @@ data class SourceCapabilities(
 
     val supportsAnyDailyRecommend: Boolean
         get() = supportsDailyRecommendSongs || supportsDailyRecommendPlaylists
+
+    val playback: PlaybackCapabilities
+        get() = PlaybackCapabilities(
+            playbackBackendMode = playbackBackendMode,
+            supportsDownload = supportsDownload,
+            supportsStreamCache = supportsStreamCache,
+            supportsPreload = supportsPreload,
+            supportsDsp = supportsDsp,
+            supportsBitPerfectOutput = supportsBitPerfectOutput,
+            supportsCrossfade = supportsCrossfade,
+            supportsQualityCatalog = supportsQualityCatalog,
+        )
+
+    val discovery: DiscoveryCapabilities
+        get() = DiscoveryCapabilities(
+            supportsFullCatalogSync = supportsFullCatalogSync,
+            supportsSearch = supportsSearch,
+            supportsSearchSuggestions = supportsSearchSuggestions,
+            supportsLyrics = supportsLyrics,
+            supportsHomeFeed = supportsHomeFeed,
+            supportsTopLists = supportsTopLists,
+            supportsRecommendSheets = supportsRecommendSheets,
+            supportsDailyRecommendSongs = supportsDailyRecommendSongs,
+            supportsDailyRecommendPlaylists = supportsDailyRecommendPlaylists,
+            supportsPersonalFm = supportsPersonalFm,
+            supportsImportLink = supportsImportLink,
+        )
+
+    val accountLibrary: AccountLibraryCapabilities
+        get() = AccountLibraryCapabilities(
+            supportsUserAuth = supportsUserAuth,
+            supportsUserPlaylists = supportsUserPlaylists,
+            supportsUserLikedSongs = supportsUserLikedSongs,
+            supportsUserSavedAlbums = supportsUserSavedAlbums,
+            supportsUserFollowedArtists = supportsUserFollowedArtists,
+            supportsUserRecentSongs = supportsUserRecentSongs,
+            supportsSongLikeMutation = supportsSongLikeMutation,
+            supportsCollectionSaveMutation = supportsCollectionSaveMutation,
+        )
+
+    val playlistWrite: PlaylistWriteCapabilities
+        get() = PlaylistWriteCapabilities(
+            supportsPlaylistCreate = supportsPlaylistCreate,
+            supportsPlaylistEditTracks = supportsPlaylistEditTracks,
+            supportsPlaylistDelete = supportsPlaylistDelete,
+            supportsPlaylistRename = supportsPlaylistRename,
+            supportsPlaylistReorder = supportsPlaylistReorder,
+        )
+
+    val podcast: PodcastCapabilities
+        get() = PodcastCapabilities(
+            supportsPodcasts = supportsPodcasts,
+            supportsUserSubscribedPodcasts = supportsUserSubscribedPodcasts,
+            supportsRecommendPodcasts = supportsRecommendPodcasts,
+        )
+
+    val extensions: ExtensionCapabilities
+        get() = ExtensionCapabilities(
+            supportsCustomLibrarySections = supportsCustomLibrarySections,
+            supportsCustomHomeSections = supportsCustomHomeSections,
+        )
 
     companion object {
         val SUBSONIC_DEFAULT = SourceCapabilities(
