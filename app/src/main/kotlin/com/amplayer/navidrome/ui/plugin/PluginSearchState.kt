@@ -4,8 +4,12 @@ import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
+import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShelfItem
@@ -16,10 +20,146 @@ import com.amplayer.navidrome.ui.ListenNowSectionsState
 import com.amplayer.navidrome.ui.sanitizeHeroCardEyebrow
 import com.amplayer.navidrome.ui.toHomePlaylistShelfItems
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.collections.immutable.toImmutableMap
+
+/**
+ * Top-level tab rendered in plugin Search: built-in categories (`歌曲`, `专辑`, `艺人`, `歌单`,
+ * unified `播客` covering shows + episodes) plus declarative plugin [PluginCustomSearchTab]s.
+ */
+@Immutable
+sealed interface PluginSearchTopTab {
+    val key: String
+    val testTagSuffix: String
+
+    @Immutable
+    data class BuiltIn(val type: PluginSearchType) : PluginSearchTopTab {
+        override val key: String get() = "builtin:${type.name}"
+        override val testTagSuffix: String get() = type.name.lowercase()
+    }
+
+    @Immutable
+    data object PodcastGroup : PluginSearchTopTab {
+        override val key: String get() = "builtin:podcast"
+        override val testTagSuffix: String get() = "podcast"
+    }
+
+    @Immutable
+    data class Custom(val tab: PluginCustomSearchTab) : PluginSearchTopTab {
+        override val key: String get() = "custom:${tab.id}"
+        override val testTagSuffix: String get() = "custom_${tab.id}"
+    }
+}
+
+/**
+ * Resolves the ordered top-level Search tabs for an active plugin:
+ * `歌曲`, `专辑`, `艺人`, `歌单`, unified `播客` (when either `PODCAST` or `PODCAST_EPISODE` is
+ * supported), followed by any declarative [customTabs].
+ */
+internal fun resolvePluginSearchTopTabs(
+    supportedTypes: Set<PluginSearchType>,
+    customTabs: List<PluginCustomSearchTab>,
+): ImmutableList<PluginSearchTopTab> {
+    val result = ArrayList<PluginSearchTopTab>(5 + customTabs.size)
+    val builtInBase = listOf(
+        PluginSearchType.SONG,
+        PluginSearchType.ALBUM,
+        PluginSearchType.ARTIST,
+        PluginSearchType.PLAYLIST,
+    )
+    for (type in builtInBase) {
+        if (type in supportedTypes) {
+            result.add(PluginSearchTopTab.BuiltIn(type))
+        }
+    }
+    if (PluginSearchType.PODCAST in supportedTypes || PluginSearchType.PODCAST_EPISODE in supportedTypes) {
+        result.add(PluginSearchTopTab.PodcastGroup)
+    }
+    if (result.isEmpty()) {
+        builtInBase.forEach { result.add(PluginSearchTopTab.BuiltIn(it)) }
+    }
+    for (tab in customTabs) {
+        result.add(PluginSearchTopTab.Custom(tab))
+    }
+    return result.toImmutableList()
+}
+
+/**
+ * Paginated result cache for a single declarative [PluginCustomSearchTab].
+ */
+@Immutable
+data class PluginCustomSearchTabResultState(
+    val songs: ImmutableList<Song> = persistentListOf(),
+    val albums: ImmutableList<Album> = persistentListOf(),
+    val artists: ImmutableList<Artist> = persistentListOf(),
+    val playlists: ImmutableList<Playlist> = persistentListOf(),
+    val podcasts: ImmutableList<Podcast> = persistentListOf(),
+    val page: Int = 0,
+    val isEnd: Boolean = false,
+) {
+    fun isEmptyFor(itemType: PluginItemType): Boolean = when (itemType) {
+        PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> songs.isEmpty()
+        PluginItemType.ALBUM -> albums.isEmpty()
+        PluginItemType.ARTIST -> artists.isEmpty()
+        PluginItemType.PLAYLIST -> playlists.isEmpty()
+        PluginItemType.PODCAST -> podcasts.isEmpty()
+    }
+
+    fun merge(
+        itemType: PluginItemType,
+        result: PluginSearchResult,
+    ): PluginCustomSearchTabResultState {
+        val nextSongs = when (itemType) {
+            PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> if (result.page <= 1) {
+                result.songs
+            } else {
+                (songs + result.songs).distinctBy { it.id }.toImmutableList()
+            }
+            else -> songs
+        }
+        val nextAlbums = if (itemType == PluginItemType.ALBUM) {
+            if (result.page <= 1) result.albums else (albums + result.albums).distinctBy { it.id }.toImmutableList()
+        } else {
+            albums
+        }
+        val nextArtists = if (itemType == PluginItemType.ARTIST) {
+            if (result.page <= 1) result.artists else (artists + result.artists).distinctBy { it.id }.toImmutableList()
+        } else {
+            artists
+        }
+        val nextPlaylists = if (itemType == PluginItemType.PLAYLIST) {
+            if (result.page <= 1) result.playlists else (playlists + result.playlists).distinctBy { it.id }.toImmutableList()
+        } else {
+            playlists
+        }
+        val nextPodcasts = if (itemType == PluginItemType.PODCAST) {
+            if (result.page <= 1) result.podcasts else (podcasts + result.podcasts).distinctBy { it.id }.toImmutableList()
+        } else {
+            podcasts
+        }
+        val incomingEmpty = when (itemType) {
+            PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> result.songs.isEmpty()
+            PluginItemType.ALBUM -> result.albums.isEmpty()
+            PluginItemType.ARTIST -> result.artists.isEmpty()
+            PluginItemType.PLAYLIST -> result.playlists.isEmpty()
+            PluginItemType.PODCAST -> result.podcasts.isEmpty()
+        }
+        return copy(
+            songs = nextSongs,
+            albums = nextAlbums,
+            artists = nextArtists,
+            playlists = nextPlaylists,
+            podcasts = nextPodcasts,
+            page = result.page,
+            isEnd = result.isEnd || incomingEmpty,
+        )
+    }
+}
 
 /**
  * Pure in-memory paginated search state for active plugin sources (zero Room writes).
@@ -29,18 +169,27 @@ data class PluginSearchUiState(
     val query: String = "",
     val activeType: PluginSearchType = PluginSearchType.SONG,
     val supportedTypes: ImmutableSet<PluginSearchType> = DEFAULT_PLUGIN_SEARCH_TYPES,
+    val customTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
+    val activeCustomTabId: String? = null,
     val songs: ImmutableList<Song> = persistentListOf(),
     val albums: ImmutableList<Album> = persistentListOf(),
     val artists: ImmutableList<Artist> = persistentListOf(),
     val playlists: ImmutableList<Playlist> = persistentListOf(),
+    val podcasts: ImmutableList<Podcast> = persistentListOf(),
+    val podcastEpisodes: ImmutableList<Song> = persistentListOf(),
+    val customTabResults: ImmutableMap<String, PluginCustomSearchTabResultState> = persistentMapOf(),
     val songsPage: Int = 0,
     val albumsPage: Int = 0,
     val artistsPage: Int = 0,
     val playlistsPage: Int = 0,
+    val podcastsPage: Int = 0,
+    val podcastEpisodesPage: Int = 0,
     val songsEnd: Boolean = false,
     val albumsEnd: Boolean = false,
     val artistsEnd: Boolean = false,
     val playlistsEnd: Boolean = false,
+    val podcastsEnd: Boolean = false,
+    val podcastEpisodesEnd: Boolean = false,
     val isLoadingInitial: Boolean = false,
     val isLoadingMore: Boolean = false,
     val errorMessage: String? = null,
@@ -50,11 +199,28 @@ data class PluginSearchUiState(
     val suggestionsQuery: String = "",
     val isLoadingSuggestions: Boolean = false,
 ) {
+    val activeCustomTab: PluginCustomSearchTab?
+        get() = activeCustomTabId?.let { id -> customTabs.firstOrNull { it.id == id } }
+
+    val supportsPodcastShows: Boolean
+        get() = PluginSearchType.PODCAST in supportedTypes
+
+    val supportsPodcastEpisodes: Boolean
+        get() = PluginSearchType.PODCAST_EPISODE in supportedTypes
+
+    val supportsAnyPodcastSearch: Boolean
+        get() = supportsPodcastShows || supportsPodcastEpisodes
+
+    val supportsBothPodcastSubModes: Boolean
+        get() = supportsPodcastShows && supportsPodcastEpisodes
+
     fun pageFor(type: PluginSearchType): Int = when (type) {
         PluginSearchType.SONG -> songsPage
         PluginSearchType.ALBUM -> albumsPage
         PluginSearchType.ARTIST -> artistsPage
         PluginSearchType.PLAYLIST -> playlistsPage
+        PluginSearchType.PODCAST -> podcastsPage
+        PluginSearchType.PODCAST_EPISODE -> podcastEpisodesPage
     }
 
     fun isEndFor(type: PluginSearchType): Boolean = when (type) {
@@ -62,16 +228,42 @@ data class PluginSearchUiState(
         PluginSearchType.ALBUM -> albumsEnd
         PluginSearchType.ARTIST -> artistsEnd
         PluginSearchType.PLAYLIST -> playlistsEnd
+        PluginSearchType.PODCAST -> podcastsEnd
+        PluginSearchType.PODCAST_EPISODE -> podcastEpisodesEnd
     }
 
-    fun isCurrentTabEmpty(): Boolean = when (activeType) {
-        PluginSearchType.SONG -> songs.isEmpty()
-        PluginSearchType.ALBUM -> albums.isEmpty()
-        PluginSearchType.ARTIST -> artists.isEmpty()
-        PluginSearchType.PLAYLIST -> playlists.isEmpty()
+    fun pageForCustomTab(tabId: String): Int =
+        customTabResults[tabId]?.page ?: 0
+
+    fun isEndForCustomTab(tabId: String): Boolean =
+        customTabResults[tabId]?.isEnd ?: false
+
+    fun currentTabPage(): Int {
+        val custom = activeCustomTab
+        return if (custom != null) pageForCustomTab(custom.id) else pageFor(activeType)
     }
 
-    fun hasLoadedCurrentTab(): Boolean = pageFor(activeType) > 0
+    fun isCurrentTabEnd(): Boolean {
+        val custom = activeCustomTab
+        return if (custom != null) isEndForCustomTab(custom.id) else isEndFor(activeType)
+    }
+
+    fun isCurrentTabEmpty(): Boolean {
+        val custom = activeCustomTab
+        if (custom != null) {
+            return customTabResults[custom.id]?.isEmptyFor(custom.itemType) ?: true
+        }
+        return when (activeType) {
+            PluginSearchType.SONG -> songs.isEmpty()
+            PluginSearchType.ALBUM -> albums.isEmpty()
+            PluginSearchType.ARTIST -> artists.isEmpty()
+            PluginSearchType.PLAYLIST -> playlists.isEmpty()
+            PluginSearchType.PODCAST -> podcasts.isEmpty()
+            PluginSearchType.PODCAST_EPISODE -> podcastEpisodes.isEmpty()
+        }
+    }
+
+    fun hasLoadedCurrentTab(): Boolean = currentTabPage() > 0
 
     fun mergePage(result: PluginSearchResult): PluginSearchUiState = when (result.type) {
         PluginSearchType.SONG -> {
@@ -141,6 +333,55 @@ data class PluginSearchUiState(
                 errorRemediation = null,
             )
         }
+
+        PluginSearchType.PODCAST -> {
+            val merged = if (result.page <= 1) {
+                result.podcasts
+            } else {
+                (podcasts + result.podcasts).distinctBy { it.id }.toImmutableList()
+            }
+            copy(
+                podcasts = merged,
+                podcastsPage = result.page,
+                podcastsEnd = result.isEnd || result.podcasts.isEmpty(),
+                isLoadingInitial = false,
+                isLoadingMore = false,
+                errorMessage = null,
+                errorRemediation = null,
+            )
+        }
+
+        PluginSearchType.PODCAST_EPISODE -> {
+            val merged = if (result.page <= 1) {
+                result.songs
+            } else {
+                (podcastEpisodes + result.songs).distinctBy { it.id }.toImmutableList()
+            }
+            copy(
+                podcastEpisodes = merged,
+                podcastEpisodesPage = result.page,
+                podcastEpisodesEnd = result.isEnd || result.songs.isEmpty(),
+                isLoadingInitial = false,
+                isLoadingMore = false,
+                errorMessage = null,
+                errorRemediation = null,
+            )
+        }
+    }
+
+    fun mergeCustomTabPage(
+        tab: PluginCustomSearchTab,
+        result: PluginSearchResult,
+    ): PluginSearchUiState {
+        val currentBucket = customTabResults[tab.id] ?: PluginCustomSearchTabResultState()
+        val updatedBucket = currentBucket.merge(tab.itemType, result)
+        return copy(
+            customTabResults = (customTabResults + (tab.id to updatedBucket)).toImmutableMap(),
+            isLoadingInitial = false,
+            isLoadingMore = false,
+            errorMessage = null,
+            errorRemediation = null,
+        )
     }
 
     val displayedSuggestions: ImmutableList<String>
@@ -195,7 +436,9 @@ internal fun filterPluginSearchSuggestions(
  * [ListenNowSectionsState] (`heroItems` + `customSections`) so Home layout & motion stay 100%
  * unchanged across Subsonic, Local Folder, and Plugin sources.
  */
-internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsState {
+internal fun PluginHomeShelfFeed.toListenNowSectionsState(
+    fallbackServerId: ServerId? = null,
+): ListenNowSectionsState {
     val baseSections = sections
         .filterNot { it.isEmpty }
         .map { section ->
@@ -203,8 +446,9 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsSt
             HomeSectionSpec(
                 id = normalizedId,
                 title = section.title,
-                items = section.items.map { it.toHomeShelfItem() }.toImmutableList(),
+                items = section.items.map { it.toHomeShelfItem(fallbackServerId) }.toImmutableList(),
                 testTagPrefix = "${normalizedId}_",
+                subtitle = section.subtitle?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
 
@@ -225,7 +469,7 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsSt
         addAll(baseSections)
     }.toImmutableList()
 
-    val explicitHero = heroItems.map { it.toHomeShelfItem() }
+    val explicitHero = heroItems.map { it.toHomeShelfItem(fallbackServerId) }
     val resolvedHero = when {
         explicitHero.isNotEmpty() -> {
             if (dailyRecommendPlaylists.isEmpty()) {
@@ -264,7 +508,9 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(): ListenNowSectionsSt
     )
 }
 
-internal fun PluginShelfItem.toHomeShelfItem(): HomeShelfItem = when (this) {
+internal fun PluginShelfItem.toHomeShelfItem(
+    fallbackServerId: ServerId? = null,
+): HomeShelfItem = when (this) {
     is PluginShelfItem.AlbumItem -> HomeShelfItem.Album(
         album = album,
         eyebrow = sanitizeHeroCardEyebrow(eyebrow).ifEmpty {
@@ -274,6 +520,33 @@ internal fun PluginShelfItem.toHomeShelfItem(): HomeShelfItem = when (this) {
 
     is PluginShelfItem.PlaylistItem -> HomeShelfItem.Playlist(
         playlist = playlist,
+        eyebrow = sanitizeHeroCardEyebrow(eyebrow),
+        subtitleOverride = subtitleOverride,
+    )
+
+    is PluginShelfItem.PodcastItem -> {
+        val resolvedServer = podcast.serverId ?: fallbackServerId ?: ServerId("plugin:unknown")
+        val normalizedPodcast = if (podcast.serverId == null && fallbackServerId != null) {
+            podcast.copy(serverId = fallbackServerId)
+        } else {
+            podcast
+        }
+        HomeShelfItem.Podcast(
+            podcast = normalizedPodcast,
+            serverId = resolvedServer,
+            eyebrow = sanitizeHeroCardEyebrow(eyebrow),
+            subtitleOverride = subtitleOverride,
+        )
+    }
+
+    is PluginShelfItem.SongItem -> HomeShelfItem.SongItem(
+        song = song,
+        eyebrow = sanitizeHeroCardEyebrow(eyebrow),
+        subtitleOverride = subtitleOverride,
+    )
+
+    is PluginShelfItem.ArtistItem -> HomeShelfItem.ArtistItem(
+        artist = artist,
         eyebrow = sanitizeHeroCardEyebrow(eyebrow),
         subtitleOverride = subtitleOverride,
     )

@@ -1,5 +1,5 @@
 {
-  "plugin.description": "WeiloX v2.0.35 模块化 .zip 插件包净室示例（零网络合成数据、多文件相对 require、自定义图标与双语 locales）",
+  "plugin.description": "WeiloX v2.0.36 模块化 .zip 插件包净室示例（零网络合成曲库、播客节目与单集、自定义资料库/搜索/主页栏目、相对 require 与双语 locales）",
   "var.apiToken.name": "示例 API 令牌",
   "var.apiToken.hint": "选填；开启下方「强制令牌校验」后未填写将演示 SETUP_REQUIRED 一键跳转",
   "var.region.name": "演示线路区域",
@@ -14,5 +14,10 @@
   "auth.qr.hint": "演示端侧本地二维码与三步状态机轮询（零网络模拟授权）",
   "daily.title": "每日推荐",
   "daily.subtitle": "示例合成账号每日精选（当前语言：{lang}）",
-  "err.setup": "请先在插件参数中填写「示例 API 令牌」，或关闭强制令牌校验。"
+  "err.setup": "请先在插件参数中填写「示例 API 令牌」，或关闭强制令牌校验。",
+  "section.cloudVault.title": "云端曲库",
+  "section.cloudVault.subtitle": "示例自定义资料库栏目（itemType: song）",
+  "search.tab.hiresMasters": "母带",
+  "home.studioPodcasts.title": "声音实验室精选",
+  "home.studioPodcasts.subtitle": "由声明式 getHomeSections() 注入的自定义主页货架"
 }

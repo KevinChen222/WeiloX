@@ -155,6 +155,25 @@ data class ManifestQrAuth(
     )
 }
 
+@Serializable
+data class ManifestLibrarySection(
+    val id: String = "",
+    val title: String = "",
+    val subtitle: String? = null,
+    val icon: String? = null,
+    val itemType: String? = null,
+    val requiresAuth: Boolean = false,
+    val showInFavorites: Boolean = false,
+    val supportsPlayAll: Boolean = true,
+)
+
+@Serializable
+data class ManifestCustomSearchTab(
+    val id: String = "",
+    val title: String = "",
+    val itemType: String? = null,
+)
+
 /**
  * Declarative `plugin.json` manifest for WeiloX `.zip` / `.wlxplugin` multi-file modular plugin packages.
  *
@@ -185,7 +204,14 @@ data class PluginPackageManifest(
     val userVariables: List<ManifestUserVariable>? = null,
     val webAuth: ManifestWebAuth? = null,
     val qrAuth: ManifestQrAuth? = null,
+    val librarySections: List<ManifestLibrarySection>? = null,
+    val hiddenLibraryCategories: List<String>? = null,
+    val customSearchTabs: List<ManifestCustomSearchTab>? = null,
+    val customSearchTypes: List<ManifestCustomSearchTab>? = null,
 ) {
+    val effectiveCustomSearchTabs: List<ManifestCustomSearchTab>?
+        get() = customSearchTabs ?: customSearchTypes
+
     val effectiveMinHostVersion: String?
         get() = minHostVersion?.trim()?.takeIf { it.isNotEmpty() }
             ?: minAppVersion?.trim()?.takeIf { it.isNotEmpty() }

@@ -5,6 +5,7 @@ import androidx.media3.common.Player
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenResult
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenTracker
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
@@ -104,7 +105,7 @@ internal class ScrobbleRecommendationSync(
     fun syncPlayback(exo: Player, rebasePosition: Boolean = false) {
         val item = currentQueueItemProvider()
         syncRecommendationRound(exo, item)
-        if (item == null || exo.currentMediaItem?.mediaId != item.queueItemId ||
+        if (item == null || item.song.isPodcastEpisode || exo.currentMediaItem?.mediaId != item.queueItemId ||
             exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED
         ) {
             endScrobbleTrack(scrobblePosition(exo))
@@ -126,7 +127,11 @@ internal class ScrobbleRecommendationSync(
     ): Long? {
         if (isInternalMutation || scrobblePosition(exo) == null) return null
         samplePlayback(exo)
-        return if (song != null && song.serverId.isSubsonicServerId && !scrobbleTracker.hasSubmittedCurrentTrack) {
+        return if (song != null &&
+            song.serverId.isSubsonicServerId &&
+            !song.isPodcastEpisode &&
+            !scrobbleTracker.hasSubmittedCurrentTrack
+        ) {
             val thresholdMs = ScrobbleTracker.computeSubmissionThresholdMs(resolveDurationMs(exo, song))
             (thresholdMs - scrobbleTracker.currentAccumulatedListenMs).coerceAtLeast(minPollIntervalMs)
         } else {
@@ -151,6 +156,10 @@ internal class ScrobbleRecommendationSync(
 
     private fun syncRecommendationRound(exo: Player, item: PlaybackQueueItem?) {
         val tracker = recommendationListen ?: return
+        if (item != null && item.song.isPodcastEpisode) {
+            finishRecommendationListen(recommendationPosition(exo))
+            return
+        }
         if (recommendationQueueItemId != item?.queueItemId) finishRecommendationListen(recommendationPosition(exo))
         if (item == null || exo.currentMediaItem?.mediaId != item.queueItemId ||
             exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED

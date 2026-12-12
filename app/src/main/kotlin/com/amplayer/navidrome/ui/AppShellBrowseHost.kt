@@ -73,8 +73,11 @@ import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.player.PlayerSourceProbeViewModel
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.LibraryPodcastsScreen
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionScreen
+import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import dagger.hilt.EntryPoint
@@ -614,6 +617,18 @@ private fun SignedInBrowseHost(
                     navigator = navigator,
                 )
             }
+
+            is BrowseRoute.PodcastDetail -> {
+                PodcastDetailRouteHost(
+                    entryId = entry.id,
+                    serverId = route.serverId,
+                    podcastId = route.podcastId,
+                    detailScrollStates = detailScrollStates,
+                    libraryBrowseViewModel = libraryBrowseViewModel,
+                    navState = navState,
+                    navigator = navigator,
+                )
+            }
         }
         }
             }
@@ -752,6 +767,24 @@ private fun ListenNowTabHost(
         } else {
             null
         },
+        onOpenPodcast = navigator::openPodcast,
+        onPlayPodcastLatest = libraryBrowseViewModel::playPodcastLatestByFetch,
+        canToggleSubscribePodcast = { _ ->
+            activeServer.isPlugin &&
+                scopedPluginLibrary != null &&
+                scopedPluginLibrary.isLoggedIn &&
+                scopedPluginLibrary.capabilities.supportsCollectionSaveMutation
+        },
+        isPodcastSubscribed = { podcast ->
+            scopedPluginLibrary?.isPodcastSubscribed(podcast) ?: podcast.subscribed
+        },
+        onToggleSubscribePodcast = if (activeServer.isPlugin) {
+            libraryBrowseViewModel::toggleSubscribePluginPodcast
+        } else {
+            null
+        },
+        onPlayPodcastEpisode = libraryBrowseViewModel::playPodcastEpisode,
+        onOpenArtist = navigator::openArtist,
         recentAccountPlaylists = remember(
             activeServer.isPlugin,
             scopedPluginLibrary?.createdPlaylists,
@@ -955,6 +988,7 @@ private fun LibraryTabHost(
                 LibraryCategoryKey.GENRES -> LibrarySubPage.ALL_GENRES
                 LibraryCategoryKey.STARRED -> LibrarySubPage.STARRED
                 LibraryCategoryKey.MUSIC_FOLDERS -> LibrarySubPage.MUSIC_FOLDERS
+                LibraryCategoryKey.PODCASTS -> LibrarySubPage.ALL_PODCASTS
             }
             if (sub != null) {
                 navigator.openLibrarySub(sub)
@@ -983,6 +1017,26 @@ private fun LibraryTabHost(
         pluginLibrary = if (activeServer.isPlugin) pluginLibrary else null,
         onOpenPluginAuth = if (activeServer.isPlugin) {
             { showPluginAuthSheet = true }
+        } else {
+            null
+        },
+        onOpenCustomLibrarySection = { section ->
+            navigator.openLibrarySub(LibrarySubPage.CUSTOM_SECTION(section.id))
+        },
+        onOpenPodcast = navigator::openPodcast,
+        onPlayPodcastLatest = libraryBrowseViewModel::playPodcastLatestByFetch,
+        canToggleSubscribePodcast = { _ ->
+            activeServer.isPlugin &&
+                pluginLibrary.serverId == activeServer.id &&
+                pluginLibrary.isLoggedIn &&
+                pluginLibrary.capabilities.supportsCollectionSaveMutation
+        },
+        isPodcastSubscribed = { podcast ->
+            pluginLibrary.takeIf { it.serverId == activeServer.id }
+                ?.isPodcastSubscribed(podcast) ?: podcast.subscribed
+        },
+        onToggleSubscribePodcast = if (activeServer.isPlugin) {
+            libraryBrowseViewModel::toggleSubscribePluginPodcast
         } else {
             null
         },
@@ -1089,8 +1143,33 @@ private fun SearchTabHost(
         listState = listState,
         pluginSearchState = effectivePluginSearchState,
         onSelectPluginSearchType = libraryBrowseViewModel::selectPluginSearchType,
+        onSelectPluginCustomSearchTab = libraryBrowseViewModel::selectPluginCustomSearchTab,
         onLoadMorePluginSearch = libraryBrowseViewModel::loadMorePluginSearch,
         onOpenPlaylist = navigator::openPlaylist,
+        onOpenPodcast = navigator::openPodcast,
+        onPlayPodcastEpisode = { episode ->
+            navState.markClearSearchOnNextOpen()
+            libraryBrowseViewModel.playPodcastEpisode(episode)
+        },
+        onPlayPodcastLatest = { podcast ->
+            navState.markClearSearchOnNextOpen()
+            libraryBrowseViewModel.playPodcastLatestByFetch(podcast)
+        },
+        canToggleSubscribePodcast = { _ ->
+            activeServer.isPlugin &&
+                pluginLibrary.serverId == activeServer.id &&
+                pluginLibrary.isLoggedIn &&
+                pluginLibrary.capabilities.supportsCollectionSaveMutation
+        },
+        isPodcastSubscribed = { podcast ->
+            pluginLibrary.takeIf { it.serverId == activeServer.id }
+                ?.isPodcastSubscribed(podcast) ?: podcast.subscribed
+        },
+        onToggleSubscribePodcast = if (activeServer.isPlugin) {
+            libraryBrowseViewModel::toggleSubscribePluginPodcast
+        } else {
+            null
+        },
         onOpenPluginAuth = if (activeServer.isPlugin) {
             { tab ->
                 pluginAuthInitialTab = tab
@@ -1465,6 +1544,32 @@ private fun LibrarySubRouteHost(
                     hasMorePluginArtists = scopedPluginLibrary?.let { it.isLoggedIn && !it.artistsEnd } == true,
                     isLoadingPluginArtists = scopedPluginLibrary?.isLoadingArtists == true,
                     onLoadMorePluginArtists = libraryBrowseViewModel::loadMorePluginFollowedArtists,
+                    subscribedPodcasts = scopedPluginLibrary?.subscribedPodcasts ?: persistentListOf(),
+                    supportsPodcasts = scopedPluginLibrary?.supportsPodcastFeature == true,
+                    hasMorePluginPodcasts = scopedPluginLibrary?.let { it.isLoggedIn && !it.subscribedPodcastsEnd } == true,
+                    isLoadingPluginPodcasts = scopedPluginLibrary?.isLoadingSubscribedPodcasts == true,
+                    onLoadMorePluginPodcasts = libraryBrowseViewModel::loadMorePluginSubscribedPodcasts,
+                    onOpenPodcast = navigator::openPodcast,
+                    onPlayPodcastLatest = libraryBrowseViewModel::playPodcastLatestByFetch,
+                    canToggleSubscribePodcast = { _ ->
+                        scopedPluginLibrary?.isLoggedIn == true &&
+                            scopedPluginLibrary.capabilities.supportsCollectionSaveMutation
+                    },
+                    isPodcastSubscribed = { podcast ->
+                        scopedPluginLibrary?.isPodcastSubscribed(podcast) ?: podcast.subscribed
+                    },
+                    onToggleSubscribePodcast = libraryBrowseViewModel::toggleSubscribePluginPodcast,
+                    favoriteCustomSections = scopedPluginLibrary?.favoriteCustomSections ?: persistentListOf(),
+                    customSectionStates = scopedPluginLibrary?.customSections ?: persistentMapOf(),
+                    onEnsureCustomSectionLoaded = { section, force ->
+                        libraryBrowseViewModel.ensurePluginCustomSectionLoaded(section, force = force)
+                    },
+                    onLoadMoreCustomSection = libraryBrowseViewModel::loadMorePluginCustomSection,
+                    onPlayPodcastEpisode = libraryBrowseViewModel::playPodcastEpisode,
+                    onOpenPlaylist = navigator::openPlaylist,
+                    onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+                    onPlayPlaylistNext = libraryBrowseViewModel::playPlaylistNextByFetch,
+                    onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
                 )
             } else {
                 val starred by libraryBrowseViewModel.starredItems.collectAsStateWithLifecycle()
@@ -1533,6 +1638,103 @@ private fun LibrarySubRouteHost(
                     onScrollMinimizedChanged = navState::updateDockMinimized,
                     handleSystemBack = false,
                     listState = scrollStates.foldersListState,
+                )
+            }
+        }
+
+        LibrarySubPage.ALL_PODCASTS -> {
+            LibraryPodcastsScreen(
+                subscribedPodcasts = scopedPluginLibrary?.subscribedPodcasts ?: persistentListOf(),
+                recommendPodcasts = scopedPluginLibrary?.recommendPodcasts ?: persistentListOf(),
+                supportsSubscribedPodcasts = scopedPluginLibrary?.capabilities?.supportsUserSubscribedPodcasts == true,
+                supportsRecommendPodcasts = scopedPluginLibrary?.capabilities?.supportsRecommendPodcasts == true,
+                showPluginSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
+                isLoadingSubscribed = scopedPluginLibrary?.isLoadingSubscribedPodcasts == true,
+                hasMoreSubscribed = scopedPluginLibrary?.let { it.isLoggedIn && !it.subscribedPodcastsEnd } == true,
+                isLoadingRecommend = scopedPluginLibrary?.isLoadingRecommendPodcasts == true,
+                hasMoreRecommend = scopedPluginLibrary?.let { !it.recommendPodcastsEnd } == true,
+                canToggleSubscribe = scopedPluginLibrary?.isLoggedIn == true &&
+                    scopedPluginLibrary.capabilities.supportsCollectionSaveMutation,
+                isPodcastSubscribed = { podcast ->
+                    scopedPluginLibrary?.isPodcastSubscribed(podcast) ?: podcast.subscribed
+                },
+                onEnsureLoaded = {
+                    if (scopedPluginLibrary?.capabilities?.supportsUserSubscribedPodcasts == true &&
+                        scopedPluginLibrary.isLoggedIn
+                    ) {
+                        libraryBrowseViewModel.ensurePluginSubscribedPodcastsLoaded()
+                    }
+                    if (scopedPluginLibrary?.capabilities?.supportsRecommendPodcasts == true) {
+                        libraryBrowseViewModel.ensurePluginRecommendPodcastsLoaded()
+                    }
+                },
+                onLoadMoreSubscribed = libraryBrowseViewModel::loadMorePluginSubscribedPodcasts,
+                onLoadMoreRecommend = libraryBrowseViewModel::loadMorePluginRecommendPodcasts,
+                onOpenPodcast = navigator::openPodcast,
+                onPlayPodcastLatest = libraryBrowseViewModel::playPodcastLatestByFetch,
+                onToggleSubscribe = if (activeServer.isPlugin) {
+                    libraryBrowseViewModel::toggleSubscribePluginPodcast
+                } else {
+                    null
+                },
+                onOpenPluginAuth = openPluginAuth,
+                onBack = navigator::popRoute,
+                onScrollMinimizedChanged = navState::updateDockMinimized,
+                handleSystemBack = false,
+                gridState = scrollStates.podcastsGridState,
+            )
+        }
+
+        is LibrarySubPage.CUSTOM_SECTION -> {
+            val sectionSpec = scopedPluginLibrary?.librarySections
+                ?.firstOrNull { it.id == subPage.sectionId }
+            if (sectionSpec == null) {
+                LaunchedEffect(subPage.sectionId) {
+                    navigator.popRoute()
+                }
+            } else {
+                val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+                val sectionState = scopedPluginLibrary.customSections[sectionSpec.id]
+                    ?: PluginCustomLibrarySectionState()
+                PluginCustomLibrarySectionScreen(
+                    section = sectionSpec,
+                    sectionState = sectionState,
+                    showPluginSignInPrompt = scopedPluginLibrary.showSignInPrompt,
+                    currentPlayingSongId = trackIndicator.songId,
+                    isPlaying = trackIndicator.isPlaying,
+                    canToggleSubscribePodcast = { _ ->
+                        scopedPluginLibrary.isLoggedIn &&
+                            scopedPluginLibrary.capabilities.supportsCollectionSaveMutation
+                    },
+                    isPodcastSubscribed = { podcast ->
+                        scopedPluginLibrary.isPodcastSubscribed(podcast)
+                    },
+                    onEnsureLoaded = { force ->
+                        libraryBrowseViewModel.ensurePluginCustomSectionLoaded(sectionSpec, force = force)
+                    },
+                    onLoadMore = {
+                        libraryBrowseViewModel.loadMorePluginCustomSection(sectionSpec)
+                    },
+                    onPlaySongsAtIndex = { songs, startIndex, shuffle ->
+                        libraryBrowseViewModel.playSongs(songs, startIndex = startIndex, shuffle = shuffle)
+                    },
+                    onPlayPodcastEpisode = libraryBrowseViewModel::playPodcastEpisode,
+                    onOpenAlbum = navigator::openAlbum,
+                    onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
+                    onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+                    onOpenArtist = navigator::openArtist,
+                    onOpenPlaylist = navigator::openPlaylist,
+                    onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
+                    onPlayPlaylistNext = libraryBrowseViewModel::playPlaylistNextByFetch,
+                    onPlayPlaylistLater = libraryBrowseViewModel::playPlaylistLaterByFetch,
+                    onOpenPodcast = navigator::openPodcast,
+                    onPlayPodcastLatest = libraryBrowseViewModel::playPodcastLatestByFetch,
+                    onToggleSubscribePodcast = libraryBrowseViewModel::toggleSubscribePluginPodcast,
+                    onOpenPluginAuth = openPluginAuth?.let { fn -> { _ -> fn() } },
+                    onBack = navigator::popRoute,
+                    onScrollMinimizedChanged = navState::updateDockMinimized,
+                    handleSystemBack = false,
+                    gridState = scrollStates.gridStateForCustomSection(sectionSpec.id),
                 )
             }
         }
@@ -1912,6 +2114,116 @@ private fun PlaylistDetailRouteHost(
 }
 
 @Composable
+private fun PodcastDetailRouteHost(
+    entryId: Long,
+    serverId: ServerId,
+    podcastId: String,
+    detailScrollStates: BrowseDetailScrollStates,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    navState: AppShellNavigationState,
+    navigator: BrowseNavigator,
+) {
+    val podcastStateFlow = remember(libraryBrowseViewModel, serverId, podcastId) {
+        libraryBrowseViewModel.observePodcastRouteState(serverId, podcastId)
+    }
+    val podcastRouteState by podcastStateFlow.collectAsStateWithLifecycle()
+    val podcastPaginationFlow = remember(libraryBrowseViewModel, serverId, podcastId) {
+        libraryBrowseViewModel.observePluginPodcastPaginationState(serverId, podcastId)
+    }
+    val podcastPagination by podcastPaginationFlow.collectAsStateWithLifecycle()
+    val sortOrderFlow = remember(libraryBrowseViewModel, serverId, podcastId) {
+        libraryBrowseViewModel.observePodcastSortOrder(serverId, podcastId)
+    }
+    val sortOrder by sortOrderFlow.collectAsStateWithLifecycle()
+    val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
+    DisposableEffect(entryId) {
+        onDispose {
+            if (navState.backStack.none { it.id == entryId }) {
+                detailScrollStates.remove(entryId)
+            }
+        }
+    }
+    val pluginLibrary by libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle()
+    val pluginViewModel: PluginSourceViewModel? = if (serverId.isPluginId) viewModel() else null
+    var showPluginAuthSheet by rememberSaveable(serverId.value, podcastId) { mutableStateOf(false) }
+    var pluginAuthInitialTab by remember(serverId.value, podcastId) { mutableStateOf<PluginAuthTab?>(null) }
+    val scopedPluginLibrary = pluginLibrary.takeIf { it.serverId == serverId }
+    val resolvedPodcast = podcastRouteState.detail?.podcast ?: podcastRouteState.summary
+    LaunchedEffect(serverId, podcastId, resolvedPodcast?.id, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.authRevision) {
+        if (serverId.isPluginId && scopedPluginLibrary?.isLoggedIn == true && resolvedPodcast != null) {
+            libraryBrowseViewModel.checkPluginPodcastSubscribed(resolvedPodcast)
+        }
+    }
+    val showSubscribeAction = serverId.isPluginId &&
+        scopedPluginLibrary?.isLoggedIn == true &&
+        scopedPluginLibrary.capabilities.supportsCollectionSaveMutation
+    val isSubscribed = if (resolvedPodcast != null && scopedPluginLibrary != null) {
+        scopedPluginLibrary.isPodcastSubscribed(resolvedPodcast)
+    } else {
+        resolvedPodcast?.subscribed == true
+    }
+    val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
+
+    PodcastDetailScreen(
+        podcastSummary = podcastRouteState.summary,
+        podcastDetail = podcastRouteState.detail,
+        isLoading = podcastRouteState.isLoading,
+        sortOrder = sortOrder,
+        onSelectSortOrder = { nextOrder ->
+            libraryBrowseViewModel.setPodcastSortOrder(serverId, podcastId, nextOrder)
+        },
+        episodeResumeMap = scopedPluginLibrary?.episodeResumeMap ?: persistentMapOf(),
+        currentPlayingSongId = trackIndicator.songId,
+        isPlaying = trackIndicator.isPlaying,
+        onBack = navigator::popRoute,
+        onPlayEpisodes = libraryBrowseViewModel::playPodcastEpisodes,
+        showSubscribeAction = showSubscribeAction,
+        isSubscribed = isSubscribed,
+        onToggleSubscribe = if (showSubscribeAction) {
+            libraryBrowseViewModel::toggleSubscribePluginPodcast
+        } else {
+            null
+        },
+        onScrollMinimizedChanged = navState::updateDockMinimized,
+        handleSystemBack = false,
+        listState = listState,
+        hasMoreEpisodes = serverId.isPluginId && podcastPagination.hasMoreSongs,
+        isLoadingMoreEpisodes = serverId.isPluginId && podcastPagination.isLoadingMoreSongs,
+        loadMoreEpisodesError = if (serverId.isPluginId) podcastPagination.songsLoadMoreError else null,
+        onLoadMoreEpisodes = if (serverId.isPluginId) {
+            { libraryBrowseViewModel.loadMorePluginPodcastEpisodes(serverId, podcastId) }
+        } else {
+            null
+        },
+        errorMessage = podcastRouteState.errorMessage,
+        errorRemediation = podcastRouteState.errorRemediation,
+        onRetry = { libraryBrowseViewModel.refreshPodcastRoute(serverId, podcastId) },
+        onOpenPluginAuth = if (serverId.isPluginId) {
+            { tab ->
+                pluginAuthInitialTab = tab
+                showPluginAuthSheet = true
+            }
+        } else {
+            null
+        },
+    )
+
+    if (serverId.isPluginId && pluginViewModel != null) {
+        PluginActiveAuthSheetHost(
+            visible = showPluginAuthSheet,
+            activeServerId = serverId,
+            pluginViewModel = pluginViewModel,
+            initialTab = pluginAuthInitialTab,
+            onDismissRequest = {
+                showPluginAuthSheet = false
+                pluginAuthInitialTab = null
+            },
+            onAuthChanged = { libraryBrowseViewModel.refreshPodcastRoute(serverId, podcastId) },
+        )
+    }
+}
+
+@Composable
 private fun SignedInBrowseBackHandler(
     navState: AppShellNavigationState,
     contextMenuState: AmContextMenuState,
@@ -2026,6 +2338,9 @@ internal fun syncBrowseViewModelToRoute(
         }
         is BrowseRoute.PlaylistDetail -> {
             libraryBrowseViewModel.ensurePlaylistPrepared(route.serverId, route.playlistId)
+        }
+        is BrowseRoute.PodcastDetail -> {
+            libraryBrowseViewModel.ensurePodcastPrepared(route.serverId, route.podcastId)
         }
         is BrowseRoute.LibrarySub,
         is BrowseRoute.DailyRecommendations,

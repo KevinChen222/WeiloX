@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
@@ -24,6 +25,7 @@ data class NowPlayingTransportActions(
     val onSkipPrevious: () -> Unit,
     val onSkipNext: () -> Unit,
     val onSeekTo: (Long) -> Unit,
+    val onSeekBy: (Long) -> Unit = {},
     val onToggleShuffle: () -> Unit,
     val onCycleRepeatMode: () -> Unit,
     val onToggleAutoplay: () -> Unit,
@@ -89,8 +91,10 @@ data class NowPlayingAudioActions(
 data class NowPlayingNavigationActions(
     val onGoToAlbum: (ServerId, String) -> Unit,
     val onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
+    val onGoToPodcast: ((ServerId, String, Podcast?) -> Unit)? = null,
     val onPrepareGoToAlbum: ((ServerId, String, Album?) -> Unit)? = null,
     val onPrepareGoToArtists: ((ServerId, ImmutableList<ArtistRef>) -> Unit)? = null,
+    val onPrepareGoToPodcast: ((ServerId, String, Podcast?) -> Unit)? = null,
     val onShowMediaInfo: (Song) -> Unit,
     val onDownloadSong: ((Song) -> Unit)? = null,
 )

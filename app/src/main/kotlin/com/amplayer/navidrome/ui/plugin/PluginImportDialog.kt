@@ -43,6 +43,7 @@ import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
+import com.amplayer.navidrome.core.source.SourceCapabilities
 import java.net.URI
 import java.util.Locale
 import ui.feice.mochi.basic.MochiDialogActionRole
@@ -184,17 +185,14 @@ internal fun PluginImportConfirmDialog(
     val unknownText = stringResource(R.string.plugin_import_unknown)
     val noneDeclaredText = stringResource(R.string.plugin_import_meta_none)
 
-    val capabilitiesSummary = remember(shown) {
-        buildList {
-            if (shown.capabilities.supportsSearch) add("搜索")
-            if (shown.capabilities.supportsSearchSuggestions) add("搜索联想")
-            if (shown.capabilities.supportsHomeFeed || shown.capabilities.supportsRecommendSheets) add("首页推荐")
-            if (shown.capabilities.supportsTopLists) add("榜单")
-            if (shown.capabilities.supportsLyrics) add("歌词")
-            if (shown.capabilities.supportsDownload) add("下载")
-            if (shown.capabilities.supportsImportLink) add("链接导入")
-            if (shown.kind == PluginKind.LX_ENHANCER) add("高音质流解析")
-        }.joinToString(" · ").ifBlank { noneDeclaredText }
+    val capabilitiesSummary = remember(shown, noneDeclaredText) {
+        formatPluginCapabilitiesSummary(
+            capabilities = shown.capabilities,
+            kind = shown.kind,
+            librarySectionsCount = shown.librarySections.size,
+            customSearchTabsCount = shown.customSearchTabs.size,
+            noneLabel = noneDeclaredText,
+        )
     }
 
     val authModesSummary = remember(shown) {
@@ -371,6 +369,7 @@ internal fun PluginImportConfirmDialog(
                             PreviewMetaRow(
                                 label = stringResource(R.string.plugin_import_meta_capabilities),
                                 value = capabilitiesSummary,
+                                maxLines = 8,
                             )
                             PreviewMetaRow(
                                 label = stringResource(R.string.plugin_import_meta_auth_modes),
@@ -495,6 +494,39 @@ internal fun formatPluginRequestPolicySummary(policy: PluginRequestPolicy): Stri
 }
 
 /**
+ * Formats a concise localized summary of a plugin's advertised music, podcast, and flexible
+ * extension capabilities for both pre-import confirmation and installed plugin details.
+ */
+internal fun formatPluginCapabilitiesSummary(
+    capabilities: SourceCapabilities,
+    kind: PluginKind,
+    librarySectionsCount: Int = 0,
+    customSearchTabsCount: Int = 0,
+    noneLabel: String = "未声明",
+): String = buildList {
+    if (capabilities.supportsSearch) add("搜索")
+    if (capabilities.supportsSearchSuggestions) add("搜索联想")
+    if (capabilities.supportsHomeFeed || capabilities.supportsRecommendSheets) add("首页推荐")
+    if (capabilities.supportsCustomHomeSections) add("自定义主页")
+    if (capabilities.supportsTopLists) add("榜单")
+    if (capabilities.supportsPodcasts) add("播客")
+    if (capabilities.supportsUserSubscribedPodcasts) add("订阅播客")
+    if (capabilities.supportsRecommendPodcasts) add("推荐播客")
+    if (librarySectionsCount > 0) {
+        add("自定义资料库 ($librarySectionsCount)")
+    } else if (capabilities.supportsCustomLibrarySections) {
+        add("自定义资料库")
+    }
+    if (customSearchTabsCount > 0) {
+        add("自定义搜索 ($customSearchTabsCount)")
+    }
+    if (capabilities.supportsLyrics) add("歌词")
+    if (capabilities.supportsDownload) add("下载")
+    if (capabilities.supportsImportLink) add("链接导入")
+    if (kind == PluginKind.LX_ENHANCER) add("高音质流解析")
+}.joinToString(" · ").ifBlank { noneLabel }
+
+/**
  * Formats a concise localized summary distinguishing modular `.zip` packages from single `.js` scripts.
  */
 internal fun formatPluginPackageFormatSummary(
@@ -512,6 +544,7 @@ private fun PreviewMetaRow(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
+    maxLines: Int = 4,
 ) {
     val colors = AmTheme.colors
     Row(
@@ -529,7 +562,7 @@ private fun PreviewMetaRow(
             text = value,
             style = MochiTheme.textStyles.footnote,
             color = colors.labelPrimary,
-            maxLines = 4,
+            maxLines = maxLines,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )

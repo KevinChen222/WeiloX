@@ -636,7 +636,9 @@ class QuickJsScriptExecutor(
                         'setSongLiked', 'checkCollectionSaved', 'setCollectionSaved',
                         'createPlaylist', 'deletePlaylist', 'addSongsToPlaylist', 'removeSongsFromPlaylist',
                         'getAvailableQualities',
-                        'getSearchSuggestions', 'renamePlaylist', 'reorderPlaylistTracks'
+                        'getSearchSuggestions', 'renamePlaylist', 'reorderPlaylistTracks',
+                        'getPodcastInfo', 'getPodcastEpisodes', 'getUserSubscribedPodcasts', 'getRecommendPodcasts',
+                        'getLibrarySections', 'getLibrarySectionItems', 'getHomeSections'
                       ];
                       for (var i = 0; i < candidates.length; i++) {
                         if (typeof p[candidates[i]] === 'function') methods.push(candidates[i]);
@@ -728,6 +730,42 @@ class QuickJsScriptExecutor(
                           });
                         }
                       }
+                      var librarySections = [];
+                      if (Array.isArray(p.librarySections)) {
+                        for (var ls = 0; ls < p.librarySections.length; ls++) {
+                          var sec = p.librarySections[ls];
+                          if (!sec || typeof sec !== 'object') continue;
+                          var rawSecTitle = typeof sec.title === 'string' ? sec.title : '';
+                          var rawSecSub = typeof sec.subtitle === 'string' ? sec.subtitle : null;
+                          librarySections.push({
+                            id: typeof sec.id === 'string' ? sec.id : '',
+                            title: rawSecTitle ? (tr(rawSecTitle) || rawSecTitle) : '',
+                            subtitle: rawSecSub ? (tr(rawSecSub) || rawSecSub) : null,
+                            icon: typeof sec.icon === 'string' ? sec.icon : null,
+                            itemType: typeof sec.itemType === 'string' ? sec.itemType : null,
+                            requiresAuth: typeof sec.requiresAuth === 'boolean' ? sec.requiresAuth : false,
+                            showInFavorites: typeof sec.showInFavorites === 'boolean' ? sec.showInFavorites : false,
+                            supportsPlayAll: typeof sec.supportsPlayAll === 'boolean' ? sec.supportsPlayAll : true
+                          });
+                        }
+                      }
+                      var hiddenLibraryCategories = Array.isArray(p.hiddenLibraryCategories)
+                        ? p.hiddenLibraryCategories.map(String)
+                        : [];
+                      var rawCustomTabs = Array.isArray(p.customSearchTabs)
+                        ? p.customSearchTabs
+                        : (Array.isArray(p.customSearchTypes) ? p.customSearchTypes : []);
+                      var customSearchTypes = [];
+                      for (var ct = 0; ct < rawCustomTabs.length; ct++) {
+                        var tab = rawCustomTabs[ct];
+                        if (!tab || typeof tab !== 'object') continue;
+                        var rawTabTitle = typeof tab.title === 'string' ? tab.title : '';
+                        customSearchTypes.push({
+                          id: typeof tab.id === 'string' ? tab.id : '',
+                          title: rawTabTitle ? (tr(rawTabTitle) || rawTabTitle) : '',
+                          itemType: typeof tab.itemType === 'string' ? tab.itemType : null
+                        });
+                      }
                       var minHostVersion = typeof p.minHostVersion === 'string' ? p.minHostVersion
                         : (typeof p.minAppVersion === 'string' ? p.minAppVersion : null);
                       var i18nLocales = globalThis.__getI18nLocales(p.i18n);
@@ -749,6 +787,9 @@ class QuickJsScriptExecutor(
                         requestPolicy: requestPolicy,
                         networkPolicy: networkPolicy,
                         requestHeaders: requestHeaders,
+                        librarySections: librarySections,
+                        hiddenLibraryCategories: hiddenLibraryCategories,
+                        customSearchTypes: customSearchTypes,
                         i18nLocales: i18nLocales
                       };
                     })

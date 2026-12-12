@@ -1,5 +1,5 @@
 {
-  "plugin.description": "WeiloX v2.0.35 modular .zip plugin package clean-room starter (zero-network synthetic catalog, relative require, custom icon, externalized locales)",
+  "plugin.description": "WeiloX v2.0.36 modular .zip plugin starter (zero-network synthetic catalog, first-class podcasts & episodes, custom Library/Search/Home extensions, relative require, externalized locales)",
   "var.apiToken.name": "Demo API Token",
   "var.apiToken.hint": "Optional; leave empty with strict token check enabled to test SETUP_REQUIRED",
   "var.region.name": "Demo Region",
@@ -14,5 +14,10 @@
   "auth.qr.hint": "Demonstrates local QR rendering and stateless 3-step polling (offline simulation)",
   "daily.title": "Daily Picks",
   "daily.subtitle": "Synthetic daily mix for your demo account (locale: {lang})",
-  "err.setup": "Please configure Demo API Token in plugin parameters or disable strict token check."
+  "err.setup": "Please configure Demo API Token in plugin parameters or disable strict token check.",
+  "section.cloudVault.title": "Cloud Vault",
+  "section.cloudVault.subtitle": "Demo custom Library section (itemType: song)",
+  "search.tab.hiresMasters": "Masters",
+  "home.studioPodcasts.title": "Audio Lab Picks",
+  "home.studioPodcasts.subtitle": "Declarative custom shelf supplied by getHomeSections()"
 }

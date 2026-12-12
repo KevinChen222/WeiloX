@@ -54,6 +54,13 @@ data class SourceCapabilities(
     val supportsSearchSuggestions: Boolean = false,
     val supportsPlaylistRename: Boolean = false,
     val supportsPlaylistReorder: Boolean = false,
+    // Podcast capabilities
+    val supportsPodcasts: Boolean = false,
+    val supportsUserSubscribedPodcasts: Boolean = false,
+    val supportsRecommendPodcasts: Boolean = false,
+    // Flexible plugin extension capabilities
+    val supportsCustomLibrarySections: Boolean = false,
+    val supportsCustomHomeSections: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -63,7 +70,9 @@ data class SourceCapabilities(
             supportsUserLikedSongs ||
             supportsUserSavedAlbums ||
             supportsUserFollowedArtists ||
-            supportsUserRecentSongs
+            supportsUserRecentSongs ||
+            supportsUserSubscribedPodcasts ||
+            supportsCustomLibrarySections
 
     val supportsAnyDailyRecommend: Boolean
         get() = supportsDailyRecommendSongs || supportsDailyRecommendPlaylists

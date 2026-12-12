@@ -141,12 +141,15 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironmen
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
@@ -166,9 +169,12 @@ import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
 import com.amplayer.navidrome.ui.navigation.resolveRootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
+import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import com.amplayer.navidrome.ui.common.fromPodcast
+import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
@@ -289,6 +295,13 @@ fun ListenNowScreen(
     canToggleSubscribePlaylist: (Playlist) -> Boolean = { false },
     isPlaylistSubscribed: (Playlist) -> Boolean = { false },
     onToggleSubscribePlaylist: ((Playlist) -> Unit)? = null,
+    onOpenPodcast: (Podcast) -> Unit = {},
+    onPlayPodcastLatest: (Podcast) -> Unit = {},
+    canToggleSubscribePodcast: (Podcast) -> Boolean = { false },
+    isPodcastSubscribed: (Podcast) -> Boolean = { it.subscribed },
+    onToggleSubscribePodcast: ((Podcast) -> Unit)? = null,
+    onPlayPodcastEpisode: (Song) -> Unit = onPlaySong,
+    onOpenArtist: (Artist) -> Unit = {},
     recentAccountPlaylists: ImmutableList<Playlist> = persistentListOf(),
     recentRecordedItems: ImmutableList<HomeShelfItem> = persistentListOf(),
     offlineMode: Boolean = false,
@@ -425,6 +438,71 @@ fun ListenNowScreen(
         { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds ->
             openPlaylistMenu(
                 playlist,
+                sourceKey,
+                previewSubtitle,
+                anchorY,
+                anchorBounds,
+                artworkBounds,
+                CoverArtTier.GRID_400,
+                AmArtworkRadii.GridCardDp,
+                null,
+            )
+        }
+    }
+    val openPodcastMenu: (
+        Podcast,
+        String,
+        String,
+        Float,
+        Rect,
+        Rect,
+        CoverArtTier,
+        Float,
+        (@Composable BoxScope.(Painter?, () -> Float, () -> Float) -> Unit)?,
+    ) -> Unit = remember(
+        contextMenu,
+        colors.isDark,
+        colors.brandPrimary,
+        onPlayPodcastLatest,
+        onOpenPodcast,
+        canToggleSubscribePodcast,
+        isPodcastSubscribed,
+        onToggleSubscribePodcast,
+    ) {
+        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, heroOverlay ->
+            val supportsSubscribe = canToggleSubscribePodcast(podcast) && onToggleSubscribePodcast != null
+            contextMenu?.showPodcastMenu(
+                podcast = podcast,
+                anchorYFraction = anchorY,
+                anchorBoundsInRoot = anchorBounds,
+                anchorId = sourceKey,
+                isDarkSurface = colors.isDark,
+                accentColor = colors.brandPrimary,
+                previewCard = AmContextMenuAlbumPreview(
+                    title = podcast.title,
+                    subtitle = previewSubtitle,
+                    coverRequest = SubsonicCoverRequest.fromPodcast(podcast, coverArtTier),
+                    sourceArtworkBoundsInRoot = artworkBounds,
+                    sourceCornerRadiusDp = sourceCornerRadiusDp,
+                    openStartPressScale = if (heroOverlay != null) MochiPressDefaults.Scale else 1f,
+                    heroOverlayContent = heroOverlay,
+                    onPreviewClick = { _ ->
+                        onOpenPodcast(podcast)
+                        false
+                    },
+                ),
+                onPlayLatest = onPlayPodcastLatest,
+                onOpenDetail = onOpenPodcast,
+                canToggleSubscribe = supportsSubscribe,
+                isSubscribed = if (supportsSubscribe) isPodcastSubscribed(podcast) else false,
+                onToggleSubscribe = onToggleSubscribePodcast,
+            )
+        }
+    }
+    val openCarouselPodcastMenu: (Podcast, String, String, Float, Rect, Rect) -> Unit = remember(openPodcastMenu) {
+        { podcast, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds ->
+            openPodcastMenu(
+                podcast,
                 sourceKey,
                 previewSubtitle,
                 anchorY,
@@ -758,12 +836,18 @@ fun ListenNowScreen(
                                     when (item) {
                                         is HomeShelfItem.Album -> "hero_${item.album.id}"
                                         is HomeShelfItem.Playlist -> "hero_playlist_${item.playlist.id}"
+                                        is HomeShelfItem.Podcast -> "hero_podcast_${item.podcast.id}"
+                                        is HomeShelfItem.SongItem -> "hero_song_${item.song.id}"
+                                        is HomeShelfItem.ArtistItem -> "hero_artist_${item.artist.id}"
                                     }
                                 },
                                 contentType = { item ->
                                     when (item) {
                                         is HomeShelfItem.Album -> "hero_card"
                                         is HomeShelfItem.Playlist -> "hero_playlist_card"
+                                        is HomeShelfItem.Podcast -> "hero_podcast_card"
+                                        is HomeShelfItem.SongItem -> "hero_song_card"
+                                        is HomeShelfItem.ArtistItem -> "hero_artist_card"
                                     }
                                 },
                             ) { item ->
@@ -944,6 +1028,120 @@ fun ListenNowScreen(
                                             onLongPress = onHeroLongPress,
                                         )
                                     }
+
+                                    is HomeShelfItem.Podcast -> {
+                                        val podcast = item.podcast
+                                        val sourceKey = "listen_now_hero_podcast_${podcast.id}"
+                                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+                                        val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
+                                        val podcastIcon = WeiloMochiIcons.podcast(selected = false)
+                                        HeroGenericArtworkCard(
+                                            coverRequest = remember(podcast) {
+                                                SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.DETAIL_640)
+                                            },
+                                            testTag = "hero_podcast_${podcast.id}",
+                                            editorialOverlay = editorialOverlay,
+                                            bottomBlurEffect = heroBottomBlurEffect,
+                                            placeholderIcon = podcastIcon,
+                                            sourceKey = sourceKey,
+                                            boundsRef = boundsRef,
+                                            playContentDescription = "播放最新播客",
+                                            onClick = { onOpenPodcast(podcast) },
+                                            onPlayClick = { onPlayPodcastLatest(podcast) },
+                                            onLongPress = { anchorY, anchorBounds ->
+                                                val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
+                                                openPodcastMenu(
+                                                    podcast,
+                                                    sourceKey,
+                                                    editorialOverlay.subtitle,
+                                                    anchorY,
+                                                    anchorBounds,
+                                                    artworkBounds,
+                                                    CoverArtTier.DETAIL_640,
+                                                    AmArtworkRadii.HeroCardDp,
+                                                ) { painter, _, _ ->
+                                                    if (painter != null && heroBottomBlurEffect != null) {
+                                                        HeroAlbumCardBottomBlurBackdrop(
+                                                            painter = painter,
+                                                            blurEffect = heroBottomBlurEffect,
+                                                            modifier = Modifier.fillMaxSize(),
+                                                        )
+                                                    }
+                                                    HeroAlbumCardEditorialOverlay(
+                                                        overlay = editorialOverlay,
+                                                        onPlayClick = null,
+                                                        hasBlurBackdrop = heroBottomBlurEffect != null && painter != null,
+                                                        playContentDescription = "播放最新播客",
+                                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                                    )
+                                                }
+                                            },
+                                        )
+                                    }
+
+                                    is HomeShelfItem.SongItem -> {
+                                        val song = item.song
+                                        val sourceKey = "listen_now_hero_song_${song.id}"
+                                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+                                        val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
+                                        val triggerPlay = {
+                                            if (song.isPodcastEpisode) onPlayPodcastEpisode(song) else onPlaySong(song)
+                                        }
+                                        HeroGenericArtworkCard(
+                                            coverRequest = remember(song) {
+                                                SubsonicCoverRequest.from(song, CoverArtTier.DETAIL_640)
+                                            },
+                                            testTag = "hero_song_${song.id}",
+                                            editorialOverlay = editorialOverlay,
+                                            bottomBlurEffect = heroBottomBlurEffect,
+                                            placeholderIcon = hoistedMusicalNotes,
+                                            sourceKey = sourceKey,
+                                            boundsRef = boundsRef,
+                                            playContentDescription = "播放曲目",
+                                            onClick = triggerPlay,
+                                            onPlayClick = triggerPlay,
+                                            onLongPress = { anchorY, anchorBounds ->
+                                                contextMenu?.showSongMenu(
+                                                    song = song,
+                                                    anchorYFraction = anchorY,
+                                                    anchorBoundsInRoot = anchorBounds,
+                                                    onPlayNext = songActions::playNext,
+                                                    onPlayLater = songActions::playLater,
+                                                    showQueueActions = true,
+                                                    onToggleStar = songActions::toggleStar,
+                                                    onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                                                    onGoToAlbum = songActions::goToAlbum,
+                                                    onGoToPodcast = songActions::goToPodcast,
+                                                    onGoToArtists = songActions::goToArtists,
+                                                    onShowMediaInfo = songActions::showMediaInfo,
+                                                )
+                                            },
+                                        )
+                                    }
+
+                                    is HomeShelfItem.ArtistItem -> {
+                                        val artist = item.artist
+                                        val sourceKey = "listen_now_hero_artist_${artist.id}"
+                                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+                                        val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
+                                        HeroGenericArtworkCard(
+                                            coverRequest = remember(artist) {
+                                                artist.coverArtId?.takeIf { it.isNotBlank() }?.let { artId ->
+                                                    SubsonicCoverRequest(artist.serverId, artId, CoverArtTier.DETAIL_640)
+                                                }
+                                            },
+                                            testTag = "hero_artist_${artist.id}",
+                                            editorialOverlay = editorialOverlay,
+                                            bottomBlurEffect = heroBottomBlurEffect,
+                                            placeholderIcon = WeiloMochiIcons.people(selected = false),
+                                            sourceKey = sourceKey,
+                                            boundsRef = boundsRef,
+                                            playContentDescription = "打开艺人",
+                                            onClick = { onOpenArtist(artist) },
+                                            onPlayClick = null,
+                                            onLongPress = null,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -964,6 +1162,28 @@ fun ListenNowScreen(
                                 onAlbumLongPress = openCarouselAlbumMenu,
                                 onOpenPlaylist = onOpenPlaylist,
                                 onPlaylistLongPress = openCarouselPlaylistMenu,
+                                onOpenPodcast = onOpenPodcast,
+                                onPodcastLongPress = openCarouselPodcastMenu,
+                                onPlaySong = { song ->
+                                    if (song.isPodcastEpisode) onPlayPodcastEpisode(song) else onPlaySong(song)
+                                },
+                                onSongLongPress = { song, anchorY, anchorBounds ->
+                                    contextMenu?.showSongMenu(
+                                        song = song,
+                                        anchorYFraction = anchorY,
+                                        anchorBoundsInRoot = anchorBounds,
+                                        onPlayNext = songActions::playNext,
+                                        onPlayLater = songActions::playLater,
+                                        showQueueActions = true,
+                                        onToggleStar = songActions::toggleStar,
+                                        onAddToPlaylist = { playlistActions.add(listOf(it)) },
+                                        onGoToAlbum = songActions::goToAlbum,
+                                        onGoToPodcast = songActions::goToPodcast,
+                                        onGoToArtists = songActions::goToArtists,
+                                        onShowMediaInfo = songActions::showMediaInfo,
+                                    )
+                                },
+                                onOpenArtist = onOpenArtist,
                             )
                         }
                     }
@@ -1563,6 +1783,119 @@ private fun HeroPlaylistCard(
 }
 
 @Composable
+private fun HeroGenericArtworkCard(
+    coverRequest: SubsonicCoverRequest?,
+    testTag: String,
+    editorialOverlay: AlbumZoomEditorialOverlay,
+    bottomBlurEffect: RenderEffect?,
+    placeholderIcon: ImageVector,
+    sourceKey: String,
+    boundsRef: AlbumTileBoundsRef,
+    playContentDescription: String,
+    onClick: () -> Unit,
+    onPlayClick: (() -> Unit)?,
+    onLongPress: ((Float, Rect) -> Unit)?,
+) {
+    val colors = AmTheme.colors
+    val context = LocalContext.current
+    val cacheKey = coverRequest?.stableCacheKey
+    val isMemoryCached = remember(context, cacheKey) {
+        if (cacheKey == null) {
+            false
+        } else {
+            runCatching {
+                SingletonImageLoader.get(context).memoryCache
+                    ?.get(MemoryCache.Key(cacheKey)) != null
+            }.getOrDefault(false)
+        }
+    }
+    val imageRequest = remember(context, coverRequest, isMemoryCached) {
+        coverRequest?.toCoilImageRequest(
+            context = context,
+            crossfadeMillis = if (isMemoryCached) 0 else 180,
+        )
+    }
+    var isCoverLoaded by remember(cacheKey) { mutableStateOf(isMemoryCached) }
+    var loadedCoverPainter by remember(cacheKey) { mutableStateOf<Painter?>(null) }
+    val coverPainter = rememberAsyncImagePainter(
+        model = imageRequest,
+        contentScale = ContentScale.Crop,
+        onSuccess = { state ->
+            isCoverLoaded = true
+            loadedCoverPainter = state.painter
+        },
+        onError = {
+            isCoverLoaded = false
+            loadedCoverPainter = null
+        },
+    )
+    val tapModifier = if (onLongPress != null) {
+        Modifier.amContextMenuAnchorTrigger(
+            onTap = onClick,
+            anchorId = sourceKey,
+            onOpenMenu = onLongPress,
+        )
+    } else {
+        val interaction = remember { MutableInteractionSource() }
+        Modifier.clickable(
+            interactionSource = interaction,
+            indication = null,
+            onClick = onClick,
+        )
+    }
+    Box(
+        modifier = Modifier
+            .width(HERO_CARD_WIDTH_DP.dp)
+            .height(HERO_CARD_HEIGHT_DP.dp)
+            .testTag(testTag)
+            .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
+            .then(tapModifier)
+            .weiloCardPressFeedback(shape = HeroCardShape, follow = 0.dp)
+            .clip(HeroCardShape)
+            .background(colors.artworkPlaceholder, HeroCardShape),
+    ) {
+        if (!isCoverLoaded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clearAndSetSemantics {},
+                contentAlignment = Alignment.Center,
+            ) {
+                Image(
+                    painter = rememberVectorPainter(placeholderIcon),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(colors.labelTertiary),
+                    modifier = Modifier.size(54.dp),
+                )
+            }
+        }
+        val blurBackdropPainter = loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
+        if (imageRequest != null) {
+            Image(
+                painter = coverPainter,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize(),
+            )
+            if (blurBackdropPainter != null) {
+                HeroAlbumCardBottomBlurBackdrop(
+                    painter = blurBackdropPainter,
+                    blurEffect = bottomBlurEffect,
+                    modifier = Modifier.fillMaxSize(),
+                )
+            }
+        }
+        HeroAlbumCardEditorialOverlay(
+            overlay = editorialOverlay,
+            onPlayClick = onPlayClick,
+            hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
+            playContentDescription = playContentDescription,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
+    }
+}
+
+@Composable
 internal fun DailyRecommendationsHeroCard(
     leadSong: Song?,
     eyebrow: String,
@@ -1935,12 +2268,20 @@ private fun HomeShelfHorizontalCarousel(
     onAlbumLongPress: (Album, Float, Rect, Rect, (Rect) -> Boolean) -> Unit,
     onOpenPlaylist: (Playlist) -> Unit,
     onPlaylistLongPress: (Playlist, String, String, Float, Rect, Rect) -> Unit,
+    onOpenPodcast: (Podcast) -> Unit = {},
+    onPodcastLongPress: (Podcast, String, String, Float, Rect, Rect) -> Unit = { _, _, _, _, _, _ -> },
+    onPlaySong: (Song) -> Unit = {},
+    onSongLongPress: (Song, Float, Rect) -> Unit = { _, _, _ -> },
+    onOpenArtist: (Artist) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val typography = AmTheme.typography
     val density = LocalDensity.current
     val sectionTitleStyle = remember(typography, colors.labelPrimary) {
         typography.title2.copy(color = colors.labelPrimary)
+    }
+    val sectionSubtitleStyle = remember(typography, colors.labelSecondary) {
+        typography.subhead.copy(color = colors.labelSecondary)
     }
     val cardTitleStyle = remember(typography, colors.labelPrimary) {
         HomeCarouselCardSpec.resolveTitleTextStyle(typography.subhead, colors.labelPrimary)
@@ -1957,6 +2298,7 @@ private fun HomeShelfHorizontalCarousel(
         )
     }
     val placeholderIcon = WeiloMochiIcons.musicalNotes(selected = false)
+    val podcastPlaceholderIcon = WeiloMochiIcons.podcast(selected = false)
     val cardPlaceholder: @Composable () -> Unit = remember(placeholderIcon, colors.labelTertiary) {
         {
             Image(
@@ -1969,12 +2311,37 @@ private fun HomeShelfHorizontalCarousel(
             )
         }
     }
+    val podcastCardPlaceholder: @Composable () -> Unit = remember(podcastPlaceholderIcon, colors.labelTertiary) {
+        {
+            Image(
+                painter = rememberVectorPainter(podcastPlaceholderIcon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.labelTertiary),
+                modifier = Modifier
+                    .size(28.dp)
+                    .clearAndSetSemantics {},
+            )
+        }
+    }
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        BasicText(
-            text = section.title,
-            style = sectionTitleStyle,
+        Column(
             modifier = Modifier.padding(horizontal = 20.dp),
-        )
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            BasicText(
+                text = section.title,
+                style = sectionTitleStyle,
+            )
+            val sectionSub = section.subtitle?.trim().orEmpty()
+            if (sectionSub.isNotEmpty()) {
+                BasicText(
+                    text = sectionSub,
+                    style = sectionSubtitleStyle,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
         val rowOverscroll = rememberMochiOverscrollEffect()
         LazyRow(
             state = rowState,
@@ -1991,12 +2358,18 @@ private fun HomeShelfHorizontalCarousel(
                     when (item) {
                         is HomeShelfItem.Album -> "${section.testTagPrefix}${item.album.id}"
                         is HomeShelfItem.Playlist -> "${section.testTagPrefix}playlist_${item.playlist.id}"
+                        is HomeShelfItem.Podcast -> "${section.testTagPrefix}podcast_${item.podcast.id}"
+                        is HomeShelfItem.SongItem -> "${section.testTagPrefix}song_${item.song.id}"
+                        is HomeShelfItem.ArtistItem -> "${section.testTagPrefix}artist_${item.artist.id}"
                     }
                 },
                 contentType = { item ->
                     when (item) {
                         is HomeShelfItem.Album -> "album_card"
                         is HomeShelfItem.Playlist -> "playlist_card"
+                        is HomeShelfItem.Podcast -> "podcast_card"
+                        is HomeShelfItem.SongItem -> "song_card"
+                        is HomeShelfItem.ArtistItem -> "artist_card"
                     }
                 },
             ) { item ->
@@ -2143,6 +2516,159 @@ private fun HomeShelfHorizontalCarousel(
                                     .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
                                     .weiloCardPressFeedback(shape = HomeArtworkCardShape),
                                 placeholderContent = cardPlaceholder,
+                            )
+                            HomeCarouselSingleLineText(
+                                text = item.title,
+                                style = cardTitleStyle,
+                                slotHeight = cardMetrics.titleSlotHeight,
+                            )
+                            HomeCarouselSingleLineText(
+                                text = item.subtitle,
+                                style = cardArtistStyle,
+                                slotHeight = cardMetrics.artistSlotHeight,
+                            )
+                        }
+                    }
+
+                    is HomeShelfItem.Podcast -> {
+                        val podcast = item.podcast
+                        val sourceKey = remember(section.testTagPrefix, podcast.id) {
+                            "${section.testTagPrefix}podcast_${podcast.id}"
+                        }
+                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+                        Column(
+                            modifier = Modifier
+                                .width(cardMetrics.coverSize)
+                                .height(cardMetrics.rowHeight)
+                                .testTag(sourceKey)
+                                .amContextMenuAnchorTrigger(
+                                    onTap = { onOpenPodcast(podcast) },
+                                    anchorId = sourceKey,
+                                    mergeDescendants = true,
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
+                                            ?: Rect(
+                                                anchorBounds.left,
+                                                anchorBounds.top,
+                                                anchorBounds.right,
+                                                anchorBounds.top + anchorBounds.width,
+                                            )
+                                        onPodcastLongPress(
+                                            podcast,
+                                            sourceKey,
+                                            item.subtitle,
+                                            anchorY,
+                                            anchorBounds,
+                                            artworkBounds,
+                                        )
+                                    },
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
+                        ) {
+                            val podcastCoverRequest = remember(podcast) {
+                                SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.GRID_400)
+                            }
+                            AmCoverArtwork(
+                                request = podcastCoverRequest,
+                                contentDescription = null,
+                                shape = HomeArtworkCardShape,
+                                modifier = Modifier
+                                    .size(cardMetrics.coverSize)
+                                    .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
+                                    .weiloCardPressFeedback(shape = HomeArtworkCardShape),
+                                placeholderContent = podcastCardPlaceholder,
+                            )
+                            HomeCarouselSingleLineText(
+                                text = item.title,
+                                style = cardTitleStyle,
+                                slotHeight = cardMetrics.titleSlotHeight,
+                            )
+                            HomeCarouselSingleLineText(
+                                text = item.subtitle,
+                                style = cardArtistStyle,
+                                slotHeight = cardMetrics.artistSlotHeight,
+                            )
+                        }
+                    }
+
+                    is HomeShelfItem.SongItem -> {
+                        val song = item.song
+                        val sourceKey = remember(section.testTagPrefix, song.id) {
+                            "${section.testTagPrefix}song_${song.id}"
+                        }
+                        Column(
+                            modifier = Modifier
+                                .width(cardMetrics.coverSize)
+                                .height(cardMetrics.rowHeight)
+                                .testTag(sourceKey)
+                                .amContextMenuAnchorTrigger(
+                                    onTap = { onPlaySong(song) },
+                                    anchorId = sourceKey,
+                                    mergeDescendants = true,
+                                    onOpenMenu = { anchorY, anchorBounds ->
+                                        onSongLongPress(song, anchorY, anchorBounds)
+                                    },
+                                ),
+                            verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
+                        ) {
+                            val songCoverRequest = remember(song) {
+                                SubsonicCoverRequest.from(song, CoverArtTier.GRID_400)
+                            }
+                            AmCoverArtwork(
+                                request = songCoverRequest,
+                                contentDescription = null,
+                                shape = HomeArtworkCardShape,
+                                modifier = Modifier
+                                    .size(cardMetrics.coverSize)
+                                    .weiloCardPressFeedback(shape = HomeArtworkCardShape),
+                                placeholderContent = cardPlaceholder,
+                            )
+                            HomeCarouselSingleLineText(
+                                text = item.title,
+                                style = cardTitleStyle,
+                                slotHeight = cardMetrics.titleSlotHeight,
+                            )
+                            HomeCarouselSingleLineText(
+                                text = item.subtitle,
+                                style = cardArtistStyle,
+                                slotHeight = cardMetrics.artistSlotHeight,
+                            )
+                        }
+                    }
+
+                    is HomeShelfItem.ArtistItem -> {
+                        val artist = item.artist
+                        val sourceKey = remember(section.testTagPrefix, artist.id) {
+                            "${section.testTagPrefix}artist_${artist.id}"
+                        }
+                        val cardInteraction = remember { MutableInteractionSource() }
+                        Column(
+                            modifier = Modifier
+                                .width(cardMetrics.coverSize)
+                                .height(cardMetrics.rowHeight)
+                                .testTag(sourceKey)
+                                .clickable(
+                                    interactionSource = cardInteraction,
+                                    indication = null,
+                                ) { onOpenArtist(artist) },
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(cardMetrics.verticalSpacing),
+                        ) {
+                            ArtistAvatarArtwork(
+                                artist = artist,
+                                tier = CoverArtTier.GRID_400,
+                                contentDescription = artist.name,
+                                shape = CircleShape,
+                                modifier = Modifier
+                                    .size(cardMetrics.coverSize)
+                                    .weiloCardPressFeedback(shape = CircleShape),
+                                placeholderContent = {
+                                    Text(
+                                        text = artist.name.take(1).uppercase(),
+                                        style = AmTheme.typography.title1,
+                                        color = colors.brandText,
+                                    )
+                                },
                             )
                             HomeCarouselSingleLineText(
                                 text = item.title,

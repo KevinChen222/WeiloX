@@ -53,6 +53,7 @@ enum class QueueSourceType {
     RADIO,
     OFFLINE_DOWNLOADS,
     DAILY_RECOMMENDATIONS,
+    PODCAST,
 }
 
 /**

@@ -975,6 +975,9 @@ class RecentlyPlayedRecordingTest {
         private fun shelfKey(item: PluginShelfItem): String = when (item) {
             is PluginShelfItem.AlbumItem -> "album:${item.album.id}"
             is PluginShelfItem.PlaylistItem -> "playlist:${item.playlist.id}"
+            is PluginShelfItem.PodcastItem -> "podcast:${item.podcast.id}"
+            is PluginShelfItem.SongItem -> "song:${item.song.id}"
+            is PluginShelfItem.ArtistItem -> "artist:${item.artist.id}"
         }
 
         override suspend fun previewPluginFromSource(sourceCode: String, srcUrl: String?): Result<PluginPreviewInfo> =

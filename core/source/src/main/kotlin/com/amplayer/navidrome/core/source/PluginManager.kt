@@ -89,6 +89,9 @@ data class InstalledPlugin(
     val packageFormat: PluginPackageFormat = PluginPackageFormat.SINGLE_JS,
     val iconFilePath: String? = null,
     val packageFileCount: Int = 1,
+    val librarySections: ImmutableList<PluginLibrarySectionSpec> = persistentListOf(),
+    val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
+    val customSearchTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
 ) {
     init {
         require(pluginId.isNotBlank()) { "InstalledPlugin pluginId must not be blank" }
@@ -131,6 +134,9 @@ data class PluginPreviewInfo(
     val iconBase64: String? = null,
     val packageFileCount: Int = 1,
     val packageBytesBase64: String? = null,
+    val librarySections: ImmutableList<PluginLibrarySectionSpec> = persistentListOf(),
+    val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
+    val customSearchTabs: ImmutableList<PluginCustomSearchTab> = persistentListOf(),
 ) {
     init {
         require(pluginId.isNotBlank()) { "PluginPreviewInfo pluginId must not be blank" }

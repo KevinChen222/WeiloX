@@ -10,7 +10,9 @@ import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
@@ -72,6 +74,44 @@ interface PlaybackTransportController {
     )
 
     /**
+     * Replaces the active queue with [songs] starting at [startIndex] and seeks directly to
+     * [initialPositionMs] before starting playback.
+     */
+    fun playSongsAtPosition(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        sourceContext: QueueSourceContext? = null,
+        shuffle: Boolean = false,
+        initialPositionMs: Long = 0L,
+    ) {
+        playSongs(songs, startIndex, sourceContext, shuffle)
+        if (initialPositionMs > 0L) seekTo(initialPositionMs)
+    }
+
+    /**
+     * Starts sequential playback of podcast [episodes] belonging to [podcast] with [QueueSourceType.PODCAST],
+     * optionally resuming the selected episode at [initialPositionMs].
+     */
+    fun playPodcastEpisodes(
+        podcast: Podcast,
+        episodes: List<Song>,
+        startIndex: Int = 0,
+        initialPositionMs: Long = 0L,
+    ) {
+        playSongsAtPosition(
+            songs = episodes,
+            startIndex = startIndex,
+            sourceContext = QueueSourceContext(
+                title = podcast.title,
+                type = QueueSourceType.PODCAST,
+                sourceId = podcast.id,
+            ),
+            shuffle = false,
+            initialPositionMs = initialPositionMs,
+        )
+    }
+
+    /**
      * Atomically clears the active queue, enqueues and plays only [song], and disables Autoplay
      * so playback stops cleanly when the track finishes.
      */
@@ -104,6 +144,20 @@ interface PlaybackTransportController {
     fun stopAndClearQueue()
 
     fun seekTo(positionMs: Long)
+
+    /**
+     * Adjusts the current playback position by [deltaMs] (clamped to `0L..durationMs`), working
+     * seamlessly whether playback is currently playing or paused.
+     */
+    fun seekBy(deltaMs: Long) {
+        val state = playbackState.value
+        val target = computeClampedRelativePositionMs(
+            currentPositionMs = currentInterpolatedPositionMs(),
+            deltaMs = deltaMs,
+            durationMs = state.durationMs,
+        )
+        seekTo(target)
+    }
 
     fun skipToNext()
 
@@ -244,3 +298,18 @@ interface PlaybackController :
     PlaybackCacheController,
     PlaybackAudioOutputController,
     PlaybackLyricsBridgeController
+
+internal fun computeClampedRelativePositionMs(
+    currentPositionMs: Long,
+    deltaMs: Long,
+    durationMs: Long,
+): Long {
+    val base = currentPositionMs.coerceAtLeast(0L)
+    val rawTarget = when {
+        deltaMs > 0L && base > Long.MAX_VALUE - deltaMs -> Long.MAX_VALUE
+        deltaMs < 0L && base < Long.MIN_VALUE - deltaMs -> 0L
+        else -> base + deltaMs
+    }
+    val upperBound = if (durationMs > 0L) durationMs else Long.MAX_VALUE
+    return rawTarget.coerceIn(0L, upperBound)
+}

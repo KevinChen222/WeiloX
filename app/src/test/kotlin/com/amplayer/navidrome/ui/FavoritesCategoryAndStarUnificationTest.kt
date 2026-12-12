@@ -87,17 +87,22 @@ class FavoritesCategoryAndStarUnificationTest {
     )
 
     @Test
-    fun `LibraryCategoryKey STARRED uses unified 我的收藏 label and FavoritesCategory covers Songs Albums Artists`() {
+    fun `LibraryCategoryKey STARRED uses unified 我的收藏 label and FavoritesCategory covers Songs Albums Artists Podcasts`() {
         assertEquals("我的收藏", LibraryCategoryKey.STARRED.label)
         assertFalse(LibraryCategoryKey.STARRED.label.contains("红心"))
         assertFalse(LibraryCategoryKey.STARRED.label.contains("挚爱"))
 
         assertEquals(
-            listOf(FavoritesCategory.SONGS, FavoritesCategory.ALBUMS, FavoritesCategory.ARTISTS),
+            listOf(
+                FavoritesCategory.SONGS,
+                FavoritesCategory.ALBUMS,
+                FavoritesCategory.ARTISTS,
+                FavoritesCategory.PODCASTS,
+            ),
             FavoritesCategory.entries,
         )
         assertEquals(
-            listOf("songs", "albums", "artists"),
+            listOf("songs", "albums", "artists", "podcasts"),
             FavoritesCategory.entries.map { it.testTagSuffix },
         )
     }

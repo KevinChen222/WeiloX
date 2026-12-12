@@ -2,18 +2,37 @@
   "$schema": "../plugin.manifest.schema.json",
   "schemaVersion": 1,
   "name": "WeiloX SDK Modular Demo",
-  "version": "2.0.35",
+  "version": "1.1.0",
   "author": "WeiloX Community SDK",
   "description": "plugin.description",
   "kind": "primary",
   "main": "src/index.js",
   "icon": "icon.png",
-  "minHostVersion": "2.0.35",
+  "minHostVersion": "2.0.36",
   "srcUrl": "https://api.example.com/plugins/weilox-sdk-demo-pkg.zip",
   "cacheControl": "no-store",
   "audioByteCachePolicy": "allow",
-  "supportedSearchType": ["music", "album", "artist", "sheet"],
+  "supportedSearchType": ["music", "album", "artist", "sheet", "podcast", "podcast_episode"],
   "primaryKey": ["id"],
+  "librarySections": [
+    {
+      "id": "cloud_vault",
+      "title": "section.cloudVault.title",
+      "subtitle": "section.cloudVault.subtitle",
+      "icon": "cloud",
+      "itemType": "song",
+      "requiresAuth": false,
+      "showInFavorites": false,
+      "supportsPlayAll": true
+    }
+  ],
+  "customSearchTypes": [
+    {
+      "id": "hires_masters",
+      "title": "search.tab.hiresMasters",
+      "itemType": "song"
+    }
+  ],
   "networkPolicy": {
     "allowedHosts": [
       "example.com",

@@ -79,6 +79,15 @@ data class PluginVerificationReport(
             )
             if (p.kind == PluginKind.PRIMARY) {
                 appendLine("SearchTypes : ${p.supportedSearchTypes.map { it.musicFreeKey }}")
+                if (p.customSearchTabs.isNotEmpty()) {
+                    appendLine("CustomSearch: ${p.customSearchTabs.map { "${it.id}(${it.itemType.wireValue})" }}")
+                }
+                if (p.librarySections.isNotEmpty()) {
+                    appendLine("LibSections : ${p.librarySections.map { "${it.id}(${it.itemType.wireValue})" }}")
+                }
+                if (p.hiddenLibraryCategories.isNotEmpty()) {
+                    appendLine("HiddenLib   : ${p.hiddenLibraryCategories}")
+                }
                 appendLine("Capabilities: ${enabledCapabilities.joinToString(", ").ifEmpty { "(none)" }}")
             } else {
                 appendLine("LX Sources  : ${p.lxEnhancerInfo?.supportedSourceKeys.orEmpty()}")
@@ -218,9 +227,9 @@ object PluginScriptVerifier {
             languageProvider = { language },
         )
 
-        val preview: PluginPreviewInfo = try {
+        val audit = try {
             runBlocking {
-                adapter.inspectPackage(
+                adapter.inspectPackageWithAudit(
                     pkg = extracted,
                     srcUrl = null,
                     enforceMinHostVersion = false,
@@ -238,11 +247,12 @@ object PluginScriptVerifier {
         }
 
         return evaluatePreviewReport(
-            preview = preview,
+            preview = audit.preview,
             hostVersion = hostVersion,
             filePath = filePath,
             attemptedUrls = offlineProxy.attemptedUrls,
             initialWarnings = extraWarnings,
+            initialErrors = audit.extensionSpecErrors,
         )
     }
 
@@ -275,9 +285,9 @@ object PluginScriptVerifier {
             languageProvider = { language },
         )
 
-        val preview: PluginPreviewInfo = try {
+        val audit = try {
             runBlocking {
-                adapter.inspectScript(
+                adapter.inspectScriptWithAudit(
                     sourceCode = sourceCode,
                     srcUrl = null,
                     enforceMinHostVersion = false,
@@ -295,11 +305,12 @@ object PluginScriptVerifier {
         }
 
         return evaluatePreviewReport(
-            preview = preview,
+            preview = audit.preview,
             hostVersion = hostVersion,
             filePath = filePath,
             attemptedUrls = offlineProxy.attemptedUrls,
             initialWarnings = extraWarnings,
+            initialErrors = audit.extensionSpecErrors,
         )
     }
 
@@ -336,8 +347,9 @@ object PluginScriptVerifier {
         filePath: String?,
         attemptedUrls: List<String>,
         initialWarnings: List<String>,
+        initialErrors: List<String> = emptyList(),
     ): PluginVerificationReport {
-        val errors = ArrayList<String>()
+        val errors = ArrayList<String>(initialErrors)
         val warnings = ArrayList<String>(initialWarnings)
 
         if (attemptedUrls.isNotEmpty()) {
@@ -417,6 +429,11 @@ object PluginScriptVerifier {
         if (caps.supportsPlaylistReorder) add("playlistReorder")
         if (caps.supportsPlaylistDelete) add("playlistDelete")
         if (caps.supportsQualityCatalog) add("qualityCatalog")
+        if (caps.supportsPodcasts) add("播客")
+        if (caps.supportsUserSubscribedPodcasts) add("订阅播客")
+        if (caps.supportsRecommendPodcasts) add("推荐播客")
+        if (caps.supportsCustomLibrarySections) add("自定义资料库栏目")
+        if (caps.supportsCustomHomeSections) add("自定义主页栏目")
     }
 
     private class OfflineInspectHttpProxy : PluginHttpProxy {

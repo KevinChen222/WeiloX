@@ -42,7 +42,8 @@ class LibraryEditModeStateTest {
             editMode = true,
             showDownloads = true,
         )
-        assertEquals(defaultOrder, editVisible)
+        // Podcasts is hidden in both browse and edit modes on non-podcast sources.
+        assertEquals(defaultOrder.filterNot { it == LibraryCategoryKey.PODCASTS }, editVisible)
     }
 
     @Test
@@ -86,7 +87,12 @@ class LibraryEditModeStateTest {
             editMode = true,
             showDownloads = false,
         )
-        assertEquals(defaultOrder.filterNot { it == LibraryCategoryKey.DOWNLOADS }, editWithoutDownloads)
+        assertEquals(
+            defaultOrder.filterNot {
+                it == LibraryCategoryKey.DOWNLOADS || it == LibraryCategoryKey.PODCASTS
+            },
+            editWithoutDownloads,
+        )
     }
 
     @Test
@@ -111,6 +117,7 @@ class LibraryEditModeStateTest {
                 LibraryCategoryKey.GENRES,
                 LibraryCategoryKey.STARRED,
                 LibraryCategoryKey.MUSIC_FOLDERS,
+                LibraryCategoryKey.PODCASTS,
             ),
             movedUp,
         )
@@ -137,6 +144,7 @@ class LibraryEditModeStateTest {
                 LibraryCategoryKey.GENRES,
                 LibraryCategoryKey.STARRED,
                 LibraryCategoryKey.MUSIC_FOLDERS,
+                LibraryCategoryKey.PODCASTS,
             ),
             movedDown,
         )

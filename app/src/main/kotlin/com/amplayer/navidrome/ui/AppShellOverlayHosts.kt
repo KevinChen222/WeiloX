@@ -315,6 +315,15 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
                     } else {
                         null
                     },
+                    onGoToPodcast = if (activeServerId != null) {
+                        { srv, podcastId, fallbackPodcast ->
+                            if (activeServerId == srv) {
+                                navigator.openPreparedPodcast(srv, podcastId, fallbackPodcast)
+                            }
+                        }
+                    } else {
+                        null
+                    },
                     onOpenQueue = {
                         morphAnchors.openQueueRequestEpoch += 1
                         playerSheetState.expand()
@@ -1183,6 +1192,7 @@ private fun NowPlayingFullScreenHost(
             onSkipPrevious = libraryBrowseViewModel::skipToPrevious,
             onSkipNext = libraryBrowseViewModel::skipToNext,
             onSeekTo = libraryBrowseViewModel::seekTo,
+            onSeekBy = libraryBrowseViewModel::seekBy,
             onToggleShuffle = libraryBrowseViewModel::toggleShuffle,
             onCycleRepeatMode = libraryBrowseViewModel::cycleRepeatMode,
             onToggleAutoplay = libraryBrowseViewModel::toggleAutoplay,
@@ -1251,6 +1261,11 @@ private fun NowPlayingFullScreenHost(
                     navigator.openPreparedArtists(srv, refs)
                 }
             },
+            onGoToPodcast = { srv, podcastId, fallbackPodcast ->
+                if (activeServerId == srv) {
+                    navigator.openPreparedPodcast(srv, podcastId, fallbackPodcast)
+                }
+            },
             onPrepareGoToAlbum = { srv, albumId, fallbackSummary ->
                 if (activeServerId == srv) {
                     libraryBrowseViewModel.prepareAlbumById(
@@ -1263,6 +1278,15 @@ private fun NowPlayingFullScreenHost(
             onPrepareGoToArtists = { srv, refs ->
                 if (activeServerId == srv && refs.size == 1) {
                     libraryBrowseViewModel.prepareArtistByRef(srv, refs.first())
+                }
+            },
+            onPrepareGoToPodcast = { srv, podcastId, fallbackPodcast ->
+                if (activeServerId == srv) {
+                    libraryBrowseViewModel.preparePodcastById(
+                        serverId = srv,
+                        podcastId = podcastId,
+                        fallbackPodcast = fallbackPodcast,
+                    )
                 }
             },
             onShowMediaInfo = songActions::showMediaInfo,

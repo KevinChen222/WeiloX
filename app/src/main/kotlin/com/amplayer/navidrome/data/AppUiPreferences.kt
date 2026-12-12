@@ -50,6 +50,7 @@ enum class LibraryCategoryKey(
     GENRES("流派"),
     STARRED("我的收藏"),
     MUSIC_FOLDERS("音乐文件夹"),
+    PODCASTS("播客"),
     ;
 
     companion object {

@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.source
 
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
@@ -45,6 +46,25 @@ data class PluginSnapshotEntry<T>(
 
     companion object {
         const val ANONYMOUS_ACCOUNT_SCOPE: String = "anon"
+    }
+}
+
+/**
+ * Local playback resume checkpoint for a podcast episode (persisted strictly in volatile plugin
+ * snapshot cache, outside Room and backups).
+ */
+data class EpisodeResumeProgress(
+    val episodeId: String,
+    val podcastId: String,
+    val positionMs: Long,
+    val durationMs: Long,
+    val updatedAtMs: Long,
+    val completed: Boolean = false,
+) {
+    init {
+        require(episodeId.isNotBlank()) { "EpisodeResumeProgress episodeId must not be blank" }
+        require(positionMs >= 0L) { "EpisodeResumeProgress positionMs must be >= 0" }
+        require(durationMs >= 0L) { "EpisodeResumeProgress durationMs must be >= 0" }
     }
 }
 
@@ -104,12 +124,27 @@ interface PluginSnapshotStorageController {
 
     suspend fun saveUserLikedSongsSnapshot(serverId: ServerId, page: PluginCatalogPage<Song>) {}
 
-    /** Loads up to 24 deduplicated recently played albums & playlists for [serverId]. */
+    suspend fun loadUserSubscribedPodcastsSnapshot(serverId: ServerId): PluginSnapshotEntry<PluginCatalogPage<Podcast>>? = null
+
+    suspend fun saveUserSubscribedPodcastsSnapshot(serverId: ServerId, page: PluginCatalogPage<Podcast>) {}
+
+    /** Loads up to 24 deduplicated recently played albums, playlists & podcasts for [serverId]. */
     suspend fun loadRecentlyPlayedItems(serverId: ServerId): PluginSnapshotEntry<ImmutableList<PluginShelfItem>>? = null
 
-    /** Records an album or playlist at the head of [serverId]'s deduplicated recent items list. */
+    /** Records an album, playlist, or podcast at the head of [serverId]'s deduplicated recent items list. */
     suspend fun recordRecentlyPlayedItem(serverId: ServerId, item: PluginShelfItem) {}
 
-    /** Replaces [serverId]'s deduplicated recently played albums & playlists snapshot list. */
+    /** Convenience helper recording [podcast] at the head of [serverId]'s recently played items list. */
+    suspend fun recordRecentlyPlayedPodcast(serverId: ServerId, podcast: Podcast) {
+        recordRecentlyPlayedItem(serverId, PluginShelfItem.PodcastItem(podcast = podcast))
+    }
+
+    /** Replaces [serverId]'s deduplicated recently played albums, playlists & podcasts snapshot list. */
     suspend fun saveRecentlyPlayedItems(serverId: ServerId, items: List<PluginShelfItem>) {}
+
+    /** Loads persisted per-episode resume checkpoints (keyed by episodeId) for [serverId]. */
+    suspend fun loadEpisodeResumeMap(serverId: ServerId): Map<String, EpisodeResumeProgress> = emptyMap()
+
+    /** Upserts a single episode resume checkpoint for [serverId] (bounded to 200 most recent entries). */
+    suspend fun saveEpisodeResumeProgress(serverId: ServerId, progress: EpisodeResumeProgress) {}
 }

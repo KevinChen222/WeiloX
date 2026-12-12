@@ -2,6 +2,7 @@
 
 const data = require("./data.json");
 const library = require("./library");
+const podcast = require("./podcast");
 
 function matchesQuery(text, query) {
   if (!query) return true;
@@ -10,6 +11,19 @@ function matchesQuery(text, query) {
 
 async function search(query, page, type) {
   const q = String(query || "").trim();
+  if (type === "podcast") {
+    return podcast.searchPodcasts(q, page);
+  }
+  if (type === "podcast_episode") {
+    return podcast.searchPodcastEpisodes(q, page);
+  }
+  if (type === "hires_masters") {
+    const filtered = data.tracks.filter(function (t) {
+      const isHiRes = Array.isArray(t.qualities) && t.qualities.indexOf("hires") >= 0;
+      return isHiRes && (matchesQuery(t.title, q) || matchesQuery(t.artist, q) || matchesQuery(t.album, q));
+    });
+    return library.paginate(filtered, page, 4);
+  }
   if (type === "album") {
     const filtered = data.albums.filter(function (a) {
       return matchesQuery(a.title, q) || matchesQuery(a.artist, q);

@@ -563,7 +563,7 @@ class PluginRuntimeV2033Test {
 
             // 6. Default host version constant stays aligned with current host version
             assertNotNull(MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
-            assertEquals("2.0.35", MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
+            assertEquals("2.0.36", MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
         }
 
     private fun createDispatcher(): Dispatcher = object : Dispatcher() {

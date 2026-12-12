@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import com.amplayer.navidrome.ui.LibrarySubPage
@@ -96,6 +97,23 @@ internal class BrowseNavigator(
     fun openPlaylist(playlist: Playlist) {
         libraryBrowseViewModel.openPlaylist(playlist)
         pushRoute(BrowseRoute.PlaylistDetail(playlist.serverId, playlist.id))
+    }
+
+    fun openPodcast(podcast: Podcast) {
+        val serverId = podcast.serverId ?: libraryBrowseViewModel.activeServerId ?: return
+        libraryBrowseViewModel.openPodcast(podcast.copy(serverId = serverId))
+        pushRoute(BrowseRoute.PodcastDetail(serverId, podcast.id))
+    }
+
+    fun openPodcastById(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {
+        libraryBrowseViewModel.openPodcastById(serverId, podcastId, fallbackPodcast)
+        pushRoute(BrowseRoute.PodcastDetail(serverId, podcastId))
+    }
+
+    fun openPreparedPodcast(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {
+        albumZoomController?.dismissImmediately()
+        libraryBrowseViewModel.ensurePodcastPrepared(serverId, podcastId, fallbackPodcast)
+        navState.pushRoute(BrowseRoute.PodcastDetail(serverId, podcastId), onSyncRoute = syncRoute)
     }
 
     fun openGenre(genreName: String) {

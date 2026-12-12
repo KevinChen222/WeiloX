@@ -30,7 +30,7 @@ internal class DetailRefreshEngine(
     private val cacheLimit: Int,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
 ) {
-    enum class DetailType { ALBUM, ARTIST, PLAYLIST }
+    enum class DetailType { ALBUM, ARTIST, PLAYLIST, PODCAST }
 
     private data class DetailRefreshKey(val type: DetailType, val route: DetailRouteKey)
     private data class DetailRefreshJob(val epoch: Long, val job: Job)

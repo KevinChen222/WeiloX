@@ -1,8 +1,10 @@
 package com.amplayer.navidrome.core.playback.autoplay
 
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
+import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -31,7 +33,9 @@ class AutoplayRadioController(
     fun shouldFetchMore(snapshot: PlaybackQueueSnapshot): Boolean {
         if (!snapshot.isAutoplayEnabled) return false
         if (snapshot.repeatMode == RepeatMode.ALL) return false
+        if (snapshot.sourceContext?.type == QueueSourceType.PODCAST) return false
         if (snapshot.currentIndex < 0 || snapshot.items.isEmpty()) return false
+        if (snapshot.currentItem?.song?.isPodcastEpisode == true) return false
         val remaining = (snapshot.items.size - 1 - snapshot.currentIndex).coerceAtLeast(0)
         return remaining <= triggerRemainingThreshold
     }
@@ -67,6 +71,7 @@ class AutoplayRadioController(
         if (!shouldFetchMore(snapshot)) return persistentListOf()
         val seedSong = snapshot.currentItem?.song ?: snapshot.items.lastOrNull()?.song
             ?: return persistentListOf()
+        if (seedSong.isPodcastEpisode) return persistentListOf()
 
         return fetchMutex.withLock {
             val seed = seedSong.serverId.value to seedSong.id

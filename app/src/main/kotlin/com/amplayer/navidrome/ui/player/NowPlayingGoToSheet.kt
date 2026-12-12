@@ -52,8 +52,12 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidmenu.LiquidMenuVerticalPreference
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
+import com.amplayer.navidrome.core.model.podcastEpisodeMeta
+import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import ui.feice.mochi.basic.MochiAlign
@@ -71,19 +75,24 @@ internal data class GoToSheetTargets(
     val albumTitle: String?,
     val coverArtId: String?,
     val artists: List<ArtistRef>,
+    val podcastId: String? = null,
+    val podcastTitle: String? = null,
 ) {
     val hasAlbum: Boolean
         get() = serverId != null && !albumId.isNullOrBlank()
+
+    val hasPodcast: Boolean
+        get() = serverId != null && !podcastId.isNullOrBlank()
 
     val hasArtists: Boolean
         get() = serverId != null && artists.isNotEmpty()
 
     val hasAnyTarget: Boolean
-        get() = hasAlbum || hasArtists
+        get() = hasPodcast || hasAlbum || hasArtists
 }
 
 /**
- * Pure resolver extracting navigable Album and deduplicated Artist targets for [NowPlayingGoToSheet].
+ * Pure resolver extracting navigable Podcast / Album and deduplicated Artist targets for [NowPlayingGoToSheet].
  */
 internal fun resolveGoToTargets(song: Song?): GoToSheetTargets {
     if (song == null) {
@@ -95,15 +104,49 @@ internal fun resolveGoToTargets(song: Song?): GoToSheetTargets {
             artists = emptyList(),
         )
     }
+    val podcastMeta = song.podcastEpisodeMeta
+    val distinctArtists = song.effectiveArtists.distinctBy { it.id }
+    if (podcastMeta != null) {
+        val podcastId = podcastMeta.podcastId.takeIf { it.isNotBlank() }
+            ?: song.albumId?.takeIf { it.isNotBlank() }
+        val podcastTitle = podcastMeta.podcastTitle.takeIf { it.isNotBlank() }
+            ?: song.albumTitle?.takeIf { it.isNotBlank() }
+        return GoToSheetTargets(
+            serverId = song.serverId,
+            albumId = null,
+            albumTitle = null,
+            coverArtId = song.coverArtId?.takeIf { it.isNotBlank() },
+            artists = distinctArtists,
+            podcastId = podcastId,
+            podcastTitle = podcastTitle,
+        )
+    }
     val albumId = song.albumId?.takeIf { it.isNotBlank() }
     val albumTitle = song.albumTitle?.takeIf { it.isNotBlank() }
-    val distinctArtists = song.effectiveArtists.distinctBy { it.id }
     return GoToSheetTargets(
         serverId = song.serverId,
         albumId = albumId,
         albumTitle = albumTitle,
         coverArtId = song.coverArtId?.takeIf { it.isNotBlank() },
         artists = distinctArtists,
+    )
+}
+
+internal fun buildFallbackPodcastSummary(
+    song: Song?,
+    serverId: ServerId,
+    podcastId: String,
+): Podcast? {
+    if (song == null || podcastId.isBlank() || song.serverId != serverId) return null
+    val meta = song.podcastEpisodeMeta ?: return null
+    val title = meta.podcastTitle.trim().ifBlank { song.albumTitle?.trim().orEmpty() }
+        .ifBlank { return null }
+    return Podcast(
+        id = podcastId,
+        title = title,
+        host = song.displayArtist,
+        coverArt = song.coverArtId,
+        serverId = serverId,
     )
 }
 
@@ -299,6 +342,7 @@ internal const val NOW_PLAYING_GOTO_PANEL_TEST_TAG: String = "now_playing_goto_s
 internal const val NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID: String = "now_playing_controls_goto"
 internal const val NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID: String = "now_playing_compact_goto"
 internal const val NOW_PLAYING_GOTO_ALBUM_ACTION_ID: String = "goto_album"
+internal const val NOW_PLAYING_GOTO_PODCAST_ACTION_ID: String = "goto_podcast"
 internal const val NOW_PLAYING_GOTO_ARTIST_ACTION_PREFIX: String = "goto_artist_"
 internal const val NOW_PLAYING_GOTO_TEXT_PRESSED_ALPHA: Float = 0.55f
 internal const val NOW_PLAYING_GOTO_TEXT_PRESSED_SCALE: Float = 0.98f
@@ -309,7 +353,18 @@ internal const val NOW_PLAYING_GOTO_TEXT_PRESSED_SCALE: Float = 0.98f
 internal fun buildNowPlayingGoToActions(song: Song): ImmutableList<AmContextMenuAction> {
     val targets = resolveGoToTargets(song)
     val items = ArrayList<AmContextMenuAction>(1 + targets.artists.size)
-    if (targets.hasAlbum) {
+    if (targets.hasPodcast) {
+        items.add(
+            AmContextMenuAction(
+                id = NOW_PLAYING_GOTO_PODCAST_ACTION_ID,
+                label = "前往播客",
+                subtitle = targets.podcastTitle,
+                icon = PluginAndPodcastIcons.PodcastRadioVector,
+                groupId = 0,
+                testTag = "goto_podcast_item",
+            ),
+        )
+    } else if (targets.hasAlbum) {
         items.add(
             AmContextMenuAction(
                 id = NOW_PLAYING_GOTO_ALBUM_ACTION_ID,
@@ -360,6 +415,7 @@ internal fun AmContextMenuState.showNowPlayingGoToMenu(
     backdrop: LiquidBackdrop? = null,
     onGoToAlbum: (ServerId, String) -> Unit,
     onGoToArtist: (ServerId, ArtistRef) -> Unit,
+    onGoToPodcast: ((ServerId, String) -> Unit)? = null,
 ): Boolean {
     val targets = resolveGoToTargets(song)
     if (!targets.hasAnyTarget) return false
@@ -387,6 +443,7 @@ internal fun AmContextMenuState.showNowPlayingGoToMenu(
                 targets = targets,
                 onGoToAlbum = onGoToAlbum,
                 onGoToArtist = onGoToArtist,
+                onGoToPodcast = onGoToPodcast,
             )
             if (dispatched) {
                 dismissImmediately()
@@ -401,8 +458,14 @@ private fun dispatchGoToAction(
     targets: GoToSheetTargets,
     onGoToAlbum: (ServerId, String) -> Unit,
     onGoToArtist: (ServerId, ArtistRef) -> Unit,
+    onGoToPodcast: ((ServerId, String) -> Unit)? = null,
 ): Boolean {
     val srv = targets.serverId ?: return false
+    if (actionId == NOW_PLAYING_GOTO_PODCAST_ACTION_ID) {
+        val podcastId = targets.podcastId ?: return false
+        onGoToPodcast?.invoke(srv, podcastId) ?: return false
+        return true
+    }
     if (actionId == NOW_PLAYING_GOTO_ALBUM_ACTION_ID) {
         val albumId = targets.albumId ?: return false
         onGoToAlbum(srv, albumId)
@@ -435,6 +498,7 @@ internal fun NowPlayingGoToSheet(
     onGoToArtist: (ServerId, ArtistRef) -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier,
+    onGoToPodcast: ((ServerId, String) -> Unit)? = null,
     backdrop: LiquidBackdrop? = LocalLiquidBackdrop.current,
     ambientPalette: ArtworkPalette? = null,
     @Suppress("UNUSED_PARAMETER") anchorId: String? = null,
@@ -478,6 +542,7 @@ internal fun NowPlayingGoToSheet(
                 targets = targets,
                 onGoToAlbum = onGoToAlbum,
                 onGoToArtist = onGoToArtist,
+                onGoToPodcast = onGoToPodcast,
             )
         }
     }

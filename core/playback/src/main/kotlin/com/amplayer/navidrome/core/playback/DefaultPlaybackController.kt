@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -123,6 +124,38 @@ internal class DefaultPlaybackController(
         playbackEngine.playAlbum(album, songs, startIndex, shuffle)
     }
 
+    override fun playSongsAtPosition(
+        songs: List<Song>,
+        startIndex: Int,
+        sourceContext: QueueSourceContext?,
+        shuffle: Boolean,
+        initialPositionMs: Long,
+    ) {
+        ensureConnectedForPlayback()
+        playbackEngine.playSongs(
+            songs = songs,
+            startIndex = startIndex,
+            sourceContext = sourceContext,
+            shuffle = shuffle,
+            initialPositionMs = initialPositionMs,
+        )
+    }
+
+    override fun playPodcastEpisodes(
+        podcast: Podcast,
+        episodes: List<Song>,
+        startIndex: Int,
+        initialPositionMs: Long,
+    ) {
+        ensureConnectedForPlayback()
+        playbackEngine.playPodcastEpisodes(
+            podcast = podcast,
+            episodes = episodes,
+            startIndex = startIndex,
+            initialPositionMs = initialPositionMs,
+        )
+    }
+
     override fun playSingleSongOnly(song: Song) {
         ensureConnectedForPlayback()
         playbackEngine.playSingleSongOnly(song)
@@ -167,6 +200,8 @@ internal class DefaultPlaybackController(
     override fun stopAndClearQueue() = playbackEngine.stopAndClearQueue()
 
     override fun seekTo(positionMs: Long) = playbackEngine.seekTo(positionMs)
+
+    override fun seekBy(deltaMs: Long) = playbackEngine.seekBy(deltaMs)
 
     override fun skipToNext() = playbackEngine.skipToNext()
 

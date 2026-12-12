@@ -49,6 +49,7 @@ class DualTierQueueManager(
         sourceContext: QueueSourceContext? = null,
         shuffle: Boolean = false,
         random: Random = Random.Default,
+        initialPositionMs: Long = 0L,
     ): PlaybackQueueSnapshot {
         val current = _snapshot.value
         if (songs.isEmpty()) {
@@ -105,7 +106,7 @@ class DualTierQueueManager(
             PlaybackQueueSnapshot(
                 items = ordered.toImmutableList(),
                 currentIndex = newCurrentIndex,
-                positionMs = 0L,
+                positionMs = initialPositionMs.coerceAtLeast(0L),
                 repeatMode = current.repeatMode,
                 isShuffleEnabled = shuffle,
                 isAutoplayEnabled = current.isAutoplayEnabled,

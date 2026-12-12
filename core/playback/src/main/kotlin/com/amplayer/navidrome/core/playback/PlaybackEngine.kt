@@ -36,6 +36,7 @@ import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.RepeatMode
@@ -43,6 +44,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
 import com.amplayer.navidrome.core.playback.cache.NextTrackPreloadContext
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
@@ -787,6 +789,7 @@ internal class PlaybackEngine(
         sourceContext: QueueSourceContext? = null,
         shuffle: Boolean = false,
         isCurrent: () -> Boolean = { true },
+        initialPositionMs: Long = 0L,
     ) {
         runQueueMutationWithPlayer(isCurrent) {
             effects.cancelCrossfade()
@@ -795,6 +798,7 @@ internal class PlaybackEngine(
                 startIndex = startIndex,
                 sourceContext = sourceContext,
                 shuffle = shuffle,
+                initialPositionMs = initialPositionMs,
             )
             seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
             loadSnapshotIntoPlayer(snapshot = snapshot, autoPlay = true, prepareImmediately = true)
@@ -819,6 +823,25 @@ internal class PlaybackEngine(
                 sourceId = album.id,
             ),
             shuffle = shuffle,
+        )
+    }
+
+    fun playPodcastEpisodes(
+        podcast: Podcast,
+        episodes: List<Song>,
+        startIndex: Int = 0,
+        initialPositionMs: Long = 0L,
+    ) {
+        playSongs(
+            songs = episodes,
+            startIndex = startIndex,
+            sourceContext = QueueSourceContext(
+                title = podcast.title,
+                type = QueueSourceType.PODCAST,
+                sourceId = podcast.id,
+            ),
+            shuffle = false,
+            initialPositionMs = initialPositionMs,
         )
     }
 
@@ -1017,112 +1040,137 @@ internal class PlaybackEngine(
 
     fun seekTo(positionMs: Long) = seekTo(positionMs, coalesceRemote = true)
 
-    private fun seekTo(positionMs: Long, coalesceRemote: Boolean) {
+    fun seekBy(deltaMs: Long) {
         mainScope.launch {
             val snapshot = queueManager.currentSnapshot
             val currentItem = snapshot.currentItem ?: return@launch
             val song = currentItem.song
             val exo = player
-
-            effects.cancelCrossfade()
-            effects.resetCrossfadeAttempt()
-            seekController.cancelPendingSeek()
-
+            val currentPositionMs = if (exo != null && exo.currentMediaItem?.mediaId == currentItem.queueItemId) {
+                currentEffectivePositionMs(exo, song)
+            } else {
+                snapshot.positionMs.coerceAtLeast(0L)
+            }
             val totalDurationMs = resolveDurationMs(exo, song)
-            val targetMs = positionMs.coerceIn(0L, totalDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
-
-            if (exo == null || exo.currentMediaItem?.mediaId != currentItem.queueItemId) {
-                queueManager.updatePositionMs(targetMs)
-                flushPositionAsync()
-                refreshUiState(forceSnapClock = true)
-                return@launch
-            }
-
-            if (exo.playbackState == Player.STATE_IDLE) {
-                if (seekController.seekBaseOffsetMs > 0L && restoreFullStream(exo, currentItem.queueItemId)) {
-                    seekController.onTrackChanged(currentItem.queueItemId)
-                }
-                // Update snapshot before exo.seekTo so any synchronous onPositionDiscontinuity sees targetMs.
-                queueManager.updatePositionMs(targetMs)
-                exo.seekTo(targetMs)
-                flushPositionAsync()
-                refreshUiState(forceSnapClock = true)
-                return@launch
-            }
-
-            val local = exo.currentMediaItem?.localConfiguration
-            val request = local?.uri?.toString()?.let(PlaybackStreamUri::decode)
-            val source = local?.tag as? PlaybackAudioSourceObservation
-            val isTranscoded = request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
-            val supportsTranscodeOffset = !currentSettings.offlineMode && serversById[song.serverId]
-                ?.capabilities?.supportsTranscodeOffset == true
-
-            val bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0L)
-            val baseOffsetMs = seekController.seekBaseOffsetMs
-            if (currentSettings.offlineMode && baseOffsetMs > 0L &&
-                (!exo.isCurrentMediaItemSeekable || positionMs !in baseOffsetMs..(baseOffsetMs + bufferedPositionMs))
-            ) {
-                val index = exo.currentMediaItemIndex
-                withInternalMutation {
-                    if (restoreFullStream(exo, currentItem.queueItemId)) {
-                        seekController.onTrackChanged(currentItem.queueItemId)
-                        audioAnalytics?.clear()
-                        exo.seekTo(index, targetMs)
-                        exo.prepare()
-                    }
-                }
-                flushPositionAsync()
-                refreshUiState(forceSnapClock = true)
-                return@launch
-            }
-            val plan = seekController.planSeek(
-                targetMs = positionMs,
-                bufferedPositionMs = bufferedPositionMs,
-                totalDurationMs = totalDurationMs,
-                isTranscodedStream = isTranscoded,
-                supportsTranscodeOffset = supportsTranscodeOffset,
-                isPlayerSeekable = exo.isCurrentMediaItemSeekable,
+            val targetMs = computeClampedRelativePositionMs(
+                currentPositionMs = currentPositionMs,
+                deltaMs = deltaMs,
+                durationMs = totalDurationMs,
             )
-            if (coalesceRemote && plan is TranscodeSeekPlan.ServerTranscodeOffsetSeek) {
-                seekController.scheduleRemoteSeek(mainScope) {
-                    if (player === exo && queueManager.currentSnapshot.currentItem?.queueItemId == currentItem.queueItemId) {
-                        seekTo(positionMs, coalesceRemote = false)
-                    }
-                }
-                return@launch
-            }
-            when (plan) {
-                is TranscodeSeekPlan.LocalPlayerSeek -> {
-                    if (!exo.isCurrentMediaItemSeekable) return@launch
-                    val effective = seekController.resolveEffectivePositionMs(
-                        playerPositionMs = plan.playerPositionMs,
-                        totalDurationMs = totalDurationMs,
-                    )
-                    queueManager.updatePositionMs(effective)
-                    exo.seekTo(plan.playerPositionMs)
-                }
+            seekToOnMain(positionMs = targetMs, coalesceRemote = true)
+        }
+    }
 
-                is TranscodeSeekPlan.ServerTranscodeOffsetSeek -> {
-                    val currentIndex = exo.currentMediaItemIndex
-                    val currentMediaItem = exo.currentMediaItem ?: return@launch
-                    val offsetMediaItem = currentMediaItem.withStreamOffset(
-                        request ?: return@launch,
-                        plan.timeOffsetSec.takeIf { it > 0 },
-                    )
-                    withInternalMutation {
-                        audioAnalytics?.clear()
-                        seekController.commitServerOffsetSeek(plan.newBaseOffsetMs)
-                        exo.replaceMediaItem(currentIndex, offsetMediaItem)
-                        exo.seekTo(currentIndex, 0L)
-                        exo.prepare()
-                    }
-                    queueManager.updatePositionMs(plan.newBaseOffsetMs)
+    private fun seekTo(positionMs: Long, coalesceRemote: Boolean) {
+        mainScope.launch {
+            seekToOnMain(positionMs = positionMs, coalesceRemote = coalesceRemote)
+        }
+    }
+
+    private fun seekToOnMain(positionMs: Long, coalesceRemote: Boolean) {
+        val snapshot = queueManager.currentSnapshot
+        val currentItem = snapshot.currentItem ?: return
+        val song = currentItem.song
+        val exo = player
+
+        effects.cancelCrossfade()
+        effects.resetCrossfadeAttempt()
+        seekController.cancelPendingSeek()
+
+        val totalDurationMs = resolveDurationMs(exo, song)
+        val targetMs = positionMs.coerceIn(0L, totalDurationMs.takeIf { it > 0L } ?: Long.MAX_VALUE)
+
+        if (exo == null || exo.currentMediaItem?.mediaId != currentItem.queueItemId) {
+            queueManager.updatePositionMs(targetMs)
+            flushPositionAsync()
+            refreshUiState(forceSnapClock = true)
+            return
+        }
+
+        if (exo.playbackState == Player.STATE_IDLE) {
+            if (seekController.seekBaseOffsetMs > 0L && restoreFullStream(exo, currentItem.queueItemId)) {
+                seekController.onTrackChanged(currentItem.queueItemId)
+            }
+            // Update snapshot before exo.seekTo so any synchronous onPositionDiscontinuity sees targetMs.
+            queueManager.updatePositionMs(targetMs)
+            exo.seekTo(targetMs)
+            flushPositionAsync()
+            refreshUiState(forceSnapClock = true)
+            return
+        }
+
+        val local = exo.currentMediaItem?.localConfiguration
+        val request = local?.uri?.toString()?.let(PlaybackStreamUri::decode)
+        val source = local?.tag as? PlaybackAudioSourceObservation
+        val isTranscoded = request?.transcodeProfile?.isOriginalStream == false && source?.routedToStream == true
+        val supportsTranscodeOffset = !currentSettings.offlineMode && serversById[song.serverId]
+            ?.capabilities?.supportsTranscodeOffset == true
+
+        val bufferedPositionMs = exo.bufferedPosition.coerceAtLeast(0L)
+        val baseOffsetMs = seekController.seekBaseOffsetMs
+        if (currentSettings.offlineMode && baseOffsetMs > 0L &&
+            (!exo.isCurrentMediaItemSeekable || positionMs !in baseOffsetMs..(baseOffsetMs + bufferedPositionMs))
+        ) {
+            val index = exo.currentMediaItemIndex
+            withInternalMutation {
+                if (restoreFullStream(exo, currentItem.queueItemId)) {
+                    seekController.onTrackChanged(currentItem.queueItemId)
+                    audioAnalytics?.clear()
+                    exo.seekTo(index, targetMs)
+                    exo.prepare()
                 }
             }
             flushPositionAsync()
-            lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
             refreshUiState(forceSnapClock = true)
+            return
         }
+        val plan = seekController.planSeek(
+            targetMs = positionMs,
+            bufferedPositionMs = bufferedPositionMs,
+            totalDurationMs = totalDurationMs,
+            isTranscodedStream = isTranscoded,
+            supportsTranscodeOffset = supportsTranscodeOffset,
+            isPlayerSeekable = exo.isCurrentMediaItemSeekable,
+        )
+        if (coalesceRemote && plan is TranscodeSeekPlan.ServerTranscodeOffsetSeek) {
+            seekController.scheduleRemoteSeek(mainScope) {
+                if (player === exo && queueManager.currentSnapshot.currentItem?.queueItemId == currentItem.queueItemId) {
+                    seekTo(positionMs, coalesceRemote = false)
+                }
+            }
+            return
+        }
+        when (plan) {
+            is TranscodeSeekPlan.LocalPlayerSeek -> {
+                if (!exo.isCurrentMediaItemSeekable) return
+                val effective = seekController.resolveEffectivePositionMs(
+                    playerPositionMs = plan.playerPositionMs,
+                    totalDurationMs = totalDurationMs,
+                )
+                queueManager.updatePositionMs(effective)
+                exo.seekTo(plan.playerPositionMs)
+            }
+
+            is TranscodeSeekPlan.ServerTranscodeOffsetSeek -> {
+                val currentIndex = exo.currentMediaItemIndex
+                val currentMediaItem = exo.currentMediaItem ?: return
+                val offsetMediaItem = currentMediaItem.withStreamOffset(
+                    request ?: return,
+                    plan.timeOffsetSec.takeIf { it > 0 },
+                )
+                withInternalMutation {
+                    audioAnalytics?.clear()
+                    seekController.commitServerOffsetSeek(plan.newBaseOffsetMs)
+                    exo.replaceMediaItem(currentIndex, offsetMediaItem)
+                    exo.seekTo(currentIndex, 0L)
+                    exo.prepare()
+                }
+                queueManager.updatePositionMs(plan.newBaseOffsetMs)
+            }
+        }
+        flushPositionAsync()
+        lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
+        refreshUiState(forceSnapClock = true)
     }
 
     fun skipToNext() {
@@ -1656,7 +1704,9 @@ internal class PlaybackEngine(
         statusBarLyricsBridge.onTrackChanged(song?.title, song?.displayArtist)
         lyricsMetadataPublisher.prepareOverlayForTrack(currentId)
         if (song != null) {
-            autoplayRadioController.recordPlayedSong(song.id)
+            if (!song.isPodcastEpisode) {
+                autoplayRadioController.recordPlayedSong(song.id)
+            }
             if (recordHistory && lastRecordedHistoryItemId != currentItem.queueItemId) {
                 lastRecordedHistoryItemId = currentItem.queueItemId
                 ioCoordinator.recordPlayHistory(song = song, durationPlayedMs = 0L)
@@ -1680,7 +1730,11 @@ internal class PlaybackEngine(
         val exo = player ?: return
         val seed = snapshot.currentItem
         if (seed?.queueItemId != autoplaySeedItemId) cancelAutoplayFetch()
-        if (seed == null || currentSettings.offlineMode || !seed.song.serverId.isSubsonicServerId ||
+        if (seed == null ||
+            currentSettings.offlineMode ||
+            !seed.song.serverId.isSubsonicServerId ||
+            seed.song.isPodcastEpisode ||
+            snapshot.sourceContext?.type == QueueSourceType.PODCAST ||
             !autoplayRadioController.shouldFetchMore(snapshot)
         ) {
             cancelAutoplayFetch()

@@ -57,7 +57,7 @@ internal class ListenNowLoader(
             }.getOrNull()
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             if (snapshot != null) {
-                val hydrated = snapshot.data.toListenNowSectionsState()
+                val hydrated = snapshot.data.toListenNowSectionsState(fallbackServerId = serverId)
                 if (hydrated.heroItems.isNotEmpty() || hydrated.customSections.isNotEmpty()) {
                     hasCachedHome = true
                     updateSections { current ->
@@ -83,7 +83,7 @@ internal class ListenNowLoader(
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
             feedResult.onSuccess { feed ->
                 onError(null)
-                val next = feed.toListenNowSectionsState()
+                val next = feed.toListenNowSectionsState(fallbackServerId = serverId)
                 val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
                 if (hasNetworkContent || !hasCachedHome) {
                     updateSections { current ->

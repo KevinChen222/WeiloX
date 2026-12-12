@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback.crossfade
 import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import kotlin.math.pow
 
@@ -38,6 +39,7 @@ object CrossfadePolicy {
         if (clamped == 0) return 0
         if (repeatMode == RepeatMode.ONE) return 0
         if (currentSong == null || nextSong == null) return 0
+        if (currentSong.isPodcastEpisode || nextSong.isPodcastEpisode) return 0
 
         if (isSameCueSource(currentSong, nextSong) ||
             shouldExemptAlbumTransition(currentSong, nextSong, isShuffleEnabled)

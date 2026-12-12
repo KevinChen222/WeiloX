@@ -8,9 +8,11 @@ import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
 import com.amplayer.navidrome.core.model.DailyRecommendationRollover
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
+import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
@@ -439,6 +441,131 @@ class PluginSnapshotCacheStore(
         saveLikedSongIds(pluginId, accountScopeKey(authState), ids)
     }
 
+    // ==================== Subscribed Podcasts (Page 1) ====================
+
+    fun loadSubscribedPodcasts(
+        pluginId: String,
+        accountScopeKey: String,
+        preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset,
+    ): CachedPluginSnapshot<PluginCatalogPage<Podcast>>? = loadSlot(
+        pluginId = pluginId,
+        accountScopeKey = accountScopeKey,
+        slot = SnapshotSlot.SUBSCRIBED_PODCASTS,
+        serializer = SnapshotSubscribedPodcastsDto.serializer(),
+        ttlKind = CacheResourceKind.FAVORITES_AND_PLAYLISTS,
+        preset = preset,
+    ) { dto -> dto.toDomain(ServerId.forPlugin(pluginId)) }
+
+    fun loadSubscribedPodcasts(
+        serverId: ServerId,
+        authState: PluginAuthState,
+        preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset,
+    ): CachedPluginSnapshot<PluginCatalogPage<Podcast>>? {
+        val pluginId = serverId.pluginIdOrNull ?: return null
+        return loadSubscribedPodcasts(pluginId, accountScopeKey(authState), preset)
+    }
+
+    fun saveSubscribedPodcasts(
+        pluginId: String,
+        accountScopeKey: String,
+        page: PluginCatalogPage<Podcast>,
+    ) {
+        if (page.page != 1) return
+        saveSlot(
+            pluginId = pluginId,
+            accountScopeKey = accountScopeKey,
+            slot = SnapshotSlot.SUBSCRIBED_PODCASTS,
+            serializer = SnapshotSubscribedPodcastsDto.serializer(),
+            dto = SnapshotSubscribedPodcastsDto(
+                items = page.items.map { it.toDto(::sanitizePayloadJson) },
+                isEnd = page.isEnd,
+            ),
+            domainValue = page,
+        )
+    }
+
+    fun saveSubscribedPodcasts(
+        serverId: ServerId,
+        authState: PluginAuthState,
+        page: PluginCatalogPage<Podcast>,
+    ) {
+        val pluginId = serverId.pluginIdOrNull ?: return
+        saveSubscribedPodcasts(pluginId, accountScopeKey(authState), page)
+    }
+
+    // ==================== Podcast Episode Resume Progress ====================
+
+    fun loadEpisodeResumeMap(
+        pluginId: String,
+        accountScopeKey: String,
+    ): Map<String, EpisodeResumeProgress> = loadSlot(
+        pluginId = pluginId,
+        accountScopeKey = accountScopeKey,
+        slot = SnapshotSlot.EPISODE_RESUME,
+        serializer = ListSerializer(SnapshotEpisodeResumeDto.serializer()),
+        ttlKind = null,
+        preset = CacheRuntimePolicy.refreshPreset,
+    ) { dtos ->
+        val out = LinkedHashMap<String, EpisodeResumeProgress>(dtos.size)
+        for (dto in dtos) {
+            val domain = dto.toDomain() ?: continue
+            out[domain.episodeId] = domain
+            if (out.size >= MAX_EPISODE_RESUME_ENTRIES) break
+        }
+        out
+    }?.value ?: emptyMap()
+
+    fun loadEpisodeResumeMap(
+        serverId: ServerId,
+        authState: PluginAuthState,
+    ): Map<String, EpisodeResumeProgress> {
+        val pluginId = serverId.pluginIdOrNull ?: return emptyMap()
+        return loadEpisodeResumeMap(pluginId, accountScopeKey(authState))
+    }
+
+    fun saveEpisodeResumeProgress(
+        pluginId: String,
+        accountScopeKey: String,
+        progress: EpisodeResumeProgress,
+    ): Map<String, EpisodeResumeProgress> {
+        val safePluginId = runCatching { sanitizeSegment(pluginId) }.getOrNull() ?: return emptyMap()
+        val safeScope = runCatching { sanitizeSegment(accountScopeKey) }.getOrNull() ?: return emptyMap()
+        return globalLock.read {
+            synchronized(lockFor(safePluginId)) {
+                val existing = loadEpisodeResumeMapLocked(safePluginId, safeScope)
+                val merged = LinkedHashMap<String, EpisodeResumeProgress>(existing.size + 1)
+                merged.putAll(existing)
+                merged[progress.episodeId] = progress
+                val boundedList = merged.values
+                    .sortedByDescending { it.updatedAtMs }
+                    .take(MAX_EPISODE_RESUME_ENTRIES)
+                val boundedMap = LinkedHashMap<String, EpisodeResumeProgress>(boundedList.size).apply {
+                    for (entry in boundedList) {
+                        put(entry.episodeId, entry)
+                    }
+                }
+                saveSlotLocked(
+                    safePluginId = safePluginId,
+                    safeScope = safeScope,
+                    slot = SnapshotSlot.EPISODE_RESUME,
+                    serializer = ListSerializer(SnapshotEpisodeResumeDto.serializer()),
+                    dto = boundedList.map { it.toDto() },
+                    domainValue = boundedMap,
+                )
+                boundedMap
+            }
+        }
+    }
+
+    fun saveEpisodeResumeProgress(
+        serverId: ServerId,
+        authState: PluginAuthState,
+        progress: EpisodeResumeProgress,
+    ): Map<String, EpisodeResumeProgress> {
+        val pluginId = serverId.pluginIdOrNull ?: return emptyMap()
+        return saveEpisodeResumeProgress(pluginId, accountScopeKey(authState), progress)
+    }
+
     // ==================== Recently Played Albums & Playlists ====================
 
     fun loadRecentCollectionsSnapshot(
@@ -587,6 +714,32 @@ class PluginSnapshotCacheStore(
     ): ImmutableList<PluginShelfItem> {
         val pluginId = serverId.pluginIdOrNull ?: return persistentListOf()
         return recordRecentPlaylist(pluginId, accountScopeKey(authState), playlist, subtitleOverride)
+    }
+
+    fun recordRecentPodcast(
+        pluginId: String,
+        accountScopeKey: String,
+        podcast: Podcast,
+        subtitleOverride: String? = null,
+    ): ImmutableList<PluginShelfItem> =
+        recordRecentCollection(
+            pluginId,
+            accountScopeKey,
+            PluginShelfItem.PodcastItem(
+                podcast = podcast,
+                eyebrow = null,
+                subtitleOverride = subtitleOverride,
+            ),
+        )
+
+    fun recordRecentPodcast(
+        serverId: ServerId,
+        authState: PluginAuthState,
+        podcast: Podcast,
+        subtitleOverride: String? = null,
+    ): ImmutableList<PluginShelfItem> {
+        val pluginId = serverId.pluginIdOrNull ?: return persistentListOf()
+        return recordRecentPodcast(pluginId, accountScopeKey(authState), podcast, subtitleOverride)
     }
 
     fun removeRecentCollection(
@@ -809,6 +962,36 @@ class PluginSnapshotCacheStore(
         return domain
     }
 
+    private fun loadEpisodeResumeMapLocked(
+        safePluginId: String,
+        safeScope: String,
+    ): Map<String, EpisodeResumeProgress> {
+        val key = MemorySlotKey(safePluginId, safeScope, SnapshotSlot.EPISODE_RESUME)
+        @Suppress("UNCHECKED_CAST")
+        val mem = memoryCache[key] as? CachedEnvelope<Map<String, EpisodeResumeProgress>>
+        if (mem != null) return mem.value
+
+        val file = slotFile(safePluginId, safeScope, SnapshotSlot.EPISODE_RESUME)
+        if (!file.isFile) return emptyMap()
+        val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull()?.takeIf { it.isNotBlank() }
+            ?: return emptyMap()
+        val serializer = SnapshotEnvelopeDto.serializer(ListSerializer(SnapshotEpisodeResumeDto.serializer()))
+        val decoded = runCatching { json.decodeFromString(serializer, raw) }.getOrNull()
+            ?: return emptyMap()
+        if (decoded.schemaVersion != CURRENT_SCHEMA_VERSION) {
+            file.delete()
+            return emptyMap()
+        }
+        val out = LinkedHashMap<String, EpisodeResumeProgress>(decoded.payload.size)
+        for (dto in decoded.payload) {
+            val domain = dto.toDomain() ?: continue
+            out[domain.episodeId] = domain
+            if (out.size >= MAX_EPISODE_RESUME_ENTRIES) break
+        }
+        memoryCache[key] = CachedEnvelope(value = out, savedAtEpochMs = decoded.savedAtEpochMs)
+        return out
+    }
+
     private fun isFresh(
         savedAtEpochMs: Long,
         ttlKind: CacheResourceKind?,
@@ -924,12 +1107,15 @@ class PluginSnapshotCacheStore(
         FOLLOWED_ARTISTS("followed_artists.json"),
         LIKED_SONGS("liked_songs.json"),
         LIKED_SONG_IDS("liked_song_ids.json"),
+        SUBSCRIBED_PODCASTS("subscribed_podcasts.json"),
+        EPISODE_RESUME("episode_resume.json"),
         RECENT_COLLECTIONS("recent_collections.json"),
     }
 
     companion object {
         const val SNAPSHOT_DIR_NAME: String = "plugin_snapshots"
         const val MAX_RECENT_COLLECTIONS: Int = 24
+        const val MAX_EPISODE_RESUME_ENTRIES: Int = 200
         private const val CURRENT_SCHEMA_VERSION: Int = 1
         private const val MAX_SCOPES_PER_PLUGIN: Int = 4
         private const val MAX_SNAPSHOT_PAYLOAD_CHARS: Int = 16_384
@@ -973,6 +1159,9 @@ class PluginSnapshotCacheStore(
         private fun recentCollectionKey(item: PluginShelfItem): String = when (item) {
             is PluginShelfItem.AlbumItem -> "album:${item.album.id}"
             is PluginShelfItem.PlaylistItem -> "playlist:${item.playlist.id}"
+            is PluginShelfItem.PodcastItem -> "podcast:${item.podcast.id}"
+            is PluginShelfItem.SongItem -> "song:${item.song.id}"
+            is PluginShelfItem.ArtistItem -> "artist:${item.artist.id}"
         }
 
         private fun isForbiddenSnapshotKey(lowerKey: String): Boolean {
@@ -1152,12 +1341,74 @@ private data class SnapshotSongDto(
 }
 
 @Serializable
+private data class SnapshotPodcastDto(
+    val id: String,
+    val title: String,
+    val host: String = "",
+    val hostId: String? = null,
+    val description: String = "",
+    val category: String = "",
+    val coverArt: String? = null,
+    val episodeCount: Int = 0,
+    val subscriberCount: Long = 0L,
+    val playCount: Long = 0L,
+    val latestEpisodeTimeMs: Long? = null,
+    val subscribed: Boolean = false,
+    val sourcePayloadJson: String? = null,
+) {
+    fun toDomain(serverId: ServerId): Podcast? {
+        if (id.isBlank() || title.isBlank()) return null
+        return Podcast(
+            id = id,
+            title = title,
+            host = host,
+            hostId = hostId,
+            description = description,
+            category = category,
+            coverArt = coverArt,
+            episodeCount = episodeCount.coerceAtLeast(0),
+            subscriberCount = subscriberCount.coerceAtLeast(0L),
+            playCount = playCount.coerceAtLeast(0L),
+            latestEpisodeTimeMs = latestEpisodeTimeMs?.takeIf { it > 0L },
+            subscribed = subscribed,
+            sourcePayloadJson = sourcePayloadJson,
+            serverId = serverId,
+        )
+    }
+}
+
+@Serializable
+private data class SnapshotEpisodeResumeDto(
+    val episodeId: String,
+    val podcastId: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val updatedAtMs: Long = 0L,
+    val completed: Boolean = false,
+) {
+    fun toDomain(): EpisodeResumeProgress? {
+        if (episodeId.isBlank()) return null
+        return EpisodeResumeProgress(
+            episodeId = episodeId,
+            podcastId = podcastId,
+            positionMs = positionMs.coerceAtLeast(0L),
+            durationMs = durationMs.coerceAtLeast(0L),
+            updatedAtMs = updatedAtMs.coerceAtLeast(0L),
+            completed = completed,
+        )
+    }
+}
+
+@Serializable
 private data class SnapshotShelfItemDto(
     val kind: String,
     val eyebrow: String? = null,
     val subtitleOverride: String? = null,
     val album: SnapshotAlbumDto? = null,
     val playlist: SnapshotPlaylistDto? = null,
+    val podcast: SnapshotPodcastDto? = null,
+    val song: SnapshotSongDto? = null,
+    val artist: SnapshotArtistDto? = null,
 ) {
     fun toDomain(serverId: ServerId): PluginShelfItem? = when (kind) {
         KIND_ALBUM -> album?.toDomain(serverId)?.let {
@@ -1170,12 +1421,36 @@ private data class SnapshotShelfItemDto(
                 subtitleOverride = subtitleOverride,
             )
         }
+        KIND_PODCAST -> podcast?.toDomain(serverId)?.let {
+            PluginShelfItem.PodcastItem(
+                podcast = it,
+                eyebrow = eyebrow,
+                subtitleOverride = subtitleOverride,
+            )
+        }
+        KIND_SONG -> song?.toDomain(serverId)?.let {
+            PluginShelfItem.SongItem(
+                song = it,
+                eyebrow = eyebrow,
+                subtitleOverride = subtitleOverride,
+            )
+        }
+        KIND_ARTIST -> artist?.toDomain(serverId)?.let {
+            PluginShelfItem.ArtistItem(
+                artist = it,
+                eyebrow = eyebrow,
+                subtitleOverride = subtitleOverride,
+            )
+        }
         else -> null
     }
 
     companion object {
         const val KIND_ALBUM = "album"
         const val KIND_PLAYLIST = "playlist"
+        const val KIND_PODCAST = "podcast"
+        const val KIND_SONG = "song"
+        const val KIND_ARTIST = "artist"
     }
 }
 
@@ -1184,6 +1459,7 @@ private data class SnapshotHomeSectionDto(
     val id: String,
     val title: String,
     val items: List<SnapshotShelfItemDto> = emptyList(),
+    val subtitle: String? = null,
 )
 
 @Serializable
@@ -1200,6 +1476,7 @@ private data class SnapshotHomeFeedDto(
                 id = sec.id,
                 title = sec.title,
                 items = sec.items.mapNotNull { it.toDomain(serverId) }.toImmutableList(),
+                subtitle = sec.subtitle,
             )
         }.toImmutableList(),
         dailyRecommendPlaylists = dailyRecommendPlaylists.mapNotNull { it.toDomain(serverId) }.toImmutableList(),
@@ -1275,6 +1552,18 @@ private data class SnapshotLikedSongsDto(
     )
 }
 
+@Serializable
+private data class SnapshotSubscribedPodcastsDto(
+    val items: List<SnapshotPodcastDto> = emptyList(),
+    val isEnd: Boolean = true,
+) {
+    fun toDomain(serverId: ServerId): PluginCatalogPage<Podcast> = PluginCatalogPage(
+        items = items.mapNotNull { it.toDomain(serverId) }.toImmutableList(),
+        page = 1,
+        isEnd = isEnd,
+    )
+}
+
 private fun Artist.toDto(sanitize: (String?) -> String?): SnapshotArtistDto = SnapshotArtistDto(
     id = id,
     name = name,
@@ -1329,6 +1618,31 @@ private fun Song.toDto(sanitize: (String?) -> String?): SnapshotSongDto = Snapsh
     sourcePayloadJson = sanitize(sourcePayloadJson),
 )
 
+private fun Podcast.toDto(sanitize: (String?) -> String?): SnapshotPodcastDto = SnapshotPodcastDto(
+    id = id,
+    title = title,
+    host = host,
+    hostId = hostId,
+    description = description,
+    category = category,
+    coverArt = coverArt,
+    episodeCount = episodeCount,
+    subscriberCount = subscriberCount,
+    playCount = playCount,
+    latestEpisodeTimeMs = latestEpisodeTimeMs,
+    subscribed = subscribed,
+    sourcePayloadJson = sanitize(sourcePayloadJson),
+)
+
+private fun EpisodeResumeProgress.toDto(): SnapshotEpisodeResumeDto = SnapshotEpisodeResumeDto(
+    episodeId = episodeId,
+    podcastId = podcastId,
+    positionMs = positionMs,
+    durationMs = durationMs,
+    updatedAtMs = updatedAtMs,
+    completed = completed,
+)
+
 private fun PluginShelfItem.toDto(sanitize: (String?) -> String?): SnapshotShelfItemDto = when (this) {
     is PluginShelfItem.AlbumItem -> SnapshotShelfItemDto(
         kind = SnapshotShelfItemDto.KIND_ALBUM,
@@ -1341,6 +1655,24 @@ private fun PluginShelfItem.toDto(sanitize: (String?) -> String?): SnapshotShelf
         subtitleOverride = subtitleOverride,
         playlist = playlist.toDto(sanitize),
     )
+    is PluginShelfItem.PodcastItem -> SnapshotShelfItemDto(
+        kind = SnapshotShelfItemDto.KIND_PODCAST,
+        eyebrow = eyebrow,
+        subtitleOverride = subtitleOverride,
+        podcast = podcast.toDto(sanitize),
+    )
+    is PluginShelfItem.SongItem -> SnapshotShelfItemDto(
+        kind = SnapshotShelfItemDto.KIND_SONG,
+        eyebrow = eyebrow,
+        subtitleOverride = subtitleOverride,
+        song = song.toDto(sanitize),
+    )
+    is PluginShelfItem.ArtistItem -> SnapshotShelfItemDto(
+        kind = SnapshotShelfItemDto.KIND_ARTIST,
+        eyebrow = eyebrow,
+        subtitleOverride = subtitleOverride,
+        artist = artist.toDto(sanitize),
+    )
 }
 
 private fun PluginHomeShelfFeed.toDto(sanitize: (String?) -> String?): SnapshotHomeFeedDto = SnapshotHomeFeedDto(
@@ -1350,6 +1682,7 @@ private fun PluginHomeShelfFeed.toDto(sanitize: (String?) -> String?): SnapshotH
             id = sec.id,
             title = sec.title,
             items = sec.items.map { it.toDto(sanitize) },
+            subtitle = sec.subtitle,
         )
     },
     dailyRecommendPlaylists = dailyRecommendPlaylists.map { it.toDto(sanitize) },

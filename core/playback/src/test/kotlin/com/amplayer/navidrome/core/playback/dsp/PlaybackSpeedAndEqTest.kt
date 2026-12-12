@@ -11,7 +11,9 @@ class PlaybackSpeedAndEqTest {
     @Test
     fun playbackSpeedConfig_clampsAndQuantizesIn005Steps() {
         assertEquals(0.5f, PlaybackSpeedConfig.sanitizeSpeed(0.1f), 1e-4f)
-        assertEquals(2.0f, PlaybackSpeedConfig.sanitizeSpeed(3.5f), 1e-4f)
+        assertEquals(2.5f, PlaybackSpeedConfig.sanitizeSpeed(2.5f), 1e-4f)
+        assertEquals(3.0f, PlaybackSpeedConfig.sanitizeSpeed(3.0f), 1e-4f)
+        assertEquals(3.0f, PlaybackSpeedConfig.sanitizeSpeed(3.5f), 1e-4f)
         assertEquals(1.25f, PlaybackSpeedConfig.sanitizeSpeed(1.24f), 1e-4f)
         assertEquals(1.30f, PlaybackSpeedConfig.sanitizeSpeed(1.28f), 1e-4f)
         assertEquals(1.0f, PlaybackSpeedConfig.sanitizeSpeed(Float.NaN), 1e-4f)

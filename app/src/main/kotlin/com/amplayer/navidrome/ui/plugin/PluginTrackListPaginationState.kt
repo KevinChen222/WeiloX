@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import kotlin.coroutines.coroutineContext
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -88,6 +89,14 @@ data class PluginTrackListPaginationState(
                 itemCount = detail.songs.size,
                 songsIsEnd = detail.songsIsEnd,
                 songsNextPage = detail.songsNextPage,
+            )
+
+        fun fromInitialPodcastDetail(detail: PluginPodcastDetail): PluginTrackListPaginationState =
+            fromInitialPage(
+                pageNumber = detail.page,
+                itemCount = detail.episodes.size,
+                songsIsEnd = detail.isEnd,
+                songsNextPage = detail.nextPage,
             )
 
         private fun fromInitialPage(

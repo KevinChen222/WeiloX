@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.model.LocalCuePlaybackPath
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
@@ -166,7 +167,7 @@ internal class MediaMetadataMapper(
             .setDiscNumber(song.discNumber)
             .setReleaseYear(song.year)
             .setGenre(song.primaryGenre)
-            .setMediaType(MediaMetadata.MEDIA_TYPE_MUSIC)
+            .setMediaType(resolveMediaType(song))
             .setIsBrowsable(false)
             .setIsPlayable(true)
             .apply {
@@ -370,6 +371,13 @@ internal class MediaMetadataMapper(
             artistOverride?.trim()?.ifEmpty { null }
                 ?: song.displayAlbumArtist?.trim()?.ifEmpty { null }
                 ?: song.displayArtist.trim().ifEmpty { "Unknown Artist" }
+
+        internal fun resolveMediaType(song: Song): Int =
+            if (song.isPodcastEpisode) {
+                MediaMetadata.MEDIA_TYPE_PODCAST_EPISODE
+            } else {
+                MediaMetadata.MEDIA_TYPE_MUSIC
+            }
     }
 }
 

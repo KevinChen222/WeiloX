@@ -2,6 +2,7 @@
 
 const data = require("./data.json");
 const auth = require("./auth");
+const podcast = require("./podcast");
 
 const IMG_BASE = data.hosts.imgBase;
 
@@ -147,6 +148,9 @@ async function setSongLiked(musicItem, liked) {
 
 async function checkCollectionSaved(type, item) {
   const id = String(item.id);
+  if (type === "podcast") {
+    return { saved: podcast.isPodcastSubscribed(id) };
+  }
   const state = loadState();
   const list = type === "album"
     ? state.savedAlbums
@@ -156,6 +160,9 @@ async function checkCollectionSaved(type, item) {
 
 async function setCollectionSaved(type, item, saved) {
   const id = String(item.id);
+  if (type === "podcast") {
+    return podcast.setPodcastSubscribed(id, saved);
+  }
   const state = loadState();
   const key = type === "album"
     ? "savedAlbums"
@@ -164,6 +171,34 @@ async function setCollectionSaved(type, item, saved) {
   if (saved) next.unshift(id);
   saveStateKey(key, next);
   return { ok: true, saved: Boolean(saved) };
+}
+
+async function getLibrarySectionItems(sectionId, page) {
+  if (sectionId === "cloud_vault") {
+    const paged = paginate(data.tracks, page, 20);
+    return {
+      isEnd: paged.isEnd,
+      totalCount: data.tracks.length,
+      data: paged.data
+    };
+  }
+  return { isEnd: true, totalCount: 0, data: [] };
+}
+
+async function getHomeSections() {
+  const podcasts = (data.podcasts || []).map(podcast.withSubscriptionState);
+  return {
+    replaceDefault: false,
+    sections: [
+      {
+        id: "sdk_studio_podcasts",
+        title: auth.tr("home.studioPodcasts.title"),
+        subtitle: auth.tr("home.studioPodcasts.subtitle"),
+        itemType: "podcast",
+        items: podcasts
+      }
+    ]
+  };
 }
 
 async function createPlaylist(options) {
@@ -263,5 +298,7 @@ module.exports = {
   addSongsToPlaylist: addSongsToPlaylist,
   removeSongsFromPlaylist: removeSongsFromPlaylist,
   renamePlaylist: renamePlaylist,
-  reorderPlaylistTracks: reorderPlaylistTracks
+  reorderPlaylistTracks: reorderPlaylistTracks,
+  getLibrarySectionItems: getLibrarySectionItems,
+  getHomeSections: getHomeSections
 };

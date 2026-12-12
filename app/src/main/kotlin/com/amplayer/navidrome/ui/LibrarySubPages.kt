@@ -74,6 +74,8 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChipGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
@@ -106,9 +108,11 @@ import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.LocalTechFacets
 import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
@@ -118,6 +122,11 @@ import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
+import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginCustomLibrarySectionState
+import com.amplayer.navidrome.ui.plugin.PodcastGridCard
+import com.amplayer.navidrome.ui.plugin.pluginCustomLibrarySectionGridItems
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
@@ -1560,6 +1569,26 @@ internal fun LibraryStarredScreen(
     hasMorePluginArtists: Boolean = false,
     isLoadingPluginArtists: Boolean = false,
     onLoadMorePluginArtists: () -> Unit = {},
+    subscribedPodcasts: ImmutableList<Podcast> = persistentListOf(),
+    supportsPodcasts: Boolean = false,
+    hasMorePluginPodcasts: Boolean = false,
+    isLoadingPluginPodcasts: Boolean = false,
+    onLoadMorePluginPodcasts: () -> Unit = {},
+    onOpenPodcast: (Podcast) -> Unit = {},
+    onPlayPodcastLatest: (Podcast) -> Unit = {},
+    canToggleSubscribePodcast: (Podcast) -> Boolean = { false },
+    isPodcastSubscribed: (Podcast) -> Boolean = { it.subscribed },
+    onToggleSubscribePodcast: ((Podcast) -> Unit)? = null,
+    favoriteCustomSections: ImmutableList<PluginLibrarySectionSpec> = persistentListOf(),
+    customSectionStates: Map<String, PluginCustomLibrarySectionState> = emptyMap(),
+    onEnsureCustomSectionLoaded: (PluginLibrarySectionSpec, Boolean) -> Unit = { _, _ -> },
+    onLoadMoreCustomSection: (PluginLibrarySectionSpec) -> Unit = {},
+    onPlayPodcastEpisode: (Song) -> Unit = { onPlaySongsAtIndex(listOf(it), 0, false) },
+    onOpenPlaylist: (Playlist) -> Unit = {},
+    onPlayPlaylistQuick: (Playlist, Boolean) -> Unit = { _, _ -> },
+    onPlayPlaylistNext: ((Playlist) -> Unit)? = null,
+    onPlayPlaylistLater: ((Playlist) -> Unit)? = null,
+    onOpenPluginAuthWithTab: ((PluginAuthTab?) -> Unit)? = onOpenPluginAuth?.let { fn -> { _ -> fn() } },
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -1570,6 +1599,47 @@ internal fun LibraryStarredScreen(
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val haptics = rememberAmHaptics()
 
+    val showPodcastsTab = supportsPodcasts || subscribedPodcasts.isNotEmpty()
+    val visibleBuiltInCategories = remember(showPodcastsTab) {
+        if (showPodcastsTab) {
+            listOf(
+                FavoritesCategory.SONGS,
+                FavoritesCategory.ALBUMS,
+                FavoritesCategory.ARTISTS,
+                FavoritesCategory.PODCASTS,
+            )
+        } else {
+            listOf(
+                FavoritesCategory.SONGS,
+                FavoritesCategory.ALBUMS,
+                FavoritesCategory.ARTISTS,
+            )
+        }
+    }
+    var selectedCustomSectionId by rememberSaveable { mutableStateOf<String?>(null) }
+    val activeCustomSection = remember(selectedCustomSectionId, favoriteCustomSections) {
+        selectedCustomSectionId?.let { id -> favoriteCustomSections.firstOrNull { it.id == id } }
+    }
+    val effectiveSelectedCategory = if (!showPodcastsTab && selectedCategory == FavoritesCategory.PODCASTS) {
+        FavoritesCategory.SONGS
+    } else {
+        selectedCategory
+    }
+
+    LaunchedEffect(showPodcastsTab, selectedCategory) {
+        if (!showPodcastsTab && selectedCategory == FavoritesCategory.PODCASTS) {
+            onSelectCategory(FavoritesCategory.SONGS)
+        }
+    }
+    LaunchedEffect(favoriteCustomSections, selectedCustomSectionId) {
+        if (selectedCustomSectionId != null && favoriteCustomSections.none { it.id == selectedCustomSectionId }) {
+            selectedCustomSectionId = null
+        }
+    }
+    LaunchedEffect(activeCustomSection?.id) {
+        activeCustomSection?.let { onEnsureCustomSectionLoaded(it, false) }
+    }
+
     LaunchedEffect(Unit) {
         onEnsureFresh()
     }
@@ -1578,22 +1648,43 @@ internal fun LibraryStarredScreen(
         gridState,
         isPluginSource,
         showPluginSignInPrompt,
-        selectedCategory,
+        effectiveSelectedCategory,
+        activeCustomSection?.id,
         starredSongs.size,
         starredAlbums.size,
         starredArtists.size,
+        subscribedPodcasts.size,
         hasMorePluginSongs,
         isLoadingPluginSongs,
         hasMorePluginAlbums,
         isLoadingPluginAlbums,
         hasMorePluginArtists,
         isLoadingPluginArtists,
+        hasMorePluginPodcasts,
+        isLoadingPluginPodcasts,
+        customSectionStates,
     ) {
         if (!isPluginSource || showPluginSignInPrompt) return@LaunchedEffect
-        val (hasMore, isLoading, threshold) = when (selectedCategory) {
+        val customSec = activeCustomSection
+        if (customSec != null) {
+            val secState = customSectionStates[customSec.id] ?: PluginCustomLibrarySectionState()
+            if (secState.isEnd || secState.isLoading || secState.page <= 0) return@LaunchedEffect
+            snapshotFlow {
+                val info = gridState.layoutInfo
+                val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+                lastVisible to info.totalItemsCount
+            }.distinctUntilChanged().collect { (lastVisible, total) ->
+                if (total > 0 && lastVisible >= total - 6) {
+                    onLoadMoreCustomSection(customSec)
+                }
+            }
+            return@LaunchedEffect
+        }
+        val (hasMore, isLoading, threshold) = when (effectiveSelectedCategory) {
             FavoritesCategory.SONGS -> Triple(hasMorePluginSongs, isLoadingPluginSongs, 12)
             FavoritesCategory.ALBUMS -> Triple(hasMorePluginAlbums, isLoadingPluginAlbums, 4)
             FavoritesCategory.ARTISTS -> Triple(hasMorePluginArtists, isLoadingPluginArtists, 6)
+            FavoritesCategory.PODCASTS -> Triple(hasMorePluginPodcasts, isLoadingPluginPodcasts, 4)
         }
         if (!hasMore || isLoading) return@LaunchedEffect
         snapshotFlow {
@@ -1602,19 +1693,21 @@ internal fun LibraryStarredScreen(
             lastVisible to info.totalItemsCount
         }.distinctUntilChanged().collect { (lastVisible, total) ->
             if (total > 0 && lastVisible >= total - threshold) {
-                when (selectedCategory) {
+                when (effectiveSelectedCategory) {
                     FavoritesCategory.SONGS -> onLoadMorePluginSongs()
                     FavoritesCategory.ALBUMS -> onLoadMorePluginAlbums()
                     FavoritesCategory.ARTISTS -> onLoadMorePluginArtists()
+                    FavoritesCategory.PODCASTS -> onLoadMorePluginPodcasts()
                 }
             }
         }
     }
 
-    var previousCategory by remember { mutableStateOf(selectedCategory) }
-    LaunchedEffect(selectedCategory) {
-        if (previousCategory != selectedCategory) {
-            previousCategory = selectedCategory
+    var previousTabKey by remember { mutableStateOf(activeCustomSection?.id ?: effectiveSelectedCategory.name) }
+    val currentTabKey = activeCustomSection?.id ?: effectiveSelectedCategory.name
+    LaunchedEffect(currentTabKey) {
+        if (previousTabKey != currentTabKey) {
+            previousTabKey = currentTabKey
             if (gridState.firstVisibleItemIndex > 0 || gridState.firstVisibleItemScrollOffset > 0) {
                 gridState.scrollToItem(0)
             }
@@ -1632,8 +1725,42 @@ internal fun LibraryStarredScreen(
     val songsTabLabel = stringResource(R.string.favorites_tab_songs)
     val albumsTabLabel = stringResource(R.string.favorites_tab_albums)
     val artistsTabLabel = stringResource(R.string.favorites_tab_artists)
-    val categoryLabels = remember(songsTabLabel, albumsTabLabel, artistsTabLabel) {
-        listOf(songsTabLabel, albumsTabLabel, artistsTabLabel)
+    val podcastsTabLabel = stringResource(R.string.favorites_tab_podcasts)
+    val totalTabCount = visibleBuiltInCategories.size + favoriteCustomSections.size
+    val allTabLabels = remember(
+        visibleBuiltInCategories,
+        favoriteCustomSections,
+        songsTabLabel,
+        albumsTabLabel,
+        artistsTabLabel,
+        podcastsTabLabel,
+    ) {
+        buildList {
+            visibleBuiltInCategories.forEach { cat ->
+                add(
+                    when (cat) {
+                        FavoritesCategory.SONGS -> songsTabLabel
+                        FavoritesCategory.ALBUMS -> albumsTabLabel
+                        FavoritesCategory.ARTISTS -> artistsTabLabel
+                        FavoritesCategory.PODCASTS -> podcastsTabLabel
+                    },
+                )
+            }
+            favoriteCustomSections.forEach { sec -> add(sec.title) }
+        }
+    }
+    val selectedTabIndex = remember(
+        activeCustomSection,
+        effectiveSelectedCategory,
+        visibleBuiltInCategories,
+        favoriteCustomSections,
+    ) {
+        if (activeCustomSection != null) {
+            val secIdx = favoriteCustomSections.indexOfFirst { it.id == activeCustomSection.id }
+            if (secIdx >= 0) visibleBuiltInCategories.size + secIdx else 0
+        } else {
+            visibleBuiltInCategories.indexOf(effectiveSelectedCategory).coerceAtLeast(0)
+        }
     }
     val playAllLabel = stringResource(R.string.favorites_play_all)
     val shuffleAllLabel = stringResource(R.string.favorites_shuffle_all)
@@ -1686,26 +1813,75 @@ internal fun LibraryStarredScreen(
                         .padding(bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    WeiloMochiSegmentedControl(
-                        items = categoryLabels,
-                        selectedIndex = selectedCategory.ordinal,
-                        onSelect = { idx ->
-                            FavoritesCategory.entries.getOrNull(idx)?.let(onSelectCategory)
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("favorites_category_segmented"),
-                        optionTestTag = { idx ->
-                            "favorites_tab_${FavoritesCategory.entries[idx].testTagSuffix}"
-                        },
-                    )
-                    val summaryText = when (selectedCategory) {
-                        FavoritesCategory.SONGS -> stringResource(
-                            R.string.favorites_songs_count,
-                            maxOf(starredSongsTotalCount, starredSongs.size),
+                    val selectTabByIndex: (Int) -> Unit = { idx ->
+                        if (idx < visibleBuiltInCategories.size) {
+                            selectedCustomSectionId = null
+                            visibleBuiltInCategories.getOrNull(idx)?.let(onSelectCategory)
+                        } else {
+                            val sec = favoriteCustomSections.getOrNull(idx - visibleBuiltInCategories.size)
+                            if (sec != null) {
+                                selectedCustomSectionId = sec.id
+                                onEnsureCustomSectionLoaded(sec, false)
+                            }
+                        }
+                    }
+                    val tabTestTagForIndex: (Int) -> String = { idx ->
+                        if (idx < visibleBuiltInCategories.size) {
+                            "favorites_tab_${visibleBuiltInCategories[idx].testTagSuffix}"
+                        } else {
+                            val sec = favoriteCustomSections[idx - visibleBuiltInCategories.size]
+                            "favorites_tab_custom_${sec.id}"
+                        }
+                    }
+                    if (totalTabCount <= 4) {
+                        WeiloMochiSegmentedControl(
+                            items = allTabLabels,
+                            selectedIndex = selectedTabIndex,
+                            onSelect = selectTabByIndex,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("favorites_category_segmented"),
+                            optionTestTag = tabTestTagForIndex,
                         )
-                        FavoritesCategory.ALBUMS -> stringResource(R.string.favorites_albums_count, starredAlbums.size)
-                        FavoritesCategory.ARTISTS -> stringResource(R.string.favorites_artists_count, starredArtists.size)
+                    } else {
+                        WeiloMochiChipGroup(
+                            wrap = false,
+                            contentPadding = PaddingValues(horizontal = 0.dp),
+                            spacing = 8.dp,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("favorites_category_segmented"),
+                        ) {
+                            allTabLabels.forEachIndexed { idx, label ->
+                                WeiloMochiChip(
+                                    label = label,
+                                    selected = idx == selectedTabIndex,
+                                    onClick = { selectTabByIndex(idx) },
+                                    modifier = Modifier.testTag(tabTestTagForIndex(idx)),
+                                )
+                            }
+                        }
+                    }
+                    val summaryText = if (activeCustomSection != null) {
+                        val secState = customSectionStates[activeCustomSection.id]
+                            ?: PluginCustomLibrarySectionState()
+                        stringResource(
+                            R.string.plugin_custom_section_items_count,
+                            secState.displayCountFor(activeCustomSection.itemType),
+                        )
+                    } else {
+                        when (effectiveSelectedCategory) {
+                            FavoritesCategory.SONGS -> stringResource(
+                                R.string.favorites_songs_count,
+                                maxOf(starredSongsTotalCount, starredSongs.size),
+                            )
+                            FavoritesCategory.ALBUMS -> stringResource(R.string.favorites_albums_count, starredAlbums.size)
+                            FavoritesCategory.ARTISTS -> stringResource(R.string.favorites_artists_count, starredArtists.size)
+                            FavoritesCategory.PODCASTS -> stringResource(
+                                R.string.favorites_podcasts_count,
+                                subscribedPodcasts.size,
+                            )
+                        }
                     }
                     Text(
                         text = summaryText,
@@ -1716,7 +1892,34 @@ internal fun LibraryStarredScreen(
                 }
             }
 
-            if (showPluginSignInPrompt && onOpenPluginAuth != null) {
+            if (activeCustomSection != null) {
+                val secState = customSectionStates[activeCustomSection.id]
+                    ?: PluginCustomLibrarySectionState()
+                pluginCustomLibrarySectionGridItems(
+                    section = activeCustomSection,
+                    sectionState = secState,
+                    showPluginSignInPrompt = showPluginSignInPrompt,
+                    currentPlayingSongId = currentPlayingSongId,
+                    isPlaying = isPlaying,
+                    canToggleSubscribePodcast = canToggleSubscribePodcast,
+                    isPodcastSubscribed = isPodcastSubscribed,
+                    onRetry = { onEnsureCustomSectionLoaded(activeCustomSection, true) },
+                    onPlaySongsAtIndex = onPlaySongsAtIndex,
+                    onPlayPodcastEpisode = onPlayPodcastEpisode,
+                    onOpenAlbum = onOpenAlbum,
+                    onOpenAlbumWithAnchor = onOpenAlbumWithAnchor,
+                    onPlayAlbumQuick = onPlayAlbumQuick,
+                    onOpenArtist = onOpenArtist,
+                    onOpenPlaylist = onOpenPlaylist,
+                    onPlayPlaylistQuick = onPlayPlaylistQuick,
+                    onPlayPlaylistNext = onPlayPlaylistNext,
+                    onPlayPlaylistLater = onPlayPlaylistLater,
+                    onOpenPodcast = onOpenPodcast,
+                    onPlayPodcastLatest = onPlayPodcastLatest,
+                    onToggleSubscribePodcast = onToggleSubscribePodcast,
+                    onOpenPluginAuth = onOpenPluginAuthWithTab,
+                )
+            } else if (showPluginSignInPrompt && onOpenPluginAuth != null) {
                 item(
                     key = "favorites_plugin_signin",
                     span = { GridItemSpan(maxLineSpan) },
@@ -1726,7 +1929,7 @@ internal fun LibraryStarredScreen(
                         modifier = Modifier.padding(top = 6.dp),
                     )
                 }
-            } else when (selectedCategory) {
+            } else when (effectiveSelectedCategory) {
                 FavoritesCategory.SONGS -> {
                     if (starredSongs.isEmpty() && isPluginSource && isLoadingPluginSongs) {
                         item(
@@ -1821,6 +2024,7 @@ internal fun LibraryStarredScreen(
                                     onToggleStar = songActions::toggleStar,
                                     onAddToPlaylist = { playlistActions.add(listOf(it)) },
                                     onGoToAlbum = songActions::goToAlbum,
+                                    onGoToPodcast = songActions::goToPodcast,
                                     onGoToArtists = songActions::goToArtists,
                                     onShowMediaInfo = songActions::showMediaInfo,
                                 )
@@ -2186,6 +2390,85 @@ internal fun LibraryStarredScreen(
                         if (isPluginSource && isLoadingPluginArtists) {
                             item(
                                 key = "favorites_artists_append_loading",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WeiloMochiActivityIndicator(
+                                        size = 20.dp,
+                                        color = colors.brandPrimary,
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                FavoritesCategory.PODCASTS -> {
+                    if (subscribedPodcasts.isEmpty() && isPluginSource && isLoadingPluginPodcasts) {
+                        item(
+                            key = "favorites_loading_podcasts",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiActivityIndicator(
+                                    size = 24.dp,
+                                    color = colors.brandPrimary,
+                                )
+                            }
+                        }
+                    } else if (subscribedPodcasts.isEmpty()) {
+                        item(
+                            key = "favorites_empty_podcasts",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            MochiEmptyState(
+                                title = stringResource(R.string.favorites_empty_podcasts_title),
+                                message = stringResource(R.string.favorites_empty_podcasts_message),
+                                icon = {
+                                    WeiloMochiIcon(
+                                        spec = PluginAndPodcastIcons.Podcast,
+                                        selected = false,
+                                        size = 40.dp,
+                                    )
+                                },
+                                modifier = Modifier
+                                    .padding(top = 24.dp)
+                                    .testTag("favorites_empty_podcasts"),
+                            )
+                        }
+                    } else {
+                        gridItems(
+                            items = subscribedPodcasts,
+                            key = { podcast -> "fav_podcast_${podcast.id}" },
+                            contentType = { "favorite_podcast_card" },
+                        ) { podcast ->
+                            PodcastGridCard(
+                                podcast = podcast,
+                                sourceKey = "library_favorites_podcast_${podcast.id}",
+                                onOpenPodcast = onOpenPodcast,
+                                onPlayPodcastLatest = onPlayPodcastLatest,
+                                canToggleSubscribe = canToggleSubscribePodcast(podcast),
+                                isSubscribed = isPodcastSubscribed(podcast),
+                                onToggleSubscribe = onToggleSubscribePodcast,
+                                deferColdLoad = isNavTransitioning,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 16.dp),
+                            )
+                        }
+                        if (isPluginSource && isLoadingPluginPodcasts) {
+                            item(
+                                key = "favorites_podcasts_append_loading",
                                 span = { GridItemSpan(maxLineSpan) },
                             ) {
                                 Box(

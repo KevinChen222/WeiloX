@@ -1,11 +1,11 @@
-# WeiloX 音源插件开发指南（独立完整规范 · v2.0.35）
+# WeiloX 音源插件开发指南（独立完整规范 · v2.0.36）
 
 > [!IMPORTANT]
 > **项目定位、净室免责声明与文档独立性说明**
 > - **纯开源播放器宿主定位**：**WeiloX 仅作为纯开源播放器宿主与隔离脚本运行时，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
-> - **100% 独立自包含规范（AI-Ready）**：本文档完整定义了 WeiloX **`v2.0.35`** 插件系统的全部打包格式、清单 Schema、34 项运行时钩子、实体字段与单位、沙箱内置 API 与安全限制。**开发者或 AI 仅凭本单篇文档（无需访问 WeiloX 宿主页源码）即可独立编写、校验并打包完全符合规范的插件。**
+> - **100% 独立自包含规范（AI-Ready）**：本文档完整定义了 WeiloX **`v2.0.36`** 插件系统的全部打包格式、清单 Schema、**41 项运行时钩子**（含一级**播客 / 单集声音**契约与**灵活插件扩展框架**：自定义资料库栏目、隐藏内置资料库分类、自定义搜索标签、声明式主页货架）、实体字段与单位、沙箱内置 API 与安全限制。**开发者或 AI 仅凭本单篇文档（无需访问 WeiloX 宿主源码）即可独立编写、校验并打包完全符合规范的插件。**
 > - **官方净室配套文件（仓库内可选参考）**：`plugin.json` Draft-07 JSON Schema 见 [`docs/plugin-sdk/plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json)，TypeScript/JSDoc 类型定义见 [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)，零网络模块化 `.zip` 示例工程见 [`docs/plugin-sdk/demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json)，单文件零网络示例见 [`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
-> - 文档中所有域名、接口与示例均使用虚构占位地址（如 `https://api.example.com`），不指向任何真实在线音乐平台。开发者与用户应自行确保所编写或导入的插件符合适用法律法规与相关服务条款。
+> - 文档中所有域名、接口与示例均使用虚构占位地址（如 `https://api.example.com`），不指向任何真实在线音乐或播客平台。开发者与用户应自行确保所编写或导入的插件符合适用法律法规与相关服务条款。
 
 ---
 
@@ -13,7 +13,11 @@
 
 1. [快速选型与模块化 `.zip` 插件包开发模式（推荐）](#1-快速选型与模块化-zip-插件包开发模式推荐)
 2. [安全沙箱边界、网络策略与存储隔离](#2-安全沙箱边界网络策略与存储隔离)
-3. [一级独立音源插件契约（34 项钩子与全实体 JSON 规范）](#3-一级独立音源插件契约34-项钩子与全实体-json-规范)
+3. [一级独立音源插件契约（41 项钩子、播客与灵活扩展规范）](#3-一级独立音源插件契约41-项钩子播客与灵活扩展规范)
+   - [3.7 播客完整契约（Podcast & Episode · v2.0.36+）](#37-播客完整契约podcast--episode--v2036)
+   - [3.8 灵活插件扩展框架（自定义资料库 / 搜索 / 主页 · v2.0.36+）](#38-灵活插件扩展框架自定义资料库--搜索--主页--v2036)
+   - [3.9 标准结构化错误码（`PluginErrorCode`）](#39-标准结构化错误码pluginerrorcode)
+   - [3.10 全量 41 项运行时钩子与能力映射总表](#310-全量-41-项运行时钩子与能力映射总表)
 4. [三态认证契约（原生 Mochi 登录 UI）](#4-三态认证契约原生-mochi-登录-ui)
 5. [高音质流解析增强器规范（LX Music v2.0+ `globalThis.lx`）](#5-高音质流解析增强器规范lx-music-v20-globalthislx)
 6. [并发控制与防风控最佳实践（`requestPolicy`、单飞去重与 429 退避）](#6-并发控制与防风控最佳实践requestpolicy单飞去重与-429-退避)
@@ -32,8 +36,8 @@
 
 | 形态 | 文件后缀 | 适用场景 | 特色能力 |
 | :--- | :--- | :--- | :--- |
-| **模块化插件包（推荐）** | `.zip` / `.wlxplugin` | 中大型插件、多人协作、需要自定义图标与多语言 | `plugin.json` 声明式清单（含 JSON Schema 自动补全）、`icon.png` 自定义图标、`locales/*.json` 外置双语、**零构建原生相对 `require('./...')`**（支持 `.js`/`.cjs`/`.json`）、支持 `primary` 与 `lx_enhancer` |
-| **单文件一级音源** | `.js` | 轻量插件、兼容既有 MusicFree 社区脚本 | 单文件 `module.exports = { platform, ... }` 即可运行，支持全部 34 项钩子与三态登录 |
+| **模块化插件包（推荐）** | `.zip` / `.wlxplugin` | 中大型插件、多人协作、需要自定义图标、播客与灵活界面扩展 | `plugin.json` 声明式清单（含 JSON Schema 自动补全）、`icon.png` 自定义图标、`locales/*.json` 外置双语、**零构建原生相对 `require('./...')`**（支持 `.js`/`.cjs`/`.json`）、支持 `primary` 与 `lx_enhancer` |
+| **单文件一级音源** | `.js` | 轻量插件、兼容既有 MusicFree 社区脚本 | 单文件 `module.exports = { platform, ... }` 即可运行，支持全部 41 项钩子、播客、声明式扩展与三态登录 |
 | **高音质流解析增强器** | `.js` 或 `.zip`（`kind: "lx_enhancer"`） | 挂载至任意主音源补充高音质流或歌词解析 | 兼容 LX Music v2.0+ `globalThis.lx` API，失败自动无感回退主音源 |
 
 > [!TIP]
@@ -56,9 +60,10 @@ example-music-pkg/
     ├── http.js           # HTTP 客户端、鉴权响应断言与 Cookie 解析工具
     ├── auth.js           # qrAuth.{createQr, pollQr}、getAuthStatus、logout
     ├── catalog.js        # search、getSearchSuggestions、榜单、推荐歌单、详情分页
-    ├── library.js        # 账号资料库、官方日推与收藏/歌单写入
+    ├── podcast.js        # 可选：播客搜索/详情/排序/订阅/推荐（v2.0.36+）
+    ├── library.js        # 账号资料库、官方日推、收藏写入、自定义资料库与主页栏目
     ├── playback.js       # getMediaSource、getAvailableQualities
-    └── lyrics.js         # getLyric（结构化逐字 JSON / YRC / LRC）
+    └── lyrics.js         # getLyric（结构化逐字 JSON / YRC / LRC；播客可返回 null 触发 Show Notes）
 ```
 
 **单顶层包装目录自动解包**：
@@ -83,11 +88,11 @@ example-music-pkg/
 | `kind` | `string` | 否 | `"primary"` | 插件类型：`"primary"`（兼容 `"musicfree"`）或 `"lx_enhancer"`（兼容 `"lx"` / `"enhancer"`） |
 | `main` | `string` | 否 | `"index.js"` | 相对 POSIX 入口模块路径，须指向包内 `.js` 或 `.cjs` 文件（如 `"src/index.js"`），禁止以 `/` 开头或含 `..` |
 | `icon` | `string` | 否 | 无 | 相对 POSIX 光栅图标路径（如 `"icon.png"`），仅支持 **PNG / WebP / JPEG** 真实魔数字节且 **`<= 128 KiB`**（禁止 SVG/XML），在导入弹窗、切源菜单、音乐源管理与插件详情中以 G2 圆角徽章渲染 |
-| `minHostVersion` | `string` | 否 | 无 | 最低兼容 WeiloX 宿主版本（SemVer，如 `"2.0.35"`；兼容别名 `minAppVersion`）。宿主版本不足时拒绝安装并提示升级（错误码 `UNSUPPORTED`） |
+| `minHostVersion` | `string` | 否 | 无 | 最低兼容 WeiloX 宿主版本（SemVer；使用播客或灵活扩展请填 `"2.0.36"`，仅用模块化包可填 `"2.0.35"`；兼容别名 `minAppVersion`）。宿主版本不足时拒绝安装并提示升级（错误码 `UNSUPPORTED`） |
 | `srcUrl` | `string` | 否 | 无 | 远端 `.zip` / `.wlxplugin` 直链，须以 `https://` 或 `http://` 开头；用于 24 小时节流检查更新与一键更新 |
 | `cacheControl` | `string` | 否 | `"no-store"` | 短时效流 URL 内存复用策略：`"cache"` / `"allow"` / `"no-cache"` / `"no-store"`（与 `audioByteCachePolicy` 完全解耦，设为 `"no-store"` **不会**阻止完整音频字节进入磁盘缓存） |
 | `audioByteCachePolicy` | `string` | 否 | `"allow"` | 完整非试听曲目的 Media3 `SimpleCache` 磁盘字节缓存策略：`"allow"`（允许跨源 0 网络直击复用）或 `"no-store"`（兼容 `"no_store"`，强制绕过磁盘缓存） |
-| `supportedSearchType` | `string[]` | 否 | `["music"]`（若导出 `search`） | 支持的搜索标签数组，合法枚举：`"music"`、`"album"`、`"artist"`、`"sheet"` |
+| `supportedSearchType` | `string[]` | 否 | `["music"]`（若导出 `search`） | 支持的内置搜索标签数组，合法枚举：`"music"`、`"album"`、`"artist"`、`"sheet"`、**`"podcast"`**、**`"podcast_episode"`**（详见 3.5 与 3.7 节） |
 | `primaryKey` | `string[]` | 否 | 无 | 可选 MusicFree 兼容主键字段列表（如 `["id"]`） |
 | `networkPolicy` | `Object` | 否 | 公网兼容（仍拦私网） | `{ allowedHosts: string[], allowPrivateNetwork?: boolean }`（详见 2.2 节） |
 | `requestPolicy` | `Object` | 否 | 并发 3 / 间隔 0 / 遵 429 | `{ maxConcurrentRequests?: 1..8, minRequestIntervalMs?: 0..5000, respectRetryAfter?: boolean, allowPreload?: boolean\|null, allowDownload?: boolean\|null }`（详见第 6 节） |
@@ -95,11 +100,14 @@ example-music-pkg/
 | `userVariables` | `Array` | 否 | `[]` | `[{ key, name?, hint?, secret?, type?, options?, helpUrl? }]`（`name`/`hint`/`options[].label` 自动走 `locales/*.json` 翻译，详见 4.1 节） |
 | `webAuth` | `Object` | 否 | 无 | `{ loginUrl, userAgent?, cookieDomains?, requiredCookies?, captureCookies?, targetCookieVariable?, hint? }`（`hint` 自动翻译，详见 4.2 节） |
 | `qrAuth` | `Object` | 否 | 无 | `{ pollIntervalMs?: integer (>= 500, 默认 2000), hint? }`（`hint` 自动翻译；运行时 `createQr()` / `pollQr(key)` 仍由 `main` JS 的 `module.exports.qrAuth` 导出，详见 4.3 节） |
+| `librarySections` | `Array` | 否 | `[]` | **v2.0.36+** 声明式自定义资料库栏目（最多 **12** 个）：`[{ id, title, subtitle?, icon?, itemType?, requiresAuth?, showInFavorites?, supportsPlayAll? }]`（`title`/`subtitle` 自动翻译；需配合 `getLibrarySectionItems`，详见 3.8 节） |
+| `hiddenLibraryCategories` | `string[]` | 否 | `[]` | **v2.0.36+** 隐藏不需要的内置资料库分类，合法枚举：`"playlists"` \| `"favorites"` \| `"songs"` \| `"albums"` \| `"artists"` \| `"podcasts"`（详见 3.8 节） |
+| `customSearchTypes` | `Array` | 否 | `[]` | **v2.0.36+** 声明式自定义搜索标签（最多 **6** 个，兼容别名 `customSearchTabs`）：`[{ id, title, itemType? }]`（`id` 禁与内置搜索类型冲突，`title` 自动翻译，详见 3.8 节） |
 
 #### `plugin.json` 与入口 JS（`main`）的合并优先级规则
 
-1. **静态声明归 `plugin.json`（高优先级）**：`name`、`version`、`author`、`description`、`minHostVersion`、`srcUrl`、`cacheControl`、`audioByteCachePolicy`、`supportedSearchType`、`networkPolicy`、`requestPolicy`、`requestHeaders`、`userVariables`、`webAuth`、`qrAuth`（静态元数据）在 `plugin.json` 中存在时，**以 `plugin.json` 为准**。
-2. **运行时函数归 `main` JS**：全部 34 项业务方法以及 `qrAuth.createQr` / `qrAuth.pollQr` 由 `main` 指向的 CommonJS 模块导出。在模块化插件包中，`main` JS **可以完全省略** `platform`、`version`、`networkPolicy`、`userVariables` 等已在 `plugin.json` 中声明的静态字段，保持代码零重复。
+1. **静态声明归 `plugin.json`（高优先级）**：`name`、`version`、`author`、`description`、`minHostVersion`、`srcUrl`、`cacheControl`、`audioByteCachePolicy`、`supportedSearchType`、`networkPolicy`、`requestPolicy`、`requestHeaders`、`userVariables`、`webAuth`、`qrAuth`（静态元数据）、`librarySections`、`hiddenLibraryCategories`、`customSearchTypes` 在 `plugin.json` 中存在时，**以 `plugin.json` 为准**。
+2. **运行时函数归 `main` JS**：全部 **41 项**业务方法以及 `qrAuth.createQr` / `qrAuth.pollQr` 由 `main` 指向的 CommonJS 模块导出。在模块化插件包中，`main` JS **可以完全省略** `platform`、`version`、`networkPolicy`、`userVariables`、`librarySections` 等已在 `plugin.json` 中声明的静态字段，保持代码零重复。
 3. **回退兼容**：若某项可选静态字段在 `plugin.json` 中未填（`null`/省略），而 `main` JS 的 `module.exports` 中有提供，宿主会自动回退采用 JS 导出的值。
 
 ### 1.4 外部多语言文件 `locales/<lang>.json`
@@ -111,8 +119,8 @@ example-music-pkg/
 - **自动合并与语言回退**：
   - 宿主在加载插件包时自动读取 `locales/*.json` 并合并进沙箱 `i18n` 目录（若 `main` JS 同时导出 `i18n`，`locales/*.json` 同语言同键优先）。
   - 匹配顺序：先按规范化设备语言精确匹配（如 `zh-CN`），未命中再按主语言前缀回退（如 `en-US` → `en`）。
-  - 导入预检阶段自动翻译 `plugin.json` 中的 `description`、`userVariables[].name`、`userVariables[].hint`、`userVariables[].options[].label`、`webAuth.hint` 与 `qrAuth.hint`。
-  - 运行期在任意 JS 模块中调用 `env.t("key.name", { param: value })` 即可读取同一套字典并完成 `{param}` 模板插值。
+  - 导入预检阶段自动翻译 `plugin.json` 中的 `description`、`userVariables[].name`、`userVariables[].hint`、`userVariables[].options[].label`、`webAuth.hint`、`qrAuth.hint`、**`librarySections[].title`、`librarySections[].subtitle` 与 `customSearchTypes[].title`**。
+  - 运行期在任意 JS 模块中（包括动态 `getLibrarySections()` / `getHomeSections()`）调用 `env.t("key.name", { param: value })` 即可读取同一套字典并完成 `{param}` 模板插值。
 
 ### 1.5 多文件相对 `require('./...')` 解析规则（零构建）
 
@@ -285,14 +293,14 @@ WeiloX 按确定性公式推导插件唯一标识 `pluginId`（用于隔离加�
 - **加密 KV 存储 `env.storage`**：
   - 按插件独立经 AES-256-GCM 加密落盘，随每次调用零额外 IPC 往返原子提交。
   - 硬限额：**最多 `128` 个键、键名 `<= 256` 字符、单键值 UTF-8 JSON `<= 64 KiB`、全库总计 `<= 256 KiB`**（超限抛 `RangeError` / `STORAGE_QUOTA_EXCEEDED`）。
-- **轻量 SWR 磁盘快照**：宿主在应用缓存目录按 `(pluginId, sha256(loggedIn + accountId))` 隔离缓存主页货架、官方日推（遵循设备本地 04:00 跨日边界）、资料库首页与最近播放的专辑/歌单，切回插件源首帧即现并后台静默更新，**严禁存入 Room 曲库表，切换账号/登出/卸载即清空**。
+- **轻量 SWR 磁盘快照**：宿主在应用缓存目录按 `(pluginId, sha256(loggedIn + accountId))` 隔离缓存主页货架（含自定义栏目与推荐播客）、官方日推（遵循设备本地 04:00 跨日边界）、资料库首页、**订阅播客列表**、**单集断点续播进度（最近 200 条）**与最近播放的专辑/歌单/播客，切回插件源首帧即现并后台静默更新，**严禁存入 Room 曲库表，切换账号/登出/卸载即清空**。
 - **绝对零泄漏**：Cookie、`userVariables`、登录态与 `env.storage` 存放在系统排除云备份的私密目录，**绝不进入 Backup v5**，卸载插件时彻底清除。
 
 ---
 
-## 3. 一级独立音源插件契约（34 项钩子与全实体 JSON 规范）
+## 3. 一级独立音源插件契约（41 项钩子、播客与灵活扩展规范）
 
-WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.default = { ... }`）。导入检查时宿主会自动扫描最多 **34 项**导出方法与认证配置并派生界面能力。
+WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.default = { ... }`）。导入检查时宿主会自动扫描最多 **41 项**导出方法、三态认证配置与声明式扩展（`librarySections` / `hiddenLibraryCategories` / `customSearchTypes`）并派生原生界面能力。
 
 ### 3.1 单文件 `.js` 顶层元数据字段（模块化包请改写到 `plugin.json`）
 
@@ -303,22 +311,25 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 | `version` | `string` | 否 | 版本号（兼容别名 `appVersion`） |
 | `description` | `string` | 否 | 简介或 i18n 键（兼容别名 `hint`） |
 | `srcUrl` | `string` | 否 | 远端脚本 HTTPS/HTTP 直链（参与 24 小时节流检查更新） |
-| `minHostVersion` | `string` | 否 | 最低宿主 SemVer 版本（兼容别名 `minAppVersion`） |
+| `minHostVersion` | `string` | 否 | 最低宿主 SemVer 版本（使用播客或灵活扩展请填 `"2.0.36"`；兼容别名 `minAppVersion`） |
 | `cacheControl` | `string` | 否 | 短时效流 URL 复用策略（`"no-store"` 不阻止完整音频字节磁盘缓存） |
 | `audioByteCachePolicy` | `string` | 否 | 完整非试听音频字节磁盘缓存策略：`"allow"`（默认）或 `"no-store"` |
 | `networkPolicy` | `Object` | 否 | 见 2.2 节 |
 | `requestHeaders` | `Array` | 否 | 见 2.3 节 |
 | `requestPolicy` | `Object` | 否 | 见第 6 节 |
-| `supportedSearchType` | `string[]` | 否 | `["music", "album", "artist", "sheet"]`（兼容别名 `"song"`/`"track"`、`"singer"`、`"playlist"`） |
+| `supportedSearchType` | `string[]` | 否 | `["music", "album", "artist", "sheet", "podcast", "podcast_episode"]`（兼容别名 `"song"`/`"track"`、`"singer"`、`"playlist"`、`"radio"`/`"djradio"`/`"show"`/`"voicelist"`、`"episode"`/`"voice"`/`"program"`） |
+| `librarySections` | `Array` | 否 | **v2.0.36+** 自定义资料库栏目（最多 12 个，见 3.8 节） |
+| `hiddenLibraryCategories` | `string[]` | 否 | **v2.0.36+** 隐藏内置资料库分类（见 3.8 节） |
+| `customSearchTypes` | `Array` | 否 | **v2.0.36+** 自定义搜索标签（最多 6 个，兼容别名 `customSearchTabs`，见 3.8 节） |
 | `i18n` | `Object` | 否 | 内联多语言表 `{ "zh-CN": { ... }, "en": { ... } }`（模块化包推荐拆至 `locales/*.json`） |
 | `userVariables` / `webAuth` / `qrAuth` | `Array` / `Object` | 否 | 三态认证声明（见第 4 节） |
 
-### 3.2 四大核心实体 JSON 规范与无损 `sourcePayloadJson` 透传
+### 3.2 四大音乐实体 JSON 规范与无损 `sourcePayloadJson` 透传
 
 **核心原则 — 无损透传（`sourcePayloadJson`）**：
-- 宿主在映射以下 4 种实体时，会将插件返回的**完整原始 JSON 对象**自动序列化保存（单对象上限 **65,536 字符 / 64 KiB**；超限时自动裁剪长度 `> 16` 的嵌套数组，完整保留全部标量与小型嵌套对象）。
-- 当宿主后续调用 `getMediaSource`、`getLyric`、`getAlbumInfo`、`getMusicSheetInfo`、`getTopListDetail`、`getArtistWorks` 或歌单写入钩子时，会**原样还原所有私有字段**传回插件！
-- 因此，请直接将下游取流/取歌词/分页所需的私有字段（如 `mediaKey`、`hash`、`albumMid`、`lxSource`、`signToken`）附在返回对象上，**严禁依赖内存全局变量暂存**。
+- 宿主在映射以下 4 种音乐实体（以及 3.7 节中的 `PodcastItem` / `PodcastEpisodeItem`）时，会将插件返回的**完整原始 JSON 对象**自动序列化保存（单对象上限 **65,536 字符 / 64 KiB**；超限时自动裁剪长度 `> 16` 的嵌套数组，完整保留全部标量与小型嵌套对象）。
+- 当宿主后续调用 `getMediaSource`、`getLyric`、`getAlbumInfo`、`getMusicSheetInfo`、`getTopListDetail`、`getArtistWorks`、`getPodcastInfo`、`getPodcastEpisodes`、`checkCollectionSaved`、`setCollectionSaved` 或歌单写入钩子时，会**原样还原所有私有字段**传回插件！
+- 因此，请直接将下游取流/取歌词/分页/订阅所需的私有字段（如 `mediaKey`、`hash`、`albumMid`、`lxSource`、`signToken`）附在返回对象上，**严禁依赖内存全局变量暂存**。
 
 **通用 URL 规则**：封面/头像 URL 若以 `//` 开头，宿主自动补全 `https:`；支持 `{size}` / `%7Bsize%7D` 像素占位符。
 
@@ -412,11 +423,13 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 | `sampleRateHz` | `integer` | 否 | `sampleRate`, `sr` | 采样率（单位 Hz，正整数，如 `96000`） |
 | `bitDepth` | `integer` | 否 | `bitsPerSample` | 位深（正整数，如 `24`、`16`） |
 
-> **HTTP `403` / `410` 自动续播**：播放、拖动进度或离线下载时若 CDN 返回 HTTP `403` 或 `410`，宿主会自动清空该曲短时效 URL 缓存并自动重调一次 `getMediaSource` 无缝续播。
+> **HTTP `403` / `410` 自动续播与播客单集分流**：
+> - 播放、拖动进度或离线下载时若 CDN 返回 HTTP `403` 或 `410`，宿主会自动清空该曲短时效 URL 缓存并自动重调一次 `getMediaSource` 无缝续播。
+> - 当传入项为播客单集（`musicItem.mediaType === "podcast_episode"` 或 `musicItem.__weiloxMediaType === "podcast_episode"`）时，宿主**自动跳过已挂载的 LX 增强器**，始终直调主音源自身的 `getMediaSource`。关于付费/锁集占位语音拦截规则，请务必阅读 **3.7.4 节**。
 
 ### 3.4 歌词契约 `getLyric(musicItem)`
 
-- **返回对象 `LyricResult`**（返回 `null` 或全部字段为空时自动回退其他歌词源）：
+- **返回对象 `LyricResult`**（返回 `null` 或全部字段为空时自动回退其他歌词源；**对于播客单集，若无同步/纯文本字幕请直接返回 `null`**，宿主播放页会自动回退渲染可滚动的「单集简介 / Show Notes」视图，展示 `episodeDescription`）：
 
 | 字段 | 类型 | 优先级 | 兼容别名 | 格式与单位说明 |
 | :--- | :--- | :---: | :--- | :--- |
@@ -451,7 +464,7 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 
 | 方法签名 | 返回 JSON 格式 | 说明与边界规则 |
 | :--- | :--- | :--- |
-| `search(query, page, type)` | `{ isEnd: boolean, data: Array<Item> }` | `type` 为 `"music"` \| `"album"` \| `"artist"` \| `"sheet"`；按 `supportedSearchType` 呈现切换标签，触底自动翻页并按 `id` 去重 |
+| `search(query, page, type)` | `{ isEnd: boolean, data: Array<Item> }` | `type` 可为内置 `"music"` \| `"album"` \| `"artist"` \| `"sheet"` \| **`"podcast"`** \| **`"podcast_episode"`**，或 `customSearchTypes[].id` 自定义标签 ID；触底自动翻页并按 `id` 去重 |
 | `getSearchSuggestions(query)` | `string[]` 或 `{ data \| suggestions \| items: Array<string \| { keyword \| text \| title \| name }> }` | 搜索输入期防抖联想建议；宿主最多取 20 条去重 |
 | `getRecommendSheetTags()` | `{ pinned?: Tag[], data?: Array<{ title: string, data: Tag[] }> }` | `Tag = { id: string, title: string }` |
 | `getRecommendSheetsByTag(tag, page)` | `{ isEnd?: boolean, data: SheetItem[] }` | 默认首页调用传入 `tag = { id: "", title: "默认" }`；若返回空且实现了 `getRecommendSheetTags`，宿主自动取 `pinned[0]` 重试 |
@@ -489,8 +502,8 @@ WeiloX 严格按导出方法自动门控菜单与交互，乐观更新失败自�
 | 方法签名 | 参数 | 返回格式与失败判定 |
 | :--- | :--- | :--- |
 | `setSongLiked(musicItem, liked)` | `(MusicItem, boolean)` | `boolean` 或 `{ ok?: boolean, liked?: boolean, message?: string }`；`ok === false` 判定失败回滚 |
-| `checkCollectionSaved(type, item)` | `("sheet" \| "album" \| "artist", { id })` | `boolean` 或 `{ saved \| isSub \| followed \| subscribed: boolean }` |
-| `setCollectionSaved(type, item, saved)` | `("sheet" \| "album" \| "artist", { id }, boolean)` | `boolean` 或 `{ ok?: boolean, saved?: boolean, message?: string }` |
+| `checkCollectionSaved(type, item)` | `("sheet" \| "album" \| "artist" \| "podcast", item)` | `item` 含 `id` 及完整 `sourcePayloadJson` 还原字段；返回 `boolean` 或 `{ saved \| isSub \| followed \| subscribed \| subed: boolean }` |
+| `setCollectionSaved(type, item, saved)` | `("sheet" \| "album" \| "artist" \| "podcast", item, boolean)` | `item` 含 `id` 及完整 `sourcePayloadJson` 还原字段；返回 `boolean` 或 `{ ok?: boolean, saved?: boolean, message?: string }` |
 | `createPlaylist(options)` | `{ title: string, description?: string, isPrivate: boolean }` | `SheetItem` 或 `{ ok?: boolean, playlist \| sheetItem?: SheetItem, message?: string }` |
 | `deletePlaylist(sheetItem)` | `SheetItem`（含 `sourcePayloadJson`） | `boolean` 或 `{ ok?: boolean, message?: string }`（`false` 或 `ok === false` 视为失败） |
 | `addSongsToPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }` |
@@ -502,11 +515,404 @@ WeiloX 严格按导出方法自动门控菜单与交互，乐观更新失败自�
 
 - **主页（Listen Now）**：
   - Slot 0 专属官方每日推荐卡片（已登录且支持 `getDailyRecommendSongs` 时展示，点击复用原生每日推荐页）；
-  - Hero `1..6` 优先放 `getDailyRecommendPlaylists`，不足再补 `getRecommendSheetsByTag` 与 `getTopLists`；
-  - 「最近播放」横向轮播仅展示专辑与歌单卡片，**严格仅在实际开始播放（点击曲目 / 播放 / 随机播放 / 快捷播放）时记录并置顶**（仅点开浏览详情或仅插播/随后播放不写入），稀疏时自动由 `getUserRecentSongs` 归并专辑与活跃歌单补位。
-- **资料库（Library）**：自动按账号数量展示「播放列表（喜欢 / 自建 / 收藏 3 段）/ 专辑 / 艺人 / 单曲 / 收藏 / 已下载」；未登录且支持认证时显示紧凑 Mochi 登录提示卡。
+  - Hero `1..6` 优先放 `getDailyRecommendPlaylists`，不足再补 `getRecommendSheetsByTag` 与 `getTopLists`（亦可由 `getHomeSections()` 补充或替换）；
+  - 「最近播放」横向轮播展示**专辑、歌单与播客节目**卡片，**严格仅在实际开始播放（点击曲目/单集 / 播放 / 随机播放 / 快捷播放）时记录并置顶**（仅点开浏览详情或仅插播/随后播放不写入），稀疏时自动由 `getUserRecentSongs` 归并专辑与活跃歌单补位；
+  - 导出 `getRecommendPodcasts` 时自动故障隔离注入 `「推荐播客」` 货架（ID `"plugin_recommend_podcasts"`）；导出 `getHomeSections` 时可按需追加、按 ID 原地覆盖或整页替换主页货架。
+- **资料库（Library）**：自动按账号数量展示「播放列表（喜欢 / 自建 / 收藏 3 段）/ 专辑 / 艺人 / 单曲 / **播客**（支持播客时自动出现）/ 收藏（含动态「播客」页签与 `showInFavorites: true` 的自定义栏目）/ **自定义 `librarySections` 栏目** / 已下载」，并自动尊重 `hiddenLibraryCategories` 与能力门控；未登录且支持认证时显示紧凑 Mochi 登录提示卡。
 
-### 3.7 标准结构化错误码（`PluginErrorCode`）
+---
+
+### 3.7 播客完整契约（Podcast & Episode · v2.0.36+）
+
+从 WeiloX **`v2.0.36`** 起，宿主将**播客（Podcast）**与**播客单集（Podcast Episode）**作为一等公民原生支持，与音乐曲库严格隔离（零 Room 曲库污染、零音乐推荐干扰、自动绕过 LX 增强器），并提供完整的节目详情、倒序/正序切换、订阅管理、单集断点续播、`-15s / +30s` 快进退、最高 **`3.0×`** 倍速与 **Show Notes 单集简介**兜底。
+
+#### 3.7.1 能力自动激活规则
+
+只要插件满足以下任意一项，WeiloX 即自动激活 `supportsPodcasts`（在资料库、资料库 → 收藏与搜索中展示播客入口；不满足时全应用自动隐藏播客入口，零视觉噪音）：
+- `supportedSearchType` 包含 `"podcast"` 或 `"podcast_episode"`（含兼容别名）；或
+- 导出 `getPodcastInfo`、`getPodcastEpisodes`、`getUserSubscribedPodcasts`、`getRecommendPodcasts` 中任意一个方法。
+
+#### 3.7.2 实体 1：播客节目对象 `PodcastItem`
+
+所有私有字段均经 `sourcePayloadJson`（上限 64 KiB）无损保存，并在调用 `getPodcastInfo`、`getPodcastEpisodes`、`checkCollectionSaved("podcast", item)`、`setCollectionSaved("podcast", item, saved)` 时原样还原传回插件：
+
+| 字段 | 类型 | 必填 | 兼容别名 | 单位、默认值与解析规则 |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `string` | **是** | 无 | 非空唯一播客节目 ID |
+| `title` | `string` | **是** | `name` | 非空播客节目标题 |
+| `host` | `string` | 推荐 | `author`, `artist`, `dj`（支持字符串或 `{ nickname \| name }` 对象） | 主播 / 出品方名称 |
+| `hostId` | `string` | 可选 | `dj.userId`, `dj.id` | 主播 ID |
+| `description` | `string` | 推荐 | `desc`, `summary` | 节目简介（详情页可展开阅读） |
+| `category` | `string` | 可选 | 无 | 节目分类标签（如 `"科技"`、`"文化"`） |
+| `artwork` | `string` | 推荐 | `coverImg`, `picUrl`, `coverUrl` | HTTP(S) 封面 URL（自动补 `https:`，推荐含 `{size}` 模板） |
+| `episodeCount` | `integer` | 推荐 | `programCount`, `worksNum` | 总单集数（`>= 0`） |
+| `subscriberCount` | `integer` | 可选 | `subCount` | 订阅人数（`>= 0`） |
+| `playCount` | `integer` | 可选 | 无 | 节目总播放量（`>= 0`） |
+| `latestEpisodeTimeMs` | `integer` | 可选 | `lastUpdateTime`, `lastProgramCreateTime` | 最新单集发布时间戳（**Epoch 毫秒**，`> 0`） |
+| `subscribed` | `boolean` | 可选 | `subed` | 当前账号是否已订阅（在 `getUserSubscribedPodcasts` 中自动强制为 `true`） |
+| `[extra]` | 任意 JSON | 可选 | — | 任意私有字段经 `sourcePayloadJson` 原样透传 |
+
+#### 3.7.3 实体 2：播客单集对象 `PodcastEpisodeItem`（ID 命名空间与时长规范）
+
+播客单集在宿主中复用队列播放能力，但通过结构化元数据标记与普通音乐曲目严格区分：
+
+| 字段 | 类型 | 必填 | 兼容别名 | 单位、默认值与硬性规范 |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `string` | **是** | 无 | **强烈推荐带 `"ep_"` 前缀**（如 `"ep_9001"`）。**自动命名空间保护**：若插件未加 `"ep_"` 前缀，宿主映射时自动补全为 `"ep_" + id`，防止单集 ID 与同源音乐曲目 ID 在队列、缓存或红心集合中碰撞 |
+| `episodeId` | `string` | 推荐 | 缺省取 `id` 去 `"ep_"` 前缀 | 原始无前缀单集 ID；回传给 `getMediaSource` / `getLyric` 时既保留带前缀的 `id` 也保留原始 `episodeId` 与所有自定义私有字段 |
+| `mediaType` | `"podcast_episode"` | **强烈推荐** | 宿主映射时自动同时写入 `mediaType` 与 `__weiloxMediaType` | 显式标识为播客单集。宿主在映射 `search("podcast_episode")`、`getPodcastInfo`、`getPodcastEpisodes`、`itemType: "podcast_episode"` 栏目与主页项时均会自动写入双标记；在插件代码中显式带上可让 `getMediaSource` 与 `getLyric` 逻辑一目了然 |
+| `title` | `string` | **是** | `name` | 非空单集标题 |
+| `podcastId` | `string` | 推荐 | `radioId`, `albumId` | 所属播客节目 ID；在 `getPodcastInfo`/`getPodcastEpisodes` 中省略时自动继承父级 `PodcastItem.id` |
+| `podcastTitle` | `string` | 推荐 | `podcastName`, `album` | 所属播客节目标题；省略时自动继承父级 `PodcastItem.title` |
+| `host` | `string` | 推荐 | `artist`, `author`, `dj` | 单集主播名；省略时自动继承父级 `PodcastItem.host` |
+| `hostId` | `string` | 可选 | `artistId`, `dj.userId`, `dj.id` | 主播 ID；省略时自动继承父级 `PodcastItem.hostId` |
+| `artwork` | `string` | 推荐 | `coverUrl`, `coverImg`, `picUrl` | 单集封面（支持 `{size}`）；省略时自动回退父级播客封面 |
+| `duration` | `integer` | **强烈推荐** | `durationMs`（显式毫秒，优先） | **强烈推荐传整数秒**（如 `1845` 表示 30 分 45 秒）。播客单集时长解析阈值：`<= 86400` 按秒 `× 1000` 转为毫秒，`> 86400` 按毫秒解析（支持最长 24 小时单集，避免长播客被误判为毫秒！） |
+| `episodeDescription` | `string` | 推荐 | `description`, `desc` | 完整单集简介 / **Show Notes**（时间戳章节、嘉宾介绍等）；当 `getLyric` 返回 `null`/空时，播放页自动渲染为可滚动 Show Notes 面板 |
+| `publishedAtEpochMs` | `integer` | 推荐 | `publishedAt`, `scheduledPublishTime`, `createTime` | 发布时间戳（**Epoch 毫秒**，`> 0`） |
+| `episodeNumber` | `integer` | 可选 | `serialNum` | 单集期数序号（有效范围 `1..999_999_999`） |
+| `playCount` | `integer` | 可选 | `listenerCount` | 单集收听次数（`>= 0`） |
+| `[extra]` | 任意 JSON | 可选 | — | 任意私有字段（如 `mediaKey`、`audioTrackId`、`isPaid`）经 `sourcePayloadJson` 原样透传至 `getMediaSource` |
+
+#### 3.7.4 播客专用钩子、搜索与订阅契约
+
+| 方法签名 | 参数说明 | 返回 JSON 格式与兼容别名 | 宿主行为说明 |
+| :--- | :--- | :--- | :--- |
+| `search(query, page, "podcast")` | `page` 1 起 | `{ isEnd?: boolean, data: PodcastItem[] }` | 在搜索「播客」页展示播客节目列表；点击进入播客详情页 |
+| `search(query, page, "podcast_episode")` | `page` 1 起 | `{ isEnd?: boolean, data: PodcastEpisodeItem[] }` | 若插件同时声明 `"podcast"` 与 `"podcast_episode"`，搜索「播客」页自动展示「播客节目 \| 单集声音」二级胶囊切换 |
+| `getPodcastInfo(podcastItem, page, options)` | `podcastItem` 含 `sourcePayloadJson`；`page` 1 起；`options = { sortOrder: "newest" \| "oldest" }` | `{ isEnd?: boolean, podcastItem \| podcast?: Partial<PodcastItem>, data \| episodes \| musicList: PodcastEpisodeItem[], totalCount \| totalEpisodeCount \| total \| episodeCount \| programCount?: number }` | 加载播客详情页头信息 + 指定排序方向的单集分页；切换「最新优先 / 最早优先」时重新请求 `page = 1` |
+| `getPodcastEpisodes(podcastItem, page, options)` | 同上（可选） | `{ isEnd?: boolean, data: PodcastEpisodeItem[] }` 或 `PodcastEpisodeItem[]` | 单独分页拉取单集；**若插件未导出此方法，宿主自动无缝回退调用 `getPodcastInfo`** |
+| `getUserSubscribedPodcasts(page)` | `page` 1 起 | `{ isEnd?: boolean, data: PodcastItem[] }` 或 `PodcastItem[]` | 返回当前账号已订阅播客（自动标记 `subscribed = true`），驱动资料库「播客」页与「收藏 → 播客」2 列网格，并享受按账号隔离的 SWR 磁盘快照 |
+| `getRecommendPodcasts(page)` | `page` 1 起 | `{ isEnd?: boolean, data: PodcastItem[] }` 或 `PodcastItem[]` | 返回推荐播客列表；宿主在主页 `loadHomeFeed` 中以故障隔离方式自动生成 `「推荐播客」` 货架（`id: "plugin_recommend_podcasts"`） |
+| `checkCollectionSaved("podcast", podcastItem)` | `type === "podcast"`，`item` 还原完整 `sourcePayloadJson` | `boolean` 或 `{ saved \| isSub \| followed \| subscribed \| subed: boolean }` | 查询单节目订阅状态（复用 3.6 节收藏检查钩子） |
+| `setCollectionSaved("podcast", podcastItem, saved)` | `type === "podcast"`，`item` 还原完整 `sourcePayloadJson`，`saved: boolean` | `boolean` 或 `{ ok?: boolean, saved?: boolean, message?: string }` | 订阅 / 取消订阅播客，支持乐观更新、跨页同步与失败自动回滚 |
+
+#### 3.7.5 播客音频解析保护、锁集语音占位陷阱与 Show Notes 兜底
+
+1. **自动绕过 LX 增强器（宿主强制护栏）**：
+   - 无论用户是否为该主音源挂载了 LX Music 高音质增强器，对于任何播客单集（`isPodcastEpisode === true`），宿主在解析音频流与歌词时都会**强制跳过增强器**，直接调用主音源插件的 `getMediaSource` 与 `getLyric`，杜绝音乐增强器误匹配错误音轨。
+2. **播客专属播放体验（宿主零配置自动启用）**：
+   - 自动禁用单集 Crossfade 淡入淡出、跳过 Scrobble / 每日推荐听歌画像与自动电台、向系统媒体会话上报 `MEDIA_TYPE_PODCAST_EPISODE`；
+   - 播放页播控行自动切换为 **`-15s` / `+30s`** 跳跃按钮（长按仍支持切上一集/下一集），倍速最高解锁至 **`3.0×`**（提供 `0.75×`～`3.0×` 预设）；
+   - 按 `(pluginId, accountScopeKey)` 节流持久化最近 200 条单集断点续播进度（播至 `>= 95%` 或剩余 `<= 10s` 自动记为已完成；重播未播完单集时自动跳至上次进度）；
+   - 仅在实际触发播放时将所属播客置顶至主页「最近播放」，「前往专辑」菜单自动切换为「前往播客」。
+3. **Show Notes 单集简介兜底**：
+   - 绝大多数播客单集没有时间轴歌词。在 `getLyric(musicItem)` 中检测到 `musicItem.mediaType === "podcast_episode"` 时，若上游确实无字幕/文稿，**直接返回 `null`**。WeiloX 播放页会自动展示清爽可滚动的**「单集简介」（Show Notes）**视图，呈现播客名、单集标题、发布时间与完整 `episodeDescription`。
+4. **付费 / 锁集占位语音陷阱（高危避坑！）**：
+   > [!WARNING]
+   > **切勿将上游返回的“付费提示短语音”当作正常整集音频返回！**
+   > 许多播客上游对未购/会员限定单集并不会返回 HTTP 403/404，而是返回 HTTP 200 + 一段 5–30 秒的占位提示语音（例如“本集为付费内容，购买后收听完整版”），并附带 `locked` / `paid` / `isTrial` / `freeTrialInfo` 字段，或音频真实时长/文件大小远小于单集元数据时长。
+   > - **若是不可听的付费提示占位语音**：在 `getMediaSource` 中检测锁集标志、占位路径或异常短时长（例如单集标称 1800 秒但返回音频仅 15 秒且带付费标记），**立即抛出 `createPluginError("UNAVAILABLE", env.t("err.episodeLocked"))`**；严禁将其当作正式整集返回，否则会污染 `SimpleCache` 磁盘缓存并破坏断点续播记录！
+   > - **若是上游明确提供的有效试听片段**：必须显式返回 **`isPreview: true` 与 `audioByteCachePolicy: "no-store"`**，确保强制绕过磁盘字节缓存。
+
+#### 3.7.6 可直接复制的 `src/podcast.js` 净室示例
+
+```js
+"use strict";
+
+const http = require("./http");
+
+function mapPodcast(raw) {
+  return {
+    id: String(raw.id),
+    title: raw.title || "Untitled Podcast",
+    host: raw.hostName || "",
+    hostId: raw.hostId ? String(raw.hostId) : undefined,
+    description: raw.description || "",
+    category: raw.category || "",
+    artwork: raw.coverUrl || "",
+    episodeCount: Number(raw.episodeCount || 0),
+    subscriberCount: Number(raw.subscriberCount || 0),
+    playCount: Number(raw.playCount || 0),
+    latestEpisodeTimeMs: Number(raw.latestEpisodeTimeMs || 0) || undefined,
+    subscribed: Boolean(raw.subscribed)
+  };
+}
+
+function mapEpisode(raw, fallbackPodcast) {
+  const rawEpId = String(raw.episodeId || raw.id);
+  const namespacedId = rawEpId.indexOf("ep_") === 0 ? rawEpId : "ep_" + rawEpId;
+  return {
+    id: namespacedId,
+    episodeId: rawEpId.replace(/^ep_/, ""),
+    mediaType: "podcast_episode",
+    title: raw.title || "Untitled Episode",
+    podcastId: String(raw.podcastId || (fallbackPodcast && fallbackPodcast.id) || ""),
+    podcastTitle: raw.podcastTitle || (fallbackPodcast && fallbackPodcast.title) || "",
+    host: raw.hostName || (fallbackPodcast && fallbackPodcast.host) || "",
+    hostId: raw.hostId ? String(raw.hostId) : (fallbackPodcast && fallbackPodcast.hostId),
+    artwork: raw.coverUrl || (fallbackPodcast && fallbackPodcast.artwork) || "",
+    duration: Math.max(0, Math.round(Number(raw.durationSec || 0))), // 整数秒
+    episodeDescription: raw.showNotes || raw.description || "",
+    publishedAtEpochMs: Number(raw.publishedAtEpochMs || 0) || undefined,
+    episodeNumber: raw.episodeNumber ? Number(raw.episodeNumber) : undefined,
+    playCount: Number(raw.playCount || 0) || undefined,
+    mediaKey: raw.mediaKey || rawEpId,
+    isPaidLocked: Boolean(raw.isPaid && !raw.unlocked)
+  };
+}
+
+async function getPodcastInfo(podcastItem, page, options) {
+  const safePage = Math.max(1, Number(page) || 1);
+  const sortOrder = options && options.sortOrder === "oldest" ? "oldest" : "newest";
+  const client = http.createClient(false);
+  const { data } = await client.get("/podcasts/" + encodeURIComponent(podcastItem.id), {
+    params: { page: safePage, sort: sortOrder }
+  });
+  const updated = data.podcast ? mapPodcast(data.podcast) : podcastItem;
+  const episodes = (data.episodes || []).map(function (ep) { return mapEpisode(ep, updated); });
+  return {
+    isEnd: !data.hasMore || episodes.length === 0,
+    podcastItem: updated,
+    data: episodes,
+    totalCount: Number(data.totalCount || updated.episodeCount || episodes.length)
+  };
+}
+
+async function getPodcastEpisodes(podcastItem, page, options) {
+  const detail = await getPodcastInfo(podcastItem, page, options);
+  return { isEnd: detail.isEnd, data: detail.data };
+}
+
+async function getUserSubscribedPodcasts(page) {
+  const client = http.createClient(false);
+  const resp = await client.get("/me/podcasts", {
+    params: { page: Math.max(1, Number(page) || 1) },
+    validateStatus: function (s) { return s < 500; }
+  });
+  const data = http.assertAuthedResponse(resp);
+  const items = (data.items || []).map(mapPodcast);
+  return { isEnd: !data.hasMore || items.length === 0, data: items };
+}
+
+async function getRecommendPodcasts(page) {
+  const client = http.createClient(false);
+  const { data } = await client.get("/podcasts/recommend", {
+    params: { page: Math.max(1, Number(page) || 1) }
+  });
+  const items = (data.items || []).map(mapPodcast);
+  return { isEnd: !data.hasMore || items.length === 0, data: items };
+}
+
+// 在 getMediaSource 中解析播客单集并拦截付费占位语音：
+async function resolvePodcastEpisodeStream(episodeItem) {
+  if (episodeItem.isPaidLocked) {
+    throw http.createPluginError("UNAVAILABLE", env.t("err.episodeLocked"));
+  }
+  const client = http.createClient(false);
+  const { data } = await client.get("/podcasts/episodes/" + encodeURIComponent(episodeItem.mediaKey || episodeItem.episodeId) + "/stream");
+  if (!data || !data.url || data.isStubNotice) {
+    throw http.createPluginError("UNAVAILABLE", env.t("err.episodeLocked"));
+  }
+  // 兜底防占位语音：若单集元数据 >= 5 分钟但返回音频 < 35 秒且标记试听/锁集
+  const metaSec = Number(episodeItem.duration || 0);
+  const streamSec = Number(data.durationSec || 0);
+  if (data.isLockedStub || (metaSec >= 300 && streamSec > 0 && streamSec < 35 && data.isPaid)) {
+    throw http.createPluginError("UNAVAILABLE", env.t("err.episodeLocked"));
+  }
+  const isTrial = Boolean(data.isPreview || data.isTrial);
+  return {
+    url: data.url,
+    quality: "high",
+    isPreview: isTrial,
+    audioByteCachePolicy: isTrial ? "no-store" : "allow",
+    expiresInSec: Number(data.ttlSec || 600),
+    mimeType: data.mimeType || "audio/mp4",
+    bitrateBps: Number(data.bitrateBps || 128000),
+    sampleRateHz: Number(data.sampleRateHz || 44100)
+  };
+}
+
+module.exports = {
+  mapPodcast: mapPodcast,
+  mapEpisode: mapEpisode,
+  getPodcastInfo: getPodcastInfo,
+  getPodcastEpisodes: getPodcastEpisodes,
+  getUserSubscribedPodcasts: getUserSubscribedPodcasts,
+  getRecommendPodcasts: getRecommendPodcasts,
+  resolvePodcastEpisodeStream: resolvePodcastEpisodeStream
+};
+```
+
+---
+
+### 3.8 灵活插件扩展框架（自定义资料库 / 搜索 / 主页 · v2.0.36+）
+
+不同音频服务的目录结构差异极大（例如个人云盘歌曲、独立有声书库、专题播客合集、演出录像音频或纯播客源）。WeiloX **`v2.0.36`** 提供四套**纯声明式、零硬编码、零平台耦合**的扩展机制，让插件自由定制资料库、搜索与主页，同时 100% 保持原生 Mochi iOS 26 视觉风格与性能。
+
+#### 3.8.1 统一实体类型枚举 `PluginItemType`
+
+自定义资料库栏目、自定义搜索标签与声明式主页栏目共享同一套 6 项规范实体类型 `itemType`：
+
+| `itemType` 规范值 | 兼容别名 | 宿主解析实体与原生交互 |
+| :--- | :--- | :--- |
+| `"song"`（默认） | `"music"`, `"track"` | `MusicItem` → 单曲行列表、点击即播、支持左/右滑插播与全部播放/随机播放 |
+| `"album"` | — | `AlbumItem` → 2 列 G2 封面网格，点击进专辑详情，长按弹出悬浮预览 |
+| `"artist"` | `"singer"` | `ArtistItem` → 圆形头像艺人列表，点击进艺人详情 |
+| `"playlist"` | `"sheet"` | `SheetItem` → 歌单列表/卡片，点击进歌单详情，长按弹出悬浮预览 |
+| `"podcast"` | `"radio"`, `"djradio"`, `"show"`, `"voicelist"` | `PodcastItem` → 2 列 G2 播客封面网格/卡片，点击进播客详情，长按订阅/播放 |
+| `"podcast_episode"` | `"episode"`, `"voice"`, `"program"` | `PodcastEpisodeItem` → 播客单集行（自动 `ep_` 命名空间、续播进度、绕过增强器） |
+
+#### 3.8.2 自定义资料库栏目（`librarySections` + `getLibrarySections` + `getLibrarySectionItems`）
+
+- **声明方式**：
+  1. **静态声明（推荐）**：在 `plugin.json`（或单文件 `module.exports`）中声明 `librarySections` 数组（**最多 12 项**，`id` 不可重复且非空，`title`/`subtitle` 自动走 `locales/*.json` 翻译）；
+  2. **动态覆盖（可选）**：导出 `getLibrarySections()` 返回 `PluginLibrarySectionSpec[]` 或 `{ data | sections | librarySections: [...] }`，用于根据登录态或账号权益动态增减栏目（**动态返回时请手动调用 `env.t(...)` 翻译标题与副标题**；未导出或返回空时自动回退静态 `librarySections`）。
+  3. **数据拉取（必填）**：必须导出 `getLibrarySectionItems(sectionId, page)`（`sectionId` 为字符串，`page` 从 `1` 起），返回 `{ isEnd?: boolean, totalCount | total?: number, data | items | musicList: Item[] }` 或直接返回 `Item[]`。
+- **能力激活条件**：导出 `getLibrarySectionItems`，且具备非空静态 `librarySections` 或导出 `getLibrarySections`。
+
+| `PluginLibrarySectionSpec` 字段 | 类型 | 必填 | 默认值 | 说明 |
+| :--- | :--- | :---: | :--- | :--- |
+| `id` | `string` | **是** | 无 | 栏目唯一标识（透传为 `getLibrarySectionItems(sectionId, page)` 第 1 参） |
+| `title` | `string` | **是** | 无 | 展示标题（静态声明支持 i18n 键） |
+| `subtitle` | `string` | 否 | 无 | 副标题说明（静态声明支持 i18n 键） |
+| `icon` | `PluginIconToken` | 否 | `"folder"` | 安全策划的 17 枚原生 Mochi 图标令牌（见下表；未识别值自动降级 `"folder"` 且校验器报警告） |
+| `itemType` | `PluginItemType` | 否 | `"song"` | 本栏目元素契约类型（6 选 1；非法值校验器报错） |
+| `requiresAuth` | `boolean` | 否 | `false` | 设为 `true` 时，游客态点击会提示登录并直拉登录底板 |
+| `showInFavorites` | `boolean` | 否 | `false` | 设为 `true` 时，同步在「资料库 → 收藏」顶部作为独立标签页呈现 |
+| `supportsPlayAll` | `boolean` | 否 | `true` | 为 `true` 且 `itemType` 为 `"song"` 或 `"podcast_episode"` 时，子页顶部渲染「播放 / 随机播放」按钮组 |
+
+##### 全部 17 枚安全策划图标令牌（`PluginIconToken`）
+
+| 令牌 (`icon`) | 视觉图标 | 典型适用场景 | 令牌 (`icon`) | 视觉图标 | 典型适用场景 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `"cloud"` | 云朵 | 云端曲库、个人网盘音乐 | `"heart"` | 红心 | 喜爱合集、心动推荐 |
+| `"radio"` | 电台波纹 | 播客频道、个人电台、直播流 | `"list"` | 列表 | 自定义歌单集、排行榜汇总 |
+| `"mic"` | 麦克风 | 播客节目、有声书、脱口秀 | `"star"` | 星标 | 精选收藏、高分曲库 |
+| `"headset"` | 头戴耳机 | 沉浸歌单、发烧试音、播客精选 | `"bookmark"` | 书签 | 稍后收听、追更列表 |
+| `"disc"` | 黑胶/唱片 | 实体专辑、Hi-Res 母带合集 | `"flame"` | 火焰 | 热门趋势、近期飙升 |
+| `"music"` | 音符 | 单曲合集、独立音乐专区 | `"globe"` | 地球 | 全球榜单、多语种专区 |
+| `"folder"` | 文件夹（默认） | 通用自定义分类、自建目录 | `"layers"` | 图层堆叠 | 专题合集、多合辑归档 |
+| `"sparkles"` | 星芒 | AI 推荐、编辑精选、发现专题 | `"download"` | 下载箭头 | 已购可下载曲目、离线包 |
+| `"clock"` | 时钟 | 收听历史、最近更新单集 | — | — | — |
+
+#### 3.8.3 隐藏内置资料库分类（`hiddenLibraryCategories`）
+
+当插件不提供某些标准音乐分类（例如纯播客/有声书插件，或仅提供云盘单曲的轻量插件）时，可在 `plugin.json`（或单文件 `module.exports`）中声明 `hiddenLibraryCategories` 隐藏多余的内置资料库入口：
+
+- **允许的 6 个枚举值**（传入其他值将被 `verifyPluginScript` 判错）：
+  - `"playlists"`（播放列表）
+  - `"favorites"`（我的收藏）
+  - `"songs"`（单曲）
+  - `"albums"`（专辑）
+  - `"artists"`（艺人）
+  - `"podcasts"`（播客）
+- *提示*：即便不填写 `hiddenLibraryCategories`，宿主也会自动隐藏当前插件能力未支持的内置分类（例如未支持播客时自动隐藏 `"podcasts"`）；`hiddenLibraryCategories` 用于进一步主动裁剪。
+
+#### 3.8.4 自定义搜索标签（`customSearchTypes`，兼容别名 `customSearchTabs`）
+
+在 `plugin.json`（或单文件 `module.exports`）中声明 `customSearchTypes`（**最多 6 个**），可在搜索页内置标签之后追加专属搜索分类：
+
+- **字段**：`{ id: string, title: string, itemType?: PluginItemType /* 默认 "song" */ }`（静态 `title` 自动走 `locales/*.json` 翻译）。
+- **严格防冲突约束**：`id` 不可重复，且**严禁与以下 17 个内置搜索类型及别名同名**（不区分大小写，否则 `verifyPluginScript` 报 `[ERR]` 失败）：
+  `music`、`song`、`track`、`album`、`artist`、`singer`、`sheet`、`playlist`、`podcast`、`radio`、`djradio`、`show`、`voicelist`、`podcast_episode`、`episode`、`voice`、`program`。
+- **调用方式**：用户切换到自定义搜索标签时，宿主直接调用 `search(query, page, tab.id)`，并按 `tab.itemType` 自动映射为对应原生卡片与触底分页。顶层搜索标签总数 `<= 5` 时展示等宽分段胶囊，`> 5` 时自动切换为顺滑横向滚动液态玻璃胶囊栏。
+
+#### 3.8.5 声明式主页栏目（`getHomeSections()`）
+
+导出 `getHomeSections()` 即可在主页（Listen Now）自由组合任意 `PluginItemType` 的货架卡片（歌曲、专辑、艺人、歌单、播客、播客单集）：
+
+- **返回格式**：直接返回 `PluginHomeSectionSpec[]`，或返回完整对象：
+  ```ts
+  {
+    replaceDefault?: boolean,        // 默认 false
+    heroItems?: Array<Item & { itemType?: PluginItemType, eyebrow?: string, subtitleOverride?: string }>,
+    sections?: Array<{
+      id?: string,                   // 稳定 ID；省略时自动分配 "plugin_custom_home_<idx>"
+      title: string,                 // 必填非空栏目标题（可用 env.t() 本地化）
+      subtitle?: string,             // 可选栏目副标题
+      itemType?: PluginItemType,     // 默认 "playlist"；单条 item 亦可自带 itemType/type 覆盖
+      items: Array<Item & { eyebrow?: string, subtitleOverride?: string }> // 兼容别名 data，每栏上限 20 项
+    }>
+  }
+  ```
+- **`replaceDefault` 行为规则**：
+  - **`replaceDefault: false`（默认，推荐）**：将自定义 `sections` 追加在默认货架（推荐歌单、排行榜、推荐播客）之后；若自定义栏目的 `id` 与默认货架的 `id` 相同（如 `"plugin_recommend_podcasts"`），则**原地替换**该默认货架；若默认 Hero 为空且提供了 `heroItems`（上限 6 张），则采用自定义 `heroItems`。
+  - **`replaceDefault: true`**：用自定义 `sections` 完全取代默认货架列表（保留官方 `dailyRecommendPlaylists` 数据；若自定义未提供 `heroItems`，仍保留默认 Hero 卡片防止顶部留白）。
+
+#### 3.8.6 可直接复制的扩展声明与 JS 组合示例
+
+**`plugin.json` 片段**：
+```json
+{
+  "minHostVersion": "2.0.36",
+  "supportedSearchType": ["music", "album", "artist", "sheet", "podcast", "podcast_episode"],
+  "librarySections": [
+    {
+      "id": "cloud_vault",
+      "title": "section.cloudVault.title",
+      "subtitle": "section.cloudVault.subtitle",
+      "icon": "cloud",
+      "itemType": "song",
+      "requiresAuth": true,
+      "showInFavorites": false,
+      "supportsPlayAll": true
+    },
+    {
+      "id": "saved_episodes",
+      "title": "section.savedEpisodes.title",
+      "icon": "bookmark",
+      "itemType": "podcast_episode",
+      "requiresAuth": true,
+      "showInFavorites": true,
+      "supportsPlayAll": true
+    }
+  ],
+  "hiddenLibraryCategories": [],
+  "customSearchTypes": [
+    {
+      "id": "hires_masters",
+      "title": "search.tab.hiresMasters",
+      "itemType": "song"
+    }
+  ]
+}
+```
+
+**运行时 JS 片段（`src/library.js` + `src/catalog.js`）**：
+```js
+// 1. 分页提供自定义资料库栏目内容（sectionId 为字符串，page 为 1-based）
+async function getLibrarySectionItems(sectionId, page) {
+  const safePage = Math.max(1, Number(page) || 1);
+  if (sectionId === "cloud_vault") {
+    const data = await authedGet("/me/cloud-tracks", { page: safePage });
+    const items = (data.items || []).map(http.mapTrack);
+    return { isEnd: !data.hasMore || items.length === 0, totalCount: Number(data.total || 0), data: items };
+  }
+  if (sectionId === "saved_episodes") {
+    const data = await authedGet("/me/saved-episodes", { page: safePage });
+    const items = (data.items || []).map(function (ep) { return podcast.mapEpisode(ep); });
+    return { isEnd: !data.hasMore || items.length === 0, totalCount: Number(data.total || 0), data: items };
+  }
+  return { isEnd: true, totalCount: 0, data: [] };
+}
+
+// 2. 在 search(query, page, type) 中处理自定义搜索标签 ID
+// if (type === "hires_masters") { ... return { isEnd, data: mappedSongs }; }
+
+// 3. 声明式主页货架（追加在默认货架之后）
+async function getHomeSections() {
+  const client = http.createClient(false);
+  const { data } = await client.get("/home/curated-podcasts");
+  const items = (data.items || []).map(podcast.mapPodcast);
+  return {
+    replaceDefault: false,
+    sections: [
+      {
+        id: "curated_audio_shows",
+        title: env.t("home.curatedShows.title"),
+        subtitle: env.t("home.curatedShows.subtitle"),
+        itemType: "podcast",
+        items: items
+      }
+    ]
+  };
+}
+```
+
+---
+
+### 3.9 标准结构化错误码（`PluginErrorCode`）
 
 遇到未登录、过期、缺少参数、限流或不可用时，**务必抛出带 `code` 属性的 `Error`**，宿主会自动识别并展示精准修复按钮：
 
@@ -530,6 +936,22 @@ function createPluginError(code, message) {
 | `"TIMEOUT"` | 请求或沙箱超时 |
 | `"INVALID_RESPONSE"` | 上游返回异常格式或解包失败 |
 | `"SCRIPT_ERROR"` | 插件脚本内部逻辑异常 |
+
+### 3.10 全量 41 项运行时钩子与能力映射总表
+
+下表列出 WeiloX `v2.0.36` 导入检查阶段扫描的全部 **41 项**导出方法（另含 `qrAuth.{createQr, pollQr}`），便于开发者与 AI 快速核对：
+
+| 分类 | 钩子名称（共 41 项） | 宿主派生能力 / 界面效果 |
+| :--- | :--- | :--- |
+| **搜索与联想（2）** | `search`、`getSearchSuggestions` | 启用搜索页（内置标签 + `customSearchTypes`）与输入防抖联想 |
+| **发现与榜单（4）** | `getRecommendSheetTags`、`getRecommendSheetsByTag`、`getTopLists`、`getTopListDetail` | 启用主页推荐歌单与排行榜货架 |
+| **详情与导入（5）** | `getAlbumInfo`、`getMusicSheetInfo`、`getArtistWorks`、`importMusicSheet`、`importMusicItem` | 启用多页详情分页、艺人全量专辑/单曲分页与链接导入 |
+| **音频与歌词（3）** | `getMediaSource`、`getAvailableQualities`、`getLyric` | 启用播放/预加载/下载、音质目录与插件歌词（播客单集自动回退 Show Notes） |
+| **认证状态（2）** | `getAuthStatus`、`logout`（另配 `qrAuth`/`webAuth`/`userVariables`） | 启用原生 Mochi 三态登录底板与退出清理 |
+| **账号曲库与日推（9）** | `getUserPlaylists`、`getUserLikedSongs`、`getUserLikedSongIds`、`getUserSavedAlbums`、`getUserFollowedArtists`、`getUserRecentSongs`、`getDailyRecommendSongs`、`getDailyRecommendPlaylists`、`getPersonalFm` | 启用纯内存 + SWR 磁盘快照账号资料库、全应用红心叠加与主页首卡官方每日推荐 |
+| **双向收藏与歌单编辑（9）** | `setSongLiked`、`checkCollectionSaved`、`setCollectionSaved`、`createPlaylist`、`deletePlaylist`、`addSongsToPlaylist`、`removeSongsFromPlaylist`、`renamePlaylist`、`reorderPlaylistTracks` | 按能力门控喜欢、专辑/艺人/歌单/播客双向收藏或订阅、建单/删单/增删改排曲目 |
+| **一级播客（4 · v2.0.36+）** | `getPodcastInfo`、`getPodcastEpisodes`、`getUserSubscribedPodcasts`、`getRecommendPodcasts` | 激活 `播客` / `订阅播客` / `推荐播客`：资料库播客入口、收藏→播客、详情排序/续播、主页「推荐播客」货架 |
+| **灵活扩展（3 · v2.0.36+）** | `getLibrarySections`、`getLibrarySectionItems`、`getHomeSections`（配合清单 `librarySections` / `hiddenLibraryCategories` / `customSearchTypes`） | 激活 `自定义资料库栏目` 与 `自定义主页栏目`，支持最多 12 个资料库栏目、隐藏内置分类、最多 6 个自定义搜索标签与声明式主页 |
 
 ---
 
@@ -677,7 +1099,7 @@ WeiloX 支持将 LX Music v2.0+ 脚本（单文件 `.js` 或 `plugin.json` 中 `
    - `info.musicInfo`：`{ id, songmid, hash, strMediaMid, name, singer, albumName, albumId, interval /* "mm:ss" */, source, meta: { songId, albumName, picUrl?, rawPayload? } }`；
    - 返回纯 URL 字符串，或 `{ url, headers?, type?, quality?, expiresInSec?, isPreview?, cacheControl?, audioByteCachePolicy?, mimeType?, bitrateBps?, sampleRateHz?, bitDepth? }`。
 4. **`action: "lyric"`（可选回退）**：主音源未导出 `getLyric` 或返回空时调用，返回 `{ lines?, lyric | rawLrc, tlyric | translation, lxlyric | rawYrc }`。
-5. **无感降级**：增强器抛错、返回空、被停用或卸载时，自动回退至主音源自身的 `getMediaSource`，不中断播放。
+5. **无感降级与播客自动绕过**：增强器抛错、返回空、被停用或卸载时，自动回退至主音源自身的 `getMediaSource`，不中断播放；**对于任何播客单集（`mediaType === "podcast_episode"`），宿主在流解析与歌词解析阶段均自动跳过已挂载的 LX 增强器**，始终直调主音源自身钩子。
 
 ---
 
@@ -810,7 +1232,7 @@ WeiloX 支持将 LX Music v2.0+ 脚本（单文件 `.js` 或 `plugin.json` 中 `
 
 ### 8.1 完整模块化 `.zip` 插件包工程模板（推荐，全部文件内联）
 
-> 目录结构：`plugin.json`、`icon.png`（可选 128×128 PNG `<= 128 KiB`）、`locales/zh-CN.json`、`locales/en.json`、`src/index.js`、`src/http.js`、`src/auth.js`、`src/catalog.js`、`src/library.js`、`src/playback.js`、`src/lyrics.js`。
+> 目录结构：`plugin.json`、`icon.png`（可选 128×128 PNG `<= 128 KiB`）、`locales/zh-CN.json`、`locales/en.json`、`src/index.js`、`src/http.js`、`src/auth.js`、`src/catalog.js`、`src/podcast.js`（可直接复制 3.7.6 节源码）、`src/library.js`、`src/playback.js`、`src/lyrics.js`。
 
 #### 文件 1：`plugin.json`
 ```json
@@ -818,18 +1240,37 @@ WeiloX 支持将 LX Music v2.0+ 脚本（单文件 `.js` 或 `plugin.json` 中 `
   "$schema": "../plugin.manifest.schema.json",
   "schemaVersion": 1,
   "name": "Example Music",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Community Developer",
   "description": "plugin.desc",
   "kind": "primary",
   "main": "src/index.js",
   "icon": "icon.png",
-  "minHostVersion": "2.0.35",
+  "minHostVersion": "2.0.36",
   "srcUrl": "https://api.example.com/plugins/example-music.zip",
   "cacheControl": "no-store",
   "audioByteCachePolicy": "allow",
-  "supportedSearchType": ["music", "album", "artist", "sheet"],
+  "supportedSearchType": ["music", "album", "artist", "sheet", "podcast", "podcast_episode"],
   "primaryKey": ["id"],
+  "librarySections": [
+    {
+      "id": "cloud_vault",
+      "title": "section.cloudVault.title",
+      "subtitle": "section.cloudVault.subtitle",
+      "icon": "cloud",
+      "itemType": "song",
+      "requiresAuth": true,
+      "showInFavorites": false,
+      "supportsPlayAll": true
+    }
+  ],
+  "customSearchTypes": [
+    {
+      "id": "hires_masters",
+      "title": "search.tab.hiresMasters",
+      "itemType": "song"
+    }
+  ],
   "networkPolicy": {
     "allowedHosts": [
       "example.com",
@@ -915,7 +1356,7 @@ WeiloX 支持将 LX Music v2.0+ 脚本（单文件 `.js` 或 `plugin.json` 中 `
 #### 文件 2：`locales/zh-CN.json`
 ```json
 {
-  "plugin.desc": "符合 WeiloX v2.0.35 规范的模块化示例音源插件包",
+  "plugin.desc": "符合 WeiloX v2.0.36 规范的模块化示例音源插件包（含播客与灵活扩展）",
   "var.token.name": "API 令牌",
   "var.token.hint": "选填，在示例服务设置页生成访问令牌",
   "var.region.name": "线路区域",
@@ -926,16 +1367,22 @@ WeiloX 支持将 LX Music v2.0+ 脚本（单文件 `.js` 或 `plugin.json` 中 `
   "var.cookie.hint": "网页登录或扫码登录后自动同步，亦可手动粘贴",
   "auth.web.hint": "请在下方完成示例账号登录，完成后将自动提取登录态。",
   "auth.qr.hint": "请使用示例客户端扫描二维码（可保存至相册后扫码）",
+  "section.cloudVault.title": "云端曲库",
+  "section.cloudVault.subtitle": "账号私有云盘音乐",
+  "search.tab.hiresMasters": "母带",
+  "home.curatedShows.title": "精选播客栏目",
+  "home.curatedShows.subtitle": "声明式主页推荐",
   "err.authExpired": "登录已过期，请重新登录",
   "err.authRequired": "请先登录示例账号",
-  "err.rateLimited": "请求过于频繁，请稍后重试"
+  "err.rateLimited": "请求过于频繁，请稍后重试",
+  "err.episodeLocked": "该播客单集为付费限定内容，请先解锁后收听"
 }
 ```
 
 #### 文件 3：`locales/en.json`
 ```json
 {
-  "plugin.desc": "Modular Example Music plugin package for WeiloX v2.0.35",
+  "plugin.desc": "Modular Example Music plugin package for WeiloX v2.0.36 (with Podcasts & Extensions)",
   "var.token.name": "API Token",
   "var.token.hint": "Optional access token generated from Example Music settings",
   "var.region.name": "Region",
@@ -946,9 +1393,15 @@ WeiloX 支持将 LX Music v2.0+ 脚本（单文件 `.js` 或 `plugin.json` 中 `
   "var.cookie.hint": "Automatically synced after WebView/QR sign-in, or paste manually",
   "auth.web.hint": "Sign in to Example Music below; session cookies are captured automatically.",
   "auth.qr.hint": "Scan with the Example Music app (you can save the QR image to Photos).",
+  "section.cloudVault.title": "Cloud Vault",
+  "section.cloudVault.subtitle": "Personal cloud music tracks",
+  "search.tab.hiresMasters": "Masters",
+  "home.curatedShows.title": "Featured Audio Shows",
+  "home.curatedShows.subtitle": "Declarative custom Home shelf",
   "err.authExpired": "Session expired, please sign in again",
   "err.authRequired": "Please sign in to Example Music first",
-  "err.rateLimited": "Rate limited, please retry shortly"
+  "err.rateLimited": "Rate limited, please retry shortly",
+  "err.episodeLocked": "This podcast episode is paid/locked"
 }
 ```
 
@@ -1170,6 +1623,7 @@ module.exports = {
 "use strict";
 
 const http = require("./http");
+const podcast = require("./podcast");
 
 async function search(query, page, type) {
   const safePage = Math.max(1, Number(page) || 1);
@@ -1180,6 +1634,9 @@ async function search(query, page, type) {
     if (type === "album") return http.mapAlbum(item);
     if (type === "artist") return http.mapArtist(item);
     if (type === "sheet") return http.mapSheet(item);
+    if (type === "podcast") return podcast.mapPodcast(item);
+    if (type === "podcast_episode") return podcast.mapEpisode(item);
+    // 自定义搜索标签（如 "hires_masters"）按其声明的 itemType: "song" 返回曲目
     return http.mapTrack(item);
   });
   return { isEnd: !data.hasMore || mapped.length === 0, data: mapped };
@@ -1434,6 +1891,15 @@ async function reorderPlaylistTracks(sheetItem, fromIndex, toIndex) {
   return { ok: true };
 }
 
+async function getLibrarySectionItems(sectionId, page) {
+  if (sectionId === "cloud_vault") {
+    const data = await authedGet("/me/cloud-tracks", { page: Math.max(1, Number(page) || 1) });
+    const items = (data.items || []).map(http.mapTrack);
+    return { isEnd: !data.hasMore || items.length === 0, totalCount: Number(data.total || 0), data: items };
+  }
+  return { isEnd: true, totalCount: 0, data: [] };
+}
+
 module.exports = {
   getUserPlaylists: getUserPlaylists,
   getUserLikedSongIds: getUserLikedSongIds,
@@ -1452,7 +1918,8 @@ module.exports = {
   addSongsToPlaylist: addSongsToPlaylist,
   removeSongsFromPlaylist: removeSongsFromPlaylist,
   renamePlaylist: renamePlaylist,
-  reorderPlaylistTracks: reorderPlaylistTracks
+  reorderPlaylistTracks: reorderPlaylistTracks,
+  getLibrarySectionItems: getLibrarySectionItems
 };
 ```
 
@@ -1462,8 +1929,15 @@ module.exports = {
 
 const CryptoJS = require("crypto-js");
 const http = require("./http");
+const podcast = require("./podcast");
 
 async function getMediaSource(musicItem, quality, options) {
+  if (
+    musicItem &&
+    (musicItem.mediaType === "podcast_episode" || musicItem.__weiloxMediaType === "podcast_episode")
+  ) {
+    return podcast.resolvePodcastEpisodeStream(musicItem);
+  }
   const client = http.createClient(false);
   const requestedTier = (options && (options.qualityTier || options.maxTier)) || quality || "high";
   const ts = String(Math.floor(Date.now() / 1000));
@@ -1511,6 +1985,13 @@ module.exports = {
 const http = require("./http");
 
 async function getLyric(musicItem) {
+  if (
+    musicItem &&
+    (musicItem.mediaType === "podcast_episode" || musicItem.__weiloxMediaType === "podcast_episode")
+  ) {
+    // 无字幕的播客单集返回 null，自动展示 episodeDescription Show Notes
+    return null;
+  }
   const client = http.createClient(false);
   const { data } = await client.get("/lyrics/" + encodeURIComponent(musicItem.id));
   if (!data) return null;
@@ -1536,6 +2017,7 @@ const catalog = require("./catalog");
 const library = require("./library");
 const playback = require("./playback");
 const lyrics = require("./lyrics");
+const podcast = require("./podcast");
 
 module.exports = {
   qrAuth: {
@@ -1576,7 +2058,16 @@ module.exports = {
   addSongsToPlaylist: library.addSongsToPlaylist,
   removeSongsFromPlaylist: library.removeSongsFromPlaylist,
   renamePlaylist: library.renamePlaylist,
-  reorderPlaylistTracks: library.reorderPlaylistTracks
+  reorderPlaylistTracks: library.reorderPlaylistTracks,
+
+  // 一级播客（v2.0.36+）
+  getPodcastInfo: podcast.getPodcastInfo,
+  getPodcastEpisodes: podcast.getPodcastEpisodes,
+  getUserSubscribedPodcasts: podcast.getUserSubscribedPodcasts,
+  getRecommendPodcasts: podcast.getRecommendPodcasts,
+
+  // 灵活扩展（v2.0.36+）
+  getLibrarySectionItems: library.getLibrarySectionItems
 };
 ```
 
@@ -1819,7 +2310,7 @@ send(EVENT_NAMES.inited, {
   ```bash
   ./gradlew :core:plugin-runtime:verifyPluginScript \
     -PpluginFile=docs/plugin-sdk/demo-plugin-pkg \
-    -PhostVersion=2.0.35 \
+    -PhostVersion=2.0.36 \
     -Plang=zh-CN --no-daemon
   ```
 - **一键校验并打包为干净的 `.zip`**：
@@ -1848,6 +2339,9 @@ send(EVENT_NAMES.inited, {
 | `qrAuth` 触发风控或授权报无效凭据 | 扫码请求携带旧 Cookie，`cookieDomains` 重复列子域，或未跳过空清理 `Set-Cookie` | 扫码请求必传 `withCredentials: false`、`saveResponseCookies: false`、`headers: { Cookie: "" }`；`cookieDomains` 只写单一父域 |
 | 逐字歌词正常但译文未显示 | 译文 LRC 时间戳与主行偏差超过 `±600 ms` | 将译文对齐至 `±600 ms` 内，或直接在 `lines[].translation` 内联返回 |
 | 歌手专辑或大歌单只显示第 1 页 | 提前返回 `isEnd: true`，或 `ArtistItem` 填错 `albumNum` | 准确按 1-based `page` 分页并返回 `isEnd: false`（末页或空页返回 `true`），且避免跨页重复 `id` |
+| 播客单集被当成普通歌曲或误路由至 LX 增强器 | 单集未由播客契约返回且缺失 `mediaType: "podcast_episode"` | 确保通过 `search("podcast_episode")` / `getPodcastInfo` / `getPodcastEpisodes` / `itemType: "podcast_episode"` 返回单集，并在对象上显式设置 `mediaType: "podcast_episode"` 与 `ep_` 前缀 ID |
+| 播客付费锁集播放了极短的提示语音并写入缓存 | 上游对锁集返回 HTTP 200 短提示语音，插件直接当作整集返回 | 在 `getMediaSource` 检测锁集标记、占位路径或异常短时长：不可播的提示语音直接抛出 `UNAVAILABLE`；合法试听片段显式标记 `isPreview: true, audioByteCachePolicy: "no-store"` |
+| `verifyPluginScript` 报自定义栏目 / 搜索 / 隐藏分类错误 | `librarySections > 12`、`customSearchTypes > 6`、非法 `itemType`、非法 `hiddenLibraryCategories` 或自定义搜索 `id` 与 17 个内置搜索键/别名冲突 | 核对 3.8 节硬限制；将未知 `icon` 修正为 17 枚合法令牌之一（未知令牌会降级 `"folder"` 并触发 `[WARN]`）；自定义搜索 `id` 使用不碰撞的业务标识（如 `"hires_masters"`） |
 
 ---
 
@@ -1856,7 +2350,7 @@ send(EVENT_NAMES.inited, {
 在将编写好的插件（`.zip` 或 `.js`）交付给用户导入 WeiloX 之前，请逐项核验：
 
 - [ ] **清单与打包结构（`.zip` 包）**：
-  - `plugin.json` 为严格合法 JSON（无注释/尾逗号），含 `schemaVersion: 1`、非空 `name`、存在的 `main`（如 `"src/index.js"`）及推荐的 `minHostVersion: "2.0.35"`；
+  - `plugin.json` 为严格合法 JSON（无注释/尾逗号），含 `schemaVersion: 1`、非空 `name`、存在的 `main`（如 `"src/index.js"`）；使用播客或灵活扩展时设置 **`minHostVersion: "2.0.36"`**（仅用模块化包至少 `"2.0.35"`）；
   - 若升级自存量单文件 `.js`，已**省略 `id`** 且 `name` 与原 `platform` 完全一致；
   - 若配置了 `icon`，确认为合法 PNG/WebP/JPEG 魔数且 `<= 128 KiB`（非 SVG）；
   - 压缩包解压后总大小 `<= 4 MiB`、单文件 `<= 1 MiB`、文件数 `<= 64`、无 `__MACOSX`/`.DS_Store`、无 `.so`/`.dex`/`.sh`/`.wasm`/`.svg`/`.html` 等禁止后缀。
@@ -1870,10 +2364,21 @@ send(EVENT_NAMES.inited, {
   - `requestHeaders` 无裸 `*`、无 `Host`/`Content-Length` 等禁用头；敏感头占位符走 `{var:*}` / `{storage:*}`；
   - `qrAuth.createQr` / `pollQr` 全部使用 `withCredentials: false` + `saveResponseCookies: false` + `headers: { Cookie: "" }`；`cookieDomains` 仅填单一父根域。
 - [ ] **单位、分页与核心契约**：
-  - `MusicItem.duration` 单位为**秒**；`LyricResult.lines` 中 `startMs`/`endMs` 单位为**毫秒**；
-  - 所有分页接口（`search`、`getAlbumInfo`、`getMusicSheetInfo`、`getTopListDetail`、`getArtistWorks`、`getUser*`）均按 **1-based `page`** 工作，末页或空页返回 `isEnd: true`，绝不重复返回上一页；
+  - `MusicItem.duration` 单位为**秒**（`> 36000` 按毫秒解析）；`PodcastEpisodeItem.duration` 单位为**整数秒**（`> 86400` 按毫秒解析）；`LyricResult.lines` 中 `startMs`/`endMs` 单位为**毫秒**；
+  - 所有分页接口（`search`、`getAlbumInfo`、`getMusicSheetInfo`、`getTopListDetail`、`getArtistWorks`、`getPodcastInfo`、`getPodcastEpisodes`、`getLibrarySectionItems`、`getUser*`）均按 **1-based `page`** 工作，末页或空页返回 `isEnd: true`，绝不重复返回上一页；
   - `getMediaSource(musicItem, quality, options)` 优先读取 `(options && (options.qualityTier || options.maxTier)) || quality` 区分 `hires` 与 `lossless`；试听流务必标记 `isPreview: true`；
-  - 未登录 / 过期 / 缺参数 / 限流分别抛出带 `err.code`（`"AUTH_REQUIRED"` / `"AUTH_EXPIRED"` / `"SETUP_REQUIRED"` / `"RATE_LIMITED"`）的 `Error`。
+  - 未登录 / 过期 / 缺参数 / 限流 / 不可用分别抛出带 `err.code`（`"AUTH_REQUIRED"` / `"AUTH_EXPIRED"` / `"SETUP_REQUIRED"` / `"RATE_LIMITED"` / `"UNAVAILABLE"`）的 `Error`。
+- [ ] **播客契约（如支持播客）**：
+  - `supportedSearchType` 声明 `"podcast"` 和/或 `"podcast_episode"`，并导出 `getPodcastInfo`（尊重 `options.sortOrder: "newest" | "oldest"`）；
+  - `PodcastEpisodeItem` 显式携带 `mediaType: "podcast_episode"`、`ep_` 前缀 `id`、整数秒 `duration` 与 `episodeDescription`（Show Notes）；
+  - 双向订阅通过 `checkCollectionSaved("podcast", item)` / `setCollectionSaved("podcast", item, saved)` 实现；
+  - `getMediaSource` 已针对播客单集实现付费/锁集提示语音检测（不可播占位语音直接抛 `UNAVAILABLE`，试听片段标 `isPreview: true, audioByteCachePolicy: "no-store"`）；
+  - `getLyric` 对无字幕单集返回 `null` 以自然触发 Show Notes 单集简介面板。
+- [ ] **灵活扩展框架（如声明自定义栏目 / 搜索 / 主页）**：
+  - `librarySections` 数量 `<= 12`、`id` 唯一非空、`icon` 均取自 17 枚合法令牌、`itemType` 取自 6 项规范枚举，且已导出 `getLibrarySectionItems(sectionId, page)`（动态 `getLibrarySections()` 标题使用 `env.t(...)`）；
+  - `hiddenLibraryCategories` 仅含合法的 6 项内置分类 ID；
+  - `customSearchTypes` 数量 `<= 6`、`id` 唯一且不与 17 个内置搜索类型/别名冲突，且 `search(query, page, type)` 已正确分支处理每个自定义 `id`；
+  - `getHomeSections()` 明确选择 `replaceDefault: false`（追加/按 ID 覆写）或 `replaceDefault: true`（整页替换）。
 - [ ] **净室与真机/CLI 验证**：
-  - 如有 WeiloX 仓库，已通过 `./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=<路径>` 无错误；
-  - 确认未硬编码任何个人账号 Cookie、密码或私密 Token。
+  - 如有 WeiloX 仓库，已通过 `./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=<路径>` 零错误零意外警告；
+  - 确认未硬编码任何个人账号 Cookie、密码、私密 Token 或无关真实平台凭据。

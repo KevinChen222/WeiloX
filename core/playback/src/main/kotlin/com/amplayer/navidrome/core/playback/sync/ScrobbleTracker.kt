@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.playback.sync
 
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -42,7 +43,9 @@ class ScrobbleTracker(
 
     fun onTrackSelected(song: Song) {
         onTrackEnded()
-        if (song.serverId.isSubsonicServerId) activeSession = TrackScrobbleSession(song)
+        if (song.serverId.isSubsonicServerId && !song.isPodcastEpisode) {
+            activeSession = TrackScrobbleSession(song)
+        }
     }
 
     /** [wantsPlayback] stays true through rebuffering and seeks, but not through user/focus pause. */

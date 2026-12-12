@@ -546,6 +546,70 @@ internal object NowPlayingIcons {
         }.build()
     }
 
+    /**
+     * Circular counter-clockwise arrow arc (`gobackward`) for podcast `-15s` rewind control.
+     * Sized to frame centered tabular `15` numerals cleanly inside the `68.dp` transport button.
+     */
+    val SkipBackCircularArrow: ImageVector by lazy {
+        iconBuilder("NpSkipBackCircularArrow").apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.05f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Start near 11:30, sweep clockwise ~305° to ~9:30 (leaving top-left arrowhead gap)
+                moveTo(10.8f, 4.15f)
+                arcTo(
+                    horizontalEllipseRadius = 8.15f,
+                    verticalEllipseRadius = 8.15f,
+                    theta = 0f,
+                    isMoreThanHalf = true,
+                    isPositiveArc = true,
+                    x1 = 4.25f,
+                    y1 = 9.55f,
+                )
+                // Arrowhead pointing counter-clockwise at top
+                moveTo(10.8f, 4.15f)
+                lineTo(13.85f, 1.85f)
+                moveTo(10.8f, 4.15f)
+                lineTo(13.45f, 7.05f)
+            }
+        }.build()
+    }
+
+    /**
+     * Circular clockwise arrow arc (`goforward`) for podcast `+30s` fast-forward control.
+     * Sized to frame centered tabular `30` numerals cleanly inside the `68.dp` transport button.
+     */
+    val SkipForwardCircularArrow: ImageVector by lazy {
+        iconBuilder("NpSkipForwardCircularArrow").apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = 2.05f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                // Start near 12:30, sweep counter-clockwise ~305° to ~2:30 (leaving top-right arrowhead gap)
+                moveTo(13.2f, 4.15f)
+                arcTo(
+                    horizontalEllipseRadius = 8.15f,
+                    verticalEllipseRadius = 8.15f,
+                    theta = 0f,
+                    isMoreThanHalf = true,
+                    isPositiveArc = false,
+                    x1 = 19.75f,
+                    y1 = 9.55f,
+                )
+                // Arrowhead pointing clockwise at top
+                moveTo(13.2f, 4.15f)
+                lineTo(10.15f, 1.85f)
+                moveTo(13.2f, 4.15f)
+                lineTo(10.55f, 7.05f)
+            }
+        }.build()
+    }
+
     private fun iconBuilder(
         name: String,
         viewportW: Float = VIEWPORT,

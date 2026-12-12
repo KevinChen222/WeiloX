@@ -4,8 +4,11 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.pluginruntime.adapter.LxEnhancerAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
@@ -22,6 +25,7 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileSto
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PlaybackBackendMode
@@ -32,11 +36,14 @@ import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCollectionType
+import com.amplayer.navidrome.core.source.PluginCustomSearchTab
+import com.amplayer.navidrome.core.source.PluginCustomSectionPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginKind
+import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
@@ -45,6 +52,7 @@ import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
 import com.amplayer.navidrome.core.source.PluginPlaylistDetail
+import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginQrAuthSpec
 import com.amplayer.navidrome.core.source.PluginQrPollResult
@@ -177,6 +185,11 @@ private data class PersistedCapabilitiesDto(
     val supportsSearchSuggestions: Boolean = false,
     val supportsPlaylistRename: Boolean = false,
     val supportsPlaylistReorder: Boolean = false,
+    val supportsPodcasts: Boolean = false,
+    val supportsUserSubscribedPodcasts: Boolean = false,
+    val supportsRecommendPodcasts: Boolean = false,
+    val supportsCustomLibrarySections: Boolean = false,
+    val supportsCustomHomeSections: Boolean = false,
 )
 
 @Serializable
@@ -227,6 +240,9 @@ private data class PersistedPluginRecordDto(
     val iconFileName: String? = null,
     val packageFileCount: Int = 1,
     val contentSha256: String? = null,
+    val librarySections: List<PluginLibrarySectionSpec> = emptyList(),
+    val hiddenLibraryCategories: List<String> = emptyList(),
+    val customSearchTabs: List<PluginCustomSearchTab> = emptyList(),
 )
 
 private data class PluginUpdateHttpMeta(
@@ -502,6 +518,9 @@ class DefaultPluginManager(
                 packageFormat = preview.packageFormat,
                 iconFilePath = iconFilePath,
                 packageFileCount = effectiveFileCount,
+                librarySections = preview.librarySections,
+                hiddenLibraryCategories = preview.hiddenLibraryCategories,
+                customSearchTabs = preview.customSearchTabs,
             )
 
             codeById[installed.pluginId] = codeBundle.entryCode
@@ -1159,6 +1178,21 @@ class DefaultPluginManager(
         snapshotCacheStore?.saveLikedSongs(pluginId, scope, page)
     }
 
+    override suspend fun loadUserSubscribedPodcastsSnapshot(
+        serverId: ServerId,
+    ): PluginSnapshotEntry<PluginCatalogPage<Podcast>>? {
+        val (pluginId, scope) = resolvePluginAndAccountScope(serverId) ?: return null
+        return snapshotCacheStore?.loadSubscribedPodcasts(pluginId, scope)?.toSnapshotEntry()
+    }
+
+    override suspend fun saveUserSubscribedPodcastsSnapshot(
+        serverId: ServerId,
+        page: PluginCatalogPage<Podcast>,
+    ) {
+        val (pluginId, scope) = resolvePluginAndAccountScope(serverId) ?: return
+        snapshotCacheStore?.saveSubscribedPodcasts(pluginId, scope, page)
+    }
+
     override suspend fun loadRecentlyPlayedItems(
         serverId: ServerId,
     ): PluginSnapshotEntry<ImmutableList<PluginShelfItem>>? {
@@ -1174,6 +1208,19 @@ class DefaultPluginManager(
     override suspend fun saveRecentlyPlayedItems(serverId: ServerId, items: List<PluginShelfItem>) {
         val (pluginId, scope) = resolvePluginAndAccountScope(serverId) ?: return
         snapshotCacheStore?.saveRecentCollections(pluginId, scope, items)
+    }
+
+    override suspend fun loadEpisodeResumeMap(serverId: ServerId): Map<String, EpisodeResumeProgress> {
+        val (pluginId, scope) = resolvePluginAndAccountScope(serverId) ?: return emptyMap()
+        return snapshotCacheStore?.loadEpisodeResumeMap(pluginId, scope).orEmpty()
+    }
+
+    override suspend fun saveEpisodeResumeProgress(
+        serverId: ServerId,
+        progress: EpisodeResumeProgress,
+    ) {
+        val (pluginId, scope) = resolvePluginAndAccountScope(serverId) ?: return
+        snapshotCacheStore?.saveEpisodeResumeProgress(pluginId, scope, progress)
     }
 
     // ==================== PluginSessionIsolator ====================
@@ -1571,6 +1618,9 @@ class DefaultPluginManager(
                     networkPolicy = normalizedNetworkPolicy,
                     requestHeaders = preview.requestHeaders,
                     minHostVersion = preview.minHostVersion,
+                    librarySections = preview.librarySections,
+                    hiddenLibraryCategories = preview.hiddenLibraryCategories,
+                    customSearchTabs = preview.customSearchTabs,
                     lxEnhancerInfo = preview.lxEnhancerInfo?.copy(
                         pluginId = latest.pluginId,
                         enabled = latest.enabled,
@@ -1665,6 +1715,9 @@ class DefaultPluginManager(
         override val displayName: String = pluginSnapshot.name
         override val capabilities: SourceCapabilities = pluginSnapshot.capabilities
         override val supportedSearchTypes: ImmutableSet<PluginSearchType> = pluginSnapshot.supportedSearchTypes
+        override val librarySections: ImmutableList<PluginLibrarySectionSpec> = pluginSnapshot.librarySections
+        override val hiddenLibraryCategories: ImmutableList<String> = pluginSnapshot.hiddenLibraryCategories
+        override val customSearchTabs: ImmutableList<PluginCustomSearchTab> = pluginSnapshot.customSearchTabs
 
         private fun vars(): Map<String, String> = authCoordinator.getUserVariables(pluginSnapshot.pluginId)
 
@@ -1922,33 +1975,37 @@ class DefaultPluginManager(
                 StreamCachePolicy.NO_STORE
             }
 
-            // 1. Optional attached LX Music v2.0+ high-quality stream enhancer takes precedence.
-            resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerBundle, enhancerBytePolicy) ->
-                val effectiveLxBytePolicy = if (primaryBytePolicy == StreamCachePolicy.NO_STORE ||
-                    enhancerBytePolicy == StreamCachePolicy.NO_STORE
-                ) {
-                    StreamCachePolicy.NO_STORE
-                } else {
-                    StreamCachePolicy.ALLOW
-                }
-                val enhanced = runCatching {
-                    lxEnhancerAdapter.resolveStream(
-                        enhancerInfo = enhancerInfo,
-                        scriptCode = enhancerBundle.entryCode,
-                        song = song,
-                        qualityTier = qualityTier,
-                        defaultAudioByteCachePolicy = effectiveLxBytePolicy,
-                        codeBundle = enhancerBundle,
-                    )
-                }.getOrNull()
-                if (enhanced != null) {
-                    val enhancerRules = recordsById[enhancerInfo.pluginId]?.requestHeaders.orEmpty()
-                    val combinedRules = if (enhancerRules.isNotEmpty()) {
-                        pluginSnapshot.requestHeaders + enhancerRules
+            // 1. Optional attached high-quality stream enhancer takes precedence for music tracks,
+            //    but is bypassed for podcast episodes so episode audio always resolves via the
+            //    primary plugin's `getMediaSource`.
+            if (!song.isPodcastEpisode) {
+                resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerBundle, enhancerBytePolicy) ->
+                    val effectiveLxBytePolicy = if (primaryBytePolicy == StreamCachePolicy.NO_STORE ||
+                        enhancerBytePolicy == StreamCachePolicy.NO_STORE
+                    ) {
+                        StreamCachePolicy.NO_STORE
                     } else {
-                        pluginSnapshot.requestHeaders
+                        StreamCachePolicy.ALLOW
                     }
-                    return mergeStreamRequestHeaders(enhanced, combinedRules)
+                    val enhanced = runCatching {
+                        lxEnhancerAdapter.resolveStream(
+                            enhancerInfo = enhancerInfo,
+                            scriptCode = enhancerBundle.entryCode,
+                            song = song,
+                            qualityTier = qualityTier,
+                            defaultAudioByteCachePolicy = effectiveLxBytePolicy,
+                            codeBundle = enhancerBundle,
+                        )
+                    }.getOrNull()
+                    if (enhanced != null) {
+                        val enhancerRules = recordsById[enhancerInfo.pluginId]?.requestHeaders.orEmpty()
+                        val combinedRules = if (enhancerRules.isNotEmpty()) {
+                            pluginSnapshot.requestHeaders + enhancerRules
+                        } else {
+                            pluginSnapshot.requestHeaders
+                        }
+                        return mergeStreamRequestHeaders(enhanced, combinedRules)
+                    }
                 }
             }
 
@@ -2013,15 +2070,17 @@ class DefaultPluginManager(
                 }.getOrNull()
                 if (primary != null && !primary.isEmpty) return primary
             }
-            resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerBundle, _) ->
-                return runCatching {
-                    lxEnhancerAdapter.fetchLyrics(
-                        enhancerInfo = enhancerInfo,
-                        scriptCode = enhancerBundle.entryCode,
-                        song = song,
-                        codeBundle = enhancerBundle,
-                    )
-                }.getOrNull()
+            if (!song.isPodcastEpisode) {
+                resolveAttachedEnhancer(pluginSnapshot.pluginId)?.let { (enhancerInfo, enhancerBundle, _) ->
+                    return runCatching {
+                        lxEnhancerAdapter.fetchLyrics(
+                            enhancerInfo = enhancerInfo,
+                            scriptCode = enhancerBundle.entryCode,
+                            song = song,
+                            codeBundle = enhancerBundle,
+                        )
+                    }.getOrNull()
+                }
             }
             return null
         }
@@ -2192,7 +2251,14 @@ class DefaultPluginManager(
             }
         }
 
-        override suspend fun checkCollectionSaved(type: PluginCollectionType, targetId: String): Result<Boolean> {
+        override suspend fun checkCollectionSaved(type: PluginCollectionType, targetId: String): Result<Boolean> =
+            checkCollectionSaved(type = type, targetId = targetId, targetPayloadJson = null)
+
+        override suspend fun checkCollectionSaved(
+            type: PluginCollectionType,
+            targetId: String,
+            targetPayloadJson: String?,
+        ): Result<Boolean> {
             if (!capabilities.supportsCollectionSaveMutation) return super.checkCollectionSaved(type, targetId)
             return runCatching {
                 musicFreeAdapter.checkCollectionSaved(
@@ -2201,6 +2267,7 @@ class DefaultPluginManager(
                     userVariables = vars(),
                     type = type,
                     targetId = targetId,
+                    targetPayloadJson = targetPayloadJson,
                     codeBundle = codeBundle,
                 )
             }
@@ -2210,6 +2277,18 @@ class DefaultPluginManager(
             type: PluginCollectionType,
             targetId: String,
             saved: Boolean,
+        ): Result<Boolean> = setCollectionSaved(
+            type = type,
+            targetId = targetId,
+            saved = saved,
+            targetPayloadJson = null,
+        )
+
+        override suspend fun setCollectionSaved(
+            type: PluginCollectionType,
+            targetId: String,
+            saved: Boolean,
+            targetPayloadJson: String?,
         ): Result<Boolean> {
             if (!capabilities.supportsCollectionSaveMutation) return super.setCollectionSaved(type, targetId, saved)
             return runCatching {
@@ -2220,6 +2299,133 @@ class DefaultPluginManager(
                     type = type,
                     targetId = targetId,
                     saved = saved,
+                    targetPayloadJson = targetPayloadJson,
+                    codeBundle = codeBundle,
+                )
+            }
+        }
+
+        override suspend fun getPodcastDetail(
+            podcast: Podcast,
+            page: Int,
+            sortOrder: PodcastEpisodeSortOrder,
+        ): Result<PluginPodcastDetail> {
+            if (!capabilities.supportsPodcasts) return super.getPodcastDetail(podcast, page, sortOrder)
+            return runCatching {
+                musicFreeAdapter.getPodcastInfo(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    podcast = podcast,
+                    page = page,
+                    sortOrder = sortOrder,
+                    codeBundle = codeBundle,
+                )
+            }
+        }
+
+        override suspend fun getPodcastEpisodes(
+            podcast: Podcast,
+            page: Int,
+            sortOrder: PodcastEpisodeSortOrder,
+        ): Result<PluginCatalogPage<Song>> {
+            if (!capabilities.supportsPodcasts) return super.getPodcastEpisodes(podcast, page, sortOrder)
+            return runCatching {
+                musicFreeAdapter.getPodcastEpisodes(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    podcast = podcast,
+                    page = page,
+                    sortOrder = sortOrder,
+                    codeBundle = codeBundle,
+                )
+            }
+        }
+
+        override suspend fun getUserSubscribedPodcasts(page: Int): Result<PluginCatalogPage<Podcast>> {
+            if (!capabilities.supportsUserSubscribedPodcasts) return super.getUserSubscribedPodcasts(page)
+            val scopeBefore = accountScope()
+            return runCatching {
+                musicFreeAdapter.getUserSubscribedPodcasts(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    page = page,
+                    codeBundle = codeBundle,
+                )
+            }.onSuccess { resultPage ->
+                if (page == 1 && isScopeStillActive(scopeBefore)) {
+                    snapshotCacheStore?.saveSubscribedPodcasts(pluginSnapshot.pluginId, scopeBefore, resultPage)
+                }
+            }
+        }
+
+        override suspend fun getRecommendPodcasts(page: Int): Result<PluginCatalogPage<Podcast>> {
+            if (!capabilities.supportsRecommendPodcasts) return super.getRecommendPodcasts(page)
+            return runCatching {
+                musicFreeAdapter.getRecommendPodcasts(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    page = page,
+                    codeBundle = codeBundle,
+                )
+            }
+        }
+
+        override suspend fun getLibrarySections(): Result<ImmutableList<PluginLibrarySectionSpec>> {
+            if (!capabilities.supportsCustomLibrarySections) return Result.success(librarySections)
+            return runCatching {
+                musicFreeAdapter.getLibrarySections(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    fallbackSections = librarySections,
+                    codeBundle = codeBundle,
+                )
+            }
+        }
+
+        override suspend fun getLibrarySectionItems(
+            section: PluginLibrarySectionSpec,
+            page: Int,
+        ): Result<PluginCustomSectionPage> {
+            if (!capabilities.supportsCustomLibrarySections) {
+                return super.getLibrarySectionItems(section, page)
+            }
+            return runCatching {
+                musicFreeAdapter.getLibrarySectionItems(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    section = section,
+                    page = page,
+                    codeBundle = codeBundle,
+                )
+            }
+        }
+
+        override suspend fun searchCustomTab(
+            tab: PluginCustomSearchTab,
+            query: String,
+            page: Int,
+        ): Result<PluginSearchResult> {
+            if (!capabilities.supportsSearch) return super.searchCustomTab(tab, query, page)
+            return runCatching {
+                musicFreeAdapter.searchCustomTab(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = scriptCode,
+                    userVariables = vars(),
+                    tab = tab,
+                    query = query,
+                    page = page,
                     codeBundle = codeBundle,
                 )
             }
@@ -2395,6 +2601,11 @@ private fun InstalledPlugin.toDto(
         supportsSearchSuggestions = capabilities.supportsSearchSuggestions,
         supportsPlaylistRename = capabilities.supportsPlaylistRename,
         supportsPlaylistReorder = capabilities.supportsPlaylistReorder,
+        supportsPodcasts = capabilities.supportsPodcasts,
+        supportsUserSubscribedPodcasts = capabilities.supportsUserSubscribedPodcasts,
+        supportsRecommendPodcasts = capabilities.supportsRecommendPodcasts,
+        supportsCustomLibrarySections = capabilities.supportsCustomLibrarySections,
+        supportsCustomHomeSections = capabilities.supportsCustomHomeSections,
     ),
     supportedSearchTypes = supportedSearchTypes.map { it.name },
     declaredDomains = declaredDomains.toList(),
@@ -2452,6 +2663,9 @@ private fun InstalledPlugin.toDto(
     iconFileName = iconFileName,
     packageFileCount = packageFileCount,
     contentSha256 = contentSha256,
+    librarySections = librarySections.toList(),
+    hiddenLibraryCategories = hiddenLibraryCategories.toList(),
+    customSearchTabs = customSearchTabs.toList(),
 )
 
 private fun PersistedPluginRecordDto.toDomain(
@@ -2497,6 +2711,11 @@ private fun PersistedPluginRecordDto.toDomain(
             supportsSearchSuggestions = capabilities.supportsSearchSuggestions,
             supportsPlaylistRename = capabilities.supportsPlaylistRename,
             supportsPlaylistReorder = capabilities.supportsPlaylistReorder,
+            supportsPodcasts = capabilities.supportsPodcasts,
+            supportsUserSubscribedPodcasts = capabilities.supportsUserSubscribedPodcasts,
+            supportsRecommendPodcasts = capabilities.supportsRecommendPodcasts,
+            supportsCustomLibrarySections = capabilities.supportsCustomLibrarySections,
+            supportsCustomHomeSections = capabilities.supportsCustomHomeSections,
         ),
     )
     val domainAuthSpec = PluginAuthSpec(
@@ -2590,5 +2809,8 @@ private fun PersistedPluginRecordDto.toDomain(
         packageFormat = packageFormat,
         iconFilePath = resolvedIconFilePath,
         packageFileCount = resolvedPackageFileCount,
+        librarySections = librarySections.toImmutableList(),
+        hiddenLibraryCategories = hiddenLibraryCategories.toImmutableList(),
+        customSearchTabs = customSearchTabs.toImmutableList(),
     )
 }

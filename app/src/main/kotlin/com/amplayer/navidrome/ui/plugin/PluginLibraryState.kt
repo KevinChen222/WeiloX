@@ -4,11 +4,16 @@ import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isCacheTimestampFresh
+import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.PluginCatalogPage
+import com.amplayer.navidrome.core.source.PluginCustomSectionPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginItemType
+import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.ui.HomeShelfItem
@@ -23,9 +28,114 @@ import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
 
 /**
- * Pure in-memory, session-scoped account library & personalized recommendation state for an active
- * plugin source. Cleared automatically on source switch and reloaded on `PluginManager.authRevision`
- * changes, with strictly zero writes to Room catalog tables.
+ * Paginated in-memory cache state for a single plugin-declared custom Library section
+ * (`getLibrarySectionItems(section, page)`).
+ */
+@Immutable
+data class PluginCustomLibrarySectionState(
+    val songs: ImmutableList<Song> = persistentListOf(),
+    val albums: ImmutableList<Album> = persistentListOf(),
+    val artists: ImmutableList<Artist> = persistentListOf(),
+    val playlists: ImmutableList<Playlist> = persistentListOf(),
+    val podcasts: ImmutableList<Podcast> = persistentListOf(),
+    val page: Int = 0,
+    val isEnd: Boolean = true,
+    val totalCount: Int? = null,
+    val isLoading: Boolean = false,
+    val errorMessage: String? = null,
+    val errorRemediation: PluginErrorRemediation? = null,
+) {
+    fun itemCountFor(itemType: PluginItemType): Int = when (itemType) {
+        PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> songs.size
+        PluginItemType.ALBUM -> albums.size
+        PluginItemType.ARTIST -> artists.size
+        PluginItemType.PLAYLIST -> playlists.size
+        PluginItemType.PODCAST -> podcasts.size
+    }
+
+    fun isEmptyFor(itemType: PluginItemType): Boolean = itemCountFor(itemType) == 0
+
+    fun displayCountFor(itemType: PluginItemType): Int =
+        maxOf(totalCount ?: 0, itemCountFor(itemType))
+
+    fun merge(
+        itemType: PluginItemType,
+        pageResult: PluginCustomSectionPage,
+    ): PluginCustomLibrarySectionState {
+        val nextSongs = when (itemType) {
+            PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> if (pageResult.page <= 1) {
+                pageResult.songs.distinctBy { it.id }.toImmutableList()
+            } else {
+                (songs + pageResult.songs).distinctBy { it.id }.toImmutableList()
+            }
+            else -> songs
+        }
+        val nextAlbums = if (itemType == PluginItemType.ALBUM) {
+            if (pageResult.page <= 1) {
+                pageResult.albums.distinctBy { it.id }.toImmutableList()
+            } else {
+                (albums + pageResult.albums).distinctBy { it.id }.toImmutableList()
+            }
+        } else {
+            albums
+        }
+        val nextArtists = if (itemType == PluginItemType.ARTIST) {
+            if (pageResult.page <= 1) {
+                pageResult.artists.distinctBy { it.id }.toImmutableList()
+            } else {
+                (artists + pageResult.artists).distinctBy { it.id }.toImmutableList()
+            }
+        } else {
+            artists
+        }
+        val nextPlaylists = if (itemType == PluginItemType.PLAYLIST) {
+            if (pageResult.page <= 1) {
+                pageResult.playlists.distinctBy { it.id }.toImmutableList()
+            } else {
+                (playlists + pageResult.playlists).distinctBy { it.id }.toImmutableList()
+            }
+        } else {
+            playlists
+        }
+        val nextPodcasts = if (itemType == PluginItemType.PODCAST) {
+            if (pageResult.page <= 1) {
+                pageResult.podcasts.distinctBy { it.id }.toImmutableList()
+            } else {
+                (podcasts + pageResult.podcasts).distinctBy { it.id }.toImmutableList()
+            }
+        } else {
+            podcasts
+        }
+        val prevCount = itemCountFor(itemType)
+        val newCount = when (itemType) {
+            PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> nextSongs.size
+            PluginItemType.ALBUM -> nextAlbums.size
+            PluginItemType.ARTIST -> nextArtists.size
+            PluginItemType.PLAYLIST -> nextPlaylists.size
+            PluginItemType.PODCAST -> nextPodcasts.size
+        }
+        val addedCount = newCount - prevCount
+        return copy(
+            songs = nextSongs,
+            albums = nextAlbums,
+            artists = nextArtists,
+            playlists = nextPlaylists,
+            podcasts = nextPodcasts,
+            page = pageResult.page,
+            isEnd = pageResult.isEnd ||
+                (pageResult.page > 1 && (pageResult.isEmpty || addedCount <= 0)),
+            totalCount = pageResult.totalCount ?: totalCount,
+            isLoading = false,
+            errorMessage = null,
+            errorRemediation = null,
+        )
+    }
+}
+
+/**
+ * Pure in-memory, session-scoped account library, podcasts, resume progress & flexible extension
+ * state for an active plugin source. Cleared automatically on source switch and reloaded on
+ * `PluginManager.authRevision` changes, with strictly zero writes to Room catalog tables.
  */
 @Immutable
 data class PluginLibraryState(
@@ -56,6 +166,20 @@ data class PluginLibraryState(
     val likedSongsEnd: Boolean = true,
     val isLoadingLikedSongs: Boolean = false,
     val hasLoadedLikedSongIds: Boolean = false,
+    val subscribedPodcasts: ImmutableList<Podcast> = persistentListOf(),
+    val subscribedPodcastsPage: Int = 0,
+    val subscribedPodcastsEnd: Boolean = true,
+    val isLoadingSubscribedPodcasts: Boolean = false,
+    val subscribedPodcastsSavedAtMs: Long = 0L,
+    val podcastSubscribedOverrides: ImmutableMap<String, Boolean> = persistentMapOf(),
+    val recommendPodcasts: ImmutableList<Podcast> = persistentListOf(),
+    val recommendPodcastsPage: Int = 0,
+    val recommendPodcastsEnd: Boolean = true,
+    val isLoadingRecommendPodcasts: Boolean = false,
+    val librarySections: ImmutableList<PluginLibrarySectionSpec> = persistentListOf(),
+    val hiddenLibraryCategories: ImmutableList<String> = persistentListOf(),
+    val customSections: ImmutableMap<String, PluginCustomLibrarySectionState> = persistentMapOf(),
+    val episodeResumeMap: ImmutableMap<String, EpisodeResumeProgress> = persistentMapOf(),
     val recentSongs: ImmutableList<Song> = persistentListOf(),
     val recentlyPlayedItems: ImmutableList<HomeShelfItem> = persistentListOf(),
     val hasLoadedRecent: Boolean = false,
@@ -78,6 +202,14 @@ data class PluginLibraryState(
             likedPlaylist?.let { add(it) }
         }.distinctBy { it.id }.toImmutableList()
 
+    val favoriteCustomSections: ImmutableList<PluginLibrarySectionSpec>
+        get() = librarySections.filter { it.showInFavorites }.toImmutableList()
+
+    val supportsPodcastFeature: Boolean
+        get() = capabilities.supportsPodcasts ||
+            capabilities.supportsUserSubscribedPodcasts ||
+            capabilities.supportsRecommendPodcasts
+
     fun isDailySongsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
         dailySongs != null && isCacheTimestampFresh(dailySongsSavedAtMs, nowEpochMs, ttlMs)
 
@@ -92,6 +224,9 @@ data class PluginLibraryState(
 
     fun isLikedSongsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
         likedSongsPage > 0 && isCacheTimestampFresh(likedSongsSavedAtMs, nowEpochMs, ttlMs)
+
+    fun isSubscribedPodcastsFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
+        subscribedPodcastsPage > 0 && isCacheTimestampFresh(subscribedPodcastsSavedAtMs, nowEpochMs, ttlMs)
 
     fun withRecentlyPlayedItem(
         item: HomeShelfItem,
@@ -114,6 +249,7 @@ data class PluginLibraryState(
             .toImmutableList()
         return if (merged == recentlyPlayedItems) this else copy(recentlyPlayedItems = merged)
     }
+
     val totalPlaylistCount: Int
         get() = (if (likedPlaylist != null) 1 else 0) + createdPlaylists.size + subscribedPlaylists.size
 
@@ -121,7 +257,7 @@ data class PluginLibraryState(
         get() = maxOf(likedSongs.size, likedSongIds.size, likedPlaylist?.songCount ?: 0)
 
     val totalStarredCount: Int
-        get() = effectiveLikedSongCount + savedAlbums.size + followedArtists.size
+        get() = effectiveLikedSongCount + savedAlbums.size + followedArtists.size + subscribedPodcasts.size
 
     val hasAnyAccountPlaylists: Boolean
         get() = likedPlaylist != null || createdPlaylists.isNotEmpty() || subscribedPlaylists.isNotEmpty()
@@ -140,6 +276,15 @@ data class PluginLibraryState(
 
     fun isPlaylistSubscribed(playlistId: String): Boolean =
         playlistSavedOverrides[playlistId] ?: subscribedPlaylists.any { it.id == playlistId }
+
+    fun isPodcastSubscribed(podcastId: String): Boolean =
+        podcastSubscribedOverrides[podcastId] ?: subscribedPodcasts.any { it.id == podcastId }
+
+    fun isPodcastSubscribed(podcast: Podcast): Boolean =
+        podcastSubscribedOverrides[podcast.id] ?: (podcast.subscribed || subscribedPodcasts.any { it.id == podcast.id })
+
+    fun customSectionState(sectionId: String): PluginCustomLibrarySectionState =
+        customSections[sectionId] ?: PluginCustomLibrarySectionState()
 
     fun mergePlaylistsPage(
         pageResult: PluginUserPlaylistsPage,
@@ -258,6 +403,133 @@ data class PluginLibraryState(
             likedSongsSavedAtMs = savedAtEpochMs ?: likedSongsSavedAtMs,
             authError = null,
         )
+    }
+
+    fun mergeSubscribedPodcastsPage(
+        pageResult: PluginCatalogPage<Podcast>,
+        savedAtEpochMs: Long? = null,
+    ): PluginLibraryState {
+        val incoming = pageResult.items.map { podcast ->
+            val withServer = if (podcast.serverId == null && serverId != null) {
+                podcast.copy(serverId = serverId, subscribed = true)
+            } else if (!podcast.subscribed) {
+                podcast.copy(subscribed = true)
+            } else {
+                podcast
+            }
+            withServer
+        }
+        val merged = if (pageResult.page <= 1) {
+            incoming.distinctBy { it.id }.toImmutableList()
+        } else {
+            (subscribedPodcasts + incoming).distinctBy { it.id }.toImmutableList()
+        }
+        val addedCount = merged.size - subscribedPodcasts.size
+        return copy(
+            subscribedPodcasts = merged,
+            subscribedPodcastsPage = pageResult.page,
+            subscribedPodcastsEnd = pageResult.isEnd ||
+                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
+            isLoadingSubscribedPodcasts = false,
+            subscribedPodcastsSavedAtMs = savedAtEpochMs ?: subscribedPodcastsSavedAtMs,
+            authError = null,
+        )
+    }
+
+    fun mergeRecommendPodcastsPage(
+        pageResult: PluginCatalogPage<Podcast>,
+    ): PluginLibraryState {
+        val incoming = pageResult.items.map { podcast ->
+            if (podcast.serverId == null && serverId != null) podcast.copy(serverId = serverId) else podcast
+        }
+        val merged = if (pageResult.page <= 1) {
+            incoming.distinctBy { it.id }.toImmutableList()
+        } else {
+            (recommendPodcasts + incoming).distinctBy { it.id }.toImmutableList()
+        }
+        val addedCount = merged.size - recommendPodcasts.size
+        return copy(
+            recommendPodcasts = merged,
+            recommendPodcastsPage = pageResult.page,
+            recommendPodcastsEnd = pageResult.isEnd ||
+                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
+            isLoadingRecommendPodcasts = false,
+        )
+    }
+
+    fun withPodcastSubscribedOptimistic(podcast: Podcast, subscribed: Boolean): PluginLibraryState {
+        val normalized = podcast.copy(
+            serverId = podcast.serverId ?: serverId,
+            subscribed = subscribed,
+        )
+        val nextSubscribed = if (subscribed) {
+            if (subscribedPodcasts.any { it.id == normalized.id }) {
+                subscribedPodcasts.map { if (it.id == normalized.id) normalized else it }.toImmutableList()
+            } else {
+                (listOf(normalized) + subscribedPodcasts).toImmutableList()
+            }
+        } else {
+            subscribedPodcasts.filterNot { it.id == normalized.id }.toImmutableList()
+        }
+        val nextOverrides = (podcastSubscribedOverrides + (normalized.id to subscribed)).toImmutableMap()
+        return copy(
+            subscribedPodcasts = nextSubscribed,
+            podcastSubscribedOverrides = nextOverrides,
+        )
+    }
+
+    fun withPodcastSubscribedOverride(podcastId: String, subscribed: Boolean): PluginLibraryState = copy(
+        podcastSubscribedOverrides = (podcastSubscribedOverrides + (podcastId to subscribed)).toImmutableMap(),
+    )
+
+    fun withEpisodeResumeUpdated(progress: EpisodeResumeProgress): PluginLibraryState = copy(
+        episodeResumeMap = (episodeResumeMap + (progress.episodeId to progress)).toImmutableMap(),
+    )
+
+    fun withEpisodeResumeMapMerged(persisted: Map<String, EpisodeResumeProgress>): PluginLibraryState {
+        if (persisted.isEmpty()) return this
+        val merged = LinkedHashMap<String, EpisodeResumeProgress>(persisted.size + episodeResumeMap.size)
+        merged.putAll(persisted)
+        for ((id, live) in episodeResumeMap) {
+            val prev = merged[id]
+            if (prev == null || live.updatedAtMs >= prev.updatedAtMs) {
+                merged[id] = live
+            }
+        }
+        return copy(episodeResumeMap = merged.toImmutableMap())
+    }
+
+    fun withCustomSectionLoading(sectionId: String, loading: Boolean): PluginLibraryState {
+        val current = customSections[sectionId] ?: PluginCustomLibrarySectionState()
+        val updated = current.copy(
+            isLoading = loading,
+            errorMessage = if (loading) null else current.errorMessage,
+            errorRemediation = if (loading) null else current.errorRemediation,
+        )
+        return copy(customSections = (customSections + (sectionId to updated)).toImmutableMap())
+    }
+
+    fun mergeCustomSectionPage(
+        section: PluginLibrarySectionSpec,
+        pageResult: PluginCustomSectionPage,
+    ): PluginLibraryState {
+        val current = customSections[section.id] ?: PluginCustomLibrarySectionState()
+        val updated = current.merge(section.itemType, pageResult)
+        return copy(customSections = (customSections + (section.id to updated)).toImmutableMap())
+    }
+
+    fun withCustomSectionError(
+        sectionId: String,
+        message: String,
+        remediation: PluginErrorRemediation?,
+    ): PluginLibraryState {
+        val current = customSections[sectionId] ?: PluginCustomLibrarySectionState()
+        val updated = current.copy(
+            isLoading = false,
+            errorMessage = message,
+            errorRemediation = remediation,
+        )
+        return copy(customSections = (customSections + (sectionId to updated)).toImmutableMap())
     }
 
     fun withSongLikedOptimistic(song: Song, liked: Boolean): PluginLibraryState {

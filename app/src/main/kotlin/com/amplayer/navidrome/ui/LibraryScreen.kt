@@ -28,6 +28,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.derivedStateOf
@@ -89,13 +90,18 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.source.InstalledPlugin
+import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
+import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.pluginSectionIcon
+import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -109,6 +115,7 @@ import com.amplayer.navidrome.ui.navigation.smoothScrollToTop
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import com.amplayer.navidrome.ui.plugin.PodcastGridCard
 import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
 import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
 import kotlin.math.roundToInt
@@ -128,20 +135,55 @@ import ui.feice.mochi.list.mochiListDivider
 import ui.feice.mochi.list.mochiReorderable
 import ui.feice.mochi.list.rememberMochiReorderState
 
-enum class LibrarySubPage {
-    ALL_ALBUMS,
-    ALL_SONGS,
-    ALL_ARTISTS,
-    ALL_PLAYLISTS,
-    ALL_GENRES,
-    STARRED,
-    MUSIC_FOLDERS,
-    GENRE_ALBUMS,
+@Immutable
+sealed interface LibrarySubPage {
+    val name: String
+
+    data object ALL_ALBUMS : LibrarySubPage {
+        override val name: String = "ALL_ALBUMS"
+    }
+
+    data object ALL_SONGS : LibrarySubPage {
+        override val name: String = "ALL_SONGS"
+    }
+
+    data object ALL_ARTISTS : LibrarySubPage {
+        override val name: String = "ALL_ARTISTS"
+    }
+
+    data object ALL_PLAYLISTS : LibrarySubPage {
+        override val name: String = "ALL_PLAYLISTS"
+    }
+
+    data object ALL_GENRES : LibrarySubPage {
+        override val name: String = "ALL_GENRES"
+    }
+
+    data object STARRED : LibrarySubPage {
+        override val name: String = "STARRED"
+    }
+
+    data object MUSIC_FOLDERS : LibrarySubPage {
+        override val name: String = "MUSIC_FOLDERS"
+    }
+
+    data object GENRE_ALBUMS : LibrarySubPage {
+        override val name: String = "GENRE_ALBUMS"
+    }
+
+    data object ALL_PODCASTS : LibrarySubPage {
+        override val name: String = "ALL_PODCASTS"
+    }
+
+    @Immutable
+    data class CUSTOM_SECTION(val sectionId: String) : LibrarySubPage {
+        override val name: String = "CUSTOM_SECTION:$sectionId"
+    }
 }
 
 /**
  * Hoisted scroll states for every [LibrarySubPage] so navigating into an Album, Artist, Playlist,
- * or Genre and pressing Back resumes at the exact prior scroll offset.
+ * Podcast, Custom Section, or Genre and pressing Back resumes at the exact prior scroll offset.
  */
 @Stable
 class LibrarySubPageScrollStates(
@@ -154,10 +196,15 @@ class LibrarySubPageScrollStates(
     val starredListState: LazyListState,
     val starredGridState: LazyGridState,
     val foldersListState: LazyListState,
+    val podcastsGridState: LazyGridState,
 ) {
     internal var lastAlbumSortOrder: LibraryAlbumSortOrder? = null
     internal var localReleaseYearSort: LibraryAlbumSortOrder? by mutableStateOf(null)
     internal var lastGenreName: String? = null
+    private val customSectionGridStates = LinkedHashMap<String, LazyGridState>()
+
+    fun gridStateForCustomSection(sectionId: String): LazyGridState =
+        customSectionGridStates.getOrPut(sectionId) { LazyGridState() }
 }
 
 @Composable
@@ -171,6 +218,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
     val starredListState = rememberLazyListState()
     val starredGridState = rememberLazyGridState()
     val foldersListState = rememberLazyListState()
+    val podcastsGridState = rememberLazyGridState()
     return remember(
         albumsGridState,
         genreAlbumsGridState,
@@ -181,6 +229,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
         starredListState,
         starredGridState,
         foldersListState,
+        podcastsGridState,
     ) {
         LibrarySubPageScrollStates(
             albumsGridState = albumsGridState,
@@ -192,6 +241,7 @@ fun rememberLibrarySubPageScrollStates(): LibrarySubPageScrollStates {
             starredListState = starredListState,
             starredGridState = starredGridState,
             foldersListState = foldersListState,
+            podcastsGridState = podcastsGridState,
         )
     }
 }
@@ -232,6 +282,12 @@ fun LibraryRootScreen(
     installedPlugins: ImmutableList<InstalledPlugin> = persistentListOf(),
     pluginLibrary: PluginLibraryState? = null,
     onOpenPluginAuth: (() -> Unit)? = null,
+    onOpenCustomLibrarySection: (PluginLibrarySectionSpec) -> Unit = {},
+    onOpenPodcast: (Podcast) -> Unit = {},
+    onPlayPodcastLatest: (Podcast) -> Unit = {},
+    canToggleSubscribePodcast: (Podcast) -> Boolean = { false },
+    isPodcastSubscribed: (Podcast) -> Boolean = { it.subscribed },
+    onToggleSubscribePodcast: ((Podcast) -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -316,6 +372,10 @@ fun LibraryRootScreen(
     } else {
         null
     }
+    val supportsPodcasts = scopedPluginLibrary?.let {
+        it.supportsPodcastFeature || it.subscribedPodcasts.isNotEmpty()
+    } ?: false
+    val pluginCustomSections = scopedPluginLibrary?.librarySections ?: persistentListOf()
     val displayedCategories = resolveLibraryDisplayedCategories(
         normalizedOrder = normalizedOrder,
         workingOrder = workingCategoryOrder,
@@ -324,6 +384,10 @@ fun LibraryRootScreen(
         editMode = editMode,
         showDownloads = onOpenDownloads != null,
         isPluginSource = isPluginSource,
+        supportsPodcasts = supportsPodcasts,
+        pluginCapabilities = scopedPluginLibrary?.capabilities,
+        pluginHiddenCategories = scopedPluginLibrary?.hiddenLibraryCategories.orEmpty(),
+        hasFavoriteCustomSections = scopedPluginLibrary?.favoriteCustomSections?.isNotEmpty() == true,
     )
     val currentDisplayedCategories by rememberUpdatedState(displayedCategories)
     val reorderState = rememberMochiReorderState { from, to ->
@@ -489,6 +553,7 @@ fun LibraryRootScreen(
                 }
             } else {
                 // iOS 26 inset-grouped 26dp Mochi category card with MochiReorder long-press drag-to-reorder
+                if (displayedCategories.isNotEmpty()) {
                 item(key = "library_categories_card") {
                     val listColors = weiloMochiListColors()
                     val cardContainerColor = if (colors.isDark) listColors.container else colors.bgGroupedPrimary
@@ -618,6 +683,78 @@ fun LibraryRootScreen(
                         }
                     }
                 }
+                }
+
+                if (isPluginSource && pluginCustomSections.isNotEmpty()) {
+                    item(key = "plugin_custom_library_sections_card") {
+                        val listColors = weiloMochiListColors()
+                        val cardContainerColor = if (colors.isDark) listColors.container else colors.bgGroupedPrimary
+                        val cardListColors = remember(listColors, cardContainerColor) {
+                            if (listColors.container == cardContainerColor) {
+                                listColors
+                            } else {
+                                MochiListColors(
+                                    container = cardContainerColor,
+                                    content = listColors.content,
+                                    secondary = listColors.secondary,
+                                    divider = listColors.divider,
+                                    highlight = listColors.highlight,
+                                    accent = listColors.accent,
+                                    destructive = listColors.destructive,
+                                    chevron = listColors.chevron,
+                                )
+                            }
+                        }
+                        WeiloMochiListCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 20.dp)
+                                .padding(top = 12.dp, bottom = 4.dp)
+                                .testTag("plugin_custom_sections_card"),
+                            showDividers = true,
+                            animateHeight = false,
+                            colors = cardListColors,
+                        ) {
+                            pluginCustomSections.forEachIndexed { index, section ->
+                                key("custom_sec_${section.id}") {
+                                    val rowDividerModifier = remember {
+                                        Modifier.mochiListDivider(56.dp)
+                                    }
+                                    val rowShape: Shape = remember(index, pluginCustomSections.size) {
+                                        when {
+                                            pluginCustomSections.size == 1 -> AmHardwareShapes.SettingsSectionCard
+                                            index == 0 -> RoundedCornerShape(
+                                                topStart = LibraryCategoryCardCorner,
+                                                topEnd = LibraryCategoryCardCorner,
+                                            )
+                                            index == pluginCustomSections.lastIndex -> RoundedCornerShape(
+                                                bottomStart = LibraryCategoryCardCorner,
+                                                bottomEnd = LibraryCategoryCardCorner,
+                                            )
+                                            else -> RectangleShape
+                                        }
+                                    }
+                                    val cachedCount = scopedPluginLibrary?.customSections?.get(section.id)
+                                        ?.displayCountFor(section.itemType) ?: 0
+                                    PluginCustomLibrarySectionRow(
+                                        icon = WeiloMochiIcons.pluginSectionIcon(section.safeIcon, selected = false),
+                                        chevronIcon = hoistedChevronForward,
+                                        title = section.title,
+                                        subtitle = section.subtitle,
+                                        countLabel = cachedCount.takeIf { it > 0 }?.toString().orEmpty(),
+                                        rowShape = rowShape,
+                                        testTag = "library_custom_section_${section.id}",
+                                        modifier = rowDividerModifier,
+                                        onClick = {
+                                            haptics.tick()
+                                            onOpenCustomLibrarySection(section)
+                                        },
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 if (isPluginSource && scopedPluginLibrary?.showSignInPrompt == true && onOpenPluginAuth != null) {
                     item(key = "plugin_library_signin") {
@@ -632,7 +769,100 @@ fun LibraryRootScreen(
 
                 if (isPluginSource) {
                     val pluginAlbums = scopedPluginLibrary?.savedAlbums ?: persistentListOf()
-                    val showPluginAlbumsSection = scopedPluginLibrary?.showSignInPrompt != true
+                    val albumsHiddenByPlugin = scopedPluginLibrary?.hiddenLibraryCategories
+                        ?.any { it.equals("albums", ignoreCase = true) } == true
+                    val showPluginAlbumsSection = scopedPluginLibrary?.showSignInPrompt != true &&
+                        !albumsHiddenByPlugin &&
+                        (scopedPluginLibrary?.capabilities?.supportsUserSavedAlbums == true || pluginAlbums.isNotEmpty())
+                    val pluginPodcasts = scopedPluginLibrary?.subscribedPodcasts ?: persistentListOf()
+                    val podcastsHiddenByPlugin = scopedPluginLibrary?.hiddenLibraryCategories
+                        ?.any { it.equals("podcasts", ignoreCase = true) } == true
+                    val showPluginPodcastsSection = supportsPodcasts &&
+                        !podcastsHiddenByPlugin &&
+                        scopedPluginLibrary?.showSignInPrompt != true &&
+                        pluginPodcasts.isNotEmpty()
+                    if (showPluginPodcastsSection) {
+                        item(key = "library_subscribed_podcasts_title") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(top = 22.dp, bottom = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.Bottom,
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.podcast_subscribed_title),
+                                    style = AmTheme.typography.title2,
+                                    color = colors.labelPrimary,
+                                )
+                                val seeAllInteraction = remember { MutableInteractionSource() }
+                                Text(
+                                    text = "查看全部",
+                                    style = AmTheme.typography.subhead,
+                                    color = colors.brandText,
+                                    modifier = Modifier
+                                        .clip(AmHardwareShapes.SearchField)
+                                        .weiloTrackRowPressFeedback(
+                                            shape = AmHardwareShapes.SearchField,
+                                            interactionSource = seeAllInteraction,
+                                            tint = colors.brandPrimary,
+                                        )
+                                        .clickable(
+                                            interactionSource = seeAllInteraction,
+                                            indication = null,
+                                        ) {
+                                            onOpenCategory(LibraryCategoryKey.PODCASTS)
+                                        }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp),
+                                )
+                            }
+                        }
+                        val podcastRowCount = (pluginPodcasts.take(6).size + 1) / 2
+                        items(
+                            count = podcastRowCount,
+                            key = { rowIndex -> "lib_plugin_pc_row_$rowIndex" },
+                        ) { rowIndex ->
+                            val left = pluginPodcasts.getOrNull(rowIndex * 2)
+                            val right = pluginPodcasts.getOrNull(rowIndex * 2 + 1)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 20.dp)
+                                    .padding(bottom = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            ) {
+                                if (left != null) {
+                                    PodcastGridCard(
+                                        podcast = left,
+                                        sourceKey = "library_root_podcast_${left.id}",
+                                        onOpenPodcast = onOpenPodcast,
+                                        onPlayPodcastLatest = onPlayPodcastLatest,
+                                        canToggleSubscribe = canToggleSubscribePodcast(left),
+                                        isSubscribed = isPodcastSubscribed(left),
+                                        onToggleSubscribe = onToggleSubscribePodcast,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                                if (right != null) {
+                                    PodcastGridCard(
+                                        podcast = right,
+                                        sourceKey = "library_root_podcast_${right.id}",
+                                        onOpenPodcast = onOpenPodcast,
+                                        onPlayPodcastLatest = onPlayPodcastLatest,
+                                        canToggleSubscribe = canToggleSubscribePodcast(right),
+                                        isSubscribed = isPodcastSubscribed(right),
+                                        onToggleSubscribe = onToggleSubscribePodcast,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                     if (showPluginAlbumsSection) {
                         item(key = "library_recently_added_title") {
                             Row(
@@ -962,6 +1192,7 @@ internal fun resolveLibraryCategoryCountLabel(
             LibraryCategoryKey.ALBUMS -> scoped?.savedAlbums?.size?.takeIf { it > 0 }?.toString().orEmpty()
             LibraryCategoryKey.SONGS -> scoped?.effectiveLikedSongCount?.takeIf { it > 0 }?.toString().orEmpty()
             LibraryCategoryKey.STARRED -> scoped?.totalStarredCount?.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.PODCASTS -> scoped?.subscribedPodcasts?.size?.takeIf { it > 0 }?.toString().orEmpty()
             LibraryCategoryKey.GENRES,
             LibraryCategoryKey.MUSIC_FOLDERS,
             -> ""
@@ -987,6 +1218,7 @@ internal fun resolveLibraryCategoryCountLabel(
         } else {
             (counts?.musicFolderCount ?: overview.musicFolders.size).toString()
         }
+        LibraryCategoryKey.PODCASTS -> ""
     }
 }
 
@@ -1003,8 +1235,21 @@ internal fun shouldCollectFullLibraryOverview(
     LibrarySubPage.ALL_GENRES,
     LibrarySubPage.STARRED,
     LibrarySubPage.GENRE_ALBUMS,
+    LibrarySubPage.ALL_PODCASTS,
+    is LibrarySubPage.CUSTOM_SECTION,
     -> false
 }
+
+internal fun mapPluginHiddenCategoryToken(token: String): LibraryCategoryKey? =
+    when (token.trim().lowercase()) {
+        "playlists" -> LibraryCategoryKey.PLAYLISTS
+        "favorites" -> LibraryCategoryKey.STARRED
+        "songs" -> LibraryCategoryKey.SONGS
+        "albums" -> LibraryCategoryKey.ALBUMS
+        "artists" -> LibraryCategoryKey.ARTISTS
+        "podcasts" -> LibraryCategoryKey.PODCASTS
+        else -> null
+    }
 
 internal fun resolveLibraryDisplayedCategories(
     normalizedOrder: List<LibraryCategoryKey>,
@@ -1014,6 +1259,10 @@ internal fun resolveLibraryDisplayedCategories(
     editMode: Boolean,
     showDownloads: Boolean,
     isPluginSource: Boolean = false,
+    supportsPodcasts: Boolean = false,
+    pluginCapabilities: SourceCapabilities? = null,
+    pluginHiddenCategories: List<String> = emptyList(),
+    hasFavoriteCustomSections: Boolean = false,
 ): List<LibraryCategoryKey> {
     val base = if (editMode) {
         workingOrder
@@ -1021,12 +1270,44 @@ internal fun resolveLibraryDisplayedCategories(
         (pendingCommittedOrder ?: normalizedOrder).filterNot { it in hiddenCategories }
     }
     val withoutDownloads = if (showDownloads) base else base.filterNot { it == LibraryCategoryKey.DOWNLOADS }
-    return if (isPluginSource) {
-        withoutDownloads.filterNot {
-            it == LibraryCategoryKey.GENRES || it == LibraryCategoryKey.MUSIC_FOLDERS
-        }
-    } else {
+    val podcastAvailable = supportsPodcasts || (
+        pluginCapabilities != null && (
+            pluginCapabilities.supportsPodcasts ||
+                pluginCapabilities.supportsUserSubscribedPodcasts ||
+                pluginCapabilities.supportsRecommendPodcasts
+            )
+        )
+    val withoutUnavailablePodcasts = if (podcastAvailable) {
         withoutDownloads
+    } else {
+        withoutDownloads.filterNot { it == LibraryCategoryKey.PODCASTS }
+    }
+    if (!isPluginSource) {
+        return withoutUnavailablePodcasts
+    }
+    val pluginExplicitlyHidden = pluginHiddenCategories.mapNotNull(::mapPluginHiddenCategoryToken).toSet()
+    return withoutUnavailablePodcasts.filterNot { key ->
+        if (key == LibraryCategoryKey.GENRES || key == LibraryCategoryKey.MUSIC_FOLDERS) return@filterNot true
+        if (key in pluginExplicitlyHidden) return@filterNot true
+        val caps = pluginCapabilities ?: return@filterNot false
+        when (key) {
+            LibraryCategoryKey.PLAYLISTS -> !caps.supportsUserPlaylists
+            LibraryCategoryKey.SONGS -> !caps.supportsUserLikedSongs
+            LibraryCategoryKey.ALBUMS -> !caps.supportsUserSavedAlbums
+            LibraryCategoryKey.ARTISTS -> !caps.supportsUserFollowedArtists
+            LibraryCategoryKey.PODCASTS -> !podcastAvailable
+            LibraryCategoryKey.STARRED -> !(
+                caps.supportsUserLikedSongs ||
+                    caps.supportsUserSavedAlbums ||
+                    caps.supportsUserFollowedArtists ||
+                    caps.supportsUserSubscribedPodcasts ||
+                    hasFavoriteCustomSections
+                )
+            LibraryCategoryKey.DOWNLOADS -> false
+            LibraryCategoryKey.GENRES,
+            LibraryCategoryKey.MUSIC_FOLDERS,
+            -> true
+        }
     }
 }
 
@@ -1249,6 +1530,89 @@ private fun LibraryCategoryRow(
 }
 
 @Composable
+private fun PluginCustomLibrarySectionRow(
+    icon: ImageVector,
+    chevronIcon: ImageVector,
+    title: String,
+    subtitle: String?,
+    countLabel: String,
+    rowShape: Shape,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val rowInteractionSource = remember { MutableInteractionSource() }
+    val hasSubtitle = !subtitle.isNullOrBlank()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(if (hasSubtitle) 60.dp else AmTheme.spacing.libraryCategoryRowHeight)
+            .clip(rowShape)
+            .weiloTrackRowPressFeedback(
+                shape = rowShape,
+                interactionSource = rowInteractionSource,
+            )
+            .testTag(testTag)
+            .clickable(
+                interactionSource = rowInteractionSource,
+                indication = null,
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            modifier = Modifier.size(28.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = rememberVectorPainter(icon),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(colors.brandPrimary),
+                modifier = Modifier.size(22.dp),
+            )
+        }
+        Spacer(modifier = Modifier.width(12.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                style = AmTheme.typography.title3.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Normal,
+                ),
+                color = colors.labelPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (hasSubtitle) {
+                Text(
+                    text = subtitle.orEmpty(),
+                    style = AmTheme.typography.caption1,
+                    color = colors.labelSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (countLabel.isNotEmpty() && countLabel != "0") {
+            Text(
+                text = countLabel,
+                style = AmTheme.typography.subhead.tabularNumbers,
+                color = colors.labelSecondary,
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+        Image(
+            painter = rememberVectorPainter(chevronIcon),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(colors.labelTertiary),
+            modifier = Modifier.size(16.dp),
+        )
+    }
+}
+
+@Composable
 private fun LibraryCategoryKey.vectorIcon(): ImageVector = when (this) {
     LibraryCategoryKey.DOWNLOADS -> WeiloMochiIcons.cloudDownload(selected = false)
     LibraryCategoryKey.PLAYLISTS -> AmIcons.QueueList
@@ -1258,4 +1622,5 @@ private fun LibraryCategoryKey.vectorIcon(): ImageVector = when (this) {
     LibraryCategoryKey.GENRES -> WeiloMochiIcons.musicalNotes(selected = false)
     LibraryCategoryKey.STARRED -> WeiloMochiIcons.star(selected = false)
     LibraryCategoryKey.MUSIC_FOLDERS -> WeiloMochiIcons.folder(selected = false)
+    LibraryCategoryKey.PODCASTS -> WeiloMochiIcons.podcast(selected = false)
 }

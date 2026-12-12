@@ -24,6 +24,7 @@ sealed interface BrowseRoute {
     ) : BrowseRoute
 
     data class PlaylistDetail(val serverId: ServerId, val playlistId: String) : BrowseRoute
+    data class PodcastDetail(val serverId: ServerId, val podcastId: String) : BrowseRoute
 }
 
 @Immutable
@@ -80,13 +81,16 @@ object BrowseBackStackLogic {
             this.serverId == other.serverId && this.artistId == other.artistId
         this is BrowseRoute.PlaylistDetail && other is BrowseRoute.PlaylistDetail ->
             this.serverId == other.serverId && this.playlistId == other.playlistId
+        this is BrowseRoute.PodcastDetail && other is BrowseRoute.PodcastDetail ->
+            this.serverId == other.serverId && this.podcastId == other.podcastId
         else -> this == other
     }
 
     private fun BrowseRoute.isSameDetailFamily(other: BrowseRoute): Boolean =
         (this is BrowseRoute.AlbumDetail && other is BrowseRoute.AlbumDetail) ||
             (this is BrowseRoute.ArtistDetail && other is BrowseRoute.ArtistDetail) ||
-            (this is BrowseRoute.PlaylistDetail && other is BrowseRoute.PlaylistDetail)
+            (this is BrowseRoute.PlaylistDetail && other is BrowseRoute.PlaylistDetail) ||
+            (this is BrowseRoute.PodcastDetail && other is BrowseRoute.PodcastDetail)
 
     fun push(
         backStack: MutableList<NavStackEntry>,

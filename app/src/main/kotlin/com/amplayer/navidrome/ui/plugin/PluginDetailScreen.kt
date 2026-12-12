@@ -134,6 +134,22 @@ internal fun PluginDetailScreen(
     val networkPolicySummary = remember(plugin.networkPolicy) {
         formatPluginNetworkPolicySummary(plugin.networkPolicy)
     }
+    val noneDeclaredText = stringResource(R.string.plugin_import_meta_none)
+    val capabilitiesSummary = remember(
+        plugin.capabilities,
+        plugin.kind,
+        plugin.librarySections.size,
+        plugin.customSearchTabs.size,
+        noneDeclaredText,
+    ) {
+        formatPluginCapabilitiesSummary(
+            capabilities = plugin.capabilities,
+            kind = plugin.kind,
+            librarySectionsCount = plugin.librarySections.size,
+            customSearchTabsCount = plugin.customSearchTabs.size,
+            noneLabel = noneDeclaredText,
+        )
+    }
     val packageFormatSummary = formatPluginPackageFormatSummary(
         packageFormat = plugin.packageFormat,
         packageFileCount = plugin.packageFileCount,
@@ -473,6 +489,11 @@ internal fun PluginDetailScreen(
                             modifier = Modifier.testTag("plugin_detail_min_host_row"),
                         )
                     }
+                    PluginDetailMultilineInfoRow(
+                        title = stringResource(R.string.plugin_import_meta_capabilities),
+                        subtitle = capabilitiesSummary,
+                        modifier = Modifier.testTag("plugin_detail_capabilities_row"),
+                    )
                     PluginDetailMultilineInfoRow(
                         title = stringResource(R.string.plugin_import_meta_network_policy),
                         subtitle = networkPolicySummary,

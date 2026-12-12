@@ -5,6 +5,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
@@ -24,6 +25,7 @@ interface SongActions {
     fun toggleStarArtist(artist: Artist) {}
     fun showMediaInfo(song: Song) {}
     fun goToAlbum(serverId: ServerId, albumId: String) {}
+    fun goToPodcast(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {}
     fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) {}
     fun downloadSong(song: Song) {}
 }

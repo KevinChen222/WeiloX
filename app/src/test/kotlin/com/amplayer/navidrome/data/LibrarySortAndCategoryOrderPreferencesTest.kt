@@ -96,6 +96,7 @@ class LibrarySortAndCategoryOrderPreferencesTest {
                     LibraryCategoryKey.SONGS,
                     LibraryCategoryKey.GENRES,
                     LibraryCategoryKey.MUSIC_FOLDERS,
+                    LibraryCategoryKey.PODCASTS,
                 ),
                 snapshot.orderedLibraryCategories,
             )
@@ -110,6 +111,7 @@ class LibrarySortAndCategoryOrderPreferencesTest {
                 LibraryCategoryKey.STARRED,
                 LibraryCategoryKey.GENRES,
                 LibraryCategoryKey.MUSIC_FOLDERS,
+                LibraryCategoryKey.PODCASTS,
             )
             repo.setLibraryCategoryOrder(customOrder)
         }
@@ -130,6 +132,7 @@ class LibrarySortAndCategoryOrderPreferencesTest {
                     LibraryCategoryKey.PLAYLISTS,
                     LibraryCategoryKey.STARRED,
                     LibraryCategoryKey.MUSIC_FOLDERS,
+                    LibraryCategoryKey.PODCASTS,
                 ),
                 restored.visibleLibraryCategories,
             )

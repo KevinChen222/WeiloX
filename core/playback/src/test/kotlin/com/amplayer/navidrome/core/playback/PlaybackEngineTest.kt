@@ -28,6 +28,7 @@ import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
@@ -2238,6 +2239,80 @@ class PlaybackEngineTest {
 
             assertEquals(seeksBefore, harness.player.seekHistory.size)
             assertEquals(84_000L, harness.engine.uiState.value.positionMs)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun seekBy_clampsAndWorksWhenPlayingOrPaused() = runTest {
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+        )
+        try {
+            harness.attachPlayer()
+            harness.engine.playSongs(listOf(song(serverA.id, "s1")))
+            testScheduler.runCurrent()
+
+            // Playing: seek forward by 30s from 20s -> 50s
+            harness.player.setPosition(20_000L)
+            harness.engine.seekBy(30_000L)
+            testScheduler.runCurrent()
+            assertEquals(50_000L, harness.engine.uiState.value.positionMs)
+            assertTrue(harness.engine.uiState.value.isPlaying)
+
+            // Paused: seek backward by 15s -> 35s, then past 0 -> clamped to 0
+            harness.engine.pause()
+            testScheduler.runCurrent()
+            assertFalse(harness.engine.uiState.value.isPlaying)
+
+            harness.engine.seekBy(-15_000L)
+            testScheduler.runCurrent()
+            assertEquals(35_000L, harness.engine.uiState.value.positionMs)
+            assertFalse(harness.engine.uiState.value.isPlaying)
+
+            harness.engine.seekBy(-90_000L)
+            testScheduler.runCurrent()
+            assertEquals(0L, harness.engine.uiState.value.positionMs)
+
+            // Seeking beyond duration (180_000ms) clamps cleanly to durationMs
+            harness.engine.seekBy(500_000L)
+            testScheduler.runCurrent()
+            assertEquals(180_000L, harness.engine.uiState.value.positionMs)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun playPodcastEpisodes_resumesAtInitialPositionWithPodcastSourceContext() = runTest {
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+        )
+        try {
+            harness.attachPlayer()
+            val podcast = Podcast(id = "pod_9", title = "Science Daily")
+            val episodes = listOf(song(serverA.id, "ep_1"), song(serverA.id, "ep_2"))
+
+            harness.engine.playPodcastEpisodes(
+                podcast = podcast,
+                episodes = episodes,
+                startIndex = 1,
+                initialPositionMs = 64_000L,
+            )
+            testScheduler.runCurrent()
+
+            val state = harness.engine.uiState.value
+            assertEquals("ep_2", state.currentSong?.id)
+            assertEquals(64_000L, state.positionMs)
+            assertEquals(64_000L, harness.player.lastStartPositionMs)
+            assertEquals(QueueSourceType.PODCAST, state.queueSnapshot.sourceContext?.type)
+            assertEquals("pod_9", state.queueSnapshot.sourceContext?.sourceId)
+            assertFalse(state.isShuffleEnabled)
         } finally {
             harness.close()
         }

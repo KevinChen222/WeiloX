@@ -3,6 +3,13 @@
 const data = require("./data.json");
 
 async function getLyric(musicItem) {
+  if (
+    musicItem &&
+    (musicItem.mediaType === "podcast_episode" || musicItem.__weiloxMediaType === "podcast_episode")
+  ) {
+    // Returning null for podcast episodes lets WeiloX display episodeDescription as Show Notes.
+    return null;
+  }
   return {
     // Highest-priority structured word-timed JSON lines (millisecond timestamps).
     lines: data.wordTimedLyrics,

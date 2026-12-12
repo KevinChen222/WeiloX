@@ -212,4 +212,35 @@
     <string name="album_songs_loading_more">正在加载更多曲目…</string>
     <string name="album_songs_load_more">加载更多曲目</string>
     <string name="album_songs_retry_load_more">重试加载更多曲目</string>
+
+    <!-- v2.0.36: Podcasts & Flexible Plugin Extensions -->
+    <string name="search_scope_podcasts">播客</string>
+    <string name="search_podcast_shows">播客节目</string>
+    <string name="search_podcast_episodes">单集声音</string>
+    <string name="podcast_title">播客</string>
+    <string name="podcast_play_latest">播放最新</string>
+    <string name="podcast_continue_listening">继续收听</string>
+    <string name="podcast_subscribe">订阅</string>
+    <string name="podcast_subscribed">已订阅</string>
+    <string name="podcast_unsubscribe">取消订阅</string>
+    <string name="podcast_go_to">前往播客</string>
+    <string name="podcast_sort_newest">最新优先</string>
+    <string name="podcast_sort_oldest">最早优先</string>
+    <string name="podcast_episodes_count">共 %1$d 期节目</string>
+    <string name="podcast_episodes_loading_more">正在加载更多单集…</string>
+    <string name="podcast_episodes_load_more">加载更多单集</string>
+    <string name="podcast_episodes_retry_load_more">重试加载更多单集</string>
+    <string name="podcast_episodes_all_loaded">已显示全部 %1$d 期节目</string>
+    <string name="podcast_detail_load_failed">播客加载失败</string>
+    <string name="podcast_recommend_title">推荐播客</string>
+    <string name="podcast_subscribed_title">已订阅播客</string>
+    <string name="podcast_show_notes_title">单集简介</string>
+    <string name="podcast_show_notes_empty">当前单集暂无简介内容</string>
+    <string name="plugin_custom_section_empty_title">暂无内容</string>
+    <string name="plugin_custom_section_empty_message">该栏目当前没有可显示的项目。</string>
+    <string name="plugin_custom_section_load_failed">栏目内容加载失败</string>
+    <string name="plugin_custom_section_loading_more">正在加载更多…</string>
+    <string name="plugin_custom_section_load_more">加载更多</string>
+    <string name="plugin_custom_section_items_count">共 %1$d 项</string>
+    <string name="plugin_detail_capabilities_label">支持能力</string>
 </resources>

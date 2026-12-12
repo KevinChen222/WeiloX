@@ -69,6 +69,7 @@ import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.OutputBackendKind
+import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
@@ -270,6 +271,8 @@ fun AppleMusicAppShell(
                 override fun showMediaInfo(song: Song) = libraryBrowseViewModel.showMediaInfo(song)
                 override fun goToAlbum(serverId: ServerId, albumId: String) =
                     shellNavigator.openAlbumById(serverId, albumId)
+                override fun goToPodcast(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast?) =
+                    shellNavigator.openPodcastById(serverId, podcastId, fallbackPodcast)
                 override fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) =
                     shellNavigator.openArtists(serverId, artists)
                 override fun downloadSong(song: Song) = downloadsViewModel.downloadSong(song)

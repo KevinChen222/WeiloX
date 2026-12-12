@@ -13,6 +13,25 @@ async function getMediaSource(musicItem, quality, options) {
   auth.ensureDeviceId();
   const tier = (options && (options.qualityTier || options.maxTier)) || quality || "high";
   const key = (musicItem && (musicItem.mediaKey || musicItem.id)) || "demo-track";
+  const isEpisode = Boolean(
+    musicItem && (musicItem.mediaType === "podcast_episode" || musicItem.__weiloxMediaType === "podcast_episode")
+  );
+  if (isEpisode) {
+    // Podcast episodes automatically bypass attached LX enhancers on the host and resolve directly here.
+    return {
+      url: CDN_BASE + "/podcasts/" + encodeURIComponent(String(key)) + "/audio.m4a",
+      headers: {
+        "X-Demo-Media-Type": "podcast_episode"
+      },
+      quality: "high",
+      isPreview: false,
+      audioByteCachePolicy: "allow",
+      expiresInSec: 600,
+      mimeType: "audio/mp4",
+      bitrateBps: 128000,
+      sampleRateHz: 44100
+    };
+  }
   const isHiRes = tier === "hires" || tier === "super";
   const isLossless = tier === "lossless";
   return {

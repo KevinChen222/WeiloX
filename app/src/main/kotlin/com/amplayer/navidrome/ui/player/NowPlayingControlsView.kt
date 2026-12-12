@@ -2,9 +2,11 @@ package com.amplayer.navidrome.ui.player
 
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -81,6 +83,7 @@ import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerContentRevealProvider
 import com.amplayer.navidrome.core.miniplayer.LocalMiniPlayerHeroArtworkVisibleProvider
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.kyant.capsule.ContinuousRoundedRectangle
@@ -411,6 +414,7 @@ internal fun NowPlayingControlsView(
     onTogglePlayPause: () -> Unit,
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
+    onSeekBy: (Long) -> Unit = {},
     onToggleFavoriteCurrent: () -> Unit,
     onOpenMoreMenu: (Rect, String) -> Unit,
     onArtistClick: () -> Unit,
@@ -573,6 +577,7 @@ internal fun NowPlayingControlsView(
                     onTogglePlayPause = onTogglePlayPause,
                     onSkipPrevious = onSkipPrevious,
                     onSkipNext = onSkipNext,
+                    onSeekBy = onSeekBy,
                     ambientColor = ambientColor,
                     backdropShadowLuminance = shadowColor.luminance(),
                     metrics = consoleMetrics,
@@ -765,6 +770,7 @@ internal fun NowPlayingPlaybackConsole(
     onSkipPrevious: () -> Unit,
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier,
+    onSeekBy: (Long) -> Unit = {},
     ambientColor: Color = Color(0xFF1D1E22),
     backdropShadowLuminance: Float = ambientColor.luminance(),
     metrics: NowPlayingConsoleMetrics = NowPlayingConsoleMetrics.Standard,
@@ -797,9 +803,11 @@ internal fun NowPlayingPlaybackConsole(
 
         NowPlayingTransportRow(
             isPlaying = playbackState.isPlaying,
+            isPodcastEpisode = currentSong?.isPodcastEpisode == true,
             onSkipPrevious = onSkipPrevious,
             onTogglePlayPause = onTogglePlayPause,
             onSkipNext = onSkipNext,
+            onSeekBy = onSeekBy,
             testTagPrefix = testTagPrefix,
         )
 
@@ -1206,12 +1214,16 @@ internal val NOW_PLAYING_TRANSPORT_BUTTON_SIZE: Dp = 68.dp
 internal val NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE: Dp = 42.dp
 internal val NOW_PLAYING_TRANSPORT_PLAY_PAUSE_ICON_SIZE: Dp = 48.dp
 
+internal const val PODCAST_SKIP_BACK_MS: Long = -15_000L
+internal const val PODCAST_SKIP_FORWARD_MS: Long = 30_000L
+
 /**
  * Reusable transport bar with 3-triangle ribbon skip icons and reversible play/pause morph.
- * Uses calibrated icon geometry (`42.dp` skip / `48.dp` play-pause) so the center play/pause
- * glyph stands out as the primary focal point (`~1.69×` skip height, `~0.76×` skip width) while
- * staying inscribed inside the `68.dp` circular press container across Controls, Lyrics, and Queue.
+ * For podcast episodes (`isPodcastEpisode = true`), switches the side transport buttons to
+ * Apple Podcasts-style `-15s` / `+30s` skip controls on tap while retaining long-press to skip
+ * previous/next episode.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun NowPlayingTransportRow(
     isPlaying: Boolean,
@@ -1219,6 +1231,8 @@ internal fun NowPlayingTransportRow(
     onTogglePlayPause: () -> Unit,
     onSkipNext: () -> Unit,
     modifier: Modifier = Modifier,
+    isPodcastEpisode: Boolean = false,
+    onSeekBy: (Long) -> Unit = {},
     testTagPrefix: String = "now_playing",
 ) {
     val haptics = rememberAmHaptics()
@@ -1232,24 +1246,41 @@ internal fun NowPlayingTransportRow(
         horizontalArrangement = Arrangement.SpaceEvenly,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TransportSpringContainer(
-            contentDescription = "上一曲",
-            testTag = "${testTagPrefix}_prev",
-            onClick = {
-                haptics.tick()
-                prevClicks += 1
-                onSkipPrevious()
-            },
-        ) {
-            AmSkipRibbonIcon(
+        if (isPodcastEpisode) {
+            PodcastSkipTransportButton(
+                seconds = 15,
                 forward = false,
-                triggerCount = prevClicks,
-                size = NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE,
-                tint = Color.White,
-                contentDescription = null,
-                triangleIcon = NowPlayingIcons.SkipTriangle,
-                spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
+                contentDescription = "快退 15 秒，长按上一集",
+                testTag = "${testTagPrefix}_skip_back_15",
+                onClick = {
+                    haptics.tick()
+                    onSeekBy(PODCAST_SKIP_BACK_MS)
+                },
+                onLongClick = {
+                    haptics.tick()
+                    onSkipPrevious()
+                },
             )
+        } else {
+            TransportSpringContainer(
+                contentDescription = "上一曲",
+                testTag = "${testTagPrefix}_prev",
+                onClick = {
+                    haptics.tick()
+                    prevClicks += 1
+                    onSkipPrevious()
+                },
+            ) {
+                AmSkipRibbonIcon(
+                    forward = false,
+                    triggerCount = prevClicks,
+                    size = NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE,
+                    tint = Color.White,
+                    contentDescription = null,
+                    triangleIcon = NowPlayingIcons.SkipTriangle,
+                    spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
+                )
+            }
         }
 
         TransportSpringContainer(
@@ -1270,23 +1301,97 @@ internal fun NowPlayingTransportRow(
             )
         }
 
-        TransportSpringContainer(
-            contentDescription = "下一曲",
-            testTag = "${testTagPrefix}_next",
-            onClick = {
-                haptics.tick()
-                nextClicks += 1
-                onSkipNext()
-            },
-        ) {
-            AmSkipRibbonIcon(
+        if (isPodcastEpisode) {
+            PodcastSkipTransportButton(
+                seconds = 30,
                 forward = true,
-                triggerCount = nextClicks,
-                size = NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE,
-                tint = Color.White,
+                contentDescription = "快进 30 秒，长按下一集",
+                testTag = "${testTagPrefix}_skip_forward_30",
+                onClick = {
+                    haptics.tick()
+                    onSeekBy(PODCAST_SKIP_FORWARD_MS)
+                },
+                onLongClick = {
+                    haptics.tick()
+                    onSkipNext()
+                },
+            )
+        } else {
+            TransportSpringContainer(
+                contentDescription = "下一曲",
+                testTag = "${testTagPrefix}_next",
+                onClick = {
+                    haptics.tick()
+                    nextClicks += 1
+                    onSkipNext()
+                },
+            ) {
+                AmSkipRibbonIcon(
+                    forward = true,
+                    triggerCount = nextClicks,
+                    size = NOW_PLAYING_TRANSPORT_SKIP_ICON_SIZE,
+                    tint = Color.White,
+                    contentDescription = null,
+                    triangleIcon = NowPlayingIcons.SkipTriangle,
+                    spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PodcastSkipTransportButton(
+    seconds: Int,
+    forward: Boolean,
+    contentDescription: String,
+    testTag: String,
+    onClick: () -> Unit,
+    onLongClick: () -> Unit,
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .size(NOW_PLAYING_TRANSPORT_BUTTON_SIZE)
+            .testTag(testTag)
+            .semantics {
+                this.role = Role.Button
+                this.contentDescription = contentDescription
+            }
+            .clip(CircleShape)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick,
+                onLongClick = onLongClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier.size(38.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Image(
+                painter = rememberVectorPainter(
+                    if (forward) {
+                        NowPlayingIcons.SkipForwardCircularArrow
+                    } else {
+                        NowPlayingIcons.SkipBackCircularArrow
+                    },
+                ),
                 contentDescription = null,
-                triangleIcon = NowPlayingIcons.SkipTriangle,
-                spacingFraction = NowPlayingIcons.SKIP_RIBBON_SPACING_FRACTION,
+                colorFilter = ColorFilter.tint(Color.White),
+                modifier = Modifier.size(36.dp),
+            )
+            Text(
+                text = seconds.toString(),
+                style = AmTheme.typography.badgeMicro.tabularNumbers.copy(
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.Bold,
+                ),
+                color = Color.White,
+                modifier = Modifier.offset(y = 2.dp),
             )
         }
     }

@@ -4,6 +4,8 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.PlaylistWithSongs
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
@@ -58,6 +60,12 @@ interface MusicSource {
     val capabilities: SourceCapabilities
     val supportedSearchTypes: ImmutableSet<PluginSearchType>
         get() = persistentSetOf()
+    val librarySections: ImmutableList<PluginLibrarySectionSpec>
+        get() = persistentListOf()
+    val hiddenLibraryCategories: ImmutableList<String>
+        get() = persistentListOf()
+    val customSearchTabs: ImmutableList<PluginCustomSearchTab>
+        get() = persistentListOf()
 
     suspend fun loadHomeFeed(): Result<PluginHomeShelfFeed> =
         Result.success(PluginHomeShelfFeed())
@@ -220,12 +228,84 @@ interface MusicSource {
     suspend fun checkCollectionSaved(type: PluginCollectionType, targetId: String): Result<Boolean> =
         Result.failure(UnsupportedOperationException("Collection saved check unsupported by ${serverId.value}"))
 
+    suspend fun checkCollectionSaved(
+        type: PluginCollectionType,
+        targetId: String,
+        targetPayloadJson: String?,
+    ): Result<Boolean> = checkCollectionSaved(type = type, targetId = targetId)
+
     suspend fun setCollectionSaved(
         type: PluginCollectionType,
         targetId: String,
         saved: Boolean,
     ): Result<Boolean> =
         Result.failure(UnsupportedOperationException("Collection save mutation unsupported by ${serverId.value}"))
+
+    suspend fun setCollectionSaved(
+        type: PluginCollectionType,
+        targetId: String,
+        saved: Boolean,
+        targetPayloadJson: String?,
+    ): Result<Boolean> = setCollectionSaved(type = type, targetId = targetId, saved = saved)
+
+    // --- Podcasts ---
+
+    suspend fun getPodcastDetail(
+        podcast: Podcast,
+        page: Int = 1,
+        sortOrder: PodcastEpisodeSortOrder = PodcastEpisodeSortOrder.NEWEST_FIRST,
+    ): Result<PluginPodcastDetail> =
+        Result.failure(UnsupportedOperationException("Podcast detail unsupported by ${serverId.value}"))
+
+    suspend fun getPodcastEpisodes(
+        podcast: Podcast,
+        page: Int = 1,
+        sortOrder: PodcastEpisodeSortOrder = PodcastEpisodeSortOrder.NEWEST_FIRST,
+    ): Result<PluginPageResult<Song>> =
+        Result.failure(UnsupportedOperationException("Podcast episodes unsupported by ${serverId.value}"))
+
+    suspend fun getUserSubscribedPodcasts(
+        page: Int = 1,
+    ): Result<PluginPageResult<Podcast>> =
+        Result.failure(UnsupportedOperationException("User subscribed podcasts unsupported by ${serverId.value}"))
+
+    suspend fun getRecommendPodcasts(
+        page: Int = 1,
+    ): Result<PluginPageResult<Podcast>> =
+        Result.failure(UnsupportedOperationException("Recommended podcasts unsupported by ${serverId.value}"))
+
+    suspend fun checkPodcastSubscribed(podcast: Podcast): Result<Boolean> =
+        checkCollectionSaved(
+            type = PluginCollectionType.PODCAST,
+            targetId = podcast.id,
+            targetPayloadJson = podcast.sourcePayloadJson,
+        )
+
+    suspend fun setPodcastSubscribed(podcast: Podcast, subscribed: Boolean): Result<Boolean> =
+        setCollectionSaved(
+            type = PluginCollectionType.PODCAST,
+            targetId = podcast.id,
+            saved = subscribed,
+            targetPayloadJson = podcast.sourcePayloadJson,
+        )
+
+    // --- Flexible Declarative Library Sections & Custom Search Tabs ---
+
+    suspend fun getLibrarySections(): Result<ImmutableList<PluginLibrarySectionSpec>> =
+        Result.success(librarySections)
+
+    suspend fun getLibrarySectionItems(
+        section: PluginLibrarySectionSpec,
+        page: Int = 1,
+    ): Result<PluginCustomSectionPage> =
+        Result.failure(UnsupportedOperationException("Custom library section '${section.id}' unsupported by ${serverId.value}"))
+
+    suspend fun searchCustomTab(
+        tab: PluginCustomSearchTab,
+        query: String,
+        page: Int = 1,
+    ): Result<PluginSearchResult> =
+        Result.failure(UnsupportedOperationException("Custom search tab '${tab.id}' unsupported by ${serverId.value}"))
 
     suspend fun createPlaylist(request: PluginPlaylistCreateRequest): Result<Playlist> =
         Result.failure(UnsupportedOperationException("Playlist creation unsupported by ${serverId.value}"))
@@ -429,6 +509,18 @@ interface SourceRegistry : PluginSessionIsolator {
         getSource(serverId)?.checkCollectionSaved(type = type, targetId = targetId)
             ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
 
+    suspend fun checkCollectionSaved(
+        serverId: ServerId,
+        type: PluginCollectionType,
+        targetId: String,
+        targetPayloadJson: String?,
+    ): Result<Boolean> =
+        getSource(serverId)?.checkCollectionSaved(
+            type = type,
+            targetId = targetId,
+            targetPayloadJson = targetPayloadJson,
+        ) ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
     suspend fun setCollectionSaved(
         serverId: ServerId,
         type: PluginCollectionType,
@@ -436,6 +528,90 @@ interface SourceRegistry : PluginSessionIsolator {
         saved: Boolean,
     ): Result<Boolean> =
         getSource(serverId)?.setCollectionSaved(type = type, targetId = targetId, saved = saved)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun setCollectionSaved(
+        serverId: ServerId,
+        type: PluginCollectionType,
+        targetId: String,
+        saved: Boolean,
+        targetPayloadJson: String?,
+    ): Result<Boolean> =
+        getSource(serverId)?.setCollectionSaved(
+            type = type,
+            targetId = targetId,
+            saved = saved,
+            targetPayloadJson = targetPayloadJson,
+        ) ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getPodcastDetail(
+        serverId: ServerId,
+        podcast: Podcast,
+        page: Int = 1,
+        sortOrder: PodcastEpisodeSortOrder = PodcastEpisodeSortOrder.NEWEST_FIRST,
+    ): Result<PluginPodcastDetail> =
+        getSource(serverId)?.getPodcastDetail(podcast = podcast, page = page, sortOrder = sortOrder)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getPodcastEpisodes(
+        serverId: ServerId,
+        podcast: Podcast,
+        page: Int = 1,
+        sortOrder: PodcastEpisodeSortOrder = PodcastEpisodeSortOrder.NEWEST_FIRST,
+    ): Result<PluginPageResult<Song>> =
+        getSource(serverId)?.getPodcastEpisodes(podcast = podcast, page = page, sortOrder = sortOrder)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getUserSubscribedPodcasts(
+        serverId: ServerId,
+        page: Int = 1,
+    ): Result<PluginPageResult<Podcast>> =
+        getSource(serverId)?.getUserSubscribedPodcasts(page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getRecommendPodcasts(
+        serverId: ServerId,
+        page: Int = 1,
+    ): Result<PluginPageResult<Podcast>> =
+        getSource(serverId)?.getRecommendPodcasts(page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun checkPodcastSubscribed(
+        serverId: ServerId,
+        podcast: Podcast,
+    ): Result<Boolean> =
+        getSource(serverId)?.checkPodcastSubscribed(podcast = podcast)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun setPodcastSubscribed(
+        serverId: ServerId,
+        podcast: Podcast,
+        subscribed: Boolean,
+    ): Result<Boolean> =
+        getSource(serverId)?.setPodcastSubscribed(podcast = podcast, subscribed = subscribed)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getLibrarySections(
+        serverId: ServerId,
+    ): Result<ImmutableList<PluginLibrarySectionSpec>> =
+        getSource(serverId)?.getLibrarySections()
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getLibrarySectionItems(
+        serverId: ServerId,
+        section: PluginLibrarySectionSpec,
+        page: Int = 1,
+    ): Result<PluginCustomSectionPage> =
+        getSource(serverId)?.getLibrarySectionItems(section = section, page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun searchCustomTab(
+        serverId: ServerId,
+        tab: PluginCustomSearchTab,
+        query: String,
+        page: Int = 1,
+    ): Result<PluginSearchResult> =
+        getSource(serverId)?.searchCustomTab(tab = tab, query = query, page = page)
             ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
 
     suspend fun createPlaylist(

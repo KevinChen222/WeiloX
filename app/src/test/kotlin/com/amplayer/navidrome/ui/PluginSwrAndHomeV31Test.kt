@@ -172,6 +172,9 @@ class PluginSwrAndHomeV31Test {
                 val overlay = when (item) {
                     is HomeShelfItem.Album -> item.toHeroEditorialOverlay()
                     is HomeShelfItem.Playlist -> item.toHeroEditorialOverlay()
+                    is HomeShelfItem.Podcast -> item.toHeroEditorialOverlay()
+                    is HomeShelfItem.SongItem -> item.toHeroEditorialOverlay()
+                    is HomeShelfItem.ArtistItem -> item.toHeroEditorialOverlay()
                 }
                 isDailyRecommendationHeroLabel(overlay.genreLabel)
             },

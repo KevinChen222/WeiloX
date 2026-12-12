@@ -2,9 +2,13 @@ package com.amplayer.navidrome.ui
 
 import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.Album as DomainAlbum
+import com.amplayer.navidrome.core.model.Artist as DomainArtist
 import com.amplayer.navidrome.core.model.Playlist as DomainPlaylist
+import com.amplayer.navidrome.core.model.Podcast as DomainPodcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song as DomainSong
+import com.amplayer.navidrome.core.model.isPodcastEpisode
+import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -104,9 +108,75 @@ sealed interface HomeShelfItem {
         )
     }
 
+    @Immutable
+    data class Podcast(
+        val podcast: DomainPodcast,
+        override val serverId: ServerId = podcast.serverId ?: ServerId("plugin:unknown"),
+        override val eyebrow: String = DEFAULT_PODCAST_EYEBROW,
+        val subtitleOverride: String? = null,
+    ) : HomeShelfItem {
+        override val stableKey: String get() = "podcast:${podcast.id}"
+        override val id: String get() = podcast.id
+        override val title: String get() = podcast.title
+        override val subtitle: String
+            get() = subtitleOverride?.takeIf { it.isNotBlank() }
+                ?: formatPodcastCompactMeta(podcast)
+
+        fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
+            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            title = podcast.title,
+            subtitle = subtitle,
+        )
+    }
+
+    @Immutable
+    data class SongItem(
+        val song: DomainSong,
+        override val eyebrow: String = DEFAULT_SONG_EYEBROW,
+        val subtitleOverride: String? = null,
+    ) : HomeShelfItem {
+        override val stableKey: String get() = "song:${song.id}"
+        override val id: String get() = song.id
+        override val serverId: ServerId get() = song.serverId
+        override val title: String get() = song.title
+        override val subtitle: String
+            get() = subtitleOverride?.takeIf { it.isNotBlank() }
+                ?: song.displayArtist.ifBlank { "曲目" }
+
+        fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
+            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            title = song.title,
+            subtitle = subtitle,
+        )
+    }
+
+    @Immutable
+    data class ArtistItem(
+        val artist: DomainArtist,
+        override val eyebrow: String = DEFAULT_ARTIST_EYEBROW,
+        val subtitleOverride: String? = null,
+    ) : HomeShelfItem {
+        override val stableKey: String get() = "artist:${artist.id}"
+        override val id: String get() = artist.id
+        override val serverId: ServerId get() = artist.serverId
+        override val title: String get() = artist.name
+        override val subtitle: String
+            get() = subtitleOverride?.takeIf { it.isNotBlank() }
+                ?: if (artist.albumCount > 0) "${artist.albumCount} 张专辑" else "艺人"
+
+        fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
+            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            title = artist.name,
+            subtitle = subtitle,
+        )
+    }
+
     companion object {
         const val DEFAULT_ALBUM_EYEBROW: String = "FEATURED"
         const val DEFAULT_PLAYLIST_EYEBROW: String = "PLAYLIST"
+        const val DEFAULT_PODCAST_EYEBROW: String = "PODCAST"
+        const val DEFAULT_SONG_EYEBROW: String = "TRACK"
+        const val DEFAULT_ARTIST_EYEBROW: String = "ARTIST"
 
         fun formatPlaylistShelfSubtitle(playlist: DomainPlaylist): String {
             val owner = playlist.owner?.trim().orEmpty()
@@ -131,6 +201,7 @@ data class HomeSectionSpec(
     val title: String,
     val items: ImmutableList<HomeShelfItem> = persistentListOf(),
     val testTagPrefix: String = "${id}_",
+    val subtitle: String? = null,
 ) {
     val isEmpty: Boolean get() = items.isEmpty()
 }
@@ -172,6 +243,7 @@ internal fun synthesizeRecentAlbumsFromSongs(
     val result = ArrayList<HomeShelfItem.Album>(minOf(songs.size, limit))
     for (song in songs) {
         if (result.size >= limit) break
+        if (song.isPodcastEpisode) continue
         val albumId = song.albumId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
         val coverArtId = song.coverArtId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
         val albumTitle = song.albumTitle?.trim()?.takeIf { it.isNotEmpty() } ?: continue
@@ -250,6 +322,9 @@ private fun HomeShelfItem.withSanitizedHeroEyebrow(): HomeShelfItem {
     return when (this) {
         is HomeShelfItem.Album -> copy(eyebrow = sanitized)
         is HomeShelfItem.Playlist -> copy(eyebrow = sanitized)
+        is HomeShelfItem.Podcast -> copy(eyebrow = sanitized)
+        is HomeShelfItem.SongItem -> copy(eyebrow = sanitized)
+        is HomeShelfItem.ArtistItem -> copy(eyebrow = sanitized)
     }
 }
 

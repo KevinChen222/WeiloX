@@ -54,6 +54,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import java.util.Locale
@@ -76,7 +77,7 @@ private const val SLEEP_TIMER_MAX_MINUTES = 120
 private val SleepTimerMinuteItems = (SLEEP_TIMER_MIN_MINUTES..SLEEP_TIMER_MAX_MINUTES)
     .map { it.toString() }
     .toImmutableList()
-private val SpeedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
+internal val SpeedPresets = listOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f)
 private val CrossfadePresetsSec = listOf(1, 3, 5, 8, 12)
 private const val DEFAULT_ENABLED_CROSSFADE_SEC = 3
 private val AppleEqPresets = listOf(
@@ -537,13 +538,19 @@ internal fun PlayerExtrasSheet(
                             }
                         }
                         WeiloMochiSlider(
-                            value = playbackSpeed.coerceIn(0.5f, 2.0f),
+                            value = playbackSpeed.coerceIn(
+                                PlaybackSpeedConfig.MIN_SPEED,
+                                PlaybackSpeedConfig.MAX_SPEED,
+                            ),
                             onValueChange = { raw ->
-                                val snapped = (raw * 20f).roundToInt() / 20f
+                                val snapped = ((raw * 20f).roundToInt() / 20f).coerceIn(
+                                    PlaybackSpeedConfig.MIN_SPEED,
+                                    PlaybackSpeedConfig.MAX_SPEED,
+                                )
                                 onSetPlaybackSpeed(snapped)
                             },
-                            valueRange = 0.5f..2.0f,
-                            detents = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f),
+                            valueRange = PlaybackSpeedConfig.MIN_SPEED..PlaybackSpeedConfig.MAX_SPEED,
+                            detents = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f),
                             onDarkGlass = true,
                         )
                     }

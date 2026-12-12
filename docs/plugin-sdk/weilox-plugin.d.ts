@@ -1,9 +1,10 @@
 /**
- * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.35)
+ * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.36)
  *
- * Clean-room type definitions matching WeiloX `:core:source` and `:core:plugin-runtime` v2.0.35
+ * Clean-room type definitions matching WeiloX `:core:model`, `:core:source`, and `:core:plugin-runtime` v2.0.36
  * (`isolatedProcess` QuickJS ES2020+ sandbox, supporting both multi-file `.zip`/`.wlxplugin`
- * modular plugin packages with `plugin.json` + relative `require('./...')` and classic single-file `.js` scripts).
+ * modular plugin packages with `plugin.json` + relative `require('./...')` and classic single-file `.js` scripts,
+ * including First-Class Podcasts and Declarative Library/Search/Home Extensions).
  *
  * Zero-build IDE autocomplete in plain JavaScript plugins:
  * ```js
@@ -27,7 +28,38 @@
 // 1. Common Types, Policies, Security & Error Codes
 // ============================================================================
 
-export type PluginSearchType = "music" | "album" | "artist" | "sheet";
+export type PluginSearchType = "music" | "album" | "artist" | "sheet" | "podcast" | "podcast_episode";
+
+export type PluginItemType = "song" | "album" | "artist" | "playlist" | "podcast" | "podcast_episode";
+
+export type PluginIconToken =
+  | "cloud"
+  | "radio"
+  | "mic"
+  | "headset"
+  | "disc"
+  | "music"
+  | "folder"
+  | "sparkles"
+  | "clock"
+  | "heart"
+  | "list"
+  | "star"
+  | "bookmark"
+  | "flame"
+  | "globe"
+  | "layers"
+  | "download";
+
+export type PluginHiddenLibraryCategory =
+  | "playlists"
+  | "favorites"
+  | "songs"
+  | "albums"
+  | "artists"
+  | "podcasts";
+
+export type PodcastEpisodeSortOrder = "newest" | "oldest";
 
 export type MusicFreeQuality = "low" | "standard" | "high" | "super";
 
@@ -43,7 +75,7 @@ export type PluginRequestHeaderKind = "image" | "audio";
 
 export type PluginVariableType = "text" | "password" | "boolean" | "select";
 
-export type PluginCollectionType = "sheet" | "album" | "artist";
+export type PluginCollectionType = "sheet" | "album" | "artist" | "podcast";
 
 export type PluginQrStatus = "WAITING" | "SCANNED" | "EXPIRED" | "AUTHORIZED" | "ERROR";
 
@@ -305,6 +337,200 @@ export interface SheetItem {
   [extra: string]: unknown;
 }
 
+/**
+ * First-class Podcast / Audio Show entity (v2.0.36+).
+ * All plugin-private fields are preserved in `sourcePayloadJson` (<= 64 KiB) and restored verbatim
+ * when WeiloX invokes `getPodcastInfo`, `getPodcastEpisodes`, `checkCollectionSaved("podcast", ...)`,
+ * or `setCollectionSaved("podcast", ...)`.
+ */
+export interface PodcastItem {
+  id: string;
+  title: string;
+  name?: string;
+  /** Host / creator display name (aliases: `author`, `artist`, `dj`). */
+  host?: string;
+  author?: string;
+  artist?: string;
+  hostId?: string;
+  dj?: string | { id?: string; userId?: string; name?: string; nickname?: string };
+  description?: string;
+  desc?: string;
+  summary?: string;
+  category?: string;
+  /** Cover URL supporting `{size}` / `%7Bsize%7D` templates (aliases: `coverImg`, `picUrl`, `coverUrl`). */
+  artwork?: string;
+  coverImg?: string;
+  picUrl?: string;
+  coverUrl?: string;
+  episodeCount?: number;
+  programCount?: number;
+  worksNum?: number;
+  subscriberCount?: number;
+  subCount?: number;
+  playCount?: number;
+  /** Latest episode publish timestamp in epoch milliseconds. */
+  latestEpisodeTimeMs?: number;
+  lastUpdateTime?: number;
+  lastProgramCreateTime?: number;
+  subscribed?: boolean;
+  subed?: boolean;
+  [extra: string]: unknown;
+}
+
+/**
+ * First-class Podcast Episode entity (v2.0.36+).
+ *
+ * - Host automatically namespaces `id` with `"ep_"` when missing to prevent collisions with music track IDs,
+ *   and stamps `mediaType: "podcast_episode"` + `__weiloxMediaType: "podcast_episode"` into `sourcePayloadJson`.
+ * - Podcast episodes automatically bypass attached LX stream/lyrics enhancers, disable crossfade, skip scrobble
+ *   & music recommendation signals, unlock playback speed up to 3.0x with -15s/+30s skip controls, persist
+ *   per-episode resume progress, and fall back to Show Notes (`episodeDescription`) when no lyrics exist.
+ */
+export interface PodcastEpisodeItem extends MusicItem {
+  /** Recommended prefixed with `"ep_"` (host auto-prefixes `"ep_"` if omitted). */
+  id: string;
+  title: string;
+  /** Explicit media type marker (`"podcast_episode"`). */
+  mediaType?: "podcast_episode";
+  /** Canonical unprefixed episode ID (defaults to `id` with `"ep_"` stripped). */
+  episodeId?: string;
+  /** Parent podcast ID (aliases: `radioId`, `albumId`; inherited in `getPodcastInfo`/`getPodcastEpisodes`). */
+  podcastId?: string;
+  radioId?: string;
+  /** Parent podcast title (aliases: `podcastName`, `album`; inherited in `getPodcastInfo`/`getPodcastEpisodes`). */
+  podcastTitle?: string;
+  podcastName?: string;
+  /** Episode host display name (aliases: `artist`, `author`, `dj`; inherited from parent podcast). */
+  host?: string;
+  hostId?: string;
+  coverUrl?: string;
+  /**
+   * Episode duration in **integer seconds** (recommended, e.g. `1845` for 30m 45s).
+   * Values `<= 86400` are treated as seconds; values `> 86400` are treated as milliseconds.
+   */
+  duration?: number;
+  /** Explicit duration in milliseconds (takes precedence over `duration`). */
+  durationMs?: number;
+  /** Full Show Notes / episode summary displayed when no lyrics are returned. */
+  episodeDescription?: string;
+  description?: string;
+  desc?: string;
+  /** Publish timestamp in epoch milliseconds (aliases: `publishedAt`, `scheduledPublishTime`, `createTime`). */
+  publishedAtEpochMs?: number;
+  publishedAt?: number;
+  /** 1-based episode number (alias: `serialNum`, valid range `1..999_999_999`). */
+  episodeNumber?: number;
+  serialNum?: number;
+  playCount?: number;
+  listenerCount?: number;
+}
+
+export interface PodcastInfoOptions {
+  sortOrder?: PodcastEpisodeSortOrder;
+}
+
+export interface PodcastInfoResult {
+  isEnd?: boolean;
+  podcastItem?: Partial<PodcastItem>;
+  podcast?: Partial<PodcastItem>;
+  data?: PodcastEpisodeItem[];
+  episodes?: PodcastEpisodeItem[];
+  musicList?: PodcastEpisodeItem[];
+  totalCount?: number;
+  totalEpisodeCount?: number;
+  total?: number;
+  episodeCount?: number;
+  programCount?: number;
+}
+
+/**
+ * Declarative custom Library section spec (v2.0.36+, max 12 per plugin).
+ * Static declarations in `plugin.json` / `module.exports.librarySections` automatically translate
+ * `title` and `subtitle` via `locales/*.json` / `i18n`.
+ */
+export interface PluginLibrarySectionSpec {
+  /** Unique non-blank section ID passed to `getLibrarySectionItems(sectionId, page)`. */
+  id: string;
+  /** Display title or i18n key. */
+  title: string;
+  /** Optional subtitle or i18n key. */
+  subtitle?: string;
+  /** Curated Mochi icon token (defaults to `"folder"`). */
+  icon?: PluginIconToken;
+  /** Canonical schema of items returned by `getLibrarySectionItems` (defaults to `"song"`). */
+  itemType?: PluginItemType;
+  /** When true, prompts guest users to sign in before loading items. */
+  requiresAuth?: boolean;
+  /** When true, also appears as a tab inside Library → Favorites. */
+  showInFavorites?: boolean;
+  /** When true and `itemType` is `"song"` or `"podcast_episode"`, enables Play All / Shuffle header controls. */
+  supportsPlayAll?: boolean;
+}
+
+/**
+ * Declarative custom Search tab spec (v2.0.36+, max 6 per plugin).
+ * `id` must not collide with built-in search types or their aliases, and is passed as `type` to `search(query, page, type)`.
+ */
+export interface PluginCustomSearchTab {
+  id: string;
+  /** Display tab label or i18n key. */
+  title: string;
+  /** Canonical schema used to parse and render results returned by `search(query, page, id)` (defaults to `"song"`). */
+  itemType?: PluginItemType;
+}
+
+export interface PluginLibrarySectionItemsResult<
+  T = MusicItem | AlbumItem | ArtistItem | SheetItem | PodcastItem | PodcastEpisodeItem
+> {
+  isEnd?: boolean;
+  totalCount?: number;
+  total?: number;
+  data?: T[];
+  items?: T[];
+  musicList?: T[];
+}
+
+export type PluginHomeShelfItemInput = (
+  | MusicItem
+  | AlbumItem
+  | ArtistItem
+  | SheetItem
+  | PodcastItem
+  | PodcastEpisodeItem
+) & {
+  /** Optional per-item type override (defaults to section `itemType`, or `"playlist"` for `heroItems`). */
+  itemType?: PluginItemType;
+  type?: PluginItemType;
+  eyebrow?: string;
+  subtitleOverride?: string;
+};
+
+/**
+ * Declarative Home shelf section returned by `getHomeSections()` (v2.0.36+).
+ */
+export interface PluginHomeSectionSpec {
+  /** Stable section ID (if matching an existing default section ID when `replaceDefault: false`, replaces it in place). */
+  id?: string;
+  title: string;
+  subtitle?: string;
+  /** Default item schema for items inside `items` / `data` (defaults to `"playlist"`). */
+  itemType?: PluginItemType;
+  items?: PluginHomeShelfItemInput[];
+  data?: PluginHomeShelfItemInput[];
+}
+
+/**
+ * Declarative Home composition returned by `getHomeSections()` (v2.0.36+).
+ */
+export interface PluginHomeSectionsResult {
+  /** When `true`, replaces default Home shelves (still keeps `dailyRecommendPlaylists` / fallback hero items if `heroItems` is omitted). */
+  replaceDefault?: boolean;
+  /** Optional hero carousel cards (clamped to max 6). */
+  heroItems?: PluginHomeShelfItemInput[];
+  sections?: PluginHomeSectionSpec[];
+  data?: PluginHomeSectionSpec[];
+}
+
 export interface PaginatedResult<T> {
   isEnd?: boolean;
   data: T[];
@@ -524,6 +750,14 @@ export interface WeiloXPluginManifest {
   userVariables?: PluginUserVariableSpec[];
   webAuth?: PluginWebAuthSpec;
   qrAuth?: Pick<PluginQrAuthSpec, "pollIntervalMs" | "hint">;
+  /** Declarative custom Library sections (max 12, v2.0.36+). */
+  librarySections?: PluginLibrarySectionSpec[];
+  /** Built-in Library categories to hide when this plugin is active (v2.0.36+). */
+  hiddenLibraryCategories?: PluginHiddenLibraryCategory[];
+  /** Declarative custom Search tabs (max 6, v2.0.36+). */
+  customSearchTypes?: PluginCustomSearchTab[];
+  /** Alias for `customSearchTypes`. */
+  customSearchTabs?: PluginCustomSearchTab[];
 }
 
 export interface WeiloXPlugin {
@@ -536,7 +770,7 @@ export interface WeiloXPlugin {
   hint?: string;
   /** Remote script HTTPS URL for one-tap and 24h throttled update checks. */
   srcUrl?: string;
-  /** Minimum compatible WeiloX host version (SemVer, e.g. `"2.0.32"`). */
+  /** Minimum compatible WeiloX host version (SemVer, e.g. `"2.0.36"`). */
   minHostVersion?: string;
   /** Alias for `minHostVersion`. */
   minAppVersion?: string;
@@ -551,6 +785,14 @@ export interface WeiloXPlugin {
   /** Rate limiting and preload/download capability overrides. */
   requestPolicy?: PluginRequestPolicy;
   supportedSearchType?: PluginSearchType[];
+  /** Declarative custom Library sections (max 12, v2.0.36+; in `.zip` packages declare in `plugin.json`). */
+  librarySections?: PluginLibrarySectionSpec[];
+  /** Built-in Library categories to hide when this plugin is active (v2.0.36+). */
+  hiddenLibraryCategories?: PluginHiddenLibraryCategory[];
+  /** Declarative custom Search tabs (max 6, v2.0.36+). */
+  customSearchTypes?: PluginCustomSearchTab[];
+  /** Alias for `customSearchTypes`. */
+  customSearchTabs?: PluginCustomSearchTab[];
   /** Inline multi-locale dictionary (`zh-CN`, `zh-TW`, `en`, ...). */
   i18n?: PluginI18nCatalog;
 
@@ -565,8 +807,10 @@ export interface WeiloXPlugin {
   search?(
     query: string,
     page: number,
-    type: PluginSearchType
-  ): Promise<PaginatedResult<MusicItem | AlbumItem | ArtistItem | SheetItem>> | PaginatedResult<MusicItem | AlbumItem | ArtistItem | SheetItem>;
+    type: PluginSearchType | string
+  ): Promise<
+    PaginatedResult<MusicItem | AlbumItem | ArtistItem | SheetItem | PodcastItem | PodcastEpisodeItem>
+  > | PaginatedResult<MusicItem | AlbumItem | ArtistItem | SheetItem | PodcastItem | PodcastEpisodeItem>;
   getSearchSuggestions?(query: string): Promise<SearchSuggestionsResult> | SearchSuggestionsResult;
   getRecommendSheetTags?(): Promise<RecommendTagGroups> | RecommendTagGroups;
   getRecommendSheetsByTag?(
@@ -647,9 +891,9 @@ export interface WeiloXPlugin {
   checkCollectionSaved?(
     type: PluginCollectionType,
     item: { id: string; [extra: string]: unknown }
-  ): Promise<boolean | { saved?: boolean; isSub?: boolean; followed?: boolean; subscribed?: boolean }>
+  ): Promise<boolean | { saved?: boolean; isSub?: boolean; followed?: boolean; subscribed?: boolean; subed?: boolean }>
     | boolean
-    | { saved?: boolean; isSub?: boolean; followed?: boolean; subscribed?: boolean };
+    | { saved?: boolean; isSub?: boolean; followed?: boolean; subscribed?: boolean; subed?: boolean };
   setCollectionSaved?(
     type: PluginCollectionType,
     item: { id: string; [extra: string]: unknown },
@@ -676,6 +920,71 @@ export interface WeiloXPlugin {
     fromIndex: number,
     toIndex: number
   ): Promise<boolean | MutationResult> | boolean | MutationResult;
+
+  // --- First-Class Podcasts (v2.0.36+) ---
+  /**
+   * Fetches Podcast detail metadata and a 1-based page of episodes.
+   * Respects `options.sortOrder` (`"newest"` | `"oldest"`).
+   */
+  getPodcastInfo?(
+    podcastItem: PodcastItem,
+    page: number,
+    options?: PodcastInfoOptions
+  ): Promise<PodcastInfoResult> | PodcastInfoResult;
+  /**
+   * Fetches a 1-based page of episodes for a Podcast (optional; host falls back to `getPodcastInfo` when unexported).
+   */
+  getPodcastEpisodes?(
+    podcastItem: PodcastItem,
+    page: number,
+    options?: PodcastInfoOptions
+  ): Promise<PaginatedResult<PodcastEpisodeItem> | PodcastEpisodeItem[]>
+    | PaginatedResult<PodcastEpisodeItem>
+    | PodcastEpisodeItem[];
+  /** Returns paginated podcasts subscribed by the signed-in user (1-based `page`). */
+  getUserSubscribedPodcasts?(
+    page: number
+  ): Promise<PaginatedResult<PodcastItem> | PodcastItem[]> | PaginatedResult<PodcastItem> | PodcastItem[];
+  /** Returns paginated recommended podcasts (auto-surfaced as `"plugin_recommend_podcasts"` on Home). */
+  getRecommendPodcasts?(
+    page: number
+  ): Promise<PaginatedResult<PodcastItem> | PodcastItem[]> | PaginatedResult<PodcastItem> | PodcastItem[];
+
+  // --- Flexible Declarative Extensions (v2.0.36+) ---
+  /**
+   * Optionally overrides static `librarySections` at runtime (e.g. account-gated sections).
+   * Use `env.t(...)` for localized titles/subtitles when returning dynamic specs.
+   */
+  getLibrarySections?(): Promise<
+    | PluginLibrarySectionSpec[]
+    | {
+        data?: PluginLibrarySectionSpec[];
+        sections?: PluginLibrarySectionSpec[];
+        librarySections?: PluginLibrarySectionSpec[];
+      }
+  > | PluginLibrarySectionSpec[] | {
+    data?: PluginLibrarySectionSpec[];
+    sections?: PluginLibrarySectionSpec[];
+    librarySections?: PluginLibrarySectionSpec[];
+  };
+  /**
+   * Returns a 1-based page of items for a declared custom Library section.
+   * Items are mapped according to the section's `itemType`.
+   */
+  getLibrarySectionItems?(
+    sectionId: string,
+    page: number
+  ): Promise<
+    | PluginLibrarySectionItemsResult
+    | Array<MusicItem | AlbumItem | ArtistItem | SheetItem | PodcastItem | PodcastEpisodeItem>
+  > | PluginLibrarySectionItemsResult | Array<MusicItem | AlbumItem | ArtistItem | SheetItem | PodcastItem | PodcastEpisodeItem>;
+  /**
+   * Returns declarative Home shelf sections (and optional `heroItems`) to append to or replace (`replaceDefault: true`)
+   * the default Listen Now feed.
+   */
+  getHomeSections?(): Promise<PluginHomeSectionsResult | PluginHomeSectionSpec[]>
+    | PluginHomeSectionsResult
+    | PluginHomeSectionSpec[];
 }
 
 /** Alias matching MusicFree ecosystem naming. */

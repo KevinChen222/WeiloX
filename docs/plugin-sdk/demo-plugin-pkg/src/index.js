@@ -2,9 +2,10 @@
  * WeiloX Clean-Room Multi-File Modular Plugin Package Entry (`src/index.js`)
  *
  * Static metadata (`name`, `version`, `minHostVersion`, `icon`, `networkPolicy`,
- * `requestPolicy`, `requestHeaders`, `userVariables`, `webAuth`, `qrAuth` config)
- * lives declaratively in `../plugin.json`, and localized strings live in `../locales/*.json`.
- * This entry wires all 34 runtime hooks across focused CommonJS modules via relative `require()`.
+ * `requestPolicy`, `requestHeaders`, `userVariables`, `webAuth`, `qrAuth` config,
+ * `librarySections`, `customSearchTypes`) lives declaratively in `../plugin.json`, and
+ * localized strings live in `../locales/*.json`. This entry wires 40 runtime hooks across
+ * focused CommonJS modules via relative `require()`.
  *
  * Verify locally inside WeiloX's real JVM QuickJS sandbox:
  *   ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg
@@ -21,6 +22,7 @@ const catalog = require("./catalog");
 const library = require("./library");
 const playback = require("./playback");
 const lyrics = require("./lyrics");
+const podcast = require("./podcast");
 
 /** @type {import('../../weilox-plugin').WeiloXPlugin} */
 module.exports = {
@@ -68,5 +70,15 @@ module.exports = {
   addSongsToPlaylist: library.addSongsToPlaylist,
   removeSongsFromPlaylist: library.removeSongsFromPlaylist,
   renamePlaylist: library.renamePlaylist,
-  reorderPlaylistTracks: library.reorderPlaylistTracks
+  reorderPlaylistTracks: library.reorderPlaylistTracks,
+
+  // First-class Podcasts (v2.0.36+)
+  getPodcastInfo: podcast.getPodcastInfo,
+  getPodcastEpisodes: podcast.getPodcastEpisodes,
+  getUserSubscribedPodcasts: podcast.getUserSubscribedPodcasts,
+  getRecommendPodcasts: podcast.getRecommendPodcasts,
+
+  // Flexible Declarative Library & Home Extensions (v2.0.36+)
+  getLibrarySectionItems: library.getLibrarySectionItems,
+  getHomeSections: library.getHomeSections
 };

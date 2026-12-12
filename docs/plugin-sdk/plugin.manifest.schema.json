@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/KevinChen222/WeiloX/main/docs/plugin-sdk/plugin.manifest.schema.json",
   "title": "WeiloX Modular Plugin Package Manifest (plugin.json)",
-  "description": "Declarative manifest schema (schemaVersion = 1) for WeiloX v2.0.35+ multi-file .zip / .wlxplugin modular plugin packages. Supplies static metadata, security policies, auth specifications, and typed user variables while the CommonJS entry module (`main`) supplies runtime functions.",
+  "description": "Declarative manifest schema (schemaVersion = 1) for WeiloX v2.0.35+ multi-file .zip / .wlxplugin modular plugin packages. Supplies static metadata, security policies, auth specifications, typed user variables, podcast search capabilities, and v2.0.36+ declarative Library/Search extensions while the CommonJS entry module (`main`) supplies runtime functions.",
   "type": "object",
   "required": ["name"],
   "additionalProperties": false,
@@ -36,7 +36,7 @@
       "type": "string",
       "minLength": 1,
       "description": "Plugin version string (SemVer recommended, e.g. \"1.0.0\"). Displayed in import preview, plugin details, and update checks.",
-      "examples": ["1.0.0", "2.0.35"]
+      "examples": ["1.1.0", "2.0.36"]
     },
     "author": {
       "type": "string",
@@ -68,8 +68,8 @@
     "minHostVersion": {
       "type": "string",
       "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)?$",
-      "description": "Minimum compatible WeiloX host version (SemVer, e.g. \"2.0.35\"). Older hosts reject installation with an actionable upgrade prompt (`UNSUPPORTED`).",
-      "examples": ["2.0.35"]
+      "description": "Minimum compatible WeiloX host version (SemVer, e.g. \"2.0.36\"). Older hosts reject installation with an actionable upgrade prompt (`UNSUPPORTED`).",
+      "examples": ["2.0.36", "2.0.35"]
     },
     "minAppVersion": {
       "type": "string",
@@ -99,9 +99,9 @@
       "uniqueItems": true,
       "items": {
         "type": "string",
-        "enum": ["music", "album", "artist", "sheet"]
+        "enum": ["music", "album", "artist", "sheet", "podcast", "podcast_episode"]
       },
-      "description": "Supported search tabs for primary plugins. If omitted and `search` is exported, defaults to `[\"music\"]`."
+      "description": "Supported built-in search tabs for primary plugins (including WeiloX v2.0.36+ `\"podcast\"` and `\"podcast_episode\"`). If omitted and `search` is exported, defaults to `[\"music\"]`."
     },
     "primaryKey": {
       "type": "array",
@@ -137,6 +137,39 @@
     },
     "qrAuth": {
       "$ref": "#/definitions/qrAuth"
+    },
+    "librarySections": {
+      "type": "array",
+      "maxItems": 12,
+      "description": "Declarative custom Library sections rendered natively in Library (and optionally Favorites when `showInFavorites: true`). Maximum 12 entries; requires exporting `getLibrarySectionItems(sectionId, page)` (and optionally `getLibrarySections()` for dynamic overrides).",
+      "items": {
+        "$ref": "#/definitions/librarySection"
+      }
+    },
+    "hiddenLibraryCategories": {
+      "type": "array",
+      "uniqueItems": true,
+      "description": "Built-in Library category IDs to hide when this plugin is the active source.",
+      "items": {
+        "type": "string",
+        "enum": ["playlists", "favorites", "songs", "albums", "artists", "podcasts"]
+      }
+    },
+    "customSearchTypes": {
+      "type": "array",
+      "maxItems": 6,
+      "description": "Declarative custom Search tabs appended after built-in search tabs (maximum 6 entries). Each `id` must not collide with built-in search types and is passed as the 3rd `type` argument to `search(query, page, type)`.",
+      "items": {
+        "$ref": "#/definitions/customSearchTab"
+      }
+    },
+    "customSearchTabs": {
+      "type": "array",
+      "maxItems": 6,
+      "description": "Alias for `customSearchTypes` (takes precedence if both are present; prefer `customSearchTypes`).",
+      "items": {
+        "$ref": "#/definitions/customSearchTab"
+      }
     }
   },
   "definitions": {
@@ -378,6 +411,122 @@
         "hint": {
           "type": "string",
           "description": "User-facing guidance text or i18n key displayed under the generated QR code."
+        }
+      }
+    },
+    "librarySection": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "description": "Single declarative custom Library section rendered natively with curated Mochi icons and pagination via `getLibrarySectionItems(sectionId, page)`.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Unique non-blank section identifier passed as the 1st argument to `getLibrarySectionItems(sectionId, page)`."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Display title or i18n key resolved against `locales/<lang>.json`."
+        },
+        "subtitle": {
+          "type": "string",
+          "description": "Optional subtitle or i18n key resolved against `locales/<lang>.json`."
+        },
+        "icon": {
+          "type": "string",
+          "enum": [
+            "cloud",
+            "radio",
+            "mic",
+            "headset",
+            "disc",
+            "music",
+            "folder",
+            "sparkles",
+            "clock",
+            "heart",
+            "list",
+            "star",
+            "bookmark",
+            "flame",
+            "globe",
+            "layers",
+            "download"
+          ],
+          "default": "folder",
+          "description": "Curated safe Mochi icon token (17 allowed tokens; unknown tokens fall back to `\"folder\"` with a verifier warning)."
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["song", "album", "artist", "playlist", "podcast", "podcast_episode"],
+          "default": "song",
+          "description": "Canonical item schema returned by `getLibrarySectionItems(sectionId, page)`."
+        },
+        "requiresAuth": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, prompts guest users to sign in before loading this section."
+        },
+        "showInFavorites": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, also exposes this section as a tab inside Library → Favorites."
+        },
+        "supportsPlayAll": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true and `itemType` is `\"song\"` or `\"podcast_episode\"`, displays Play All / Shuffle header actions."
+        }
+      }
+    },
+    "customSearchTab": {
+      "type": "object",
+      "required": ["id", "title"],
+      "additionalProperties": false,
+      "description": "Declarative custom Search tab dispatched to `search(query, page, tab.id)` and mapped according to `itemType`.",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "not": {
+            "enum": [
+              "music",
+              "song",
+              "track",
+              "album",
+              "artist",
+              "singer",
+              "sheet",
+              "playlist",
+              "podcast",
+              "radio",
+              "djradio",
+              "show",
+              "voicelist",
+              "podcast_episode",
+              "episode",
+              "voice",
+              "program"
+            ]
+          },
+          "description": "Unique non-blank custom search tab ID (must not collide with built-in search types or their aliases)."
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "\\S",
+          "description": "Display tab label or i18n key resolved against `locales/<lang>.json`."
+        },
+        "itemType": {
+          "type": "string",
+          "enum": ["song", "album", "artist", "playlist", "podcast", "podcast_episode"],
+          "default": "song",
+          "description": "Canonical item schema used by WeiloX to parse and render results returned by `search(query, page, id)`."
         }
       }
     }
