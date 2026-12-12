@@ -59,10 +59,14 @@ import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
+import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_PAGES
+import com.amplayer.navidrome.ui.plugin.PLUGIN_PLAYBACK_MAX_TRACKS
 import com.amplayer.navidrome.ui.plugin.PluginArtistPaginationState
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
+import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
 import com.amplayer.navidrome.ui.plugin.PluginUiError
+import com.amplayer.navidrome.ui.plugin.collectBoundedPluginSongs
 import com.amplayer.navidrome.ui.plugin.isPluginAuthFailure
 import com.amplayer.navidrome.ui.plugin.isPluginSetupFailure
 import com.amplayer.navidrome.ui.plugin.movePlaylistTrack
@@ -350,6 +354,8 @@ class LibraryBrowseViewModel internal constructor(
     private var pluginSnapshotHydrationJob: Job? = null
     private val artistAlbumsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
     private val artistSongsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
+    private val playlistSongsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
+    private val albumSongsLoadMoreJobs = mutableMapOf<DetailRouteKey, Job>()
     private var pluginHomeAccountJob: Job? = null
     private var pluginPlaylistsJob: Job? = null
     private var pluginAlbumsJob: Job? = null
@@ -531,6 +537,10 @@ class LibraryBrowseViewModel internal constructor(
 
     private val artistPaginationStates =
         MutableStateFlow<Map<DetailRouteKey, PluginArtistPaginationState>>(emptyMap())
+    private val playlistPaginationStates =
+        MutableStateFlow<Map<DetailRouteKey, PluginTrackListPaginationState>>(emptyMap())
+    private val albumPaginationStates =
+        MutableStateFlow<Map<DetailRouteKey, PluginTrackListPaginationState>>(emptyMap())
 
     private val _albumPlaybackNotices = Channel<AlbumPlaybackNotice>(Channel.BUFFERED)
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = _albumPlaybackNotices.receiveAsFlow()
@@ -1605,6 +1615,164 @@ class LibraryBrowseViewModel internal constructor(
         }
     }
 
+    fun observePluginPlaylistPaginationState(
+        serverId: ServerId,
+        playlistId: String,
+    ): StateFlow<PluginTrackListPaginationState> {
+        val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
+        return playlistPaginationStates.mapState { it[key] ?: PluginTrackListPaginationState() }
+    }
+
+    fun loadMorePluginPlaylistSongs(playlist: Playlist) {
+        loadMorePluginPlaylistSongs(serverId = playlist.serverId, playlistId = playlist.id)
+    }
+
+    fun loadMorePluginPlaylistSongs(serverId: ServerId, playlistId: String) {
+        if (!serverId.isPluginId) return
+        val registry = sourceRegistry ?: return
+        val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
+        val current = playlistPaginationStates.value[key] ?: return
+        if (current.isLoadingMoreSongs || !current.hasMoreSongs) return
+        val nextPage = current.nextSongsPageToLoad ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        val snapshot = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist)
+        val playlistSeed = snapshot.detail?.playlist
+            ?: snapshot.summary
+            ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
+
+        playlistSongsLoadMoreJobs[key]?.cancel()
+        updatePlaylistPaginationState(key) {
+            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
+        }
+        playlistSongsLoadMoreJobs[key] = scope.launch {
+            val result = runCatchingCancellable {
+                registry.getPlaylistSongs(serverId = serverId, playlist = playlistSeed, page = nextPage).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            result.onSuccess { pageResult ->
+                val existingDetail = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail
+                val existingSongs = existingDetail?.songs.orEmpty()
+                val latestPagination = playlistPaginationStates.value[key] ?: current
+                val (mergedSongs, nextPagination) = latestPagination.mergeSongsPageResult(
+                    existingSongs = existingSongs,
+                    pageResult = pageResult,
+                )
+                val basePlaylist = existingDetail?.playlist ?: playlistSeed
+                val updatedSongCount = if (nextPagination.songsIsEnd) {
+                    mergedSongs.size
+                } else {
+                    maxOf(basePlaylist.songCount, mergedSongs.size)
+                }
+                playlistDetailCache.putDetail(
+                    key = key,
+                    detail = PlaylistWithSongs(
+                        playlist = basePlaylist.copy(songCount = updatedSongCount),
+                        songs = mergedSongs,
+                    ),
+                    extractSummary = PlaylistWithSongs::playlist,
+                )
+                updatePlaylistPaginationState(key) { nextPagination }
+            }.onFailure { err ->
+                updatePlaylistPaginationState(key) {
+                    it.copy(
+                        isLoadingMoreSongs = false,
+                        songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updatePlaylistPaginationState(
+        key: DetailRouteKey,
+        transform: (PluginTrackListPaginationState) -> PluginTrackListPaginationState,
+    ) {
+        playlistPaginationStates.update { map ->
+            val current = map[key] ?: PluginTrackListPaginationState()
+            RouteDetailStateCache.putBounded(map, key, transform(current), DETAIL_CACHE_LIMIT)
+        }
+    }
+
+    fun observePluginAlbumPaginationState(
+        serverId: ServerId,
+        albumId: String,
+    ): StateFlow<PluginTrackListPaginationState> {
+        val key = DetailRouteKey(serverId = serverId, entityId = albumId)
+        return albumPaginationStates.mapState { it[key] ?: PluginTrackListPaginationState() }
+    }
+
+    fun loadMorePluginAlbumSongs(album: Album) {
+        loadMorePluginAlbumSongs(serverId = album.serverId, albumId = album.id)
+    }
+
+    fun loadMorePluginAlbumSongs(serverId: ServerId, albumId: String) {
+        if (!serverId.isPluginId) return
+        val registry = sourceRegistry ?: return
+        val key = DetailRouteKey(serverId = serverId, entityId = albumId)
+        val current = albumPaginationStates.value[key] ?: return
+        if (current.isLoadingMoreSongs || !current.hasMoreSongs) return
+        val nextPage = current.nextSongsPageToLoad ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
+        val snapshot = albumDetailCache.snapshot(key, AlbumWithSongs::album)
+        val albumSeed = snapshot.detail?.album
+            ?: snapshot.summary
+            ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
+
+        albumSongsLoadMoreJobs[key]?.cancel()
+        updateAlbumPaginationState(key) {
+            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
+        }
+        albumSongsLoadMoreJobs[key] = scope.launch {
+            val result = runCatchingCancellable {
+                registry.getAlbumSongs(serverId = serverId, album = albumSeed, page = nextPage).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            result.onSuccess { pageResult ->
+                val existingDetail = albumDetailCache.snapshot(key, AlbumWithSongs::album).detail
+                val existingSongs = existingDetail?.songs.orEmpty()
+                val latestPagination = albumPaginationStates.value[key] ?: current
+                val (mergedSongs, nextPagination) = latestPagination.mergeSongsPageResult(
+                    existingSongs = existingSongs,
+                    pageResult = pageResult,
+                )
+                val baseAlbum = existingDetail?.album ?: albumSeed
+                val updatedSongCount = if (nextPagination.songsIsEnd) {
+                    mergedSongs.size
+                } else {
+                    maxOf(baseAlbum.songCount, mergedSongs.size)
+                }
+                albumDetailCache.putDetail(
+                    key = key,
+                    detail = AlbumWithSongs(
+                        album = baseAlbum.copy(songCount = updatedSongCount),
+                        songs = mergedSongs,
+                    ),
+                    extractSummary = AlbumWithSongs::album,
+                )
+                updateAlbumPaginationState(key) { nextPagination }
+            }.onFailure { err ->
+                updateAlbumPaginationState(key) {
+                    it.copy(
+                        isLoadingMoreSongs = false,
+                        songsLoadMoreError = ErrorMessages.formatDetailLoadError(err, getString),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun updateAlbumPaginationState(
+        key: DetailRouteKey,
+        transform: (PluginTrackListPaginationState) -> PluginTrackListPaginationState,
+    ) {
+        albumPaginationStates.update { map ->
+            val current = map[key] ?: PluginTrackListPaginationState()
+            RouteDetailStateCache.putBounded(map, key, transform(current), DETAIL_CACHE_LIMIT)
+        }
+    }
+
     fun observePlaylistRouteState(
         serverId: ServerId,
         playlistId: String,
@@ -1658,6 +1826,9 @@ class LibraryBrowseViewModel internal constructor(
         if (fallbackSummary != null) {
             albumDetailCache.seedSummary(key = key, summary = fallbackSummary, overwrite = false)
         }
+        if (serverId.isPluginId && albumDetailCache.snapshot(key, AlbumWithSongs::album).detail?.songs?.isNotEmpty() == true) {
+            return
+        }
         launchAlbumRefresh(key)
     }
 
@@ -1699,6 +1870,9 @@ class LibraryBrowseViewModel internal constructor(
             ),
             overwrite = false,
         )
+        if (serverId.isPluginId && artistDetailCache.snapshot(key, ArtistWithAlbums::artist).detail?.albums?.isNotEmpty() == true) {
+            return
+        }
         launchArtistRefresh(key)
     }
 
@@ -1714,6 +1888,9 @@ class LibraryBrowseViewModel internal constructor(
 
     fun ensurePlaylistPrepared(serverId: ServerId, playlistId: String) {
         val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
+        if (serverId.isPluginId && playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail?.songs?.isNotEmpty() == true) {
+            return
+        }
         launchPlaylistRefresh(key)
     }
 
@@ -1740,14 +1917,45 @@ class LibraryBrowseViewModel internal constructor(
     // Playback Controller actions
     fun playAlbum(album: Album, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
-        playIntentCoordinator.commitDirectReplace {
-            commitPlayAlbum(
-                album = album,
-                songs = songs,
-                startIndex = startIndex,
-                shuffle = shuffle,
-            )
+        val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
+        val pagination = if (album.serverId.isPluginId) albumPaginationStates.value[key] else null
+        if (!album.serverId.isPluginId ||
+            sourceRegistry == null ||
+            pagination?.hasMoreSongs != true ||
+            songs.size >= PLUGIN_PLAYBACK_MAX_TRACKS
+        ) {
+            playIntentCoordinator.commitDirectReplace {
+                commitPlayAlbum(
+                    album = album,
+                    songs = songs,
+                    startIndex = startIndex,
+                    shuffle = shuffle,
+                )
+            }
+            return
         }
+        val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, album.serverId) }
+        playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = isSessionCurrent,
+            fetch = {
+                expandPluginAlbumForPlayback(
+                    album = album,
+                    initialSongs = songs,
+                    epoch = epoch,
+                    isSessionCurrent = isSessionCurrent,
+                )
+            },
+            onCommit = { expanded ->
+                val resolvedSongs = expanded?.songs?.takeIf { it.isNotEmpty() } ?: songs
+                commitPlayAlbum(
+                    album = expanded?.album ?: album,
+                    songs = resolvedSongs,
+                    startIndex = startIndex.coerceIn(0, resolvedSongs.lastIndex),
+                    shuffle = shuffle,
+                )
+            },
+        )
     }
 
     fun playAlbumByFetch(
@@ -1758,7 +1966,12 @@ class LibraryBrowseViewModel internal constructor(
         val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, album.serverId) }
         val fetchResolution: suspend () -> AlbumQuickPlayResolution = {
             if (album.serverId.isPluginId) {
-                val refreshed = sourceRegistry?.getAlbumDetail(album.serverId, album)?.getOrNull()?.toAlbumWithSongs()
+                val refreshed = expandPluginAlbumForPlayback(
+                    album = album,
+                    initialSongs = null,
+                    epoch = epoch,
+                    isSessionCurrent = isSessionCurrent,
+                )
                 resolveAlbumQuickPlay(
                     summaryAlbum = album,
                     refreshed = refreshed,
@@ -1819,14 +2032,45 @@ class LibraryBrowseViewModel internal constructor(
 
     fun playPlaylist(playlist: Playlist, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
-        playIntentCoordinator.commitDirectReplace {
-            commitPlayPlaylist(
-                playlist = playlist,
-                songs = songs,
-                startIndex = startIndex,
-                shuffle = shuffle,
-            )
+        val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        val pagination = if (playlist.serverId.isPluginId) playlistPaginationStates.value[key] else null
+        if (!playlist.serverId.isPluginId ||
+            sourceRegistry == null ||
+            pagination?.hasMoreSongs != true ||
+            songs.size >= PLUGIN_PLAYBACK_MAX_TRACKS
+        ) {
+            playIntentCoordinator.commitDirectReplace {
+                commitPlayPlaylist(
+                    playlist = playlist,
+                    songs = songs,
+                    startIndex = startIndex,
+                    shuffle = shuffle,
+                )
+            }
+            return
         }
+        val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) }
+        playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = isSessionCurrent,
+            fetch = {
+                expandPluginPlaylistForPlayback(
+                    playlist = playlist,
+                    initialSongs = songs,
+                    epoch = epoch,
+                    isSessionCurrent = isSessionCurrent,
+                )
+            },
+            onCommit = { expanded ->
+                val resolvedSongs = expanded?.songs?.takeIf { it.isNotEmpty() } ?: songs
+                commitPlayPlaylist(
+                    playlist = expanded?.playlist ?: playlist,
+                    songs = resolvedSongs,
+                    startIndex = startIndex.coerceIn(0, resolvedSongs.lastIndex),
+                    shuffle = shuffle,
+                )
+            },
+        )
     }
 
     fun playPlaylistByFetch(playlist: Playlist, shuffle: Boolean = false) {
@@ -1852,7 +2096,12 @@ class LibraryBrowseViewModel internal constructor(
         val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) }
         val fetchDetail: suspend () -> PlaylistWithSongs? = {
             if (playlist.serverId.isPluginId) {
-                sourceRegistry?.getPlaylistDetail(playlist.serverId, playlist)?.getOrNull()?.toPlaylistWithSongs()
+                expandPluginPlaylistForPlayback(
+                    playlist = playlist,
+                    initialSongs = null,
+                    epoch = epoch,
+                    isSessionCurrent = isSessionCurrent,
+                )
             } else {
                 libraryRepository.refreshPlaylistDetail(playlist.serverId, playlist.id).getOrNull()
                     ?: if (isSessionCurrent()) {
@@ -1907,16 +2156,16 @@ class LibraryBrowseViewModel internal constructor(
      */
     suspend fun shuffleFavoriteSongs(serverId: ServerId): Boolean {
         val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) }
         return playIntentCoordinator.runSuspendReplace(
-            isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) },
+            isSessionCurrent = isSessionCurrent,
             fetch = {
                 if (serverId.isPluginId) {
-                    val state = _pluginLibraryState.value
-                    if (state.serverId == serverId && state.likedSongs.isNotEmpty()) {
-                        state.likedSongs
-                    } else {
-                        sourceRegistry?.getUserLikedSongs(serverId, page = 1)?.getOrNull()?.items.orEmpty()
-                    }
+                    expandPluginLikedSongsForPlayback(
+                        serverId = serverId,
+                        epoch = epoch,
+                        isSessionCurrent = isSessionCurrent,
+                    )
                 } else {
                     libraryRepository.observeStarred(serverId).firstOrNull()?.songs.orEmpty()
                 }
@@ -1930,6 +2179,322 @@ class LibraryBrowseViewModel internal constructor(
                 }
             },
         )
+    }
+
+    fun playPluginLikedSongs(
+        songs: List<Song>,
+        startIndex: Int = 0,
+        shuffle: Boolean = false,
+    ) {
+        if (songs.isEmpty()) return
+        val serverId = songs.first().serverId
+        val state = _pluginLibraryState.value
+        val hasMore = serverId.isPluginId &&
+            sourceRegistry != null &&
+            state.serverId == serverId &&
+            !state.likedSongsEnd &&
+            state.likedSongsPage > 0 &&
+            songs.size < PLUGIN_PLAYBACK_MAX_TRACKS
+        if (!hasMore) {
+            playSongs(songs = songs, startIndex = startIndex, shuffle = shuffle)
+            return
+        }
+        val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) }
+        playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = isSessionCurrent,
+            fetch = {
+                expandPluginLikedSongsForPlayback(
+                    serverId = serverId,
+                    epoch = epoch,
+                    isSessionCurrent = isSessionCurrent,
+                )
+            },
+            onCommit = { expandedSongs ->
+                val resolved = expandedSongs.ifEmpty { songs }
+                commitPlaySongs(
+                    songs = resolved,
+                    startIndex = startIndex.coerceIn(0, resolved.lastIndex),
+                    shuffle = shuffle,
+                )
+            },
+        )
+    }
+
+    private suspend fun expandPluginPlaylistForPlayback(
+        playlist: Playlist,
+        initialSongs: List<Song>?,
+        epoch: Long,
+        isSessionCurrent: () -> Boolean,
+    ): PlaylistWithSongs? {
+        val registry = sourceRegistry
+            ?: return initialSongs?.let { PlaylistWithSongs(playlist = playlist, songs = it.toImmutableList()) }
+        val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        playlistSongsLoadMoreJobs.remove(key)?.cancel()
+
+        val cachedDetail = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail
+        val cachedPagination = playlistPaginationStates.value[key]
+
+        var resolvedPlaylist: Playlist
+        val startSongs: ImmutableList<Song>
+        val startPagination: PluginTrackListPaginationState
+        if (initialSongs != null) {
+            resolvedPlaylist = cachedDetail?.playlist ?: playlist
+            startSongs = if (cachedDetail != null && cachedDetail.songs.size >= initialSongs.size) {
+                cachedDetail.songs
+            } else {
+                initialSongs.toImmutableList()
+            }
+            startPagination = cachedPagination ?: PluginTrackListPaginationState(songsPage = 1, songsIsEnd = true)
+        } else if (cachedDetail != null && cachedDetail.songs.isNotEmpty() && cachedPagination != null) {
+            resolvedPlaylist = cachedDetail.playlist
+            startSongs = cachedDetail.songs
+            startPagination = cachedPagination
+        } else {
+            val firstPage = runCatchingCancellable {
+                registry.getPlaylistDetail(playlist.serverId, playlist, page = 1).getOrThrow()
+            }.getOrNull() ?: return null
+            if (!isSessionCurrent()) return null
+            resolvedPlaylist = firstPage.playlist
+            startSongs = firstPage.songs
+            startPagination = PluginTrackListPaginationState.fromInitialPlaylistDetail(firstPage)
+            playlistDetailCache.putDetail(
+                key = key,
+                detail = firstPage.toPlaylistWithSongs(),
+                extractSummary = PlaylistWithSongs::playlist,
+            )
+            updatePlaylistPaginationState(key) { startPagination }
+        }
+
+        if (!startPagination.hasMoreSongs || startSongs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
+            return PlaylistWithSongs(playlist = resolvedPlaylist, songs = startSongs)
+        }
+
+        updatePlaylistPaginationState(key) {
+            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
+        }
+        try {
+            val expanded = collectBoundedPluginSongs(
+                initialSongs = startSongs,
+                initialPagination = startPagination,
+                maxPages = PLUGIN_PLAYBACK_MAX_PAGES,
+                maxTracks = PLUGIN_PLAYBACK_MAX_TRACKS,
+                isStillCurrent = isSessionCurrent,
+                fetchPage = { page ->
+                    registry.getPlaylistSongs(
+                        serverId = playlist.serverId,
+                        playlist = resolvedPlaylist,
+                        page = page,
+                    )
+                },
+                onPageMerged = { merged, nextPagination ->
+                    if (!isSessionCurrent()) return@collectBoundedPluginSongs
+                    val updatedCount = if (nextPagination.songsIsEnd) {
+                        merged.size
+                    } else {
+                        maxOf(resolvedPlaylist.songCount, merged.size)
+                    }
+                    resolvedPlaylist = resolvedPlaylist.copy(songCount = updatedCount)
+                    playlistDetailCache.putDetail(
+                        key = key,
+                        detail = PlaylistWithSongs(playlist = resolvedPlaylist, songs = merged),
+                        extractSummary = PlaylistWithSongs::playlist,
+                    )
+                    val keepSpinning = nextPagination.hasMoreSongs &&
+                        nextPagination.songsPage < PLUGIN_PLAYBACK_MAX_PAGES &&
+                        merged.size < PLUGIN_PLAYBACK_MAX_TRACKS
+                    updatePlaylistPaginationState(key) {
+                        nextPagination.copy(isLoadingMoreSongs = keepSpinning)
+                    }
+                },
+            )
+            return PlaylistWithSongs(playlist = resolvedPlaylist, songs = expanded.songs)
+        } finally {
+            if (sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) {
+                updatePlaylistPaginationState(key) {
+                    if (it.isLoadingMoreSongs) it.copy(isLoadingMoreSongs = false) else it
+                }
+            }
+        }
+    }
+
+    private suspend fun expandPluginAlbumForPlayback(
+        album: Album,
+        initialSongs: List<Song>?,
+        epoch: Long,
+        isSessionCurrent: () -> Boolean,
+    ): AlbumWithSongs? {
+        val registry = sourceRegistry
+            ?: return initialSongs?.let { AlbumWithSongs(album = album, songs = it.toImmutableList()) }
+        val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
+        albumSongsLoadMoreJobs.remove(key)?.cancel()
+
+        val cachedDetail = albumDetailCache.snapshot(key, AlbumWithSongs::album).detail
+        val cachedPagination = albumPaginationStates.value[key]
+
+        var resolvedAlbum: Album
+        val startSongs: ImmutableList<Song>
+        val startPagination: PluginTrackListPaginationState
+        if (initialSongs != null) {
+            resolvedAlbum = cachedDetail?.album ?: album
+            startSongs = if (cachedDetail != null && cachedDetail.songs.size >= initialSongs.size) {
+                cachedDetail.songs
+            } else {
+                initialSongs.toImmutableList()
+            }
+            startPagination = cachedPagination ?: PluginTrackListPaginationState(songsPage = 1, songsIsEnd = true)
+        } else if (cachedDetail != null && cachedDetail.songs.isNotEmpty() && cachedPagination != null) {
+            resolvedAlbum = cachedDetail.album
+            startSongs = cachedDetail.songs
+            startPagination = cachedPagination
+        } else {
+            val firstPage = runCatchingCancellable {
+                registry.getAlbumDetail(album.serverId, album, page = 1).getOrThrow()
+            }.getOrNull() ?: return null
+            if (!isSessionCurrent()) return null
+            resolvedAlbum = firstPage.album
+            startSongs = firstPage.songs
+            startPagination = PluginTrackListPaginationState.fromInitialAlbumDetail(firstPage)
+            albumDetailCache.putDetail(
+                key = key,
+                detail = firstPage.toAlbumWithSongs(),
+                extractSummary = AlbumWithSongs::album,
+            )
+            updateAlbumPaginationState(key) { startPagination }
+        }
+
+        if (!startPagination.hasMoreSongs || startSongs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
+            return AlbumWithSongs(album = resolvedAlbum, songs = startSongs)
+        }
+
+        updateAlbumPaginationState(key) {
+            it.copy(isLoadingMoreSongs = true, songsLoadMoreError = null)
+        }
+        try {
+            val expanded = collectBoundedPluginSongs(
+                initialSongs = startSongs,
+                initialPagination = startPagination,
+                maxPages = PLUGIN_PLAYBACK_MAX_PAGES,
+                maxTracks = PLUGIN_PLAYBACK_MAX_TRACKS,
+                isStillCurrent = isSessionCurrent,
+                fetchPage = { page ->
+                    registry.getAlbumSongs(
+                        serverId = album.serverId,
+                        album = resolvedAlbum,
+                        page = page,
+                    )
+                },
+                onPageMerged = { merged, nextPagination ->
+                    if (!isSessionCurrent()) return@collectBoundedPluginSongs
+                    val updatedCount = if (nextPagination.songsIsEnd) {
+                        merged.size
+                    } else {
+                        maxOf(resolvedAlbum.songCount, merged.size)
+                    }
+                    resolvedAlbum = resolvedAlbum.copy(songCount = updatedCount)
+                    albumDetailCache.putDetail(
+                        key = key,
+                        detail = AlbumWithSongs(album = resolvedAlbum, songs = merged),
+                        extractSummary = AlbumWithSongs::album,
+                    )
+                    val keepSpinning = nextPagination.hasMoreSongs &&
+                        nextPagination.songsPage < PLUGIN_PLAYBACK_MAX_PAGES &&
+                        merged.size < PLUGIN_PLAYBACK_MAX_TRACKS
+                    updateAlbumPaginationState(key) {
+                        nextPagination.copy(isLoadingMoreSongs = keepSpinning)
+                    }
+                },
+            )
+            return AlbumWithSongs(album = resolvedAlbum, songs = expanded.songs)
+        } finally {
+            if (sessionCoordinator.isSessionCurrent(epoch, album.serverId)) {
+                updateAlbumPaginationState(key) {
+                    if (it.isLoadingMoreSongs) it.copy(isLoadingMoreSongs = false) else it
+                }
+            }
+        }
+    }
+
+    private suspend fun expandPluginLikedSongsForPlayback(
+        serverId: ServerId,
+        epoch: Long,
+        isSessionCurrent: () -> Boolean,
+    ): ImmutableList<Song> {
+        val registry = sourceRegistry ?: return persistentListOf()
+        pluginLikedSongsJob?.cancel()
+        pluginLikedSongsJob = null
+
+        val currentState = _pluginLibraryState.value
+        var startSongs: ImmutableList<Song>
+        var startPagination: PluginTrackListPaginationState
+        if (currentState.serverId == serverId && currentState.likedSongs.isNotEmpty() && currentState.likedSongsPage > 0) {
+            startSongs = currentState.likedSongs
+            startPagination = PluginTrackListPaginationState(
+                songsPage = currentState.likedSongsPage,
+                songsIsEnd = currentState.likedSongsEnd,
+                songsNextPage = if (currentState.likedSongsEnd) null else currentState.likedSongsPage + 1,
+            )
+        } else {
+            val firstPage = runCatchingCancellable {
+                registry.getUserLikedSongs(serverId, page = 1).getOrThrow()
+            }.getOrNull() ?: return persistentListOf()
+            if (!isSessionCurrent()) return persistentListOf()
+            val savedAt = clockMs()
+            _pluginLibraryState.update { cur ->
+                if (cur.serverId == serverId) cur.mergeLikedSongsPage(firstPage, savedAtEpochMs = savedAt) else cur
+            }
+            val updated = _pluginLibraryState.value
+            startSongs = if (updated.serverId == serverId && updated.likedSongs.isNotEmpty()) {
+                updated.likedSongs
+            } else {
+                firstPage.items
+            }
+            val reachedEnd = firstPage.isEnd || firstPage.items.isEmpty()
+            startPagination = PluginTrackListPaginationState(
+                songsPage = firstPage.page.coerceAtLeast(1),
+                songsIsEnd = reachedEnd,
+                songsNextPage = if (reachedEnd) null else firstPage.page + 1,
+            )
+        }
+
+        if (!startPagination.hasMoreSongs || startSongs.size >= PLUGIN_PLAYBACK_MAX_TRACKS) {
+            return startSongs
+        }
+
+        _pluginLibraryState.update { cur ->
+            if (cur.serverId == serverId) cur.copy(isLoadingLikedSongs = true) else cur
+        }
+        try {
+            val expanded = collectBoundedPluginSongs(
+                initialSongs = startSongs,
+                initialPagination = startPagination,
+                maxPages = PLUGIN_PLAYBACK_MAX_PAGES,
+                maxTracks = PLUGIN_PLAYBACK_MAX_TRACKS,
+                isStillCurrent = isSessionCurrent,
+                fetchPage = { page ->
+                    val res = registry.getUserLikedSongs(serverId, page = page)
+                    res.onSuccess { pageResult ->
+                        if (isSessionCurrent()) {
+                            _pluginLibraryState.update { cur ->
+                                if (cur.serverId == serverId) cur.mergeLikedSongsPage(pageResult) else cur
+                            }
+                        }
+                    }
+                    res
+                },
+            )
+            return expanded.songs
+        } finally {
+            if (sessionCoordinator.isSessionCurrent(epoch, serverId)) {
+                _pluginLibraryState.update { cur ->
+                    if (cur.serverId == serverId && cur.isLoadingLikedSongs) {
+                        cur.copy(isLoadingLikedSongs = false)
+                    } else {
+                        cur
+                    }
+                }
+            }
+        }
     }
 
     fun playSongs(
@@ -2578,7 +3143,9 @@ class LibraryBrowseViewModel internal constructor(
             playlistDetailCache.updateDetailIfPresent(key) { current ->
                 val filtered = current.songs.filterNot { it.id == removedSongId }.toImmutableList()
                 current.copy(
-                    playlist = current.playlist.copy(songCount = filtered.size),
+                    playlist = current.playlist.copy(
+                        songCount = (current.playlist.songCount - 1).coerceAtLeast(filtered.size),
+                    ),
                     songs = filtered,
                 )
             }
@@ -3432,6 +3999,8 @@ class LibraryBrowseViewModel internal constructor(
         artistDetailCache.clear()
         playlistDetailCache.clear()
         artistPaginationStates.value = emptyMap()
+        playlistPaginationStates.value = emptyMap()
+        albumPaginationStates.value = emptyMap()
     }
 
     private fun clearSessionBrowseState() {
@@ -3450,6 +4019,8 @@ class LibraryBrowseViewModel internal constructor(
         _pluginSearchState.value = PluginSearchUiState()
         _pluginSearchType.value = PluginSearchType.SONG
         artistPaginationStates.value = emptyMap()
+        playlistPaginationStates.value = emptyMap()
+        albumPaginationStates.value = emptyMap()
         synchronized(detailRefreshEngine.commitLock) {
             albumStarOverlay.clear()
             artistStarOverlay.clear()
@@ -3564,6 +4135,9 @@ class LibraryBrowseViewModel internal constructor(
                 val seed = albumDetailCache.snapshot(key, AlbumWithSongs::album).summary
                     ?: Album(id = albumId, serverId = serverId, title = albumId, displayArtist = "")
                 sourceRegistry?.getAlbumDetail(serverId, seed)?.map { raw ->
+                    albumSongsLoadMoreJobs.remove(key)?.cancel()
+                    val initialPagination = PluginTrackListPaginationState.fromInitialAlbumDetail(raw)
+                    updateAlbumPaginationState(key) { initialPagination }
                     val detail = raw.toAlbumWithSongs()
                     val lib = _pluginLibraryState.value
                     val isKnownSaved = lib.serverId == serverId && lib.isAlbumSaved(albumId)
@@ -3685,8 +4259,12 @@ class LibraryBrowseViewModel internal constructor(
             if (serverId.isPluginId) {
                 val seed = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).summary
                     ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
-                sourceRegistry?.getPlaylistDetail(serverId, seed)?.map { it.toPlaylistWithSongs() }
-                    ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
+                sourceRegistry?.getPlaylistDetail(serverId, seed)?.map { raw ->
+                    playlistSongsLoadMoreJobs.remove(key)?.cancel()
+                    val initialPagination = PluginTrackListPaginationState.fromInitialPlaylistDetail(raw)
+                    updatePlaylistPaginationState(key) { initialPagination }
+                    raw.toPlaylistWithSongs()
+                } ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
             } else {
                 libraryRepository.refreshPlaylistDetail(serverId, playlistId)
             }
@@ -3719,6 +4297,10 @@ class LibraryBrowseViewModel internal constructor(
         artistAlbumsLoadMoreJobs.clear()
         artistSongsLoadMoreJobs.values.forEach { it.cancel() }
         artistSongsLoadMoreJobs.clear()
+        playlistSongsLoadMoreJobs.values.forEach { it.cancel() }
+        playlistSongsLoadMoreJobs.clear()
+        albumSongsLoadMoreJobs.values.forEach { it.cancel() }
+        albumSongsLoadMoreJobs.clear()
     }
 
     private fun activateLocalFolderSession(server: ServerConfig, epoch: Long) {

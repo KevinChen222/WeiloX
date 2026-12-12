@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > **项目定位与净室免责声明**
 > - **WeiloX 仅作为纯开源播放器宿主，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
-> - 本指南面向社区插件开发者，完整说明 WeiloX `v2.0.32` 隔离插件运行时的契约规范、安全沙箱与网络策略、内置依赖垫片（含 `fetch` / `AbortController` / `env.storage` / `i18n`）、三态账号认证协议与本地校验工具链。
+> - 本指南面向社区插件开发者，完整说明 WeiloX `v2.0.33` 隔离插件运行时的契约规范、安全沙箱与网络策略、内置依赖垫片（含 `fetch` / `AbortController` / `env.storage` / `i18n`）、三态账号认证协议与本地校验工具链。
 > - **官方净室 SDK**：TypeScript / JSDoc 类型定义见 [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)，全能力零网络可运行模板见 [`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 > - 文档中所有域名、端点与示例脚本均采用虚构占位地址（如 `https://api.example.com`），不指向任何真实在线音乐平台。开发者与用户应自行确保所编写或导入的脚本符合适用法律法规与相关服务条款。
 
@@ -211,11 +211,11 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 
 | 方法签名 | 返回格式 | 说明 |
 | :--- | :--- | :--- |
-| `getAlbumInfo(albumItem, page)` | `{ isEnd?, albumItem?, musicList? \| data? }` | 专辑详情与分页曲目；返回 `albumItem` 可补充完整封面、年份与简介 |
-| `getMusicSheetInfo(sheetItem, page)` | `{ isEnd?, sheetItem?, musicList? \| data? }` | 歌单详情与分页曲目；返回 `sheetItem` 可更新歌单描述与曲目数 |
+| `getAlbumInfo(albumItem, page)` | `{ isEnd?, albumItem?, musicList? \| data? }` | 专辑详情与**全量多页分页曲目（`page = 1, 2, 3...`）**；返回 `albumItem` 可补充完整封面、年份、总曲目数与简介（宿主会合并保留初始 `sourcePayloadJson` 私有字段）。对于多碟或超过单页上限的大专辑，当 `isEnd: false` 且 `musicList` 非空时，宿主会在滚动接近底部自动翻页并支持「加载更多曲目」兜底及播放时有界展开；建议仅在第 1 页缺失时自动推算 `trackNumber`，多页曲目应返回真实 `trackNumber`（或留空交由宿主按行顺排） |
+| `getMusicSheetInfo(sheetItem, page)` | `{ isEnd?, sheetItem?, musicList? \| data? }` | 歌单详情与**全量多页分页曲目（`page = 1, 2, 3...`）**；返回 `sheetItem` 可更新歌单描述、封面与真实总曲目数 `worksNum`（宿主会合并保留初始 `sourcePayloadJson` 私有字段）。针对超过 100 首曲目的歌单，当 `isEnd: false` 且 `musicList` 非空时，WeiloX 会在滚动接近底部（提前约 18 首）自动预取下一页，提供 Mochi「加载更多曲目」兜底按钮，并在用户点击「播放 / 随机播放 / 插播 / 随后播放」时按上限（最多 10 页 / 1,000 首）顺序拉取剩余分页以完整入队。**务必准确计算 `isEnd`（末页或空页返回 `isEnd: true`）并避免整页重复返回上一页数据** |
 | `getArtistWorks(artistItem, page, type)` | `{ isEnd?, data: Array }` | `type` 为 `"music"` 或 `"album"`，**支持全量多页分页（`page = 1, 2, 3...`）**。打开艺人详情页时宿主先请求第 1 页 `"music"` 与 `"album"`；当返回 `isEnd: false` 且 `data` 非空时，WeiloX 会在滚动接近专辑列表底部自动翻页加载并展示「加载更多专辑」兜底入口，直至 `isEnd: true`（或返回空页）。**务必准确计算 `isEnd` 并避免跨页重复 `id`**，以确保多产艺人的全部专辑完整呈现 |
 | `getTopLists()` | `Array<{ title: string, data: SheetItem[] }>` | 排行榜分组列表，每组下为榜单歌单条目 |
-| `getTopListDetail(topListItem, page)` | `{ isEnd?, topListItem?, musicList? \| data? }` | 榜单曲目详情；打开来自 `getTopLists` 的歌单时优先调用此方法，失败时自动回退至 `getMusicSheetInfo` |
+| `getTopListDetail(topListItem, page)` | `{ isEnd?, topListItem?, musicList? \| data? }` | 榜单曲目详情（**支持 `page = 1, 2, 3...` 多页分页**）；打开来自 `getTopLists` 的歌单及翻页加载时优先调用此方法，失败时自动回退至 `getMusicSheetInfo`；若单次直接返回全部曲目（如 200 首）请返回 `isEnd: true`，若按每页 100 首分页请准确设置 `isEnd: false/true` |
 | `getRecommendSheetTags()` | `{ pinned?: Tag[], data?: Array<{ title: string, data: Tag[] }> }` | 推荐歌单分类目录，`Tag` 结构为 `{ id: string, title: string }` |
 | `getRecommendSheetsByTag(tag, page)` | `{ isEnd?, data: SheetItem[] }` | 默认首页加载时 `tag` 为 `{ id: "", title: "默认" }`；若返回空且实现了 `getRecommendSheetTags`，宿主自动回退使用 `pinned[0]` 重试 |
 | `importMusicSheet(urlLike)` | `MusicItem[]` 或 `{ id?, title?, coverImg?, sheetItem?, musicList? \| data? }` | 通过分享链接/ID 导入歌单 |
@@ -227,7 +227,7 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 
 - **主页（Listen Now）**：`loadHomeFeed()` 在已登录且支持 `getDailyRecommendPlaylists` 时，优先把最多 6 个官方每日推荐歌单置入顶部大图精选卡片（Hero `1..N` **不添加 `eyebrow = "每日推荐"` 标签**，仅展示干净的歌单名与创作者/副标题；「每日推荐」标签专属于 Slot 0 官方日推）并添加「每日推荐歌单」货架（`id = "plugin_daily_playlists"`）；随后依次补齐去重后的 `getRecommendSheetsByTag`（「推荐歌单」，每组最多 20 项）与 `getTopLists` 各排行榜分组货架。主页「最近播放」统一只展示专辑与歌单卡片（聚合最近播放/打开记录、由 `getUserRecentSongs` 按 `albumId` 去重归并的专辑以及活跃的自建/收藏歌单），不展示散落单曲；所有歌单卡片长按与专辑一致，均弹出悬浮画框预览卡与 Detach 液态玻璃菜单。切回插件源时先从按 `(pluginId, accountScopeKey)` 隔离的 SWR 磁盘快照首帧渲染，并在后台按刷新策略静默更新；若未登录或遇 `AUTH_REQUIRED`，自动平滑回退至公开推荐与榜单。
 - **搜索页（Search）**：全程使用纯内存分页状态（`PluginSearchUiState`），按 `supportedSearchType` 呈现「单曲 / 专辑 / 艺人 / 歌单」切换胶囊，滚动到底部自动加载下一页并按 `id` 去重。
-- **详情页（Album / Playlist / Artist）**：实时拉取并复用原生沉浸式详情页、共享封面缩放转场与液态玻璃长按菜单；仅在实际播放、收藏或离线下载时写入轻量按需曲目存根（含 `sourcePayloadJson`），不执行全量曲库同步。
+- **详情页（Album / Playlist / Artist）**：实时拉取并复用原生沉浸式详情页、共享封面缩放转场与液态玻璃长按菜单；歌单（含榜单）、大专辑与艺人专辑列表均支持多页滚动触底预取、Mochi 加载状态/「加载更多」兜底与返回路由保留已加载页，点击歌单或专辑「播放 / 随机播放」会自动按有界顺序展开剩余分页（最多 10 页 / 1,000 首）完整入队；仅在实际播放、收藏或离线下载时写入轻量按需曲目存根（含 `sourcePayloadJson`），不执行全量曲库同步。
 
 ### 2.5 账号资料库与官方每日推荐契约（可选）
 
@@ -266,7 +266,7 @@ WeiloX 映射曲目、专辑、艺人、歌单时，除提取以下标准展示�
 | `createPlaylist(options)` | `{ title: string, description?: string, isPrivate: boolean }` | `SheetItem` 或 `{ ok?: boolean, playlist \| sheetItem: SheetItem, message?: string }` | `supportsPlaylistCreate` |
 | `deletePlaylist(sheetItem)` | `SheetItem`（含 `sourcePayloadJson`） | `boolean` 或 `{ ok?: boolean, message?: string }`；返回 `false` 或 `ok === false` 视为失败 | `supportsPlaylistDelete` |
 | `addSongsToPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }`；对应「添加到歌单」在线歌单写入 | `supportsPlaylistEditTracks` |
-| `removeSongsFromPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }`；对应自建歌单详情页左滑移除与菜单移除 | `supportsPlaylistEditTracks` |
+| `removeSongsFromPlaylist(sheetItem, musicItems)` | `(SheetItem, MusicItem[])` | `boolean` 或 `{ ok?: boolean, message?: string }`；对应自建歌单详情页曲目菜单「从歌单移除」 | `supportsPlaylistEditTracks` |
 | `renamePlaylist(sheetItem, newTitle)` | `(SheetItem, string)` | `boolean`、`SheetItem` 或 `{ ok?: boolean, playlist \| sheetItem?: SheetItem, message?: string }`；对应自建歌单详情页「重命名歌单」 | `supportsPlaylistRename` |
 | `reorderPlaylistTracks(sheetItem, fromIndex, toIndex)` | `(SheetItem, number, number)` | `boolean` 或 `{ ok?: boolean, message?: string }`（0-based 索引）；对应自建歌单曲目顺序调整 | `supportsPlaylistReorder` |
 | `getSearchSuggestions(query)` | `string` | `string[]` 或 `{ data \| suggestions \| items: Array<string \| { keyword \| text \| title \| name }> }`（最多取 20 条去重）；驱动搜索页输入期防抖联想建议 | `supportsSearchSuggestions` |
@@ -1206,37 +1206,43 @@ module.exports = {
 
   // ==================== 详情页 ====================
   async getAlbumInfo(albumItem, page) {
+    const safePage = Math.max(1, Number(page) || 1);
     const client = createClient(false);
     const { data } = await client.get("/albums/" + encodeURIComponent(albumItem.id), {
-      params: { page: page }
+      params: { page: safePage }
     });
+    const tracks = (data.tracks || []).map(mapTrack);
     return {
-      isEnd: !data.hasMore,
+      isEnd: !data.hasMore || tracks.length === 0,
       albumItem: {
         id: String(albumItem.id),
         title: data.title || albumItem.title,
         artist: data.artistName || albumItem.artist,
         artwork: data.coverUrl || albumItem.artwork,
-        date: data.releaseDate || albumItem.date
+        date: data.releaseDate || albumItem.date,
+        worksNum: Number(data.totalTracks) || albumItem.worksNum || tracks.length
       },
-      musicList: (data.tracks || []).map(mapTrack)
+      musicList: tracks
     };
   },
 
   async getMusicSheetInfo(sheetItem, page) {
+    const safePage = Math.max(1, Number(page) || 1);
     const client = createClient(false);
     const { data } = await client.get("/playlists/" + encodeURIComponent(sheetItem.id), {
-      params: { page: page }
+      params: { page: safePage }
     });
+    const tracks = (data.tracks || []).map(mapTrack);
     return {
-      isEnd: !data.hasMore,
+      isEnd: !data.hasMore || tracks.length === 0,
       sheetItem: {
         id: String(sheetItem.id),
         title: data.title || sheetItem.title,
         coverImg: data.coverUrl || sheetItem.coverImg,
-        description: data.description || sheetItem.description
+        description: data.description || sheetItem.description,
+        worksNum: Number(data.totalTracks) || sheetItem.worksNum || tracks.length
       },
-      musicList: (data.tracks || []).map(mapTrack)
+      musicList: tracks
     };
   },
 

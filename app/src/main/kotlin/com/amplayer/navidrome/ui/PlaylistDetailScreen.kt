@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
@@ -29,20 +30,20 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -58,7 +59,6 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
@@ -69,12 +69,12 @@ import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizer
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
-import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiConfirmationDialog
@@ -100,14 +100,13 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiEmptyState
-import ui.feice.mochi.list.MochiSwipeAction
-import ui.feice.mochi.list.MochiSwipeRow
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
@@ -125,6 +124,7 @@ import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toInitialAuthTab
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
@@ -144,6 +144,11 @@ fun PlaylistDetailScreen(
     onShowMediaInfo: (Song) -> Unit = LocalSongActions.current::showMediaInfo,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
+    listState: LazyListState = rememberLazyListState(),
+    hasMoreSongs: Boolean = false,
+    isLoadingMoreSongs: Boolean = false,
+    loadMoreSongsError: String? = null,
+    onLoadMoreSongs: (() -> Unit)? = null,
     onRemoveSongFromPlaylist: ((Playlist, Song, Int) -> Unit)? = null,
     canEditPluginPlaylistTracks: Boolean = false,
     showPluginSubscribeAction: Boolean = false,
@@ -174,7 +179,6 @@ fun PlaylistDetailScreen(
     val playlistActions = LocalPlaylistActions.current
     val customArtworkState = LocalCustomArtworkState.current
     val customArtworkController = LocalCustomArtworkController.current
-    val listState = rememberLazyListState()
     BindDockScrollMinimization(
         listState = listState,
         onScrollMinimizedChanged = onScrollMinimizedChanged,
@@ -199,6 +203,31 @@ fun PlaylistDetailScreen(
 
     val playlist = playlistDetail?.playlist ?: playlistSummary
     val songs = playlistDetail?.songs.orEmpty()
+
+    val latestOnLoadMoreSongs by rememberUpdatedState(onLoadMoreSongs)
+    val latestHasMoreSongs by rememberUpdatedState(hasMoreSongs)
+    val latestIsLoadingMoreSongs by rememberUpdatedState(isLoadingMoreSongs)
+    val latestLoadMoreSongsError by rememberUpdatedState(loadMoreSongsError)
+    LaunchedEffect(listState, hasMoreSongs, isLoadingMoreSongs, loadMoreSongsError, songs.size) {
+        if (!hasMoreSongs || isLoadingMoreSongs || loadMoreSongsError != null || onLoadMoreSongs == null) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            if (
+                total > 0 &&
+                lastVisible >= total - PLAYLIST_LOAD_MORE_PREFETCH_THRESHOLD &&
+                latestHasMoreSongs &&
+                !latestIsLoadingMoreSongs &&
+                latestLoadMoreSongsError == null
+            ) {
+                latestOnLoadMoreSongs?.invoke()
+            }
+        }
+    }
     val writablePlaylistIds = rememberWritablePlaylistIds(playlist?.serverId)
     val isWritablePlaylist = playlist != null &&
         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds)
@@ -327,8 +356,6 @@ fun PlaylistDetailScreen(
                     .fillMaxSize()
                     .testTag("playlist_detail_list"),
                 contentPadding = PaddingValues(
-                    start = 20.dp,
-                    end = 20.dp,
                     bottom = bottomClearance + 24.dp,
                 ),
             ) {
@@ -338,7 +365,12 @@ fun PlaylistDetailScreen(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .statusBarsPadding()
-                                .padding(top = AmTheme.spacing.pinnedTopBarHeight + 10.dp, bottom = 14.dp),
+                                .padding(
+                                    start = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
+                                    end = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
+                                    top = AmTheme.spacing.pinnedTopBarHeight + 10.dp,
+                                    bottom = 14.dp,
+                                ),
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -421,8 +453,9 @@ fun PlaylistDetailScreen(
                                 textAlign = TextAlign.Center,
                             )
 
+                            val displayedTrackCount = maxOf(playlist.songCount, songs.size)
                             Text(
-                                text = "${playlist.storageLabel} · ${playlist.songCount} 首曲目",
+                                text = "${playlist.storageLabel} · $displayedTrackCount 首曲目",
                                 style = AmTheme.typography.subhead,
                                 color = colors.labelSecondary,
                             )
@@ -525,10 +558,11 @@ fun PlaylistDetailScreen(
                             showSubtitle = true,
                             showTrailingActionSlot = true,
                             rowMinHeight = 60.dp,
-                            horizontalPadding = 0.dp,
+                            horizontalPadding = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
                             verticalRowPadding = 8.dp,
                             itemSpacing = 10.dp,
-                            dividerStartIndent = 54.dp,
+                            dividerStartIndent = PLAYLIST_CONTENT_HORIZONTAL_PADDING + 54.dp,
+                            dividerEndIndent = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
                         )
                     }
                 } else if (!errorMessage.isNullOrBlank() && songs.isEmpty()) {
@@ -583,7 +617,11 @@ fun PlaylistDetailScreen(
                                 }
                             },
                             modifier = Modifier
-                                .padding(top = 24.dp)
+                                .padding(
+                                    start = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
+                                    end = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
+                                    top = 24.dp,
+                                )
                                 .testTag("playlist_detail_error_state"),
                         )
                     }
@@ -646,10 +684,12 @@ fun PlaylistDetailScreen(
                                 },
                             )
                         }
+                        val trackRowKey = "${index}_${song.id}"
                         val trackRowContent: @Composable () -> Unit = {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
+                                    .padding(horizontal = PLAYLIST_CONTENT_HORIZONTAL_PADDING)
                                     .testTag("playlist_track_row_${index}_${song.id}")
                                     .onGloballyPositioned { coords ->
                                         val bounds = coords.boundsInRoot()
@@ -716,57 +756,131 @@ fun PlaylistDetailScreen(
                                 )
                             }
                         }
-                        if (canRemovePlaylistSongs) {
-                            val removeActions = remember(
-                                playlist,
-                                song,
-                                index,
-                                colors.destructive,
-                                onRemoveSongFromPlaylist,
-                            ) {
-                                listOf(
-                                    MochiSwipeAction(
-                                        label = "移除",
-                                        color = colors.destructive,
-                                        contentColor = Color.White,
-                                        removesRow = playlist.isDevicePlaylist,
-                                        icon = { tint ->
-                                            WeiloMochiIcon(
-                                                spec = WeiloMochiIcons.Trash,
-                                                tint = tint,
-                                                size = 18.dp,
-                                            )
-                                        },
-                                        onClick = { onRemoveSongFromPlaylist(playlist, song, index) },
-                                    ),
-                                )
-                            }
-                            MochiSwipeRow(
-                                actions = removeActions,
-                                leadingActions = emptyList(),
-                                fullSwipe = true,
-                                fullSwipeFraction = 0.6f,
-                                background = colors.bgCanvas,
-                                content = trackRowContent,
-                            )
-                        } else {
+                        TrackSwipeActionRow(
+                            itemKey = trackRowKey,
+                            onPlayNext = { onPlayNext(song) },
+                            onPlayLater = { onPlayLater(song) },
+                            idleIconTint = colors.labelPrimary.copy(alpha = 0.72f),
+                            armedIconTint = colors.brandPrimary,
+                        ) {
                             trackRowContent()
                         }
                         if (index < songs.lastIndex) {
-                            AmHairlineDivider(startIndent = 54.dp)
+                            AmHairlineDivider(
+                                startIndent = PLAYLIST_CONTENT_HORIZONTAL_PADDING + 54.dp,
+                                endIndent = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
+                            )
                         }
                     }
 
                     item(key = "playlist_footer") {
-                        val totalMin = (songs.sumOf { it.durationMs } / 60_000L).coerceAtLeast(1L)
-                        Column(modifier = Modifier.padding(top = 14.dp)) {
+                        val totalDurationMs = remember(songs) { songs.sumOf { it.durationMs } }
+                        val totalMin = (totalDurationMs / 60_000L).coerceAtLeast(1L)
+                        val reportedTotalCount = maxOf(playlist.songCount, songs.size)
+                        val footerButtonColors = weiloMochiButtonColors(style = MochiButtonStyle.Tonal).copy(
+                            container = colors.surfaceElevated,
+                            content = colors.brandText,
+                            glow = colors.brandPrimary.copy(alpha = 0.18f),
+                        )
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(
+                                    start = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
+                                    end = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
+                                    top = 14.dp,
+                                )
+                                .testTag("playlist_detail_pagination_footer"),
+                        ) {
                             AmHairlineDivider()
                             Spacer(modifier = Modifier.height(12.dp))
-                            Text(
-                                text = "${songs.size} 首歌曲 · 约 $totalMin 分钟",
-                                style = AmTheme.typography.caption1.tabularNumbers,
-                                color = colors.labelSecondary,
-                            )
+                            when {
+                                isLoadingMoreSongs -> {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        WeiloMochiActivityIndicator(
+                                            size = 16.dp,
+                                            color = colors.brandPrimary,
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = if (reportedTotalCount > songs.size) {
+                                                stringResource(
+                                                    R.string.playlist_songs_loading_more_progress,
+                                                    songs.size,
+                                                    reportedTotalCount,
+                                                )
+                                            } else {
+                                                stringResource(R.string.playlist_songs_loading_more)
+                                            },
+                                            style = AmTheme.typography.caption1.tabularNumbers,
+                                            color = colors.labelSecondary,
+                                        )
+                                    }
+                                }
+
+                                hasMoreSongs && onLoadMoreSongs != null -> {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 6.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        if (!loadMoreSongsError.isNullOrBlank()) {
+                                            Text(
+                                                text = loadMoreSongsError,
+                                                style = AmTheme.typography.caption1,
+                                                color = colors.labelSecondary,
+                                                textAlign = TextAlign.Center,
+                                            )
+                                        }
+                                        WeiloMochiButton(
+                                            onClick = onLoadMoreSongs,
+                                            style = MochiButtonStyle.Tonal,
+                                            colors = footerButtonColors,
+                                            yieldToScroll = true,
+                                            minHeight = 40.dp,
+                                            contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("playlist_load_more_songs_btn"),
+                                        ) {
+                                            Text(
+                                                text = stringResource(
+                                                    if (!loadMoreSongsError.isNullOrBlank()) {
+                                                        R.string.playlist_songs_retry_load_more
+                                                    } else {
+                                                        R.string.playlist_songs_load_more
+                                                    },
+                                                ),
+                                                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                                color = colors.brandText,
+                                            )
+                                        }
+                                    }
+                                }
+
+                                else -> {
+                                    Text(
+                                        text = if (totalDurationMs > 0L) {
+                                            stringResource(
+                                                R.string.playlist_songs_all_loaded_with_duration,
+                                                songs.size,
+                                                totalMin,
+                                            )
+                                        } else {
+                                            stringResource(R.string.playlist_songs_all_loaded, songs.size)
+                                        },
+                                        style = AmTheme.typography.caption1.tabularNumbers,
+                                        color = colors.labelSecondary,
+                                        modifier = Modifier.testTag("playlist_all_loaded_caption"),
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -893,6 +1007,8 @@ private class PlaylistTrackRowBoundsHolder {
     var boundsInRoot: Rect? = null
 }
 
+private val PLAYLIST_CONTENT_HORIZONTAL_PADDING = 20.dp
+private const val PLAYLIST_LOAD_MORE_PREFETCH_THRESHOLD = 18
 private const val PLAYLIST_DETAIL_MORE_ANCHOR_ID = "playlist_detail_more_menu"
 internal const val PLAYLIST_TRACK_ACTION_REMOVE = "playlist_track_remove"
 internal const val PLAYLIST_TRACK_ACTION_MOVE_UP = "playlist_track_move_up"

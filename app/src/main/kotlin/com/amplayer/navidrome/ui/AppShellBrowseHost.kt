@@ -605,8 +605,10 @@ private fun SignedInBrowseHost(
 
             is BrowseRoute.PlaylistDetail -> {
                 PlaylistDetailRouteHost(
+                    entryId = entry.id,
                     serverId = route.serverId,
                     playlistId = route.playlistId,
+                    detailScrollStates = detailScrollStates,
                     libraryBrowseViewModel = libraryBrowseViewModel,
                     navState = navState,
                     navigator = navigator,
@@ -1190,11 +1192,19 @@ private fun LibrarySubRouteHost(
                     }
                 },
                 onPlaySongsAtIndex = { songs, startIndex, shuffle ->
-                    libraryBrowseViewModel.playSongs(
-                        songs = songs,
-                        startIndex = startIndex,
-                        shuffle = shuffle,
-                    )
+                    if (activeServer.isPlugin) {
+                        libraryBrowseViewModel.playPluginLikedSongs(
+                            songs = songs,
+                            startIndex = startIndex,
+                            shuffle = shuffle,
+                        )
+                    } else {
+                        libraryBrowseViewModel.playSongs(
+                            songs = songs,
+                            startIndex = startIndex,
+                            shuffle = shuffle,
+                        )
+                    }
                 },
                 onFindSongIndexForInitial = libraryBrowseViewModel::findSongIndexOffsetForInitial,
                 onScrollMinimizedChanged = navState::updateDockMinimized,
@@ -1423,7 +1433,11 @@ private fun LibrarySubRouteHost(
                     isPlaying = trackIndicator.isPlaying,
                     onBack = navigator::popRoute,
                     onPlaySongsAtIndex = { songs, startIndex, shuffle ->
-                        libraryBrowseViewModel.playSongs(songs, startIndex = startIndex, shuffle = shuffle)
+                        libraryBrowseViewModel.playPluginLikedSongs(
+                            songs = songs,
+                            startIndex = startIndex,
+                            shuffle = shuffle,
+                        )
                     },
                     onOpenAlbum = navigator::openAlbum,
                     onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
@@ -1440,6 +1454,17 @@ private fun LibrarySubRouteHost(
                     gridState = scrollStates.starredGridState,
                     showPluginSignInPrompt = scopedPluginLibrary?.showSignInPrompt == true,
                     onOpenPluginAuth = openPluginAuth,
+                    isPluginSource = true,
+                    starredSongsTotalCount = scopedPluginLibrary?.effectiveLikedSongCount ?: 0,
+                    hasMorePluginSongs = scopedPluginLibrary?.let { it.isLoggedIn && !it.likedSongsEnd } == true,
+                    isLoadingPluginSongs = scopedPluginLibrary?.isLoadingLikedSongs == true,
+                    onLoadMorePluginSongs = libraryBrowseViewModel::loadMorePluginLikedSongs,
+                    hasMorePluginAlbums = scopedPluginLibrary?.let { it.isLoggedIn && !it.albumsEnd } == true,
+                    isLoadingPluginAlbums = scopedPluginLibrary?.isLoadingAlbums == true,
+                    onLoadMorePluginAlbums = libraryBrowseViewModel::loadMorePluginSavedAlbums,
+                    hasMorePluginArtists = scopedPluginLibrary?.let { it.isLoggedIn && !it.artistsEnd } == true,
+                    isLoadingPluginArtists = scopedPluginLibrary?.isLoadingArtists == true,
+                    onLoadMorePluginArtists = libraryBrowseViewModel::loadMorePluginFollowedArtists,
                 )
             } else {
                 val starred by libraryBrowseViewModel.starredItems.collectAsStateWithLifecycle()
@@ -1544,6 +1569,10 @@ private fun AlbumDetailRouteHost(
         libraryBrowseViewModel.observeAlbumRouteState(serverId, albumId)
     }
     val albumRouteState by albumStateFlow.collectAsStateWithLifecycle()
+    val albumPaginationFlow = remember(libraryBrowseViewModel, serverId, albumId) {
+        libraryBrowseViewModel.observePluginAlbumPaginationState(serverId, albumId)
+    }
+    val albumPagination by albumPaginationFlow.collectAsStateWithLifecycle()
     val pluginLibrary = if (serverId.isPluginId) {
         libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
     } else {
@@ -1584,6 +1613,14 @@ private fun AlbumDetailRouteHost(
                 pluginAuthInitialTab = tab
                 showPluginAuthSheet = true
             }
+        } else {
+            null
+        },
+        hasMoreSongs = serverId.isPluginId && albumPagination.hasMoreSongs,
+        isLoadingMoreSongs = serverId.isPluginId && albumPagination.isLoadingMoreSongs,
+        loadMoreSongsError = if (serverId.isPluginId) albumPagination.songsLoadMoreError else null,
+        onLoadMoreSongs = if (serverId.isPluginId) {
+            { libraryBrowseViewModel.loadMorePluginAlbumSongs(serverId, albumId) }
         } else {
             null
         },
@@ -1721,8 +1758,10 @@ private fun ArtistDetailRouteHost(
 
 @Composable
 private fun PlaylistDetailRouteHost(
+    entryId: Long,
     serverId: ServerId,
     playlistId: String,
+    detailScrollStates: BrowseDetailScrollStates,
     libraryBrowseViewModel: LibraryBrowseViewModel,
     navState: AppShellNavigationState,
     navigator: BrowseNavigator,
@@ -1731,6 +1770,18 @@ private fun PlaylistDetailRouteHost(
         libraryBrowseViewModel.observePlaylistRouteState(serverId, playlistId)
     }
     val playlistRouteState by playlistStateFlow.collectAsStateWithLifecycle()
+    val playlistPaginationFlow = remember(libraryBrowseViewModel, serverId, playlistId) {
+        libraryBrowseViewModel.observePluginPlaylistPaginationState(serverId, playlistId)
+    }
+    val playlistPagination by playlistPaginationFlow.collectAsStateWithLifecycle()
+    val listState = remember(entryId) { detailScrollStates.listStateFor(entryId) }
+    DisposableEffect(entryId) {
+        onDispose {
+            if (navState.backStack.none { it.id == entryId }) {
+                detailScrollStates.remove(entryId)
+            }
+        }
+    }
     val pluginLibrary = if (serverId.isPluginId) {
         libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
     } else {
@@ -1834,6 +1885,15 @@ private fun PlaylistDetailRouteHost(
         },
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
+        listState = listState,
+        hasMoreSongs = serverId.isPluginId && playlistPagination.hasMoreSongs,
+        isLoadingMoreSongs = serverId.isPluginId && playlistPagination.isLoadingMoreSongs,
+        loadMoreSongsError = if (serverId.isPluginId) playlistPagination.songsLoadMoreError else null,
+        onLoadMoreSongs = if (serverId.isPluginId) {
+            { libraryBrowseViewModel.loadMorePluginPlaylistSongs(serverId, playlistId) }
+        } else {
+            null
+        },
     )
 
     if (serverId.isPluginId && pluginViewModel != null) {

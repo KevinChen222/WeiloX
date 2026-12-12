@@ -1370,6 +1370,17 @@ class DefaultPluginManager(
             )
         }
 
+        override suspend fun getAlbumSongs(album: Album, page: Int): Result<PluginCatalogPage<Song>> = runCatching {
+            musicFreeAdapter.getAlbumSongs(
+                pluginId = pluginSnapshot.pluginId,
+                serverId = serverId,
+                scriptCode = scriptCode,
+                userVariables = vars(),
+                album = album,
+                page = page,
+            )
+        }
+
         override suspend fun getPlaylistDetail(playlist: Playlist, page: Int): Result<PluginPlaylistDetail> =
             if (playlist.isSmart && capabilities.supportsTopLists) {
                 getTopListDetail(playlist, page).recoverCatching {
@@ -1393,6 +1404,15 @@ class DefaultPluginManager(
                         page = page,
                     )
                 }
+            }
+
+        override suspend fun getPlaylistSongs(playlist: Playlist, page: Int): Result<PluginCatalogPage<Song>> =
+            getPlaylistDetail(playlist = playlist, page = page).map { detail ->
+                PluginCatalogPage(
+                    items = detail.songs,
+                    page = detail.page.page,
+                    isEnd = detail.songsIsEnd,
+                )
             }
 
         override suspend fun getArtistDetail(artist: Artist, page: Int): Result<PluginArtistDetail> = runCatching {

@@ -137,6 +137,7 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDialogActionRole
@@ -208,7 +209,7 @@ internal fun LibraryAlbumsScreen(
             val info = gridState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             lastVisible to info.totalItemsCount
-        }.collect { (lastVisible, total) ->
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
             if (total > 0 && lastVisible >= total - 4) {
                 onLoadMorePluginAlbums()
             }
@@ -627,8 +628,8 @@ internal fun LibraryArtistsScreen(
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             lastVisible to info.totalItemsCount
-        }.collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 4) {
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 8) {
                 onLoadMorePluginArtists()
             }
         }
@@ -912,8 +913,8 @@ internal fun LibraryPlaylistsScreen(
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             lastVisible to info.totalItemsCount
-        }.collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 4) {
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 8) {
                 onLoadMorePluginPlaylists()
             }
         }
@@ -1548,6 +1549,17 @@ internal fun LibraryStarredScreen(
     gridState: LazyGridState = rememberLazyGridState(),
     showPluginSignInPrompt: Boolean = false,
     onOpenPluginAuth: (() -> Unit)? = null,
+    isPluginSource: Boolean = false,
+    starredSongsTotalCount: Int = starredSongs.size,
+    hasMorePluginSongs: Boolean = false,
+    isLoadingPluginSongs: Boolean = false,
+    onLoadMorePluginSongs: () -> Unit = {},
+    hasMorePluginAlbums: Boolean = false,
+    isLoadingPluginAlbums: Boolean = false,
+    onLoadMorePluginAlbums: () -> Unit = {},
+    hasMorePluginArtists: Boolean = false,
+    isLoadingPluginArtists: Boolean = false,
+    onLoadMorePluginArtists: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -1560,6 +1572,43 @@ internal fun LibraryStarredScreen(
 
     LaunchedEffect(Unit) {
         onEnsureFresh()
+    }
+
+    LaunchedEffect(
+        gridState,
+        isPluginSource,
+        showPluginSignInPrompt,
+        selectedCategory,
+        starredSongs.size,
+        starredAlbums.size,
+        starredArtists.size,
+        hasMorePluginSongs,
+        isLoadingPluginSongs,
+        hasMorePluginAlbums,
+        isLoadingPluginAlbums,
+        hasMorePluginArtists,
+        isLoadingPluginArtists,
+    ) {
+        if (!isPluginSource || showPluginSignInPrompt) return@LaunchedEffect
+        val (hasMore, isLoading, threshold) = when (selectedCategory) {
+            FavoritesCategory.SONGS -> Triple(hasMorePluginSongs, isLoadingPluginSongs, 12)
+            FavoritesCategory.ALBUMS -> Triple(hasMorePluginAlbums, isLoadingPluginAlbums, 4)
+            FavoritesCategory.ARTISTS -> Triple(hasMorePluginArtists, isLoadingPluginArtists, 6)
+        }
+        if (!hasMore || isLoading) return@LaunchedEffect
+        snapshotFlow {
+            val info = gridState.layoutInfo
+            val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to info.totalItemsCount
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - threshold) {
+                when (selectedCategory) {
+                    FavoritesCategory.SONGS -> onLoadMorePluginSongs()
+                    FavoritesCategory.ALBUMS -> onLoadMorePluginAlbums()
+                    FavoritesCategory.ARTISTS -> onLoadMorePluginArtists()
+                }
+            }
+        }
     }
 
     var previousCategory by remember { mutableStateOf(selectedCategory) }
@@ -1651,7 +1700,10 @@ internal fun LibraryStarredScreen(
                         },
                     )
                     val summaryText = when (selectedCategory) {
-                        FavoritesCategory.SONGS -> stringResource(R.string.favorites_songs_count, starredSongs.size)
+                        FavoritesCategory.SONGS -> stringResource(
+                            R.string.favorites_songs_count,
+                            maxOf(starredSongsTotalCount, starredSongs.size),
+                        )
                         FavoritesCategory.ALBUMS -> stringResource(R.string.favorites_albums_count, starredAlbums.size)
                         FavoritesCategory.ARTISTS -> stringResource(R.string.favorites_artists_count, starredArtists.size)
                     }
@@ -1676,7 +1728,24 @@ internal fun LibraryStarredScreen(
                 }
             } else when (selectedCategory) {
                 FavoritesCategory.SONGS -> {
-                    if (starredSongs.isEmpty()) {
+                    if (starredSongs.isEmpty() && isPluginSource && isLoadingPluginSongs) {
+                        item(
+                            key = "favorites_loading_songs",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiActivityIndicator(
+                                    size = 24.dp,
+                                    color = colors.brandPrimary,
+                                )
+                            }
+                        }
+                    } else if (starredSongs.isEmpty()) {
                         item(
                             key = "favorites_empty_songs",
                             span = { GridItemSpan(maxLineSpan) },
@@ -1732,7 +1801,7 @@ internal fun LibraryStarredScreen(
 
                         gridItemsIndexed(
                             items = starredSongs,
-                            key = { _, song -> "fav_song_${song.id}" },
+                            key = { index, song -> "fav_song_${index}_${song.id}" },
                             span = { _, _ -> GridItemSpan(maxLineSpan) },
                             contentType = { _, _ -> "favorite_song_row" },
                         ) { index, song ->
@@ -1844,11 +1913,46 @@ internal fun LibraryStarredScreen(
                                 }
                             }
                         }
+                        if (isPluginSource && isLoadingPluginSongs) {
+                            item(
+                                key = "favorites_songs_append_loading",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WeiloMochiActivityIndicator(
+                                        size = 20.dp,
+                                        color = colors.brandPrimary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 FavoritesCategory.ALBUMS -> {
-                    if (starredAlbums.isEmpty()) {
+                    if (starredAlbums.isEmpty() && isPluginSource && isLoadingPluginAlbums) {
+                        item(
+                            key = "favorites_loading_albums",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiActivityIndicator(
+                                    size = 24.dp,
+                                    color = colors.brandPrimary,
+                                )
+                            }
+                        }
+                    } else if (starredAlbums.isEmpty()) {
                         item(
                             key = "favorites_empty_albums",
                             span = { GridItemSpan(maxLineSpan) },
@@ -1909,11 +2013,46 @@ internal fun LibraryStarredScreen(
                                     .padding(bottom = 16.dp),
                             )
                         }
+                        if (isPluginSource && isLoadingPluginAlbums) {
+                            item(
+                                key = "favorites_albums_append_loading",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WeiloMochiActivityIndicator(
+                                        size = 20.dp,
+                                        color = colors.brandPrimary,
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
 
                 FavoritesCategory.ARTISTS -> {
-                    if (starredArtists.isEmpty()) {
+                    if (starredArtists.isEmpty() && isPluginSource && isLoadingPluginArtists) {
+                        item(
+                            key = "favorites_loading_artists",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(vertical = 48.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiActivityIndicator(
+                                    size = 24.dp,
+                                    color = colors.brandPrimary,
+                                )
+                            }
+                        }
+                    } else if (starredArtists.isEmpty()) {
                         item(
                             key = "favorites_empty_artists",
                             span = { GridItemSpan(maxLineSpan) },
@@ -2041,6 +2180,24 @@ internal fun LibraryStarredScreen(
                                 }
                                 if (index < starredArtists.lastIndex) {
                                     AmHairlineDivider(startIndent = 58.dp)
+                                }
+                            }
+                        }
+                        if (isPluginSource && isLoadingPluginArtists) {
+                            item(
+                                key = "favorites_artists_append_loading",
+                                span = { GridItemSpan(maxLineSpan) },
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(vertical = 16.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    WeiloMochiActivityIndicator(
+                                        size = 20.dp,
+                                        color = colors.brandPrimary,
+                                    )
                                 }
                             }
                         }

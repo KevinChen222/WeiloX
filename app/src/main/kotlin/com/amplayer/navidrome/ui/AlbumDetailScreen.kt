@@ -35,6 +35,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
@@ -176,6 +177,7 @@ import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -200,6 +202,10 @@ fun AlbumDetailScreen(
     errorRemediation: PluginErrorRemediation? = null,
     onRetry: (() -> Unit)? = null,
     onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
+    hasMoreSongs: Boolean = false,
+    isLoadingMoreSongs: Boolean = false,
+    loadMoreSongsError: String? = null,
+    onLoadMoreSongs: (() -> Unit)? = null,
     currentPlayingSongId: String?,
     isPlaying: Boolean,
     onBack: () -> Unit,
@@ -271,6 +277,31 @@ fun AlbumDetailScreen(
 
     val album = albumDetail?.album ?: albumSummary
     val songs = albumDetail?.songs.orEmpty()
+
+    val latestOnLoadMoreSongs by rememberUpdatedState(onLoadMoreSongs)
+    val latestHasMoreSongs by rememberUpdatedState(hasMoreSongs)
+    val latestIsLoadingMoreSongs by rememberUpdatedState(isLoadingMoreSongs)
+    val latestLoadMoreSongsError by rememberUpdatedState(loadMoreSongsError)
+    LaunchedEffect(listState, hasMoreSongs, isLoadingMoreSongs, loadMoreSongsError, songs.size) {
+        if (!hasMoreSongs || isLoadingMoreSongs || loadMoreSongsError != null || onLoadMoreSongs == null) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            val layout = listState.layoutInfo
+            val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
+            lastVisible to layout.totalItemsCount
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            if (
+                total > 0 &&
+                lastVisible >= total - ALBUM_LOAD_MORE_PREFETCH_THRESHOLD &&
+                latestHasMoreSongs &&
+                !latestIsLoadingMoreSongs &&
+                latestLoadMoreSongsError == null
+            ) {
+                latestOnLoadMoreSongs?.invoke()
+            }
+        }
+    }
     var showArtworkViewer by remember(album?.serverId, album?.id) { mutableStateOf(false) }
     val ambient = rememberAmbientArtwork(
         serverId = album?.serverId,
@@ -1209,6 +1240,7 @@ fun AlbumDetailScreen(
                             }
                         }
                     var flatIndex = 0
+                    val seenTrackIds = HashSet<String>(songs.size)
                     discGroups.forEach { (discNum, discSongs) ->
                         if (hasMultipleDiscs) {
                             val discTitle = album.discTitles[discNum]
@@ -1235,7 +1267,8 @@ fun AlbumDetailScreen(
 
                         discSongs.forEachIndexed { localIdx, song ->
                             val targetIndex = flatIndex++
-                            item(key = song.id) {
+                            val rowKey = if (seenTrackIds.add(song.id)) song.id else "${song.id}_$targetIndex"
+                            item(key = rowKey) {
                                 val isCurrent = song.id == currentPlayingSongId
                                 val isSongDownloaded = song.id in downloadedSongIds
                                 val openSongContextMenu: (Float, Rect?, String?) -> Unit = { anchorY, anchorBounds, anchorId ->
@@ -1299,7 +1332,7 @@ fun AlbumDetailScreen(
                                     )
                                 }
                                 TrackSwipeActionRow(
-                                    itemKey = song.id,
+                                    itemKey = rowKey,
                                     onPlayNext = { onPlayNext(song) },
                                     onPlayLater = { onPlayLater(song) },
                                     idleIconTint = primaryInk.copy(alpha = 0.78f),
@@ -1327,6 +1360,71 @@ fun AlbumDetailScreen(
                                         endIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
                                         color = hairlineDivider,
                                     )
+                                }
+                            }
+                        }
+                    }
+
+                    if (isLoadingMoreSongs || (hasMoreSongs && onLoadMoreSongs != null)) {
+                        item(key = "album_songs_pagination_footer") {
+                            val footerButtonColors = weiloMochiButtonColors(style = MochiButtonStyle.Tonal).copy(
+                                container = actionCircleFill,
+                                content = primaryInk,
+                                outline = actionCircleBorder,
+                            )
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(
+                                        horizontal = ALBUM_CONTENT_HORIZONTAL_PADDING,
+                                        vertical = 12.dp,
+                                    )
+                                    .testTag("album_songs_pagination_footer"),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                if (isLoadingMoreSongs) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    ) {
+                                        WeiloMochiActivityIndicator(size = 16.dp, color = primaryInk)
+                                        Text(
+                                            text = stringResource(R.string.album_songs_loading_more),
+                                            style = AmTheme.typography.caption1,
+                                            color = secondaryInk,
+                                        )
+                                    }
+                                } else if (hasMoreSongs && onLoadMoreSongs != null) {
+                                    if (!loadMoreSongsError.isNullOrBlank()) {
+                                        Text(
+                                            text = loadMoreSongsError,
+                                            style = AmTheme.typography.caption1,
+                                            color = secondaryInk,
+                                            textAlign = TextAlign.Center,
+                                        )
+                                    }
+                                    WeiloMochiButton(
+                                        onClick = onLoadMoreSongs,
+                                        style = MochiButtonStyle.Tonal,
+                                        colors = footerButtonColors,
+                                        yieldToScroll = true,
+                                        minHeight = 40.dp,
+                                        contentPadding = PaddingValues(horizontal = 18.dp, vertical = 8.dp),
+                                        modifier = Modifier.testTag("album_load_more_songs_btn"),
+                                    ) {
+                                        Text(
+                                            text = stringResource(
+                                                if (!loadMoreSongsError.isNullOrBlank()) {
+                                                    R.string.album_songs_retry_load_more
+                                                } else {
+                                                    R.string.album_songs_load_more
+                                                },
+                                            ),
+                                            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                                            color = primaryInk,
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -2181,6 +2279,7 @@ internal suspend fun loadAlbumHeroArtwork(
 ): CoilImage? = load(CoverArtTier.ORIGINAL)
     ?: if (hasPreviewOrZoomRequest()) null else load(CoverArtTier.DETAIL_640)
 
+private const val ALBUM_LOAD_MORE_PREFETCH_THRESHOLD: Int = 15
 private const val ALBUM_HERO_COVER_WIDTH_FRACTION: Float = 0.677f
 private val ALBUM_CONTENT_HORIZONTAL_PADDING = 20.dp
 private val ALBUM_TRACK_NUMBER_SLOT_WIDTH = 22.dp

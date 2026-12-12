@@ -121,27 +121,33 @@ data class PluginHomeShelfFeed(
 }
 
 /**
- * Paginated album detail returned on-demand by a plugin source.
+ * Paginated album detail returned on-demand by a plugin source, including explicit pagination state
+ * so callers can load subsequent track pages seamlessly.
  */
 data class PluginAlbumDetail(
     val album: Album,
     val page: PluginCatalogPage<Song> = PluginCatalogPage(),
+    val songsIsEnd: Boolean = page.isEnd,
+    val songsNextPage: Int? = if (songsIsEnd) null else page.page + 1,
 ) {
     val songs: ImmutableList<Song> get() = page.items
-    val isEnd: Boolean get() = page.isEnd
+    val isEnd: Boolean get() = songsIsEnd
 
     fun toAlbumWithSongs(): AlbumWithSongs = AlbumWithSongs(album = album, songs = page.items)
 }
 
 /**
- * Paginated playlist/sheet detail returned on-demand by a plugin source.
+ * Paginated playlist/sheet detail returned on-demand by a plugin source, including explicit
+ * pagination state so callers can load subsequent track pages seamlessly.
  */
 data class PluginPlaylistDetail(
     val playlist: Playlist,
     val page: PluginCatalogPage<Song> = PluginCatalogPage(),
+    val songsIsEnd: Boolean = page.isEnd,
+    val songsNextPage: Int? = if (songsIsEnd) null else page.page + 1,
 ) {
     val songs: ImmutableList<Song> get() = page.items
-    val isEnd: Boolean get() = page.isEnd
+    val isEnd: Boolean get() = songsIsEnd
 
     fun toPlaylistWithSongs(): PlaylistWithSongs = PlaylistWithSongs(playlist = playlist, songs = page.items)
 }

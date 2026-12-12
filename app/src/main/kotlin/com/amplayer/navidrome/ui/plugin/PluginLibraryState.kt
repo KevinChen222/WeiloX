@@ -174,13 +174,15 @@ data class PluginLibraryState(
             .distinctBy { it.id }
             .toImmutableList()
 
+        val addedCount = (nextCreated.size - createdPlaylists.size) + (nextSubscribed.size - subscribedPlaylists.size)
         return copy(
             likedPlaylist = nextLiked,
             createdPlaylists = nextCreated,
             subscribedPlaylists = nextSubscribed,
             playlistsPage = pageResult.page,
             playlistsEnd = pageResult.isEnd ||
-                (pageResult.page > 1 && pageResult.created.isEmpty() && pageResult.subscribed.isEmpty()),
+                (pageResult.page > 1 && pageResult.created.isEmpty() && pageResult.subscribed.isEmpty()) ||
+                (pageResult.page > 1 && addedCount <= 0),
             isLoadingPlaylists = false,
             playlistsSavedAtMs = savedAtEpochMs ?: playlistsSavedAtMs,
             authError = null,
@@ -197,10 +199,12 @@ data class PluginLibraryState(
         } else {
             (savedAlbums + incoming).distinctBy { it.id }.toImmutableList()
         }
+        val addedCount = merged.size - savedAlbums.size
         return copy(
             savedAlbums = merged,
             albumsPage = pageResult.page,
-            albumsEnd = pageResult.isEnd || (pageResult.page > 1 && pageResult.items.isEmpty()),
+            albumsEnd = pageResult.isEnd ||
+                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
             isLoadingAlbums = false,
             savedAlbumsSavedAtMs = savedAtEpochMs ?: savedAlbumsSavedAtMs,
             authError = null,
@@ -217,13 +221,15 @@ data class PluginLibraryState(
         } else {
             (followedArtists + incoming).distinctBy { it.id }.toImmutableList()
         }
+        val addedCount = merged.size - followedArtists.size
         val (sorted, letterMap) = buildSortedArtistsAndIndex(merged)
         return copy(
             followedArtists = merged,
             sortedFollowedArtists = sorted,
             followedArtistLetterMap = letterMap,
             artistsPage = pageResult.page,
-            artistsEnd = pageResult.isEnd || (pageResult.page > 1 && pageResult.items.isEmpty()),
+            artistsEnd = pageResult.isEnd ||
+                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
             isLoadingArtists = false,
             followedArtistsSavedAtMs = savedAtEpochMs ?: followedArtistsSavedAtMs,
             authError = null,
@@ -240,12 +246,14 @@ data class PluginLibraryState(
         } else {
             (likedSongs + incoming).distinctBy { it.id }.toImmutableList()
         }
+        val addedCount = merged.size - likedSongs.size
         val nextIds = (likedSongIds + incoming.map { it.id }).toImmutableSet()
         return copy(
             likedSongs = merged,
             likedSongIds = nextIds,
             likedSongsPage = pageResult.page,
-            likedSongsEnd = pageResult.isEnd || (pageResult.page > 1 && pageResult.items.isEmpty()),
+            likedSongsEnd = pageResult.isEnd ||
+                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
             isLoadingLikedSongs = false,
             likedSongsSavedAtMs = savedAtEpochMs ?: likedSongsSavedAtMs,
             authError = null,

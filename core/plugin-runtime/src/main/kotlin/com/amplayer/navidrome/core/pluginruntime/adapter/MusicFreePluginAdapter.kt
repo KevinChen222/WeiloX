@@ -354,6 +354,7 @@ class MusicFreePluginAdapter(
         type: PluginSearchType,
         page: Int,
     ): PluginSearchResult {
+        val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
             pluginId = pluginId,
             scriptCode = scriptCode,
@@ -361,43 +362,56 @@ class MusicFreePluginAdapter(
             methodPath = "search",
             args = buildJsonArray {
                 add(JsonPrimitive(query))
-                add(JsonPrimitive(page.coerceAtLeast(1)))
+                add(JsonPrimitive(safePage))
                 add(JsonPrimitive(type.musicFreeKey))
             },
         )
-        val obj = raw as? JsonObject ?: return PluginSearchResult(query = query, type = type, page = page, isEnd = true)
-        val isEnd = obj.bool("isEnd") ?: true
+        val obj = raw as? JsonObject
+            ?: return PluginSearchResult(query = query, type = type, page = safePage, isEnd = true)
+        val declaredIsEnd = obj.bool("isEnd") ?: true
         val dataArray = (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
 
         return when (type) {
-            PluginSearchType.SONG -> PluginSearchResult(
-                query = query,
-                type = type,
-                page = page,
-                isEnd = isEnd,
-                songs = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapSong(serverId, item) } }.toImmutableList(),
-            )
-            PluginSearchType.ALBUM -> PluginSearchResult(
-                query = query,
-                type = type,
-                page = page,
-                isEnd = isEnd,
-                albums = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapAlbum(serverId, item) } }.toImmutableList(),
-            )
-            PluginSearchType.ARTIST -> PluginSearchResult(
-                query = query,
-                type = type,
-                page = page,
-                isEnd = isEnd,
-                artists = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapArtist(serverId, item) } }.toImmutableList(),
-            )
-            PluginSearchType.PLAYLIST -> PluginSearchResult(
-                query = query,
-                type = type,
-                page = page,
-                isEnd = isEnd,
-                playlists = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapPlaylist(serverId, item) } }.toImmutableList(),
-            )
+            PluginSearchType.SONG -> {
+                val mapped = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapSong(serverId, item) } }
+                PluginSearchResult(
+                    query = query,
+                    type = type,
+                    page = safePage,
+                    isEnd = declaredIsEnd || mapped.isEmpty(),
+                    songs = mapped.toImmutableList(),
+                )
+            }
+            PluginSearchType.ALBUM -> {
+                val mapped = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapAlbum(serverId, item) } }
+                PluginSearchResult(
+                    query = query,
+                    type = type,
+                    page = safePage,
+                    isEnd = declaredIsEnd || mapped.isEmpty(),
+                    albums = mapped.toImmutableList(),
+                )
+            }
+            PluginSearchType.ARTIST -> {
+                val mapped = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapArtist(serverId, item) } }
+                PluginSearchResult(
+                    query = query,
+                    type = type,
+                    page = safePage,
+                    isEnd = declaredIsEnd || mapped.isEmpty(),
+                    artists = mapped.toImmutableList(),
+                )
+            }
+            PluginSearchType.PLAYLIST -> {
+                val mapped = dataArray.mapNotNull { (it as? JsonObject)?.let { item -> mapPlaylist(serverId, item) } }
+                PluginSearchResult(
+                    query = query,
+                    type = type,
+                    page = safePage,
+                    isEnd = declaredIsEnd || mapped.isEmpty(),
+                    playlists = mapped.toImmutableList(),
+                )
+            }
         }
     }
 
@@ -508,6 +522,7 @@ class MusicFreePluginAdapter(
         album: Album,
         page: Int,
     ): PluginAlbumDetail {
+        val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
             pluginId = pluginId,
             scriptCode = scriptCode,
@@ -515,24 +530,55 @@ class MusicFreePluginAdapter(
             methodPath = "getAlbumInfo",
             args = buildJsonArray {
                 add(restoreAlbumPayload(album))
-                add(JsonPrimitive(page.coerceAtLeast(1)))
+                add(JsonPrimitive(safePage))
             },
         )
         val obj = raw as? JsonObject
-            ?: return PluginAlbumDetail(album = album, page = PluginCatalogPage(page = page, isEnd = true))
-        val isEnd = obj.bool("isEnd") ?: true
+            ?: return PluginAlbumDetail(
+                album = album,
+                page = PluginCatalogPage(page = safePage, isEnd = true),
+                songsIsEnd = true,
+                songsNextPage = null,
+            )
+        val declaredIsEnd = obj.bool("isEnd") ?: true
         val trackArray = (obj["musicList"] as? JsonArray) ?: (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
         val updatedAlbum = (obj["albumItem"] as? JsonObject)?.let { mapAlbum(serverId, it, fallback = album) } ?: album
         val songs = trackArray.mapIndexedNotNull { idx, elem ->
             (elem as? JsonObject)?.let {
-                mapSong(serverId, it, defaultAlbum = updatedAlbum, defaultTrackNumber = idx + 1)
+                mapSong(
+                    serverId = serverId,
+                    raw = it,
+                    defaultAlbum = updatedAlbum,
+                    defaultTrackNumber = if (safePage == 1) idx + 1 else null,
+                )
             }
         }
+        val songsIsEnd = declaredIsEnd || songs.isEmpty()
+        val songsNextPage = if (songsIsEnd) null else safePage + 1
+        val declaredTotal = (obj.int("total") ?: obj.int("worksNum") ?: obj.int("songCount") ?: 0).coerceAtLeast(0)
         return PluginAlbumDetail(
-            album = updatedAlbum.copy(songCount = maxOf(updatedAlbum.songCount, songs.size)),
-            page = PluginCatalogPage(items = songs.toImmutableList(), page = page, isEnd = isEnd),
+            album = updatedAlbum.copy(songCount = maxOf(updatedAlbum.songCount, declaredTotal, songs.size)),
+            page = PluginCatalogPage(items = songs.toImmutableList(), page = safePage, isEnd = songsIsEnd),
+            songsIsEnd = songsIsEnd,
+            songsNextPage = songsNextPage,
         )
     }
+
+    suspend fun getAlbumSongs(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        album: Album,
+        page: Int,
+    ): PluginCatalogPage<Song> = getAlbumInfo(
+        pluginId = pluginId,
+        serverId = serverId,
+        scriptCode = scriptCode,
+        userVariables = userVariables,
+        album = album,
+        page = page,
+    ).page
 
     suspend fun getMusicSheetInfo(
         pluginId: String,
@@ -542,6 +588,7 @@ class MusicFreePluginAdapter(
         playlist: Playlist,
         page: Int,
     ): PluginPlaylistDetail {
+        val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
             pluginId = pluginId,
             scriptCode = scriptCode,
@@ -549,12 +596,17 @@ class MusicFreePluginAdapter(
             methodPath = "getMusicSheetInfo",
             args = buildJsonArray {
                 add(restorePlaylistPayload(playlist))
-                add(JsonPrimitive(page.coerceAtLeast(1)))
+                add(JsonPrimitive(safePage))
             },
         )
         val obj = raw as? JsonObject
-            ?: return PluginPlaylistDetail(playlist = playlist, page = PluginCatalogPage(page = page, isEnd = true))
-        val isEnd = obj.bool("isEnd") ?: true
+            ?: return PluginPlaylistDetail(
+                playlist = playlist,
+                page = PluginCatalogPage(page = safePage, isEnd = true),
+                songsIsEnd = true,
+                songsNextPage = null,
+            )
+        val declaredIsEnd = obj.bool("isEnd") ?: true
         val trackArray = (obj["musicList"] as? JsonArray) ?: (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
         val updatedPlaylist = (obj["sheetItem"] as? JsonObject)?.let {
             mapPlaylist(
@@ -566,13 +618,40 @@ class MusicFreePluginAdapter(
             )
         } ?: playlist
         val songs = trackArray.mapIndexedNotNull { idx, elem ->
-            (elem as? JsonObject)?.let { mapSong(serverId, it, defaultTrackNumber = idx + 1) }
+            (elem as? JsonObject)?.let {
+                mapSong(
+                    serverId = serverId,
+                    raw = it,
+                    defaultTrackNumber = if (safePage == 1) idx + 1 else null,
+                )
+            }
         }
+        val songsIsEnd = declaredIsEnd || songs.isEmpty()
+        val songsNextPage = if (songsIsEnd) null else safePage + 1
+        val declaredTotal = (obj.int("total") ?: obj.int("worksNum") ?: obj.int("songCount") ?: 0).coerceAtLeast(0)
         return PluginPlaylistDetail(
-            playlist = updatedPlaylist.copy(songCount = maxOf(updatedPlaylist.songCount, songs.size)),
-            page = PluginCatalogPage(items = songs.toImmutableList(), page = page, isEnd = isEnd),
+            playlist = updatedPlaylist.copy(songCount = maxOf(updatedPlaylist.songCount, declaredTotal, songs.size)),
+            page = PluginCatalogPage(items = songs.toImmutableList(), page = safePage, isEnd = songsIsEnd),
+            songsIsEnd = songsIsEnd,
+            songsNextPage = songsNextPage,
         )
     }
+
+    suspend fun getPlaylistSongs(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        playlist: Playlist,
+        page: Int,
+    ): PluginCatalogPage<Song> = getMusicSheetInfo(
+        pluginId = pluginId,
+        serverId = serverId,
+        scriptCode = scriptCode,
+        userVariables = userVariables,
+        playlist = playlist,
+        page = page,
+    ).page
 
     suspend fun getTopLists(
         pluginId: String,
@@ -611,6 +690,7 @@ class MusicFreePluginAdapter(
         topList: Playlist,
         page: Int,
     ): PluginPlaylistDetail {
+        val safePage = page.coerceAtLeast(1)
         val raw = callMethod(
             pluginId = pluginId,
             scriptCode = scriptCode,
@@ -618,22 +698,38 @@ class MusicFreePluginAdapter(
             methodPath = "getTopListDetail",
             args = buildJsonArray {
                 add(restorePlaylistPayload(topList))
-                add(JsonPrimitive(page.coerceAtLeast(1)))
+                add(JsonPrimitive(safePage))
             },
         )
         val obj = raw as? JsonObject
-            ?: return PluginPlaylistDetail(playlist = topList, page = PluginCatalogPage(page = page, isEnd = true))
-        val isEnd = obj.bool("isEnd") ?: true
+            ?: return PluginPlaylistDetail(
+                playlist = topList,
+                page = PluginCatalogPage(page = safePage, isEnd = true),
+                songsIsEnd = true,
+                songsNextPage = null,
+            )
+        val declaredIsEnd = obj.bool("isEnd") ?: true
         val trackArray = (obj["musicList"] as? JsonArray) ?: (obj["data"] as? JsonArray) ?: JsonArray(emptyList())
         val updated = (obj["topListItem"] as? JsonObject)?.let {
             mapPlaylist(serverId, it, isTopList = true, fallback = topList)
         } ?: topList
         val songs = trackArray.mapIndexedNotNull { idx, elem ->
-            (elem as? JsonObject)?.let { mapSong(serverId, it, defaultTrackNumber = idx + 1) }
+            (elem as? JsonObject)?.let {
+                mapSong(
+                    serverId = serverId,
+                    raw = it,
+                    defaultTrackNumber = if (safePage == 1) idx + 1 else null,
+                )
+            }
         }
+        val songsIsEnd = declaredIsEnd || songs.isEmpty()
+        val songsNextPage = if (songsIsEnd) null else safePage + 1
+        val declaredTotal = (obj.int("total") ?: obj.int("worksNum") ?: obj.int("songCount") ?: 0).coerceAtLeast(0)
         return PluginPlaylistDetail(
-            playlist = updated.copy(songCount = maxOf(updated.songCount, songs.size)),
-            page = PluginCatalogPage(items = songs.toImmutableList(), page = page, isEnd = isEnd),
+            playlist = updated.copy(songCount = maxOf(updated.songCount, declaredTotal, songs.size)),
+            page = PluginCatalogPage(items = songs.toImmutableList(), page = safePage, isEnd = songsIsEnd),
+            songsIsEnd = songsIsEnd,
+            songsNextPage = songsNextPage,
         )
     }
 
@@ -906,6 +1002,7 @@ class MusicFreePluginAdapter(
         tag: PluginRecommendTag?,
         page: Int,
     ): PluginCatalogPage<Playlist> {
+        val safePage = page.coerceAtLeast(1)
         val tagArg: JsonElement = if (tag != null) {
             buildJsonObject {
                 put("id", JsonPrimitive(tag.id))
@@ -924,16 +1021,20 @@ class MusicFreePluginAdapter(
             methodPath = "getRecommendSheetsByTag",
             args = buildJsonArray {
                 add(tagArg)
-                add(JsonPrimitive(page.coerceAtLeast(1)))
+                add(JsonPrimitive(safePage))
             },
         )
-        val obj = raw as? JsonObject ?: return PluginCatalogPage(page = page, isEnd = true)
-        val isEnd = obj.bool("isEnd") ?: true
+        val obj = raw as? JsonObject ?: return PluginCatalogPage(page = safePage, isEnd = true)
+        val declaredIsEnd = obj.bool("isEnd") ?: true
         val playlists = (obj["data"] as? JsonArray)
             ?.mapNotNull { (it as? JsonObject)?.let { item -> mapPlaylist(serverId, item) } }
             .orEmpty()
             .toImmutableList()
-        return PluginCatalogPage(items = playlists, page = page, isEnd = isEnd)
+        return PluginCatalogPage(
+            items = playlists,
+            page = safePage,
+            isEnd = declaredIsEnd || playlists.isEmpty(),
+        )
     }
 
     suspend fun importMusicSheet(
@@ -1070,12 +1171,13 @@ class MusicFreePluginAdapter(
                 }
                 ?.filter { it.id !in seenIds }
                 .orEmpty()
+            val isEmptyPage = likedPlaylist == null && createdList.isEmpty() && subscribedList.isEmpty()
             return PluginUserPlaylistsPage(
                 likedPlaylist = likedPlaylist,
                 created = createdList.toImmutableList(),
                 subscribed = subscribedList.toImmutableList(),
                 page = safePage,
-                isEnd = isEnd,
+                isEnd = isEnd || isEmptyPage,
             )
         }
 
@@ -1119,12 +1221,15 @@ class MusicFreePluginAdapter(
                 }
             }
         }
+        val filteredCreated = created.filter { it.id != liked?.id }.toImmutableList()
+        val filteredSubscribed = subscribed.filter { it.id != liked?.id }.toImmutableList()
+        val isEmptyPage = liked == null && filteredCreated.isEmpty() && filteredSubscribed.isEmpty()
         return PluginUserPlaylistsPage(
             likedPlaylist = liked,
-            created = created.filter { it.id != liked?.id }.toImmutableList(),
-            subscribed = subscribed.filter { it.id != liked?.id }.toImmutableList(),
+            created = filteredCreated,
+            subscribed = filteredSubscribed,
             page = page,
-            isEnd = isEnd,
+            isEnd = isEnd || isEmptyPage,
         )
     }
 
@@ -1143,13 +1248,21 @@ class MusicFreePluginAdapter(
             methodPath = "getUserLikedSongs",
             args = buildJsonArray { add(JsonPrimitive(safePage)) },
         )
-        val (arr, isEnd) = extractArrayAndIsEnd(raw)
+        val (arr, declaredIsEnd) = extractArrayAndIsEnd(raw)
         val songs = arr.mapIndexedNotNull { idx, elem ->
             (elem as? JsonObject)?.let { item ->
-                mapSong(serverId, item, defaultTrackNumber = idx + 1)?.copy(isStarred = true)
+                mapSong(
+                    serverId = serverId,
+                    raw = item,
+                    defaultTrackNumber = if (safePage == 1) idx + 1 else null,
+                )?.copy(isStarred = true)
             }
         }
-        return PluginCatalogPage(items = songs.toImmutableList(), page = safePage, isEnd = isEnd)
+        return PluginCatalogPage(
+            items = songs.toImmutableList(),
+            page = safePage,
+            isEnd = declaredIsEnd || songs.isEmpty(),
+        )
     }
 
     suspend fun getUserLikedSongIds(
@@ -1194,11 +1307,15 @@ class MusicFreePluginAdapter(
             methodPath = "getUserSavedAlbums",
             args = buildJsonArray { add(JsonPrimitive(safePage)) },
         )
-        val (arr, isEnd) = extractArrayAndIsEnd(raw)
+        val (arr, declaredIsEnd) = extractArrayAndIsEnd(raw)
         val albums = arr.mapNotNull { elem ->
             (elem as? JsonObject)?.let { mapAlbum(serverId, it)?.copy(isStarred = true) }
         }
-        return PluginCatalogPage(items = albums.toImmutableList(), page = safePage, isEnd = isEnd)
+        return PluginCatalogPage(
+            items = albums.toImmutableList(),
+            page = safePage,
+            isEnd = declaredIsEnd || albums.isEmpty(),
+        )
     }
 
     suspend fun getUserFollowedArtists(
@@ -1216,11 +1333,15 @@ class MusicFreePluginAdapter(
             methodPath = "getUserFollowedArtists",
             args = buildJsonArray { add(JsonPrimitive(safePage)) },
         )
-        val (arr, isEnd) = extractArrayAndIsEnd(raw)
+        val (arr, declaredIsEnd) = extractArrayAndIsEnd(raw)
         val artists = arr.mapNotNull { elem ->
             (elem as? JsonObject)?.let { mapArtist(serverId, it)?.copy(isStarred = true) }
         }
-        return PluginCatalogPage(items = artists.toImmutableList(), page = safePage, isEnd = isEnd)
+        return PluginCatalogPage(
+            items = artists.toImmutableList(),
+            page = safePage,
+            isEnd = declaredIsEnd || artists.isEmpty(),
+        )
     }
 
     suspend fun getUserRecentSongs(
@@ -2002,7 +2123,8 @@ class MusicFreePluginAdapter(
         val artwork = normalizeHttpUrl(raw.str("artwork") ?: raw.str("coverImg") ?: raw.str("picUrl"))
             ?: fallback?.coverArtId
         val year = raw.str("date")?.take(4)?.toIntOrNull() ?: raw.int("year") ?: fallback?.year
-        val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: fallback?.songCount ?: 0).coerceAtLeast(0)
+        val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: raw.int("trackCount") ?: fallback?.songCount ?: 0)
+            .coerceAtLeast(0)
 
         return Album(
             id = id,
@@ -2014,7 +2136,7 @@ class MusicFreePluginAdapter(
             coverArtId = artwork,
             year = year,
             songCount = songCount,
-            sourcePayloadJson = encodePayloadSafely(raw),
+            sourcePayloadJson = mergePayloadJson(raw, fallback?.sourcePayloadJson),
         )
     }
 
@@ -2066,7 +2188,8 @@ class MusicFreePluginAdapter(
             ?: fallback?.coverArtId
         val comment = raw.str("description") ?: raw.str("copywriter") ?: fallback?.comment
         val owner = raw.str("artist") ?: raw.str("createUserName") ?: fallback?.owner
-        val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: fallback?.songCount ?: 0).coerceAtLeast(0)
+        val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: raw.int("trackCount") ?: fallback?.songCount ?: 0)
+            .coerceAtLeast(0)
 
         return Playlist(
             id = id,
@@ -2079,7 +2202,7 @@ class MusicFreePluginAdapter(
             coverArtId = artwork,
             isSmart = isTopList,
             isReadOnly = isReadOnly,
-            sourcePayloadJson = encodePayloadSafely(raw),
+            sourcePayloadJson = mergePayloadJson(raw, fallback?.sourcePayloadJson),
         )
     }
 
@@ -2136,6 +2259,19 @@ class MusicFreePluginAdapter(
         return runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrDefault(emptyMap())
     }
 
+    private fun mergePayloadJson(raw: JsonObject, fallbackPayloadJson: String?): String {
+        val fallbackMap = parsePayloadObject(fallbackPayloadJson)
+        if (fallbackMap.isEmpty()) return encodePayloadSafely(raw)
+        val merged = LinkedHashMap<String, JsonElement>(fallbackMap.size + raw.size)
+        merged.putAll(fallbackMap)
+        for ((key, value) in raw) {
+            if (value !is JsonNull) {
+                merged[key] = value
+            }
+        }
+        return encodePayloadSafely(JsonObject(merged))
+    }
+
     private fun encodePayloadSafely(raw: JsonObject): String {
         val direct = json.encodeToString(JsonObject.serializer(), raw)
         if (direct.length <= MAX_SOURCE_PAYLOAD_CHARS) return direct
@@ -2178,7 +2314,7 @@ class MusicFreePluginAdapter(
     }.getOrNull()
 
     companion object {
-        const val DEFAULT_HOST_VERSION: String = "2.0.32"
+        const val DEFAULT_HOST_VERSION: String = "2.0.33"
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
         private const val MAX_SOURCE_PAYLOAD_CHARS: Int = 65_536
         private const val MAX_DECLARED_DOMAINS: Int = 24

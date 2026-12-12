@@ -75,11 +75,35 @@ interface MusicSource {
     ): Result<PluginAlbumDetail> =
         Result.failure(UnsupportedOperationException("Album detail unsupported by ${serverId.value}"))
 
+    suspend fun getAlbumSongs(
+        album: Album,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Song>> =
+        getAlbumDetail(album = album, page = page).map { detail ->
+            PluginCatalogPage(
+                items = detail.songs,
+                page = detail.page.page,
+                isEnd = detail.songsIsEnd,
+            )
+        }
+
     suspend fun getPlaylistDetail(
         playlist: Playlist,
         page: Int = 1,
     ): Result<PluginPlaylistDetail> =
         Result.failure(UnsupportedOperationException("Playlist detail unsupported by ${serverId.value}"))
+
+    suspend fun getPlaylistSongs(
+        playlist: Playlist,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Song>> =
+        getPlaylistDetail(playlist = playlist, page = page).map { detail ->
+            PluginCatalogPage(
+                items = detail.songs,
+                page = detail.page.page,
+                isEnd = detail.songsIsEnd,
+            )
+        }
 
     suspend fun getArtistDetail(
         artist: Artist,
@@ -275,12 +299,28 @@ interface SourceRegistry : PluginSessionIsolator {
         getSource(serverId)?.getAlbumDetail(album = album, page = page)
             ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
 
+    suspend fun getAlbumSongs(
+        serverId: ServerId,
+        album: Album,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Song>> =
+        getSource(serverId)?.getAlbumSongs(album = album, page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
     suspend fun getPlaylistDetail(
         serverId: ServerId,
         playlist: Playlist,
         page: Int = 1,
     ): Result<PluginPlaylistDetail> =
         getSource(serverId)?.getPlaylistDetail(playlist = playlist, page = page)
+            ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
+
+    suspend fun getPlaylistSongs(
+        serverId: ServerId,
+        playlist: Playlist,
+        page: Int = 1,
+    ): Result<PluginCatalogPage<Song>> =
+        getSource(serverId)?.getPlaylistSongs(playlist = playlist, page = page)
             ?: Result.failure(IllegalStateException("No active source registered for ${serverId.value}"))
 
     suspend fun getArtistDetail(

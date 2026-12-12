@@ -197,4 +197,15 @@
     <string name="plugin_playlist_track_move_up">Move Up</string>
     <string name="plugin_playlist_track_move_down">Move Down</string>
     <string name="playlist_detail_load_failed">Could not load playlist</string>
+
+    <!-- v2.0.33: Multi-Page Playlist & Album Pagination -->
+    <string name="playlist_songs_loading_more">Loading more tracks…</string>
+    <string name="playlist_songs_loading_more_progress">Loading more tracks… (%1$d / %2$d)</string>
+    <string name="playlist_songs_load_more">Load More Tracks</string>
+    <string name="playlist_songs_retry_load_more">Retry Loading More Tracks</string>
+    <string name="playlist_songs_all_loaded">Showing all %1$d tracks</string>
+    <string name="playlist_songs_all_loaded_with_duration">Showing all %1$d tracks · About %2$d min</string>
+    <string name="album_songs_loading_more">Loading more tracks…</string>
+    <string name="album_songs_load_more">Load More Tracks</string>
+    <string name="album_songs_retry_load_more">Retry Loading More Tracks</string>
 </resources>

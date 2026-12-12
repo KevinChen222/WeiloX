@@ -15,6 +15,8 @@ import com.amplayer.navidrome.core.subsonic.PrivatePlaylistCreationUnsupportedEx
 import com.amplayer.navidrome.core.subsonic.isPlaylistPermissionDenied
 import com.amplayer.navidrome.ui.AlbumCacheCompleteness
 import com.amplayer.navidrome.ui.classifyAlbumCacheCompleteness
+import com.amplayer.navidrome.ui.plugin.PluginTrackListPaginationState
+import com.amplayer.navidrome.ui.plugin.collectBoundedPluginSongs
 import com.amplayer.navidrome.ui.plugin.isPluginAuthFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -102,8 +104,16 @@ internal class PlaylistEditor(
         scope.launch {
             try {
                 val detail = if (album.serverId.isPluginId) {
-                    sourceRegistry?.getAlbumDetail(album.serverId, album)?.getOrThrow()?.toAlbumWithSongs()
-                        ?: error("Plugin runtime unavailable")
+                    val registry = sourceRegistry ?: error("Plugin runtime unavailable")
+                    val firstPage = registry.getAlbumDetail(album.serverId, album, page = 1).getOrThrow()
+                    val initialPagination = PluginTrackListPaginationState.fromInitialAlbumDetail(firstPage)
+                    val expanded = collectBoundedPluginSongs(
+                        initialSongs = firstPage.songs,
+                        initialPagination = initialPagination,
+                        isStillCurrent = { mutableDraft.value === loading },
+                        fetchPage = { page -> registry.getAlbumSongs(album.serverId, firstPage.album, page = page) },
+                    )
+                    firstPage.toAlbumWithSongs().copy(songs = expanded.songs)
                 } else {
                     val cached = library.observeAlbumDetail(album.serverId, album.id).first()
                     // An album summary or partially cached search result is not the entire track list.

@@ -909,4 +909,124 @@ class SourceContractsTest {
         )
         assertTrue(availability.hasUpdate)
     }
+
+    @Test
+    fun v2033PlaylistAndAlbumPaginationContractsAndDefaultDelegation() = runBlocking {
+        val serverId = ServerId.forPlugin("v2033-pagination-demo")
+        val playlist = Playlist(id = "pl-266", serverId = serverId, name = "Long Mix", songCount = 266)
+        val album = Album(id = "alb-135", serverId = serverId, title = "Anthology", displayArtist = "Demo Artist", songCount = 135)
+        val song1 = Song(id = "s-1", serverId = serverId, title = "Track 1", displayArtist = "Demo Artist")
+        val song2 = Song(id = "s-101", serverId = serverId, title = "Track 101", displayArtist = "Demo Artist")
+
+        // Default backward-compatible constructors resolve songsIsEnd=true, songsNextPage=null.
+        val emptyPlaylistDetail = PluginPlaylistDetail(playlist = playlist)
+        assertTrue(emptyPlaylistDetail.songsIsEnd)
+        assertTrue(emptyPlaylistDetail.isEnd)
+        assertNull(emptyPlaylistDetail.songsNextPage)
+
+        val emptyAlbumDetail = PluginAlbumDetail(album = album)
+        assertTrue(emptyAlbumDetail.songsIsEnd)
+        assertTrue(emptyAlbumDetail.isEnd)
+        assertNull(emptyAlbumDetail.songsNextPage)
+
+        // Non-end page automatically derives songsIsEnd=false and songsNextPage=page+1.
+        val pagedPlaylist = PluginPlaylistDetail(
+            playlist = playlist,
+            page = PluginCatalogPage(items = persistentListOf(song1), page = 1, isEnd = false),
+        )
+        assertFalse(pagedPlaylist.songsIsEnd)
+        assertFalse(pagedPlaylist.isEnd)
+        assertEquals(2, pagedPlaylist.songsNextPage)
+
+        val pagedAlbum = PluginAlbumDetail(
+            album = album,
+            page = PluginCatalogPage(items = persistentListOf(song1), page = 2, isEnd = false),
+        )
+        assertFalse(pagedAlbum.songsIsEnd)
+        assertFalse(pagedAlbum.isEnd)
+        assertEquals(3, pagedAlbum.songsNextPage)
+
+        // Explicit songsIsEnd / songsNextPage overrides are honored.
+        val explicitPlaylist = PluginPlaylistDetail(
+            playlist = playlist,
+            page = PluginCatalogPage(items = persistentListOf(song1), page = 1, isEnd = true),
+            songsIsEnd = false,
+            songsNextPage = 4,
+        )
+        assertFalse(explicitPlaylist.songsIsEnd)
+        assertFalse(explicitPlaylist.isEnd)
+        assertEquals(4, explicitPlaylist.songsNextPage)
+
+        // Default MusicSource.getPlaylistSongs / getAlbumSongs delegate cleanly to getPlaylistDetail / getAlbumDetail.
+        val source = object : MusicSource {
+            override val serverId: ServerId = serverId
+            override val displayName: String = "Paged Source"
+            override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT
+
+            override suspend fun getPlaylistDetail(
+                playlist: Playlist,
+                page: Int,
+            ): Result<PluginPlaylistDetail> = Result.success(
+                PluginPlaylistDetail(
+                    playlist = playlist,
+                    page = PluginCatalogPage(
+                        items = persistentListOf(if (page == 1) song1 else song2),
+                        page = page,
+                        isEnd = page >= 2,
+                    ),
+                ),
+            )
+
+            override suspend fun getAlbumDetail(
+                album: Album,
+                page: Int,
+            ): Result<PluginAlbumDetail> = Result.success(
+                PluginAlbumDetail(
+                    album = album,
+                    page = PluginCatalogPage(
+                        items = persistentListOf(if (page == 1) song1 else song2),
+                        page = page,
+                        isEnd = page >= 2,
+                    ),
+                ),
+            )
+
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia? = null
+        }
+        val registry = object : SourceRegistry {
+            override val sources: StateFlow<ImmutableList<MusicSource>> =
+                MutableStateFlow(persistentListOf(source))
+
+            override fun getSource(serverId: ServerId): MusicSource? =
+                if (serverId == source.serverId) source else null
+
+            override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
+        }
+
+        val plPage1 = registry.getPlaylistSongs(serverId, playlist, page = 1).getOrThrow()
+        assertEquals(listOf(song1), plPage1.items)
+        assertEquals(1, plPage1.page)
+        assertFalse(plPage1.isEnd)
+
+        val plPage2 = registry.getPlaylistSongs(serverId, playlist, page = 2).getOrThrow()
+        assertEquals(listOf(song2), plPage2.items)
+        assertEquals(2, plPage2.page)
+        assertTrue(plPage2.isEnd)
+
+        val albPage1 = registry.getAlbumSongs(serverId, album, page = 1).getOrThrow()
+        assertEquals(listOf(song1), albPage1.items)
+        assertFalse(albPage1.isEnd)
+
+        val albPage2 = registry.getAlbumSongs(serverId, album, page = 2).getOrThrow()
+        assertEquals(listOf(song2), albPage2.items)
+        assertTrue(albPage2.isEnd)
+
+        val missingServerId = ServerId.forPlugin("missing-v2033")
+        assertTrue(registry.getPlaylistSongs(missingServerId, playlist, page = 1).isFailure)
+        assertTrue(registry.getAlbumSongs(missingServerId, album, page = 1).isFailure)
+    }
 }

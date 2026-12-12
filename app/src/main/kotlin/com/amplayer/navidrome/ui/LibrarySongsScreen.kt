@@ -98,6 +98,7 @@ import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiEmptyState
@@ -267,8 +268,8 @@ fun LibrarySongsScreen(
             val info = listState.layoutInfo
             val lastVisible = info.visibleItemsInfo.lastOrNull()?.index ?: 0
             lastVisible to info.totalItemsCount
-        }.collect { (lastVisible, total) ->
-            if (total > 0 && lastVisible >= total - 6) {
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
+            if (total > 0 && lastVisible >= total - 16) {
                 onLoadMorePluginSongs()
             }
         }
@@ -322,6 +323,10 @@ fun LibrarySongsScreen(
             loadedItems.indexOfFirst { it.id == targetSong.id }.takeIf { it >= 0 } ?: targetIndex
         } else {
             targetIndex
+        }
+        if (isPluginMode) {
+            onPlaySongsAtIndex(loadedItems, resolvedIndex.coerceIn(0, loadedItems.lastIndex), shuffle)
+            return
         }
         val window = buildPagedSongPlaybackWindow(
             loadedSongs = loadedItems,

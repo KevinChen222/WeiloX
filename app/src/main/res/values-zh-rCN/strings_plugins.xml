@@ -197,4 +197,15 @@
     <string name="plugin_playlist_track_move_up">上移一位</string>
     <string name="plugin_playlist_track_move_down">下移一位</string>
     <string name="playlist_detail_load_failed">歌单加载失败</string>
+
+    <!-- v2.0.33: Multi-Page Playlist & Album Pagination -->
+    <string name="playlist_songs_loading_more">正在加载更多曲目…</string>
+    <string name="playlist_songs_loading_more_progress">正在加载更多曲目…（%1$d / %2$d）</string>
+    <string name="playlist_songs_load_more">加载更多曲目</string>
+    <string name="playlist_songs_retry_load_more">重试加载更多曲目</string>
+    <string name="playlist_songs_all_loaded">已显示全部 %1$d 首曲目</string>
+    <string name="playlist_songs_all_loaded_with_duration">已显示全部 %1$d 首曲目 · 约 %2$d 分钟</string>
+    <string name="album_songs_loading_more">正在加载更多曲目…</string>
+    <string name="album_songs_load_more">加载更多曲目</string>
+    <string name="album_songs_retry_load_more">重试加载更多曲目</string>
 </resources>

@@ -405,4 +405,62 @@ class TrackSwipeActionRowTest {
             ),
         )
     }
+
+    @Test
+    fun `playlist 60dp track row centers symmetric 46dp floating capsules and adapts to light and dark canvas inks`() {
+        val density = 3f
+        val rowW = 360f * density
+        val playlistRowH = 60f * density // 44dp cover + 16dp vertical padding
+        val threshold = TrackSwipeActionMath.TRIGGER_THRESHOLD_DP * density
+        val outerInset = TrackSwipeActionMath.TILE_OUTER_INSET_DP * density
+        val rowGap = TrackSwipeActionMath.TILE_ROW_GAP_DP * density
+        val vInset = TrackSwipeActionMath.TILE_VERTICAL_INSET_DP * density
+        val maxH = TrackSwipeActionMath.TILE_MAX_HEIGHT_DP * density
+        val iconPx = TrackSwipeActionMath.ICON_SIZE_DP * density
+        val deadzone = TrackSwipeActionMath.TILE_REVEAL_DEADZONE_DP * density
+
+        val playNext = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = threshold,
+            rowWidthPx = rowW,
+            rowHeightPx = playlistRowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+        )
+        val playLater = TrackSwipeActionMath.computeTileGeometry(
+            offsetPx = -threshold,
+            rowWidthPx = rowW,
+            rowHeightPx = playlistRowH,
+            triggerThresholdPx = threshold,
+            outerInsetPx = outerInset,
+            rowGapPx = rowGap,
+            verticalInsetPx = vInset,
+            maxTileHeightPx = maxH,
+            iconSizePx = iconPx,
+            revealDeadzonePx = deadzone,
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
+        )
+
+        assertTrue(playNext.isVisible && playLater.isVisible)
+        assertEquals(maxH, playNext.heightPx, 1e-3f)
+        assertEquals(7f * density, playNext.topPx, 1e-3f) // (60 - 46) / 2
+        assertEquals(playNext.widthPx, playLater.widthPx, 1e-3f)
+        assertEquals(playNext.heightPx, playLater.heightPx, 1e-3f)
+        assertEquals(playNext.topPx, playLater.topPx, 1e-3f)
+        assertEquals(outerInset, playNext.leftPx, 1e-3f)
+        assertEquals(rowW - outerInset, playLater.rightPx, 1e-3f)
+
+        // PlaylistDetailScreen passes colors.labelPrimary.copy(alpha = 0.72f)
+        val lightLabelInk = Color(0xFF1C1C1E).copy(alpha = 0.72f)
+        val darkLabelInk = Color(0xFFF5F5F7).copy(alpha = 0.72f)
+        assertEquals(Color.Black.copy(alpha = 0.08f), TrackSwipeActionMath.resolveIdleTileColor(lightLabelInk))
+        assertEquals(Color.White.copy(alpha = 0.14f), TrackSwipeActionMath.resolveIdleTileColor(darkLabelInk))
+        assertEquals(Color.Black.copy(alpha = 0.05f), TrackSwipeActionMath.resolveSlidingRowHighlightColor(lightLabelInk))
+        assertEquals(Color.White.copy(alpha = 0.08f), TrackSwipeActionMath.resolveSlidingRowHighlightColor(darkLabelInk))
+    }
 }
