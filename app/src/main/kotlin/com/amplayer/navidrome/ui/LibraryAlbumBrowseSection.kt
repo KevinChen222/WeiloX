@@ -68,6 +68,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.pillLabelRes
 import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.local.LocalTechFilterBar
 import com.amplayer.navidrome.ui.local.LocalTechSongRow
@@ -220,7 +221,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                     span = { GridItemSpan(maxLineSpan) },
                 ) {
                     Text(
-                        text = "没有符合所选技术规格的本地曲目",
+                        text = stringResource(R.string.bm_library_local_no_tech_match),
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                         modifier = Modifier.padding(vertical = 24.dp),
@@ -274,13 +275,13 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "正在加载专辑…",
+                        text = stringResource(R.string.bm_library_loading_albums),
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                     )
                 } else {
                     Text(
-                        text = "暂无此类专辑",
+                        text = stringResource(R.string.bm_library_empty_albums),
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                     )
@@ -432,13 +433,13 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
                     )
                     Spacer(modifier = Modifier.width(10.dp))
                     Text(
-                        text = "正在加载「$pageTitle」专辑…",
+                        text = stringResource(R.string.bm_library_loading_scoped_albums, pageTitle),
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                     )
                 } else {
                     Text(
-                        text = "暂无「$pageTitle」专辑",
+                        text = stringResource(R.string.bm_library_empty_scoped_albums, pageTitle),
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                     )
@@ -499,6 +500,7 @@ internal fun buildLibraryAlbumSortMenuActions(
     includeViewModeToggle: Boolean = true,
     selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
     unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
 ): ImmutableList<AmContextMenuAction> {
     val actions = buildList {
         if (includeViewModeToggle) {
@@ -507,7 +509,7 @@ internal fun buildLibraryAlbumSortMenuActions(
                 add(
                     AmContextMenuAction(
                         id = "$LIBRARY_ALBUM_VIEW_MODE_ACTION_PREFIX${mode.name}",
-                        label = mode.label,
+                        label = context?.getString(mode.labelRes) ?: mode.label,
                         icon = if (isSelected) selectedIcon else unselectedIcon,
                         isActive = isSelected,
                         activeTint = activeTint,
@@ -523,12 +525,16 @@ internal fun buildLibraryAlbumSortMenuActions(
                 LibraryAlbumSortPill.ReleaseYear -> effectiveAlbumSortOrder.isReleaseYearSort
             }
             val label = when (pill) {
-                is LibraryAlbumSortPill.ServerList -> pill.sortOrder.pillLabel(selected)
+                is LibraryAlbumSortPill.ServerList ->
+                    context?.getString(pill.sortOrder.pillLabelRes(selected))
+                        ?: pill.sortOrder.pillLabel(selected)
                 LibraryAlbumSortPill.ReleaseYear ->
                     if (selected) {
-                        effectiveAlbumSortOrder.pillLabel(selected = true)
+                        context?.getString(effectiveAlbumSortOrder.pillLabelRes(selected = true))
+                            ?: effectiveAlbumSortOrder.pillLabel(selected = true)
                     } else {
-                        LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = false)
+                        context?.getString(LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabelRes(selected = false))
+                            ?: LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = false)
                     }
             }
             add(
@@ -565,10 +571,18 @@ internal fun formatLibraryGridAlbumSubtitle(album: Album): String = buildString 
     album.year?.takeIf { it > 0 }?.let { append(" · $it") }
 }
 
-internal fun formatLibraryListAlbumSubtitle(album: Album): String = buildString {
+internal fun formatLibraryListAlbumSubtitle(
+    album: Album,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
+): String = buildString {
     append(album.displayArtist)
     album.year?.takeIf { it > 0 }?.let { append(" · $it") }
-    if (album.songCount > 0) append(" · ${album.songCount} 首")
+    if (album.songCount > 0) {
+        append(
+            context?.getString(R.string.bm_library_album_tracks_suffix, album.songCount)
+                ?: " · ${album.songCount} tracks",
+        )
+    }
 }
 
 @Composable
@@ -673,14 +687,15 @@ internal fun LibraryListAlbumRow(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+            val moreActionsLabel = stringResource(R.string.bm_more_actions)
             AmTrackMoreButton(
                 tint = colors.labelSecondary,
                 onOpenMenu = { anchorY, anchorBounds ->
                     onMoreClick(anchorY, anchorBounds, openAlbumTile)
                 },
                 testTag = "library_album_list_more_${album.id}",
-                contentDescription = "更多操作",
-                onClickLabel = "更多操作",
+                contentDescription = moreActionsLabel,
+                onClickLabel = moreActionsLabel,
             )
         }
         if (showDivider) {

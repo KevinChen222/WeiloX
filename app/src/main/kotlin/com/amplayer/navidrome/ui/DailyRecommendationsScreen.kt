@@ -149,19 +149,20 @@ internal fun DailyRecommendationsUiState.forScope(
 @Composable
 internal fun dailyRecommendationsHeroSubtitle(state: DailyRecommendationsUiState): String {
     if (state.songs.isNotEmpty()) {
-        val artists = remember(state.songs) {
+        val listSep = stringResource(R.string.bm_list_separator)
+        val artists = remember(state.songs, listSep) {
             state.songs
                 .asSequence()
                 .map { it.displayArtist.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .take(3)
-                .joinToString("、")
+                .joinToString(listSep)
         }
         val base = if (artists.isNotEmpty()) {
-            "${state.songs.size} 首 · $artists"
+            stringResource(R.string.bm_daily_rec_count_with_artists, state.songs.size, artists)
         } else {
-            "${state.songs.size} 首"
+            stringResource(R.string.bm_daily_rec_count_only, state.songs.size)
         }
         return if (state.refreshing) {
             "$base · ${stringResource(R.string.daily_recommendations_updating)}"
@@ -180,19 +181,20 @@ internal fun pluginDailyRecommendationsHeroSubtitle(
 ): String {
     val songs = daily?.songs.orEmpty()
     if (songs.isNotEmpty()) {
-        val artists = remember(songs) {
+        val listSep = stringResource(R.string.bm_list_separator)
+        val artists = remember(songs, listSep) {
             songs
                 .asSequence()
                 .map { it.displayArtist.trim() }
                 .filter { it.isNotEmpty() }
                 .distinct()
                 .take(3)
-                .joinToString("、")
+                .joinToString(listSep)
         }
         val base = if (artists.isNotEmpty()) {
-            "${songs.size} 首 · $artists"
+            stringResource(R.string.bm_daily_rec_count_with_artists, songs.size, artists)
         } else {
-            "${songs.size} 首"
+            stringResource(R.string.bm_daily_rec_count_only, songs.size)
         }
         return if (isLoading) {
             "$base · ${stringResource(R.string.daily_recommendations_updating)}"

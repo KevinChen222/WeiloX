@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
+import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -59,6 +60,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         // startup strictly no-op in isolated processes.
         if (Process.isIsolated()) return
 
+        AppLocaleController.syncStoredLanguage(this)
         AppUiPreferencesRepository.syncRuntimePolicyFromSharedPrefs(this)
         DebugEventRecorder.install(this)
         LauncherIconSwitcher.reconcileAliasesIfNeeded(this)

@@ -187,17 +187,17 @@ class PluginV32UiUpgradeTest {
     @Test
     fun formatNetworkPolicySummaryCoversAllowlistUnrestrictedAndPrivateNetwork() {
         assertEquals(
-            "兼容公网 · 禁止私网",
+            "Public Network · Private Network Blocked",
             formatPluginNetworkPolicySummary(PluginNetworkPolicy.UNRESTRICTED),
         )
         assertEquals(
-            "公网及私网（已放宽私网限制）",
+            "Public & Private Networks (relaxed)",
             formatPluginNetworkPolicySummary(
                 PluginNetworkPolicy(allowedHosts = emptyList(), allowPrivateNetwork = true),
             ),
         )
         assertEquals(
-            "白名单域名：api.example.com, *.cdn.example.com · 禁止私网",
+            "Allowed Hosts: api.example.com, *.cdn.example.com · Private Network Blocked",
             formatPluginNetworkPolicySummary(
                 PluginNetworkPolicy(
                     allowedHosts = listOf("api.example.com", "*.cdn.example.com"),
@@ -206,7 +206,7 @@ class PluginV32UiUpgradeTest {
             ),
         )
         assertEquals(
-            "白名单域名：a.example.com, b.example.com, c.example.com, d.example.com 等 5 项 · 允许私网",
+            "Allowed Hosts: a.example.com, b.example.com, c.example.com, d.example.com and 5 total · Private Network Allowed",
             formatPluginNetworkPolicySummary(
                 PluginNetworkPolicy(
                     allowedHosts = listOf(

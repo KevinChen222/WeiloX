@@ -37,6 +37,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -76,6 +78,8 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
+import com.amplayer.navidrome.ui.common.labelRes
+import com.amplayer.navidrome.ui.common.subtitleRes
 import com.amplayer.navidrome.ui.settings.MenuAlignmentIcons
 import com.amplayer.navidrome.ui.settings.cellularPresets
 import com.amplayer.navidrome.ui.settings.includingCurrent
@@ -153,12 +157,14 @@ internal fun buildSignalPathCeilingMenuActions(
     selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
     unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
     accentColor: Color? = null,
+    labelProvider: (AudioQualityTier) -> String = ::streamingQualityCeilingLabel,
+    subtitleProvider: (AudioQualityTier) -> String = { it.displaySubtitle },
 ): ImmutableList<AmContextMenuAction> = AudioQualityTier.CEILING_ORDER.map { tier ->
     val isSelected = tier == current
     AmContextMenuAction(
         id = "$SIGNAL_CEILING_ACTION_PREFIX${tier.wireKey}",
-        label = streamingQualityCeilingLabel(tier),
-        subtitle = tier.displaySubtitle,
+        label = labelProvider(tier),
+        subtitle = subtitleProvider(tier),
         icon = if (isSelected) selectedIcon else unselectedIcon,
         isActive = isSelected,
         activeTint = accentColor,
@@ -177,19 +183,26 @@ internal fun buildSignalPathTranscodeMenuActions(
     selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
     unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
     accentColor: Color? = null,
+    labelProvider: (TranscodeProfile) -> String = ::profileLabel,
 ): ImmutableList<AmContextMenuAction> {
     val effectiveCurrent = presets.firstOrNull { it.cacheKeySegment == current.cacheKeySegment } ?: current
     return includingCurrent(presets, effectiveCurrent).map { profile ->
         val isSelected = profile.cacheKeySegment == effectiveCurrent.cacheKeySegment
         AmContextMenuAction(
             id = "$SIGNAL_TRANSCODE_ACTION_PREFIX${profile.cacheKeySegment}",
-            label = profileLabel(profile),
+            label = labelProvider(profile),
             icon = if (isSelected) selectedIcon else unselectedIcon,
             isActive = isSelected,
             activeTint = accentColor,
             testTag = "signal_quality_option_${profile.cacheKeySegment}",
         )
     }.toImmutableList()
+}
+
+private fun localizedTranscodeProfileLabel(context: Context, profile: TranscodeProfile): String = when {
+    profile.isOriginalStream -> context.getString(R.string.player_quality_original)
+    profile.maxBitRateKbps == 0 -> profile.format.displayName
+    else -> "${profile.format.displayName} ${profile.maxBitRateKbps}k"
 }
 
 internal fun resolveSignalPathTranscodeAction(
@@ -276,7 +289,17 @@ internal fun NowPlayingMediaInfoDialog(
         val output = telemetry?.output
         val changes = PlaybackPcmChanges.between(telemetry?.decodedPcm, output)
         val appliedGain = playbackState.activeStreamSpec?.appliedReplayGainDb.takeIf { output?.pcmEncoding != null }
-        val overallStatus = remember(mediaInfo, playbackState, appliedGain, output, changes, device, telemetry) {
+        val previewBadgeLabel = stringResource(R.string.player_preview_badge)
+        val overallStatus = remember(
+            mediaInfo,
+            playbackState,
+            appliedGain,
+            output,
+            changes,
+            device,
+            telemetry,
+            previewBadgeLabel,
+        ) {
             resolveSignalPathOverallStatus(
                 mediaInfo = mediaInfo,
                 playbackState = playbackState,
@@ -285,6 +308,7 @@ internal fun NowPlayingMediaInfoDialog(
                 changes = changes,
                 device = device,
                 telemetry = telemetry,
+                previewLabel = previewBadgeLabel,
             )
         }
         val badgeLabel = remember(mediaInfo.isAtmos, mediaInfo.badgeLabel) {
@@ -483,6 +507,7 @@ private fun SignalPathQualityCeilingCard(
     onUpdateWifiProfile: (TranscodeProfile) -> Unit,
     onUpdateCellularProfile: (TranscodeProfile) -> Unit,
 ) {
+    val context = LocalContext.current
     val contextMenu = LocalAmContextMenuState.current
     val view = LocalView.current
     val colors = AmTheme.colors
@@ -510,19 +535,27 @@ private fun SignalPathQualityCeilingCard(
             title = stringResource(R.string.signal_quality_ceiling_title)
             subtitle = when {
                 resolvedQualityTier != null ->
-                    "实际播放：${streamingQualityCeilingLabel(resolvedQualityTier)} · 同步设置"
+                    stringResource(
+                        R.string.player_signal_actual_playback_sync,
+                        stringResource(resolvedQualityTier.labelRes()),
+                    )
                 highestTrackTier != null ->
-                    stringResource(R.string.signal_quality_ceiling_max_hint, highestTrackTier.displayName)
+                    stringResource(
+                        R.string.signal_quality_ceiling_max_hint,
+                        stringResource(highestTrackTier.labelRes()),
+                    )
                 else ->
                     stringResource(R.string.signal_quality_ceiling_sync_hint)
             }
             val currentCeiling = playbackSettings.streamingQualityCeiling
-            currentValueLabel = streamingQualityCeilingLabel(currentCeiling)
-            actions = remember(currentCeiling, checkmarkIcon, colors.brandPrimary) {
+            currentValueLabel = stringResource(currentCeiling.labelRes())
+            actions = remember(currentCeiling, checkmarkIcon, colors.brandPrimary, context) {
                 buildSignalPathCeilingMenuActions(
                     current = currentCeiling,
                     selectedIcon = checkmarkIcon,
                     accentColor = colors.brandPrimary,
+                    labelProvider = { context.getString(it.labelRes()) },
+                    subtitleProvider = { context.getString(it.subtitleRes()) },
                 )
             }
             onSelectAction = { action ->
@@ -538,13 +571,14 @@ private fun SignalPathQualityCeilingCard(
             title = stringResource(R.string.signal_online_quality_title)
             subtitle = stringResource(R.string.signal_online_quality_wifi_hint)
             val currentWifi = playbackSettings.wifiProfile
-            currentValueLabel = profileLabel(currentWifi)
-            actions = remember(currentWifi, checkmarkIcon, colors.brandPrimary) {
+            currentValueLabel = localizedTranscodeProfileLabel(context, currentWifi)
+            actions = remember(currentWifi, checkmarkIcon, colors.brandPrimary, context) {
                 buildSignalPathTranscodeMenuActions(
                     presets = wifiPresets,
                     current = currentWifi,
                     selectedIcon = checkmarkIcon,
                     accentColor = colors.brandPrimary,
+                    labelProvider = { localizedTranscodeProfileLabel(context, it) },
                 )
             }
             onSelectAction = { action ->
@@ -560,13 +594,14 @@ private fun SignalPathQualityCeilingCard(
             title = stringResource(R.string.signal_online_quality_title)
             subtitle = stringResource(R.string.signal_online_quality_cellular_hint)
             val currentCellular = playbackSettings.cellularProfile
-            currentValueLabel = profileLabel(currentCellular)
-            actions = remember(currentCellular, checkmarkIcon, colors.brandPrimary) {
+            currentValueLabel = localizedTranscodeProfileLabel(context, currentCellular)
+            actions = remember(currentCellular, checkmarkIcon, colors.brandPrimary, context) {
                 buildSignalPathTranscodeMenuActions(
                     presets = cellularPresets,
                     current = currentCellular,
                     selectedIcon = checkmarkIcon,
                     accentColor = colors.brandPrimary,
+                    labelProvider = { localizedTranscodeProfileLabel(context, it) },
                 )
             }
             onSelectAction = { action ->
@@ -582,7 +617,7 @@ private fun SignalPathQualityCeilingCard(
     }
 
     val interactive = actions.isNotEmpty() && contextMenu != null
-    val triggerContentDesc = "$title：$currentValueLabel"
+    val triggerContentDesc = stringResource(R.string.player_signal_trigger_a11y, title, currentValueLabel)
 
     WeiloMochiListCard(
         onDarkGlass = true,

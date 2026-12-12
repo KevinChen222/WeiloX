@@ -243,7 +243,7 @@ class PluginSwrAndHomeV31Test {
             req.actions.map { it.id },
         )
         assertEquals(
-            listOf("立即播放", "随机播放", "下一首播放", "添加到队列", "收藏歌单", "查看歌单详情"),
+            listOf("Play Now", "Shuffle", "Play Next", "Add to Queue", "收藏歌单", "View Playlist Details"),
             req.actions.map { it.label },
         )
 

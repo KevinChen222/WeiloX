@@ -150,7 +150,7 @@ class LibrarySortAndCategoryOrderPreferencesTest {
         assertEquals(LibrarySongSortOrder.entries.size, sortActions.size)
         val activeSort = sortActions.single { it.isActive }
         assertEquals(LibrarySongSortOrder.RECENTLY_ADDED, resolveLibrarySongSortOrderFromMenuAction(activeSort.id))
-        assertTrue(actions.any { it.groupId == 1 && it.label.contains("刷新") })
+        assertTrue(actions.any { it.groupId == 1 && it.label.contains("Refresh") })
         assertNull(resolveLibrarySongSortOrderFromMenuAction("library_songs_refresh"))
     }
 

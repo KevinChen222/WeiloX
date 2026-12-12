@@ -160,8 +160,8 @@ internal fun PlayerExtrasSheet(
             ?: sleepTimerState
 
         NowPlayingGlassOverlayHeader(
-            title = "播放工具箱",
-            doneLabel = "完成",
+            title = stringResource(R.string.player_extras_title),
+            doneLabel = stringResource(R.string.player_extras_done),
             onDismiss = onDismiss,
             titleTestTag = "player_extras_sheet",
             doneTestTag = "player_extras_close",
@@ -182,7 +182,7 @@ internal fun PlayerExtrasSheet(
         ) {
                 // --- 1. Sleep Timer (M6.6) ---
                 WeiloMochiListSection(
-                    header = "睡眠定时（最后 10s 对数渐弱）",
+                    header = stringResource(R.string.player_extras_sleep_header),
                     onDarkGlass = true,
                     animateHeight = false,
                 ) {
@@ -200,7 +200,7 @@ internal fun PlayerExtrasSheet(
                             ) {
                                 if (liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK) {
                                     Text(
-                                        text = "本曲结束",
+                                        text = stringResource(R.string.player_extras_sleep_end_of_track_badge),
                                         style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.Bold),
                                         color = accentRed,
                                         modifier = Modifier.testTag("sleep_timer_active_badge"),
@@ -215,7 +215,7 @@ internal fun PlayerExtrasSheet(
                                     )
                                 }
                                 Text(
-                                    text = "取消定时",
+                                    text = stringResource(R.string.player_extras_sleep_cancel),
                                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                     color = Color(0xFFFF6961),
                                     modifier = Modifier
@@ -232,7 +232,7 @@ internal fun PlayerExtrasSheet(
                         ) {
                             SleepPresetsMin.forEach { mins ->
                                 WeiloMochiChip(
-                                    label = "${mins}分钟",
+                                    label = stringResource(R.string.player_extras_sleep_minutes_chip, mins),
                                     selected = liveSleepTimerState.mode == SleepTimerMode.FIXED_DURATION &&
                                         liveSleepTimerState.totalDurationMs == mins * 60_000L,
                                     onDarkGlass = true,
@@ -244,7 +244,7 @@ internal fun PlayerExtrasSheet(
                                 )
                             }
                             WeiloMochiChip(
-                                label = "播完当前曲",
+                                label = stringResource(R.string.player_extras_sleep_end_of_track_chip),
                                 selected = liveSleepTimerState.mode == SleepTimerMode.END_OF_CURRENT_TRACK,
                                 onDarkGlass = true,
                                 onClick = onStartSleepTimerEndOfTrack,
@@ -262,7 +262,7 @@ internal fun PlayerExtrasSheet(
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
                                 Text(
-                                    text = "自定义",
+                                    text = stringResource(R.string.player_extras_sleep_custom),
                                     style = AmTheme.typography.caption1,
                                     color = Color(0xB3FFFFFF),
                                 )
@@ -288,13 +288,13 @@ internal fun PlayerExtrasSheet(
                                     yieldToScroll = true,
                                     buttonWidth = 36.dp,
                                     buttonHeight = 30.dp,
-                                    minusContentDescription = "减少自定义睡眠定时分钟",
-                                    plusContentDescription = "增加自定义睡眠定时分钟",
+                                    minusContentDescription = stringResource(R.string.player_extras_sleep_custom_minus_a11y),
+                                    plusContentDescription = stringResource(R.string.player_extras_sleep_custom_plus_a11y),
                                     minusTestTag = "sleep_timer_custom_minus",
                                     plusTestTag = "sleep_timer_custom_plus",
                                 )
                                 WeiloMochiChip(
-                                    label = "启用",
+                                    label = stringResource(R.string.player_extras_sleep_apply),
                                     selected = false,
                                     onDarkGlass = true,
                                     onClick = { onStartSleepTimer(customMinutes) },
@@ -327,7 +327,7 @@ internal fun PlayerExtrasSheet(
                                 cyclic = false,
                                 visibleCount = 3,
                                 itemHeight = 32.dp,
-                                label = "分钟",
+                                label = stringResource(R.string.player_extras_sleep_wheel_unit),
                                 colors = wheelColors,
                                 textStyle = wheelTextStyle,
                                 modifier = Modifier
@@ -366,8 +366,9 @@ internal fun PlayerExtrasSheet(
                 }
 
                 // --- 2. Crossfade ---
+                val crossfadeHeader = stringResource(R.string.player_extras_crossfade_header)
                 WeiloMochiListSection(
-                    header = "交叉淡入淡出",
+                    header = crossfadeHeader,
                     onDarkGlass = true,
                     animateHeight = false,
                 ) {
@@ -381,21 +382,21 @@ internal fun PlayerExtrasSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "交叉淡入淡出",
+                                text = crossfadeHeader,
                                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                 color = Color.White,
                             )
                             if (isCrossfadeEnabled) {
                                 MochiCounterText(
                                     value = crossfadeDurationSec.toLong(),
-                                    format = { "切歌时重叠淡化 ${it} 秒" },
+                                    format = { context.getString(R.string.player_extras_crossfade_overlap_sec, it) },
                                     style = AmTheme.typography.caption1.tabularNumbers.copy(fontSize = 11.sp),
                                     color = accentRed,
                                     modifier = Modifier.testTag("crossfade_duration_label"),
                                 )
                             } else {
                                 Text(
-                                    text = "关闭",
+                                    text = stringResource(R.string.player_extras_off),
                                     style = LocalTextStyle.current.copy(fontSize = 11.sp),
                                     color = Color(0x99FFFFFF),
                                     modifier = Modifier.testTag("crossfade_duration_label"),
@@ -483,8 +484,8 @@ internal fun PlayerExtrasSheet(
                                     yieldToScroll = true,
                                     buttonWidth = 34.dp,
                                     buttonHeight = 28.dp,
-                                    minusContentDescription = "减少交叉淡入淡出秒数",
-                                    plusContentDescription = "增加交叉淡入淡出秒数",
+                                    minusContentDescription = stringResource(R.string.player_extras_crossfade_minus_a11y),
+                                    plusContentDescription = stringResource(R.string.player_extras_crossfade_plus_a11y),
                                     minusTestTag = "crossfade_duration_minus",
                                     plusTestTag = "crossfade_duration_plus",
                                 )
@@ -495,7 +496,7 @@ internal fun PlayerExtrasSheet(
 
                 // --- 3. Playback Speed & Pitch (M6.7) ---
                 WeiloMochiListSection(
-                    header = "倍速播放",
+                    header = stringResource(R.string.player_extras_speed_header),
                     onDarkGlass = true,
                     animateHeight = false,
                 ) {
@@ -511,7 +512,7 @@ internal fun PlayerExtrasSheet(
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
                             Text(
-                                text = "当前倍速",
+                                text = stringResource(R.string.player_extras_speed_current),
                                 style = AmTheme.typography.caption1,
                                 color = Color(0xB3FFFFFF),
                             )
@@ -563,8 +564,16 @@ internal fun PlayerExtrasSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("锁定原音高", style = AmTheme.typography.caption1, color = Color.White)
-                            Text("关闭后将模拟黑胶变速同步变调", style = LocalTextStyle.current.copy(fontSize = 11.sp), color = Color(0x99FFFFFF))
+                            Text(
+                                text = stringResource(R.string.player_extras_lock_pitch_title),
+                                style = AmTheme.typography.caption1,
+                                color = Color.White,
+                            )
+                            Text(
+                                text = stringResource(R.string.player_extras_lock_pitch_subtitle),
+                                style = LocalTextStyle.current.copy(fontSize = 11.sp),
+                                color = Color(0x99FFFFFF),
+                            )
                         }
                         WeiloMochiSwitch(
                             checked = lockPitch,
@@ -577,7 +586,7 @@ internal fun PlayerExtrasSheet(
 
                 // --- 4. 5-Band Equalizer & System/Wavelet EQ (M6.8) ---
                 WeiloMochiListSection(
-                    header = "均衡器（5 段 EQ）",
+                    header = stringResource(R.string.player_extras_eq_header),
                     onDarkGlass = true,
                     animateHeight = false,
                 ) {
@@ -589,7 +598,7 @@ internal fun PlayerExtrasSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "启用均衡器",
+                            text = stringResource(R.string.player_extras_eq_enable),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = Color.White,
                         )
@@ -613,7 +622,7 @@ internal fun PlayerExtrasSheet(
                         ) {
                             AppleEqPresets.forEach { preset ->
                                 WeiloMochiChip(
-                                    label = preset.displayName,
+                                    label = stringResource(eqPresetLabelRes(preset)),
                                     selected = eqState.preset == preset,
                                     onDarkGlass = true,
                                     onClick = { onSelectEqPreset(preset) },
@@ -661,7 +670,7 @@ internal fun PlayerExtrasSheet(
                     }
 
                     WeiloMochiListRow(
-                        title = "打开系统 / Wavelet 外部音效器",
+                        title = stringResource(R.string.player_extras_open_system_eq),
                         chevron = true,
                         onDarkGlass = true,
                         modifier = Modifier.testTag("open_system_eq_button"),
@@ -676,4 +685,14 @@ internal fun PlayerExtrasSheet(
                 }
             }
     }
+}
+
+private fun eqPresetLabelRes(preset: EqPreset): Int = when (preset) {
+    EqPreset.FLAT -> R.string.player_extras_eq_preset_flat
+    EqPreset.BASS_BOOST -> R.string.player_extras_eq_preset_bass_boost
+    EqPreset.VOCAL_BOOSTER -> R.string.player_extras_eq_preset_vocal
+    EqPreset.CLASSICAL -> R.string.player_extras_eq_preset_classical
+    EqPreset.ROCK -> R.string.player_extras_eq_preset_rock
+    EqPreset.ELECTRONIC -> R.string.player_extras_eq_preset_electronic
+    EqPreset.CUSTOM -> R.string.player_extras_eq_preset_custom
 }

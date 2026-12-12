@@ -7,10 +7,10 @@ import kotlin.math.max
  * Preferred audio output backend selected by the user.
  */
 enum class AudioOutputBackendPreference(val displayName: String) {
-    AUTO("智能优选"),
-    AAUDIO_LOW_LATENCY("AAudio 低延迟"),
-    ANDROID14_BIT_PERFECT("Android 14+ 直通优先"),
-    AUDIOTRACK_STANDARD("标准 AudioTrack"),
+    AUTO("Smart Auto"),
+    AAUDIO_LOW_LATENCY("AAudio Low Latency"),
+    ANDROID14_BIT_PERFECT("Android 14+ Bit-Perfect Preferred"),
+    AUDIOTRACK_STANDARD("Standard AudioTrack"),
 }
 
 /**
@@ -24,14 +24,14 @@ enum class AudioBufferProfile(
     val targetBufferBytes: Int,
 ) {
     STANDARD(
-        displayName = "标准低耗",
+        displayName = "Standard (Low Overhead)",
         minBufferMs = 15_000,
         maxBufferMs = 60_000,
         bufferForPlaybackMs = 1_500,
         targetBufferBytes = 12 * 1024 * 1024,
     ),
     HIRES_RESILIENT(
-        displayName = "高码率抗抖动",
+        displayName = "Hi-Res Resilient",
         minBufferMs = 30_000,
         maxBufferMs = 120_000,
         bufferForPlaybackMs = 2_500,
@@ -43,11 +43,11 @@ enum class AudioBufferProfile(
  * Logical output device category used for per-device Hi-Fi profile memory and safe volume limits.
  */
 enum class AudioDeviceCategory(val displayName: String) {
-    SPEAKER("扬声器"),
-    WIRED("有线耳机/线路"),
+    SPEAKER("Speaker"),
+    WIRED("Wired Headphones / Line Out"),
     USB_DAC("USB DAC"),
-    BLUETOOTH("蓝牙音频"),
-    OTHER("其他外设"),
+    BLUETOOTH("Bluetooth Audio"),
+    OTHER("Other Output"),
 }
 
 /**

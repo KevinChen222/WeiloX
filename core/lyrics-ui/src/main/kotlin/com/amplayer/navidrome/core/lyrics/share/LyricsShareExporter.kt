@@ -62,7 +62,7 @@ object LyricsShareExporter {
         context: Context,
         bitmap: Bitmap,
         fileProviderAuthority: String = "${context.packageName}.fileprovider",
-        chooserTitle: String = "分享歌词卡片",
+        chooserTitle: String = context.getString(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_action_share_card),
     ): Result<Intent> = withContext(Dispatchers.IO) {
         runCatching {
             val dir = File(context.cacheDir, "lyrics_share").apply { mkdirs() }

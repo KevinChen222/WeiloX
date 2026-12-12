@@ -191,24 +191,24 @@ class NowPlayingIconsAndMetricsTest {
             bitRateKbps = 920,
         )
         val flacCdInfo = playerMediaInfo(flacCd, track = null, sourceInput = null, telemetry = null)
-        assertEquals("无损", flacCdInfo.badgeLabel)
+        assertEquals("Lossless", flacCdInfo.badgeLabel)
         assertTrue(flacCdInfo.isLosslessBadge)
         assertTrue(flacCdInfo.isSourceLossless)
         assertFalse(flacCdInfo.isAtmos)
 
         // 24/48 stays Lossless (sample rate < 88.2 kHz, bit-depth independent)
         val flac24_48 = playerMediaInfo(flacCd.copy(bitDepth = 24, samplingRateHz = 48_000), null, null, null)
-        assertEquals("无损", flac24_48.badgeLabel)
+        assertEquals("Lossless", flac24_48.badgeLabel)
         assertTrue(flac24_48.isLosslessBadge)
 
         // 16/88.2 and 16/96 resolve Hi-Res Lossless (bit-depth independent)
         val flac16_88 = playerMediaInfo(flacCd.copy(bitDepth = 16, samplingRateHz = 88_200), null, null, null)
-        assertEquals("高解析度无损", flac16_88.badgeLabel)
+        assertEquals("Hi-Res Lossless", flac16_88.badgeLabel)
         assertTrue(flac16_88.isLosslessBadge)
 
         // Missing sampleRate on FLAC falls back to Lossless, and upgrades to Hi-Res via live decodedPcm telemetry
         val flacNoRate = flacCd.copy(samplingRateHz = null, bitDepth = null)
-        assertEquals("无损", playerMediaInfo(flacNoRate, null, null, null).badgeLabel)
+        assertEquals("Lossless", playerMediaInfo(flacNoRate, null, null, null).badgeLabel)
         val liveHiResTelemetry = PlaybackAudioTelemetry(
             queueItemId = "q-live",
             input = PlaybackAudioInput(mimeType = "audio/flac"),
@@ -217,7 +217,7 @@ class NowPlayingIconsAndMetricsTest {
             isSourceOriginal = true,
         )
         val liveUpgraded = playerMediaInfo(flacNoRate, null, liveHiResTelemetry.input, liveHiResTelemetry)
-        assertEquals("高解析度无损", liveUpgraded.badgeLabel)
+        assertEquals("Hi-Res Lossless", liveUpgraded.badgeLabel)
         assertTrue(liveUpgraded.isLosslessBadge)
 
         // Sub-44.1 kHz lossless does not claim Lossless; displays Codec + Bitrate
@@ -229,14 +229,14 @@ class NowPlayingIconsAndMetricsTest {
         // DSD resolves Hi-Res Lossless even without explicit sampleRate
         val dsd = Song(id = "dsd", serverId = srv, title = "DSD", displayArtist = "A", suffix = "dsf")
         val dsdInfo = playerMediaInfo(dsd, null, null, null)
-        assertEquals("高解析度无损", dsdInfo.badgeLabel)
+        assertEquals("Hi-Res Lossless", dsdInfo.badgeLabel)
         assertTrue(dsdInfo.isLosslessBadge)
 
         // Probed ALAC inside .m4a resolves Lossless / Hi-Res Lossless; probed AAC overrides inflated file bitrate 258 -> 256
         val m4a = Song(id = "m4a", serverId = srv, title = "M4A", displayArtist = "A", suffix = "m4a", contentType = "audio/mp4", bitRateKbps = 258)
         assertEquals("M4A 258kbps", playerMediaInfo(m4a, null, null, null).badgeLabel)
         val probedAlac = playerMediaInfo(m4a, AudioTrackInfo(codec = AudioCodec.ALAC, bitDepth = 16, sampleRateHz = 96_000), null, null)
-        assertEquals("高解析度无损", probedAlac.badgeLabel)
+        assertEquals("Hi-Res Lossless", probedAlac.badgeLabel)
         assertTrue(probedAlac.isLosslessBadge)
         val probedAac = playerMediaInfo(m4a, AudioTrackInfo(codec = AudioCodec.AAC, averageBitrateBps = 256_000L, sampleRateHz = 44_100), null, null)
         assertEquals("AAC 256kbps", probedAac.badgeLabel)

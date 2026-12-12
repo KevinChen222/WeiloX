@@ -271,24 +271,40 @@ internal class PluginPayloadCodec(
             language: String,
         ): String? {
             val text = raw?.takeIf { it.isNotEmpty() } ?: return null
-            if (locales.isEmpty()) return text
+            val hasExplicitPrefix = text.startsWith(I18N_KEY_PREFIX)
+            val lookupKey = if (hasExplicitPrefix) text.removePrefix(I18N_KEY_PREFIX) else text
+            if (locales.isEmpty()) return lookupKey
+            val selected = findLocaleDictionary(locales, language)
+            val directHit = selected?.get(lookupKey) ?: selected?.get(text)
+            if (directHit != null) return directHit
+            if (hasExplicitPrefix) {
+                val enDict = findLocaleDictionary(locales, "en")
+                val enHit = enDict?.get(lookupKey) ?: enDict?.get(text)
+                if (enHit != null) return enHit
+            }
+            return lookupKey
+        }
+
+        private fun findLocaleDictionary(
+            locales: Map<String, Map<String, String>>,
+            language: String,
+        ): Map<String, String>? {
             val normTarget = normalizeLocaleTag(language).lowercase(Locale.ROOT)
             val baseTarget = normTarget.substringBefore('-')
             var prefixMatch: Map<String, String>? = null
-            var exactMatch: Map<String, String>? = null
             for ((lang, dict) in locales) {
                 val normKey = lang.trim().lowercase(Locale.ROOT).replace('_', '-')
                 if (normKey == normTarget) {
-                    exactMatch = dict
-                    break
+                    return dict
                 }
                 if (normKey == baseTarget || normKey.substringBefore('-') == baseTarget) {
                     if (prefixMatch == null) prefixMatch = dict
                 }
             }
-            val selected = exactMatch ?: prefixMatch ?: return text
-            return selected[text] ?: text
+            return prefixMatch
         }
+
+        private const val I18N_KEY_PREFIX: String = "@i18n:"
 
         private fun normalizeLocaleTag(raw: String): String {
             val s = raw.trim().replace('_', '-')

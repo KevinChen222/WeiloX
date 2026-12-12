@@ -87,13 +87,13 @@ class HomeShelfModelsTest {
         assertEquals("playlist:p1", ownedWithCount.stableKey)
         assertEquals("PLAYLIST", ownedWithCount.eyebrow)
         assertEquals("Night Drive", ownedWithCount.title)
-        assertEquals("WeiloX · 24 首曲目", ownedWithCount.subtitle)
-        assertEquals("WeiloX · 24 首曲目", ownedWithCount.toHeroEditorialOverlay().subtitle)
+        assertEquals("WeiloX · 24 Tracks", ownedWithCount.subtitle)
+        assertEquals("WeiloX · 24 Tracks", ownedWithCount.toHeroEditorialOverlay().subtitle)
 
         val countOnly = HomeShelfItem.Playlist(
             samplePlaylist(id = "p2", name = "Chill Mix", songCount = 18),
         )
-        assertEquals("18 首曲目", countOnly.subtitle)
+        assertEquals("18 Tracks", countOnly.subtitle)
 
         val ownerOnly = HomeShelfItem.Playlist(
             samplePlaylist(id = "p3", name = "Curated", owner = "Editorial"),
@@ -108,7 +108,7 @@ class HomeShelfModelsTest {
         val barePlaylist = HomeShelfItem.Playlist(
             samplePlaylist(id = "p5", name = "Empty Mix"),
         )
-        assertEquals("歌单", barePlaylist.subtitle)
+        assertEquals("Playlist", barePlaylist.subtitle)
 
         val customOverride = HomeShelfItem.Playlist(
             playlist = samplePlaylist(id = "p6", name = "Hot 100", songCount = 100),
@@ -225,7 +225,7 @@ class HomeShelfModelsTest {
             sections.map { it.key },
         )
         val shelves = sections.filterIsInstance<ListenNowDisplaySection.Shelf>().map { it.spec }
-        assertEquals(listOf("最近播放", "最近添加", "常听精选", "收藏", "随机漫游", "推荐歌单"), shelves.map { it.title })
+        assertEquals(listOf("Recently Played", "Recently Added", "Heavy Rotation", "收藏", "Discover Random", "推荐歌单"), shelves.map { it.title })
         assertEquals(
             listOf("recent_album_", "album_card_", "frequent_album_", "starred_album_", "random_album_", "featured_playlists_"),
             shelves.map { it.testTagPrefix },

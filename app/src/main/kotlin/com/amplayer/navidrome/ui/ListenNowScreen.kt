@@ -592,17 +592,29 @@ fun ListenNowScreen(
             }
         }
     }
+    val recentTitle = stringResource(R.string.bm_home_shelf_recent)
+    val newestTitle = stringResource(R.string.bm_home_shelf_newest)
+    val frequentTitle = stringResource(R.string.bm_home_shelf_frequent)
+    val randomTitle = stringResource(R.string.bm_home_shelf_random)
     val displaySections = remember(
         listenNow,
         effectiveNewest,
         effectiveRecentShelfItems,
         favoritesTitle,
+        recentTitle,
+        newestTitle,
+        frequentTitle,
+        randomTitle,
     ) {
         resolveListenNowDisplaySections(
             listenNow = listenNow,
             effectiveNewest = effectiveNewest,
             favoritesTitle = favoritesTitle,
             recentShelfItemsOverride = effectiveRecentShelfItems,
+            recentTitle = recentTitle,
+            newestTitle = newestTitle,
+            frequentTitle = frequentTitle,
+            randomTitle = randomTitle,
         )
     }
 
@@ -666,7 +678,7 @@ fun ListenNowScreen(
             ) {
                 item(key = "large_header", contentType = "large_header") {
                     AmLargeTitleHeader(
-                        title = "主页",
+                        title = stringResource(R.string.bm_home_title),
                         collapseState = collapseState,
                     )
                 }
@@ -789,7 +801,7 @@ private fun ListenNowPinnedTopBar(
     modifier: Modifier = Modifier,
 ) {
     AmPinnedGlassTopBar(
-        title = "主页",
+        title = stringResource(R.string.bm_home_title),
         visible = collapseState.isPinned,
         modifier = modifier,
         backdrop = backdrop,
@@ -837,11 +849,12 @@ internal fun UserAvatarButton(
     var loaded by remember(avatar) { mutableStateOf(false) }
     val buttonSize = if (isCompact) 30.dp else 36.dp
     val avatarInteractionSource = remember { MutableInteractionSource() }
+    val openSettingsDesc = stringResource(R.string.bm_home_open_settings_a11y)
     Box(
         modifier = modifier
             .size(buttonSize)
             .testTag("open_settings_avatar")
-            .semantics { contentDescription = "打开设置中心" }
+            .semantics { contentDescription = openSettingsDesc }
             .weiloCardPressFeedback(shape = CircleShape)
             .clip(CircleShape)
             .background(
@@ -929,7 +942,7 @@ internal fun HeroAlbumCardEditorialOverlay(
     onPlayClick: (() -> Unit)? = null,
     hasBlurBackdrop: Boolean = false,
     showPlayButton: Boolean = true,
-    playContentDescription: String = "播放专辑",
+    playContentDescription: String = stringResource(R.string.bm_home_play_album_a11y),
 ) = HomeHeroAlbumCardEditorialOverlay(
     overlay = overlay,
     modifier = modifier,

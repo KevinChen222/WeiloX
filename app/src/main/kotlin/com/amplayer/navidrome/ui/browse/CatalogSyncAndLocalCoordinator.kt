@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.browse
 
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.LibraryTechFilter
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
@@ -68,6 +69,7 @@ internal class CatalogSyncAndLocalCoordinator(
     private val detailCoordinator: DetailRouteCoordinator,
     private val quickPlayCoordinator: QuickPlayQueueCoordinator,
     private val fullCatalogSyncStartupDelayMs: Long,
+    private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
 ) {
     private data class FullCatalogSyncToggleKey(
         val id: ServerId,
@@ -372,7 +374,7 @@ internal class CatalogSyncAndLocalCoordinator(
     ) {
         if (!sessionCoordinator.isSessionCurrent(epoch, server.id)) return
         isRefreshing.value = true
-        _localScanStatus.value = "正在扫描本地曲库…"
+        _localScanStatus.value = getString(R.string.bm_local_scanning_status, emptyArray())
         try {
             localFolderLibraryManager.scanFolder(server, force = force)
             if (sessionCoordinator.isSessionCurrent(epoch, server.id)) {

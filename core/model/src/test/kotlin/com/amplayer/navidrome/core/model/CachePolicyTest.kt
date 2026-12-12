@@ -43,13 +43,13 @@ class CachePolicyTest {
             assertTrue("Expected FAST <= STANDARD for $kind", fast <= standard)
             assertTrue("Expected STANDARD <= DATA_SAVER for $kind", standard <= saver)
         }
-        assertEquals("30 分钟", CacheResourceKind.HOME_DYNAMIC_FEED.formattedTtl(CacheRefreshPreset.STANDARD))
-        assertEquals("1 小时", CacheResourceKind.FAVORITES_AND_PLAYLISTS.formattedTtl(CacheRefreshPreset.STANDARD))
-        assertEquals("24 小时", CacheResourceKind.ARTIST_ALBUMS.formattedTtl(CacheRefreshPreset.STANDARD))
-        assertEquals("3 天", CacheResourceKind.ALBUM_TRACKS.formattedTtl(CacheRefreshPreset.STANDARD))
-        assertEquals("30 天", CacheResourceKind.REMOTE_ARTWORK.formattedTtl(CacheRefreshPreset.STANDARD))
-        assertEquals("立即", formatCacheTtlDuration(0L))
-        assertEquals("1 秒", formatCacheTtlDuration(500L))
+        assertEquals("30 min", CacheResourceKind.HOME_DYNAMIC_FEED.formattedTtl(CacheRefreshPreset.STANDARD))
+        assertEquals("1 h", CacheResourceKind.FAVORITES_AND_PLAYLISTS.formattedTtl(CacheRefreshPreset.STANDARD))
+        assertEquals("24 h", CacheResourceKind.ARTIST_ALBUMS.formattedTtl(CacheRefreshPreset.STANDARD))
+        assertEquals("3 d", CacheResourceKind.ALBUM_TRACKS.formattedTtl(CacheRefreshPreset.STANDARD))
+        assertEquals("30 d", CacheResourceKind.REMOTE_ARTWORK.formattedTtl(CacheRefreshPreset.STANDARD))
+        assertEquals("Immediate", formatCacheTtlDuration(0L))
+        assertEquals("1 s", formatCacheTtlDuration(500L))
 
         val visible = CacheResourceKind.settingsVisibleKinds
         assertFalse(CacheResourceKind.REMOTE_TRACK_PROBE_UNSUPPORTED in visible)

@@ -45,11 +45,13 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.ui.common.HorizontalSwipeLock
@@ -640,6 +642,7 @@ internal fun QueueSwipeTrashRevealLayer(
             },
         contentAlignment = Alignment.CenterEnd,
     ) {
+        val removeFromQueueDesc = stringResource(R.string.player_queue_remove)
         Box(
             modifier = Modifier
                 .width(QueueSwipeRevealMath.REVEAL_WIDTH_DP.dp)
@@ -647,7 +650,7 @@ internal fun QueueSwipeTrashRevealLayer(
                 .testTag("queue_remove_$itemKey")
                 .semantics {
                     role = Role.Button
-                    contentDescription = "从待播清单移除"
+                    contentDescription = removeFromQueueDesc
                 }
                 .clickable(
                     interactionSource = trashInteraction,

@@ -174,7 +174,7 @@ internal object LocalFolderNodeBuilder {
             .trimEnd('/')
             .substringAfterLast('/')
             .trim()
-        return leaf.ifEmpty { "本地目录" }
+        return leaf.ifEmpty { "Local Folder" }
     }
 
     private val CODEC_PRIORITY = listOf(

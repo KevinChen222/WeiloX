@@ -96,11 +96,19 @@ internal object MenuAlignmentIcons {
     }
 }
 
+@androidx.annotation.StringRes
+internal fun themeModeLabelRes(mode: AmThemeMode): Int = when (mode) {
+    AmThemeMode.SYSTEM -> com.amplayer.navidrome.R.string.settings_theme_mode_system
+    AmThemeMode.LIGHT -> com.amplayer.navidrome.R.string.settings_theme_mode_light
+    AmThemeMode.DARK -> com.amplayer.navidrome.R.string.settings_theme_mode_dark
+    AmThemeMode.OLED_BLACK -> com.amplayer.navidrome.R.string.settings_theme_mode_oled
+}
+
 internal fun themeModeDisplayName(mode: AmThemeMode): String = when (mode) {
-    AmThemeMode.SYSTEM -> "跟随系统"
-    AmThemeMode.LIGHT -> "浅色"
-    AmThemeMode.DARK -> "深色"
-    AmThemeMode.OLED_BLACK -> "OLED 黑"
+    AmThemeMode.SYSTEM -> "Follow System"
+    AmThemeMode.LIGHT -> "Light"
+    AmThemeMode.DARK -> "Dark"
+    AmThemeMode.OLED_BLACK -> "OLED Black"
 }
 
 internal fun <T> buildSettingsLiquidMenuActions(

@@ -137,7 +137,7 @@ internal fun ListenNowHeroCarouselSection(
     val heroRowOverscroll = rememberMochiOverscrollEffect()
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(
-            text = "为你精选",
+            text = stringResource(R.string.bm_home_featured_for_you),
             style = AmTheme.typography.title2,
             color = colors.labelPrimary,
             modifier = Modifier.padding(horizontal = 20.dp),
@@ -338,7 +338,7 @@ internal fun ListenNowHeroCarouselSection(
                                         overlay = editorialOverlay,
                                         onPlayClick = null,
                                         hasBlurBackdrop = heroBottomBlurEffect != null && painter != null,
-                                        playContentDescription = "播放歌单",
+                                        playContentDescription = stringResource(R.string.bm_home_play_playlist_a11y),
                                         modifier = Modifier.align(Alignment.BottomCenter),
                                     )
                                 }
@@ -373,7 +373,7 @@ internal fun ListenNowHeroCarouselSection(
                             placeholderIcon = podcastIcon,
                             sourceKey = sourceKey,
                             boundsRef = boundsRef,
-                            playContentDescription = "播放最新播客",
+                            playContentDescription = stringResource(R.string.bm_home_play_latest_podcast_a11y),
                             onClick = { onOpenPodcast(podcast) },
                             onPlayClick = { onPlayPodcastLatest(podcast) },
                             onLongPress = { anchorY, anchorBounds ->
@@ -399,7 +399,7 @@ internal fun ListenNowHeroCarouselSection(
                                         overlay = editorialOverlay,
                                         onPlayClick = null,
                                         hasBlurBackdrop = heroBottomBlurEffect != null && painter != null,
-                                        playContentDescription = "播放最新播客",
+                                        playContentDescription = stringResource(R.string.bm_home_play_latest_podcast_a11y),
                                         modifier = Modifier.align(Alignment.BottomCenter),
                                     )
                                 }
@@ -425,7 +425,7 @@ internal fun ListenNowHeroCarouselSection(
                             placeholderIcon = hoistedMusicalNotes,
                             sourceKey = sourceKey,
                             boundsRef = boundsRef,
-                            playContentDescription = "播放曲目",
+                            playContentDescription = stringResource(R.string.bm_home_play_track_a11y),
                             onClick = triggerPlay,
                             onPlayClick = triggerPlay,
                             onLongPress = { anchorY, anchorBounds ->
@@ -464,7 +464,7 @@ internal fun ListenNowHeroCarouselSection(
                             placeholderIcon = WeiloMochiIcons.people(selected = false),
                             sourceKey = sourceKey,
                             boundsRef = boundsRef,
-                            playContentDescription = "打开艺人",
+                            playContentDescription = stringResource(R.string.bm_home_open_artist_a11y),
                             onClick = { onOpenArtist(artist) },
                             onPlayClick = null,
                             onLongPress = null,

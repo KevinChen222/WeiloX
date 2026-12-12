@@ -5,7 +5,9 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
@@ -31,6 +33,9 @@ internal fun rememberPlayerMediaInfo(
     badgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
 ): PlayerMediaInfo {
     val probe: PlayerSourceProbeViewModel = viewModel()
+    val hiResLosslessLabel = stringResource(R.string.player_badge_hi_res_lossless)
+    val losslessLabel = stringResource(R.string.player_badge_lossless)
+    val defaultAudioBadgeLabel = stringResource(R.string.player_badge_audio_default)
     val cachedTracks = remember(song?.serverId, song?.id, song?.path, song?.sizeBytes, playbackState.offlineMode) {
         song?.let { probe.cachedTracks(it, playbackState.offlineMode) }
     }
@@ -58,7 +63,18 @@ internal fun rememberPlayerMediaInfo(
     val activeTranscodeProfile = playbackState.activeTranscodeProfile.takeIf {
         current && !song.serverId.isLocalFolderId
     }
-    return remember(song, tracks, telemetry, sourceInput, activeTranscodeProfile, includeDetails, badgeMode) {
+    return remember(
+        song,
+        tracks,
+        telemetry,
+        sourceInput,
+        activeTranscodeProfile,
+        includeDetails,
+        badgeMode,
+        hiResLosslessLabel,
+        losslessLabel,
+        defaultAudioBadgeLabel,
+    ) {
         val track = if (sourceInput == null && tracks.size == 1) tracks.single() else {
             AudioTrackProbe.matchCurrentTrack(tracks, sourceInput?.formatId, sourceInput?.mimeType,
                 sourceInput?.sampleRateHz, sourceInput?.channelCount)
@@ -71,6 +87,9 @@ internal fun rememberPlayerMediaInfo(
             activeTranscodeProfile = activeTranscodeProfile,
             includeDetails = includeDetails,
             badgeMode = badgeMode,
+            hiResLosslessLabel = hiResLosslessLabel,
+            losslessLabel = losslessLabel,
+            defaultBadgeLabel = defaultAudioBadgeLabel,
         )
     }
 }

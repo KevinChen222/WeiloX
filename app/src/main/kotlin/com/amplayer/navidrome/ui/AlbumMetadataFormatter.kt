@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui
 
+import android.content.Context
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AudioFormat
 import com.amplayer.navidrome.core.model.AudioQualityBadge
@@ -23,7 +25,7 @@ internal object AlbumMetadataFormatter {
     // Common multi-genre delimiters: ASCII/full-width slash, comma, semicolon, ideographic comma,
     // middle dot / bullet, vertical bar, and ID3v2.4 NUL separator. Deliberately excludes `&` and
     // `-` so genres like "R&B", "Rock & Roll", "Hip-Hop", and "K-Pop" remain intact.
-    private val GENRE_DELIMITER_REGEX = Regex("""[/／,，;；、·•|\u0000]+""")
+    private val GENRE_DELIMITER_REGEX = Regex("""[/\uFF0F,\uFF0C;\uFF1B\u3001\u00B7\u2022|\u0000]+""")
     private val MULTIPLE_SPACES_REGEX = Regex("""\s+""")
     private val MULTIPLE_NEWLINES_REGEX = Regex("""\n{3,}""")
 
@@ -47,7 +49,7 @@ internal object AlbumMetadataFormatter {
     }
 
     /**
-     * Formats up to [maxGenres] genres joined with [separator] (e.g. `"国语流行 / 电子"`), or
+     * Formats up to [maxGenres] genres joined with [separator], or
      * returns `null` when no valid genre exists.
      */
     fun formatDisplayGenres(
@@ -65,21 +67,24 @@ internal object AlbumMetadataFormatter {
     }
 
     /**
-     * Builds the text prefix preceding the audio quality badge in the album header metadata row:
-     * `"曲风1 / 曲风2 · 2015年"`, omitting missing parts cleanly without dangling separators.
+     * Builds the text prefix preceding the audio quality badge in the album header metadata row,
+     * omitting missing parts cleanly without dangling separators.
      */
     fun formatMetadataPrefix(
         albumGenres: List<String>,
         year: Int?,
         fallbackSongGenres: List<String> = emptyList(),
         maxGenres: Int = MAX_DISPLAY_GENRES,
+        context: Context? = null,
     ): String = buildList {
         formatDisplayGenres(
             albumGenres = albumGenres,
             fallbackSongGenres = fallbackSongGenres,
             maxGenres = maxGenres,
         )?.let(::add)
-        year?.takeIf { it > 0 }?.let { add("${it}年") }
+        year?.takeIf { it > 0 }?.let { validYear ->
+            add(context?.getString(R.string.bm_year_label, validYear) ?: validYear.toString())
+        }
     }.joinToString(METADATA_DOT_SEPARATOR)
 
     private val ISO_PROBE_SUFFIXES = setOf("m4a", "mp4", "m4b")
@@ -336,13 +341,24 @@ internal object AlbumMetadataFormatter {
     /**
      * Maps an [AudioQualityBadge] to its localized compact album metadata label.
      */
-    fun resolveQualityLabel(badge: AudioQualityBadge?): String? = when (badge) {
+    fun resolveQualityLabel(
+        badge: AudioQualityBadge?,
+        hiResLosslessLabel: String = "Hi-Res Lossless",
+        losslessLabel: String = "Lossless",
+    ): String? = when (badge) {
         is AudioQualityBadge.DolbyAtmos -> "Dolby Atmos"
-        is AudioQualityBadge.HiResLossless -> "高解析度无损"
-        is AudioQualityBadge.Lossless -> "无损"
+        is AudioQualityBadge.HiResLossless -> hiResLosslessLabel
+        is AudioQualityBadge.Lossless -> losslessLabel
         null -> null
         else -> badge.label
     }
+
+    fun resolveQualityLabel(context: Context, badge: AudioQualityBadge?): String? =
+        resolveQualityLabel(
+            badge = badge,
+            hiResLosslessLabel = context.getString(R.string.player_badge_hi_res_lossless),
+            losslessLabel = context.getString(R.string.player_badge_lossless),
+        )
 
     private val ATMOS_TRACK_PROFILES = setOf(
         AudioTrackProfile.EAC3_JOC,
@@ -360,17 +376,21 @@ internal object AlbumMetadataFormatter {
     }
 
     /**
-     * Formats the bottom album summary line (`"10 首歌曲 · 约 42 分钟"`), omitting duration when
-     * track durations are unavailable.
+     * Formats the bottom album summary line, omitting duration when track durations are unavailable.
      */
-    fun formatAlbumFooterSummary(songCount: Int, totalDurationMs: Long): String {
+    fun formatAlbumFooterSummary(
+        songCount: Int,
+        totalDurationMs: Long,
+        context: Context? = null,
+    ): String {
         if (songCount <= 0) return ""
         val safeDurationMs = totalDurationMs.coerceAtLeast(0L)
         if (safeDurationMs == 0L) {
-            return "$songCount 首歌曲"
+            return context?.getString(R.string.bm_songs_count, songCount) ?: "$songCount Songs"
         }
         val totalMinutes = (safeDurationMs / 60_000L).coerceAtLeast(1L)
-        return "$songCount 首歌曲 · 约 $totalMinutes 分钟"
+        return context?.getString(R.string.bm_songs_count_with_minutes, songCount, totalMinutes)
+            ?: "$songCount Songs · About $totalMinutes min"
     }
 
     /**

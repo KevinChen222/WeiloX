@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.components
 
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.Stable
@@ -14,6 +15,7 @@ import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.designsystem.R
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
@@ -46,11 +48,12 @@ val LocalAmBottomChromePadding: ProvidableCompositionLocal<Dp> = compositionLoca
 @Immutable
 enum class AmTabDestination(
     val label: String,
+    @param:StringRes val labelRes: Int,
     val testTag: String,
 ) {
-    LISTEN_NOW(label = "主页", testTag = "tab_listen_now"),
-    LIBRARY(label = "资料库", testTag = "tab_library"),
-    SEARCH(label = "搜索", testTag = "tab_search"),
+    LISTEN_NOW(label = "Home", labelRes = R.string.am_tab_listen_now, testTag = "tab_listen_now"),
+    LIBRARY(label = "Library", labelRes = R.string.am_tab_library, testTag = "tab_library"),
+    SEARCH(label = "Search", labelRes = R.string.am_tab_search, testTag = "tab_search"),
 }
 
 /**

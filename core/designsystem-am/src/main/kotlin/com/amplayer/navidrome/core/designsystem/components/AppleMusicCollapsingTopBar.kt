@@ -516,7 +516,7 @@ fun AmPinnedGlassTopBar(
     visible: Boolean,
     modifier: Modifier = Modifier,
     onBackClick: (() -> Unit)? = null,
-    backLabel: String = "返回",
+    backLabel: String = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.designsystem.R.string.am_nav_back),
     blurEnabled: Boolean = true,
     backdrop: LiquidBackdrop? = null,
     canSampleBackdrop: (() -> Boolean)? = null,

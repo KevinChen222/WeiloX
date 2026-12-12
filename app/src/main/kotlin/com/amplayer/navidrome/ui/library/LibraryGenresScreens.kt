@@ -24,8 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
@@ -69,7 +71,7 @@ internal fun LibraryGenreAlbumsScreen(
     val playlistActions = LocalPlaylistActions.current
     val songActions = LocalSongActions.current
     val gridState = scrollStates.genreAlbumsGridState
-    val pageTitle = selectedGenreName ?: "流派专辑"
+    val pageTitle = selectedGenreName ?: stringResource(R.string.bm_library_genre_albums_fallback)
 
     BindDockScrollMinimization(
         gridState = gridState,
@@ -150,8 +152,9 @@ internal fun LibraryGenresScreen(
     )
     val collapseState = rememberLargeTitleCollapseState(listState)
 
+    val genresTitle = stringResource(R.string.bm_library_genres_title)
     LibrarySubPageScaffold(
-        pageTitle = "流派",
+        pageTitle = genresTitle,
         testTag = "library_subpage_all_genres",
         collapseState = collapseState,
         onBack = onBack,
@@ -165,7 +168,7 @@ internal fun LibraryGenresScreen(
         ) {
             item(key = "subpage_large_title") {
                 LibrarySubPageLargeTitle(
-                    title = "流派",
+                    title = genresTitle,
                     collapseState = collapseState,
                     bottomPadding = 10.dp,
                 )
@@ -198,7 +201,7 @@ internal fun LibraryGenresScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         Text(
-                            text = "${genre.albumCount} 专辑 · ${genre.songCount} 曲",
+                            text = stringResource(R.string.bm_library_genre_meta, genre.albumCount, genre.songCount),
                             style = AmTheme.typography.caption1.tabularNumbers,
                             color = colors.labelSecondary,
                         )

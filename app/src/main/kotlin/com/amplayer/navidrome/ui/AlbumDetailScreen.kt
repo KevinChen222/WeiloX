@@ -784,12 +784,12 @@ fun AlbumDetailScreen(
                                     fallbackSongGenres = fallbackSongGenres,
                                 )
                             }
-                            val yearLabel = remember(album.year) {
-                                album.year?.takeIf { it > 0 }?.let { "${it}年" }
+                            val yearLabel = album.year?.takeIf { it > 0 }?.let {
+                                stringResource(R.string.bm_year_label, it)
                             }
                             val isDolbyAtmosQuality = albumQualityBadge is AudioQualityBadge.DolbyAtmos
                             val isLosslessQuality = albumQualityBadge?.isLossless == true
-                            val qualityLabel = AlbumMetadataFormatter.resolveQualityLabel(albumQualityBadge)
+                            val qualityLabel = AlbumMetadataFormatter.resolveQualityLabel(context, albumQualityBadge)
                             if (genreLabel != null || yearLabel != null || qualityLabel != null) {
                                 Spacer(modifier = Modifier.height(5.dp))
                                 val metaStyle = AmTheme.typography.caption1.copy(
@@ -935,6 +935,8 @@ fun AlbumDetailScreen(
                             } else {
                                 albumBackdrop.backgroundColor.copy(alpha = if (playEnabled) 1f else 0.72f)
                             }
+                            val playLabel = stringResource(R.string.bm_play)
+                            val shuffleLabel = stringResource(R.string.bm_shuffle)
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -942,7 +944,7 @@ fun AlbumDetailScreen(
                                 WeiloMochiButtonGroup(spacing = 14.dp) {
                                     WeiloMochiIconButton(
                                         onClick = { onPlayAlbum(album, songs, 0, true) },
-                                        contentDescription = "随机播放",
+                                        contentDescription = shuffleLabel,
                                         enabled = playEnabled,
                                         size = ALBUM_ACTION_BUTTON_HEIGHT,
                                         style = MochiButtonStyle.Tonal,
@@ -972,7 +974,7 @@ fun AlbumDetailScreen(
                                             .width(ALBUM_PLAY_BUTTON_WIDTH)
                                             .height(ALBUM_ACTION_BUTTON_HEIGHT)
                                             .testTag("album_play_button")
-                                            .semantics { contentDescription = "播放" },
+                                            .semantics { contentDescription = playLabel },
                                     ) {
                                         Image(
                                             painter = rememberVectorPainter(AlbumDetailIcons.Play),
@@ -981,7 +983,7 @@ fun AlbumDetailScreen(
                                             modifier = Modifier.size(19.dp),
                                         )
                                         Text(
-                                            text = "播放",
+                                            text = playLabel,
                                             style = AmTheme.typography.headline.copy(
                                                 fontSize = 16.5.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -993,20 +995,21 @@ fun AlbumDetailScreen(
 
                                 val allDownloaded = songs.isNotEmpty() && songs.all { it.id in downloadedSongIds }
                                 if (allDownloaded) {
+                                    val alreadyCachedToast = stringResource(R.string.bm_album_already_cached)
                                     Box(
                                         modifier = Modifier
                                             .size(ALBUM_ACTION_BUTTON_HEIGHT)
                                             .testTag("album_download_button")
                                             .liquidInteractiveGlass(
                                                 onClick = {
-                                                    toastController.showInfo("当前专辑已全部缓存")
+                                                    toastController.showInfo(alreadyCachedToast)
                                                 },
                                                 shape = CircleShape,
                                                 enabled = playEnabled,
                                                 allowVerticalScrollYield = true,
                                                 highlightColor = actionHighlightColor,
                                                 isLightSurface = isLightBackdrop,
-                                                contentDescription = "已离线下载",
+                                                contentDescription = stringResource(R.string.bm_album_downloaded_a11y),
                                             )
                                             .clip(CircleShape)
                                             .background(actionCircleFill, CircleShape)
@@ -1033,19 +1036,19 @@ fun AlbumDetailScreen(
                                         val anchorY = (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
                                         contextMenu?.show(
                                             header = null,
-                                            promptTitle = "是否缓存当前专辑？",
+                                            promptTitle = context.getString(R.string.bm_album_download_prompt_title),
                                             actions = persistentListOf(),
                                             quickActions = persistentListOf(
                                                 AmContextMenuAction(
                                                     id = ALBUM_CACHE_ACTION_YES,
-                                                    label = "是",
+                                                    label = context.getString(R.string.bm_yes),
                                                     isActive = true,
                                                     activeTint = colors.brandPrimary,
                                                     testTag = "album_cache_confirm_yes",
                                                 ),
                                                 AmContextMenuAction(
                                                     id = ALBUM_CACHE_ACTION_NO,
-                                                    label = "否",
+                                                    label = context.getString(R.string.bm_no),
                                                     testTag = "album_cache_confirm_no",
                                                 ),
                                             ),
@@ -1071,18 +1074,19 @@ fun AlbumDetailScreen(
                                                     if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
                                                         onDownloadAlbum?.invoke(album, songs)
                                                     }
-                                                    outcome.showNotice(toastController)
+                                                    outcome.showNotice(toastController, context)
                                                 }
                                             },
                                         )
                                     }
+                                    val downloadAlbumDesc = stringResource(R.string.bm_album_download_a11y)
                                     Box(
                                         modifier = Modifier
                                             .size(ALBUM_ACTION_BUTTON_HEIGHT)
                                             .testTag("album_download_button")
                                             .semantics {
                                                 role = Role.Button
-                                                contentDescription = "离线缓存专辑"
+                                                contentDescription = downloadAlbumDesc
                                             }
                                             .liquidMenuTrigger(
                                                 enabled = playEnabled,
@@ -1176,9 +1180,9 @@ fun AlbumDetailScreen(
                                 null -> null
                             }
                             AlbumDetailEmptyStatusBlock(
-                                title = "专辑曲目加载失败",
+                                title = stringResource(R.string.bm_album_load_failed_title),
                                 message = errorMessage.orEmpty(),
-                                actionLabel = if (onRetry != null) "重试" else null,
+                                actionLabel = if (onRetry != null) stringResource(R.string.bm_retry) else null,
                                 onAction = onRetry,
                                 primaryActionLabel = if (remediationLabel != null && onOpenPluginAuth != null) remediationLabel else null,
                                 onPrimaryAction = if (errorRemediation != null && onOpenPluginAuth != null) {
@@ -1201,7 +1205,7 @@ fun AlbumDetailScreen(
                         item(key = "album_offline_empty") {
                             AlbumDetailEmptyStatusBlock(
                                 title = null,
-                                message = "离线模式：该专辑尚未缓存曲目",
+                                message = stringResource(R.string.bm_album_offline_not_cached),
                                 actionLabel = null,
                                 onAction = null,
                                 primaryInk = primaryInk,
@@ -1218,8 +1222,8 @@ fun AlbumDetailScreen(
                         item(key = "album_empty") {
                             AlbumDetailEmptyStatusBlock(
                                 title = null,
-                                message = "该专辑暂无曲目",
-                                actionLabel = if (onRetry != null) "重新拉取" else null,
+                                message = stringResource(R.string.bm_album_empty_tracks),
+                                actionLabel = if (onRetry != null) stringResource(R.string.bm_refresh_again) else null,
                                 onAction = onRetry,
                                 primaryInk = primaryInk,
                                 secondaryInk = secondaryInk,
@@ -1268,7 +1272,11 @@ fun AlbumDetailScreen(
                                     ),
                                 ) {
                                     Text(
-                                        text = if (!discTitle.isNullOrBlank()) "Disc $discNum · $discTitle" else "Disc $discNum",
+                                        text = if (!discTitle.isNullOrBlank()) {
+                                            stringResource(R.string.bm_disc_title_named, discNum, discTitle)
+                                        } else {
+                                            stringResource(R.string.bm_disc_title, discNum)
+                                        },
                                         style = AmTheme.typography.headline,
                                         color = primaryInk,
                                         modifier = Modifier.testTag("disc_header_$discNum"),
@@ -1302,17 +1310,25 @@ fun AlbumDetailScreen(
                                         onPlaySingleSongOnly = onPlaySingleSongOnly,
                                         onPlayNext = { target ->
                                             onPlayNext(target)
-                                            toastController.showSuccess("已加入插播", target.title)
+                                            toastController.showSuccess(
+                                                context.getString(R.string.bm_toast_added_play_next),
+                                                target.title,
+                                            )
                                         },
                                         onPlayLater = { target ->
                                             onPlayLater(target)
-                                            toastController.showSuccess("已加入随后播放", target.title)
+                                            toastController.showSuccess(
+                                                context.getString(R.string.bm_toast_added_play_later),
+                                                target.title,
+                                            )
                                         },
                                         showQueueActions = true,
                                         onToggleStar = { target ->
                                             onToggleStar(target)
                                             toastController.showSuccess(
-                                                if (target.isStarred) "已取消收藏" else "已收藏",
+                                                context.getString(
+                                                    if (target.isStarred) R.string.bm_toast_unfavorited else R.string.bm_toast_favorited,
+                                                ),
                                                 target.title,
                                             )
                                         },
@@ -1325,7 +1341,7 @@ fun AlbumDetailScreen(
                                             if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) {
                                                 onDownloadSong?.invoke(target)
                                             }
-                                            outcome.showNotice(toastController)
+                                            outcome.showNotice(toastController, context)
                                         },
                                         onShare = { target ->
                                             ShareMediaHelper.shareSong(context, target)
@@ -1340,7 +1356,9 @@ fun AlbumDetailScreen(
                                             if (onOpenLyricsShare != null) {
                                                 onOpenLyricsShare(song)
                                             } else {
-                                                toastController.showInfo("请在播放页面分享歌词")
+                                                toastController.showInfo(
+                                                    context.getString(R.string.bm_toast_share_lyrics_in_player),
+                                                )
                                             }
                                         },
                                     )
@@ -1444,10 +1462,11 @@ fun AlbumDetailScreen(
                     }
 
                     item(key = "album_footer") {
-                        val footerSummary = remember(songs) {
+                        val footerSummary = remember(songs, context) {
                             AlbumMetadataFormatter.formatAlbumFooterSummary(
                                 songCount = songs.size,
                                 totalDurationMs = songs.sumOf { it.durationMs },
+                                context = context,
                             )
                         }
                         val footerCopyright = remember(album.copyright) {
@@ -1570,7 +1589,10 @@ fun AlbumDetailScreen(
                                     } else {
                                         songs.firstOrNull()?.let(onPlayNext)
                                     }
-                                    toastController.showSuccess("已加入插播", album.title)
+                                    toastController.showSuccess(
+                                        context.getString(R.string.bm_toast_added_play_next),
+                                        album.title,
+                                    )
                                 }
                             },
                             onPlayLater = {
@@ -1580,7 +1602,10 @@ fun AlbumDetailScreen(
                                     } else {
                                         songs.firstOrNull()?.let(onPlayLater)
                                     }
-                                    toastController.showSuccess("已加入随后播放", album.title)
+                                    toastController.showSuccess(
+                                        context.getString(R.string.bm_toast_added_play_later),
+                                        album.title,
+                                    )
                                 }
                             },
                             onOpenDetail = {},
@@ -1594,13 +1619,15 @@ fun AlbumDetailScreen(
                                 if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
                                     onDownloadAlbum?.invoke(targetAlbum, songs)
                                 }
-                                outcome.showNotice(toastController)
+                                outcome.showNotice(toastController, context)
                             },
                             onToggleFavorite = onToggleFavoriteAlbum?.let { handler ->
                                 { targetAlbum ->
                                     handler(targetAlbum)
                                     toastController.showSuccess(
-                                        if (targetAlbum.isStarred) "已取消收藏专辑" else "已收藏专辑",
+                                        context.getString(
+                                            if (targetAlbum.isStarred) R.string.bm_album_unfavorited else R.string.bm_album_favorited,
+                                        ),
                                         targetAlbum.title,
                                     )
                                 }
@@ -1624,7 +1651,7 @@ fun AlbumDetailScreen(
                         backdrop = activeGlassBackdrop,
                         glassTier = glassTier,
                         canSampleBackdrop = { true },
-                        primaryActionContentDescription = "分享专辑",
+                        primaryActionContentDescription = stringResource(R.string.bm_album_share_a11y),
                         primaryActionTestTag = "album_detail_share",
                         onPrimaryActionClick = { ShareMediaHelper.shareAlbum(context, album) },
                         moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
@@ -1788,7 +1815,7 @@ private fun AlbumDescriptionBlock(
 
             if (showMoreButton) {
                 Text(
-                    text = "更多",
+                    text = stringResource(R.string.bm_more),
                     style = bodyStyle.copy(fontWeight = FontWeight.Bold),
                     color = actionColor,
                     modifier = Modifier
@@ -1807,7 +1834,7 @@ private fun AlbumDescriptionBlock(
 
         if (expanded) {
             Text(
-                text = "收起",
+                text = stringResource(R.string.bm_collapse),
                 style = bodyStyle.copy(fontWeight = FontWeight.Bold),
                 color = actionColor,
                 modifier = Modifier
@@ -2176,7 +2203,7 @@ private fun AlbumDetailRefreshErrorBanner(
             verticalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "刷新失败，当前显示已缓存曲目",
+                text = stringResource(R.string.bm_album_refresh_failed_cached),
                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                 color = primaryInk,
                 maxLines = 1,
@@ -2208,7 +2235,7 @@ private fun AlbumDetailRefreshErrorBanner(
             modifier = Modifier.testTag("album_detail_refresh_retry_button"),
         ) {
             Text(
-                text = "重试",
+                text = stringResource(R.string.bm_retry),
                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                 color = primaryInk,
             )
@@ -2221,20 +2248,27 @@ private const val ALBUM_DETAIL_CACHE_ANCHOR_ID: String = "album_detail_cache_con
 private const val ALBUM_CACHE_ACTION_YES: String = "album_cache_yes"
 private const val ALBUM_CACHE_ACTION_NO: String = "album_cache_no"
 
-internal enum class SongDownloadActionOutcome(val toastMessage: String) {
-    START_DOWNLOAD("已开始离线下载"),
-    LOCAL_SONG_ALREADY_ON_DEVICE("当前为本地音乐，无需重复缓存"),
-    ALREADY_DOWNLOADED("歌曲已离线保存"),
-    DOWNLOAD_UNAVAILABLE("当前暂不支持离线缓存"),
+internal enum class SongDownloadActionOutcome(
+    val toastMessage: String,
+    @androidx.annotation.StringRes val toastMessageRes: Int,
+) {
+    START_DOWNLOAD("Offline download started", R.string.bm_download_song_started),
+    LOCAL_SONG_ALREADY_ON_DEVICE("Local music is already on this device", R.string.bm_download_local_song_already),
+    ALREADY_DOWNLOADED("Song is already downloaded offline", R.string.bm_download_song_already),
+    DOWNLOAD_UNAVAILABLE("Offline download is not supported for this source", R.string.bm_download_unavailable),
 }
 
-internal fun SongDownloadActionOutcome.showNotice(toastController: WeiloToastController) {
+internal fun SongDownloadActionOutcome.showNotice(
+    toastController: WeiloToastController,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
+) {
+    val msg = context?.getString(toastMessageRes) ?: toastMessage
     when (this) {
-        SongDownloadActionOutcome.START_DOWNLOAD -> toastController.showSuccess(toastMessage)
-        SongDownloadActionOutcome.DOWNLOAD_UNAVAILABLE -> toastController.showError(toastMessage)
+        SongDownloadActionOutcome.START_DOWNLOAD -> toastController.showSuccess(msg)
+        SongDownloadActionOutcome.DOWNLOAD_UNAVAILABLE -> toastController.showError(msg)
         SongDownloadActionOutcome.LOCAL_SONG_ALREADY_ON_DEVICE,
         SongDownloadActionOutcome.ALREADY_DOWNLOADED,
-        -> toastController.showInfo(toastMessage)
+        -> toastController.showInfo(msg)
     }
 }
 
@@ -2249,23 +2283,30 @@ internal fun resolveSongDownloadActionOutcome(
     else -> SongDownloadActionOutcome.DOWNLOAD_UNAVAILABLE
 }
 
-internal enum class AlbumCacheConfirmOutcome(val toastMessage: String) {
-    START_DOWNLOAD("已开始缓存当前专辑"),
-    LOCAL_ALBUM_ALREADY_ON_DEVICE("当前为本地音乐，无需重复缓存"),
-    ALREADY_DOWNLOADED("当前专辑已全部缓存"),
-    EMPTY_ALBUM("当前专辑暂无可缓存曲目"),
-    DOWNLOAD_UNAVAILABLE("当前暂不支持离线缓存"),
+internal enum class AlbumCacheConfirmOutcome(
+    val toastMessage: String,
+    @androidx.annotation.StringRes val toastMessageRes: Int,
+) {
+    START_DOWNLOAD("Started downloading album", R.string.bm_download_album_started),
+    LOCAL_ALBUM_ALREADY_ON_DEVICE("Local music is already on this device", R.string.bm_download_local_album_already),
+    ALREADY_DOWNLOADED("Album is already downloaded", R.string.bm_album_already_cached),
+    EMPTY_ALBUM("No downloadable tracks in this album", R.string.bm_download_album_empty),
+    DOWNLOAD_UNAVAILABLE("Offline download is not supported for this source", R.string.bm_download_unavailable),
 }
 
-internal fun AlbumCacheConfirmOutcome.showNotice(toastController: WeiloToastController) {
+internal fun AlbumCacheConfirmOutcome.showNotice(
+    toastController: WeiloToastController,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
+) {
+    val msg = context?.getString(toastMessageRes) ?: toastMessage
     when (this) {
-        AlbumCacheConfirmOutcome.START_DOWNLOAD -> toastController.showSuccess(toastMessage)
+        AlbumCacheConfirmOutcome.START_DOWNLOAD -> toastController.showSuccess(msg)
         AlbumCacheConfirmOutcome.EMPTY_ALBUM,
         AlbumCacheConfirmOutcome.DOWNLOAD_UNAVAILABLE,
-        -> toastController.showError(toastMessage)
+        -> toastController.showError(msg)
         AlbumCacheConfirmOutcome.LOCAL_ALBUM_ALREADY_ON_DEVICE,
         AlbumCacheConfirmOutcome.ALREADY_DOWNLOADED,
-        -> toastController.showInfo(toastMessage)
+        -> toastController.showInfo(msg)
     }
 }
 

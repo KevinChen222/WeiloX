@@ -141,8 +141,9 @@ internal fun PluginDetailScreen(
             currentHostVersion = BuildConfig.VERSION_NAME,
         )
     }
-    val networkPolicySummary = remember(plugin.networkPolicy) {
-        formatPluginNetworkPolicySummary(plugin.networkPolicy)
+    val detailContext = androidx.compose.ui.platform.LocalContext.current
+    val networkPolicySummary = remember(plugin.networkPolicy, detailContext) {
+        formatPluginNetworkPolicySummary(plugin.networkPolicy, detailContext)
     }
     val noneDeclaredText = stringResource(R.string.plugin_import_meta_none)
     val capabilitiesSummary = remember(
@@ -151,6 +152,7 @@ internal fun PluginDetailScreen(
         plugin.librarySections.size,
         plugin.customSearchTabs.size,
         noneDeclaredText,
+        detailContext,
     ) {
         formatPluginCapabilitiesSummary(
             capabilities = plugin.capabilities,
@@ -158,6 +160,7 @@ internal fun PluginDetailScreen(
             librarySectionsCount = plugin.librarySections.size,
             customSearchTabsCount = plugin.customSearchTabs.size,
             noneLabel = noneDeclaredText,
+            context = detailContext,
         )
     }
     val packageFormatSummary = formatPluginPackageFormatSummary(
@@ -524,7 +527,7 @@ internal fun PluginDetailScreen(
                             )
                         }
                     }
-                    formatPluginRequestPolicySummary(plugin.requestPolicy)?.let { policySummary ->
+                    formatPluginRequestPolicySummary(plugin.requestPolicy, detailContext)?.let { policySummary ->
                         WeiloMochiListRow(
                             title = stringResource(R.string.plugin_import_meta_request_policy),
                             value = policySummary,

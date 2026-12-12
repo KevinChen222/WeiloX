@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.auto
 
+import android.content.Context
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.util.UnstableApi
@@ -8,6 +9,7 @@ import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.model.AppBrand
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.R
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -28,8 +30,9 @@ class AndroidAutoMediaTree(
     private val libraryRepository: LibraryRepository,
     private val subsonicApiClient: SubsonicApiClient,
     coverArtUrlProvider: CoverArtUrlProvider,
+    private val context: Context? = null,
 ) {
-    private val itemBuilder = AutoMediaItemBuilder(coverArtUrlProvider)
+    private val itemBuilder = AutoMediaItemBuilder(coverArtUrlProvider, context)
     private val resolvedSongs = ConcurrentHashMap<String, Song>()
     private val lastSearchResults = ConcurrentHashMap<String, List<MediaItem>>()
 
@@ -45,11 +48,31 @@ class AndroidAutoMediaTree(
 
         if (parentId == ROOT_ID) {
             val categories = listOf(
-                itemBuilder.browsableCategory(CONTINUE_LISTENING_ID, "继续收听", MediaMetadata.MEDIA_TYPE_FOLDER_MIXED),
-                itemBuilder.browsableCategory(RECENT_ALBUMS_ID, "最近专辑", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
-                itemBuilder.browsableCategory(PLAYLISTS_ID, "歌单", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
-                itemBuilder.browsableCategory(ALBUMS_ID, "专辑", MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS),
-                itemBuilder.browsableCategory(STARRED_ID, "喜爱", MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS),
+                itemBuilder.browsableCategory(
+                    CONTINUE_LISTENING_ID,
+                    context?.getString(R.string.playback_auto_continue_listening) ?: "Continue Listening",
+                    MediaMetadata.MEDIA_TYPE_FOLDER_MIXED,
+                ),
+                itemBuilder.browsableCategory(
+                    RECENT_ALBUMS_ID,
+                    context?.getString(R.string.playback_auto_recent_albums) ?: "Recent Albums",
+                    MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS,
+                ),
+                itemBuilder.browsableCategory(
+                    PLAYLISTS_ID,
+                    context?.getString(R.string.playback_auto_playlists) ?: "Playlists",
+                    MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                ),
+                itemBuilder.browsableCategory(
+                    ALBUMS_ID,
+                    context?.getString(R.string.playback_auto_albums) ?: "Albums",
+                    MediaMetadata.MEDIA_TYPE_FOLDER_ALBUMS,
+                ),
+                itemBuilder.browsableCategory(
+                    STARRED_ID,
+                    context?.getString(R.string.playback_auto_starred) ?: "Favorites",
+                    MediaMetadata.MEDIA_TYPE_FOLDER_PLAYLISTS,
+                ),
             )
             return paginate(categories, safePage, safeSize)
         }

@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginErrorCode
@@ -145,6 +146,7 @@ internal class PluginInspector(
                 defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(inited?.str("audioByteCachePolicy"))
                     ?: StreamCachePolicy.ALLOW,
                 existingPluginIds = existingPluginIds,
+                activeLanguage = activeLanguage,
                 consoleLogs = evalResult.consoleLogs,
             )
         }
@@ -154,6 +156,7 @@ internal class PluginInspector(
                 message = "Plugin script must export a non-empty 'platform' name",
                 consoleLogs = evalResult.consoleLogs,
             )
+        val displayName = root.str("displayName")?.takeIf { it.isNotBlank() } ?: platformName
         val minHostVersion = root.str("minHostVersion")?.trim()?.takeIf { it.isNotEmpty() }
         if (enforceMinHostVersion) {
             assertHostVersionCompatible(minHostVersion, activeLanguage)
@@ -168,6 +171,7 @@ internal class PluginInspector(
             rawRules = parseRawRequestHeaders(root["requestHeaders"] as? JsonArray),
             declaredDomains = extractedDomains,
             networkPolicy = networkPolicy,
+            language = activeLanguage,
         )
         val defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(
             root.str("audioByteCachePolicy"),
@@ -189,12 +193,13 @@ internal class PluginInspector(
             methods = methods,
             headerWarnings = validatedRequestHeaders.warnings,
             extensionWarnings = parsedExtensions.warnings,
+            language = activeLanguage,
         )
 
         return PluginInspectionAudit(
             preview = PluginPreviewInfo(
                 pluginId = pluginId,
-                name = platformName,
+                name = displayName,
                 author = root.str("author"),
                 version = root.str("version"),
                 description = root.str("description"),
@@ -244,6 +249,7 @@ internal class PluginInspector(
                 language = activeLanguage,
                 entryModulePath = pkg.entryModulePath,
                 packageModules = pkg.modules,
+                packageLocalesJson = PluginPayloadCodec.encodeLocalesJson(pkg.locales),
                 lxScriptInfoJson = encodeLxScriptMetaJson(
                     name = manifest.name,
                     description = manifest.description.orEmpty(),
@@ -277,6 +283,7 @@ internal class PluginInspector(
         val tr: (String?) -> String? = { raw ->
             PluginPayloadCodec.translateWithLocales(raw, pkg.locales, activeLanguage)
         }
+        val localizedManifestName = tr(manifest.name)?.takeIf { it.isNotBlank() } ?: manifest.name.trim()
         val iconBase64 = pkg.iconBytes?.let { Base64.getEncoder().encodeToString(it) }
         val packageBytesBase64 = Base64.getEncoder().encodeToString(pkg.rawZipBytes)
 
@@ -295,7 +302,7 @@ internal class PluginInspector(
             val effectiveSrcUrl = srcUrl?.takeIf { it.isNotBlank() } ?: manifest.srcUrl?.trim()?.takeIf { it.isNotEmpty() }
             return buildLxAudit(
                 pluginId = pluginId,
-                name = manifest.name.trim(),
+                name = localizedManifestName,
                 author = manifest.author?.trim()?.takeIf { it.isNotEmpty() },
                 version = manifest.version?.trim()?.takeIf { it.isNotEmpty() },
                 description = tr(manifest.description)?.takeIf { it.isNotBlank() },
@@ -322,6 +329,7 @@ internal class PluginInspector(
                 iconBase64 = iconBase64,
                 packageFileCount = pkg.fileCount,
                 packageBytesBase64 = packageBytesBase64,
+                activeLanguage = activeLanguage,
                 consoleLogs = evalResult.consoleLogs,
             )
         }
@@ -364,6 +372,7 @@ internal class PluginInspector(
             rawRules = rawHeaderRules,
             declaredDomains = extractedDomains,
             networkPolicy = networkPolicy,
+            language = activeLanguage,
         )
         val defaultAudioByteCachePolicy = StreamCachePolicy.fromWireKey(manifest.audioByteCachePolicy)
             ?: StreamCachePolicy.fromWireKey(root.str("audioByteCachePolicy"))
@@ -387,7 +396,11 @@ internal class PluginInspector(
             hasDeclarativeLibrarySections = parsedExtensions.librarySections.isNotEmpty(),
         )
         val extraQrWarning = if (manifest.qrAuth != null && !hasJsQrHandlers) {
-            "plugin.json 声明了 qrAuth，但入口模块未导出 qrAuth.createQr / pollQr"
+            if (activeLanguage.startsWith("zh", ignoreCase = true)) {
+                "plugin.json 声明了 qrAuth，但入口模块未导出 qrAuth.createQr / pollQr"
+            } else {
+                "plugin.json declares qrAuth, but the entry module does not export qrAuth.createQr / pollQr"
+            }
         } else {
             null
         }
@@ -396,12 +409,13 @@ internal class PluginInspector(
             headerWarnings = validatedRequestHeaders.warnings,
             extensionWarnings = parsedExtensions.warnings,
             extraWarning = extraQrWarning,
+            language = activeLanguage,
         )
 
         return PluginInspectionAudit(
             preview = PluginPreviewInfo(
                 pluginId = pluginId,
-                name = manifest.name.trim(),
+                name = localizedManifestName,
                 author = manifest.author?.trim()?.takeIf { it.isNotEmpty() } ?: root.str("author"),
                 version = manifest.version?.trim()?.takeIf { it.isNotEmpty() } ?: root.str("version"),
                 description = tr(manifest.description)?.takeIf { it.isNotBlank() } ?: root.str("description"),
@@ -435,6 +449,77 @@ internal class PluginInspector(
         )
     }
 
+    /**
+     * Re-resolves localized metadata fields for an already-installed `ZIP_PACKAGE` directly from
+     * its persisted `plugin.json` + `locales/<lang>.json` without running JS or reinstalling.
+     * Returns `null` when any localized field is sourced from the JS entry module rather than
+     * `plugin.json`, signaling the caller to fall back to sandbox re-inspection.
+     */
+    fun relocalizePackageMetadata(
+        current: InstalledPlugin,
+        manifest: PluginPackageManifest,
+        locales: Map<String, Map<String, String>>,
+    ): InstalledPlugin? {
+        val hasJsDefinedLocalizedFields =
+            (manifest.description == null && current.description != null) ||
+                (manifest.userVariables == null && current.authSpec.userVariables.isNotEmpty()) ||
+                (manifest.webAuth == null && current.authSpec.webAuth != null) ||
+                (manifest.qrAuth == null && current.authSpec.qrAuth != null) ||
+                (manifest.librarySections == null && current.librarySections.isNotEmpty()) ||
+                (manifest.effectiveCustomSearchTabs == null && current.customSearchTabs.isNotEmpty())
+        if (hasJsDefinedLocalizedFields) return null
+
+        val activeLanguage = languageProvider()
+        val tr: (String?) -> String? = { raw ->
+            PluginPayloadCodec.translateWithLocales(raw, locales, activeLanguage)
+        }
+        val localizedName = tr(manifest.name)?.takeIf { it.isNotBlank() } ?: manifest.name.trim()
+        val localizedDescription = tr(manifest.description)?.takeIf { it.isNotBlank() }
+        val localizedUserVars = manifest.userVariables
+            ?.mapNotNull { it.toDomain(tr) }
+            ?.toImmutableList()
+            ?: current.authSpec.userVariables
+        val localizedWebAuth = if (current.authSpec.webAuth != null) {
+            manifest.webAuth?.toDomain(tr) ?: current.authSpec.webAuth
+        } else {
+            null
+        }
+        val localizedQrAuth = if (current.authSpec.qrAuth != null) {
+            manifest.qrAuth?.toDomain(tr) ?: current.authSpec.qrAuth
+        } else {
+            null
+        }
+        val parsedExtensions = parseExtensionSpecs(
+            rawLibrarySections = manifest.librarySections.orEmpty(),
+            rawHiddenCategories = manifest.hiddenLibraryCategories ?: current.hiddenLibraryCategories,
+            rawCustomSearchTabs = manifest.effectiveCustomSearchTabs.orEmpty(),
+            translate = tr,
+        )
+        return current.copy(
+            name = localizedName,
+            description = localizedDescription,
+            authSpec = current.authSpec.copy(
+                userVariables = localizedUserVars,
+                webAuth = localizedWebAuth,
+                qrAuth = localizedQrAuth,
+            ),
+            librarySections = if (manifest.librarySections != null) {
+                parsedExtensions.librarySections.toImmutableList()
+            } else {
+                current.librarySections
+            },
+            customSearchTabs = if (manifest.effectiveCustomSearchTabs != null) {
+                parsedExtensions.customSearchTabs.toImmutableList()
+            } else {
+                current.customSearchTabs
+            },
+            lxEnhancerInfo = current.lxEnhancerInfo?.copy(
+                name = localizedName,
+                description = localizedDescription,
+            ),
+        )
+    }
+
     private fun buildLxAudit(
         pluginId: String,
         name: String,
@@ -459,12 +544,14 @@ internal class PluginInspector(
         iconBase64: String? = null,
         packageFileCount: Int = 1,
         packageBytesBase64: String? = null,
+        activeLanguage: String = "en",
         consoleLogs: List<String>,
     ): PluginInspectionAudit {
         val validatedRequestHeaders = PluginRequestHeadersMatcher.validateRules(
             rawRules = rawHeaderRules,
             declaredDomains = extractedDomains,
             networkPolicy = networkPolicy,
+            language = activeLanguage,
         )
         val (sourceKeys, qualitiesMap) = parseLxSourcesAndQualities(inited?.get("sources") as? JsonObject)
         val lxInfo = PluginLxEnhancerInfo(
@@ -478,9 +565,16 @@ internal class PluginInspector(
             supportedQualitiesBySource = qualitiesMap.toImmutableMap(),
             enabled = true,
         )
+        val isZh = activeLanguage.startsWith("zh", ignoreCase = true)
         val warnings = buildList {
             if (root["hasRequestHandler"]?.jsonPrimitive?.booleanOrNull != true) {
-                add("脚本未注册 lx.on(EVENT_NAMES.request) 处理函数")
+                add(
+                    if (isZh) {
+                        "脚本未注册 lx.on(EVENT_NAMES.request) 处理函数"
+                    } else {
+                        "Script did not register an lx.on(EVENT_NAMES.request) handler"
+                    },
+                )
             }
             addAll(validatedRequestHeaders.warnings)
         }.toImmutableList()
@@ -585,11 +679,21 @@ internal class PluginInspector(
         headerWarnings: List<String>,
         extensionWarnings: List<String>,
         extraWarning: String? = null,
+        language: String = "en",
     ): ImmutableList<String> = buildList {
+        val isZh = language.startsWith("zh", ignoreCase = true)
         if (PluginHookRegistry.GET_MEDIA_SOURCE !in methods) {
-            add("脚本未导出 getMediaSource，仅支持浏览或需配合 LX 增强器")
+            add(
+                if (isZh) {
+                    "脚本未导出 getMediaSource，仅支持浏览或需配合 LX 增强器"
+                } else {
+                    "Script does not export getMediaSource; browsing only or requires an LX enhancer"
+                },
+            )
         }
-        if (PluginHookRegistry.SEARCH !in methods) add("脚本未导出 search 方法")
+        if (PluginHookRegistry.SEARCH !in methods) {
+            add(if (isZh) "脚本未导出 search 方法" else "Script does not export a search method")
+        }
         if (extraWarning != null) add(extraWarning)
         addAll(headerWarnings)
         addAll(extensionWarnings)

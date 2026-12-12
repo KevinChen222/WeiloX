@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Language selector (Stage 5.1) -->
+    <string name="settings_language_title">语言</string>
+    <string name="settings_language_follow_system">跟随系统</string>
+    <string name="settings_language_zh_cn">简体中文</string>
+    <string name="settings_language_en">English</string>
+
+    <!-- Settings Center root & chrome -->
+    <string name="settings_title">设置</string>
+    <string name="settings_done">完成</string>
+    <string name="settings_back">返回</string>
+    <string name="settings_cancel">取消</string>
+    <string name="settings_reset">重置</string>
+    <string name="settings_section_appearance">外观</string>
+    <string name="settings_section_lyrics">歌词</string>
+    <string name="settings_section_storage_cache">存储与缓存</string>
+    <string name="settings_section_system">系统</string>
+    <string name="settings_section_about">关于</string>
+    <string name="settings_section_sources">音乐来源与线路</string>
+
+    <!-- Theme & launcher icon -->
+    <string name="settings_theme_mode_title">主题模式</string>
+    <string name="settings_theme_mode_system">跟随系统</string>
+    <string name="settings_theme_mode_light">浅色</string>
+    <string name="settings_theme_mode_dark">深色</string>
+    <string name="settings_theme_mode_oled">OLED 黑</string>
+    <string name="settings_theme_preview_listen_now">现在就听</string>
+    <string name="settings_app_icon_title">应用图标</string>
+    <string name="settings_app_icon_default">默认图标</string>
+    <string name="settings_app_icon_alternate">备用图标</string>
+    <string name="settings_app_icon_switched_title">已切换为 %1$s 图标</string>
+    <string name="settings_app_icon_switched_subtitle">桌面图标稍后刷新</string>
+    <string name="settings_app_icon_switch_failed">图标切换失败，请重试</string>
+
+    <!-- Music sources & catalog sync -->
+    <string name="settings_sources_manage_title">管理音乐来源与线路</string>
+    <string name="settings_sources_none_selected">尚未选择音乐来源</string>
+    <string name="settings_sources_local_summary">本机音乐 · %1$s · 共 %2$d 个目录</string>
+    <string name="settings_sources_count_suffix"> · 共 %1$d 个来源</string>
+    <string name="settings_sources_plugin_summary">音源插件 · %1$s%2$s</string>
+    <string name="settings_sources_remote_summary">%1$s · %2$s%3$s</string>
+    <string name="settings_background_catalog_sync_title">后台曲库同步</string>
+    <string name="settings_background_catalog_sync_subtitle">登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取</string>
+
+    <!-- Lyrics settings -->
+    <string name="settings_lyrics_translation">歌词翻译</string>
+    <string name="settings_lyrics_romanization">歌词音译</string>
+    <string name="settings_lyrics_statusbar_title">状态栏歌词</string>
+    <string name="settings_lyrics_statusbar_subtitle">ColorOS 流体云展开卡片原生歌词与第三方状态栏歌词接口</string>
+    <string name="settings_lyrics_lockscreen_title">锁屏歌词</string>
+    <string name="settings_lyrics_lockscreen_subtitle">锁屏亮屏播放时在系统锁屏媒体卡片副标题显示实时歌词，解锁或息屏自动恢复歌手名</string>
+    <string name="settings_lyrics_lrclib">LRCLIB 在线词库</string>
+    <string name="settings_lyrics_amll">AMLL 逐字词库</string>
+
+    <!-- Storage & cache -->
+    <string name="settings_storage_offline_mode">离线播放</string>
+    <string name="settings_storage_audio_cache_limit">歌曲缓存上限</string>
+    <string name="settings_storage_audio_cache_label">歌曲缓存</string>
+    <string name="settings_storage_other_cache_limit">其他缓存上限</string>
+    <string name="settings_storage_other_cache_label">其他缓存</string>
+    <string name="settings_storage_manage_downloads">管理下载的音乐</string>
+    <string name="settings_storage_used_value">已用 %1$s</string>
+    <string name="settings_storage_rebuild_index_title">重建当前服务器曲库索引</string>
+    <string name="settings_storage_rebuild_index_dialog_title">重建曲库索引</string>
+    <string name="settings_storage_rebuild_index_dialog_message">将清除「%1$s」的本地曲库索引并重新从服务器同步，不会删除离线下载、收藏、设备歌单与本地曲库。</string>
+    <string name="settings_storage_rebuild_index_confirm">重建</string>
+    <string name="settings_storage_rebuild_index_progress">正在重建曲库索引…</string>
+    <string name="settings_cache_quota_off">关闭</string>
+    <string name="settings_cache_status_clearing">清理中…</string>
+    <string name="settings_cache_status_freed_remaining">已释放 %1$s · 剩余 %2$s</string>
+    <string name="settings_cache_status_freed">已释放 %1$s</string>
+    <string name="settings_cache_status_cleared_used">已清理 · 已用 %1$s</string>
+    <string name="settings_cache_status_used_with_suffix">已用 %1$s · %2$s</string>
+    <string name="settings_cache_status_used">已用 %1$s</string>
+    <string name="settings_cache_prefix_freed">已释放 </string>
+    <string name="settings_cache_prefix_remaining"> · 剩余 </string>
+    <string name="settings_cache_prefix_cleared_used">已清理 · 已用 </string>
+    <string name="settings_cache_prefix_used">已用 </string>
+    <string name="settings_cache_protected_note">已同步的曲库索引、永久离线下载（已用 %1$s）、本地曲库、设备歌单与歌词手调偏移不受清理影响</string>
+    <string name="settings_cache_cleared_scoped_toast">已清理%1$s（%2$s）</string>
+    <string name="settings_cache_cleared_toast">已清理%1$s</string>
+    <string name="settings_cache_freed_subtitle">释放 %1$s</string>
+    <string name="settings_cache_clear_action">清理</string>
+    <string name="settings_cache_clear_content_desc">清理%1$s</string>
+    <string name="settings_disclosure_collapse">收起</string>
+    <string name="settings_disclosure_expand">展开</string>
+    <string name="settings_disclosure_expanded">已展开</string>
+    <string name="settings_disclosure_collapsed">已折叠</string>
+    <string name="settings_cache_other_breakdown_toggle">查看占用明细</string>
+    <string name="settings_cache_validation_records">刷新校验记录</string>
+    <string name="settings_cache_refresh_policy_title">刷新策略</string>
+    <string name="settings_cache_refresh_table_toggle">查看各类数据最长刷新周期</string>
+    <string name="settings_storage_unknown_plugin">插件音源（%1$s）</string>
+    <string name="settings_storage_local_library">本地音乐库</string>
+
+    <!-- System & About -->
+    <string name="settings_system_keepalive_title">后台保活设置</string>
+    <string name="settings_system_keepalive_fallback_toast">请在系统设置中打开应用的电池管理</string>
+    <string name="settings_about_licenses">开源许可</string>
+    <string name="settings_about_version">版本</string>
+
+    <!-- Open source licenses screen -->
+    <string name="licenses_title">开源许可与致谢</string>
+    <string name="licenses_close">关闭</string>
+    <string name="licenses_intro_notice">以下第三方依赖清单由 AboutLibraries 在编译期自动收集生成；另见仓库根目录 LICENSE 与 NOTICE.md。</string>
+    <string name="licenses_loading">正在读取开源依赖清单…</string>
+    <string name="licenses_components_header">第三方开源组件 (%1$d)</string>
+
+    <!-- Audio quality, Hi-Fi output, Playback effects & DSP -->
+    <string name="settings_audio_original_quality">原始音质</string>
+    <string name="settings_audio_network_quality_section">在线播放音质</string>
+    <string name="settings_audio_streaming_ceiling_title">流媒体 / 插件音质上限</string>
+    <string name="settings_audio_cellular_title">移动网络</string>
+    <string name="settings_audio_replaygain_off">关闭</string>
+    <string name="settings_audio_replaygain_track">单曲</string>
+    <string name="settings_audio_replaygain_album">专辑</string>
+    <string name="settings_audio_replaygain_auto">智能</string>
+    <string name="settings_audio_backend_audiotrack_desc">兼容性最广，支持系统混音与蓝牙设备。</string>
+    <string name="settings_audio_backend_aaudio_desc">低延迟内存映射路径，绕过部分系统音频服务缓冲。</string>
+    <string name="settings_audio_backend_bitperfect_desc">Android 14+ USB DAC 支持请求 HAL 原生采样率与位深直通。</string>
+    <string name="settings_audio_backend_summary">决定音频数据写入 Android 音频驱动的方式，可根据外设与稳定性按需选择。</string>
+    <string name="settings_audio_buffer_summary">较小缓冲可加快起播与切歌响应，但在高码率或省电调度下更易欠载（XRun）；若出现断音爆音建议调大缓冲档位。</string>
+    <string name="settings_audio_dsd_dop_desc">将 DSD 比特流封装在 24-bit PCM 帧中透传给支持 DoP 的外置 DAC；若不满足直通条件将自动回退 PCM。</string>
+    <string name="settings_audio_dsd_pcm_desc">内置解码器实时转为高精度 PCM 输出，兼容所有输出设备。</string>
+    <string name="settings_audio_dsd_summary">控制播放 DSF / DFF 音轨时的输出封装策略。</string>
+    <string name="settings_dsp_status_direct_bypass">音频直通</string>
+    <string name="settings_dsp_status_peq_bands">PEQ %1$d段</string>
+    <string name="settings_dsp_status_balance">平衡</string>
+    <string name="settings_dsp_status_mono">单声道</string>
+    <string name="settings_dsp_status_per_device">外设配置</string>
+    <string name="settings_dsp_status_default">默认</string>
+    <string name="settings_audio_effects_section">播放效果</string>
+    <string name="settings_audio_direct_point_title">无损透传</string>
+    <string name="settings_audio_direct_point_desc">搭配 Bit-Perfect / USB DAC 可最大限度保持原始采样率与位深。</string>
+    <string name="settings_audio_replaygain_title">响度归一化</string>
+    <string name="settings_audio_replaygain_info_title">响度归一化 (ReplayGain)</string>
+    <string name="settings_audio_replaygain_info_summary">依据音频标签中的 ReplayGain 响度信息自动平衡不同专辑音量，避免切歌时忽大忽小。</string>
+    <string name="settings_audio_replaygain_point_track_album_title">单曲 / 专辑</string>
+    <string name="settings_audio_replaygain_point_track_album_desc">分别按单曲响度或整张专辑动态范围校准。</string>
+    <string name="settings_audio_replaygain_point_auto_title">智能</string>
+    <string name="settings_audio_replaygain_point_auto_desc">顺序播放专辑时使用专辑增益，随机或歌单播放时切换为单曲增益。</string>
+    <string name="settings_audio_preamp_title">预增益</string>
+    <string name="settings_audio_crossfade_title">歌曲交叉淡化</string>
+    <string name="settings_audio_crossfade_seconds">%1$d 秒</string>
+    <string name="settings_audiophile_term_info_cd">%1$s 说明</string>
+    <string name="settings_dsp_peq_info_summary">支持最多 32 段高精度参数滤波器（Peak / Low Shelf / High Shelf）并可直接导入 AutoEQ 耳机补偿曲线。</string>
+    <string name="settings_dsp_peq_info_preamp_desc">提升频段增益后建议同步调低全局 Pre-amp，为峰值留出余量以防止数字削波。</string>
+    <string name="settings_dsp_acoustics_info_summary">针对耳机听感与数字输出动态范围的声学与保护处理。</string>
+    <string name="settings_dsp_crossfeed_info_desc">模拟音箱双耳自然串扰，缓解耳机极端分离导致的头中效应与听觉疲劳。</string>
+    <string name="settings_dsp_limiter_info_desc">在接近 0 dBFS 峰值时平滑限幅，避免 EQ 增益或高响度曲目产生削波爆音。</string>
+    <string name="settings_dsp_dither_info_desc">%1$s，将截断量化失真转化为更柔和的低噪底。</string>
+
+    <!-- Custom Avatar -->
+    <string name="settings_avatar_section_header">用户头像</string>
+    <string name="settings_avatar_picker_open_failed">无法打开系统图库</string>
+    <string name="settings_avatar_picker_no_permission">没有权限打开系统图库</string>
+    <string name="settings_avatar_importing">正在导入头像…</string>
+    <string name="settings_avatar_choose_from_gallery">从图库选择头像</string>
+    <string name="settings_avatar_resetting">正在恢复…</string>
+    <string name="settings_avatar_reset_default">恢复默认头像</string>
+    <string name="settings_avatar_applied">已应用自定义头像</string>
+    <string name="settings_avatar_restored">已恢复默认头像</string>
+    <string name="settings_avatar_error_no_permission">没有权限读取或保存头像</string>
+    <string name="settings_avatar_error_import_failed">无法导入头像，请重试</string>
+    <string name="settings_avatar_error_reset_failed">无法恢复默认头像，请重试</string>
+    <string name="settings_avatar_error_invalid_dimensions">图片尺寸无效或过大</string>
+    <string name="settings_avatar_error_too_large">图片过大，请选择 32 MB 以内的图片</string>
+    <string name="settings_avatar_error_empty">所选图片为空</string>
+    <string name="settings_avatar_error_unsupported_uri">请选择图库中的图片</string>
+    <string name="settings_avatar_error_unreadable">无法读取所选图片</string>
+    <string name="settings_avatar_error_corrupt">图片损坏或格式不受支持</string>
+    <string name="settings_avatar_error_dir_failed">无法创建头像目录</string>
+    <string name="settings_avatar_error_save_failed">无法保存头像</string>
+
+    <!-- Custom Font -->
+    <string name="settings_font_section_header">字体</string>
+    <string name="settings_font_current_label">当前字体</string>
+    <string name="settings_font_system_default">系统默认</string>
+    <string name="settings_font_custom_default_name">自定义字体</string>
+    <string name="settings_font_loading">加载中…</string>
+    <string name="settings_font_unavailable_fallback">字体不可用，已回退至系统默认</string>
+    <string name="settings_font_preview_sample">你好世界 · WeiloX 1234</string>
+    <string name="settings_font_picker_open_failed">无法打开系统文件选择器</string>
+    <string name="settings_font_picker_no_permission">没有权限打开系统文件选择器</string>
+    <string name="settings_font_importing">正在导入…</string>
+    <string name="settings_font_import_button">导入字体</string>
+    <string name="settings_font_resetting">正在恢复…</string>
+    <string name="settings_font_reset_button">恢复默认</string>
+    <string name="settings_font_applied_generic">已应用自定义字体</string>
+    <string name="settings_font_applied_named">已应用字体：%1$s</string>
+    <string name="settings_font_restored">已恢复系统默认字体</string>
+    <string name="settings_font_error_apply_failed">无法应用字体，请重试</string>
+    <string name="settings_font_error_reset_failed">无法恢复默认字体，请重试</string>
+    <string name="settings_font_error_unsupported_ext">仅支持导入 .ttf 或 .otf 字体文件</string>
+    <string name="settings_font_error_too_large">字体文件过大（最大支持 64 MB）</string>
+    <string name="settings_font_error_dir_failed">无法创建本地字体存储目录</string>
+    <string name="settings_font_error_empty">字体文件为空或内容不完整</string>
+    <string name="settings_font_error_invalid_header">无效的字体文件，请选择标准的 .ttf 或 .otf 字体</string>
+    <string name="settings_font_error_parse_failed">无法解析该字体文件，可能已损坏或不受系统支持</string>
+    <string name="settings_font_error_no_permission">没有权限读取所选字体文件</string>
+    <string name="settings_font_error_read_failed">读取字体文件失败：%1$s</string>
+    <string name="settings_font_error_io">I/O 错误</string>
+    <string name="settings_font_error_open_stream">无法打开字体文件流</string>
+
+    <!-- Backup & Restore -->
+    <string name="settings_backup_section_header">备份与恢复</string>
+    <string name="settings_backup_export_subtitle">按分类自选导出（v5）</string>
+    <string name="settings_backup_import_title">导入备份</string>
+    <string name="settings_backup_import_subtitle">可勾选要恢复的分类，兼容 v1–v5</string>
+    <string name="settings_backup_more_options_title">更多备份选项</string>
+    <string name="settings_backup_working">处理中…</string>
+    <string name="settings_backup_compat_export">兼容导出</string>
+    <string name="settings_backup_v2_downgrade_title">无法无损降级为 v2 备份</string>
+    <string name="settings_backup_picker_open_failed">无法打开系统文件选择器，请重试。</string>
+    <string name="settings_backup_inspecting_export">正在统计可导出内容…</string>
+    <string name="settings_backup_checking_v2">正在检查 v2 兼容性…</string>
+    <string name="settings_backup_export_failed_creds">导出失败。请检查服务器凭据后重试。</string>
+    <string name="settings_backup_exporting">正在导出备份…</string>
+    <string name="settings_backup_export_failed">导出失败。请检查服务器凭据和保存位置后重试。</string>
+    <string name="settings_backup_reading">正在读取备份…</string>
+    <string name="settings_backup_read_failed">无法读取此文件。请选择有效的 WeiloX JSON 备份。</string>
+    <string name="settings_backup_restoring">正在恢复备份…</string>
+    <string name="settings_backup_restore_incomplete">恢复未完成，部分偏好可能已更新。请检查备份后重试。</string>
+    <string name="settings_backup_v2_warning_header">以下服务器包含逐线独立的证书钉扎或 HTTP 明文策略，无法无损降级为 v2 备份：\n</string>
+    <string name="settings_backup_v2_reason_mixed_http">部分线路启用了独立 HTTP 明文策略</string>
+    <string name="settings_backup_v2_reason_distinct_pins">多条 HTTPS 线路钉扎了不同证书指纹</string>
+    <string name="settings_backup_v2_reason_mixed_tls">同时包含系统信任 HTTPS 与自签 TOFU 证书线路</string>
+    <string name="settings_backup_v2_reason_separator">、</string>
+    <string name="settings_backup_v2_issue_line">• %1$s：%2$s\n</string>
+    <string name="settings_backup_v2_warning_footer">建议导出完整 v5 备份；若需兼容旧版本，也可仅导出兼容主线（其余不兼容线路、插件清单及本地听歌偏好不会写入 v2）。</string>
+    <string name="settings_backup_restore_failed_none_applied">恢复失败，未修改现有设置。请检查备份文件后重试。</string>
+    <string name="settings_backup_restore_partial_failure">%1$s已生效，但%2$s恢复失败。可直接重新导入同一备份文件重试。</string>
+    <string name="settings_backup_stage_validation">备份校验</string>
+    <string name="settings_backup_stage_playback">播放设置</string>
+    <string name="settings_backup_stage_appearance">外观主题</string>
+    <string name="settings_backup_stage_lyrics">歌词偏好</string>
+    <string name="settings_backup_stage_servers">服务器列表</string>
+    <string name="settings_backup_stage_local_scanner">本地扫描规则</string>
+    <string name="settings_backup_stage_listening_profile">听歌偏好记录</string>
+    <string name="settings_backup_stage_plugins">插件清单</string>
+</resources>

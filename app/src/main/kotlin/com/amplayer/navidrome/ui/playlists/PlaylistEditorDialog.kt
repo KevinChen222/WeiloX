@@ -26,12 +26,14 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -99,7 +101,11 @@ internal fun PlaylistEditorDialog(
     WeiloMochiSheet(
         state = sheetState,
         onDismissRequest = { if (!busy) onDismiss() },
-        title = if (creating) "新建歌单" else "添加到歌单",
+        title = if (creating) {
+            stringResource(R.string.playlist_dialog_title_create)
+        } else {
+            stringResource(R.string.playlist_dialog_title_add)
+        },
         actions = {
             WeiloMochiButton(
                 onClick = onDismiss,
@@ -110,7 +116,7 @@ internal fun PlaylistEditorDialog(
                 yieldToScroll = true,
             ) {
                 Text(
-                    text = "取消",
+                    text = stringResource(R.string.playlist_dialog_cancel),
                     style = AmTheme.typography.subhead,
                     color = if (busy) colors.labelTertiary else colors.labelSecondary,
                 )
@@ -179,7 +185,7 @@ private fun PlaylistEditorPicker(
         )
         Spacer(modifier = Modifier.width(6.dp))
         Text(
-            text = "新建歌单并添加",
+            text = stringResource(R.string.playlist_dialog_new_and_add),
             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
             color = if (hasSongs && !busy) colors.brandText else colors.labelTertiary,
         )
@@ -187,16 +193,24 @@ private fun PlaylistEditorPicker(
     if (busy || error != null || offerDeviceFallback) {
         PlaylistEditorStatus(
             busy = busy,
-            busyLabel = if (hasSongs) "正在保存…" else "正在读取专辑曲目…",
+            busyLabel = if (hasSongs) {
+                stringResource(R.string.playlist_dialog_saving)
+            } else {
+                stringResource(R.string.playlist_dialog_loading_album_tracks)
+            },
             error = error,
             offerDeviceFallback = offerDeviceFallback,
             onDeviceFallback = onDeviceFallback,
-            retryHint = if (hasSongs && playlists.isNotEmpty()) "再次点选歌单即可重试。" else null,
+            retryHint = if (hasSongs && playlists.isNotEmpty()) {
+                stringResource(R.string.playlist_dialog_retry_hint)
+            } else {
+                null
+            },
         )
     }
     if (playlists.isEmpty() && !busy && error == null) {
         Text(
-            text = "暂无可添加的歌单",
+            text = stringResource(R.string.playlist_dialog_empty_playlists),
             color = colors.labelSecondary,
             style = AmTheme.typography.body,
             modifier = Modifier.padding(horizontal = 4.dp, vertical = 8.dp),
@@ -244,25 +258,30 @@ private fun PlaylistEditorCreateForm(
         value = name,
         onValueChange = { name = it },
         modifier = Modifier.fillMaxWidth(),
-        label = "歌单名称",
-        placeholder = "歌单名称",
+        label = stringResource(R.string.playlist_dialog_name_label),
+        placeholder = stringResource(R.string.playlist_dialog_name_placeholder),
         enabled = !busy && !hasCreatedRemotePlaylist,
         singleLine = true,
         applyDialogOutset = false,
         keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
         keyboardActions = KeyboardActions(onDone = { submit() }),
     )
+    val deviceOnlyLabel = stringResource(R.string.playlist_scope_device_only)
     if (online) {
         WeiloMochiListCard(
             animateHeight = false,
             modifier = Modifier.selectableGroup(),
         ) {
-            PlaylistVisibilityOption("服务端私有", !deviceOnly, !busy) { onDeviceOnlyChange(false) }
-            PlaylistVisibilityOption("仅本设备", deviceOnly, !busy) { onDeviceOnlyChange(true) }
+            PlaylistVisibilityOption(
+                stringResource(R.string.playlist_scope_server_private),
+                !deviceOnly,
+                !busy,
+            ) { onDeviceOnlyChange(false) }
+            PlaylistVisibilityOption(deviceOnlyLabel, deviceOnly, !busy) { onDeviceOnlyChange(true) }
         }
     } else {
         Text(
-            text = "仅本设备",
+            text = deviceOnlyLabel,
             color = colors.labelSecondary,
             style = AmTheme.typography.caption1,
             modifier = Modifier.padding(horizontal = 4.dp),
@@ -270,7 +289,7 @@ private fun PlaylistEditorCreateForm(
     }
     PlaylistEditorStatus(
         busy = busy,
-        busyLabel = "正在保存…",
+        busyLabel = stringResource(R.string.playlist_dialog_saving),
         error = error,
         offerDeviceFallback = offerDeviceFallback && trimmedName.isNotEmpty(),
         onDeviceFallback = {
@@ -287,11 +306,16 @@ private fun PlaylistEditorCreateForm(
     ) {
         Text(
             text = when {
-                hasCreatedRemotePlaylist && hasSongs && !deviceOnly -> "重试添加歌曲"
-                error != null && hasSongs -> "重试创建并添加"
-                error != null -> "重试创建"
-                hasSongs -> "创建并添加"
-                else -> "创建"
+                hasCreatedRemotePlaylist && hasSongs && !deviceOnly ->
+                    stringResource(R.string.playlist_dialog_retry_add_songs)
+                error != null && hasSongs ->
+                    stringResource(R.string.playlist_dialog_retry_create_and_add)
+                error != null ->
+                    stringResource(R.string.playlist_dialog_retry_create)
+                hasSongs ->
+                    stringResource(R.string.playlist_dialog_create_and_add)
+                else ->
+                    stringResource(R.string.playlist_dialog_create)
             },
             style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
             color = colors.onBrandPrimary,
@@ -324,6 +348,7 @@ private fun PlaylistEditorStatus(
     retryHint: String? = null,
 ) {
     val colors = AmTheme.colors
+    val fallbackLabel = stringResource(R.string.playlist_dialog_save_device_fallback)
     if (busy) {
         Row(
             modifier = Modifier.padding(vertical = 6.dp).semantics { liveRegion = LiveRegionMode.Polite },
@@ -343,7 +368,7 @@ private fun PlaylistEditorStatus(
                     title = error,
                     message = if (!offerDeviceFallback) retryHint else null,
                     tone = WeiloTipBannerTone.Error,
-                    actionLabel = if (offerDeviceFallback) "改存为仅本设备歌单" else null,
+                    actionLabel = if (offerDeviceFallback) fallbackLabel else null,
                     onAction = if (offerDeviceFallback) onDeviceFallback else null,
                     modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 )
@@ -355,7 +380,7 @@ private fun PlaylistEditorStatus(
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Text(
-                        text = "改存为仅本设备歌单",
+                        text = fallbackLabel,
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.brandText,
                     )
@@ -367,8 +392,12 @@ private fun PlaylistEditorStatus(
 
 @Composable
 private fun PlaylistEditorRow(playlist: Playlist, enabled: Boolean, onClick: () -> Unit) {
-    val trackCount = "${playlist.songCount} 首曲目"
-    val subtitle = if (playlist.isDevicePlaylist) "$trackCount · 仅本设备" else trackCount
+    val trackCount = stringResource(R.string.playlist_track_count, playlist.songCount)
+    val subtitle = if (playlist.isDevicePlaylist) {
+        stringResource(R.string.playlist_track_count_device, trackCount)
+    } else {
+        trackCount
+    }
     WeiloMochiListRow(
         title = playlist.name,
         subtitle = subtitle,

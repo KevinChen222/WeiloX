@@ -166,10 +166,10 @@ internal fun HifiDspSettingsPage(
                     )
                     AudiophileTermPopoverButton(
                         title = stringResource(R.string.hifi_dsp_peq_title),
-                        summary = "支持最多 32 段高精度参数滤波器（Peak / Low Shelf / High Shelf）并可直接导入 AutoEQ 耳机补偿曲线。",
+                        summary = stringResource(R.string.settings_dsp_peq_info_summary),
                         points = listOf(
                             stringResource(R.string.hifi_dsp_peq_preamp) to
-                                "提升频段增益后建议同步调低全局 Pre-amp，为峰值留出余量以防止数字削波。",
+                                stringResource(R.string.settings_dsp_peq_info_preamp_desc),
                         ),
                         testTag = "hifi_dsp_peq_info",
                         modifier = Modifier
@@ -193,11 +193,11 @@ internal fun HifiDspSettingsPage(
                     val ditherSummary = stringResource(R.string.hifi_dsp_dither_summary)
                     AudiophileTermPopoverButton(
                         title = stringResource(R.string.hifi_dsp_acoustics_title),
-                        summary = "针对耳机听感与数字输出动态范围的声学与保护处理。",
+                        summary = stringResource(R.string.settings_dsp_acoustics_info_summary),
                         points = listOf(
-                            crossfeedLabel to "模拟音箱双耳自然串扰，缓解耳机极端分离导致的头中效应与听觉疲劳。",
-                            limiterLabel to "在接近 0 dBFS 峰值时平滑限幅，避免 EQ 增益或高响度曲目产生削波爆音。",
-                            ditherLabel to "$ditherSummary，将截断量化失真转化为更柔和的低噪底。",
+                            crossfeedLabel to stringResource(R.string.settings_dsp_crossfeed_info_desc),
+                            limiterLabel to stringResource(R.string.settings_dsp_limiter_info_desc),
+                            ditherLabel to stringResource(R.string.settings_dsp_dither_info_desc, ditherSummary),
                         ),
                         testTag = "hifi_dsp_acoustics_info",
                         modifier = Modifier

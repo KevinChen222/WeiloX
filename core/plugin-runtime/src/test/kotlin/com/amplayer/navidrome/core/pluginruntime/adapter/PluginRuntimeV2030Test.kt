@@ -184,7 +184,10 @@ class PluginRuntimeV2030Test {
 
             val poll = manager.pollQrLogin(installed.pluginId, "k_bad").getOrThrow()
             assertEquals(PluginQrStatus.ERROR, poll.status)
-            assertEquals("未获取到有效登录凭据，请重试", poll.message)
+            assertTrue(
+                poll.message == "未获取到有效登录凭据，请重试" ||
+                    poll.message == "No valid login credentials received. Please try again.",
+            )
             val currentPlugin = manager.installedPlugins.value.single { it.pluginId == installed.pluginId }
             assertFalse(currentPlugin.authState.loggedIn)
         }
@@ -293,7 +296,7 @@ class PluginRuntimeV2030Test {
             val guestFeed = manager.loadHomeFeed(serverId).getOrThrow()
             assertTrue(guestFeed.dailyRecommendPlaylists.isEmpty())
             assertTrue(guestFeed.sections.none { it.id == "plugin_daily_playlists" })
-            assertEquals("精选推荐", guestFeed.heroItems.first().eyebrow)
+            assertTrue(guestFeed.heroItems.first().eyebrow == "精选推荐" || guestFeed.heroItems.first().eyebrow == "Featured")
 
             // Logged-out daily recommend songs throws structured PluginSourceException(AUTH_REQUIRED).
             val dailyGuestResult = manager.getDailyRecommendSongs(serverId)
@@ -326,10 +329,13 @@ class PluginRuntimeV2030Test {
             assertNull(loggedInFeed.heroItems[0].eyebrow)
             assertEquals("daily_pl_1", (loggedInFeed.heroItems[0] as PluginShelfItem.PlaylistItem).playlist.id)
             assertNull(loggedInFeed.heroItems[1].eyebrow)
-            assertEquals("精选推荐", loggedInFeed.heroItems[2].eyebrow)
+            assertTrue(loggedInFeed.heroItems[2].eyebrow == "精选推荐" || loggedInFeed.heroItems[2].eyebrow == "Featured")
             assertTrue(loggedInFeed.heroItems.none { it.eyebrow?.contains("每日推荐") == true })
             assertEquals("plugin_daily_playlists", loggedInFeed.sections[0].id)
-            assertEquals("每日推荐歌单", loggedInFeed.sections[0].title)
+            assertTrue(
+                loggedInFeed.sections[0].title == "每日推荐歌单" ||
+                    loggedInFeed.sections[0].title == "Daily Recommended Playlists",
+            )
             val publicSection = loggedInFeed.sections.first { it.id == "plugin_recommend_sheets" }
             assertFalse(
                 "Duplicate playlist from daily should be deduped from public shelf",

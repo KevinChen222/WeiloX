@@ -605,6 +605,7 @@ internal class PluginPodcastAndExtensionsDelegate(
         topListGroups: ImmutableList<PluginTopListGroup>,
         recommendPodcasts: ImmutableList<Podcast>,
     ): Pair<ArrayList<PluginShelfItem>, ArrayList<PluginHomeShelfSection>> {
+        val isZh = invoker.currentLanguage().startsWith("zh", ignoreCase = true)
         val heroItems = ArrayList<PluginShelfItem>()
         val sections = ArrayList<PluginHomeShelfSection>()
         val dailyPlaylistIds = HashSet<String>()
@@ -615,7 +616,7 @@ internal class PluginPodcastAndExtensionsDelegate(
             sections.add(
                 PluginHomeShelfSection(
                     id = "plugin_daily_playlists",
-                    title = "每日推荐歌单",
+                    title = if (isZh) "每日推荐歌单" else "Daily Recommended Playlists",
                     items = dailyPlaylists.take(SHELF_ITEM_LIMIT).map { sheet ->
                         PluginShelfItem.PlaylistItem(
                             playlist = sheet,
@@ -635,7 +636,7 @@ internal class PluginPodcastAndExtensionsDelegate(
                     heroItems.add(
                         PluginShelfItem.PlaylistItem(
                             playlist = sheet,
-                            eyebrow = "精选推荐",
+                            eyebrow = if (isZh) "精选推荐" else "Featured",
                             subtitleOverride = sheet.comment?.takeIf { it.isNotBlank() }
                                 ?: sheet.owner?.takeIf { it.isNotBlank() },
                         ),
@@ -645,7 +646,7 @@ internal class PluginPodcastAndExtensionsDelegate(
             sections.add(
                 PluginHomeShelfSection(
                     id = "plugin_recommend_sheets",
-                    title = "推荐歌单",
+                    title = if (isZh) "推荐歌单" else "Recommended Playlists",
                     items = dedupedRecommend.take(SHELF_ITEM_LIMIT).map { sheet ->
                         PluginShelfItem.PlaylistItem(
                             playlist = sheet,
@@ -688,7 +689,7 @@ internal class PluginPodcastAndExtensionsDelegate(
             sections.add(
                 PluginHomeShelfSection(
                     id = "plugin_recommend_podcasts",
-                    title = "推荐播客",
+                    title = if (isZh) "推荐播客" else "Recommended Podcasts",
                     items = recommendPodcasts.take(SHELF_ITEM_LIMIT).map { podcast ->
                         PluginShelfItem.PodcastItem(
                             podcast = podcast,

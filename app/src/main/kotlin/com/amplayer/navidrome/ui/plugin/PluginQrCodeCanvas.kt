@@ -371,17 +371,16 @@ private fun OversizedQrFallbackContent(
     onCopyContent: ((String) -> Unit)?,
 ) {
     val colors = AmTheme.colors
-    val isZh = remember { Locale.getDefault().language.startsWith("zh", ignoreCase = true) }
     val titleText = if (payload.actionableHttpUrl != null) {
-        if (isZh) "登录链接超出二维码容量" else "Login link exceeds QR size"
+        androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.plugin_qr_link_too_large)
     } else {
-        if (isZh) "授权内容超出二维码容量" else "Auth payload exceeds QR size"
+        androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.plugin_qr_payload_too_large)
     }
-    val openLabel = if (isZh) "打开授权链接" else "Open Auth Link"
+    val openLabel = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.plugin_qr_open_link_action)
     val copyLabel = if (payload.actionableHttpUrl != null) {
-        if (isZh) "复制链接" else "Copy Link"
+        androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.plugin_qr_copy_link_action)
     } else {
-        if (isZh) "复制内容" else "Copy Payload"
+        androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.plugin_qr_copy_payload_action)
     }
 
     Column(
@@ -450,7 +449,6 @@ private fun OversizedQrFallbackContent(
 @Composable
 private fun QrFallbackErrorContent() {
     val colors = AmTheme.colors
-    val isZh = remember { Locale.getDefault().language.startsWith("zh", ignoreCase = true) }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -466,7 +464,7 @@ private fun QrFallbackErrorContent() {
             tint = colors.destructive,
         )
         Text(
-            text = if (isZh) "二维码图像无效，请刷新重试" else "Invalid QR image — refresh to retry",
+            text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.plugin_qr_image_invalid_retry),
             style = MochiTheme.textStyles.footnote.copy(textAlign = TextAlign.Center),
             color = colors.labelSecondary,
             maxLines = 2,

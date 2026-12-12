@@ -138,6 +138,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.ArtistWithAlbums
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.labelRes
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -699,7 +700,7 @@ fun ArtistDetailScreen(
                                 (pluginSongs.isNotEmpty() && onPlayArtistSongs != null)
 
                             Text(
-                                text = artist?.name ?: "艺人",
+                                text = artist?.name ?: stringResource(R.string.bm_artist),
                                 style = AmTheme.typography.largeTitle.copy(
                                     fontSize = 34.sp,
                                     lineHeight = 38.sp,
@@ -728,7 +729,7 @@ fun ArtistDetailScreen(
                                             onPlayArtistSongs?.invoke(pluginSongs.shuffled(), 0)
                                         }
                                     },
-                                    contentDescription = "随机播放",
+                                    contentDescription = stringResource(R.string.bm_shuffle),
                                     size = 44.dp,
                                     enabled = hasPlayableContent,
                                     style = LiquidGlassStyle.ON_ARTWORK,
@@ -755,7 +756,7 @@ fun ArtistDetailScreen(
                                             onPlayArtistSongs?.invoke(pluginSongs, 0)
                                         }
                                     },
-                                    contentDescription = "播放",
+                                    contentDescription = stringResource(R.string.bm_play),
                                     modifier = Modifier.testTag("artist_hero_play"),
                                     size = 56.dp,
                                     enabled = hasPlayableContent,
@@ -779,7 +780,9 @@ fun ArtistDetailScreen(
                                     onClick = {
                                         artist?.let { onToggleFavoriteArtist?.invoke(it) }
                                     },
-                                    contentDescription = if (isStarred) "取消收藏" else "收藏艺人",
+                                    contentDescription = stringResource(
+                                        if (isStarred) R.string.bm_unfavorite else R.string.bm_artist_favorite,
+                                    ),
                                     size = 44.dp,
                                     enabled = artist != null && onToggleFavoriteArtist != null,
                                     style = LiquidGlassStyle.ON_ARTWORK,
@@ -901,7 +904,9 @@ fun ArtistDetailScreen(
                                 verticalArrangement = Arrangement.spacedBy(3.dp),
                             ) {
                                 Text(
-                                    text = latestRelease.year?.takeIf { it > 0 }?.let { "最新发布 · $it" } ?: "最新发布",
+                                    text = latestRelease.year?.takeIf { it > 0 }?.let {
+                                        stringResource(R.string.bm_artist_latest_release_year, it)
+                                    } ?: stringResource(R.string.bm_artist_latest_release),
                                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                     color = eyebrowInk,
                                     maxLines = 1,
@@ -915,12 +920,10 @@ fun ArtistDetailScreen(
                                     overflow = TextOverflow.Ellipsis,
                                 )
                                 Text(
-                                    text = buildString {
-                                        if (latestRelease.songCount > 0) {
-                                            append("${latestRelease.songCount} 首曲目")
-                                        } else {
-                                            append(latestRelease.displayArtist)
-                                        }
+                                    text = if (latestRelease.songCount > 0) {
+                                        stringResource(R.string.bm_tracks_count, latestRelease.songCount)
+                                    } else {
+                                        latestRelease.displayArtist
                                     },
                                     style = AmTheme.typography.caption1,
                                     color = secondaryInk,
@@ -930,7 +933,7 @@ fun ArtistDetailScreen(
                             }
                             LiquidGlassCircleButton(
                                 onClick = { onPlayAlbumQuick(latestRelease, AlbumQuickPlayMode.PLAY_NOW) },
-                                contentDescription = "播放最新发布",
+                                contentDescription = stringResource(R.string.bm_artist_play_latest_a11y),
                                 size = 36.dp,
                                 style = LiquidGlassStyle.ON_ARTWORK,
                                 tintColor = secondaryCircleFill,
@@ -964,7 +967,7 @@ fun ArtistDetailScreen(
                             verticalAlignment = Alignment.Bottom,
                         ) {
                             Text(
-                                text = "歌曲",
+                                text = stringResource(R.string.bm_artist_songs_section),
                                 style = AmTheme.typography.title2.copy(
                                     fontSize = 21.sp,
                                     lineHeight = 26.sp,
@@ -973,7 +976,7 @@ fun ArtistDetailScreen(
                                 color = primaryInk,
                             )
                             Text(
-                                text = "${pluginSongs.size} 首",
+                                text = stringResource(R.string.bm_tracks_count_compact, pluginSongs.size),
                                 style = AmTheme.typography.caption1.tabularNumbers.copy(
                                     fontWeight = FontWeight.Medium,
                                 ),
@@ -1184,7 +1187,7 @@ fun ArtistDetailScreen(
                         verticalAlignment = Alignment.Bottom,
                     ) {
                         Text(
-                            text = "专辑",
+                            text = stringResource(R.string.bm_artist_albums_section),
                             style = AmTheme.typography.title2.copy(
                                 fontSize = 21.sp,
                                 lineHeight = 26.sp,
@@ -1282,7 +1285,7 @@ fun ArtistDetailScreen(
                                         modifier = Modifier.testTag("artist_detail_retry_btn"),
                                     ) {
                                         Text(
-                                            text = "重试",
+                                            text = stringResource(R.string.bm_retry),
                                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                             color = primaryInk,
                                         )
@@ -1300,7 +1303,7 @@ fun ArtistDetailScreen(
                             contentAlignment = Alignment.Center,
                         ) {
                             Text(
-                                text = "暂无专辑",
+                                text = stringResource(R.string.bm_artist_no_albums),
                                 style = AmTheme.typography.subhead,
                                 color = secondaryInk,
                             )
@@ -1629,7 +1632,9 @@ fun ArtistDetailScreen(
                 backdrop = activeGlassBackdrop,
                 glassTier = glassTier,
                 canSampleBackdrop = { true },
-                primaryActionContentDescription = if (isStarred) "取消收藏艺人" else "收藏艺人",
+                primaryActionContentDescription = stringResource(
+                    if (isStarred) R.string.bm_artist_unfavorite else R.string.bm_artist_favorite,
+                ),
                 primaryActionTestTag = "artist_detail_favorite",
                 primaryActionEnabled = artist != null && onToggleFavoriteArtist != null,
                 onPrimaryActionClick = { artist?.let { onToggleFavoriteArtist?.invoke(it) } },
@@ -1687,7 +1692,7 @@ private fun ArtistHeroPlayButton(
                 enabled = enabled,
                 allowVerticalScrollYield = true,
                 role = Role.Button,
-                contentDescription = "播放",
+                contentDescription = stringResource(R.string.bm_play),
                 onClick = onClick,
             ),
         contentAlignment = Alignment.Center,
@@ -1726,12 +1731,13 @@ internal fun buildArtistMoreMenuActions(
     resetPhotoIcon: ImageVector? = null,
     selectedSortIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
     unselectedSortIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasAlbums) {
         add(
             AmContextMenuAction(
                 id = ARTIST_MENU_ACTION_PLAY,
-                label = "播放",
+                label = context?.getString(R.string.bm_play) ?: "Play",
                 icon = AmIcons.Play,
                 groupId = 0,
             ),
@@ -1739,7 +1745,7 @@ internal fun buildArtistMoreMenuActions(
         add(
             AmContextMenuAction(
                 id = ARTIST_MENU_ACTION_SHUFFLE,
-                label = "随机播放",
+                label = context?.getString(R.string.bm_shuffle) ?: "Shuffle",
                 icon = AmIcons.Shuffle,
                 groupId = 0,
             ),
@@ -1749,7 +1755,11 @@ internal fun buildArtistMoreMenuActions(
         add(
             AmContextMenuAction(
                 id = ARTIST_MENU_ACTION_FAVORITE,
-                label = if (isStarred) "取消收藏" else "收藏艺人",
+                label = if (isStarred) {
+                    context?.getString(R.string.bm_unfavorite) ?: "Remove from Favorites"
+                } else {
+                    context?.getString(R.string.bm_artist_favorite) ?: "Favorite Artist"
+                },
                 icon = starIcon,
                 groupId = 0,
                 isActive = isStarred,
@@ -1788,6 +1798,7 @@ internal fun buildArtistMoreMenuActions(
         activeTint = activeTint,
         selectedIcon = selectedSortIcon,
         unselectedIcon = unselectedSortIcon,
+        context = context,
     )
     sortActions.forEach { sortAction ->
         add(sortAction.copy(groupId = sortAction.groupId + sortGroupOffset))
@@ -1805,11 +1816,12 @@ internal fun buildArtistAlbumSortMenuActions(
     activeTint: Color,
     selectedIcon: ImageVector = MenuAlignmentIcons.FallbackCheckmark,
     unselectedIcon: ImageVector = MenuAlignmentIcons.EmptySlot,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
 ): ImmutableList<AmContextMenuAction> = ArtistAlbumSortOrder.entries.map { order ->
     val isSelected = order == selected
     AmContextMenuAction(
         id = artistAlbumSortMenuActionId(order),
-        label = order.label,
+        label = context?.getString(order.labelRes()) ?: order.label,
         icon = if (isSelected) selectedIcon else unselectedIcon,
         groupId = order.menuGroupId,
         isActive = isSelected,
@@ -1820,12 +1832,17 @@ internal fun buildArtistAlbumSortMenuActions(
 internal fun formatArtistAlbumCardSubtitle(
     album: Album,
     sortOrder: ArtistAlbumSortOrder,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
 ): String? {
     val validYear = album.year?.takeIf { it > 0 }
     return when (sortOrder) {
         ArtistAlbumSortOrder.SONG_COUNT_DESC -> when {
-            validYear != null && album.songCount > 0 -> "$validYear · ${album.songCount} 首"
-            album.songCount > 0 -> "${album.songCount} 首曲目"
+            validYear != null && album.songCount > 0 ->
+                context?.getString(R.string.bm_artist_album_year_tracks, validYear, album.songCount)
+                    ?: "$validYear · ${album.songCount} tracks"
+            album.songCount > 0 ->
+                context?.getString(R.string.bm_tracks_count, album.songCount)
+                    ?: "${album.songCount} Tracks"
             else -> validYear?.toString()
         }
         else -> validYear?.toString()
@@ -1835,14 +1852,19 @@ internal fun formatArtistAlbumCardSubtitle(
 internal fun formatArtistAlbumCardDisplaySubtitle(
     album: Album,
     sortOrder: ArtistAlbumSortOrder,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
 ): String? {
     val validYear = album.year?.takeIf { it > 0 }
     return when (sortOrder) {
         ArtistAlbumSortOrder.SONG_COUNT_DESC -> when {
-            validYear != null && album.songCount > 0 -> "${validYear}年 · ${album.songCount} 首"
-            album.songCount > 0 -> "${album.songCount} 首曲目"
-            else -> validYear?.let { "${it}年" }
+            validYear != null && album.songCount > 0 ->
+                context?.getString(R.string.bm_artist_album_display_year_tracks, validYear, album.songCount)
+                    ?: "$validYear · ${album.songCount} tracks"
+            album.songCount > 0 ->
+                context?.getString(R.string.bm_tracks_count, album.songCount)
+                    ?: "${album.songCount} Tracks"
+            else -> validYear?.let { context?.getString(R.string.bm_year_label, it) ?: it.toString() }
         }
-        else -> validYear?.let { "${it}年" }
+        else -> validYear?.let { context?.getString(R.string.bm_year_label, it) ?: it.toString() }
     }
 }

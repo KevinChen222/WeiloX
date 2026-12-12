@@ -22,6 +22,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -53,7 +55,9 @@ import com.amplayer.navidrome.core.model.CacheResourceKind
 import com.amplayer.navidrome.core.model.OtherCacheCategory
 import com.amplayer.navidrome.core.model.OtherCacheUsageBreakdown
 import com.amplayer.navidrome.core.model.ServerId
-import com.amplayer.navidrome.core.model.formatCacheTtlDuration
+import com.amplayer.navidrome.ui.common.formatLocalizedCacheTtlDuration
+import com.amplayer.navidrome.ui.common.labelRes
+import com.amplayer.navidrome.ui.common.triggerDescriptionRes
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -141,8 +145,8 @@ internal fun buildScopedCacheClearMenuActions(
     ),
 )
 
-internal fun quotaLabel(mb: Int): String = when {
-    mb == 0 -> "关闭"
+internal fun quotaLabel(mb: Int, offLabel: String = "Off"): String = when {
+    mb == 0 -> offLabel
     mb % 1024 == 0 -> "${mb / 1024} GB"
     else -> "$mb MB"
 }
@@ -160,21 +164,41 @@ internal fun formatCacheQuotaStatusText(
     isClearing: Boolean,
     lastFreedBytes: Long?,
     usageSummarySuffix: String? = null,
+    context: Context? = null,
 ): String = when {
-    isClearing -> "清理中…"
+    isClearing -> context?.getString(R.string.settings_cache_status_clearing) ?: "Clearing…"
     lastFreedBytes != null && lastFreedBytes > 0L ->
         if (usedBytes > 0L) {
-            "已释放 ${cacheUsageLabel(lastFreedBytes)} · 剩余 ${cacheUsageLabel(usedBytes)}"
+            context?.getString(
+                R.string.settings_cache_status_freed_remaining,
+                cacheUsageLabel(lastFreedBytes),
+                cacheUsageLabel(usedBytes),
+            ) ?: "Freed ${cacheUsageLabel(lastFreedBytes)} · Remaining ${cacheUsageLabel(usedBytes)}"
         } else {
-            "已释放 ${cacheUsageLabel(lastFreedBytes)}"
+            context?.getString(R.string.settings_cache_status_freed, cacheUsageLabel(lastFreedBytes))
+                ?: "Freed ${cacheUsageLabel(lastFreedBytes)}"
         }
-    lastFreedBytes != null -> "已清理 · 已用 ${cacheUsageLabel(usedBytes)}"
-    !usageSummarySuffix.isNullOrBlank() -> "已用 ${cacheUsageLabel(usedBytes)} · $usageSummarySuffix"
-    else -> "已用 ${cacheUsageLabel(usedBytes)}"
+    lastFreedBytes != null ->
+        context?.getString(R.string.settings_cache_status_cleared_used, cacheUsageLabel(usedBytes))
+            ?: "Cleared · Used ${cacheUsageLabel(usedBytes)}"
+    !usageSummarySuffix.isNullOrBlank() ->
+        context?.getString(
+            R.string.settings_cache_status_used_with_suffix,
+            cacheUsageLabel(usedBytes),
+            usageSummarySuffix,
+        ) ?: "Used ${cacheUsageLabel(usedBytes)} · $usageSummarySuffix"
+    else ->
+        context?.getString(R.string.settings_cache_status_used, cacheUsageLabel(usedBytes))
+            ?: "Used ${cacheUsageLabel(usedBytes)}"
 }
 
-internal fun formatProtectedStorageNote(offlineDownloadsBytes: Long): String =
-    "已同步的曲库索引、永久离线下载（已用 ${cacheUsageLabel(offlineDownloadsBytes)}）、本地曲库、设备歌单与歌词手调偏移不受清理影响"
+internal fun formatProtectedStorageNote(
+    offlineDownloadsBytes: Long,
+    context: Context? = null,
+): String = context?.getString(
+    R.string.settings_cache_protected_note,
+    cacheUsageLabel(offlineDownloadsBytes),
+) ?: "Synced library index, permanent offline downloads (used ${cacheUsageLabel(offlineDownloadsBytes)}), local library, device playlists, and manual lyric offsets are unaffected by cache cleanup."
 
 @Composable
 internal fun SettingsCacheQuotaBlock(
@@ -196,7 +220,9 @@ internal fun SettingsCacheQuotaBlock(
     sourcesWithCacheCount: Int = 0,
     onClearCurrentSource: (() -> Unit)? = null,
     extraContent: (@Composable () -> Unit)? = null,
+    cacheDisplayName: String = title,
 ) {
+    val context = LocalContext.current
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
     val contextMenu = LocalAmContextMenuState.current
@@ -204,20 +230,20 @@ internal fun SettingsCacheQuotaBlock(
     val view = LocalView.current
     val reduceMotion = mochiReduceMotion()
     var clearRequested by remember { mutableStateOf(false) }
+    val quotaOffLabel = stringResource(R.string.settings_cache_quota_off)
 
-    LaunchedEffect(isClearing, lastFreedBytes, lastFreedScopeLabel, clearRequested) {
+    LaunchedEffect(isClearing, lastFreedBytes, lastFreedScopeLabel, clearRequested, cacheDisplayName) {
         if (clearRequested && !isClearing && lastFreedBytes != null) {
             clearRequested = false
-            val cacheLabel = title.removeSuffix("上限")
             val toastTitle = if (!lastFreedScopeLabel.isNullOrBlank()) {
-                "已清理$cacheLabel（$lastFreedScopeLabel）"
+                context.getString(R.string.settings_cache_cleared_scoped_toast, cacheDisplayName, lastFreedScopeLabel)
             } else {
-                "已清理$cacheLabel"
+                context.getString(R.string.settings_cache_cleared_toast, cacheDisplayName)
             }
             if (lastFreedBytes > 0L) {
                 toastController.showSuccess(
                     title = toastTitle,
-                    subtitle = "释放 ${cacheUsageLabel(lastFreedBytes)}",
+                    subtitle = context.getString(R.string.settings_cache_freed_subtitle, cacheUsageLabel(lastFreedBytes)),
                 )
             } else {
                 toastController.showInfo(toastTitle)
@@ -230,6 +256,7 @@ internal fun SettingsCacheQuotaBlock(
         isClearing = isClearing,
         lastFreedBytes = lastFreedBytes,
         usageSummarySuffix = usageSummarySuffix,
+        context = context,
     )
     val scopedClearEligible = shouldShowScopedClearMenu(
         activeSourceName = activeSourceName,
@@ -237,13 +264,15 @@ internal fun SettingsCacheQuotaBlock(
         totalSourceCount = totalSourceCount,
         sourcesWithCacheCount = sourcesWithCacheCount,
     )
+    val clearActionLabel = stringResource(R.string.settings_cache_clear_action)
+    val clearActionCd = stringResource(R.string.settings_cache_clear_content_desc, title)
 
     Column(Modifier.fillMaxWidth().testTag(blockTestTag).padding(horizontal = 16.dp, vertical = 4.dp)) {
         SettingsLiquidOptionMenuRow(
             title = title,
             options = includingCurrent(presets, selectedQuotaMb),
             current = selectedQuotaMb,
-            label = ::quotaLabel,
+            label = { quotaLabel(it, quotaOffLabel) },
             onSelect = onSelectQuotaMb,
             triggerTestTag = "${blockTestTag}_trigger",
             optionTestTag = { "${blockTestTag}_$it" },
@@ -269,7 +298,7 @@ internal fun SettingsCacheQuotaBlock(
                 when {
                     isClearing -> {
                         Text(
-                            text = "清理中…",
+                            text = stringResource(R.string.settings_cache_status_clearing),
                             style = statusStyle,
                             color = colors.labelSecondary,
                         )
@@ -277,7 +306,7 @@ internal fun SettingsCacheQuotaBlock(
                     lastFreedBytes != null && lastFreedBytes > 0L -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "已释放 ",
+                                text = stringResource(R.string.settings_cache_prefix_freed),
                                 style = statusStyle,
                                 color = colors.labelSecondary,
                             )
@@ -289,7 +318,7 @@ internal fun SettingsCacheQuotaBlock(
                             )
                             if (usedBytes > 0L) {
                                 Text(
-                                    text = " · 剩余 ",
+                                    text = stringResource(R.string.settings_cache_prefix_remaining),
                                     style = statusStyle,
                                     color = colors.labelSecondary,
                                 )
@@ -305,7 +334,7 @@ internal fun SettingsCacheQuotaBlock(
                     lastFreedBytes != null -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "已清理 · 已用 ",
+                                text = stringResource(R.string.settings_cache_prefix_cleared_used),
                                 style = statusStyle,
                                 color = colors.labelSecondary,
                             )
@@ -320,7 +349,7 @@ internal fun SettingsCacheQuotaBlock(
                     else -> {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
-                                text = "已用 ",
+                                text = stringResource(R.string.settings_cache_prefix_used),
                                 style = statusStyle,
                                 color = colors.labelSecondary,
                             )
@@ -379,7 +408,7 @@ internal fun SettingsCacheQuotaBlock(
                         .testTag(clearTestTag)
                         .semantics(mergeDescendants = true) {
                             role = Role.Button
-                            contentDescription = "清理$title"
+                            contentDescription = clearActionCd
                         }
                         .liquidMenuTrigger(
                             enabled = canClear,
@@ -387,7 +416,7 @@ internal fun SettingsCacheQuotaBlock(
                             bloomShape = MochiCapsule,
                             bloomLiftScale = 1.06f,
                             anchorId = anchorId,
-                            accessibilityActionLabel = "清理$title",
+                            accessibilityActionLabel = clearActionCd,
                             onOpen = { bounds ->
                                 val rootHeight = view.height.coerceAtLeast(1).toFloat()
                                 val anchorYFraction = if (bounds.isEmpty || !bounds.center.y.isFinite()) {
@@ -446,7 +475,7 @@ internal fun SettingsCacheQuotaBlock(
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            text = "清理",
+                            text = clearActionLabel,
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                             color = if (canClear) colors.brandText else colors.labelTertiary,
                             maxLines = 1,
@@ -469,7 +498,7 @@ internal fun SettingsCacheQuotaBlock(
                     },
                 ) {
                     Text(
-                        text = "清理",
+                        text = clearActionLabel,
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                         color = if (canClear) colors.brandText else colors.labelTertiary,
                     )
@@ -486,7 +515,7 @@ internal fun SettingsCacheQuotaBlock(
                 value = usedMb,
                 range = 0f..limitMb,
                 minLabel = "0",
-                maxLabel = quotaLabel(selectedQuotaMb),
+                maxLabel = quotaLabel(selectedQuotaMb, quotaOffLabel),
                 color = gaugeColor,
                 trackColor = gaugeColor.copy(alpha = 0.18f),
                 modifier = Modifier
@@ -507,15 +536,19 @@ internal fun AudioCacheBreakdownExpandable(
 ) {
     val colors = AmTheme.colors
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val collapseLabel = stringResource(R.string.settings_disclosure_collapse)
+    val expandLabel = stringResource(R.string.settings_disclosure_expand)
+    val expandedDesc = stringResource(R.string.settings_disclosure_expanded)
+    val collapsedDesc = stringResource(R.string.settings_disclosure_collapsed)
 
     WeiloMochiListDisclosure(
         title = stringResource(R.string.storage_audio_breakdown_toggle),
         expanded = expanded,
         onExpandedChange = { expanded = it },
-        trailingLabel = if (expanded) "收起" else "展开",
+        trailingLabel = if (expanded) collapseLabel else expandLabel,
         modifier = Modifier
             .testTag("setting_audio_cache_breakdown_toggle")
-            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+            .semantics { stateDescription = if (expanded) expandedDesc else collapsedDesc },
     ) {
         Column(
             modifier = Modifier
@@ -556,17 +589,22 @@ internal fun OtherCacheBreakdownExpandable(
     pluginSnapshotBytes: Long = 0L,
     perSourceUsage: ImmutableList<SourceCacheUsageItem> = persistentListOf(),
 ) {
+    val context = LocalContext.current
     val colors = AmTheme.colors
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val collapseLabel = stringResource(R.string.settings_disclosure_collapse)
+    val expandLabel = stringResource(R.string.settings_disclosure_expand)
+    val expandedDesc = stringResource(R.string.settings_disclosure_expanded)
+    val collapsedDesc = stringResource(R.string.settings_disclosure_collapsed)
 
     WeiloMochiListDisclosure(
-        title = "查看占用明细",
+        title = stringResource(R.string.settings_cache_other_breakdown_toggle),
         expanded = expanded,
         onExpandedChange = { expanded = it },
-        trailingLabel = if (expanded) "收起" else "展开",
+        trailingLabel = if (expanded) collapseLabel else expandLabel,
         modifier = Modifier
             .testTag("setting_other_cache_breakdown_toggle")
-            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+            .semantics { stateDescription = if (expanded) expandedDesc else collapsedDesc },
     ) {
         Column(
             modifier = Modifier
@@ -579,7 +617,7 @@ internal fun OtherCacheBreakdownExpandable(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OtherCacheBreakdownRow(
-                label = OtherCacheCategory.ARTWORK.displayName,
+                label = stringResource(OtherCacheCategory.ARTWORK.labelRes()),
                 bytes = breakdown.remoteArtworkBytes,
             )
             if (pluginSnapshotBytes > 0L || perSourceUsage.any { it.isPlugin }) {
@@ -589,15 +627,15 @@ internal fun OtherCacheBreakdownExpandable(
                 )
             }
             OtherCacheBreakdownRow(
-                label = "刷新校验记录",
+                label = stringResource(R.string.settings_cache_validation_records),
                 bytes = breakdown.metadataBytes,
             )
             OtherCacheBreakdownRow(
-                label = OtherCacheCategory.LYRICS.displayName,
+                label = stringResource(OtherCacheCategory.LYRICS.labelRes()),
                 bytes = breakdown.lyricsBytes,
             )
             OtherCacheBreakdownRow(
-                label = OtherCacheCategory.PROBE.displayName,
+                label = stringResource(OtherCacheCategory.PROBE.labelRes()),
                 bytes = breakdown.probeBytes,
             )
             if (perSourceUsage.isNotEmpty()) {
@@ -613,7 +651,7 @@ internal fun OtherCacheBreakdownExpandable(
             }
             AmHairlineDivider()
             Text(
-                text = formatProtectedStorageNote(offlineDownloadsBytes),
+                text = formatProtectedStorageNote(offlineDownloadsBytes, context),
                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
                 color = colors.labelSecondary,
                 modifier = Modifier.testTag("setting_other_cache_protected_note"),
@@ -699,14 +737,22 @@ internal fun SettingsCacheRefreshPolicyBlock(
     selectedPreset: CacheRefreshPreset,
     onSelectPreset: (CacheRefreshPreset) -> Unit,
 ) {
+    val context = LocalContext.current
     val colors = AmTheme.colors
     var expanded by rememberSaveable { mutableStateOf(false) }
+    val collapseLabel = stringResource(R.string.settings_disclosure_collapse)
+    val expandLabel = stringResource(R.string.settings_disclosure_expand)
+    val expandedDesc = stringResource(R.string.settings_disclosure_expanded)
+    val collapsedDesc = stringResource(R.string.settings_disclosure_collapsed)
+    val ttlFormatter: (Long) -> String = remember(context) {
+        { durationMs -> formatLocalizedCacheTtlDuration(context, durationMs) }
+    }
 
     SettingsLiquidOptionMenuRow(
-        title = "刷新策略",
+        title = stringResource(R.string.settings_cache_refresh_policy_title),
         options = CacheRefreshPreset.entries,
         current = selectedPreset,
-        label = { it.displayName },
+        label = { context.getString(it.labelRes()) },
         onSelect = onSelectPreset,
         rowTestTag = "setting_cache_refresh_policy",
         triggerTestTag = "setting_cache_refresh_policy_trigger",
@@ -716,13 +762,13 @@ internal fun SettingsCacheRefreshPolicyBlock(
     )
 
     WeiloMochiListDisclosure(
-        title = "查看各类数据最长刷新周期",
+        title = stringResource(R.string.settings_cache_refresh_table_toggle),
         expanded = expanded,
         onExpandedChange = { expanded = it },
-        trailingLabel = if (expanded) "收起" else "展开",
+        trailingLabel = if (expanded) collapseLabel else expandLabel,
         modifier = Modifier
             .testTag("setting_cache_refresh_table_toggle")
-            .semantics { stateDescription = if (expanded) "已展开" else "已折叠" },
+            .semantics { stateDescription = if (expanded) expandedDesc else collapsedDesc },
     ) {
         Column(
             modifier = Modifier
@@ -735,7 +781,7 @@ internal fun SettingsCacheRefreshPolicyBlock(
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val kinds = CacheResourceKind.settingsVisibleKinds
-            kinds.forEachIndexed { index, kind ->
+            kinds.forEachIndexed { _, kind ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -748,12 +794,12 @@ internal fun SettingsCacheRefreshPolicyBlock(
                         verticalArrangement = Arrangement.spacedBy(2.dp),
                     ) {
                         Text(
-                            text = kind.displayName,
+                            text = stringResource(kind.labelRes()),
                             style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
                             color = colors.labelPrimary,
                         )
                         Text(
-                            text = kind.triggerDescription,
+                            text = stringResource(kind.triggerDescriptionRes()),
                             style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Normal),
                             color = colors.labelSecondary,
                         )
@@ -762,7 +808,7 @@ internal fun SettingsCacheRefreshPolicyBlock(
                         value = kind.ttlMs(selectedPreset),
                         color = colors.brandText,
                         style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
-                        format = ::formatCacheTtlDuration,
+                        format = ttlFormatter,
                     )
                 }
                 AmHairlineDivider()
@@ -793,7 +839,7 @@ internal fun SettingsCacheRefreshPolicyBlock(
                     value = CacheResourceKind.HOME_DYNAMIC_FEED.ttlMs(selectedPreset),
                     color = colors.brandText,
                     style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
-                    format = ::formatCacheTtlDuration,
+                    format = ttlFormatter,
                 )
             }
         }

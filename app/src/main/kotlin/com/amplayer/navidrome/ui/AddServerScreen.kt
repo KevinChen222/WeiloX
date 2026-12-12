@@ -473,8 +473,8 @@ internal fun AddServerScreen(
                 // 4b. Background catalog sync preference (online servers)
                 WeiloMochiListCard(animateHeight = false) {
                     SettingsToggleRow(
-                        title = "后台曲库同步",
-                        subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",
+                        title = stringResource(R.string.settings_background_catalog_sync_title),
+                        subtitle = stringResource(R.string.settings_background_catalog_sync_subtitle),
                         checked = backgroundCatalogSyncEnabled,
                         enabled = enabled,
                         testTag = "server_background_catalog_sync_switch",

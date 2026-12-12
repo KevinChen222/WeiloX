@@ -177,8 +177,9 @@ internal fun LibraryPlaylistsScreen(
         if (isPluginSource) playlists.filter { it.isDevicePlaylist } else emptyList()
     }
 
+    val playlistsTitle = stringResource(R.string.bm_library_playlists_title)
     LibrarySubPageScaffold(
-        pageTitle = "播放列表",
+        pageTitle = playlistsTitle,
         testTag = "library_subpage_all_playlists",
         collapseState = collapseState,
         onBack = onBack,
@@ -187,7 +188,7 @@ internal fun LibraryPlaylistsScreen(
             { topBarBackdrop, canSampleBackdrop ->
                 LiquidGlassCircleButton(
                     onClick = { playlistActions.create(createPlaylistServerId) },
-                    contentDescription = "新建播放列表",
+                    contentDescription = stringResource(R.string.bm_library_new_playlist_a11y),
                     size = AmTopChromeMetrics.ControlRowHeight,
                     style = LiquidGlassStyle.CLEAR,
                     backdrop = topBarBackdrop,
@@ -216,7 +217,7 @@ internal fun LibraryPlaylistsScreen(
         ) {
             item(key = "subpage_large_title") {
                 LibrarySubPageLargeTitle(
-                    title = "播放列表",
+                    title = playlistsTitle,
                     collapseState = collapseState,
                     bottomPadding = 10.dp,
                 )
@@ -286,7 +287,7 @@ internal fun LibraryPlaylistsScreen(
                                 val likedSubtitle = buildString {
                                     append(stringResource(R.string.plugin_playlists_liked_badge))
                                     if (likedPlaylist.songCount > 0) {
-                                        append(" · ${likedPlaylist.songCount} 首曲目")
+                                        append(stringResource(R.string.bm_playlist_liked_tracks_suffix, likedPlaylist.songCount))
                                     }
                                 }
                                 LibraryPlaylistRow(
@@ -345,7 +346,7 @@ internal fun LibraryPlaylistsScreen(
                                 key = { _, p -> "plugin_created_${p.id}" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_created_${playlist.id}"
-                                val subtitle = "${playlist.songCount} 首曲目"
+                                val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
                                 val canRename = scopedPluginLibrary.capabilities.supportsPlaylistRename &&
                                     onRenamePluginPlaylist != null
                                 val canDelete = scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
@@ -419,7 +420,7 @@ internal fun LibraryPlaylistsScreen(
                                 key = { _, p -> "plugin_subscribed_${p.id}" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_subscribed_${playlist.id}"
-                                val subtitle = "${playlist.songCount} 首曲目"
+                                val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
                                 val canUnsubscribe = scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
                                     onUnsubscribePluginPlaylist != null
                                 LibraryPlaylistRow(
@@ -488,7 +489,7 @@ internal fun LibraryPlaylistsScreen(
                 if (deviceOnlyPlaylists.isNotEmpty()) {
                     item(key = "plugin_playlists_device_header") {
                         Text(
-                            text = "仅本设备",
+                            text = stringResource(R.string.bm_playlist_storage_device),
                             style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
                             color = colors.labelSecondary,
                             modifier = Modifier
@@ -502,7 +503,16 @@ internal fun LibraryPlaylistsScreen(
                         key = { _, p -> "plugin_device_${p.id}" },
                     ) { index, playlist ->
                         val sourceKey = "library_playlist_${playlist.id}"
-                        val subtitle = "${playlist.storageLabel} · ${playlist.songCount} 首曲目"
+                        val storageLabel = stringResource(
+                            when {
+                                playlist.isDevicePlaylist -> R.string.bm_playlist_storage_device
+                                playlist.serverId.isLocalFolderId -> R.string.bm_playlist_storage_m3u
+                                playlist.serverId.isPluginId -> R.string.bm_playlist_storage_plugin
+                                playlist.isPublic -> R.string.bm_playlist_storage_server_public
+                                else -> R.string.bm_playlist_storage_server
+                            },
+                        )
+                        val subtitle = stringResource(R.string.bm_playlist_storage_tracks, storageLabel, playlist.songCount)
                         val canCustomizeCover = customArtworkController != null &&
                             PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
                         val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
@@ -563,7 +573,16 @@ internal fun LibraryPlaylistsScreen(
             } else {
                 itemsIndexed(items = playlists, key = { _, p -> p.id }) { index, playlist ->
                     val sourceKey = "library_playlist_${playlist.id}"
-                    val subtitle = "${playlist.storageLabel} · ${playlist.songCount} 首曲目"
+                    val storageLabel = stringResource(
+                        when {
+                            playlist.isDevicePlaylist -> R.string.bm_playlist_storage_device
+                            playlist.serverId.isLocalFolderId -> R.string.bm_playlist_storage_m3u
+                            playlist.serverId.isPluginId -> R.string.bm_playlist_storage_plugin
+                            playlist.isPublic -> R.string.bm_playlist_storage_server_public
+                            else -> R.string.bm_playlist_storage_server
+                        },
+                    )
+                    val subtitle = stringResource(R.string.bm_playlist_storage_tracks, storageLabel, playlist.songCount)
                     val canCustomizeCover = customArtworkController != null &&
                         PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
                     val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)

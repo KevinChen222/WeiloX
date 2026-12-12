@@ -19,7 +19,7 @@ class SettingsValueControlsTest {
             assertEquals(audioCachePresets + mb, options)
         }
         assertEquals(audioCachePresets, includingCurrent(audioCachePresets, 1024))
-        assertEquals("关闭", quotaLabel(0))
+        assertEquals("Off", quotaLabel(0))
         assertEquals("10 GB", quotaLabel(10240))
         assertEquals("1536 MB", quotaLabel(1536))
     }
@@ -37,34 +37,34 @@ class SettingsValueControlsTest {
     fun otherCachePresetsAndStatusFormattingMatchExactCompletionSemantics() {
         assertEquals(listOf(128, 256, 512, 1024, 2048), otherCachePresets)
         assertEquals(
-            "清理中…",
+            "Clearing…",
             formatCacheQuotaStatusText(
                 usedBytes = 42_000_000L,
                 isClearing = true,
                 lastFreedBytes = null,
-                usageSummarySuffix = "含封面、目录、歌词与探测",
+                usageSummarySuffix = "covers, catalog, lyrics & probes",
             ),
         )
         assertEquals(
-            "已用 10.0 MB · 含封面、目录、歌词与探测",
+            "Used 10.0 MB · covers, catalog, lyrics & probes",
             formatCacheQuotaStatusText(
                 usedBytes = 10L * 1024L * 1024L,
                 isClearing = false,
                 lastFreedBytes = null,
-                usageSummarySuffix = "含封面、目录、歌词与探测",
+                usageSummarySuffix = "covers, catalog, lyrics & probes",
             ),
         )
         assertEquals(
-            "已释放 38.0 MB",
+            "Freed 38.0 MB",
             formatCacheQuotaStatusText(
                 usedBytes = 0L,
                 isClearing = false,
                 lastFreedBytes = 38L * 1024L * 1024L,
-                usageSummarySuffix = "含封面、目录、歌词与探测",
+                usageSummarySuffix = "covers, catalog, lyrics & probes",
             ),
         )
         assertEquals(
-            "已释放 30.0 MB · 剩余 2.0 MB",
+            "Freed 30.0 MB · Remaining 2.0 MB",
             formatCacheQuotaStatusText(
                 usedBytes = 2L * 1024L * 1024L,
                 isClearing = false,
@@ -72,7 +72,7 @@ class SettingsValueControlsTest {
             ),
         )
         assertEquals(
-            "已同步的曲库索引、永久离线下载（已用 42.0 MB）、本地曲库、设备歌单与歌词手调偏移不受清理影响",
+            "Synced library index, permanent offline downloads (used 42.0 MB), local library, device playlists, and manual lyric offsets are unaffected by cache cleanup.",
             formatProtectedStorageNote(42L * 1024L * 1024L),
         )
     }
@@ -121,17 +121,17 @@ class SettingsValueControlsTest {
 
     @Test
     fun themeAndReplayGainAndDirectStatusLabelsMatchRequirements() {
-        assertEquals("跟随系统", themeModeDisplayName(AmThemeMode.SYSTEM))
-        assertEquals("浅色", themeModeDisplayName(AmThemeMode.LIGHT))
-        assertEquals("深色", themeModeDisplayName(AmThemeMode.DARK))
-        assertEquals("OLED 黑", themeModeDisplayName(AmThemeMode.OLED_BLACK))
+        assertEquals("Follow System", themeModeDisplayName(AmThemeMode.SYSTEM))
+        assertEquals("Light", themeModeDisplayName(AmThemeMode.LIGHT))
+        assertEquals("Dark", themeModeDisplayName(AmThemeMode.DARK))
+        assertEquals("OLED Black", themeModeDisplayName(AmThemeMode.OLED_BLACK))
 
-        assertEquals("关闭", replayGainModeLabel(ReplayGainMode.OFF))
-        assertEquals("单曲", replayGainModeLabel(ReplayGainMode.TRACK))
-        assertEquals("专辑", replayGainModeLabel(ReplayGainMode.ALBUM))
-        assertEquals("智能", replayGainModeLabel(ReplayGainMode.AUTO))
+        assertEquals("Off", replayGainModeLabel(ReplayGainMode.OFF))
+        assertEquals("Track", replayGainModeLabel(ReplayGainMode.TRACK))
+        assertEquals("Album", replayGainModeLabel(ReplayGainMode.ALBUM))
+        assertEquals("Auto", replayGainModeLabel(ReplayGainMode.AUTO))
 
-        assertEquals("音频直通", summarizeHifiDspStatus(PlaybackSettings(directBypass = true)))
-        assertEquals("默认", summarizeHifiDspStatus(PlaybackSettings(directBypass = false)))
+        assertEquals("Audio Direct", summarizeHifiDspStatus(PlaybackSettings(directBypass = true)))
+        assertEquals("Default", summarizeHifiDspStatus(PlaybackSettings(directBypass = false)))
     }
 }

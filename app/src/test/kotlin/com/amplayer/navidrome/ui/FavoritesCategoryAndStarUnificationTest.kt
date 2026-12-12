@@ -87,8 +87,9 @@ class FavoritesCategoryAndStarUnificationTest {
     )
 
     @Test
-    fun `LibraryCategoryKey STARRED uses unified 我的收藏 label and FavoritesCategory covers Songs Albums Artists Podcasts`() {
-        assertEquals("我的收藏", LibraryCategoryKey.STARRED.label)
+    fun `LibraryCategoryKey STARRED uses unified Favorites label and FavoritesCategory covers Songs Albums Artists Podcasts`() {
+        assertEquals("Favorites", LibraryCategoryKey.STARRED.label)
+        assertEquals(com.amplayer.navidrome.R.string.library_category_starred, LibraryCategoryKey.STARRED.labelRes)
         assertFalse(LibraryCategoryKey.STARRED.label.contains("红心"))
         assertFalse(LibraryCategoryKey.STARRED.label.contains("挚爱"))
 

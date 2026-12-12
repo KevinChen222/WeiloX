@@ -276,7 +276,7 @@ class BackupTransferTest {
                 assertEquals(BackupRestoreStage.VALIDATION, e.failedStage)
                 assertTrue("No stages may have been applied before validation failure", e.appliedStages.isEmpty())
                 val notice = formatBackupRestoreFailureMessage(e)
-                assertTrue(notice.contains("未修改现有设置"))
+                assertTrue(notice.contains("without modifying existing settings"))
             }
         }
 
@@ -362,11 +362,11 @@ class BackupTransferTest {
         assertFalse("Exception message must not leak credentials", caught.message.orEmpty().contains(secretCredential))
 
         val userNotice = formatBackupRestoreFailureMessage(caught)
-        assertTrue(userNotice.contains("播放设置"))
-        assertTrue(userNotice.contains("外观主题"))
-        assertTrue(userNotice.contains("歌词偏好"))
-        assertTrue(userNotice.contains("服务器列表恢复失败"))
-        assertTrue(userNotice.contains("重试"))
+        assertTrue(userNotice.contains("playback settings"))
+        assertTrue(userNotice.contains("appearance & theme"))
+        assertTrue(userNotice.contains("lyrics preferences"))
+        assertTrue(userNotice.contains("server list failed to restore"))
+        assertTrue(userNotice.contains("retry"))
         assertFalse("User notice must not leak credentials", userNotice.contains(secretCredential))
 
         // Preferences were already persisted, while servers remain untouched

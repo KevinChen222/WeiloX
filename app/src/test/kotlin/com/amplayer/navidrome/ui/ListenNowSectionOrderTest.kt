@@ -93,7 +93,7 @@ class ListenNowSectionOrderTest {
             sections.map { it.key },
         )
         val recentShelf = (sections.first() as ListenNowDisplaySection.Shelf).spec
-        assertEquals("最近播放", recentShelf.title)
+        assertEquals("Recently Played", recentShelf.title)
         assertEquals(listOf("playlist:pl-recent"), recentShelf.items.map { it.stableKey })
         assertEquals(ListenNowDisplaySection.Shelf(playlistShelf), sections[1])
     }

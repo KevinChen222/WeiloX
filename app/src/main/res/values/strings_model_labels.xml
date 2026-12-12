@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CacheRefreshPreset -->
+    <string name="model_cache_preset_fast">Fast</string>
+    <string name="model_cache_preset_fast_desc">Shorter refresh window so server changes sync sooner</string>
+    <string name="model_cache_preset_standard">Standard</string>
+    <string name="model_cache_preset_standard_desc">Balances responsiveness, data usage, and content freshness</string>
+    <string name="model_cache_preset_data_saver">Data Saver</string>
+    <string name="model_cache_preset_data_saver_desc">Longer refresh window to minimize repeated requests</string>
+
+    <!-- OtherCacheCategory -->
+    <string name="model_other_cache_artwork">Artwork &amp; Artist Images</string>
+    <string name="model_other_cache_metadata">Catalog, Artists &amp; Album Lists</string>
+    <string name="model_other_cache_lyrics">Remote Lyrics</string>
+    <string name="model_other_cache_probe">Track Spec Probes</string>
+
+    <!-- CacheResourceKind -->
+    <string name="model_cache_kind_home_dynamic_feed">Home Dynamic Shelves</string>
+    <string name="model_cache_kind_home_dynamic_feed_trigger">Re-entering the corresponding home section</string>
+    <string name="model_cache_kind_favorites_and_playlists">Favorites &amp; Online Playlists</string>
+    <string name="model_cache_kind_favorites_and_playlists_trigger">Reopening Favorites or a playlist page</string>
+    <string name="model_cache_kind_catalog_paged_list">Paged Album Catalog</string>
+    <string name="model_cache_kind_catalog_paged_list_trigger">Re-entering that sort or filtered list</string>
+    <string name="model_cache_kind_artist_albums">Artist Pages &amp; Discography</string>
+    <string name="model_cache_kind_artist_albums_trigger">Reopening an artist page</string>
+    <string name="model_cache_kind_album_tracks">Album Track Lists</string>
+    <string name="model_cache_kind_album_tracks_trigger">Reopening an album page or playing the full album</string>
+    <string name="model_cache_kind_static_details">Details, Genres &amp; Music Folders</string>
+    <string name="model_cache_kind_static_details_trigger">Reopening details or the folder list</string>
+    <string name="model_cache_kind_remote_artwork">Album Covers &amp; Artist Images</string>
+    <string name="model_cache_kind_remote_artwork_trigger">Conditional revalidation when artwork is displayed again</string>
+    <string name="model_cache_kind_remote_lyrics">Remote &amp; External Lyrics</string>
+    <string name="model_cache_kind_remote_lyrics_trigger">Reopening the lyrics view</string>
+    <string name="model_cache_kind_remote_lyrics_missing">Missing Lyrics Markers</string>
+    <string name="model_cache_kind_remote_lyrics_missing_trigger">Reopening the lyrics view</string>
+    <string name="model_cache_kind_remote_track_probe">Track Spec Probes</string>
+    <string name="model_cache_kind_remote_track_probe_trigger">Opening audio quality details or representative album probe</string>
+    <string name="model_cache_kind_remote_track_probe_unsupported">Unsupported Probe Markers</string>
+    <string name="model_cache_kind_remote_track_probe_unsupported_trigger">Reopening audio quality details</string>
+    <string name="model_cache_kind_search_snapshot">Search Result Snapshots</string>
+    <string name="model_cache_kind_search_snapshot_trigger">Searching the same keyword again</string>
+    <string name="model_cache_kind_server_capabilities">Server Extensions &amp; Capabilities</string>
+    <string name="model_cache_kind_server_capabilities_trigger">Opening connection details or invoking an extension API</string>
+
+    <!-- Cache TTL duration units -->
+    <string name="model_cache_ttl_immediate">Immediate</string>
+    <string name="model_cache_ttl_days">%1$d d</string>
+    <string name="model_cache_ttl_hours">%1$d h</string>
+    <string name="model_cache_ttl_minutes">%1$d min</string>
+    <string name="model_cache_ttl_seconds">%1$d s</string>
+
+    <!-- LibraryAlbumSortOrder -->
+    <string name="model_library_album_sort_recently_added">Recently Added</string>
+    <string name="model_library_album_sort_release_year">Release Date</string>
+    <string name="model_library_album_sort_release_year_desc">Release Date ↓</string>
+    <string name="model_library_album_sort_release_year_asc">Release Date ↑</string>
+    <string name="model_library_album_sort_alpha">Title A–Z</string>
+    <string name="model_library_album_sort_frequent">Most Played</string>
+    <string name="model_library_album_sort_recent">Recently Played</string>
+    <string name="model_library_album_sort_starred">Favorites</string>
+    <string name="model_library_album_sort_random">Random</string>
+
+    <!-- ArtistAlbumSortOrder -->
+    <string name="model_artist_album_sort_release_year_desc">Release Date (Newest First)</string>
+    <string name="model_artist_album_sort_release_year_desc_compact">Release Date ↓</string>
+    <string name="model_artist_album_sort_release_year_asc">Release Date (Oldest First)</string>
+    <string name="model_artist_album_sort_release_year_asc_compact">Release Date ↑</string>
+    <string name="model_artist_album_sort_title_asc">Title (A–Z)</string>
+    <string name="model_artist_album_sort_title_asc_compact">Title A–Z</string>
+    <string name="model_artist_album_sort_recently_added">Recently Added</string>
+    <string name="model_artist_album_sort_song_count_desc">Track Count</string>
+
+    <!-- LocalDirectorySortOrder -->
+    <string name="model_local_dir_sort_track_number">Track Number</string>
+    <string name="model_local_dir_sort_file_name">File Name</string>
+    <string name="model_local_dir_sort_title">Title</string>
+
+    <!-- LibrarySongSortOrder -->
+    <string name="model_library_song_sort_title_asc">By Title</string>
+    <string name="model_library_song_sort_artist_asc">By Artist</string>
+    <string name="model_library_song_sort_recently_added">Recently Added</string>
+    <string name="model_library_song_sort_release_year_desc">Release Date</string>
+    <string name="model_library_song_sort_duration_desc">Duration</string>
+
+    <!-- HiFiAudioModels -->
+    <string name="model_audio_backend_auto">Smart Auto</string>
+    <string name="model_audio_backend_aaudio_low_latency">AAudio Low Latency</string>
+    <string name="model_audio_backend_android14_bit_perfect">Android 14+ Bit-Perfect Preferred</string>
+    <string name="model_audio_backend_audiotrack_standard">Standard AudioTrack</string>
+
+    <string name="model_audio_buffer_standard">Standard (Low Overhead)</string>
+    <string name="model_audio_buffer_hires_resilient">Hi-Res Resilient</string>
+
+    <string name="model_audio_device_speaker">Speaker</string>
+    <string name="model_audio_device_wired">Wired Headphones / Line Out</string>
+    <string name="model_audio_device_usb_dac">USB DAC</string>
+    <string name="model_audio_device_bluetooth">Bluetooth Audio</string>
+    <string name="model_audio_device_other">Other Output</string>
+
+    <string name="model_dsd_output_pcm">PCM</string>
+    <string name="model_dsd_output_dop">DoP</string>
+
+    <!-- ServerConfig -->
+    <string name="model_endpoint_scope_any">Any Network</string>
+    <string name="model_endpoint_scope_wifi_or_lan">Wi-Fi / LAN</string>
+    <string name="model_endpoint_scope_cellular">Cellular</string>
+    <string name="model_endpoint_scope_vpn">VPN / Mesh</string>
+
+    <string name="model_endpoint_route_auto">Auto Select</string>
+    <string name="model_endpoint_route_prefer_pinned">Prefer Pinned</string>
+    <string name="model_endpoint_route_lock_pinned">Pinned Only</string>
+
+    <!-- AudioQualityTier -->
+    <string name="model_quality_tier_low">Low</string>
+    <string name="model_quality_tier_low_subtitle">Low · Data Saver</string>
+    <string name="model_quality_tier_standard">Standard</string>
+    <string name="model_quality_tier_standard_subtitle">Standard · 128k</string>
+    <string name="model_quality_tier_high">Very High</string>
+    <string name="model_quality_tier_high_subtitle">Very High · 320k</string>
+    <string name="model_quality_tier_lossless">Lossless</string>
+    <string name="model_quality_tier_lossless_subtitle">Lossless · FLAC</string>
+    <string name="model_quality_tier_hires">Hi-Res</string>
+    <string name="model_quality_tier_hires_subtitle">Hi-Res Lossless · Hi-Res</string>
+</resources>

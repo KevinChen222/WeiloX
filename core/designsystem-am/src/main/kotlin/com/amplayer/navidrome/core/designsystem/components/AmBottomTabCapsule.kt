@@ -74,7 +74,9 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import com.amplayer.navidrome.core.designsystem.R
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -1247,14 +1249,15 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                         selectionWeight = collapsedSelectionWeightState.value,
                     )
                 }
+                val collapsedTabLabel = stringResource(collapsedTab.labelRes)
                 val collapsedSemanticsModifier = if (isCollapsedSemanticsActive) {
                     Modifier
                         .testTag(collapsedTab.testTag)
                         .semantics(mergeDescendants = true) {
                             this.selected = collapsedSelected
-                            this.contentDescription = collapsedTab.label
+                            this.contentDescription = collapsedTabLabel
                             this.role = Role.Tab
-                            onClick(label = collapsedTab.label) {
+                            onClick(label = collapsedTabLabel) {
                                 haptics.tick()
                                 val startedMinimized = !isSearchCollapsedMode
                                 if (startedMinimized) {
@@ -1437,10 +1440,11 @@ internal fun AmCircularGlassTabButton(
         resolveDockGlassTint(colors, circleEngine, false, dynamicPalette, darkness)
     }
     val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
+    val destinationLabel = stringResource(destination.labelRes)
 
     LiquidGlassCircleButton(
         onClick = onClick,
-        contentDescription = destination.label,
+        contentDescription = destinationLabel,
         style = LiquidGlassStyle.CLEAR,
         tintColor = resolveCircleTint(backdropDarkness),
         tintColorProvider = backdropDarknessProvider?.let { { resolveCircleTint(it()) } },
@@ -1515,6 +1519,7 @@ private fun AmFloatingTabItem(
 ) {
     val colors = AmTheme.colors
     val icon = destinationIcon(destination)
+    val destinationLabel = stringResource(destination.labelRes)
     // Animate only selection weight (0f <-> 1f) so unselectedTint follows backdropDarkness
     // frame-for-frame in lockstep with MiniPlayer and Search controls without restarting a tween.
     val selectionWeightState = animateFloatAsState(
@@ -1566,9 +1571,9 @@ private fun AmFloatingTabItem(
             .testTag(destination.testTag)
             .semantics(mergeDescendants = true) {
                 this.selected = selected
-                this.contentDescription = destination.label
+                this.contentDescription = destinationLabel
                 this.role = Role.Tab
-                onClick(label = destination.label) {
+                onClick(label = destinationLabel) {
                     onSemanticClick()
                     true
                 }
@@ -1588,7 +1593,7 @@ private fun AmFloatingTabItem(
         if (!isMotionActive) {
             // Single text layer at rest: zero idle overhead
             BasicText(
-                text = destination.label,
+                text = destinationLabel,
                 color = animatedTint,
                 style = if (selected) boldLabelStyle else normalLabelStyle,
                 maxLines = 1,
@@ -1598,7 +1603,7 @@ private fun AmFloatingTabItem(
             // Smooth Normal <-> SemiBold crossfade driven continuously by live indicator position
             Box(contentAlignment = Alignment.Center) {
                 BasicText(
-                    text = destination.label,
+                    text = destinationLabel,
                     color = unselectedTint,
                     style = normalLabelStyle,
                     maxLines = 1,
@@ -1611,7 +1616,7 @@ private fun AmFloatingTabItem(
                     },
                 )
                 BasicText(
-                    text = destination.label,
+                    text = destinationLabel,
                     color = selectedBrandTint,
                     style = boldLabelStyle,
                     maxLines = 1,
@@ -1663,7 +1668,7 @@ internal fun AmLiquidGlassSearchCapsule(
     glassTier: LiquidGlassTier,
     backdrop: LiquidBackdrop?,
     backdropDarkness: Float? = null,
-    placeholderText: String = "艺人、歌曲、专辑或流派",
+    placeholderText: String = stringResource(R.string.am_search_placeholder),
     canSampleBackdrop: (() -> Boolean)? = null,
     modifier: Modifier = Modifier,
     backdropDarknessProvider: (() -> Float)? = null,
@@ -1729,6 +1734,8 @@ internal fun AmLiquidGlassSearchCapsule(
         val inks = readForeground()
         lerpColor(inks.primaryInk, inks.secondaryInk, safeExpand)
     }
+    val searchTabLabel = stringResource(AmTabDestination.SEARCH.labelRes)
+    val clearSearchDescription = stringResource(R.string.am_search_clear_query)
 
     val useLiquidTapGesture = !isSearchMode || !isSearchActive
     val gestureModifier = if (useLiquidTapGesture) {
@@ -1737,7 +1744,7 @@ internal fun AmLiquidGlassSearchCapsule(
             enabled = true,
             allowVerticalScrollYield = false,
             role = if (isSearchMode) Role.Button else Role.Tab,
-            contentDescription = AmTabDestination.SEARCH.label,
+            contentDescription = searchTabLabel,
             onClick = {
                 haptics.tick()
                 if (!isSearchMode) {
@@ -1766,7 +1773,7 @@ internal fun AmLiquidGlassSearchCapsule(
             .semantics {
                 if (!isSearchMode) {
                     this.selected = false
-                    this.contentDescription = AmTabDestination.SEARCH.label
+                    this.contentDescription = searchTabLabel
                     this.role = Role.Tab
                 }
             }
@@ -1985,7 +1992,7 @@ internal fun AmLiquidGlassSearchCapsule(
                                         .testTag("m1_search_clear")
                                         .semantics {
                                             role = Role.Button
-                                            contentDescription = "清空关键词"
+                                            contentDescription = clearSearchDescription
                                         }
                                         .clickable(
                                             interactionSource = remember { MutableInteractionSource() },
@@ -2087,7 +2094,7 @@ internal fun AmCircularGlassCloseButton(
 
     LiquidGlassCircleButton(
         onClick = onClick,
-        contentDescription = "退出搜索",
+        contentDescription = stringResource(R.string.am_search_exit),
         style = LiquidGlassStyle.CLEAR,
         tintColor = resolveCircleTint(backdropDarkness),
         tintColorProvider = backdropDarknessProvider?.let { { resolveCircleTint(it()) } },

@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.pluginruntime.di
 
+import android.app.LocaleManager
 import android.content.Context
+import android.os.Build
 import com.amplayer.navidrome.core.pluginruntime.adapter.LxEnhancerAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
@@ -32,6 +34,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import dagger.hilt.components.SingletonComponent
 import dagger.multibindings.Multibinds
 import java.io.File
+import java.util.Locale
 import javax.inject.Singleton
 
 @Module
@@ -105,16 +108,19 @@ internal object PluginRuntimeModule {
         jsEngine = jsEngine,
         encryptedStorage = encryptedStorage,
         hostVersionProvider = { resolveHostVersionName(context) },
+        languageProvider = { resolveHostLanguageTag(context) },
     )
 
     @Provides
     @Singleton
     fun provideLxEnhancerAdapter(
+        @ApplicationContext context: Context,
         jsEngine: PluginJsEngine,
         encryptedStorage: PluginEncryptedStorage,
     ): LxEnhancerAdapter = LxEnhancerAdapter(
         jsEngine = jsEngine,
         encryptedStorage = encryptedStorage,
+        languageProvider = { resolveHostLanguageTag(context) },
     )
 
     @Provides
@@ -162,6 +168,18 @@ internal object PluginRuntimeModule {
         encryptedStorage = encryptedStorage,
         initialUninstallCleanupListeners = uninstallCleanupListeners,
     )
+
+    private fun resolveHostLanguageTag(context: Context): String {
+        val locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            runCatching {
+                val appLocales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
+                if (appLocales != null && !appLocales.isEmpty) appLocales[0] else null
+            }.getOrNull()
+        } else {
+            null
+        } ?: Locale.getDefault()
+        return if (locale.language.equals("zh", ignoreCase = true)) "zh-CN" else "en"
+    }
 
     @Suppress("DEPRECATION")
     private fun resolveHostVersionName(context: Context): String = runCatching {

@@ -191,7 +191,7 @@ internal class FlymeTickerNotificationSink(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 "amplayer_status_bar_lyrics",
-                "状态栏歌词",
+                context.getString(com.amplayer.navidrome.core.playback.R.string.playback_channel_status_bar_lyrics),
                 NotificationManager.IMPORTANCE_MIN,
             ).apply {
                 setShowBadge(false)

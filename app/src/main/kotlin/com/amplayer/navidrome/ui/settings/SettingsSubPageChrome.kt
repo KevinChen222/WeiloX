@@ -66,7 +66,7 @@ internal fun BoxScope.SettingsSubPageFloatingHeader(
     backTestTag: String,
     topBarBackdrop: LiquidBackdrop?,
     modifier: Modifier = Modifier,
-    backContentDescription: String = "返回",
+    backContentDescription: String = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_back),
     backEnabled: Boolean = true,
     baseColor: Color = AmTheme.colors.bgGroupedPrimary,
     enableProgressiveBlur: Boolean = true,

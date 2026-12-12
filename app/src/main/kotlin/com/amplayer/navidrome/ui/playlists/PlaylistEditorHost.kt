@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui.playlists
 
+import android.content.Context
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
@@ -9,9 +11,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewModelScope
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.isDevicePlaylist
@@ -24,6 +28,7 @@ import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Optional
 import javax.inject.Inject
 import kotlinx.collections.immutable.persistentListOf
@@ -36,17 +41,22 @@ import kotlinx.coroutines.launch
 
 internal val LocalPlaylistActions = staticCompositionLocalOf<PlaylistActions> { error("Playlist editor is missing") }
 
-internal val Playlist.storageLabel: String
+@get:StringRes
+internal val Playlist.storageLabelRes: Int
     get() = when {
-        isDevicePlaylist -> "仅本设备"
-        serverId.isLocalFolderId -> "M3U · 只读"
-        serverId.isPluginId -> "插件歌单"
-        isPublic -> "服务端公开"
-        else -> "服务端"
+        isDevicePlaylist -> R.string.playlist_scope_device_only
+        serverId.isLocalFolderId -> R.string.playlist_scope_m3u_readonly
+        serverId.isPluginId -> R.string.playlist_scope_plugin
+        isPublic -> R.string.playlist_scope_server_public
+        else -> R.string.playlist_scope_server
     }
+
+internal val Playlist.storageLabel: String
+    @Composable get() = stringResource(storageLabelRes)
 
 @HiltViewModel
 class PlaylistEditorViewModel @Inject constructor(
+    @ApplicationContext context: Context,
     private val library: LibraryRepository,
     private val dailyRecommendationStore: DailyRecommendationStore,
     optionalSourceRegistry: Optional<SourceRegistry>,
@@ -63,6 +73,7 @@ class PlaylistEditorViewModel @Inject constructor(
                 ?.firstOrNull { it.serverId == serverId }
                 ?.authState?.loggedIn == true
         },
+        appContext = context,
     )
     internal fun writablePlaylists(id: ServerId) = library.observeWritablePlaylists(id)
     internal fun writablePlaylistIds(id: ServerId): Flow<Set<String>> =
@@ -117,19 +128,11 @@ internal fun PlaylistEditorHost(
     }
     val toastController = LocalWeiloToastController.current
     LaunchedEffect(editor, toastController) {
-        editor.messages.collect { message ->
-            when {
-                message.startsWith("已创建") ||
-                    message.startsWith("已添加") ||
-                    message.startsWith("已从") ||
-                    message.startsWith("服务器已保存") -> toastController.showSuccess(message)
-                message.startsWith("无法") ||
-                    message.startsWith("没有") ||
-                    message.startsWith("请选择") ||
-                    message.startsWith("请切换") ||
-                    message.startsWith("登录已过期") ||
-                    message.contains("不匹配") -> toastController.showError(message)
-                else -> toastController.showInfo(message)
+        editor.notices.collect { notice ->
+            when (notice.tone) {
+                PlaylistNoticeTone.SUCCESS -> toastController.showSuccess(notice.message)
+                PlaylistNoticeTone.ERROR -> toastController.showError(notice.message)
+                PlaylistNoticeTone.INFO -> toastController.showInfo(notice.message)
             }
         }
     }

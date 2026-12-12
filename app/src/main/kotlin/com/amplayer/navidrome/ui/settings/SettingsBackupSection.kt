@@ -104,14 +104,15 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
     if (pendingDowngrade != null) {
         lastDowngrade = pendingDowngrade
     }
+    val context = androidx.compose.ui.platform.LocalContext.current
     val downgradeExportV5Label = stringResource(R.string.settings_backup_downgrade_export_v5)
     val downgradeExportV2Label = stringResource(R.string.settings_backup_downgrade_export_v2)
     lastDowngrade?.let { downgrade ->
         WeiloMochiDialog(
             visible = pendingDowngrade != null,
             onDismissRequest = model::dismiss,
-            title = "无法无损降级为 v2 备份",
-            message = formatV2DowngradeWarningMessage(downgrade.issues),
+            title = stringResource(R.string.settings_backup_v2_downgrade_title),
+            message = formatV2DowngradeWarningMessage(downgrade.issues, context),
             actions = listOf(
                 weiloDialogAction(
                     label = downgradeExportV5Label,
@@ -146,7 +147,7 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     WeiloMochiListButton(
-                        text = "导入备份",
+                        text = stringResource(R.string.settings_backup_import_title),
                         onClick = launchImport,
                         modifier = Modifier.testTag("onboarding_backup_import"),
                     )
@@ -166,10 +167,10 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                     ),
                 )
             }
-            WeiloMochiListSection(header = "备份与恢复") {
+            WeiloMochiListSection(header = stringResource(R.string.settings_backup_section_header)) {
                 WeiloMochiListRow(
                     title = stringResource(R.string.backup_export_sheet_title),
-                    subtitle = "按分类自选导出（v5）",
+                    subtitle = stringResource(R.string.settings_backup_export_subtitle),
                     chevron = true,
                     enabled = state.canChooseFile,
                     modifier = Modifier.testTag("settings_backup_export"),
@@ -177,15 +178,19 @@ internal fun rememberSettingsBackupSection(onboarding: Boolean = false): @Compos
                 )
                 WeiloMochiListRow(
                     title = stringResource(R.string.settings_backup_menu_import),
-                    subtitle = "可勾选要恢复的分类，兼容 v1–v5",
+                    subtitle = stringResource(R.string.settings_backup_import_subtitle),
                     chevron = true,
                     enabled = state.canChooseFile,
                     modifier = Modifier.testTag("settings_backup_import"),
                     onClick = launchImport,
                 )
                 SettingsLiquidActionMenuRow(
-                    title = "更多备份选项",
-                    currentValue = if (state is BackupState.Working) "处理中…" else "兼容导出",
+                    title = stringResource(R.string.settings_backup_more_options_title),
+                    currentValue = if (state is BackupState.Working) {
+                        stringResource(R.string.settings_backup_working)
+                    } else {
+                        stringResource(R.string.settings_backup_compat_export)
+                    },
                     trailingIcon = moreIcon,
                     actions = legacyMenuActions,
                     onAction = { action ->

@@ -22,18 +22,24 @@ object AmAppShortcuts {
     fun publishDynamicShortcuts(
         context: Context,
         lastTrackTitle: String? = null,
+        stringContext: Context = context,
     ) {
         runCatching {
-            val resumeLabel = if (!lastTrackTitle.isNullOrBlank()) {
-                "继续：$lastTrackTitle".take(24)
+            val resumeShortLabel = if (!lastTrackTitle.isNullOrBlank()) {
+                stringContext.getString(R.string.shortcut_resume_with_title, lastTrackTitle).take(24)
             } else {
-                "继续上次播放"
+                stringContext.getString(R.string.shortcut_resume_short)
+            }
+            val resumeLongLabel = if (!lastTrackTitle.isNullOrBlank()) {
+                stringContext.getString(R.string.shortcut_resume_with_title, lastTrackTitle).take(48)
+            } else {
+                stringContext.getString(R.string.shortcut_resume_long)
             }
             val icon = IconCompat.createWithResource(context, android.R.drawable.ic_media_play)
             val shortcuts = listOf(
                 ShortcutInfoCompat.Builder(context, "dyn_resume")
-                    .setShortLabel(resumeLabel)
-                    .setLongLabel(resumeLabel)
+                    .setShortLabel(resumeShortLabel)
+                    .setLongLabel(resumeLongLabel)
                     .setIcon(icon)
                     .setIntent(
                         Intent(context, MainActivity::class.java).apply {
@@ -42,8 +48,8 @@ object AmAppShortcuts {
                     )
                     .build(),
                 ShortcutInfoCompat.Builder(context, "dyn_shuffle_favorites")
-                    .setShortLabel(context.getString(R.string.shortcut_shuffle_fav_short))
-                    .setLongLabel(context.getString(R.string.shortcut_shuffle_fav_long))
+                    .setShortLabel(stringContext.getString(R.string.shortcut_shuffle_fav_short))
+                    .setLongLabel(stringContext.getString(R.string.shortcut_shuffle_fav_long))
                     .setIcon(icon)
                     .setIntent(
                         Intent(context, MainActivity::class.java).apply {
@@ -52,8 +58,8 @@ object AmAppShortcuts {
                     )
                     .build(),
                 ShortcutInfoCompat.Builder(context, "dyn_search")
-                    .setShortLabel("搜索曲库")
-                    .setLongLabel("打开曲库搜索")
+                    .setShortLabel(stringContext.getString(R.string.shortcut_search_short))
+                    .setLongLabel(stringContext.getString(R.string.shortcut_search_long))
                     .setIcon(icon)
                     .setIntent(
                         Intent(context, MainActivity::class.java).apply {

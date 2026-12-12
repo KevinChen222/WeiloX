@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="am_tab_listen_now">主页</string>
+    <string name="am_tab_library">资料库</string>
+    <string name="am_tab_search">搜索</string>
+    <string name="am_search_placeholder">艺人、歌曲、专辑或流派</string>
+    <string name="am_search_clear_query">清空关键词</string>
+    <string name="am_search_exit">退出搜索</string>
+    <string name="am_nav_back">返回</string>
+    <string name="mochi_banner_dismiss">关闭提示</string>
+</resources>

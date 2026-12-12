@@ -96,13 +96,13 @@ fun LyricsBottomControls(
                         )
                         GlassControlPill(
                             active = showTranslation,
-                            contentDescription = "切换歌词翻译",
+                            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_translation),
                             backdrop = liquidBackdrop,
                             modifier = Modifier.testTag("lyrics_toggle_translation"),
                             onClick = onToggleTranslation,
                         ) {
                             Text(
-                                text = "译",
+                                text = androidx.compose.ui.res.stringResource(R.string.lyrics_translation_short),
                                 color = translationTint,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -119,13 +119,13 @@ fun LyricsBottomControls(
                         )
                         GlassControlPill(
                             active = showRomanization,
-                            contentDescription = "切换歌词音译",
+                            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_romanization),
                             backdrop = liquidBackdrop,
                             modifier = Modifier.testTag("lyrics_toggle_romanization"),
                             onClick = onToggleRomanization,
                         ) {
                             Text(
-                                text = "音",
+                                text = androidx.compose.ui.res.stringResource(R.string.lyrics_romanization_short),
                                 color = romanizationTint,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -151,7 +151,7 @@ fun LyricsBottomControls(
             // Right: Share lyrics poster card Liquid Glass pill
             GlassControlPill(
                 active = false,
-                contentDescription = "分享歌词卡片",
+                contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_action_share_card),
                 backdrop = liquidBackdrop,
                 contentPadding = PaddingValues(horizontal = 11.dp),
                 modifier = Modifier.testTag("lyrics_share_button"),
@@ -165,7 +165,7 @@ fun LyricsBottomControls(
                 )
                 Spacer(modifier = Modifier.width(4.dp))
                 Text(
-                    text = "分享",
+                    text = androidx.compose.ui.res.stringResource(R.string.lyrics_action_share_short),
                     color = Color.White.copy(alpha = 0.92f),
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -197,7 +197,7 @@ private fun TimingOffsetGlassControls(
     ) {
         OffsetStepGlassButton(
             icon = AmIcons.Minus,
-            contentDescription = "歌词提前0.1秒",
+            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_earlier),
             testTag = "lyrics_offset_minus",
             backdrop = backdrop,
             onClick = { onAdjustOffsetMs(-LyricsUiContract.OFFSET_STEP_MS) },
@@ -215,7 +215,7 @@ private fun TimingOffsetGlassControls(
             refractionHeight = onArtworkOptics.refractionHeight,
             refractionAmount = onArtworkOptics.refractionAmount,
             allowVerticalScrollYield = false,
-            contentDescription = "歌词时间偏移 $formattedOffset",
+            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_value_cd, formattedOffset),
             contentPadding = PaddingValues(horizontal = 10.dp),
             minHeight = LyricsControlHeight,
             modifier = Modifier
@@ -232,7 +232,7 @@ private fun TimingOffsetGlassControls(
 
         OffsetStepGlassButton(
             icon = AmIcons.Plus,
-            contentDescription = "歌词延后0.1秒",
+            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_later),
             testTag = "lyrics_offset_plus",
             backdrop = backdrop,
             onClick = { onAdjustOffsetMs(LyricsUiContract.OFFSET_STEP_MS) },

@@ -235,7 +235,7 @@ fun LyricsControlsSheet(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "歌词控件",
+                            text = androidx.compose.ui.res.stringResource(R.string.lyrics_controls_title),
                             color = Color.White,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -243,7 +243,7 @@ fun LyricsControlsSheet(
                         )
                         WeiloMochiIconButton(
                             onClick = onDismiss,
-                            contentDescription = "关闭歌词控件",
+                            contentDescription = androidx.compose.ui.res.stringResource(R.string.lyrics_controls_close),
                             size = 30.dp,
                             style = MochiButtonStyle.Tonal,
                             onDarkGlass = true,
@@ -258,7 +258,7 @@ fun LyricsControlsSheet(
                         }
                     }
 
-                    // Section 1: 时间偏移 (only when synced track is present)
+                    // Section 1: Timing offset (only when synced track is present)
                     if (isSynced) {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
@@ -269,10 +269,10 @@ fun LyricsControlsSheet(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                SheetSectionTitle(title = "时间偏移")
+                                SheetSectionTitle(title = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_section))
                                 MochiBlurVisibility(visible = uiState.userOffsetMs != 0L) {
                                     Text(
-                                        text = "点击数值归零",
+                                        text = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_reset_hint),
                                         color = Color.White.copy(alpha = 0.52f),
                                         fontSize = 11.sp,
                                         maxLines = 1,
@@ -288,14 +288,14 @@ fun LyricsControlsSheet(
                         SheetDivider()
                     }
 
-                    // Section 2: 歌词操作 (分享歌词 / 重新获取歌词)
+                    // Section 2: Lyrics actions
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        SheetSectionTitle(title = "歌词操作")
+                        SheetSectionTitle(title = androidx.compose.ui.res.stringResource(R.string.lyrics_actions_section))
                         SheetActionButton(
-                            label = "分享歌词",
+                            label = androidx.compose.ui.res.stringResource(R.string.lyrics_action_share),
                             icon = AmIcons.ShareLyrics,
                             enabled = hasTrack,
                             loading = false,
@@ -306,7 +306,9 @@ fun LyricsControlsSheet(
                             },
                         )
                         SheetActionButton(
-                            label = if (uiState.isLoading) "正在获取歌词…" else "重新获取歌词",
+                            label = androidx.compose.ui.res.stringResource(
+                                if (uiState.isLoading) R.string.lyrics_action_fetching else R.string.lyrics_action_refetch,
+                            ),
                             icon = WeiloMochiIcons.refresh(),
                             enabled = !uiState.isLoading,
                             loading = uiState.isLoading,
@@ -359,6 +361,9 @@ private fun SheetTimingOffsetRow(
     val canDecrement = clampedOffsetMs > LyricsUiContract.MIN_USER_OFFSET_MS
     val canIncrement = clampedOffsetMs < LyricsUiContract.MAX_USER_OFFSET_MS
     val formatted = formatOffsetSeconds(clampedOffsetMs)
+    val earlierCd = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_earlier)
+    val valueCd = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_value_cd, formatted)
+    val laterCd = androidx.compose.ui.res.stringResource(R.string.lyrics_offset_later)
     val valueTintSpec = rememberScaledMochiSpring<Color>(
         stiffness = AmMotion.Control.stiffness,
         dampingRatio = AmMotion.Control.dampingRatio,
@@ -415,7 +420,7 @@ private fun SheetTimingOffsetRow(
                 .weight(1f)
                 .height(36.dp)
                 .testTag("lyrics_offset_minus")
-                .semantics { contentDescription = "歌词提前0.1秒" },
+                .semantics { contentDescription = earlierCd },
         ) {
             val contentTint = LocalContentColor.current
             Image(
@@ -450,7 +455,7 @@ private fun SheetTimingOffsetRow(
                 .weight(1f)
                 .height(36.dp)
                 .testTag("lyrics_offset_value")
-                .semantics { contentDescription = "歌词时间偏移 $formatted" },
+                .semantics { contentDescription = valueCd },
         ) {
             MochiCounterText(
                 value = clampedOffsetMs,
@@ -479,7 +484,7 @@ private fun SheetTimingOffsetRow(
                 .weight(1f)
                 .height(36.dp)
                 .testTag("lyrics_offset_plus")
-                .semantics { contentDescription = "歌词延后0.1秒" },
+                .semantics { contentDescription = laterCd },
         ) {
             val contentTint = LocalContentColor.current
             Image(

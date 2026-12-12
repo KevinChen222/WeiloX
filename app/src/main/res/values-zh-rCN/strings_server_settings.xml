@@ -171,4 +171,6 @@
     <string name="quick_route_picker_subtitle">同服换线不会中断当前播放，也不会清空播放队列。</string>
     <string name="quick_route_picker_lock_hint">仅用</string>
     <string name="quick_route_picker_prefer_hint">优先</string>
+    <string name="server_management_source_local">本机音乐库</string>
+    <string name="server_management_source_plugin">音源插件</string>
 </resources>

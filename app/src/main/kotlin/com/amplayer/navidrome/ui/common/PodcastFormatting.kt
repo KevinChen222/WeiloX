@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui.common
 
+import android.content.Context
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.model.Podcast
@@ -34,69 +36,126 @@ internal fun SubsonicCoverRequest.Companion.fromPodcast(
 internal fun Podcast.resolvedServerId(fallbackServerId: ServerId?): ServerId? =
     serverId ?: fallbackServerId
 
-internal fun formatPodcastSubtitle(podcast: Podcast): String {
+internal fun formatPodcastSubtitle(
+    podcast: Podcast,
+    context: Context? = null,
+): String {
     val parts = buildList {
         podcast.host.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
         podcast.category.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
         if (podcast.episodeCount > 0) {
-            add("${podcast.episodeCount} 期节目")
+            add(
+                context?.getString(R.string.bm_podcast_episodes_full, podcast.episodeCount)
+                    ?: "${podcast.episodeCount} Episodes",
+            )
         }
     }
-    return parts.joinToString(" · ").ifEmpty { "播客" }
+    return parts.joinToString(" · ").ifEmpty {
+        context?.getString(R.string.bm_podcast_fallback) ?: "Podcast"
+    }
 }
 
-internal fun formatPodcastCompactMeta(podcast: Podcast): String {
+internal fun formatPodcastCompactMeta(
+    podcast: Podcast,
+    context: Context? = null,
+): String {
     val parts = buildList {
         podcast.host.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
         if (podcast.episodeCount > 0) {
-            add("${podcast.episodeCount} 期")
+            add(
+                context?.getString(R.string.bm_podcast_episodes_short, podcast.episodeCount)
+                    ?: "${podcast.episodeCount} ep",
+            )
         } else {
             podcast.category.trim().takeIf { it.isNotEmpty() }?.let { add(it) }
         }
     }
-    return parts.joinToString(" · ").ifEmpty { "播客" }
+    return parts.joinToString(" · ").ifEmpty {
+        context?.getString(R.string.bm_podcast_fallback) ?: "Podcast"
+    }
 }
 
-internal fun formatPodcastSubscriberCount(count: Long): String = when {
-    count <= 0L -> ""
-    count >= 100_000_000L -> String.format(Locale.US, "%.1f 亿订阅", count / 100_000_000.0)
-    count >= 10_000L -> String.format(Locale.US, "%.1f 万订阅", count / 10_000.0)
-    else -> "$count 人订阅"
+internal fun formatPodcastSubscriberCount(
+    count: Long,
+    context: Context? = null,
+): String {
+    if (count <= 0L) return ""
+    val locale = context?.resources?.configuration?.locales?.get(0) ?: Locale.getDefault()
+    val isZh = locale.language.equals("zh", ignoreCase = true)
+    return if (context != null) {
+        if (isZh) {
+            when {
+                count >= 100_000_000L -> context.getString(R.string.bm_podcast_subscribers_m, count / 100_000_000.0)
+                count >= 10_000L -> context.getString(R.string.bm_podcast_subscribers_k, count / 10_000.0)
+                else -> context.getString(R.string.bm_podcast_subscribers_exact, count)
+            }
+        } else {
+            when {
+                count >= 1_000_000L -> context.getString(R.string.bm_podcast_subscribers_m, count / 1_000_000.0)
+                count >= 1_000L -> context.getString(R.string.bm_podcast_subscribers_k, count / 1_000.0)
+                else -> context.getString(R.string.bm_podcast_subscribers_exact, count)
+            }
+        }
+    } else {
+        when {
+            count >= 1_000_000L -> String.format(Locale.US, "%.1fM subscribers", count / 1_000_000.0)
+            count >= 1_000L -> String.format(Locale.US, "%.1fK subscribers", count / 1_000.0)
+            else -> "$count subscribers"
+        }
+    }
 }
 
-internal fun formatPodcastDuration(durationMs: Long): String {
+internal fun formatPodcastDuration(
+    durationMs: Long,
+    context: Context? = null,
+): String {
     if (durationMs <= 0L) return ""
     val totalSeconds = (durationMs / 1_000L).coerceAtLeast(1L)
     val hours = totalSeconds / 3600L
     val minutes = (totalSeconds % 3600L) / 60L
     val seconds = totalSeconds % 60L
-    return when {
-        hours > 0L && minutes > 0L -> "${hours}小时${minutes}分钟"
-        hours > 0L -> "${hours}小时"
-        minutes > 0L -> "${minutes}分钟"
-        else -> "${seconds}秒"
+    return if (context != null) {
+        when {
+            hours > 0L && minutes > 0L -> context.getString(R.string.bm_podcast_duration_hm, hours, minutes)
+            hours > 0L -> context.getString(R.string.bm_podcast_duration_h, hours)
+            minutes > 0L -> context.getString(R.string.bm_podcast_duration_m, minutes)
+            else -> context.getString(R.string.bm_podcast_duration_s, seconds)
+        }
+    } else {
+        when {
+            hours > 0L && minutes > 0L -> "${hours}h ${minutes}m"
+            hours > 0L -> "${hours}h"
+            minutes > 0L -> "$minutes min"
+            else -> "${seconds}s"
+        }
     }
 }
 
 internal fun formatEpisodePublishDate(
     epochMs: Long?,
     nowEpochMs: Long = System.currentTimeMillis(),
+    context: Context? = null,
 ): String {
     if (epochMs == null || epochMs <= 0L) return ""
     val targetCal = Calendar.getInstance().apply { timeInMillis = epochMs }
     val nowCal = Calendar.getInstance().apply { timeInMillis = nowEpochMs }
-    val pattern = if (targetCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)) {
-        "M月d日"
+    val sameYear = targetCal.get(Calendar.YEAR) == nowCal.get(Calendar.YEAR)
+    val pattern = if (context != null) {
+        context.getString(
+            if (sameYear) R.string.bm_podcast_date_same_year else R.string.bm_podcast_date_other_year,
+        )
     } else {
-        "yyyy年M月d日"
+        if (sameYear) "MMM d" else "MMM d, yyyy"
     }
-    return SimpleDateFormat(pattern, Locale.CHINA).format(Date(epochMs))
+    val locale = context?.resources?.configuration?.locales?.get(0) ?: Locale.US
+    return SimpleDateFormat(pattern, locale).format(Date(epochMs))
 }
 
 internal fun formatEpisodeMetaLine(
     episode: Song,
     includePodcastTitle: Boolean = false,
     nowEpochMs: Long = System.currentTimeMillis(),
+    context: Context? = null,
 ): String {
     val meta = episode.podcastEpisodeMeta
     val parts = buildList {
@@ -106,14 +165,18 @@ internal fun formatEpisodeMetaLine(
                 ?: episode.displayArtist.takeIf { it.isNotBlank() }
             showTitle?.let { add(it) }
         }
-        formatEpisodePublishDate(meta?.publishedAtEpochMs, nowEpochMs)
+        formatEpisodePublishDate(meta?.publishedAtEpochMs, nowEpochMs, context = context)
             .takeIf { it.isNotEmpty() }
             ?.let { add(it) }
-        formatPodcastDuration(episode.durationMs)
+        formatPodcastDuration(episode.durationMs, context = context)
             .takeIf { it.isNotEmpty() }
             ?.let { add(it) }
     }
-    return parts.joinToString(" · ").ifEmpty { episode.displayArtist.ifBlank { "播客单集" } }
+    return parts.joinToString(" · ").ifEmpty {
+        episode.displayArtist.ifBlank {
+            context?.getString(R.string.bm_podcast_episode_fallback) ?: "Podcast Episode"
+        }
+    }
 }
 
 /**
@@ -191,15 +254,20 @@ internal fun computeEpisodeResumeFraction(
 internal fun formatEpisodeRemainingLabel(
     episode: Song,
     progress: EpisodeResumeProgress?,
+    context: Context? = null,
 ): String? {
     if (progress == null) return null
-    if (progress.completed) return "已播完"
+    if (progress.completed) return context?.getString(R.string.bm_podcast_completed) ?: "Played"
     if (progress.positionMs <= PODCAST_RESUME_MIN_SAVE_MS) return null
     val durationMs = maxOf(episode.durationMs, progress.durationMs)
     if (durationMs <= 0L) return null
     val remainingMs = (durationMs - progress.positionMs).coerceAtLeast(0L)
-    val formatted = formatPodcastDuration(remainingMs)
-    return if (formatted.isNotEmpty()) "剩余 $formatted" else null
+    val formatted = formatPodcastDuration(remainingMs, context = context)
+    return if (formatted.isNotEmpty()) {
+        context?.getString(R.string.bm_podcast_remaining, formatted) ?: "$formatted left"
+    } else {
+        null
+    }
 }
 
 internal fun buildEpisodeResumeProgress(

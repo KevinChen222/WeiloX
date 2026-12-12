@@ -291,6 +291,7 @@ internal fun resolveSignalPathOverallStatus(
     changes: PlaybackPcmChanges,
     device: PlaybackOutputDevice?,
     telemetry: PlaybackAudioTelemetry?,
+    previewLabel: String = "Preview",
 ): SignalPathOverallStatus {
     val dsp = playbackState.dspSettings
     val hasActiveDsp = !playbackState.directBypass && (
@@ -313,8 +314,7 @@ internal fun resolveSignalPathOverallStatus(
             mediaInfo.isLosslessBadge ||
             mediaInfo.sourceRows.any { (label, value) ->
                 label == R.string.signal_source_quality && value.resource == R.string.signal_hi_res
-            } || mediaInfo.badgeLabel.contains("无损") ||
-            mediaInfo.badgeLabel.contains("Lossless", ignoreCase = true) ||
+            } || mediaInfo.badgeLabel.contains("Lossless", ignoreCase = true) ||
             mediaInfo.badgeLabel.contains("FLAC", ignoreCase = true) ||
             mediaInfo.badgeLabel.contains("ALAC", ignoreCase = true) ||
             mediaInfo.badgeLabel.contains("DSD", ignoreCase = true) ||
@@ -328,6 +328,7 @@ internal fun resolveSignalPathOverallStatus(
     val sourceStatus: SignalPathText? = resolveSignalPathSourceStatus(
         mediaInfo = mediaInfo,
         isPreview = isPreview,
+        previewLabel = previewLabel,
     )
 
     val decoderTone = when {
@@ -444,17 +445,16 @@ private fun PlaybackPcmEncoding.isFloatEncoding(): Boolean = when (this) {
 internal fun resolveSignalPathSourceStatus(
     mediaInfo: PlayerMediaInfo,
     isPreview: Boolean,
-    languageTag: String = java.util.Locale.getDefault().language,
+    previewLabel: String = "Preview",
 ): SignalPathText? {
     if (isPreview) {
-        val previewTag = if (languageTag.startsWith("zh", ignoreCase = true)) "试听" else "Preview"
         val base = mediaInfo.badgeLabel.trim()
         val literal = if (base.isEmpty() || base.equals(DEFAULT_QUALITY_BADGE_LABEL, ignoreCase = true)) {
-            previewTag
-        } else if (base.contains("试听") || base.contains("Preview", ignoreCase = true)) {
+            previewLabel
+        } else if (base.contains(previewLabel, ignoreCase = true) || base.contains("Preview", ignoreCase = true)) {
             base
         } else {
-            "$previewTag · $base"
+            "$previewLabel · $base"
         }
         return SignalPathText(literal = literal)
     }

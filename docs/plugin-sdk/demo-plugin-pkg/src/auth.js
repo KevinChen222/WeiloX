@@ -62,12 +62,12 @@ async function pollQr(key) {
   const step = Number(store.get("qrPollStep") || 0) + 1;
   store.set("qrPollStep", step);
   if (step === 1) {
-    return { status: "WAITING", message: "Waiting for synthetic scan (" + key + ")" };
+    return { status: "WAITING", message: tr("auth.qr.waiting", { key: key }) };
   }
   if (step === 2) {
     return {
       status: "SCANNED",
-      message: "Scanned — confirming...",
+      message: tr("auth.qr.scanned"),
       account: {
         nickname: "Demo Listener",
         avatarUrl: IMG_BASE + "/avatars/demo.jpg?w=240&h=240"
@@ -77,7 +77,7 @@ async function pollQr(key) {
   store.set("demoSignedIn", true);
   return {
     status: "AUTHORIZED",
-    message: "Signed in",
+    message: tr("auth.qr.authorized"),
     account: {
       id: "u_demo_1",
       nickname: "Demo Listener",
@@ -93,7 +93,7 @@ async function getAuthStatus() {
   const vars = safeEnv().getUserVariables();
   const signedIn = Boolean(safeEnv().storage.get("demoSignedIn")) || Boolean(vars.apiToken);
   if (!signedIn) {
-    return { loggedIn: false, message: "Guest mode" };
+    return { loggedIn: false, message: tr("auth.guest") };
   }
   return {
     loggedIn: true,

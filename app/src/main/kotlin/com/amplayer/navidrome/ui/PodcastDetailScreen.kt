@@ -41,6 +41,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -303,19 +304,25 @@ fun PodcastDetailScreen(
                                     color = colors.labelPrimary,
                                 )
 
+                                val podcastContext = LocalContext.current
                                 val metaSummary = remember(
                                     podcast.host,
                                     podcast.category,
                                     podcast.episodeCount,
                                     podcast.subscriberCount,
                                     episodes.size,
+                                    podcastContext,
                                 ) {
                                     buildList {
                                         podcast.host.trim().takeIf { it.isNotEmpty() }?.let(::add)
                                         podcast.category.trim().takeIf { it.isNotEmpty() }?.let(::add)
                                         val count = maxOf(podcast.episodeCount, episodes.size)
-                                        if (count > 0) add("${count} 期")
-                                        formatPodcastSubscriberCount(podcast.subscriberCount)?.let(::add)
+                                        if (count > 0) {
+                                            add(podcastContext.getString(R.string.bm_podcast_episodes_short, count))
+                                        }
+                                        formatPodcastSubscriberCount(podcast.subscriberCount, context = podcastContext)
+                                            .takeIf { it.isNotEmpty() }
+                                            ?.let(::add)
                                     }.joinToString(" · ")
                                 }
                                 if (metaSummary.isNotEmpty()) {
@@ -353,7 +360,9 @@ fun PodcastDetailScreen(
                                         if (descriptionHasOverflow || descriptionExpanded) {
                                             val toggleInteraction = remember { MutableInteractionSource() }
                                             Text(
-                                                text = if (descriptionExpanded) "收起" else "展开",
+                                                text = stringResource(
+                                                    if (descriptionExpanded) R.string.bm_collapse else R.string.bm_expand,
+                                                ),
                                                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                                 color = colors.brandText,
                                                 modifier = Modifier
@@ -621,8 +630,8 @@ fun PodcastDetailScreen(
                     } else if (episodes.isEmpty()) {
                         item(key = "podcast_empty") {
                             MochiEmptyState(
-                                title = "暂无单集",
-                                message = "该播客目前没有可播放的单集内容。",
+                                title = stringResource(R.string.bm_podcast_no_episodes_title),
+                                message = stringResource(R.string.bm_podcast_no_episodes_message),
                                 icon = {
                                     WeiloMochiIcon(
                                         spec = PluginAndPodcastIcons.Podcast,
@@ -639,10 +648,11 @@ fun PodcastDetailScreen(
                             key = { idx, ep -> "podcast_ep_${idx}_${ep.id}" },
                             contentType = { _, _ -> "podcast_episode_row" },
                         ) { index, episode ->
+                            val rowContext = LocalContext.current
                             val isCurrent = episode.id == currentPlayingSongId
                             val resume = findEpisodeResumeProgress(episode, episodeResumeMap)
                             val resumeFraction = computeEpisodeResumeFraction(episode, resume)
-                            val remainingLabel = formatEpisodeRemainingLabel(episode, resume)
+                            val remainingLabel = formatEpisodeRemainingLabel(episode, resume, context = rowContext)
                             val epMeta = episode.podcastEpisodeMeta
                             val episodeCoverRequest = SubsonicCoverRequest.from(episode, CoverArtTier.THUMBNAIL_240)
                                 ?: podcast?.let { SubsonicCoverRequest.fromPodcast(it, CoverArtTier.THUMBNAIL_240) }
@@ -733,15 +743,17 @@ fun PodcastDetailScreen(
                                                 overflow = TextOverflow.Ellipsis,
                                             )
 
+                                            val completedLabel = stringResource(R.string.bm_podcast_completed)
                                             val metaParts = buildList {
                                                 epMeta?.episodeNumber?.takeIf { it > 0 }?.let { add("#$it") }
                                                 val baseMeta = formatEpisodeMetaLine(
                                                     episode = episode,
                                                     includePodcastTitle = false,
+                                                    context = rowContext,
                                                 )
                                                 if (baseMeta.isNotEmpty()) add(baseMeta)
                                                 if (resume?.completed == true) {
-                                                    add("已播完")
+                                                    add(completedLabel)
                                                 }
                                             }.joinToString(" · ")
                                             if (metaParts.isNotEmpty()) {
@@ -892,6 +904,7 @@ fun PodcastDetailScreen(
                 }
             }
 
+            val moreOptionsDesc = stringResource(R.string.bm_more_options)
             AmPinnedGlassTopBar(
                 title = podcast?.title ?: stringResource(R.string.podcast_title),
                 visible = collapseState.isPinned,
@@ -899,7 +912,7 @@ fun PodcastDetailScreen(
                 canSampleBackdrop = { topBarBackdropEnabled },
                 onGlassVisibleChanged = { isTopBarGlassVisible = it },
                 onBackClick = onBack,
-                backLabel = "返回",
+                backLabel = stringResource(R.string.bm_back),
                 actions = {
                     if (podcast != null) {
                         Box(
@@ -908,7 +921,7 @@ fun PodcastDetailScreen(
                                 .testTag("podcast_detail_more")
                                 .semantics {
                                     role = Role.Button
-                                    contentDescription = "更多选项"
+                                    contentDescription = moreOptionsDesc
                                 }
                                 .amContextMenuAnchorTrigger(
                                     onTap = null,

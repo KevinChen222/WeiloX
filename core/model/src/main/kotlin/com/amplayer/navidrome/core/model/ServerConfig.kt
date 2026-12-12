@@ -113,19 +113,19 @@ data class OpenSubsonicCapabilities(
  * Network environment applicability for an individual server endpoint.
  */
 enum class EndpointNetworkScope(val displayName: String) {
-    ANY("任意网络"),
-    WIFI_OR_LAN("Wi-Fi / 局域网"),
-    CELLULAR("移动网络"),
-    VPN("VPN / 组网"),
+    ANY("Any Network"),
+    WIFI_OR_LAN("Wi-Fi / LAN"),
+    CELLULAR("Cellular"),
+    VPN("VPN / Mesh"),
 }
 
 /**
  * Route selection policy for a remote server with one or more endpoints.
  */
 enum class EndpointRouteMode(val displayName: String) {
-    AUTO("自动优选"),
-    PREFER_PINNED("优先指定"),
-    LOCK_PINNED("仅用指定"),
+    AUTO("Auto Select"),
+    PREFER_PINNED("Prefer Pinned"),
+    LOCK_PINNED("Pinned Only"),
 }
 
 /**

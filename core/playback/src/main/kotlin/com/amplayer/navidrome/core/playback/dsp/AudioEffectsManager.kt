@@ -4,7 +4,9 @@ import android.content.Context
 import android.content.Intent
 import android.media.audiofx.AudioEffect
 import android.media.audiofx.Equalizer
+import androidx.annotation.StringRes
 import androidx.media3.common.C
+import com.amplayer.navidrome.core.playback.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -15,15 +17,19 @@ import kotlinx.coroutines.flow.update
  */
 enum class EqPreset(
     val displayName: String,
+    @param:StringRes val labelRes: Int,
     val bandLevelsMb: List<Int>,
 ) {
-    FLAT("原声", listOf(0, 0, 0, 0, 0)),
-    BASS_BOOST("低音增强", listOf(550, 350, 0, -50, 100)),
-    VOCAL_BOOSTER("人声清晰", listOf(-150, 100, 450, 350, 50)),
-    CLASSICAL("古典", listOf(350, 200, -100, 250, 400)),
-    ROCK("摇滚", listOf(450, 200, -150, 300, 450)),
-    ELECTRONIC("电子", listOf(500, 250, 0, 200, 450)),
-    CUSTOM("自定义", listOf(0, 0, 0, 0, 0)),
+    FLAT("Flat", R.string.playback_eq_preset_flat, listOf(0, 0, 0, 0, 0)),
+    BASS_BOOST("Bass Boost", R.string.playback_eq_preset_bass_boost, listOf(550, 350, 0, -50, 100)),
+    VOCAL_BOOSTER("Vocal Booster", R.string.playback_eq_preset_vocal_booster, listOf(-150, 100, 450, 350, 50)),
+    CLASSICAL("Classical", R.string.playback_eq_preset_classical, listOf(350, 200, -100, 250, 400)),
+    ROCK("Rock", R.string.playback_eq_preset_rock, listOf(450, 200, -150, 300, 450)),
+    ELECTRONIC("Electronic", R.string.playback_eq_preset_electronic, listOf(500, 250, 0, 200, 450)),
+    CUSTOM("Custom", R.string.playback_eq_preset_custom, listOf(0, 0, 0, 0, 0)),
+    ;
+
+    fun displayName(context: Context): String = context.getString(labelRes)
 }
 
 /**

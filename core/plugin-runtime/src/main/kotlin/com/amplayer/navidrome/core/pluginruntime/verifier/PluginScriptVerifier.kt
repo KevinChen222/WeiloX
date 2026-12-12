@@ -353,11 +353,11 @@ object PluginScriptVerifier {
         if (caps.supportsPlaylistReorder) add("playlistReorder")
         if (caps.supportsPlaylistDelete) add("playlistDelete")
         if (caps.supportsQualityCatalog) add("qualityCatalog")
-        if (caps.supportsPodcasts) add("播客")
-        if (caps.supportsUserSubscribedPodcasts) add("订阅播客")
-        if (caps.supportsRecommendPodcasts) add("推荐播客")
-        if (caps.supportsCustomLibrarySections) add("自定义资料库栏目")
-        if (caps.supportsCustomHomeSections) add("自定义主页栏目")
+        if (caps.supportsPodcasts) add("podcasts")
+        if (caps.supportsUserSubscribedPodcasts) add("userSubscribedPodcasts")
+        if (caps.supportsRecommendPodcasts) add("recommendPodcasts")
+        if (caps.supportsCustomLibrarySections) add("customLibrarySections")
+        if (caps.supportsCustomHomeSections) add("customHomeSections")
     }
 
     private class OfflineInspectHttpProxy : PluginHttpProxy {

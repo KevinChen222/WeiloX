@@ -299,6 +299,13 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
     suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int>
 
     /**
+     * Re-resolves localized metadata (name, description, userVariables, librarySections,
+     * customSearchTabs, auth hints) for all installed plugins from persisted package/script
+     * resources when the app language changes, without reinstalling or clearing credentials.
+     */
+    suspend fun refreshLocalizedMetadata() {}
+
+    /**
      * Evicts reconstructible main-process caches (in-memory JS script/package module strings and
      * inactive plugin SWR snapshot memory slots) while keeping disk files warm.
      */

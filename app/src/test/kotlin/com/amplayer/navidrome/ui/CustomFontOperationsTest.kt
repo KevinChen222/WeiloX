@@ -42,32 +42,38 @@ class CustomFontOperationsTest {
         } finally {
             allowSave.complete(Unit)
         }
-        assertEquals(CustomFontFeedback("已应用字体：New Font"), operations.awaitIdle().feedback)
+        assertEquals(CustomFontFeedback("Font applied: New Font"), operations.awaitIdle().feedback)
 
         operations.reset { resetStarted = true }
-        assertEquals(CustomFontFeedback("已恢复系统默认字体"), operations.awaitIdle().feedback)
+        assertEquals(CustomFontFeedback("System default font restored"), operations.awaitIdle().feedback)
         assertTrue(resetStarted)
     }
 
     @Test
     fun `rejected font keeps the validation message`() = runBlocking {
         val operations = CustomFontOperations(this)
-        operations.importFont { CustomFontImportResult.Failure("字体文件损坏") }
+        operations.importFont { CustomFontImportResult.Failure("Corrupt font file") }
 
-        assertEquals(CustomFontFeedback("字体文件损坏", isError = true), operations.awaitIdle().feedback)
+        assertEquals(CustomFontFeedback("Corrupt font file", isError = true), operations.awaitIdle().feedback)
     }
 
     @Test
     fun `failed preference writes show errors and permit a successful retry`() = runBlocking {
         val operations = CustomFontOperations(this)
         operations.importFont { throw IOException("write failed") }
-        assertEquals(CustomFontFeedback("无法应用字体，请重试", isError = true), operations.awaitIdle().feedback)
+        assertEquals(
+            CustomFontFeedback("Unable to apply font. Please try again.", isError = true),
+            operations.awaitIdle().feedback,
+        )
 
         operations.reset { throw IOException("write failed") }
-        assertEquals(CustomFontFeedback("无法恢复默认字体，请重试", isError = true), operations.awaitIdle().feedback)
+        assertEquals(
+            CustomFontFeedback("Unable to restore default font. Please try again.", isError = true),
+            operations.awaitIdle().feedback,
+        )
 
         operations.importFont { importedFont }
-        assertEquals(CustomFontFeedback("已应用字体：New Font"), operations.awaitIdle().feedback)
+        assertEquals(CustomFontFeedback("Font applied: New Font"), operations.awaitIdle().feedback)
     }
 
     @Test

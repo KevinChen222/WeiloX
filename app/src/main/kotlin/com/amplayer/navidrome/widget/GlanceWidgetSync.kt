@@ -34,6 +34,7 @@ class GlanceWidgetSync internal constructor(
     private val playbackController: PlaybackController,
     private val updateWidget: suspend (GlanceWidgetTrackSnapshot) -> Unit,
     private val scope: CoroutineScope,
+    private val updateWidgetWithContext: (suspend (GlanceWidgetTrackSnapshot, Context) -> Unit)? = null,
 ) {
     @Inject
     constructor(
@@ -50,6 +51,15 @@ class GlanceWidgetSync internal constructor(
             )
         },
         scope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
+        updateWidgetWithContext = { snapshot, localizedContext ->
+            AmGlanceWidget.updateAllFromPlayback(
+                context = context,
+                title = snapshot.title,
+                artist = snapshot.artist,
+                isPlaying = snapshot.isPlaying,
+                stringContext = localizedContext,
+            )
+        },
     )
 
     private val started = AtomicBoolean(false)
@@ -70,6 +80,24 @@ class GlanceWidgetSync internal constructor(
                 .collectLatest { snapshot ->
                     updateWidget(snapshot)
                 }
+        }
+    }
+
+    fun refreshForLocaleChange(localizedContext: Context) {
+        val state = playbackController.playbackState.value
+        val snapshot = GlanceWidgetTrackSnapshot(
+            songId = state.currentSong?.id,
+            title = state.currentSong?.title,
+            artist = state.currentSong?.displayArtist,
+            isPlaying = state.isPlaying,
+        )
+        scope.launch {
+            val updater = updateWidgetWithContext
+            if (updater != null) {
+                updater(snapshot, localizedContext)
+            } else {
+                updateWidget(snapshot)
+            }
         }
     }
 }

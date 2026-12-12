@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.local
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,7 +10,6 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -19,35 +19,46 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
-import ui.feice.mochi.basic.MochiButtonStyle
-import ui.feice.mochi.basic.MochiDialogActionRole
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.local.LocalScannerConfig
-import com.amplayer.navidrome.ui.settings.SettingsChoices
-import com.amplayer.navidrome.ui.settings.includingCurrent
 import com.amplayer.navidrome.ui.SettingsChip
 import com.amplayer.navidrome.ui.SettingsNavigationRow
 import com.amplayer.navidrome.ui.SettingsToggleRow
+import com.amplayer.navidrome.ui.settings.SettingsChoices
+import com.amplayer.navidrome.ui.settings.includingCurrent
+import ui.feice.mochi.basic.MochiButtonStyle
+import ui.feice.mochi.basic.MochiDialogActionRole
+import ui.feice.mochi.basic.Text
 
-private val TagEncodings = linkedMapOf(
-    "AUTO" to "自动识别",
-    "UTF-8" to "UTF-8",
-    "GB18030" to "GB18030",
-    "Shift_JIS" to "Shift-JIS",
-    "Big5" to "Big5",
-    "windows-1251" to "Windows-1251",
-    "windows-1252" to "Windows-1252",
+private val TagEncodingKeys = listOf(
+    "AUTO",
+    "UTF-8",
+    "GB18030",
+    "Shift_JIS",
+    "Big5",
+    "windows-1251",
+    "windows-1252",
 )
+
+private fun tagEncodingLabel(key: String, autoLabel: String): String = when (key) {
+    "AUTO" -> autoLabel
+    "Shift_JIS" -> "Shift-JIS"
+    "windows-1251" -> "Windows-1251"
+    "windows-1252" -> "Windows-1252"
+    else -> key
+}
 
 @Composable
 internal fun LocalScannerSettingsSection(
@@ -60,7 +71,7 @@ internal fun LocalScannerSettingsSection(
     var resetOpen by rememberSaveable { mutableStateOf(false) }
 
     WeiloMochiListSection(
-        header = "本地扫描规则",
+        header = stringResource(R.string.local_scanner_section_header),
         animateHeight = false,
         modifier = Modifier.testTag("local_scanner_settings"),
     ) {
@@ -71,7 +82,7 @@ internal fun LocalScannerSettingsSection(
                     .padding(horizontal = 16.dp, vertical = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ScannerCaption(state.readError ?: "正在读取扫描规则…")
+                ScannerCaption(state.readError ?: stringResource(R.string.local_scanner_loading))
                 if (state.readError != null) {
                     WeiloMochiButton(
                         onClick = stateHolder::loadConfig,
@@ -80,7 +91,11 @@ internal fun LocalScannerSettingsSection(
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                         yieldToScroll = true,
                     ) {
-                        Text("重试", style = AmTheme.typography.subhead, color = AmTheme.colors.brandText)
+                        Text(
+                            stringResource(R.string.local_scanner_retry),
+                            style = AmTheme.typography.subhead,
+                            color = AmTheme.colors.brandText,
+                        )
                     }
                 }
             }
@@ -94,7 +109,7 @@ internal fun LocalScannerSettingsSection(
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     ScannerCaption(
-                        if (state.isSaving) "保存中…" else state.saveError.orEmpty(),
+                        if (state.isSaving) stringResource(R.string.local_scanner_saving) else state.saveError.orEmpty(),
                     )
                     if (!state.isSaving && state.saveError != null) {
                         WeiloMochiButton(
@@ -104,7 +119,11 @@ internal fun LocalScannerSettingsSection(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             yieldToScroll = true,
                         ) {
-                            Text("继续使用已保存的规则", style = AmTheme.typography.subhead, color = AmTheme.colors.brandText)
+                            Text(
+                                stringResource(R.string.local_scanner_keep_saved),
+                                style = AmTheme.typography.subhead,
+                                color = AmTheme.colors.brandText,
+                            )
                         }
                     }
                 }
@@ -127,7 +146,11 @@ internal fun LocalScannerSettingsSection(
                     yieldToScroll = true,
                     modifier = Modifier.testTag("local_scanner_reset"),
                 ) {
-                    Text("恢复默认", style = AmTheme.typography.subhead, color = actionColor(!state.isSaving))
+                    Text(
+                        stringResource(R.string.local_scanner_reset_defaults),
+                        style = AmTheme.typography.subhead,
+                        color = actionColor(!state.isSaving),
+                    )
                 }
                 val rescanEnabled = canRescan && state.canRescan
                 WeiloMochiButton(
@@ -139,7 +162,11 @@ internal fun LocalScannerSettingsSection(
                     yieldToScroll = true,
                     modifier = Modifier.testTag("local_scanner_rescan"),
                 ) {
-                    Text("立即增量重扫", style = AmTheme.typography.subhead, color = actionColor(rescanEnabled))
+                    Text(
+                        stringResource(R.string.local_scanner_incremental_rescan),
+                        style = AmTheme.typography.subhead,
+                        color = actionColor(rescanEnabled),
+                    )
                 }
             }
         }
@@ -149,19 +176,23 @@ internal fun LocalScannerSettingsSection(
     WeiloMochiDialog(
         visible = resetOpen && config != null,
         onDismissRequest = dismissReset,
-        title = "恢复默认扫描规则？",
-        message = state.saveError ?: "自定义分隔符、不拆分名单、标签编码和扫描选项将恢复默认。",
+        title = stringResource(R.string.local_scanner_reset_dialog_title),
+        message = state.saveError ?: stringResource(R.string.local_scanner_reset_dialog_message),
         dismissOnOutsideTap = !state.isSaving,
         dismissOnBack = !state.isSaving,
         actions = listOf(
             weiloDialogAction(
-                label = "取消",
+                label = stringResource(R.string.local_scanner_cancel),
                 role = MochiDialogActionRole.Cancel,
                 enabled = !state.isSaving,
                 onClick = dismissReset,
             ),
             weiloDialogAction(
-                label = if (state.isSaving) "保存中…" else "恢复默认",
+                label = if (state.isSaving) {
+                    stringResource(R.string.local_scanner_saving)
+                } else {
+                    stringResource(R.string.local_scanner_reset_defaults)
+                },
                 role = MochiDialogActionRole.Destructive,
                 enabled = !state.isSaving,
                 dismissOnClick = false,
@@ -182,6 +213,7 @@ private fun ScannerRuleControls(
     var original by rememberSaveable { mutableStateOf<String?>(null) }
     var lastEditor by remember { mutableStateOf<Pair<LocalScannerRuleList, String?>?>(null) }
     var encodingPickerOpen by rememberSaveable { mutableStateOf(false) }
+    val autoEncodingLabel = stringResource(R.string.local_scanner_encoding_auto)
 
     fun openEditor(rule: LocalScannerRuleList, value: String?) {
         stateHolder.dismissSaveError()
@@ -210,7 +242,10 @@ private fun ScannerRuleControls(
         }
     }
     SettingsNavigationRow(
-        title = "标签编码 · ${TagEncodings[config.tagEncoding] ?: config.tagEncoding}",
+        title = stringResource(
+            R.string.local_scanner_tag_encoding_title,
+            tagEncodingLabel(config.tagEncoding, autoEncodingLabel),
+        ),
         titleColor = AmTheme.colors.labelPrimary,
         testTag = "local_scanner_tag_encoding",
         enabled = enabled,
@@ -220,16 +255,16 @@ private fun ScannerRuleControls(
         },
     )
     if (encodingPickerOpen) {
-        val selected = TagEncodings.keys.firstOrNull { it.equals(config.tagEncoding, ignoreCase = true) } ?: config.tagEncoding
+        val selected = TagEncodingKeys.firstOrNull { it.equals(config.tagEncoding, ignoreCase = true) } ?: config.tagEncoding
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 10.dp),
         ) {
             SettingsChoices(
-                options = includingCurrent(TagEncodings.keys.toList(), selected),
+                options = includingCurrent(TagEncodingKeys, selected),
                 current = selected,
-                label = { TagEncodings[it] ?: it },
+                label = { tagEncodingLabel(it, autoEncodingLabel) },
                 enabled = enabled,
                 onSelect = { encoding ->
                     stateHolder.updateConfig(onSaved = { encodingPickerOpen = false }) { it.copy(tagEncoding = encoding) }
@@ -238,14 +273,14 @@ private fun ScannerRuleControls(
         }
     }
     SettingsToggleRow(
-        title = ".m3u 总是使用 UTF-8",
+        title = stringResource(R.string.local_scanner_m3u_utf8_title),
         checked = config.m3uAlwaysUtf8,
         testTag = "local_scanner_m3u_utf8",
         enabled = enabled,
         onCheckedChange = { checked -> stateHolder.updateConfig { it.copy(m3uAlwaysUtf8 = checked) } },
     )
     SettingsToggleRow(
-        title = "解析 CUE 文件",
+        title = stringResource(R.string.local_scanner_parse_cue_title),
         checked = config.parseCue,
         testTag = "local_scanner_parse_cue",
         enabled = enabled,
@@ -284,29 +319,32 @@ private fun RuleChips(
     onAdd: () -> Unit,
     onEdit: (String) -> Unit,
 ) {
-    Text(rule.title, style = AmTheme.typography.subhead, color = AmTheme.colors.labelPrimary)
+    val ruleTitle = stringResource(rule.titleRes)
+    val addRuleCd = stringResource(R.string.local_scanner_add_rule_cd, ruleTitle)
+    Text(ruleTitle, style = AmTheme.typography.subhead, color = AmTheme.colors.labelPrimary)
     FlowRow(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         values.forEach { value ->
+            val editRuleCd = stringResource(R.string.local_scanner_edit_rule_cd, ruleTitle, value)
             SettingsChip(
                 label = value,
                 selected = false,
                 enabled = enabled,
                 onClick = { onEdit(value) },
-                modifier = Modifier.semantics { contentDescription = "编辑${rule.title}：$value" },
+                modifier = Modifier.semantics { contentDescription = editRuleCd },
             )
         }
         SettingsChip(
-            label = "+ 添加",
+            label = stringResource(R.string.local_scanner_add_chip),
             selected = true,
             enabled = enabled,
             onClick = onAdd,
             modifier = Modifier
                 .testTag("local_scanner_add_${rule.name}")
-                .semantics { contentDescription = "添加${rule.title}" },
+                .semantics { contentDescription = addRuleCd },
         )
     }
 }
@@ -322,11 +360,17 @@ private fun EditRuleDialog(
     onSave: (String) -> Unit,
     onRemove: (() -> Unit)?,
 ) {
+    val ruleTitle = stringResource(rule.titleRes)
     var input by rememberSaveable { mutableStateOf(original.orEmpty()) }
     val valid = rule.canEdit(config, original, input)
     val saving = state.isSaving
     val canSave = !saving && valid && input.trim() != original
-    val saveLabel = if (saving) "保存中…" else if (original == null) "添加" else "保存"
+    val saveLabel = when {
+        saving -> stringResource(R.string.local_scanner_saving)
+        original == null -> stringResource(R.string.local_scanner_add_action)
+        else -> stringResource(R.string.local_scanner_save_action)
+    }
+    val cancelLabel = stringResource(R.string.local_scanner_cancel)
     val actions = if (onRemove != null) {
         listOf(
             weiloDialogAction(
@@ -337,14 +381,14 @@ private fun EditRuleDialog(
                 onClick = { onSave(input) },
             ),
             weiloDialogAction(
-                label = "移除条目",
+                label = stringResource(R.string.local_scanner_remove_entry),
                 role = MochiDialogActionRole.Destructive,
                 enabled = !saving,
                 dismissOnClick = false,
                 onClick = onRemove,
             ),
             weiloDialogAction(
-                label = "取消",
+                label = cancelLabel,
                 role = MochiDialogActionRole.Cancel,
                 enabled = !saving,
                 onClick = onDismiss,
@@ -353,7 +397,7 @@ private fun EditRuleDialog(
     } else {
         listOf(
             weiloDialogAction(
-                label = "取消",
+                label = cancelLabel,
                 role = MochiDialogActionRole.Cancel,
                 enabled = !saving,
                 onClick = onDismiss,
@@ -367,15 +411,25 @@ private fun EditRuleDialog(
             ),
         )
     }
+    val dialogTitle = if (original == null) {
+        stringResource(R.string.local_scanner_dialog_add_title, ruleTitle)
+    } else {
+        stringResource(R.string.local_scanner_dialog_edit_title, ruleTitle)
+    }
     WeiloMochiDialog(
         visible = visible,
         onDismissRequest = { if (!saving) onDismiss() },
-        title = "${if (original == null) "添加" else "编辑"}${rule.title}",
+        title = dialogTitle,
         dismissOnOutsideTap = !saving,
         dismissOnBack = !saving,
         actions = actions,
     ) {
-        val fieldLabel = if (rule == LocalScannerRuleList.UNSPLIT_ARTISTS) "完整艺术家名称" else "分隔符"
+        val fieldLabel = if (rule == LocalScannerRuleList.UNSPLIT_ARTISTS) {
+            stringResource(R.string.local_scanner_field_unsplit_artist)
+        } else {
+            stringResource(R.string.local_scanner_field_delimiter)
+        }
+        val invalidError = stringResource(R.string.local_scanner_field_invalid)
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             WeiloMochiDialogTextField(
                 value = input,
@@ -384,7 +438,7 @@ private fun EditRuleDialog(
                 singleLine = true,
                 label = fieldLabel,
                 placeholder = fieldLabel,
-                error = if (input.isNotEmpty() && !valid) "条目为空、重复或包含无效字符" else null,
+                error = if (input.isNotEmpty() && !valid) invalidError else null,
                 applyDialogOutset = true,
                 modifier = Modifier.fillMaxWidth().testTag("local_scanner_rule_input"),
             )
@@ -402,10 +456,11 @@ private fun ScannerCaption(text: String) {
 private fun actionColor(enabled: Boolean) =
     if (enabled) AmTheme.colors.brandText else AmTheme.colors.labelTertiary
 
-private val LocalScannerRuleList.title: String
+@get:StringRes
+private val LocalScannerRuleList.titleRes: Int
     get() = when (this) {
-        LocalScannerRuleList.ARTISTS -> "艺术家分隔符"
-        LocalScannerRuleList.COMPOSERS -> "作曲家分隔符"
-        LocalScannerRuleList.GENRES -> "流派分隔符"
-        LocalScannerRuleList.UNSPLIT_ARTISTS -> "不拆分艺术家"
+        LocalScannerRuleList.ARTISTS -> R.string.local_scanner_rule_artists
+        LocalScannerRuleList.COMPOSERS -> R.string.local_scanner_rule_composers
+        LocalScannerRuleList.GENRES -> R.string.local_scanner_rule_genres
+        LocalScannerRuleList.UNSPLIT_ARTISTS -> R.string.local_scanner_rule_unsplit_artists
     }

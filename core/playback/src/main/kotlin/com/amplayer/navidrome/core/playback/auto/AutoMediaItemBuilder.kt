@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.playback.auto
 
+import android.content.Context
 import android.net.Uri
 import android.os.Bundle
 import androidx.media3.common.MediaItem
@@ -9,6 +10,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.R
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 
 /**
@@ -17,6 +19,7 @@ import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 @UnstableApi
 internal class AutoMediaItemBuilder(
     private val coverArtUrlProvider: CoverArtUrlProvider,
+    private val context: Context? = null,
 ) {
     fun browsableCategory(
         id: String,
@@ -85,9 +88,11 @@ internal class AutoMediaItemBuilder(
         val artworkUri = playlist.coverArtId?.takeIf { it.isNotBlank() }?.let { coverId ->
             coverArtUrlProvider.buildCoverArtUrl(serverId, coverId, sizePx = AUTO_ARTWORK_SIZE_PX)
         }
+        val subtitle = context?.getString(R.string.playback_auto_playlist_song_count, playlist.songCount)
+            ?: "${playlist.songCount} songs"
         val metadata = MediaMetadata.Builder()
             .setTitle(playlist.name)
-            .setSubtitle("${playlist.songCount} 首歌曲")
+            .setSubtitle(subtitle)
             .setMediaType(MediaMetadata.MEDIA_TYPE_PLAYLIST)
             .setIsBrowsable(true)
             .setIsPlayable(false)

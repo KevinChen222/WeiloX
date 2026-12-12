@@ -113,6 +113,9 @@ fun OpenSourceLicensesScreen(
             .testTag("open_source_licenses_screen"),
     ) {
         val loadedLibraries = libraries?.libraries
+        val componentsHeader = loadedLibraries
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { stringResource(R.string.licenses_components_header, it.size) }
         CompositionLocalProvider(LocalMochiListItemSpacing provides SettingsSubPageMetrics.SectionSpacing) {
             LazyColumn(
                 state = listState,
@@ -167,7 +170,7 @@ fun OpenSourceLicensesScreen(
                                 )
                             }
                             Text(
-                                text = "以下第三方依赖清单由 AboutLibraries 在编译期自动收集生成；另见仓库根目录 LICENSE 与 NOTICE.md。",
+                                text = stringResource(R.string.licenses_intro_notice),
                                 style = AmTheme.typography.subhead,
                                 color = colors.labelSecondary,
                             )
@@ -186,7 +189,7 @@ fun OpenSourceLicensesScreen(
                         ) {
                             WeiloMochiActivityIndicator(size = 18.dp, color = colors.brandPrimary)
                             Text(
-                                text = "正在读取开源依赖清单…",
+                                text = stringResource(R.string.licenses_loading),
                                 style = AmTheme.typography.subhead,
                                 color = colors.labelSecondary,
                             )
@@ -195,7 +198,7 @@ fun OpenSourceLicensesScreen(
                 } else if (loadedLibraries.isNotEmpty()) {
                     mochiListSection(
                         key = "third_party_licenses_section",
-                        header = "第三方开源组件 (${loadedLibraries.size})",
+                        header = componentsHeader,
                         colors = listColors,
                     ) {
                         rows(
@@ -214,7 +217,7 @@ fun OpenSourceLicensesScreen(
         }
 
         SettingsSubPageFloatingHeader(
-            title = "开源许可与致谢",
+            title = stringResource(R.string.licenses_title),
             onBack = onBack,
             backTestTag = "licenses_back",
             topBarBackdrop = topBarBackdrop,
@@ -237,7 +240,7 @@ fun OpenSourceLicensesScreen(
                 modifier = Modifier.testTag("license_detail_dialog"),
                 actions = listOf(
                     weiloDialogAction(
-                        label = "关闭",
+                        label = stringResource(R.string.licenses_close),
                         role = MochiDialogActionRole.Cancel,
                         onClick = { selectedLibrary = null },
                     ),

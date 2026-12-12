@@ -417,7 +417,12 @@ class PlaybackService : MediaLibraryService() {
         val favoriteButton = CommandButton.Builder(
             if (isStarred) CommandButton.ICON_HEART_FILLED else CommandButton.ICON_HEART_UNFILLED,
         )
-            .setDisplayName(if (isStarred) "Unfavorite" else "Favorite")
+            .setDisplayName(
+                getString(
+                    if (isStarred) R.string.playback_action_unfavorite
+                    else R.string.playback_action_favorite,
+                ),
+            )
             .setCustomIconResId(
                 if (isStarred) R.drawable.ic_playback_favorite_filled
                 else R.drawable.ic_playback_favorite_outline,
@@ -437,7 +442,7 @@ class PlaybackService : MediaLibraryService() {
             RepeatMode.ONE -> CommandButton.ICON_REPEAT_ONE
         }
         val repeatButton = CommandButton.Builder(repeatIconConst)
-            .setDisplayName("Repeat")
+            .setDisplayName(getString(R.string.playback_action_repeat))
             .setCustomIconResId(repeatIconRes)
             .setSessionCommand(COMMAND_CYCLE_REPEAT)
             .setSlots(CommandButton.SLOT_FORWARD_SECONDARY, CommandButton.SLOT_OVERFLOW)

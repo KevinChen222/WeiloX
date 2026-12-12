@@ -95,7 +95,7 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                 )
                 val seeAllInteraction = remember { MutableInteractionSource() }
                 Text(
-                    text = "查看全部",
+                    text = stringResource(R.string.bm_see_all),
                     style = AmTheme.typography.subhead,
                     color = colors.brandText,
                     modifier = Modifier
@@ -179,7 +179,7 @@ internal fun LazyListScope.libraryRootPluginPreviewGridItems(
                 if (pluginAlbums.isNotEmpty()) {
                     val seeAllInteraction = remember { MutableInteractionSource() }
                     Text(
-                        text = "查看全部",
+                        text = stringResource(R.string.bm_see_all),
                         style = AmTheme.typography.subhead,
                         color = colors.brandText,
                         modifier = Modifier
@@ -322,14 +322,14 @@ internal fun LazyListScope.libraryRootCatalogRecentlyAddedGridItems(
             verticalAlignment = Alignment.Bottom,
         ) {
             Text(
-                text = "最近添加",
+                text = stringResource(R.string.bm_library_recently_added),
                 style = AmTheme.typography.title2,
                 color = colors.labelPrimary,
             )
             if ((pagedAlbums?.itemCount ?: 0) > 0) {
                 val seeAllInteraction = remember { MutableInteractionSource() }
                 Text(
-                    text = "查看全部",
+                    text = stringResource(R.string.bm_see_all),
                     style = AmTheme.typography.subhead,
                     color = colors.brandText,
                     modifier = Modifier

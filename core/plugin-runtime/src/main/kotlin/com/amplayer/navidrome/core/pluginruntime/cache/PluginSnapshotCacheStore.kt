@@ -201,6 +201,7 @@ class PluginSnapshotCacheStore(
     fun saveHomeFeed(serverId: ServerId, authState: PluginAuthState, feed: PluginHomeShelfFeed) {
         serverId.pluginIdOrNull?.let { saveHomeFeed(it, accountScopeKey(authState), feed) }
     }
+    fun clearHomeFeedSnapshots() = engine.clearSlotAcrossAllPlugins(SnapshotSlot.HOME_FEED)
 
     fun loadDailyRecommendSongs(pluginId: String, accountScopeKey: String, preset: CacheRefreshPreset = CacheRuntimePolicy.refreshPreset) =
         engine.load(pluginId, accountScopeKey, dailyRecommendSongsDescriptor, preset)

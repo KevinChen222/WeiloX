@@ -62,7 +62,7 @@ class AmGlanceWidget(
         provideContent {
             val prefs = currentState<Preferences>()
             val title = prefs[KEY_TITLE] ?: context.getString(R.string.app_name)
-            val artist = prefs[KEY_ARTIST] ?: "点击打开私人音乐库"
+            val artist = prefs[KEY_ARTIST] ?: context.getString(R.string.widget_tap_to_open)
             val isPlaying = prefs[KEY_IS_PLAYING] ?: false
             AmWidgetContent(
                 context = context,
@@ -80,14 +80,15 @@ class AmGlanceWidget(
             title: String?,
             artist: String?,
             isPlaying: Boolean,
+            stringContext: Context = context,
         ) {
             runCatchingCancellable {
                 val manager = GlanceAppWidgetManager(context)
                 val compactIds = manager.getGlanceIds(AmCompactGlanceWidget::class.java)
                 val wideIds = manager.getGlanceIds(AmWideGlanceWidget::class.java)
                 if (compactIds.isEmpty() && wideIds.isEmpty()) return@runCatchingCancellable
-                val resolvedTitle = title?.ifBlank { null } ?: context.getString(R.string.app_name)
-                val resolvedArtist = artist?.ifBlank { null } ?: "未在播放"
+                val resolvedTitle = title?.ifBlank { null } ?: stringContext.getString(R.string.app_name)
+                val resolvedArtist = artist?.ifBlank { null } ?: stringContext.getString(R.string.widget_not_playing)
                 (compactIds + wideIds).forEach { glanceId ->
                     updateAppWidgetState(context, PreferencesGlanceStateDefinition, glanceId) { prefs ->
                         prefs.toMutablePreferences().apply {
@@ -183,7 +184,11 @@ private fun AmWidgetContent(
                     Spacer(modifier = GlanceModifier.height(8.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         WidgetPillButton(
-                            label = if (isPlaying) "❚❚ 暂停" else "▶ 播放",
+                            label = if (isPlaying) {
+                                context.getString(R.string.widget_action_pause)
+                            } else {
+                                context.getString(R.string.widget_action_play)
+                            },
                             highlight = true,
                             onClick = actionRunCallback<ResumeWidgetAction>(),
                         )

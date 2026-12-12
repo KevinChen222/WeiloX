@@ -95,9 +95,9 @@ class AlbumSortOrderTest {
         assertTrue(LibraryAlbumSortOrder.RELEASE_YEAR_ASC.isReleaseYearSort)
         assertFalse(LibraryAlbumSortOrder.RECENTLY_ADDED.isReleaseYearSort)
 
-        assertEquals("发行时间", LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = false))
-        assertEquals("发行时间 ↓", LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = true))
-        assertEquals("发行时间 ↑", LibraryAlbumSortOrder.RELEASE_YEAR_ASC.pillLabel(selected = true))
+        assertEquals("Release Date", LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = false))
+        assertEquals("Release Date ↓", LibraryAlbumSortOrder.RELEASE_YEAR_DESC.pillLabel(selected = true))
+        assertEquals("Release Date ↑", LibraryAlbumSortOrder.RELEASE_YEAR_ASC.pillLabel(selected = true))
 
         assertEquals(
             LibraryAlbumSortOrder.RELEASE_YEAR_DESC,

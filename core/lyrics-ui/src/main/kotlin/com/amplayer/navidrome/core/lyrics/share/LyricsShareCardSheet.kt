@@ -200,7 +200,12 @@ fun LyricsShareCardSheet(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(text = "分享歌词", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            Text(
+                text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_action_share),
+                color = Color.White,
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+            )
             WeiloMochiButton(
                 onClick = onDismiss,
                 style = MochiButtonStyle.Tonal,
@@ -210,7 +215,12 @@ fun LyricsShareCardSheet(
                 contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                 modifier = Modifier.testTag("lyrics_share_close"),
             ) {
-                Text(text = "完成", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_done),
+                    color = Color.White,
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
         }
 
@@ -262,7 +272,7 @@ fun LyricsShareCardSheet(
             for (themeOption in themeOptions) {
                 val active = cardTheme == themeOption
                 WeiloMochiChip(
-                    label = themeOption.label,
+                    label = androidx.compose.ui.res.stringResource(themeOption.labelRes),
                     selected = active,
                     onDarkGlass = true,
                     onClick = {
@@ -278,7 +288,9 @@ fun LyricsShareCardSheet(
             }
             if (track.hasTranslation) {
                 WeiloMochiChip(
-                    label = "含译文",
+                    label = androidx.compose.ui.res.stringResource(
+                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_include_translation,
+                    ),
                     selected = includeTranslation,
                     showCheck = true,
                     onDarkGlass = true,
@@ -294,7 +306,11 @@ fun LyricsShareCardSheet(
         Spacer(modifier = Modifier.height(10.dp))
 
         Text(
-            text = "选择连续歌词（已选 ${selectedLines.size}/${LyricsUiContract.MAX_SHARE_LINES} 行）",
+            text = androidx.compose.ui.res.stringResource(
+                com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_select_lines_hint,
+                selectedLines.size,
+                LyricsUiContract.MAX_SHARE_LINES,
+            ),
             color = Color.White.copy(alpha = 0.62f),
             fontSize = 12.sp,
             fontWeight = FontWeight.Medium,
@@ -346,6 +362,12 @@ fun LyricsShareCardSheet(
 
         Spacer(modifier = Modifier.height(10.dp))
 
+        val saveGalleryCd = androidx.compose.ui.res.stringResource(
+            com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_gallery_cd,
+        )
+        val sharePosterCd = androidx.compose.ui.res.stringResource(
+            com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_poster_cd,
+        )
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -363,7 +385,13 @@ fun LyricsShareCardSheet(
                         }
                         val result = LyricsShareExporter.saveBitmapToGallery(context, cardBmp, songTitle)
                         cardBmp.recycle()
-                        statusMessage = if (result.isSuccess) "已保存到相册" else "保存失败，请稍后重试"
+                        statusMessage = context.getString(
+                            if (result.isSuccess) {
+                                com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_saved_to_gallery
+                            } else {
+                                com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_failed
+                            },
+                        )
                         activeExportAction = null
                     }
                 },
@@ -377,12 +405,19 @@ fun LyricsShareCardSheet(
                 modifier = Modifier
                     .weight(1f)
                     .testTag("lyrics_share_save_gallery")
-                    .semantics { contentDescription = "保存歌词卡片到相册" },
+                    .semantics { contentDescription = saveGalleryCd },
             ) {
                 if (activeExportAction == ShareExportAction.SAVE_GALLERY) {
                     Spacer(modifier = Modifier.width(8.dp))
                 }
-                Text(text = "保存到相册", color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    text = androidx.compose.ui.res.stringResource(
+                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_save_gallery,
+                    ),
+                    color = Color.White,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
             }
 
             WeiloMochiButton(
@@ -398,9 +433,15 @@ fun LyricsShareCardSheet(
                         cardBmp.recycle()
                         intentResult.onSuccess { chooser ->
                             runCatching { context.startActivity(chooser) }
-                                .onFailure { statusMessage = "无法打开系统分享面板" }
+                                .onFailure {
+                                    statusMessage = context.getString(
+                                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_open_chooser_failed,
+                                    )
+                                }
                         }.onFailure {
-                            statusMessage = "生成分享卡片失败"
+                            statusMessage = context.getString(
+                                com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_render_failed,
+                            )
                         }
                         activeExportAction = null
                     }
@@ -416,12 +457,19 @@ fun LyricsShareCardSheet(
                 modifier = Modifier
                     .weight(1f)
                     .testTag("lyrics_share_system_send")
-                    .semantics { contentDescription = "分享歌词海报" },
+                    .semantics { contentDescription = sharePosterCd },
             ) {
                 if (activeExportAction == ShareExportAction.SYSTEM_SHARE) {
                     Spacer(modifier = Modifier.width(8.dp))
                 }
-                Text(text = "分享海报", color = Color.Black, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    text = androidx.compose.ui.res.stringResource(
+                        com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_poster,
+                    ),
+                    color = Color.Black,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                )
             }
         }
     }

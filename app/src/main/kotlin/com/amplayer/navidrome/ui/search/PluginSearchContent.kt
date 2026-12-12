@@ -107,7 +107,7 @@ internal fun LazyListScope.pluginActiveSearchItems(
     item(key = "plugin_search_meta_row", contentType = "search_meta") {
         val pluginSourceLabel = stringResource(R.string.search_source_plugin)
         val statusLabel = if (pluginSearchState.isLoadingInitial || pluginSearchState.isLoadingMore) {
-            "检索中…"
+            stringResource(R.string.bm_search_searching)
         } else {
             pluginSourceLabel
         }
@@ -118,15 +118,18 @@ internal fun LazyListScope.pluginActiveSearchItems(
     }
 
     item(key = "plugin_search_filters", contentType = "search_filters") {
+        val songsTabLabel = stringResource(R.string.bm_search_scope_songs)
+        val albumsTabLabel = stringResource(R.string.bm_search_scope_albums)
+        val artistsTabLabel = stringResource(R.string.bm_search_scope_artists)
         val playlistsTabLabel = stringResource(R.string.search_scope_playlists)
         val podcastsTabLabel = stringResource(R.string.search_scope_podcasts)
-        val tabLabels = remember(topTabs, playlistsTabLabel, podcastsTabLabel) {
+        val tabLabels = remember(topTabs, songsTabLabel, albumsTabLabel, artistsTabLabel, playlistsTabLabel, podcastsTabLabel) {
             topTabs.map { tab ->
                 when (tab) {
                     is PluginSearchTopTab.BuiltIn -> when (tab.type) {
-                        PluginSearchType.SONG -> "歌曲"
-                        PluginSearchType.ALBUM -> "专辑"
-                        PluginSearchType.ARTIST -> "艺人"
+                        PluginSearchType.SONG -> songsTabLabel
+                        PluginSearchType.ALBUM -> albumsTabLabel
+                        PluginSearchType.ARTIST -> artistsTabLabel
                         PluginSearchType.PLAYLIST -> playlistsTabLabel
                         PluginSearchType.PODCAST,
                         PluginSearchType.PODCAST_EPISODE,
@@ -331,7 +334,7 @@ internal fun LazyListScope.pluginActiveSearchItems(
     } else if (pluginSearchState.hasLoadedCurrentTab() && pluginSearchState.isCurrentTabEmpty()) {
         item(key = "plugin_search_empty", contentType = "search_status") {
             Text(
-                text = "未找到匹配「${pluginSearchState.query.ifBlank { searchQuery }}」的结果",
+                text = stringResource(R.string.bm_search_no_results, pluginSearchState.query.ifBlank { searchQuery }),
                 style = AmTheme.typography.subhead,
                 color = colors.labelSecondary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),

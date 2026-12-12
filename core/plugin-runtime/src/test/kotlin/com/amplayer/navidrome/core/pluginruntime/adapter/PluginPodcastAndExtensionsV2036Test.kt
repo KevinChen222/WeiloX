@@ -206,11 +206,11 @@ class PluginPodcastAndExtensionsV2036Test {
         assertEquals(1, recommended.items.size)
         assertEquals("pod_rcmd_1", recommended.items.single().id)
 
-        // 5. loadHomeFeed appends plugin_recommend_podcasts section ("推荐播客")
+        // 5. loadHomeFeed appends plugin_recommend_podcasts section
         val feed = manager.loadHomeFeed(serverId).getOrThrow()
         val podcastSection = feed.sections.firstOrNull { it.id == "plugin_recommend_podcasts" }
         assertNotNull(podcastSection)
-        assertEquals("推荐播客", podcastSection!!.title)
+        assertTrue(podcastSection!!.title == "推荐播客" || podcastSection.title == "Recommended Podcasts")
         assertEquals(1, podcastSection.items.size)
         assertTrue(podcastSection.items.single() is PluginShelfItem.PodcastItem)
 
@@ -485,18 +485,18 @@ class PluginPodcastAndExtensionsV2036Test {
         // Verify via PluginScriptVerifier
         val report = PluginScriptVerifier.verifyPackageBytes(zipBytes, hostVersion = "2.0.36")
         assertTrue("Expected package to pass verification, got: ${report.formatText()}", report.passed)
-        assertTrue(report.enabledCapabilities.contains("播客"))
-        assertTrue(report.enabledCapabilities.contains("自定义资料库栏目"))
-        assertTrue(report.enabledCapabilities.contains("自定义主页栏目"))
+        assertTrue(report.enabledCapabilities.contains("podcasts"))
+        assertTrue(report.enabledCapabilities.contains("customLibrarySections"))
+        assertTrue(report.enabledCapabilities.contains("customHomeSections"))
     }
 
     @Test
     fun verifierSummarizesPodcastCapabilitiesAndRejectsInvalidExtensionSpecs() {
         val validReport = PluginScriptVerifier.verifySource(FULL_PODCAST_PLUGIN_JS, hostVersion = "2.0.36")
         assertTrue("Expected valid podcast script to pass: ${validReport.formatText()}", validReport.passed)
-        assertTrue(validReport.enabledCapabilities.contains("播客"))
-        assertTrue(validReport.enabledCapabilities.contains("订阅播客"))
-        assertTrue(validReport.enabledCapabilities.contains("推荐播客"))
+        assertTrue(validReport.enabledCapabilities.contains("podcasts"))
+        assertTrue(validReport.enabledCapabilities.contains("userSubscribedPodcasts"))
+        assertTrue(validReport.enabledCapabilities.contains("recommendPodcasts"))
 
         // Invalid extension spec: unknown itemType, colliding custom search tab ID, invalid hidden category, >6 tabs
         val invalidScript = """

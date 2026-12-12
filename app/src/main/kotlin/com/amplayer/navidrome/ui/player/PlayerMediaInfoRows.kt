@@ -50,6 +50,9 @@ internal fun playerMediaInfo(
     activeTranscodeProfile: TranscodeProfile? = null,
     includeDetails: Boolean = true,
     badgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
+    hiResLosslessLabel: String = "Hi-Res Lossless",
+    losslessLabel: String = "Lossless",
+    defaultBadgeLabel: String = DEFAULT_QUALITY_BADGE_LABEL,
 ): PlayerMediaInfo {
     val effectiveSuffix = song?.suffix
         ?.trim()
@@ -136,6 +139,9 @@ internal fun playerMediaInfo(
             isDsdSource = isDsdSource,
             telemetry = telemetry,
             effectiveTranscodeProfile = effectiveTranscodeProfile,
+            hiResLosslessLabel = hiResLosslessLabel,
+            losslessLabel = losslessLabel,
+            defaultBadgeLabel = defaultBadgeLabel,
         )
         NowPlayingBadgeMode.CODEC_FORMAT -> resolveCodecFormatBadge(
             codec = codec,
@@ -144,6 +150,7 @@ internal fun playerMediaInfo(
             isSourceAtmos = isSourceAtmos,
             telemetry = telemetry,
             effectiveTranscodeProfile = effectiveTranscodeProfile,
+            defaultBadgeLabel = defaultBadgeLabel,
         )
     }
 
@@ -280,6 +287,9 @@ private fun resolveQualityLabelBadge(
     isDsdSource: Boolean,
     telemetry: PlaybackAudioTelemetry?,
     effectiveTranscodeProfile: TranscodeProfile?,
+    hiResLosslessLabel: String = "Hi-Res Lossless",
+    losslessLabel: String = "Lossless",
+    defaultBadgeLabel: String = DEFAULT_QUALITY_BADGE_LABEL,
 ): ResolvedQualityBadge {
     // 1. Live confirmed transcoded stream.
     if (telemetry?.isSourceOriginal == false) {
@@ -300,14 +310,18 @@ private fun resolveQualityLabelBadge(
                 isLosslessSource = true,
             )
             return ResolvedQualityBadge(
-                label = AlbumMetadataFormatter.resolveQualityLabel(badge) ?: DEFAULT_QUALITY_BADGE_LABEL,
+                label = AlbumMetadataFormatter.resolveQualityLabel(
+                    badge = badge,
+                    hiResLosslessLabel = hiResLosslessLabel,
+                    losslessLabel = losslessLabel,
+                ) ?: defaultBadgeLabel,
                 isAtmos = false,
                 isLosslessBadge = badge.isLossless,
             )
         }
         val txName = transcodedCodec?.label ?: transcodedFormat?.badgeDisplayName
         val label = when {
-            txName == null -> DEFAULT_QUALITY_BADGE_LABEL
+            txName == null -> defaultBadgeLabel
             observedBitrateKbps != null -> "$txName ${observedBitrateKbps}kbps"
             else -> txName
         }
@@ -343,7 +357,7 @@ private fun resolveQualityLabelBadge(
     }
 
     // 4. Lossless sources follow the bit-depth-independent sample-rate tiers:
-    //    >= 88.2 kHz (or DSD) -> 高解析度无损; >= 44.1 kHz (or missing rate) -> 无损; < 44.1 kHz -> Codec + Bitrate.
+    //    >= 88.2 kHz (or DSD) -> Hi-Res Lossless; >= 44.1 kHz (or missing rate) -> Lossless; < 44.1 kHz -> Codec + Bitrate.
     if (isSourceLossless) {
         val losslessFormat = when (codec) {
             AudioCodec.FLAC -> AudioFormat.FLAC
@@ -370,7 +384,11 @@ private fun resolveQualityLabelBadge(
             isDsdSource = isDsdSource,
         )
         return ResolvedQualityBadge(
-            label = AlbumMetadataFormatter.resolveQualityLabel(badge) ?: DEFAULT_QUALITY_BADGE_LABEL,
+            label = AlbumMetadataFormatter.resolveQualityLabel(
+                badge = badge,
+                hiResLosslessLabel = hiResLosslessLabel,
+                losslessLabel = losslessLabel,
+            ) ?: defaultBadgeLabel,
             isAtmos = false,
             isLosslessBadge = badge.isLossless,
         )
@@ -384,7 +402,7 @@ private fun resolveQualityLabelBadge(
             ?.takeIf { it.length in 2..6 && it.all(Char::isLetterOrDigit) }
             ?.uppercase(Locale.ROOT)
     val label = when {
-        concreteCodecName == null -> DEFAULT_QUALITY_BADGE_LABEL
+        concreteCodecName == null -> defaultBadgeLabel
         effectiveBitRateKbps != null -> "$concreteCodecName ${effectiveBitRateKbps}kbps"
         else -> concreteCodecName
     }
@@ -402,6 +420,7 @@ private fun resolveCodecFormatBadge(
     isSourceAtmos: Boolean,
     telemetry: PlaybackAudioTelemetry?,
     effectiveTranscodeProfile: TranscodeProfile?,
+    defaultBadgeLabel: String = DEFAULT_QUALITY_BADGE_LABEL,
 ): ResolvedQualityBadge {
     // 1. Live confirmed transcoded stream reports the actual active English codec name.
     if (telemetry?.isSourceOriginal == false) {
@@ -411,7 +430,7 @@ private fun resolveCodecFormatBadge(
             ?.takeUnless { it == AudioFormat.UNKNOWN || it == AudioFormat.RAW }
         val transcodeName = transcodedCodec?.label
             ?: transcodedFormat?.badgeDisplayName
-            ?: DEFAULT_QUALITY_BADGE_LABEL
+            ?: defaultBadgeLabel
         return ResolvedQualityBadge(
             label = transcodeName,
             isAtmos = false,
@@ -460,7 +479,7 @@ private fun resolveCodecFormatBadge(
         ?: effectiveSuffix
             ?.takeIf { it.length in 2..6 && it.all(Char::isLetterOrDigit) }
             ?.uppercase(Locale.ROOT)
-        ?: DEFAULT_QUALITY_BADGE_LABEL
+        ?: defaultBadgeLabel
     return ResolvedQualityBadge(
         label = fallbackLabel,
         isAtmos = false,

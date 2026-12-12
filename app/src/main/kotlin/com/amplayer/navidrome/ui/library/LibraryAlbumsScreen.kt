@@ -59,6 +59,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
 import com.amplayer.navidrome.ui.buildLibraryAlbumLetterIndexMap
 import com.amplayer.navidrome.ui.buildLibraryAlbumSortMenuActions
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.pillLabelRes
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.libraryAllAlbumsGridItems
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -220,8 +221,9 @@ internal fun LibraryAlbumsScreen(
         )
     }
 
+    val albumsTitle = stringResource(R.string.bm_library_albums_title)
     LibrarySubPageScaffold(
-        pageTitle = "专辑",
+        pageTitle = albumsTitle,
         testTag = "library_subpage_all_albums",
         collapseState = collapseState,
         onBack = onBack,
@@ -237,6 +239,7 @@ internal fun LibraryAlbumsScreen(
             null
         } else {
             { topBarBackdrop, canSampleBackdrop ->
+                val activeSortLabel = stringResource(selectedAlbumSortOrder.pillLabelRes(selected = true))
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -253,14 +256,14 @@ internal fun LibraryAlbumsScreen(
                             isInScrollableContainer = false,
                             bloomShape = AmShapes.Pill,
                             anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
-                            onOpenMenuLabel = "排序：${selectedAlbumSortOrder.pillLabel(selected = true)}",
+                            onOpenMenuLabel = stringResource(R.string.bm_library_sort_a11y, activeSortLabel),
                             onOpenMenu = openAlbumSortMenu,
                         )
                         .padding(horizontal = 13.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "排序 · ${selectedAlbumSortOrder.pillLabel(selected = true)}",
+                        text = stringResource(R.string.bm_library_sort_pill, activeSortLabel),
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.brandPrimary,
                         maxLines = 1,
@@ -284,7 +287,7 @@ internal fun LibraryAlbumsScreen(
                 span = { GridItemSpan(maxLineSpan) },
             ) {
                 LibrarySubPageLargeTitle(
-                    title = "专辑",
+                    title = albumsTitle,
                     collapseState = collapseState,
                 )
             }

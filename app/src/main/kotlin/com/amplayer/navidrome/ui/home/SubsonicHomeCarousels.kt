@@ -31,12 +31,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
@@ -96,7 +98,7 @@ internal fun HomeOfflineModeBanner(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = "纯离线模式已开启 · 仅播放本地已缓存曲目",
+            text = stringResource(R.string.bm_home_offline_banner),
             style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
             color = colors.brandPrimary,
             maxLines = 1,
@@ -109,7 +111,7 @@ internal fun HomeOfflineModeBanner(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             Text(
-                text = "管理",
+                text = stringResource(R.string.bm_manage),
                 style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Bold),
                 color = colors.brandPrimary,
             )

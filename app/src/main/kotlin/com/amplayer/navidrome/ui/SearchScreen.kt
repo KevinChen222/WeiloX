@@ -34,7 +34,9 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
@@ -306,7 +308,7 @@ private fun SearchActiveContent(
         if (activeServer == null) {
             item(key = "search_active_no_server", contentType = "search_status") {
                 Text(
-                    text = "请先连接 Navidrome 服务器或添加本地音乐文件夹。",
+                    text = stringResource(R.string.bm_search_connect_prompt),
                     style = AmTheme.typography.subhead,
                     color = colors.labelSecondary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),

@@ -466,11 +466,14 @@ class LibraryBrowseLazyRefreshTest {
                 browseVm.openAlbum(alb)
                 withTimeout(3_000L) {
                     browseVm.awaitPendingDetailRefreshes()
-                    albState.first { it.errorMessage != null }
+                    albState.first { !it.isLoading && it.errorMessage != null }
                 }
                 assertEquals(0, repo.albumRefreshCalls.get())
                 assertFalse(albState.value.isLoading)
-                assertTrue(albState.value.errorMessage.orEmpty().contains("离线"))
+                assertEquals(
+                    com.amplayer.navidrome.R.string.bm_detail_offline_cannot_load.toString(),
+                    albState.value.errorMessage,
+                )
             } finally {
                 collector.cancel()
             }

@@ -162,9 +162,10 @@ internal fun LibraryCategoryReorderCard(
                     }
                 }
                 val rowLabel = when {
-                    category == LibraryCategoryKey.DOWNLOADS && offlineMode -> "已下载（离线模式）"
+                    category == LibraryCategoryKey.DOWNLOADS && offlineMode ->
+                        stringResource(R.string.bm_library_downloads_offline)
                     category == LibraryCategoryKey.STARRED -> stringResource(R.string.favorites_title)
-                    else -> category.label
+                    else -> stringResource(category.labelRes)
                 }
                 val countLabel = resolveLibraryCategoryCountLabelMatrix(
                     category = category,
@@ -469,7 +470,7 @@ private fun LibraryCategoryRow(
                 ) {
                     Image(
                         painter = rememberVectorPainter(reorderIcon),
-                        contentDescription = "拖动排序",
+                        contentDescription = stringResource(R.string.bm_library_drag_reorder_a11y),
                         colorFilter = ColorFilter.tint(
                             if (isDragging) colors.brandPrimary else colors.labelTertiary,
                         ),

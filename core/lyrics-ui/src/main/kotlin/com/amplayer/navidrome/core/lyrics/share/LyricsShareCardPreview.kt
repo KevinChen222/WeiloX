@@ -159,7 +159,10 @@ internal fun LyricsShareCardPreview(
         }
         if (model.selectedLines.size > 4) {
             Text(
-                text = "… 等共 ${model.selectedLines.size} 行歌词",
+                text = androidx.compose.ui.res.stringResource(
+                    com.amplayer.navidrome.core.lyrics.ui.R.string.lyrics_share_preview_more_lines,
+                    model.selectedLines.size,
+                ),
                 color = secondaryColor,
                 fontSize = 11.sp,
             )

@@ -91,7 +91,7 @@ class AppleMusicContextMenusTest {
             spec.quickActions.map { it.id },
         )
         assertEquals(
-            listOf("添加", "已收藏", "共享"),
+            listOf("Add", "Favorited", "Share"),
             spec.quickActions.map { it.label },
         )
         assertEquals(
@@ -110,7 +110,7 @@ class AppleMusicContextMenusTest {
             spec.actions.map { it.id },
         )
         assertEquals(
-            listOf("添加到播放列表", "前往专辑", "前往艺人", "查看制作人员", "分享歌词"),
+            listOf("Add to a Playlist", "Go to Album", "Go to Artist", "View Credits", "Share Lyrics"),
             spec.actions.map { it.label },
         )
         assertEquals(
@@ -125,8 +125,8 @@ class AppleMusicContextMenusTest {
         assertTrue(spec.actions.none { it.showChevron })
 
         val allLabels = (spec.quickActions + spec.actions).map { it.label }
-        assertFalse("Must exclude 创建电台", "创建电台" in allLabels)
-        assertFalse("Must exclude 减少推荐", "减少推荐" in allLabels)
+        assertFalse("Must exclude Create Station", "Create Station" in allLabels)
+        assertFalse("Must exclude Suggest Less", "Suggest Less" in allLabels)
     }
 
     @Test
@@ -155,7 +155,7 @@ class AppleMusicContextMenusTest {
             spec.quickActions.map { it.id },
         )
         assertEquals(
-            listOf("添加", "已收藏", "共享"),
+            listOf("Add", "Favorited", "Share"),
             spec.quickActions.map { it.label },
         )
         assertEquals(
@@ -172,7 +172,7 @@ class AppleMusicContextMenusTest {
             spec.actions.map { it.id },
         )
         assertEquals(
-            listOf("添加到播放列表", "插播", "随后播放"),
+            listOf("Add to a Playlist", "Play Next", "Play Later"),
             spec.actions.map { it.label },
         )
         assertEquals(
@@ -187,7 +187,7 @@ class AppleMusicContextMenusTest {
         assertTrue(spec.actions.none { it.showChevron })
 
         val allLabels = (spec.quickActions + spec.actions).map { it.label }
-        assertFalse("Must exclude 减少推荐", "减少推荐" in allLabels)
+        assertFalse("Must exclude Suggest Less", "Suggest Less" in allLabels)
     }
 
     @Test
@@ -257,19 +257,19 @@ class AppleMusicContextMenusTest {
 
         assertEquals(
             listOf(
-                "曲目" to "可爱",
-                "艺人" to "蔡健雅、合作艺人",
-                "专辑" to "说到爱",
-                "专辑艺人" to "蔡健雅",
-                "作曲" to "作曲甲、作曲乙",
-                "流派" to "流行、民谣",
-                "年份" to "2011",
-                "轨号" to "3",
-                "碟号" to "2",
-                "时长" to "3:05",
-                "文件大小" to "2.00 MB",
-                "路径" to "音乐/说到爱/可爱.flac",
-                "来源" to "服务器曲库",
+                "Track" to "可爱",
+                "Artist" to "蔡健雅, 合作艺人",
+                "Album" to "说到爱",
+                "Album Artist" to "蔡健雅",
+                "Composer" to "作曲甲, 作曲乙",
+                "Genre" to "流行, 民谣",
+                "Year" to "2011",
+                "Track #" to "3",
+                "Disc #" to "2",
+                "Duration" to "3:05",
+                "File Size" to "2.00 MB",
+                "Path" to "音乐/说到爱/可爱.flac",
+                "Source" to "Server Library",
             ),
             buildMediaInfoRows(song),
         )
@@ -287,12 +287,12 @@ class AppleMusicContextMenusTest {
 
         assertEquals(
             listOf(
-                "曲目" to "可爱",
-                "艺人" to "蔡健雅",
-                "专辑艺人" to "专辑主艺人",
-                "碟号" to "1",
-                "路径" to sourceUri,
-                "来源" to "本地文件夹",
+                "Track" to "可爱",
+                "Artist" to "蔡健雅",
+                "Album Artist" to "专辑主艺人",
+                "Disc #" to "1",
+                "Path" to sourceUri,
+                "Source" to "Local Folder",
             ),
             buildMediaInfoRows(song),
         )
@@ -495,7 +495,7 @@ class AppleMusicContextMenusTest {
         assertEquals(NOW_PLAYING_GOTO_MENU_ANCHOR_GAP_DP, liquidAnchor.anchorGapDp, 1e-4f)
         assertFalse(liquidAnchor.hideTriggerSource)
 
-        assertEquals(listOf("前往专辑", "前往艺人", "前往艺人"), request.actions.map { it.label })
+        assertEquals(listOf("Go to Album", "Go to Artist", "Go to Artist"), request.actions.map { it.label })
         assertEquals(listOf("说到爱", "蔡健雅", "张震岳"), request.actions.map { it.subtitle })
         request.actions.forEach { request.onAction(it) }
         assertEquals(
@@ -531,7 +531,7 @@ class AppleMusicContextMenusTest {
         val lyricsSpec = buildSongMoreMenuSpec(
             song = song,
             showLyricsControls = true,
-            lyricsControlsSubtitle = "译 · 音 · +0.2s",
+            lyricsControlsSubtitle = "Tr · Rom · +0.2s",
         )
         assertEquals(
             listOf(
@@ -545,8 +545,8 @@ class AppleMusicContextMenusTest {
             lyricsSpec.actions.map { it.id },
         )
         val lyricsControlsAction = lyricsSpec.actions.last()
-        assertEquals("歌词控件", lyricsControlsAction.label)
-        assertEquals("译 · 音 · +0.2s", lyricsControlsAction.subtitle)
+        assertEquals("Lyrics Controls", lyricsControlsAction.label)
+        assertEquals("Tr · Rom · +0.2s", lyricsControlsAction.subtitle)
         assertEquals(AmIcons.AudioTune, lyricsControlsAction.icon)
         assertEquals(2, lyricsControlsAction.groupId)
         assertFalse(lyricsControlsAction.showChevron)
@@ -569,14 +569,14 @@ class AppleMusicContextMenusTest {
             song = song,
             onAddToPlaylist = {},
             showLyricsControls = true,
-            lyricsControlsSubtitle = "译 · +0.1s",
+            lyricsControlsSubtitle = "Tr · +0.1s",
             onOpenLyricsControls = { openedLyricsControls += 1 },
         )
 
         val request = requireNotNull(state.currentRequest)
         val action = request.actions.single { it.id == "lyrics_controls" }
-        assertEquals("歌词控件", action.label)
-        assertEquals("译 · +0.1s", action.subtitle)
+        assertEquals("Lyrics Controls", action.label)
+        assertEquals("Tr · +0.1s", action.subtitle)
         assertEquals(2, action.groupId)
 
         request.onAction(action)
@@ -627,7 +627,7 @@ class AppleMusicContextMenusTest {
             ),
         )
         assertEquals(
-            "译 · 音 · +0.2s",
+            "Tr · Rom · +0.2s",
             formatLyricsControlsSubtitle(
                 LyricsUiState(
                     track = bilingualTrack,
@@ -731,7 +731,7 @@ class AppleMusicContextMenusTest {
             playSingleIdx,
         )
         val playSingleAction = request.actions[playSingleIdx]
-        assertEquals("播放当前单曲", playSingleAction.label)
+        assertEquals("Play Song", playSingleAction.label)
         assertEquals(AmIcons.Play, playSingleAction.icon)
         assertEquals(1, playSingleAction.groupId)
 
@@ -774,13 +774,13 @@ class AppleMusicContextMenusTest {
     fun `unfavorited song and album menus use outline star and unified favorite copy`() {
         val songSpec = buildSongMoreMenuSpec(song = sampleSong(isStarred = false), accentColor = accent)
         val songFav = songSpec.quickActions.single { it.id == "favorite" }
-        assertEquals("收藏", songFav.label)
+        assertEquals("Favorite", songFav.label)
         assertEquals(AmIcons.StarOutline, songFav.icon)
         assertFalse(songFav.isActive)
 
         val albumSpec = buildAlbumMoreMenuSpec(album = sampleAlbum(isStarred = false), accentColor = accent)
         val albumFav = albumSpec.quickActions.single { it.id == "favorite" }
-        assertEquals("收藏", albumFav.label)
+        assertEquals("Favorite", albumFav.label)
         assertEquals(AmIcons.StarOutline, albumFav.icon)
         assertFalse(albumFav.isActive)
     }
@@ -810,7 +810,7 @@ class AppleMusicContextMenusTest {
             request.actions.map { it.id },
         )
         val toggleAction = request.actions.single { it.id == FAVORITE_ARTIST_ACTION_TOGGLE_STAR }
-        assertEquals("取消收藏", toggleAction.label)
+        assertEquals("Remove from Favorites", toggleAction.label)
         assertEquals(AmIcons.StarFilled, toggleAction.icon)
         assertTrue(toggleAction.isActive)
 
@@ -819,7 +819,7 @@ class AppleMusicContextMenusTest {
 
         val unstarredActions = buildFavoriteArtistMenuActions(isStarred = false, activeTint = accent)
         val unstarredToggle = unstarredActions.single { it.id == FAVORITE_ARTIST_ACTION_TOGGLE_STAR }
-        assertEquals("收藏", unstarredToggle.label)
+        assertEquals("Favorite", unstarredToggle.label)
         assertEquals(AmIcons.StarOutline, unstarredToggle.icon)
         assertFalse(unstarredToggle.isActive)
     }

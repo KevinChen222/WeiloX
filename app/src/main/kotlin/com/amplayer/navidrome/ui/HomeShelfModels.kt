@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.ui
 
+import android.content.Context
 import androidx.compose.runtime.Immutable
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.Album as DomainAlbum
 import com.amplayer.navidrome.core.model.Artist as DomainArtist
 import com.amplayer.navidrome.core.model.Playlist as DomainPlaylist
@@ -25,17 +27,21 @@ internal object ListenNowSectionIds {
     const val RANDOM: String = "random"
 }
 
+private const val HERO_LABEL_ZH_DAILY_REC = "\u6BCF\u65E5\u63A8\u8350"
+private const val HERO_LABEL_ZH_OFFICIAL_DAILY = "\u5B98\u65B9\u65E5\u63A8"
+private const val HERO_LABEL_ZH_SHORT_DAILY = "\u65E5\u63A8"
+
 /**
- * Returns `true` when [label] carries a Daily Recommendations badge/eyebrow ("每日推荐" / "官方日推").
+ * Returns `true` when [label] carries a Daily Recommendations badge/eyebrow.
  * Reserved strictly for Slot 0 (`DailyRecommendationsHeroCard`) and stripped from Hero slots `1..N`.
  */
 internal fun isDailyRecommendationHeroLabel(label: String?): Boolean {
     val normalized = label?.trim()?.lowercase().orEmpty()
     if (normalized.isEmpty()) return false
-    return normalized == "每日推荐" ||
-        normalized.contains("每日推荐") ||
-        normalized == "官方日推" ||
-        normalized.contains("日推") ||
+    return normalized == HERO_LABEL_ZH_DAILY_REC ||
+        normalized.contains(HERO_LABEL_ZH_DAILY_REC) ||
+        normalized == HERO_LABEL_ZH_OFFICIAL_DAILY ||
+        normalized.contains(HERO_LABEL_ZH_SHORT_DAILY) ||
         normalized == "daily recommendations" ||
         normalized == "official daily"
 }
@@ -50,8 +56,20 @@ internal fun sanitizeHeroCardEyebrow(rawEyebrow: String?): String {
     return trimmed
 }
 
+private fun localizeDefaultEyebrow(raw: String, context: Context? = AppContextMenuLocaleBridge.currentContext): String {
+    if (context == null) return raw
+    return when (raw) {
+        HomeShelfItem.DEFAULT_ALBUM_EYEBROW -> context.getString(R.string.bm_home_eyebrow_featured)
+        HomeShelfItem.DEFAULT_PLAYLIST_EYEBROW -> context.getString(R.string.bm_home_eyebrow_playlist)
+        HomeShelfItem.DEFAULT_PODCAST_EYEBROW -> context.getString(R.string.bm_home_eyebrow_podcast)
+        HomeShelfItem.DEFAULT_SONG_EYEBROW -> context.getString(R.string.bm_home_eyebrow_track)
+        HomeShelfItem.DEFAULT_ARTIST_EYEBROW -> context.getString(R.string.bm_home_eyebrow_artist)
+        else -> raw
+    }
+}
+
 /**
- * Unified Compose-stable card model for Listen Now ("主页") Hero cards and horizontal carousels.
+ * Unified Compose-stable card model for Listen Now (Home) Hero cards and horizontal carousels.
  *
  * Allows Navidrome/Subsonic, Local Folder, and plugin home feeds to render both [Album] and
  * [Playlist] cards through one shelf renderer with identical resting geometry and 120Hz scroll
@@ -78,7 +96,7 @@ sealed interface HomeShelfItem {
         override val subtitle: String get() = album.displayArtist
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
             title = album.title,
             subtitle = buildString {
                 append(album.displayArtist)
@@ -102,7 +120,7 @@ sealed interface HomeShelfItem {
                 ?: formatPlaylistShelfSubtitle(playlist)
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
             title = playlist.name,
             subtitle = subtitle,
         )
@@ -120,10 +138,10 @@ sealed interface HomeShelfItem {
         override val title: String get() = podcast.title
         override val subtitle: String
             get() = subtitleOverride?.takeIf { it.isNotBlank() }
-                ?: formatPodcastCompactMeta(podcast)
+                ?: formatPodcastCompactMeta(podcast, context = AppContextMenuLocaleBridge.currentContext)
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
             title = podcast.title,
             subtitle = subtitle,
         )
@@ -141,10 +159,12 @@ sealed interface HomeShelfItem {
         override val title: String get() = song.title
         override val subtitle: String
             get() = subtitleOverride?.takeIf { it.isNotBlank() }
-                ?: song.displayArtist.ifBlank { "曲目" }
+                ?: song.displayArtist.ifBlank {
+                    AppContextMenuLocaleBridge.currentContext?.getString(R.string.bm_home_item_track_fallback) ?: "Track"
+                }
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
             title = song.title,
             subtitle = subtitle,
         )
@@ -162,10 +182,15 @@ sealed interface HomeShelfItem {
         override val title: String get() = artist.name
         override val subtitle: String
             get() = subtitleOverride?.takeIf { it.isNotBlank() }
-                ?: if (artist.albumCount > 0) "${artist.albumCount} 张专辑" else "艺人"
+                ?: if (artist.albumCount > 0) {
+                    AppContextMenuLocaleBridge.currentContext?.getString(R.string.bm_albums_count, artist.albumCount)
+                        ?: "${artist.albumCount} Albums"
+                } else {
+                    AppContextMenuLocaleBridge.currentContext?.getString(R.string.bm_artist) ?: "Artist"
+                }
 
         fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
-            genreLabel = sanitizeHeroCardEyebrow(eyebrow),
+            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
             title = artist.name,
             subtitle = subtitle,
         )
@@ -178,22 +203,29 @@ sealed interface HomeShelfItem {
         const val DEFAULT_SONG_EYEBROW: String = "TRACK"
         const val DEFAULT_ARTIST_EYEBROW: String = "ARTIST"
 
-        fun formatPlaylistShelfSubtitle(playlist: DomainPlaylist): String {
+        fun formatPlaylistShelfSubtitle(
+            playlist: DomainPlaylist,
+            context: Context? = AppContextMenuLocaleBridge.currentContext,
+        ): String {
             val owner = playlist.owner?.trim().orEmpty()
             val comment = playlist.comment?.trim().orEmpty()
             return when {
-                owner.isNotEmpty() && playlist.songCount > 0 -> "$owner · ${playlist.songCount} 首曲目"
-                playlist.songCount > 0 -> "${playlist.songCount} 首曲目"
+                owner.isNotEmpty() && playlist.songCount > 0 ->
+                    context?.getString(R.string.bm_home_playlist_owner_tracks, owner, playlist.songCount)
+                        ?: "$owner · ${playlist.songCount} Tracks"
+                playlist.songCount > 0 ->
+                    context?.getString(R.string.bm_tracks_count, playlist.songCount)
+                        ?: "${playlist.songCount} Tracks"
                 owner.isNotEmpty() -> owner
                 comment.isNotEmpty() -> comment
-                else -> "歌单"
+                else -> context?.getString(R.string.bm_home_item_playlist_fallback) ?: "Playlist"
             }
         }
     }
 }
 
 /**
- * Immutable descriptor for a horizontal shelf carousel on the Listen Now ("主页") screen.
+ * Immutable descriptor for a horizontal shelf carousel on the Listen Now (Home) screen.
  */
 @Immutable
 data class HomeSectionSpec(
@@ -207,8 +239,8 @@ data class HomeSectionSpec(
 }
 
 /**
- * Ordered display rows below the Hero carousel on the Listen Now ("主页") screen.
- * All rows—including "最近播放"—render strictly [HomeShelfItem.Album] and [HomeShelfItem.Playlist]
+ * Ordered display rows below the Hero carousel on the Listen Now (Home) screen.
+ * All rows—including Recently Played—render strictly [HomeShelfItem.Album] and [HomeShelfItem.Playlist]
  * cards through [HomeSectionSpec] (never loose single-track cards).
  */
 @Immutable
@@ -232,7 +264,7 @@ internal fun List<DomainPlaylist>.toHomePlaylistShelfItems(
 /**
  * Synthesizes deduplicated [HomeShelfItem.Album] cards from recently played [songs] when explicit
  * recent album/playlist records are sparse. Requires a non-blank `albumId`, a displayable album
- * title, and non-blank `coverArtId` so Home "最近播放" never displays broken or loose-song stubs.
+ * title, and non-blank `coverArtId` so Home Recently Played never displays broken or loose-song stubs.
  */
 internal fun synthesizeRecentAlbumsFromSongs(
     songs: List<DomainSong>,
@@ -269,7 +301,7 @@ internal fun synthesizeRecentAlbumsFromSongs(
 }
 
 /**
- * Builds the strictly Album/Playlist "最近播放" shelf list for Home:
+ * Builds the strictly Album/Playlist Recently Played shelf list for Home:
  * 1. Explicitly recorded recently played playlists & albums (most recent first).
  * 2. Server/Local recent albums ([recentAlbums]).
  * 3. Unique albums synthesized from [recentSongs] (deduplicated by `albumId` with valid artwork).
@@ -330,7 +362,7 @@ private fun HomeShelfItem.withSanitizedHeroEyebrow(): HomeShelfItem {
 
 /**
  * Resolves the Hero carousel cards rendered in slots `1..N` (after slot 0's Daily Recommendations),
- * ensuring no Hero card in slots `1..N` carries a "每日推荐" eyebrow or badge.
+ * ensuring no Hero card in slots `1..N` carries a Daily Recommendations eyebrow or badge.
  *
  * Priority:
  * 1. Explicit [ListenNowSectionsState.heroItems] when supplied (supports mixed Album & Playlist cards).
@@ -355,11 +387,11 @@ internal fun resolveListenNowHeroItems(
 }
 
 /**
- * Resolves the ordered list of bottom horizontal sections for Listen Now ("主页"), preserving
+ * Resolves the ordered list of bottom horizontal sections for Listen Now (Home), preserving
  * exact Subsonic & Local Audio section ordering, titles, and testTag prefixes while appending
  * any non-empty [ListenNowSectionsState.customSections].
  *
- * Home "最近播放" strictly renders [HomeShelfItem.Album] and [HomeShelfItem.Playlist] cards
+ * Home Recently Played strictly renders [HomeShelfItem.Album] and [HomeShelfItem.Playlist] cards
  * (never bare single-track cards).
  */
 internal fun resolveListenNowDisplaySections(
@@ -367,6 +399,10 @@ internal fun resolveListenNowDisplaySections(
     effectiveNewest: ImmutableList<DomainAlbum>,
     favoritesTitle: String,
     recentShelfItemsOverride: ImmutableList<HomeShelfItem> = persistentListOf(),
+    recentTitle: String = "Recently Played",
+    newestTitle: String = "Recently Added",
+    frequentTitle: String = "Heavy Rotation",
+    randomTitle: String = "Discover Random",
 ): ImmutableList<ListenNowDisplaySection> {
     val effectiveRecentItems = when {
         recentShelfItemsOverride.isNotEmpty() -> recentShelfItemsOverride
@@ -391,7 +427,7 @@ internal fun resolveListenNowDisplaySections(
                     ListenNowDisplaySection.Shelf(
                         HomeSectionSpec(
                             id = ListenNowSectionIds.RECENT,
-                            title = "最近播放",
+                            title = recentTitle,
                             items = effectiveRecentItems,
                             testTagPrefix = "recent_album_",
                         ),
@@ -405,7 +441,7 @@ internal fun resolveListenNowDisplaySections(
                     ListenNowDisplaySection.Shelf(
                         HomeSectionSpec(
                             id = ListenNowSectionIds.NEWEST,
-                            title = "最近添加",
+                            title = newestTitle,
                             items = effectiveNewest.toHomeAlbumShelfItems(),
                             testTagPrefix = "album_card_",
                         ),
@@ -419,7 +455,7 @@ internal fun resolveListenNowDisplaySections(
                     ListenNowDisplaySection.Shelf(
                         HomeSectionSpec(
                             id = ListenNowSectionIds.FREQUENT,
-                            title = "常听精选",
+                            title = frequentTitle,
                             items = listenNow.frequentAlbums.toHomeAlbumShelfItems(),
                             testTagPrefix = "frequent_album_",
                         ),
@@ -447,7 +483,7 @@ internal fun resolveListenNowDisplaySections(
                     ListenNowDisplaySection.Shelf(
                         HomeSectionSpec(
                             id = ListenNowSectionIds.RANDOM,
-                            title = "随机漫游",
+                            title = randomTitle,
                             items = listenNow.randomAlbums.toHomeAlbumShelfItems(),
                             testTagPrefix = "random_album_",
                         ),

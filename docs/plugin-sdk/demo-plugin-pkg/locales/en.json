@@ -1,5 +1,6 @@
 {
-  "plugin.description": "WeiloX v2.0.36 modular .zip plugin starter (zero-network synthetic catalog, first-class podcasts & episodes, custom Library/Search/Home extensions, relative require, externalized locales)",
+  "plugin.name": "WeiloX SDK Modular Demo",
+  "plugin.description": "WeiloX v2.0.38 modular .zip plugin starter (zero-network synthetic catalog, live zero-reinstall bilingual i18n, podcasts & episodes, custom Library/Search/Home extensions, relative require)",
   "var.apiToken.name": "Demo API Token",
   "var.apiToken.hint": "Optional; leave empty with strict token check enabled to test SETUP_REQUIRED",
   "var.region.name": "Demo Region",
@@ -12,6 +13,10 @@
   "var.displayTag.hint": "Demonstrates standard TEXT variable input",
   "auth.web.hint": "Example isolated WebView login hint (synthetic demo config)",
   "auth.qr.hint": "Demonstrates local QR rendering and stateless 3-step polling (offline simulation)",
+  "auth.qr.waiting": "Waiting for synthetic scan ({key})",
+  "auth.qr.scanned": "Scanned — confirming…",
+  "auth.qr.authorized": "Signed in",
+  "auth.guest": "Guest mode",
   "daily.title": "Daily Picks",
   "daily.subtitle": "Synthetic daily mix for your demo account (locale: {lang})",
   "err.setup": "Please configure Demo API Token in plugin parameters or disable strict token check.",

@@ -35,9 +35,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.paging.compose.LazyPagingItems
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmPillButton
@@ -410,7 +412,7 @@ fun LibraryRootScreen(
                 ) {
                     item(key = "library_large_header") {
                         AmLargeTitleHeader(
-                            title = "资料库",
+                            title = stringResource(R.string.bm_library_title),
                             collapseState = collapseState,
                             trailingContent = {
                                 Row(
@@ -428,7 +430,9 @@ fun LibraryRootScreen(
                                     }
                                     val editToggleInteraction = remember { MutableInteractionSource() }
                                     Text(
-                                        text = if (editMode) "完成" else "编辑",
+                                        text = stringResource(
+                                            if (editMode) R.string.bm_done else R.string.bm_edit,
+                                        ),
                                         style = AmTheme.typography.headline,
                                         color = colors.brandText,
                                         modifier = Modifier
@@ -473,17 +477,17 @@ fun LibraryRootScreen(
                                 verticalArrangement = Arrangement.spacedBy(12.dp),
                             ) {
                                 Text(
-                                    text = "尚未连接 Navidrome 曲库",
+                                    text = stringResource(R.string.bm_library_not_connected_title),
                                     style = AmTheme.typography.title3,
                                     color = colors.labelPrimary,
                                 )
                                 Text(
-                                    text = "添加你的自建 Navidrome 或 OpenSubsonic 服务器后，即可离线优先浏览全部专辑、艺人、歌单与收藏。",
+                                    text = stringResource(R.string.bm_library_not_connected_message),
                                     style = AmTheme.typography.subhead,
                                     color = colors.labelSecondary,
                                 )
                                 AmPillButton(
-                                    text = "连接 Navidrome 服务器",
+                                    text = stringResource(R.string.bm_library_connect_server_cta),
                                     onClick = onOpenServers,
                                 )
                             }
@@ -573,7 +577,7 @@ fun LibraryRootScreen(
                 }
 
                 AmPinnedGlassTopBar(
-                    title = "资料库",
+                    title = stringResource(R.string.bm_library_title),
                     visible = collapseState.isPinned,
                     modifier = Modifier
                         .align(Alignment.TopCenter)

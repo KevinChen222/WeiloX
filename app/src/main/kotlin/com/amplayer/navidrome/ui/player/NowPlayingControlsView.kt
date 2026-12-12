@@ -57,6 +57,7 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -68,6 +69,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmElasticSlider
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingArtwork
@@ -644,6 +646,9 @@ private fun NowPlayingTrackInfoRow(
     ) {
         // Unified press+slide & quick-tap Liquid Menu trigger covering both song title and artist
         // name with borderless text-only press feedback (no capsule bloom or halo).
+        val goToDesc = stringResource(R.string.player_a11y_go_to_album_or_artist)
+        val notPlayingTitle = stringResource(R.string.player_not_playing)
+        val selectSongHint = stringResource(R.string.player_select_song_hint)
         Column(
             modifier = Modifier
                 .weight(1f)
@@ -654,7 +659,7 @@ private fun NowPlayingTrackInfoRow(
                 }
                 .semantics {
                     role = Role.Button
-                    contentDescription = "前往专辑或艺人"
+                    contentDescription = goToDesc
                 }
                 .liquidMenuTrigger(
                     enabled = hasGoToTargets,
@@ -673,8 +678,8 @@ private fun NowPlayingTrackInfoRow(
                     },
                 ),
         ) {
-            val titleText = currentSong?.title ?: "未在播放"
-            val artistText = currentSong?.displayArtist ?: "从资料库选择一首歌曲"
+            val titleText = currentSong?.title ?: notPlayingTitle
+            val artistText = currentSong?.displayArtist ?: selectSongHint
             MochiBlurCrossfade(
                 targetState = titleText,
                 transition = MochiBlurTransitions.Subtle,
@@ -728,7 +733,9 @@ private fun NowPlayingTrackInfoRow(
             ) {
                 CircularArtworkPillButton(
                     icon = WeiloMochiIcons.star(selected = isStarred),
-                    contentDescription = if (isStarred) "取消收藏" else "收藏",
+                    contentDescription = stringResource(
+                        if (isStarred) R.string.player_a11y_unfavorite else R.string.player_a11y_favorite,
+                    ),
                     tint = if (isStarred) Color.White else Color.White.copy(alpha = 0.92f),
                     activeBg = isStarred,
                     testTag = "now_playing_favorite",
@@ -741,7 +748,7 @@ private fun NowPlayingTrackInfoRow(
             }
 
             CircularArtworkMenuTriggerButton(
-                contentDescription = "更多操作",
+                contentDescription = stringResource(R.string.player_a11y_more_actions),
                 testTag = "now_playing_more",
                 anchorId = moreMenuAnchorId,
                 enabled = currentSong != null,
@@ -845,7 +852,7 @@ internal fun NowPlayingVolumeRow(
     ) {
         Image(
             painter = rememberVectorPainter(NowPlayingIcons.VolumeLow),
-            contentDescription = "减小音量",
+            contentDescription = stringResource(R.string.player_a11y_volume_down),
             colorFilter = ColorFilter.tint(vibrantColors.volumeLow),
             modifier = Modifier.size(width = 11.dp, height = 15.dp),
         )
@@ -863,7 +870,7 @@ internal fun NowPlayingVolumeRow(
         Spacer(modifier = Modifier.width(12.dp))
         Image(
             painter = rememberVectorPainter(NowPlayingIcons.VolumeHigh),
-            contentDescription = "增大音量",
+            contentDescription = stringResource(R.string.player_a11y_volume_up),
             colorFilter = ColorFilter.tint(vibrantColors.volumeHigh),
             modifier = Modifier.size(width = 21.dp, height = 15.dp),
         )
@@ -1019,13 +1026,21 @@ internal fun NowPlayingProgressSection(
             )
 
             if (currentSong != null) {
-                val badgeSnapshot = remember(mediaInfo.isAtmos, mediaInfo.isLosslessBadge, mediaInfo.badgeLabel, isPreviewStream) {
+                val previewBadgeLabel = stringResource(R.string.player_preview_badge)
+                val badgeSnapshot = remember(
+                    mediaInfo.isAtmos,
+                    mediaInfo.isLosslessBadge,
+                    mediaInfo.badgeLabel,
+                    isPreviewStream,
+                    previewBadgeLabel,
+                ) {
                     QualityBadgeSnapshot(
                         isAtmos = mediaInfo.isAtmos && !isPreviewStream,
                         isLossless = mediaInfo.isLosslessBadge && !isPreviewStream,
                         label = formatPreviewQualityBadgeLabel(
                             baseLabel = buildQualityBadgeLabel(mediaInfo),
                             isPreview = isPreviewStream,
+                            previewLabel = previewBadgeLabel,
                         ),
                     )
                 }
@@ -1146,18 +1161,17 @@ internal fun isProgressScrubEnabled(
 internal fun formatPreviewQualityBadgeLabel(
     baseLabel: AnnotatedString,
     isPreview: Boolean,
-    languageTag: String = java.util.Locale.getDefault().language,
+    previewLabel: String = "Preview",
 ): AnnotatedString {
     if (!isPreview) return baseLabel
-    val prefix = if (languageTag.startsWith("zh", ignoreCase = true)) "试听" else "Preview"
     val raw = baseLabel.text.trim()
     if (raw.isEmpty() || raw.equals(DEFAULT_QUALITY_BADGE_LABEL, ignoreCase = true)) {
-        return AnnotatedString(prefix)
+        return AnnotatedString(previewLabel)
     }
-    if (raw.contains("试听") || raw.contains("Preview", ignoreCase = true)) {
+    if (raw.contains(previewLabel, ignoreCase = true) || raw.contains("Preview", ignoreCase = true)) {
         return baseLabel
     }
-    return AnnotatedString("$prefix · $raw")
+    return AnnotatedString("$previewLabel · $raw")
 }
 
 private val ElapsedTimestampFormatter: (Long) -> String = { sec ->
@@ -1293,7 +1307,7 @@ internal fun NowPlayingTransportRow(
             PodcastSkipTransportButton(
                 seconds = 15,
                 forward = false,
-                contentDescription = "快退 15 秒，长按上一集",
+                contentDescription = stringResource(R.string.player_a11y_skip_back_15_podcast),
                 testTag = "${testTagPrefix}_skip_back_15",
                 onClick = {
                     haptics.tick()
@@ -1306,7 +1320,7 @@ internal fun NowPlayingTransportRow(
             )
         } else {
             TransportSpringContainer(
-                contentDescription = "上一曲",
+                contentDescription = stringResource(R.string.player_a11y_previous_track),
                 testTag = "${testTagPrefix}_prev",
                 onClick = {
                     haptics.tick()
@@ -1327,7 +1341,9 @@ internal fun NowPlayingTransportRow(
         }
 
         TransportSpringContainer(
-            contentDescription = if (isPlaying) "暂停" else "播放",
+            contentDescription = stringResource(
+                if (isPlaying) R.string.player_a11y_pause else R.string.player_a11y_play,
+            ),
             testTag = "${testTagPrefix}_play_pause",
             onClick = {
                 haptics.tick()
@@ -1348,7 +1364,7 @@ internal fun NowPlayingTransportRow(
             PodcastSkipTransportButton(
                 seconds = 30,
                 forward = true,
-                contentDescription = "快进 30 秒，长按下一集",
+                contentDescription = stringResource(R.string.player_a11y_skip_forward_30_podcast),
                 testTag = "${testTagPrefix}_skip_forward_30",
                 onClick = {
                     haptics.tick()
@@ -1361,7 +1377,7 @@ internal fun NowPlayingTransportRow(
             )
         } else {
             TransportSpringContainer(
-                contentDescription = "下一曲",
+                contentDescription = stringResource(R.string.player_a11y_next_track),
                 testTag = "${testTagPrefix}_next",
                 onClick = {
                     haptics.tick()

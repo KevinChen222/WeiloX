@@ -206,6 +206,7 @@
     return {
       format: 'MUSICFREE',
       platform: typeof p.platform === 'string' ? p.platform : null,
+      displayName: typeof p.platform === 'string' ? tr(p.platform) : null,
       author: typeof p.author === 'string' ? p.author : null,
       version: typeof p.version === 'string' ? p.version : (typeof p.appVersion === 'string' ? p.appVersion : null),
       description: typeof p.description === 'string' ? tr(p.description) : (typeof p.hint === 'string' ? tr(p.hint) : null),

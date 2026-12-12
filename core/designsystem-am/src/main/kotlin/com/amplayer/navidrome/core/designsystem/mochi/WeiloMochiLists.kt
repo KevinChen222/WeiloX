@@ -516,7 +516,9 @@ fun WeiloMochiTipBanner(
             if (onDismiss != null) {
                 WeiloMochiIconButton(
                     onClick = onDismiss,
-                    contentDescription = "关闭提示",
+                    contentDescription = androidx.compose.ui.res.stringResource(
+                        com.amplayer.navidrome.core.designsystem.R.string.mochi_banner_dismiss,
+                    ),
                     style = MochiButtonStyle.Text,
                     onDarkGlass = onDarkGlass,
                     size = 28.dp,

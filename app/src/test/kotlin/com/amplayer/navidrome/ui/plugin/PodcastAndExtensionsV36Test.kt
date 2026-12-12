@@ -430,7 +430,7 @@ class PodcastAndExtensionsV36Test {
         assertFalse(inProgress.completed)
         assertEquals(400_000L, resolveEpisodeResumePositionMs(episode, inProgress))
         assertEquals(0.4f, computeEpisodeResumeFraction(episode, inProgress)!!, 0.001f)
-        assertEquals("剩余 10分钟", formatEpisodeRemainingLabel(episode, inProgress))
+        assertEquals("10 min left", formatEpisodeRemainingLabel(episode, inProgress))
 
         val finished = buildEpisodeResumeProgress(
             song = episode,
@@ -452,11 +452,11 @@ class PodcastAndExtensionsV36Test {
         assertEquals("pod_1", targets.podcastId)
 
         val goToActions = buildNowPlayingGoToActions(episode)
-        assertTrue(goToActions.any { it.id == NOW_PLAYING_GOTO_PODCAST_ACTION_ID && it.label == "前往播客" })
+        assertTrue(goToActions.any { it.id == NOW_PLAYING_GOTO_PODCAST_ACTION_ID && it.label == "Go to Podcast" })
         assertFalse(goToActions.any { it.id == NOW_PLAYING_GOTO_ALBUM_ACTION_ID })
 
         val songMoreSpec = buildSongMoreMenuSpec(episode)
-        assertTrue(songMoreSpec.actions.any { it.id == "go_to_podcast" && it.label == "前往播客" })
+        assertTrue(songMoreSpec.actions.any { it.id == "go_to_podcast" && it.label == "Go to Podcast" })
         assertFalse(songMoreSpec.actions.any { it.id == "go_to_album" })
 
         val podcastMenuActions = buildPodcastContextMenuActions(
@@ -473,12 +473,12 @@ class PodcastAndExtensionsV36Test {
             hasPodcast = true,
             activeTint = Color.Red,
         )
-        assertTrue(miniActions.any { it.id == MINI_PLAYER_QUICK_ACTION_GO_TO_PODCAST && it.label == "前往播客" })
+        assertTrue(miniActions.any { it.id == MINI_PLAYER_QUICK_ACTION_GO_TO_PODCAST && it.label == "Go to Podcast" })
 
         val mediaRows = buildMediaInfoRows(episode).toMap()
-        assertEquals("Tech Talk Weekly", mediaRows["播客"])
-        assertEquals("#101", mediaRows["期数"])
-        assertEquals("Deep dive into audio architecture.", mediaRows["单集简介"])
+        assertEquals("Tech Talk Weekly", mediaRows["Podcast"])
+        assertEquals("#101", mediaRows["Episode #"])
+        assertEquals("Deep dive into audio architecture.", mediaRows["Description"])
 
         assertTrue(shouldShowPodcastShowNotes(episode, LyricsUiState(isLoading = false, track = null)))
         assertFalse(shouldShowPodcastShowNotes(episode, LyricsUiState(isLoading = true, track = null)))
@@ -517,12 +517,12 @@ class PodcastAndExtensionsV36Test {
             librarySectionsCount = 2,
             customSearchTabsCount = 3,
         )
-        assertTrue(summary.contains("播客"))
-        assertTrue(summary.contains("订阅播客"))
-        assertTrue(summary.contains("推荐播客"))
-        assertTrue(summary.contains("自定义资料库 (2)"))
-        assertTrue(summary.contains("自定义搜索 (3)"))
-        assertTrue(summary.contains("自定义主页"))
+        assertTrue(summary.contains("Podcasts"))
+        assertTrue(summary.contains("Subscribed Podcasts"))
+        assertTrue(summary.contains("Recommended Podcasts"))
+        assertTrue(summary.contains("Custom Library (2)"))
+        assertTrue(summary.contains("Custom Search (3)"))
+        assertTrue(summary.contains("Custom Home"))
     }
 
     @Test

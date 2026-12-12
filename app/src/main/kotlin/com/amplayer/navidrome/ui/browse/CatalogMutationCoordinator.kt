@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.browse
 
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
@@ -42,9 +43,12 @@ internal class CatalogMutationCoordinator(
     private val sourceRegistry: SourceRegistry?,
     private val detailCoordinator: DetailRouteCoordinator,
     private val pluginCoordinator: PluginLibraryCoordinator,
+    private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
 ) {
     private val _pluginMutationNotices = Channel<PluginMutationNotice>(Channel.BUFFERED)
     val pluginMutationNotices: Flow<PluginMutationNotice> = _pluginMutationNotices.receiveAsFlow()
+
+    private fun str(resId: Int, vararg args: Any): String = getString(resId, args)
 
     fun emitNotice(notice: PluginMutationNotice) {
         _pluginMutationNotices.trySend(notice)
@@ -67,12 +71,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(song.serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (source == null || !caps.supportsSongLikeMutation) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持收藏歌曲"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_song_like_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.serverId == song.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val currentlyLiked = if (snapshot.serverId == song.serverId &&
@@ -103,7 +107,7 @@ internal class CatalogMutationCoordinator(
                 pluginCoordinator.updateState { state ->
                     if (state.serverId == song.serverId) state.withSongLikedOptimistic(song, currentlyLiked) else state
                 }
-                emitPluginMutationFailure(err, fallback = "收藏操作失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_song_like_failed))
             }
         }
     }
@@ -128,12 +132,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(album.serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (source == null || !caps.supportsCollectionSaveMutation) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持收藏专辑"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_album_like_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.serverId == album.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
@@ -155,7 +159,7 @@ internal class CatalogMutationCoordinator(
                 pluginCoordinator.persistSavedAlbumsMutation(album.serverId, album, confirmedSaved)
             }.onFailure { err ->
                 applyPluginAlbumStarOptimistic(key, album, currentlySaved)
-                emitPluginMutationFailure(err, fallback = "收藏专辑失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_album_like_failed))
             }
         }
     }
@@ -195,12 +199,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(artist.serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (source == null || !caps.supportsCollectionSaveMutation) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持关注艺人"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_artist_follow_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.serverId == artist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val key = DetailRouteKey(serverId = artist.serverId, entityId = artist.id)
@@ -222,7 +226,7 @@ internal class CatalogMutationCoordinator(
                 pluginCoordinator.persistFollowedArtistsMutation(artist.serverId, artist, confirmedFollowed)
             }.onFailure { err ->
                 applyPluginArtistStarOptimistic(key, artist, currentlyFollowed)
-                emitPluginMutationFailure(err, fallback = "关注艺人失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_artist_follow_failed))
             }
         }
     }
@@ -247,12 +251,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(playlist.serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (source == null || !caps.supportsCollectionSaveMutation) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持收藏歌单"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_playlist_sub_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val currentlySubscribed = snapshot.serverId == playlist.serverId &&
@@ -291,7 +295,11 @@ internal class CatalogMutationCoordinator(
                     existing.copy(subscribed = nextSub)
                 }
                 _pluginMutationNotices.trySend(
-                    PluginMutationNotice(if (confirmed) "已收藏歌单" else "已取消收藏歌单"),
+                    PluginMutationNotice(
+                        str(
+                            if (confirmed) R.string.bm_mutation_playlist_subscribed else R.string.bm_mutation_playlist_unsubscribed,
+                        ),
+                    ),
                 )
             }.onFailure { err ->
                 pluginCoordinator.updateState { state ->
@@ -301,7 +309,7 @@ internal class CatalogMutationCoordinator(
                         state
                     }
                 }
-                emitPluginMutationFailure(err, fallback = "操作歌单收藏失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_playlist_sub_failed))
             }
         }
     }
@@ -311,12 +319,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(playlist.serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (source == null || !caps.supportsPlaylistDelete) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持删除歌单"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_playlist_delete_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val epoch = sessionCoordinator.currentEpoch()
@@ -332,12 +340,14 @@ internal class CatalogMutationCoordinator(
                 pluginCoordinator.persistPlaylistsMutation(playlist.serverId) { existing ->
                     existing.copy(created = existing.created.filterNot { it.id == playlist.id }.toImmutableList())
                 }
-                _pluginMutationNotices.trySend(PluginMutationNotice("已删除歌单「${playlist.name}」"))
+                _pluginMutationNotices.trySend(
+                    PluginMutationNotice(str(R.string.bm_mutation_playlist_deleted, playlist.name)),
+                )
             }.onFailure { err ->
                 pluginCoordinator.updateState { state ->
                     if (state.serverId == playlist.serverId) state.withCreatedPlaylistAdded(playlist) else state
                 }
-                emitPluginMutationFailure(err, fallback = "删除歌单失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_playlist_delete_failed))
             }
         }
     }
@@ -349,12 +359,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(playlist.serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (source == null || !caps.supportsPlaylistRename) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持重命名歌单"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_playlist_rename_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val previousName = playlist.name
@@ -391,10 +401,12 @@ internal class CatalogMutationCoordinator(
                         }.toImmutableList(),
                     )
                 }
-                _pluginMutationNotices.trySend(PluginMutationNotice("已重命名为「$resolvedTitle」"))
+                _pluginMutationNotices.trySend(
+                    PluginMutationNotice(str(R.string.bm_mutation_playlist_renamed, resolvedTitle)),
+                )
             }.onFailure { err ->
                 applyNameLocally(previousName)
-                emitPluginMutationFailure(err, fallback = "重命名歌单失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_playlist_rename_failed))
             }
         }
     }
@@ -405,12 +417,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(playlist.serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (source == null || !caps.supportsPlaylistReorder) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持调整歌单曲目顺序"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_playlist_reorder_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val routeKey = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
@@ -434,7 +446,7 @@ internal class CatalogMutationCoordinator(
                 detailCoordinator.playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
                     detail.copy(songs = previousSongs)
                 }
-                emitPluginMutationFailure(err, fallback = "调整曲目顺序失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_playlist_reorder_failed))
             }
         }
     }
@@ -526,12 +538,12 @@ internal class CatalogMutationCoordinator(
         val source = sourceRegistry?.getSource(serverId)
         val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
         if (!caps.supportsCollectionSaveMutation) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持订阅播客"))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_podcast_sub_unsupported)))
             return
         }
         val snapshot = pluginCoordinator.pluginLibraryState.value
         if (snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
-            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.bm_mutation_login_required), isError = true, requiresAuth = true))
             return
         }
         val currentlySubscribed = if (snapshot.serverId == serverId) {
@@ -562,7 +574,7 @@ internal class CatalogMutationCoordinator(
         scope.launch {
             val result = runCatchingCancellable {
                 source?.setPodcastSubscribed(normalized, nextSubscribed)?.getOrThrow()
-                    ?: error("插件源未就绪")
+                    ?: error(str(R.string.bm_mutation_plugin_not_ready))
             }
             if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
             result.onSuccess { confirmed ->
@@ -571,11 +583,15 @@ internal class CatalogMutationCoordinator(
                 }
                 pluginCoordinator.persistSubscribedPodcastsMutation(serverId, normalized, confirmed)
                 _pluginMutationNotices.trySend(
-                    PluginMutationNotice(if (confirmed) "已订阅播客" else "已取消订阅播客"),
+                    PluginMutationNotice(
+                        str(
+                            if (confirmed) R.string.bm_mutation_podcast_subscribed else R.string.bm_mutation_podcast_unsubscribed,
+                        ),
+                    ),
                 )
             }.onFailure { err ->
                 applyLocal(currentlySubscribed)
-                emitPluginMutationFailure(err, fallback = "操作播客订阅失败，请重试")
+                emitPluginMutationFailure(err, fallback = str(R.string.bm_mutation_podcast_sub_failed))
             }
         }
     }
@@ -584,8 +600,8 @@ internal class CatalogMutationCoordinator(
         val authFailure = isPluginAuthFailure(err)
         val setupFailure = isPluginSetupFailure(err)
         val message = when {
-            authFailure -> "登录已过期，请重新登录"
-            setupFailure -> "插件需要配置参数后使用"
+            authFailure -> str(R.string.bm_mutation_auth_expired)
+            setupFailure -> str(R.string.bm_mutation_setup_required)
             else -> err.message?.takeIf { it.isNotBlank() && it.length <= 60 } ?: fallback
         }
         _pluginMutationNotices.trySend(

@@ -76,7 +76,10 @@ internal class BackupViewModel @Inject constructor(
         try {
             launch()
         } catch (_: Exception) {
-            mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
+            mutableState.value = BackupState.Notice(
+                context.getString(R.string.settings_backup_picker_open_failed),
+                isError = true,
+            )
         }
     }
 
@@ -84,7 +87,7 @@ internal class BackupViewModel @Inject constructor(
         if (!state.value.canChooseFile) return
         preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
-        mutableState.value = BackupState.Working("正在统计可导出内容…")
+        mutableState.value = BackupState.Working(context.getString(R.string.settings_backup_inspecting_export))
         viewModelScope.launch {
             val counts = try {
                 withContext(Dispatchers.IO) { transfer.inspectExportCounts() }
@@ -119,7 +122,10 @@ internal class BackupViewModel @Inject constructor(
         try {
             launchCreateFile("WeiloX_backup_v5.json")
         } catch (_: Exception) {
-            mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
+            mutableState.value = BackupState.Notice(
+                context.getString(R.string.settings_backup_picker_open_failed),
+                isError = true,
+            )
         }
     }
 
@@ -127,14 +133,17 @@ internal class BackupViewModel @Inject constructor(
         if (!state.value.canChooseFile) return
         preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
-        mutableState.value = BackupState.Working("正在检查 v2 兼容性…")
+        mutableState.value = BackupState.Working(context.getString(R.string.settings_backup_checking_v2))
         viewModelScope.launch {
             val assessment = try {
                 withContext(Dispatchers.IO) { transfer.prepareV2Export() }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                mutableState.value = BackupState.Notice("导出失败。请检查服务器凭据后重试。", isError = true)
+                mutableState.value = BackupState.Notice(
+                    context.getString(R.string.settings_backup_export_failed_creds),
+                    isError = true,
+                )
                 return@launch
             }
             when (assessment) {
@@ -145,7 +154,10 @@ internal class BackupViewModel @Inject constructor(
                         launchCreateFile("WeiloX_backup_v2.json")
                     } catch (_: Exception) {
                         preparedExportPayload = null
-                        mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
+                        mutableState.value = BackupState.Notice(
+                            context.getString(R.string.settings_backup_picker_open_failed),
+                            isError = true,
+                        )
                     }
                 }
 
@@ -172,7 +184,10 @@ internal class BackupViewModel @Inject constructor(
             launchCreateFile(fileName)
         } catch (_: Exception) {
             preparedExportPayload = null
-            mutableState.value = BackupState.Notice("无法打开系统文件选择器，请重试。", isError = true)
+            mutableState.value = BackupState.Notice(
+                context.getString(R.string.settings_backup_picker_open_failed),
+                isError = true,
+            )
         }
     }
 
@@ -190,7 +205,10 @@ internal class BackupViewModel @Inject constructor(
         val stagedSelection = pendingExportSelection
         preparedExportPayload = null
         pendingExportSelection = BackupSectionSelection.All
-        runOperation("正在导出备份…", "导出失败。请检查服务器凭据和保存位置后重试。") {
+        runOperation(
+            progress = context.getString(R.string.settings_backup_exporting),
+            failure = context.getString(R.string.settings_backup_export_failed),
+        ) {
             val payload = stagedPayload ?: transfer.snapshot(stagedSelection)
             BackupManager.writeToUri(context, uri, payload).getOrThrow()
             val versionTag = "v${payload.schemaVersion}"
@@ -206,7 +224,10 @@ internal class BackupViewModel @Inject constructor(
 
     fun readFrom(uri: Uri?) {
         if (uri == null) return dismiss()
-        runOperation("正在读取备份…", "无法读取此文件。请选择有效的 WeiloX JSON 备份。") {
+        runOperation(
+            progress = context.getString(R.string.settings_backup_reading),
+            failure = context.getString(R.string.settings_backup_read_failed),
+        ) {
             val payload = BackupManager.readFromUri(context, uri).getOrThrow()
             val availability = payload.computeRestoreAvailability()
             BackupState.ConfirmImport(
@@ -230,7 +251,10 @@ internal class BackupViewModel @Inject constructor(
     fun confirmRestore() {
         val pending = state.value as? BackupState.ConfirmImport ?: return
         if (!pending.selection.hasAnySelected) return
-        runOperation("正在恢复备份…", "恢复未完成，部分偏好可能已更新。请检查备份后重试。") {
+        runOperation(
+            progress = context.getString(R.string.settings_backup_restoring),
+            failure = context.getString(R.string.settings_backup_restore_incomplete),
+        ) {
             try {
                 transfer.restore(pending.payload, pending.selection)
                 val noticeText = if (pending.payload.schemaVersion == 1) {
@@ -240,7 +264,7 @@ internal class BackupViewModel @Inject constructor(
                 }
                 BackupState.Notice(noticeText)
             } catch (error: BackupRestoreException) {
-                BackupState.Notice(formatBackupRestoreFailureMessage(error), isError = true)
+                BackupState.Notice(formatBackupRestoreFailureMessage(error, context), isError = true)
             }
         }
     }
@@ -261,25 +285,48 @@ internal class BackupViewModel @Inject constructor(
     }
 }
 
-internal fun formatV2DowngradeWarningMessage(issues: List<V2ServerDowngradeIssue>): String = buildString {
-    append("以下服务器包含逐线独立的证书钉扎或 HTTP 明文策略，无法无损降级为 v2 备份：\n")
+internal fun formatV2DowngradeWarningMessage(
+    issues: List<V2ServerDowngradeIssue>,
+    context: Context? = null,
+): String = buildString {
+    append(
+        context?.getString(R.string.settings_backup_v2_warning_header)
+            ?: "The following servers use per-route certificate pinning or HTTP cleartext policies that cannot be losslessly downgraded to v2:\n",
+    )
+    val separator = context?.getString(R.string.settings_backup_v2_reason_separator) ?: ", "
     issues.forEach { issue ->
-        val reasonText = issue.reasons.joinToString("、") { kind ->
+        val reasonText = issue.reasons.joinToString(separator) { kind ->
             when (kind) {
-                V2DowngradeIssueKind.MIXED_HTTP_POLICY -> "部分线路启用了独立 HTTP 明文策略"
-                V2DowngradeIssueKind.MULTIPLE_DISTINCT_PINS -> "多条 HTTPS 线路钉扎了不同证书指纹"
-                V2DowngradeIssueKind.MIXED_TLS_MODES -> "同时包含系统信任 HTTPS 与自签 TOFU 证书线路"
+                V2DowngradeIssueKind.MIXED_HTTP_POLICY ->
+                    context?.getString(R.string.settings_backup_v2_reason_mixed_http)
+                        ?: "Some routes enable separate HTTP cleartext policies"
+                V2DowngradeIssueKind.MULTIPLE_DISTINCT_PINS ->
+                    context?.getString(R.string.settings_backup_v2_reason_distinct_pins)
+                        ?: "Multiple HTTPS routes pin different certificate fingerprints"
+                V2DowngradeIssueKind.MIXED_TLS_MODES ->
+                    context?.getString(R.string.settings_backup_v2_reason_mixed_tls)
+                        ?: "Combines system-trusted HTTPS and self-signed TOFU certificate routes"
             }
         }
-        append("• ").append(issue.serverName).append("：").append(reasonText).append('\n')
+        val line = context?.getString(R.string.settings_backup_v2_issue_line, issue.serverName, reasonText)
+            ?: "• ${issue.serverName}: $reasonText\n"
+        append(line)
     }
-    append("建议导出完整 v5 备份；若需兼容旧版本，也可仅导出兼容主线（其余不兼容线路、插件清单及本地听歌偏好不会写入 v2）。")
+    append(
+        context?.getString(R.string.settings_backup_v2_warning_footer)
+            ?: "Exporting a full v5 backup is recommended. For older app compatibility, you can also export compatible primary routes only (incompatible routes, plugin manifests, and local listening history will not be written to v2).",
+    )
 }
 
-internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): String {
+internal fun formatBackupRestoreFailureMessage(
+    error: BackupRestoreException,
+    context: Context? = null,
+): String {
     if (error.appliedStages.isEmpty()) {
-        return "恢复失败，未修改现有设置。请检查备份文件后重试。"
+        return context?.getString(R.string.settings_backup_restore_failed_none_applied)
+            ?: "Restore failed without modifying existing settings. Check the backup file and try again."
     }
+    val separator = context?.getString(R.string.settings_backup_v2_reason_separator) ?: ", "
     val appliedLabels = listOf(
         BackupRestoreStage.PLAYBACK,
         BackupRestoreStage.APPEARANCE,
@@ -290,18 +337,19 @@ internal fun formatBackupRestoreFailureMessage(error: BackupRestoreException): S
         BackupRestoreStage.PLUGINS,
     )
         .filter { it in error.appliedStages }
-        .joinToString("、") { it.toDisplayLabel() }
-    val failedLabel = error.failedStage.toDisplayLabel()
-    return "${appliedLabels}已生效，但${failedLabel}恢复失败。可直接重新导入同一备份文件重试。"
+        .joinToString(separator) { it.toDisplayLabel(context) }
+    val failedLabel = error.failedStage.toDisplayLabel(context)
+    return context?.getString(R.string.settings_backup_restore_partial_failure, appliedLabels, failedLabel)
+        ?: "$appliedLabels applied, but $failedLabel failed to restore. Re-import the same backup file to retry."
 }
 
-private fun BackupRestoreStage.toDisplayLabel(): String = when (this) {
-    BackupRestoreStage.VALIDATION -> "备份校验"
-    BackupRestoreStage.PLAYBACK -> "播放设置"
-    BackupRestoreStage.APPEARANCE -> "外观主题"
-    BackupRestoreStage.LYRICS -> "歌词偏好"
-    BackupRestoreStage.SERVERS -> "服务器列表"
-    BackupRestoreStage.LOCAL_SCANNER -> "本地扫描规则"
-    BackupRestoreStage.LISTENING_PROFILE -> "听歌偏好记录"
-    BackupRestoreStage.PLUGINS -> "插件清单"
+private fun BackupRestoreStage.toDisplayLabel(context: Context?): String = when (this) {
+    BackupRestoreStage.VALIDATION -> context?.getString(R.string.settings_backup_stage_validation) ?: "backup validation"
+    BackupRestoreStage.PLAYBACK -> context?.getString(R.string.settings_backup_stage_playback) ?: "playback settings"
+    BackupRestoreStage.APPEARANCE -> context?.getString(R.string.settings_backup_stage_appearance) ?: "appearance & theme"
+    BackupRestoreStage.LYRICS -> context?.getString(R.string.settings_backup_stage_lyrics) ?: "lyrics preferences"
+    BackupRestoreStage.SERVERS -> context?.getString(R.string.settings_backup_stage_servers) ?: "server list"
+    BackupRestoreStage.LOCAL_SCANNER -> context?.getString(R.string.settings_backup_stage_local_scanner) ?: "local scanner rules"
+    BackupRestoreStage.LISTENING_PROFILE -> context?.getString(R.string.settings_backup_stage_listening_profile) ?: "listening history"
+    BackupRestoreStage.PLUGINS -> context?.getString(R.string.settings_backup_stage_plugins) ?: "plugin manifest"
 }

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MediaSession custom actions -->
+    <string name="playback_action_favorite">Favorite</string>
+    <string name="playback_action_unfavorite">Unfavorite</string>
+    <string name="playback_action_repeat">Repeat</string>
+
+    <!-- Status bar lyrics notification channel -->
+    <string name="playback_channel_status_bar_lyrics">Status Bar Lyrics</string>
+
+    <!-- Android Auto browse tree -->
+    <string name="playback_auto_continue_listening">Continue Listening</string>
+    <string name="playback_auto_recent_albums">Recent Albums</string>
+    <string name="playback_auto_playlists">Playlists</string>
+    <string name="playback_auto_albums">Albums</string>
+    <string name="playback_auto_starred">Favorites</string>
+    <string name="playback_auto_playlist_song_count">%1$d songs</string>
+
+    <!-- Offline downloads & routing -->
+    <string name="playback_download_url_failed">Unable to generate download URL</string>
+    <string name="playback_download_wifi_only_paused">Paused: waiting for Wi-Fi</string>
+    <string name="playback_download_delete_failed">Failed to delete local file. Please try again.</string>
+    <string name="playback_download_publish_incomplete">Failed to save offline file. Please try again.</string>
+    <string name="playback_download_missing_local_file">Local offline file is missing</string>
+    <string name="playback_download_unsupported">Offline downloads are not supported by this source</string>
+    <string name="playback_download_preview_rejected">Preview clips cannot be downloaded offline</string>
+    <string name="playback_download_drm_unsupported">DRM-protected audio cannot be downloaded offline</string>
+    <string name="playback_download_adaptive_unsupported">Adaptive segmented streams cannot be downloaded offline</string>
+    <string name="playback_offline_mode_unavailable">Offline mode is active and this track is not downloaded or cached</string>
+
+    <!-- 5-band EQ presets -->
+    <string name="playback_eq_preset_flat">Flat</string>
+    <string name="playback_eq_preset_bass_boost">Bass Boost</string>
+    <string name="playback_eq_preset_vocal_booster">Vocal Booster</string>
+    <string name="playback_eq_preset_classical">Classical</string>
+    <string name="playback_eq_preset_rock">Rock</string>
+    <string name="playback_eq_preset_electronic">Electronic</string>
+    <string name="playback_eq_preset_custom">Custom</string>
+</resources>

@@ -383,11 +383,13 @@ fun ServerManagementScreen(
         routePickerServer == null &&
         (addSourceController.isOverlayMounted || routePickerController.isOverlayMounted)
 
+    val localSourceLabel = stringResource(R.string.server_management_source_local)
+    val pluginSourceLabel = stringResource(R.string.server_management_source_plugin)
     val selectServerWithToast: (ServerConfig) -> Unit = { targetServer ->
         onSelectServer(targetServer.id)
         val routeLabel = when {
-            targetServer.isLocalFolder -> "本机音乐库"
-            targetServer.isPlugin -> "音源插件"
+            targetServer.isLocalFolder -> localSourceLabel
+            targetServer.isPlugin -> pluginSourceLabel
             else -> {
                 val runtime = routeRuntimeStates[targetServer.id]
                 val activeEpId = runtime?.activeEndpointId

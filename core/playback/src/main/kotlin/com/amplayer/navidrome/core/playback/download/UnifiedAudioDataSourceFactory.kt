@@ -29,7 +29,7 @@ class OfflineModeUnavailableException(
     message: String = DEFAULT_MESSAGE,
 ) : IOException(message) {
     companion object {
-        const val DEFAULT_MESSAGE: String = "当前处于纯离线模式，该曲目尚未离线下载或缓存"
+        const val DEFAULT_MESSAGE: String = "Offline mode is active and this track is not downloaded or cached"
     }
 }
 
@@ -81,6 +81,7 @@ class UnifiedAudioDataSourceFactory internal constructor(
     private val shouldBypassStreamCache: (PlaybackStreamRequest) -> Boolean = { false },
     private val pluginStreamCacheCheck: ((PlaybackStreamRequest) -> Boolean)? = null,
     private val pluginStreamTelemetryLookup: ((PlaybackStreamRequest) -> ResolvedPluginStreamTelemetry?)? = null,
+    private val offlineUnavailableMessageProvider: () -> String = { OfflineModeUnavailableException.DEFAULT_MESSAGE },
     onlineCacheFactoryOverride: DataSource.Factory? = null,
     offlineOnlyCacheFactoryOverride: DataSource.Factory? = null,
 ) : DataSource.Factory {
@@ -97,6 +98,7 @@ class UnifiedAudioDataSourceFactory internal constructor(
         shouldBypassStreamCache: (PlaybackStreamRequest) -> Boolean = { false },
         pluginStreamCacheCheck: ((PlaybackStreamRequest) -> Boolean)? = null,
         pluginStreamTelemetryLookup: ((PlaybackStreamRequest) -> ResolvedPluginStreamTelemetry?)? = null,
+        offlineUnavailableMessageProvider: () -> String = { OfflineModeUnavailableException.DEFAULT_MESSAGE },
     ) : this(
         simpleCache = simpleCache,
         remoteUpstreamFactory = remoteUpstreamFactory,
@@ -109,11 +111,14 @@ class UnifiedAudioDataSourceFactory internal constructor(
         shouldBypassStreamCache = shouldBypassStreamCache,
         pluginStreamCacheCheck = pluginStreamCacheCheck,
         pluginStreamTelemetryLookup = pluginStreamTelemetryLookup,
+        offlineUnavailableMessageProvider = offlineUnavailableMessageProvider,
         onlineCacheFactoryOverride = null,
         offlineOnlyCacheFactoryOverride = null,
     )
 
-    private val offlineBlockedFactory = DataSource.Factory { OfflineBlockedDataSource() }
+    private val offlineBlockedFactory = DataSource.Factory {
+        OfflineBlockedDataSource(offlineUnavailableMessageProvider)
+    }
 
     private val onlineCacheDataSourceFactory: DataSource.Factory = onlineCacheFactoryOverride
         ?: CacheDataSource.Factory()
@@ -141,6 +146,7 @@ class UnifiedAudioDataSourceFactory internal constructor(
             resolveEffectivePlan(rawUri = rawUri, position = position, explicitKey = explicitKey)
         },
         pluginStreamTelemetryLookup = pluginStreamTelemetryLookup,
+        offlineUnavailableMessageProvider = offlineUnavailableMessageProvider,
         onOpened = onOpened,
     )
 
@@ -251,6 +257,7 @@ private class UnifiedRoutingDataSource(
     private val directNetworkFactory: DataSource.Factory,
     private val planResolver: (rawUri: String, position: Long, explicitKey: String?) -> AudioRoutePlan,
     private val pluginStreamTelemetryLookup: ((PlaybackStreamRequest) -> ResolvedPluginStreamTelemetry?)?,
+    private val offlineUnavailableMessageProvider: () -> String,
     private val onOpened: ((AudioRoutePlan) -> Unit)?,
 ) : DataSource {
 
@@ -292,7 +299,10 @@ private class UnifiedRoutingDataSource(
                 onlineCacheFactory.createDataSource() to dataSpec
             }
 
-            AudioRouteTarget.OFFLINE_OFFSET_UNAVAILABLE -> throw OfflineModeUnavailableException(songId = plan.songId)
+            AudioRouteTarget.OFFLINE_OFFSET_UNAVAILABLE -> throw OfflineModeUnavailableException(
+                songId = plan.songId,
+                message = offlineUnavailableMessageProvider(),
+            )
 
             AudioRouteTarget.DIRECT_NETWORK -> {
                 directNetworkFactory.createDataSource() to dataSpec
@@ -331,10 +341,15 @@ private class UnifiedRoutingDataSource(
 }
 
 @UnstableApi
-private class OfflineBlockedDataSource : BaseDataSource(/* isNetwork = */ false) {
+private class OfflineBlockedDataSource(
+    private val offlineUnavailableMessageProvider: () -> String,
+) : BaseDataSource(/* isNetwork = */ false) {
     override fun open(dataSpec: DataSpec): Long {
         val songId = PlaybackStreamUri.decode(dataSpec.uri.toString())?.songId
-        throw OfflineModeUnavailableException(songId = songId)
+        throw OfflineModeUnavailableException(
+            songId = songId,
+            message = offlineUnavailableMessageProvider(),
+        )
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT

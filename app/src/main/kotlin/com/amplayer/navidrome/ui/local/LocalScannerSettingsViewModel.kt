@@ -1,10 +1,13 @@
 package com.amplayer.navidrome.ui.local
 
+import android.content.Context
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.local.LocalScannerConfigStore
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -29,9 +32,13 @@ internal class LocalScannerSettingsViewModel internal constructor(
     private val configs: Flow<LocalScannerConfig>,
     private val persist: suspend ((LocalScannerConfig) -> LocalScannerConfig) -> Unit,
     private val settingsScope: CoroutineScope? = null,
+    private val appContext: Context? = null,
 ) : ViewModel() {
     @Inject
-    constructor(store: LocalScannerConfigStore) : this(store.config, store::update)
+    constructor(
+        store: LocalScannerConfigStore,
+        @ApplicationContext context: Context,
+    ) : this(store.config, store::update, appContext = context)
 
     private val scope get() = settingsScope ?: viewModelScope
     private val _state = MutableStateFlow(LocalScannerSettingsState())
@@ -51,7 +58,9 @@ internal class LocalScannerSettingsViewModel internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                _state.update { it.copy(config = null, readError = "读取扫描规则失败，请重试") }
+                val readErr = appContext?.getString(R.string.local_scanner_read_error)
+                    ?: "Failed to load scanner rules. Please try again."
+                _state.update { it.copy(config = null, readError = readErr) }
             }
         }
     }
@@ -77,7 +86,8 @@ internal class LocalScannerSettingsViewModel internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
-                error = "保存扫描规则失败，请重试"
+                error = appContext?.getString(R.string.local_scanner_save_error)
+                    ?: "Failed to save scanner rules. Please try again."
             } finally {
                 // DataStore can return before our observer receives the committed rules.
                 _state.update {

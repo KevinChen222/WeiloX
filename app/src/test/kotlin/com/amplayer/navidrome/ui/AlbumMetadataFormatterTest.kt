@@ -134,7 +134,7 @@ class AlbumMetadataFormatterTest {
     @Test
     fun `formatMetadataPrefix combines max-2 genres and valid year without dangling separators`() {
         assertEquals(
-            "国语流行 / 电子 · 2015年",
+            "国语流行 / 电子 · 2015",
             AlbumMetadataFormatter.formatMetadataPrefix(
                 albumGenres = listOf("国语流行 / 电子 / 另类"),
                 year = 2015,
@@ -148,7 +148,7 @@ class AlbumMetadataFormatterTest {
             ),
         )
         assertEquals(
-            "2015年",
+            "2015",
             AlbumMetadataFormatter.formatMetadataPrefix(
                 albumGenres = emptyList(),
                 year = 2015,
@@ -187,11 +187,11 @@ class AlbumMetadataFormatterTest {
 
         val hiResBadge = AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(mp3Song, flacSong, hiResSong))
         assertEquals(AudioQualityBadge.HiResLossless, hiResBadge)
-        assertEquals("高解析度无损", AlbumMetadataFormatter.resolveQualityLabel(hiResBadge))
+        assertEquals("Hi-Res Lossless", AlbumMetadataFormatter.resolveQualityLabel(hiResBadge))
 
         val losslessBadge = AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(mp3Song, flacSong))
         assertEquals(AudioQualityBadge.Lossless, losslessBadge)
-        assertEquals("无损", AlbumMetadataFormatter.resolveQualityLabel(losslessBadge))
+        assertEquals("Lossless", AlbumMetadataFormatter.resolveQualityLabel(losslessBadge))
 
         val lossyBadge = AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(unknownSong, mp3Song))
         assertEquals("MP3 320kbps", AlbumMetadataFormatter.resolveQualityLabel(lossyBadge))
@@ -245,10 +245,10 @@ class AlbumMetadataFormatterTest {
         val alacHiRes = sampleSong(id = "alac-hires", suffix = "m4a", contentType = "audio/alac", bitDepth = 24, samplingRateHz = 96_000)
 
         assertEquals(AudioQualityBadge.Lossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacCd)))
-        assertEquals("无损", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacCd))))
+        assertEquals("Lossless", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacCd))))
         assertEquals(AudioQualityBadge.Lossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alac48)))
         assertEquals(AudioQualityBadge.HiResLossless, AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacHiRes)))
-        assertEquals("高解析度无损", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacHiRes))))
+        assertEquals("Hi-Res Lossless", AlbumMetadataFormatter.resolveQualityLabel(AlbumMetadataFormatter.resolveAlbumQualityBadge(listOf(alacHiRes))))
 
         // Probed ALAC inside generic audio/mp4 container resolves identically to FLAC
         val m4aAlacSong = sampleSong(id = "m4a-alac", suffix = "m4a", contentType = "audio/mp4", bitRateKbps = 2400)
@@ -375,9 +375,9 @@ class AlbumMetadataFormatterTest {
     @Test
     fun `formatAlbumFooterSummary handles normal, short, zero duration, and empty album`() {
         assertEquals("", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 0, totalDurationMs = 120_000L))
-        assertEquals("10 首歌曲", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 10, totalDurationMs = 0L))
-        assertEquals("1 首歌曲 · 约 1 分钟", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 1, totalDurationMs = 35_000L))
-        assertEquals("10 首歌曲 · 约 42 分钟", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 10, totalDurationMs = 42L * 60_000L))
+        assertEquals("10 Songs", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 10, totalDurationMs = 0L))
+        assertEquals("1 Songs · About 1 min", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 1, totalDurationMs = 35_000L))
+        assertEquals("10 Songs · About 42 min", AlbumMetadataFormatter.formatAlbumFooterSummary(songCount = 10, totalDurationMs = 42L * 60_000L))
     }
 
     @Test

@@ -108,6 +108,15 @@ class MusicFreePluginAdapter(
         enforceMinHostVersion: Boolean = true,
     ): PluginInspectionAudit = inspector.inspectPackageWithAudit(pkg, srcUrl, existingPluginIds, enforceMinHostVersion)
 
+    internal fun currentLanguage(): String = methodInvoker.currentLanguage()
+
+    internal fun relocalizePackageMetadata(
+        current: com.amplayer.navidrome.core.source.InstalledPlugin,
+        manifest: com.amplayer.navidrome.core.pluginruntime.pkg.PluginPackageManifest,
+        locales: Map<String, Map<String, String>>,
+    ): com.amplayer.navidrome.core.source.InstalledPlugin? =
+        inspector.relocalizePackageMetadata(current, manifest, locales)
+
     suspend fun search(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
         query: String, type: PluginSearchType, page: Int, codeBundle: PluginCodeBundle? = null,

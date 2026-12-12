@@ -84,12 +84,13 @@ fun CustomFontSettingsSection(
     }
     val previewUnavailable = fontPath != null && !previewLoading && previewFamily == null
     val activeFontLabel = when {
-        fontPath == null || previewUnavailable -> "系统默认"
-        else -> prefs.customFontName?.takeIf { it.isNotBlank() } ?: CustomFontValidation.DEFAULT_DISPLAY_NAME
+        fontPath == null || previewUnavailable -> androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_system_default)
+        else -> prefs.customFontName?.takeIf { it.isNotBlank() }
+            ?: androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_custom_default_name)
     }
     val previewDescription = when {
-        previewLoading -> "加载中…"
-        previewUnavailable -> "字体不可用，已回退至系统默认"
+        previewLoading -> androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_loading)
+        previewUnavailable -> androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_unavailable_fallback)
         else -> null
     }
 
@@ -105,7 +106,7 @@ fun CustomFontSettingsSection(
     }
 
     WeiloMochiListSection(
-        header = if (showSectionHeader) "字体" else null,
+        header = if (showSectionHeader) androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_section_header) else null,
         modifier = modifier
             .fillMaxWidth()
             .testTag("settings_custom_font_section"),
@@ -120,7 +121,7 @@ fun CustomFontSettingsSection(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        text = "当前字体",
+                        text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_current_label),
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                         color = colors.labelPrimary,
                     )
@@ -150,7 +151,7 @@ fun CustomFontSettingsSection(
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         MochiText(
-                            text = "你好世界 · WeiloX 1234",
+                            text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_preview_sample),
                             style = AmTheme.typography.headline.tabularNumbers.copy(
                                 fontFamily = previewFamily ?: FontFamily.Default,
                             ),
@@ -188,13 +189,13 @@ fun CustomFontSettingsSection(
                                     fontPickerLauncher.launch(CustomFontValidation.PICKER_MIME_TYPES)
                                 } catch (_: ActivityNotFoundException) {
                                     pickerOpen = false
-                                    pickerError = "无法打开系统文件选择器"
+                                    pickerError = context.getString(com.amplayer.navidrome.R.string.settings_font_picker_open_failed)
                                 } catch (_: SecurityException) {
                                     pickerOpen = false
-                                    pickerError = "没有权限打开系统文件选择器"
+                                    pickerError = context.getString(com.amplayer.navidrome.R.string.settings_font_picker_no_permission)
                                 } catch (_: IllegalStateException) {
                                     pickerOpen = false
-                                    pickerError = "无法打开系统文件选择器"
+                                    pickerError = context.getString(com.amplayer.navidrome.R.string.settings_font_picker_open_failed)
                                 }
                             }
                         },
@@ -209,7 +210,11 @@ fun CustomFontSettingsSection(
                             .testTag("settings_custom_font_import"),
                     ) {
                         Text(
-                            text = if (isImporting) "正在导入…" else "导入字体",
+                            text = if (isImporting) {
+                                androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_importing)
+                            } else {
+                                androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_import_button)
+                            },
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = if (controlsEnabled) colors.onBrandPrimary else colors.onBrandPrimary.copy(alpha = 0.72f),
                             maxLines = 1,
@@ -236,7 +241,11 @@ fun CustomFontSettingsSection(
                             modifier = Modifier.testTag("settings_custom_font_reset"),
                         ) {
                             Text(
-                                text = if (isResetting) "正在恢复…" else "恢复默认",
+                                text = if (isResetting) {
+                                    androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_resetting)
+                                } else {
+                                    androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_font_reset_button)
+                                },
                                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                 color = if (controlsEnabled) colors.destructive else colors.destructive.copy(alpha = 0.5f),
                                 maxLines = 1,

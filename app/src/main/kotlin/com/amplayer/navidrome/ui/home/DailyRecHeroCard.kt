@@ -473,7 +473,7 @@ internal fun HomeHeroPlaylistCard(
             overlay = editorialOverlay,
             onPlayClick = onPlayClick,
             hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
-            playContentDescription = "播放歌单",
+            playContentDescription = stringResource(R.string.bm_home_play_playlist_a11y),
             modifier = Modifier.align(Alignment.BottomCenter),
         )
     }
@@ -733,7 +733,7 @@ internal fun HomeHeroAlbumCardEditorialOverlay(
     onPlayClick: (() -> Unit)? = null,
     hasBlurBackdrop: Boolean = false,
     showPlayButton: Boolean = true,
-    playContentDescription: String = "播放专辑",
+    playContentDescription: String = stringResource(R.string.bm_home_play_album_a11y),
 ) {
     val typography = AmTheme.typography
     val genreStyle = remember(typography) {

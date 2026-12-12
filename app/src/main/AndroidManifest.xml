@@ -20,6 +20,7 @@
         android:enableOnBackInvokedCallback="true"
         android:icon="@mipmap/weilox_8man_w2_launcher"
         android:label="@string/app_name"
+        android:localeConfig="@xml/locales_config"
         android:networkSecurityConfig="@xml/network_security_config"
         android:roundIcon="@mipmap/weilox_8man_w2_launcher_round"
         android:supportsRtl="true"

@@ -747,7 +747,7 @@ fun NowPlayingFullScreen(
                     )
                 },
                 onShowMediaInfo = onShowMediaInfo,
-                mediaInfoLabel = "查看媒体信息",
+                mediaInfoLabel = context.getString(R.string.player_media_info_label),
                 showLyricsControls = isLyricsMode,
                 lyricsControlsSubtitle = if (isLyricsMode) {
                     formatLyricsControlsSubtitle(lyricsState)
@@ -764,7 +764,7 @@ fun NowPlayingFullScreen(
                         shareSheetInitialLine = activeLyricsLineIndex.takeIf { it >= 0 }
                         showShareSheet = true
                     } else {
-                        toastController.showInfo("当前歌曲暂无可分享歌词")
+                        toastController.showInfo(context.getString(R.string.player_lyrics_share_unavailable))
                     }
                 },
             )
@@ -798,6 +798,7 @@ fun NowPlayingFullScreen(
                     anchorId = anchorId,
                     ambientPalette = ambient.palette,
                     backdrop = nowPlayingMenuBackdrop,
+                    context = context,
                     onGoToAlbum = { srv, albumId ->
                         val fallbackSummary = buildFallbackAlbumSummary(song, srv, albumId)
                         navigateAndCollapseGracefully(
@@ -1003,7 +1004,7 @@ fun NowPlayingFullScreen(
                         modifier = Modifier.weight(1f),
                     )
                     Text(
-                        text = "关闭",
+                        text = stringResource(R.string.player_close),
                         style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                         color = Color.White,
                         modifier = Modifier
@@ -1092,9 +1093,16 @@ fun NowPlayingFullScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         val showNotesActive = shouldShowPodcastShowNotes(currentSong, lyricsState)
+                        val queueTabLabel = stringResource(R.string.player_wide_tab_queue)
+                        val liveLyricsTabLabel = stringResource(R.string.player_wide_tab_lyrics)
                         val showNotesTabLabel = stringResource(R.string.podcast_show_notes_title)
-                        val widePanelTabLabels = remember(showNotesActive, showNotesTabLabel) {
-                            listOf("待播清单", if (showNotesActive) showNotesTabLabel else "实时歌词")
+                        val widePanelTabLabels = remember(
+                            showNotesActive,
+                            queueTabLabel,
+                            liveLyricsTabLabel,
+                            showNotesTabLabel,
+                        ) {
+                            listOf(queueTabLabel, if (showNotesActive) showNotesTabLabel else liveLyricsTabLabel)
                         }
                         WeiloMochiSegmentedControl(
                             items = widePanelTabLabels,
@@ -1638,7 +1646,7 @@ fun NowPlayingFullScreen(
                     shareSheetInitialLine = activeLyricsLineIndex.takeIf { it >= 0 }
                     showShareSheet = true
                 } else {
-                    toastController.showInfo("当前歌曲暂无可分享歌词")
+                    toastController.showInfo(context.getString(R.string.player_lyrics_share_unavailable))
                 }
             },
             onRetryFetch = {
@@ -1891,7 +1899,7 @@ private fun NowPlayingBottomDock(
 
         BottomDockIconButton(
             icon = NowPlayingIcons.AirPlayOutput,
-            contentDescription = "播放设备与音效",
+            contentDescription = stringResource(R.string.player_a11y_output_and_audio_effects),
             active = showExtrasSheet || hasActiveExtras,
             testTag = "now_playing_extras_btn",
             onClick = onOpenExtras,
@@ -1904,7 +1912,7 @@ private fun NowPlayingBottomDock(
 
         BottomDockIconButton(
             icon = NowPlayingIcons.QueueList,
-            contentDescription = "待播清单",
+            contentDescription = stringResource(R.string.player_a11y_up_next_queue),
             active = subView == NowPlayingSubView.QUEUE,
             testTag = "now_playing_queue_btn",
             onClick = onToggleQueue,
@@ -1975,10 +1983,11 @@ private fun NowPlayingPodcastShowNotesView(
     val latestControlsFadeRange by rememberUpdatedState(controlsFadeRange)
     val latestOnLowerHalfTap by rememberUpdatedState(onLowerHalfTap)
     val latestOnUserVerticalPreScroll by rememberUpdatedState(onUserVerticalPreScroll)
-    val metaLine = remember(song) {
+    val context = LocalContext.current
+    val metaLine = remember(song, context) {
         buildList {
             meta?.podcastTitle?.trim()?.takeIf { it.isNotEmpty() }?.let(::add)
-            val baseMeta = formatEpisodeMetaLine(song, includePodcastTitle = false)
+            val baseMeta = formatEpisodeMetaLine(song, includePodcastTitle = false, context = context)
             if (baseMeta.isNotEmpty()) add(baseMeta)
         }.joinToString(" · ")
     }

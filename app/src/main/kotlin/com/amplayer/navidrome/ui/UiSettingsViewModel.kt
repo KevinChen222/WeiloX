@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import coil3.SingletonImageLoader
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.OtherCacheRepository
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
@@ -32,6 +33,8 @@ import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.data.AppLanguagePreference
+import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.data.CustomArtworkKey
@@ -40,6 +43,7 @@ import com.amplayer.navidrome.data.CustomArtworkManager
 import com.amplayer.navidrome.data.CustomArtworkState
 import com.amplayer.navidrome.data.CustomAvatarManager
 import com.amplayer.navidrome.data.InvalidAvatar
+import com.amplayer.navidrome.data.InvalidAvatarReason
 import com.amplayer.navidrome.data.InvalidCustomArtwork
 import com.amplayer.navidrome.data.InvalidCustomArtworkReason
 import com.amplayer.navidrome.data.CustomFontImportResult
@@ -47,9 +51,11 @@ import com.amplayer.navidrome.data.CustomFontManager
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
+import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.SourceCacheUsageItem
 import com.amplayer.navidrome.util.runCatchingCancellable
+import com.amplayer.navidrome.widget.GlanceWidgetSync
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.Optional
@@ -98,6 +104,9 @@ class UiSettingsViewModel internal constructor(
     private val artworkManager: CustomArtworkManager? = null,
     private val storageDataSource: PerSourceStorageDataSource? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val appContext: Context? = null,
+    private val optionalPluginManager: Optional<PluginManager> = Optional.empty(),
+    private val glanceWidgetSync: GlanceWidgetSync? = null,
 ) : ViewModel() {
 
     @Inject
@@ -113,6 +122,7 @@ class UiSettingsViewModel internal constructor(
         coverArtworkCache: CoverArtworkCache,
         otherCacheRepository: OtherCacheRepository,
         optionalPluginManager: Optional<PluginManager>,
+        glanceWidgetSync: GlanceWidgetSync,
     ) : this(
         uiPreferencesRepository = uiPreferencesRepository,
         playbackSettingsRepository = playbackSettingsRepository,
@@ -128,6 +138,9 @@ class UiSettingsViewModel internal constructor(
             otherCacheRepository = otherCacheRepository,
             pluginManager = optionalPluginManager.orElse(null),
         ),
+        appContext = context,
+        optionalPluginManager = optionalPluginManager,
+        glanceWidgetSync = glanceWidgetSync,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -135,11 +148,11 @@ class UiSettingsViewModel internal constructor(
     private val scopedOtherClearInFlight = AtomicBoolean(false)
     private val _perSourceStorageStats = MutableStateFlow(PerSourceStorageUiState())
     val perSourceStorageStats: StateFlow<PerSourceStorageUiState> = _perSourceStorageStats.asStateFlow()
-    private val avatarOperations = CustomAvatarOperations(scope)
+    private val avatarOperations = CustomAvatarOperations(scope, appContext)
     internal val customAvatarOperation = avatarOperations.state
     private val artworkOperations = CustomArtworkOperations(scope)
     internal val customArtworkEvents: Flow<CustomArtworkFeedbackEvent> = artworkOperations.events
-    private val fontOperations = CustomFontOperations(scope)
+    private val fontOperations = CustomFontOperations(scope, appContext)
     internal val customFontOperation = fontOperations.state
 
     val uiPrefs: StateFlow<AppUiPrefsSnapshot> = uiPreferencesRepository.preferences
@@ -147,6 +160,16 @@ class UiSettingsViewModel internal constructor(
             scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
             initialValue = AppUiPrefsSnapshot(),
+        )
+
+    val appLanguage: StateFlow<AppLanguagePreference> = uiPrefs
+        .map { it.appLanguage }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = appContext?.let(AppLocaleController::readCurrentLanguagePreference)
+                ?: AppLanguagePreference.SYSTEM,
         )
 
     val themeMode: StateFlow<AmThemeMode> = uiPrefs
@@ -307,6 +330,24 @@ class UiSettingsViewModel internal constructor(
     fun setThemeMode(mode: AmThemeMode) {
         scope.launch {
             uiPreferencesRepository.setThemeModeName(mode.name)
+        }
+    }
+
+    fun setAppLanguage(language: AppLanguagePreference) {
+        scope.launch {
+            uiPreferencesRepository.setAppLanguage(language)
+            val ctx = appContext
+            if (ctx != null) {
+                AppLocaleController.applyLanguage(ctx, language)
+                val localizedCtx = AppLocaleController.createLocalizedContext(ctx, language)
+                AmAppShortcuts.publishDynamicShortcuts(ctx, stringContext = localizedCtx)
+                glanceWidgetSync?.refreshForLocaleChange(localizedCtx)
+            }
+            optionalPluginManager.ifPresent { manager ->
+                scope.launch(ioDispatcher) {
+                    runCatchingCancellable { manager.refreshLocalizedMetadata() }
+                }
+            }
         }
     }
 
@@ -713,18 +754,27 @@ class UiSettingsViewModel internal constructor(
             snapshotByServer = snapshotByServer,
         )
         val activeId = activeServer?.id
+        val unknownPluginLabel: (String) -> String = { id ->
+            appContext?.getString(R.string.settings_storage_unknown_plugin, id) ?: "Plugin Source ($id)"
+        }
+        val localFallbackLabel = appContext?.getString(R.string.settings_storage_local_library)
+            ?: "Local Music Library"
         return PerSourceStorageUiState(
             streamUsageBySource = buildSourceCacheUsageItems(
                 bytesByServer = streamByServer,
                 servers = servers,
                 plugins = plugins,
                 activeServerId = activeId,
+                unknownPluginName = unknownPluginLabel,
+                localFallbackName = localFallbackLabel,
             ),
             otherUsageBySource = buildSourceCacheUsageItems(
                 bytesByServer = mergedOtherByServer,
                 servers = servers,
                 plugins = plugins,
                 activeServerId = activeId,
+                unknownPluginName = unknownPluginLabel,
+                localFallbackName = localFallbackLabel,
             ),
             totalStreamCacheBytes = maxOf(totalStreamBytes, streamByServer.values.sum().coerceAtLeast(0L)),
             totalPluginSnapshotBytes = snapshotByServer.values.sum().coerceAtLeast(0L),
@@ -822,8 +872,8 @@ internal fun buildSourceCacheUsageItems(
     servers: List<ServerConfig>,
     plugins: List<InstalledPlugin>,
     activeServerId: ServerId?,
-    unknownPluginName: (pluginId: String) -> String = { id -> "插件音源（$id）" },
-    localFallbackName: String = "本地音乐库",
+    unknownPluginName: (pluginId: String) -> String = { id -> "Plugin Source ($id)" },
+    localFallbackName: String = "Local Music Library",
 ): ImmutableList<SourceCacheUsageItem> {
     val nameByServerId = HashMap<ServerId, String>(servers.size + plugins.size)
     plugins.forEach { plugin ->
@@ -864,7 +914,10 @@ internal data class AvatarOperationState(
     val isError: Boolean = false,
 )
 
-internal class CustomAvatarOperations(private val scope: CoroutineScope) {
+internal class CustomAvatarOperations(
+    private val scope: CoroutineScope,
+    private val context: Context? = null,
+) {
     private val mutableState = MutableStateFlow(AvatarOperationState())
     val state = mutableState.asStateFlow()
 
@@ -876,19 +929,44 @@ internal class CustomAvatarOperations(private val scope: CoroutineScope) {
             try {
                 currentCoroutineContext().ensureActive()
                 action()
-                result = AvatarOperationState(message = if (operation == AvatarOperation.IMPORT) "已应用自定义头像" else "已恢复默认头像")
+                val successMsg = if (operation == AvatarOperation.IMPORT) {
+                    context?.getString(R.string.settings_avatar_applied) ?: "Custom avatar applied"
+                } else {
+                    context?.getString(R.string.settings_avatar_restored) ?: "Default avatar restored"
+                }
+                result = AvatarOperationState(message = successMsg)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: Exception) {
                 val message = when (e) {
-                    is InvalidAvatar -> e.message
-                    is SecurityException -> "没有权限读取或保存头像"
-                    else -> if (operation == AvatarOperation.IMPORT) "无法导入头像，请重试" else "无法恢复默认头像，请重试"
+                    is InvalidAvatar -> resolveInvalidAvatarMessage(e)
+                    is SecurityException -> context?.getString(R.string.settings_avatar_error_no_permission)
+                        ?: "No permission to read or save avatar"
+                    else -> if (operation == AvatarOperation.IMPORT) {
+                        context?.getString(R.string.settings_avatar_error_import_failed)
+                            ?: "Unable to import avatar. Please try again."
+                    } else {
+                        context?.getString(R.string.settings_avatar_error_reset_failed)
+                            ?: "Unable to restore default avatar. Please try again."
+                    }
                 }
                 result = AvatarOperationState(message = message, isError = true)
             } finally {
                 mutableState.value = result
             }
+        }
+    }
+
+    private fun resolveInvalidAvatarMessage(e: InvalidAvatar): String? {
+        val ctx = context ?: return e.message
+        return when (e.reason) {
+            InvalidAvatarReason.INVALID_DIMENSIONS -> ctx.getString(R.string.settings_avatar_error_invalid_dimensions)
+            InvalidAvatarReason.TOO_LARGE -> ctx.getString(R.string.settings_avatar_error_too_large)
+            InvalidAvatarReason.EMPTY -> ctx.getString(R.string.settings_avatar_error_empty)
+            InvalidAvatarReason.UNSUPPORTED_URI -> ctx.getString(R.string.settings_avatar_error_unsupported_uri)
+            InvalidAvatarReason.UNREADABLE -> ctx.getString(R.string.settings_avatar_error_unreadable)
+            InvalidAvatarReason.CORRUPT -> ctx.getString(R.string.settings_avatar_error_corrupt)
+            InvalidAvatarReason.CUSTOM -> e.message
         }
     }
 }
@@ -902,7 +980,10 @@ internal data class CustomFontOperationState(
     val feedback: CustomFontFeedback? = null,
 )
 
-internal class CustomFontOperations(private val scope: CoroutineScope) {
+internal class CustomFontOperations(
+    private val scope: CoroutineScope,
+    private val context: Context? = null,
+) {
     private val mutableState = MutableStateFlow(CustomFontOperationState())
     val state = mutableState.asStateFlow()
 
@@ -920,11 +1001,17 @@ internal class CustomFontOperations(private val scope: CoroutineScope) {
 
     fun reset(clearFont: suspend () -> Unit) = start(CustomFontOperation.RESET) {
         clearFont()
-        CustomFontFeedback("已恢复系统默认字体")
+        CustomFontFeedback(
+            context?.getString(R.string.settings_font_restored) ?: "System default font restored",
+        )
     }
 
     private fun importedFeedback(displayName: String) = CustomFontFeedback(
-        if (displayName.isBlank()) "已应用自定义字体" else "已应用字体：$displayName",
+        if (displayName.isBlank()) {
+            context?.getString(R.string.settings_font_applied_generic) ?: "Custom font applied"
+        } else {
+            context?.getString(R.string.settings_font_applied_named, displayName) ?: "Font applied: $displayName"
+        },
     )
 
     private fun start(operation: CustomFontOperation, run: suspend () -> CustomFontFeedback) {
@@ -941,8 +1028,10 @@ internal class CustomFontOperations(private val scope: CoroutineScope) {
             } catch (_: Exception) {
                 feedback = CustomFontFeedback(
                     text = when (operation) {
-                        CustomFontOperation.IMPORT -> "无法应用字体，请重试"
-                        CustomFontOperation.RESET -> "无法恢复默认字体，请重试"
+                        CustomFontOperation.IMPORT -> context?.getString(R.string.settings_font_error_apply_failed)
+                            ?: "Unable to apply font. Please try again."
+                        CustomFontOperation.RESET -> context?.getString(R.string.settings_font_error_reset_failed)
+                            ?: "Unable to restore default font. Please try again."
                     },
                     isError = true,
                 )

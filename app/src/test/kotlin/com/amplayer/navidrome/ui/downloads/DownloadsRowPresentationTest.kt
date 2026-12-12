@@ -30,17 +30,17 @@ class DownloadsRowPresentationTest {
     @Test
     fun `resolves every DownloadStatus including PUBLISHING and DELETING failure retry`() {
         val publishing = resolveDownloadRowPresentation(record(DownloadStatus.PUBLISHING))
-        assertEquals("正在保存", publishing.statusText)
+        assertEquals("Saving", publishing.statusText)
         assertEquals(DownloadStatusTone.NEUTRAL, publishing.statusTone)
         assertEquals(DownloadPrimaryAction.NONE, publishing.primaryAction)
-        assertEquals("删除", publishing.deleteLabel)
+        assertEquals("Delete", publishing.deleteLabel)
         assertFalse(publishing.showProgressBar)
 
         val deletingInFlight = resolveDownloadRowPresentation(record(DownloadStatus.DELETING))
-        assertEquals("正在删除", deletingInFlight.statusText)
+        assertEquals("Deleting", deletingInFlight.statusText)
         assertEquals(DownloadStatusTone.NEUTRAL, deletingInFlight.statusTone)
         assertEquals(DownloadPrimaryAction.NONE, deletingInFlight.primaryAction)
-        assertEquals("删除", deletingInFlight.deleteLabel)
+        assertEquals("Delete", deletingInFlight.deleteLabel)
 
         val deletingFailed = resolveDownloadRowPresentation(
             record(DownloadStatus.DELETING, errorMessage = "Unable to delete offline file"),
@@ -48,20 +48,20 @@ class DownloadsRowPresentationTest {
         assertEquals("Unable to delete offline file", deletingFailed.statusText)
         assertEquals(DownloadStatusTone.DESTRUCTIVE, deletingFailed.statusTone)
         assertEquals(DownloadPrimaryAction.NONE, deletingFailed.primaryAction)
-        assertEquals("重试删除", deletingFailed.deleteLabel)
+        assertEquals("Retry Delete", deletingFailed.deleteLabel)
 
         val downloading = resolveDownloadRowPresentation(record(DownloadStatus.DOWNLOADING, totalBytes = 4096L))
-        assertEquals("下载中", downloading.statusText)
+        assertEquals("Downloading", downloading.statusText)
         assertEquals(DownloadPrimaryAction.PAUSE, downloading.primaryAction)
         assertTrue(downloading.showProgressBar)
 
         val completed = resolveDownloadRowPresentation(record(DownloadStatus.COMPLETED))
-        assertEquals("已离线", completed.statusText)
+        assertEquals("Offline", completed.statusText)
         assertEquals(DownloadStatusTone.COMPLETED, completed.statusTone)
         assertEquals(DownloadPrimaryAction.NONE, completed.primaryAction)
 
         val failedDefault = resolveDownloadRowPresentation(record(DownloadStatus.FAILED, errorMessage = "   "))
-        assertEquals("下载失败", failedDefault.statusText)
+        assertEquals("Download failed", failedDefault.statusText)
         assertEquals(DownloadPrimaryAction.RETRY_DOWNLOAD, failedDefault.primaryAction)
     }
 }

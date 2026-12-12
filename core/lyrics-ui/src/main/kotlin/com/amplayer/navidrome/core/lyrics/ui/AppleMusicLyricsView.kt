@@ -194,7 +194,7 @@ fun AppleMusicLyricsView(
         Column(modifier = Modifier.fillMaxSize()) {
         if (isLoading && (track == null || track.isEmpty)) {
             LyricsEmptyPlaceholder(
-                title = "正在加载歌词…",
+                title = androidx.compose.ui.res.stringResource(R.string.lyrics_loading),
                 subtitle = null,
                 actionLabel = null,
                 onAction = null,
@@ -205,9 +205,9 @@ fun AppleMusicLyricsView(
 
         if (track == null || track.isEmpty) {
             LyricsEmptyPlaceholder(
-                title = "暂无歌词",
-                subtitle = "该曲目暂未提供同步或文本歌词",
-                actionLabel = if (onRetryFetch != null) "重新获取" else null,
+                title = androidx.compose.ui.res.stringResource(R.string.lyrics_empty_title),
+                subtitle = androidx.compose.ui.res.stringResource(R.string.lyrics_empty_subtitle),
+                actionLabel = if (onRetryFetch != null) androidx.compose.ui.res.stringResource(R.string.lyrics_retry_fetch) else null,
                 onAction = onRetryFetch,
                 modifier = Modifier.weight(1f),
             )

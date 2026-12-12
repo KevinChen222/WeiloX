@@ -130,8 +130,9 @@ internal fun LibraryArtistsScreen(
         }
     }
 
+    val artistsTitle = stringResource(R.string.bm_library_artists_title)
     LibrarySubPageScaffold(
-        pageTitle = "艺人",
+        pageTitle = artistsTitle,
         testTag = "library_subpage_all_artists",
         collapseState = collapseState,
         onBack = onBack,
@@ -156,7 +157,7 @@ internal fun LibraryArtistsScreen(
         ) {
             item(key = "subpage_large_title") {
                 LibrarySubPageLargeTitle(
-                    title = "艺人",
+                    title = artistsTitle,
                     collapseState = collapseState,
                     bottomPadding = 10.dp,
                 )
@@ -287,7 +288,7 @@ internal fun LibraryArtistsScreen(
                                 )
                                 if (!isPluginSource || artist.albumCount > 0) {
                                     BasicText(
-                                        text = "${artist.albumCount} 张专辑",
+                                        text = stringResource(R.string.bm_albums_count, artist.albumCount),
                                         style = artistCountStyle,
                                         maxLines = 1,
                                     )

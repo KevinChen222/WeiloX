@@ -13,19 +13,21 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
 
 internal object AmTrackMoreButtonDefaults {
     val TouchTargetSize: Dp = 48.dp
     val IconSize: Dp = 19.dp
-    const val DefaultContentDescription: String = "曲目菜单"
+    const val DefaultContentDescription: String = "Track menu"
     const val DefaultBloomLiftScale: Float = 1.15f
 }
 
@@ -43,7 +45,7 @@ internal fun AmTrackMoreButton(
     modifier: Modifier = Modifier,
     anchorId: String? = null,
     testTag: String? = null,
-    contentDescription: String = AmTrackMoreButtonDefaults.DefaultContentDescription,
+    contentDescription: String = stringResource(R.string.bm_track_menu_a11y),
     onClickLabel: String? = null,
     enabled: Boolean = true,
     isInScrollableContainer: Boolean = true,

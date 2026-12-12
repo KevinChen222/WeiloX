@@ -139,21 +139,21 @@ class PluginPackageUiV35Test {
     @Test
     fun formatPluginPackageFormatSummaryDistinguishesZipPackagesAndSingleJsScripts() {
         assertEquals(
-            "模块化插件包 · 12 个文件",
+            "Modular Package · 12 file(s)",
             formatPluginPackageFormatSummary(
                 packageFormat = PluginPackageFormat.ZIP_PACKAGE,
                 packageFileCount = 12,
             ),
         )
         assertEquals(
-            "模块化插件包 · 1 个文件",
+            "Modular Package · 1 file(s)",
             formatPluginPackageFormatSummary(
                 packageFormat = PluginPackageFormat.ZIP_PACKAGE,
                 packageFileCount = 0,
             ),
         )
         assertEquals(
-            "单文件脚本",
+            "Single-File Script",
             formatPluginPackageFormatSummary(
                 packageFormat = PluginPackageFormat.SINGLE_JS,
                 packageFileCount = 1,

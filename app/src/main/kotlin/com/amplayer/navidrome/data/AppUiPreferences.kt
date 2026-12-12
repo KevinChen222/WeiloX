@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.data
 
 import android.content.Context
+import androidx.annotation.StringRes
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
@@ -9,6 +10,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
@@ -39,18 +41,46 @@ private val Context.appUiPrefsDataStore: DataStore<Preferences> by preferencesDa
     name = "am_ui_preferences",
 )
 
+enum class AppLanguagePreference(
+    val wireKey: String,
+) {
+    SYSTEM("system"),
+    ZH_CN("zh-CN"),
+    EN("en"),
+    ;
+
+    companion object {
+        val Default: AppLanguagePreference = SYSTEM
+
+        fun fromWireKey(raw: String?): AppLanguagePreference {
+            val trimmed = raw?.trim() ?: return Default
+            return when {
+                trimmed.isEmpty() || trimmed.equals("system", ignoreCase = true) -> SYSTEM
+                trimmed.equals("zh-CN", ignoreCase = true) ||
+                    trimmed.equals("zh_CN", ignoreCase = true) ||
+                    trimmed.equals("zh", ignoreCase = true) -> ZH_CN
+                trimmed.equals("en", ignoreCase = true) ||
+                    trimmed.startsWith("en-", ignoreCase = true) ||
+                    trimmed.startsWith("en_", ignoreCase = true) -> EN
+                else -> entries.firstOrNull { it.name.equals(trimmed, ignoreCase = true) } ?: Default
+            }
+        }
+    }
+}
+
 enum class LibraryCategoryKey(
     val label: String,
+    @StringRes val labelRes: Int,
 ) {
-    DOWNLOADS("已下载与缓存"),
-    PLAYLISTS("播放列表"),
-    ARTISTS("艺人"),
-    ALBUMS("专辑"),
-    SONGS("单曲"),
-    GENRES("流派"),
-    STARRED("我的收藏"),
-    MUSIC_FOLDERS("音乐文件夹"),
-    PODCASTS("播客"),
+    DOWNLOADS("Downloads & Cache", R.string.library_category_downloads),
+    PLAYLISTS("Playlists", R.string.library_category_playlists),
+    ARTISTS("Artists", R.string.library_category_artists),
+    ALBUMS("Albums", R.string.library_category_albums),
+    SONGS("Songs", R.string.library_category_songs),
+    GENRES("Genres", R.string.library_category_genres),
+    STARRED("Favorites", R.string.library_category_starred),
+    MUSIC_FOLDERS("Music Folders", R.string.library_category_music_folders),
+    PODCASTS("Podcasts", R.string.library_category_podcasts),
     ;
 
     companion object {
@@ -86,9 +116,12 @@ enum class LibraryCategoryKey(
     }
 }
 
-enum class LibraryAlbumViewMode(val label: String) {
-    GRID("网格视图"),
-    LIST("列表视图"),
+enum class LibraryAlbumViewMode(
+    val label: String,
+    @StringRes val labelRes: Int,
+) {
+    GRID("Grid View", R.string.library_album_view_grid),
+    LIST("List View", R.string.library_album_view_list),
     ;
 
     companion object {
@@ -118,6 +151,7 @@ enum class NowPlayingBadgeMode {
 
 data class AppUiPrefsSnapshot(
     val themeModeName: String = DEFAULT_THEME_MODE_NAME,
+    val appLanguage: AppLanguagePreference = AppLanguagePreference.SYSTEM,
     val glassTierName: String = DEFAULT_GLASS_TIER_NAME,
     val hiddenLibraryCategories: ImmutableSet<LibraryCategoryKey> = emptySet<LibraryCategoryKey>().toImmutableSet(),
     val libraryCategoryOrder: ImmutableList<LibraryCategoryKey> = LibraryCategoryKey.DefaultOrder,
@@ -190,6 +224,10 @@ class AppUiPreferencesRepository internal constructor(
         }
         .map { prefs ->
             val themeName = prefs[KEY_THEME_MODE] ?: AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME
+            val appLanguage = prefs[KEY_APP_LANGUAGE]?.let(AppLanguagePreference::fromWireKey)
+                ?: context?.let(::readPersistedAppLanguageOrNull)
+                ?: context?.let(AppLocaleController::readCurrentLanguagePreference)
+                ?: AppLanguagePreference.SYSTEM
             // Always resolve to the single unified Liquid Glass engine (API 29-32 fallback stays internal).
             val glassTierName = AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME
             val hiddenNames = prefs[KEY_HIDDEN_LIBRARY_CATEGORIES].orEmpty()
@@ -241,6 +279,7 @@ class AppUiPreferencesRepository internal constructor(
 
             AppUiPrefsSnapshot(
                 themeModeName = themeName,
+                appLanguage = appLanguage,
                 glassTierName = glassTierName,
                 hiddenLibraryCategories = hiddenKeys,
                 libraryCategoryOrder = categoryOrder,
@@ -264,6 +303,16 @@ class AppUiPreferencesRepository internal constructor(
     suspend fun setThemeModeName(name: String) {
         dataStore.edit { prefs ->
             prefs[KEY_THEME_MODE] = name
+        }
+    }
+
+    suspend fun setAppLanguage(language: AppLanguagePreference) {
+        dataStore.edit { prefs ->
+            prefs[KEY_APP_LANGUAGE] = language.wireKey
+        }
+        val appContext = context ?: return
+        withContext(Dispatchers.IO) {
+            persistAppLanguage(appContext, language)
         }
     }
 
@@ -460,6 +509,7 @@ class AppUiPreferencesRepository internal constructor(
 
     companion object {
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
+        internal val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
         private val KEY_GLASS_TIER = stringPreferencesKey("glass_tier")
         private val KEY_HIDDEN_LIBRARY_CATEGORIES = stringSetPreferencesKey("hidden_library_categories")
         internal val KEY_LIBRARY_CATEGORY_ORDER = stringPreferencesKey("library_category_order")
@@ -479,6 +529,8 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_OTHER_CACHE_LIMIT_MB = intPreferencesKey("other_cache_limit_mb")
         internal val KEY_CACHE_REFRESH_PRESET = stringPreferencesKey("cache_refresh_preset")
         internal const val SHARED_PREFS_KEY_CACHE_REFRESH_PRESET = "cache_refresh_preset"
+        internal const val APP_LANGUAGE_PREFS_NAME = "am_app_language_prefs"
+        internal const val SHARED_PREFS_KEY_APP_LANGUAGE = "app_language"
         private const val SEARCH_SEPARATOR = "\u001F"
         private const val CATEGORY_ORDER_SEPARATOR = ","
         private const val MAX_RECENT_SEARCHES = 10
@@ -498,6 +550,22 @@ class AppUiPreferencesRepository internal constructor(
             context.getSharedPreferences(AmImageLoaderFactory.IMAGE_CACHE_PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putString(SHARED_PREFS_KEY_CACHE_REFRESH_PRESET, preset.name)
+                .apply()
+        }
+
+        internal fun readPersistedAppLanguageOrNull(context: Context): AppLanguagePreference? {
+            val raw = context.getSharedPreferences(APP_LANGUAGE_PREFS_NAME, Context.MODE_PRIVATE)
+                .getString(SHARED_PREFS_KEY_APP_LANGUAGE, null)
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() }
+                ?: return null
+            return AppLanguagePreference.fromWireKey(raw)
+        }
+
+        internal fun persistAppLanguage(context: Context, language: AppLanguagePreference) {
+            context.getSharedPreferences(APP_LANGUAGE_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(SHARED_PREFS_KEY_APP_LANGUAGE, language.wireKey)
                 .apply()
         }
     }

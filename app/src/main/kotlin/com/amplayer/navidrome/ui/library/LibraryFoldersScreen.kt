@@ -106,8 +106,9 @@ internal fun LibraryMusicFoldersScreen(
         }
     }
 
+    val foldersTitle = stringResource(R.string.bm_library_folders_title)
     LibrarySubPageScaffold(
-        pageTitle = "音乐文件夹",
+        pageTitle = foldersTitle,
         testTag = "library_subpage_music_folders",
         collapseState = collapseState,
         onBack = onBack,
@@ -148,7 +149,7 @@ internal fun LibraryMusicFoldersScreen(
         ) {
             item(key = "subpage_large_title") {
                 LibrarySubPageLargeTitle(
-                    title = "音乐文件夹",
+                    title = foldersTitle,
                     collapseState = collapseState,
                     bottomPadding = 10.dp,
                 )
@@ -216,7 +217,7 @@ internal fun LibraryMusicFoldersScreen(
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Text(
-                            text = "全部音乐文件夹",
+                            text = stringResource(R.string.bm_library_all_folders),
                             style = AmTheme.typography.body.copy(
                                 fontWeight = if (allSelected) FontWeight.SemiBold else FontWeight.Normal,
                             ),

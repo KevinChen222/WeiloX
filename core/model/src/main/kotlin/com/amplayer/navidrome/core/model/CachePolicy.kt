@@ -10,9 +10,9 @@ enum class CacheRefreshPreset(
     val displayName: String,
     val description: String,
 ) {
-    FAST("较快", "缩短刷新周期，服务端改动更快同步"),
-    STANDARD("标准", "平衡响应速度、流量消耗与内容新鲜度"),
-    DATA_SAVER("省流", "延长刷新周期，最大程度减少重复请求"),
+    FAST("Fast", "Shorter refresh window so server changes sync sooner"),
+    STANDARD("Standard", "Balances responsiveness, data usage, and content freshness"),
+    DATA_SAVER("Data Saver", "Longer refresh window to minimize repeated requests"),
     ;
 
     companion object {
@@ -25,10 +25,10 @@ enum class CacheRefreshPreset(
  * High-level storage buckets inside "Other Cache" (all server-fetched non-audio data).
  */
 enum class OtherCacheCategory(val displayName: String) {
-    ARTWORK("封面与艺人图"),
-    METADATA("目录、歌手与专辑列表"),
-    LYRICS("远程歌词"),
-    PROBE("音轨规格探测"),
+    ARTWORK("Artwork & Artist Images"),
+    METADATA("Catalog, Artists & Album Lists"),
+    LYRICS("Remote Lyrics"),
+    PROBE("Track Spec Probes"),
 }
 
 /**
@@ -67,109 +67,109 @@ enum class CacheResourceKind(
     val showInSettingsTable: Boolean = true,
 ) {
     HOME_DYNAMIC_FEED(
-        displayName = "首页动态榜单",
+        displayName = "Home Dynamic Shelves",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 15 * MINUTE_MS,
         standardTtlMs = 30 * MINUTE_MS,
         dataSaverTtlMs = 2 * HOUR_MS,
-        triggerDescription = "重新进入主页对应分区",
+        triggerDescription = "Re-entering the corresponding home section",
     ),
     FAVORITES_AND_PLAYLISTS(
-        displayName = "收藏与在线歌单",
+        displayName = "Favorites & Online Playlists",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 30 * MINUTE_MS,
         standardTtlMs = 1 * HOUR_MS,
         dataSaverTtlMs = 4 * HOUR_MS,
-        triggerDescription = "重新点开收藏或歌单页",
+        triggerDescription = "Reopening Favorites or a playlist page",
     ),
     CATALOG_PAGED_LIST(
-        displayName = "专辑分页目录",
+        displayName = "Paged Album Catalog",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 12 * HOUR_MS,
         standardTtlMs = 24 * HOUR_MS,
         dataSaverTtlMs = 72 * HOUR_MS,
-        triggerDescription = "重新进入该排序或筛选列表",
+        triggerDescription = "Re-entering that sort or filtered list",
     ),
     ARTIST_ALBUMS(
-        displayName = "歌手页与专辑列表",
+        displayName = "Artist Pages & Discography",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 12 * HOUR_MS,
         standardTtlMs = 24 * HOUR_MS,
         dataSaverTtlMs = 72 * HOUR_MS,
-        triggerDescription = "重新点开歌手页",
+        triggerDescription = "Reopening an artist page",
     ),
     ALBUM_TRACKS(
-        displayName = "专辑内曲目列表",
+        displayName = "Album Track Lists",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 24 * HOUR_MS,
         standardTtlMs = 72 * HOUR_MS,
         dataSaverTtlMs = 7 * DAY_MS,
-        triggerDescription = "重新点开专辑页或整专播放",
+        triggerDescription = "Reopening an album page or playing the full album",
     ),
     STATIC_DETAILS(
-        displayName = "详情、曲风与音乐目录",
+        displayName = "Details, Genres & Music Folders",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 3 * DAY_MS,
         standardTtlMs = 7 * DAY_MS,
         dataSaverTtlMs = 14 * DAY_MS,
-        triggerDescription = "重新点开详情或目录列表",
+        triggerDescription = "Reopening details or the folder list",
     ),
     REMOTE_ARTWORK(
-        displayName = "专辑封面与艺人图",
+        displayName = "Album Covers & Artist Images",
         category = OtherCacheCategory.ARTWORK,
         fastTtlMs = 14 * DAY_MS,
         standardTtlMs = 30 * DAY_MS,
         dataSaverTtlMs = 60 * DAY_MS,
-        triggerDescription = "封面再次展示时条件校验",
+        triggerDescription = "Conditional revalidation when artwork is displayed again",
     ),
     REMOTE_LYRICS(
-        displayName = "远程与外源歌词",
+        displayName = "Remote & External Lyrics",
         category = OtherCacheCategory.LYRICS,
         fastTtlMs = 14 * DAY_MS,
         standardTtlMs = 30 * DAY_MS,
         dataSaverTtlMs = 60 * DAY_MS,
-        triggerDescription = "重新打开歌词面板",
+        triggerDescription = "Reopening the lyrics view",
     ),
     REMOTE_LYRICS_MISSING(
-        displayName = "无歌词记录",
+        displayName = "Missing Lyrics Markers",
         category = OtherCacheCategory.LYRICS,
         fastTtlMs = 6 * HOUR_MS,
         standardTtlMs = 12 * HOUR_MS,
         dataSaverTtlMs = 24 * HOUR_MS,
-        triggerDescription = "重新打开歌词面板",
+        triggerDescription = "Reopening the lyrics view",
     ),
     REMOTE_TRACK_PROBE(
-        displayName = "音轨规格探测",
+        displayName = "Track Spec Probes",
         category = OtherCacheCategory.PROBE,
         fastTtlMs = 30 * DAY_MS,
         standardTtlMs = 30 * DAY_MS,
         dataSaverTtlMs = 30 * DAY_MS,
-        triggerDescription = "打开音质详情或专辑代表曲探测",
+        triggerDescription = "Opening audio quality details or representative album probe",
     ),
     REMOTE_TRACK_PROBE_UNSUPPORTED(
-        displayName = "不支持探测记录",
+        displayName = "Unsupported Probe Markers",
         category = OtherCacheCategory.PROBE,
         fastTtlMs = 24 * HOUR_MS,
         standardTtlMs = 24 * HOUR_MS,
         dataSaverTtlMs = 24 * HOUR_MS,
-        triggerDescription = "重新打开音质详情",
+        triggerDescription = "Reopening audio quality details",
         showInSettingsTable = false,
     ),
     SEARCH_SNAPSHOT(
-        displayName = "搜索结果快照",
+        displayName = "Search Result Snapshots",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 10 * MINUTE_MS,
         standardTtlMs = 15 * MINUTE_MS,
         dataSaverTtlMs = 30 * MINUTE_MS,
-        triggerDescription = "再次搜索同一关键词",
+        triggerDescription = "Searching the same keyword again",
     ),
     SERVER_CAPABILITIES(
-        displayName = "服务器扩展能力",
+        displayName = "Server Extensions & Capabilities",
         category = OtherCacheCategory.METADATA,
         fastTtlMs = 3 * DAY_MS,
         standardTtlMs = 7 * DAY_MS,
         dataSaverTtlMs = 14 * DAY_MS,
-        triggerDescription = "打开连接详情或调用扩展接口",
+        triggerDescription = "Opening connection details or invoking an extension API",
         showInSettingsTable = false,
     ),
     ;
@@ -192,12 +192,12 @@ private const val HOUR_MS: Long = 60 * MINUTE_MS
 private const val DAY_MS: Long = 24 * HOUR_MS
 
 fun formatCacheTtlDuration(durationMs: Long): String {
-    if (durationMs <= 0L) return "立即"
+    if (durationMs <= 0L) return "Immediate"
     return when {
-        durationMs >= 2 * DAY_MS && durationMs % DAY_MS == 0L -> "${durationMs / DAY_MS} 天"
-        durationMs % HOUR_MS == 0L -> "${durationMs / HOUR_MS} 小时"
-        durationMs >= MINUTE_MS -> "${durationMs / MINUTE_MS} 分钟"
-        else -> "${max(1L, durationMs / 1_000L)} 秒"
+        durationMs >= 2 * DAY_MS && durationMs % DAY_MS == 0L -> "${durationMs / DAY_MS} d"
+        durationMs % HOUR_MS == 0L -> "${durationMs / HOUR_MS} h"
+        durationMs >= MINUTE_MS -> "${durationMs / MINUTE_MS} min"
+        else -> "${max(1L, durationMs / 1_000L)} s"
     }
 }
 

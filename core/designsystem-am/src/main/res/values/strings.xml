@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="am_tab_listen_now">Home</string>
+    <string name="am_tab_library">Library</string>
+    <string name="am_tab_search">Search</string>
+    <string name="am_search_placeholder">Artists, Songs, Albums, or Genres</string>
+    <string name="am_search_clear_query">Clear search</string>
+    <string name="am_search_exit">Exit search</string>
+    <string name="am_nav_back">Back</string>
+    <string name="mochi_banner_dismiss">Dismiss</string>
+</resources>

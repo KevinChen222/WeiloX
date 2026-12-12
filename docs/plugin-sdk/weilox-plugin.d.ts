@@ -644,17 +644,76 @@ export interface MediaSourceOptions {
   maxTier: AudioQualityTier;
 }
 
+export type StreamMediaFormat = "progressive" | "hls" | "dash";
+
+export type PluginDrmScheme = "widevine" | "clearkey";
+
+/**
+ * Declarative per-stream Android MediaDrm configuration returned by `getMediaSource()`.
+ * - `licenseUrl` is strictly enforced against the plugin's `networkPolicy` & SSRF guard.
+ * - DRM streams always force `cacheControl = "no-store"`, `audioByteCachePolicy = "no-store"`,
+ *   `allowDownload = false`, and `allowPreload = false`.
+ */
+export interface PluginDrmConfig {
+  scheme: PluginDrmScheme;
+  /** Standard MediaDrm license server URL (alias: `url`). */
+  licenseUrl?: string;
+  url?: string;
+  /** Extra HTTP headers sent to `licenseUrl` (alias: `headers`). Never logged. */
+  licenseHeaders?: Record<string, string>;
+  headers?: Record<string, string>;
+  /** Optional Base64 service certificate for Widevine provisioning (alias: `serverCertificate`). */
+  serverCertificateBase64?: string;
+  serverCertificate?: string;
+  /** Enables multi-session key rotation when required by the stream. */
+  multiSession?: boolean;
+  /** When `true`, routes key acquisition challenges to `acquireDrmLicense(request)` instead of direct HTTP POST. */
+  usePluginLicenseHook?: boolean;
+  /** Arbitrary JSON context forwarded to `acquireDrmLicense(request).context` (alias: `keyRequestContextJson`). */
+  context?: JsonValue;
+  keyRequestContextJson?: string;
+}
+
+export interface PluginDrmLicenseRequest {
+  scheme: PluginDrmScheme;
+  /** Base64-encoded MediaDrm key request challenge bytes. */
+  keyRequestBase64: string;
+  /** Default license URL from PSSH / manifest, if any. */
+  defaultUrl?: string;
+  /** Media3 key request type (`"initial"` | `"renewal"` | `"release"` | `"update"`). */
+  requestType: string;
+  /** Context payload supplied in `MediaSourceResult.drm.context`. */
+  context?: JsonValue;
+}
+
+export type PluginDrmLicenseResult =
+  | string
+  | {
+      /** Base64-encoded raw MediaDrm license response bytes (alias: `license`). */
+      licenseBase64?: string;
+      license?: string;
+    };
+
 export interface MediaSourceResult {
   url: string;
   /** Explicit stream headers override declarative `requestHeaders` (`kinds: ["audio"]`). */
   headers?: Record<string, string>;
-  /** Preview clips (`true`) always bypass Media3 `SimpleCache`. */
+  /** Preview clips (`true`) always bypass Media3 `SimpleCache` and offline downloads. */
   isPreview?: boolean;
   /** Controls ephemeral URL cache reuse; decoupled from `audioByteCachePolicy`. */
   cacheControl?: UrlCachePolicy;
   urlCachePolicy?: UrlCachePolicy;
-  /** Controls disk `SimpleCache` persistence for full non-preview audio bytes (default `"allow"`). */
+  /** Controls disk `SimpleCache` persistence for full non-preview, non-DRM progressive audio bytes (default `"allow"`). */
   audioByteCachePolicy?: AudioByteCachePolicy;
+  /** Stream transport format (`"progressive"` | `"hls"` | `"dash"`; alias: `formatType`). Auto-inferred from `.m3u8`/`.mpd` or MIME when omitted. */
+  streamFormat?: StreamMediaFormat;
+  formatType?: StreamMediaFormat;
+  /** Optional Android MediaDrm (Widevine / ClearKey) configuration. */
+  drm?: PluginDrmConfig;
+  /** Per-track offline download opt-out (forced `false` for previews, HLS/DASH, and DRM streams). */
+  allowDownload?: boolean;
+  /** Per-track next-track preload opt-out (forced `false` for DRM streams). */
+  allowPreload?: boolean;
   expiresInSec?: number;
   expires?: number;
   quality?: AudioQualityTier | MusicFreeQuality | LxAudioQuality | string;
@@ -842,12 +901,19 @@ export interface WeiloXPlugin {
   ): Promise<MusicItem[] | MusicSheetInfoResult> | MusicItem[] | MusicSheetInfoResult;
   importMusicItem?(urlLike: string): Promise<MusicItem> | MusicItem;
 
-  // --- Playback Stream & Lyrics ---
+  // --- Playback Stream, Adaptive/DRM & Lyrics ---
   getMediaSource?(
     musicItem: MusicItem,
     quality: MusicFreeQuality,
     options?: MediaSourceOptions
   ): Promise<MediaSourceResult | null | undefined> | MediaSourceResult | null | undefined;
+  /**
+   * Optional MediaDrm custom license exchange hook invoked when `getMediaSource()` returns
+   * `drm.usePluginLicenseHook = true`. Must return Base64-encoded raw license response bytes.
+   */
+  acquireDrmLicense?(
+    request: PluginDrmLicenseRequest
+  ): Promise<PluginDrmLicenseResult> | PluginDrmLicenseResult;
   getLyric?(musicItem: MusicItem): Promise<LyricResult | null | undefined> | LyricResult | null | undefined;
   getAvailableQualities?(
     musicItem: MusicItem
@@ -1171,14 +1237,29 @@ export interface WeiloXStorage {
 
 export interface WeiloXEnv {
   readonly os: "android";
-  /** Normalized device language tag (e.g. `"zh-CN"`, `"zh-TW"`, `"en"`). */
+  /**
+   * Active WeiloX in-app UI language tag (e.g. `"zh-CN"` or `"en"`), dynamically updated whenever
+   * the user switches language in Settings without reinstalling plugins.
+   */
   readonly language: string;
   /** Returns a shallow copy of the plugin's encrypted `userVariables`. */
   getUserVariables(): Record<string, string>;
   /** Encrypted persistent KV store piggybacked on IPC with zero extra round-trips. */
   readonly storage: WeiloXStorage;
-  /** Translates `text` against `module.exports.i18n` for `env.language`, interpolating `{param}` placeholders. */
+  /**
+   * Translates `text` (plain key or `@i18n:<key>`) against `locales/<lang>.json` / `module.exports.i18n`
+   * for the active `env.language`, interpolating `{param}` placeholders.
+   */
   t(text: string, params?: Record<string, string | number | boolean | null | undefined>): string;
+  /**
+   * Translates `text` (plain key or `@i18n:<key>`) with an explicit fallback string if the key is
+   * absent from the active locale dictionary, interpolating `{param}` placeholders.
+   */
+  t(
+    text: string,
+    fallback: string,
+    params?: Record<string, string | number | boolean | null | undefined>
+  ): string;
 }
 
 export interface WeiloXAbortSignal {

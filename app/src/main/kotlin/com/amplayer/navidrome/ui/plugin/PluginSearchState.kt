@@ -456,6 +456,7 @@ internal fun filterPluginSearchSuggestions(
  */
 internal fun PluginHomeShelfFeed.toListenNowSectionsState(
     fallbackServerId: ServerId? = null,
+    dailyPlaylistsTitle: String = "Daily Recommended Playlists",
 ): ListenNowSectionsState {
     val baseSections = sections
         .filterNot { it.isEmpty }
@@ -471,14 +472,14 @@ internal fun PluginHomeShelfFeed.toListenNowSectionsState(
         }
 
     val hasDailyPlaylistsSection = baseSections.any {
-        it.id == "plugin_daily_playlists" || it.title == "每日推荐歌单"
+        it.id == "plugin_daily_playlists" || it.title.equals(dailyPlaylistsTitle, ignoreCase = true)
     }
     val mappedSections = buildList {
         if (dailyRecommendPlaylists.isNotEmpty() && !hasDailyPlaylistsSection) {
             add(
                 HomeSectionSpec(
                     id = "plugin_daily_playlists",
-                    title = "每日推荐歌单",
+                    title = dailyPlaylistsTitle,
                     items = dailyRecommendPlaylists.toHomePlaylistShelfItems(eyebrow = ""),
                     testTagPrefix = "plugin_daily_playlists_",
                 ),

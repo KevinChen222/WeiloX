@@ -249,7 +249,7 @@ class PluginAuthCoordinator(
                         effective
                     } else {
                         status = PluginQrStatus.ERROR
-                        message = refreshed.message?.takeIf { it.isNotBlank() } ?: QR_INVALID_CREDENTIALS_MESSAGE
+                        message = refreshed.message?.takeIf { it.isNotBlank() } ?: localizedQrInvalidCredentialsMessage()
                         refreshed
                     }
                 }
@@ -466,8 +466,16 @@ class PluginAuthCoordinator(
             else -> PluginQrStatus.ERROR
         }
 
+    private fun localizedQrInvalidCredentialsMessage(): String =
+        if (adapter.currentLanguage().startsWith("zh", ignoreCase = true)) {
+            QR_INVALID_CREDENTIALS_MESSAGE_ZH
+        } else {
+            QR_INVALID_CREDENTIALS_MESSAGE_EN
+        }
+
     private companion object {
         const val AUTH_STATE_FILE_NAME = "auth_state.enc"
-        const val QR_INVALID_CREDENTIALS_MESSAGE = "未获取到有效登录凭据，请重试"
+        const val QR_INVALID_CREDENTIALS_MESSAGE_ZH = "未获取到有效登录凭据，请重试"
+        const val QR_INVALID_CREDENTIALS_MESSAGE_EN = "No valid login credentials received. Please try again."
     }
 }

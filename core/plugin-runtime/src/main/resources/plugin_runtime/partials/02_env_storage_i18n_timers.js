@@ -258,13 +258,31 @@
     return prefixMatch;
   }
 
-  function translateText(text, params, catalog) {
+  function translateText(text, paramsOrFallback, catalog) {
     if (text == null) return '';
-    var key = String(text);
+    var rawKey = String(text);
+    var hasExplicitPrefix = rawKey.indexOf('@i18n:') === 0;
+    var lookupKey = hasExplicitPrefix ? rawKey.slice(6) : rawKey;
+    var fallback = typeof paramsOrFallback === 'string' ? paramsOrFallback : null;
+    var params = (paramsOrFallback && typeof paramsOrFallback === 'object') ? paramsOrFallback : null;
     var effectiveCatalog = catalog ? mergeI18nCatalogs(_packageLocales, catalog) : _i18nCatalog;
     var dict = findI18nDictionary(effectiveCatalog, _language);
-    var out = (dict && typeof dict[key] === 'string') ? dict[key] : key;
-    if (params && typeof params === 'object') {
+    var out = null;
+    if (dict) {
+      if (typeof dict[lookupKey] === 'string') out = dict[lookupKey];
+      else if (typeof dict[rawKey] === 'string') out = dict[rawKey];
+    }
+    if (out === null && hasExplicitPrefix) {
+      var enDict = findI18nDictionary(effectiveCatalog, 'en');
+      if (enDict) {
+        if (typeof enDict[lookupKey] === 'string') out = enDict[lookupKey];
+        else if (typeof enDict[rawKey] === 'string') out = enDict[rawKey];
+      }
+    }
+    if (out === null) {
+      out = fallback !== null ? fallback : lookupKey;
+    }
+    if (params) {
       out = out.replace(/\{([A-Za-z0-9_.-]+)\}/g, function (m, pKey) {
         return Object.prototype.hasOwnProperty.call(params, pKey) && params[pKey] != null
           ? String(params[pKey])
@@ -307,8 +325,16 @@
       return Object.assign({}, _userVariables);
     },
     storage: _storageApi,
-    t: function (text, params) {
-      return translateText(text, params, _i18nCatalog);
+    t: function (text, paramsOrFallback, maybeParams) {
+      var translated = translateText(text, paramsOrFallback, _i18nCatalog);
+      if (typeof paramsOrFallback === 'string' && maybeParams && typeof maybeParams === 'object') {
+        translated = translated.replace(/\{([A-Za-z0-9_.-]+)\}/g, function (m, pKey) {
+          return Object.prototype.hasOwnProperty.call(maybeParams, pKey) && maybeParams[pKey] != null
+            ? String(maybeParams[pKey])
+            : m;
+        });
+      }
+      return translated;
     }
   };
 

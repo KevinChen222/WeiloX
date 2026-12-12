@@ -11,10 +11,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuHeader
@@ -67,6 +70,21 @@ import ui.feice.mochi.basic.MochiSheetDetent
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+/**
+ * Holds the active Activity/UI [Context] while the app shell is composed so non-Composable
+ * context menu helpers resolve localized Android string resources even when callers omit `context`.
+ */
+internal object AppContextMenuLocaleBridge {
+    @Volatile
+    var currentContext: Context? = null
+}
+
+private fun resolveMenuContext(context: Context?): Context? =
+    context ?: AppContextMenuLocaleBridge.currentContext
+
+private fun Context?.menuStr(resId: Int, fallback: String, vararg args: Any): String =
+    this?.let { ctx -> if (args.isEmpty()) ctx.getString(resId) else ctx.getString(resId, *args) } ?: fallback
+
 internal data class BuiltContextMenuSpec(
     val quickActions: ImmutableList<AmContextMenuAction>,
     val actions: ImmutableList<AmContextMenuAction>,
@@ -82,24 +100,34 @@ internal fun formatPlaybackSpeedSubtitle(speed: Float): String {
     }
 }
 
-internal fun formatSleepTimerSubtitle(state: SleepTimerState): String = when (state.mode) {
-    SleepTimerMode.OFF -> "关闭"
-    SleepTimerMode.END_OF_CURRENT_TRACK -> "本曲结束后"
-    SleepTimerMode.FIXED_DURATION -> {
-        val mins = state.remainingMinutesRoundedUp.coerceAtLeast(1)
-        "${mins} 分钟后关闭"
+internal fun formatSleepTimerSubtitle(
+    state: SleepTimerState,
+    context: Context? = null,
+): String {
+    val ctx = resolveMenuContext(context)
+    return when (state.mode) {
+        SleepTimerMode.OFF -> ctx.menuStr(R.string.bm_menu_sleep_off, "Off")
+        SleepTimerMode.END_OF_CURRENT_TRACK -> ctx.menuStr(R.string.bm_menu_sleep_end_of_track, "After current track")
+        SleepTimerMode.FIXED_DURATION -> {
+            val mins = state.remainingMinutesRoundedUp.coerceAtLeast(1)
+            ctx.menuStr(R.string.bm_menu_sleep_minutes_left, "Off in $mins min", mins)
+        }
     }
 }
 
-internal fun formatLyricsControlsSubtitle(lyricsState: LyricsUiState): String? {
+internal fun formatLyricsControlsSubtitle(
+    lyricsState: LyricsUiState,
+    context: Context? = null,
+): String? {
+    val ctx = resolveMenuContext(context)
     val track = lyricsState.track ?: return null
     if (track.isEmpty) return null
     val parts = buildList {
         if (track.hasTranslation && lyricsState.showTranslation) {
-            add("译")
+            add(ctx.menuStr(R.string.bm_menu_lyrics_translation_badge, "Tr"))
         }
         if (track.hasRomanization && lyricsState.showRomanization) {
-            add("音")
+            add(ctx.menuStr(R.string.bm_menu_lyrics_romanization_badge, "Rom"))
         }
         if (track.isSynced && lyricsState.userOffsetMs != 0L) {
             val clamped = lyricsState.userOffsetMs.coerceIn(
@@ -122,18 +150,22 @@ internal fun buildSongMoreMenuSpec(
     isDownloaded: Boolean = false,
     accentColor: Color? = null,
     albumSubtitleFallback: String? = null,
-    mediaInfoLabel: String = "查看制作人员",
+    mediaInfoLabel: String? = null,
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
     includeAddToLibrary: Boolean = true,
     includePlaySingleSongOnly: Boolean = false,
+    context: Context? = null,
 ): BuiltContextMenuSpec {
+    val ctx = resolveMenuContext(context)
+    val resolvedMediaInfoLabel = mediaInfoLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_menu_view_credits, "View Credits")
     val quickActions = buildList {
         if (includeAddToLibrary) {
             add(
                 AmContextMenuAction(
                     id = "add_to_library",
-                    label = "添加",
+                    label = ctx.menuStr(R.string.bm_add, "Add"),
                     icon = AmIcons.AddCircleFilled,
                     isActive = isDownloaded,
                     activeTint = accentColor,
@@ -143,7 +175,11 @@ internal fun buildSongMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "favorite",
-                label = if (song.isStarred) "已收藏" else "收藏",
+                label = if (song.isStarred) {
+                    ctx.menuStr(R.string.bm_favorited, "Favorited")
+                } else {
+                    ctx.menuStr(R.string.bm_favorite, "Favorite")
+                },
                 icon = if (song.isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
                 isActive = song.isStarred,
                 activeTint = accentColor,
@@ -152,7 +188,7 @@ internal fun buildSongMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "share",
-                label = "共享",
+                label = ctx.menuStr(R.string.bm_share, "Share"),
                 icon = AmIcons.ShareSquareFilled,
             ),
         )
@@ -168,7 +204,7 @@ internal fun buildSongMoreMenuSpec(
             add(
                 AmContextMenuAction(
                     id = "play_single_song_only",
-                    label = "播放当前单曲",
+                    label = ctx.menuStr(R.string.bm_menu_play_current_song, "Play Song"),
                     icon = AmIcons.Play,
                     showChevron = false,
                     groupId = 1,
@@ -178,7 +214,7 @@ internal fun buildSongMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "add_to_playlist",
-                label = "添加到播放列表",
+                label = ctx.menuStr(R.string.bm_menu_add_to_playlist, "Add to a Playlist"),
                 icon = AmIcons.PlaylistAdd,
                 showChevron = false,
                 groupId = 1,
@@ -191,7 +227,7 @@ internal fun buildSongMoreMenuSpec(
             add(
                 AmContextMenuAction(
                     id = "go_to_podcast",
-                    label = "前往播客",
+                    label = ctx.menuStr(R.string.bm_menu_go_to_podcast, "Go to Podcast"),
                     subtitle = podcastSubtitle,
                     icon = PluginAndPodcastIcons.PodcastRadioVector,
                     showChevron = false,
@@ -202,7 +238,7 @@ internal fun buildSongMoreMenuSpec(
             add(
                 AmContextMenuAction(
                     id = "go_to_album",
-                    label = "前往专辑",
+                    label = ctx.menuStr(R.string.bm_menu_go_to_album, "Go to Album"),
                     subtitle = albumSubtitle,
                     icon = AmIcons.AlbumNote,
                     showChevron = false,
@@ -213,7 +249,7 @@ internal fun buildSongMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "go_to_artist",
-                label = "前往艺人",
+                label = ctx.menuStr(R.string.bm_menu_go_to_artist, "Go to Artist"),
                 subtitle = artistSubtitle,
                 icon = AmIcons.ArtistMic,
                 showChevron = false,
@@ -223,7 +259,7 @@ internal fun buildSongMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "media_info",
-                label = mediaInfoLabel,
+                label = resolvedMediaInfoLabel,
                 icon = AmIcons.InfoCircle,
                 showChevron = false,
                 groupId = 2,
@@ -232,7 +268,7 @@ internal fun buildSongMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "share_lyrics",
-                label = "分享歌词",
+                label = ctx.menuStr(R.string.bm_menu_share_lyrics, "Share Lyrics"),
                 icon = AmIcons.ShareLyrics,
                 showChevron = false,
                 groupId = 2,
@@ -242,7 +278,7 @@ internal fun buildSongMoreMenuSpec(
             add(
                 AmContextMenuAction(
                     id = "lyrics_controls",
-                    label = "歌词控件",
+                    label = ctx.menuStr(R.string.bm_menu_lyrics_controls, "Lyrics Controls"),
                     subtitle = lyricsControlsSubtitle?.takeIf { it.isNotBlank() },
                     icon = AmIcons.AudioTune,
                     showChevron = false,
@@ -265,25 +301,31 @@ internal fun buildAlbumMoreMenuSpec(
     accentColor: Color? = null,
     includePlayNext: Boolean = true,
     includePlayLater: Boolean = true,
+    context: Context? = null,
 ): BuiltContextMenuSpec {
+    val ctx = resolveMenuContext(context)
     val quickActions = listOf(
         AmContextMenuAction(
             id = "add_to_library",
-            label = "添加",
+            label = ctx.menuStr(R.string.bm_add, "Add"),
             icon = AmIcons.AddCircleFilled,
             isActive = isDownloaded,
             activeTint = accentColor,
         ),
         AmContextMenuAction(
             id = "favorite",
-            label = if (album.isStarred) "已收藏" else "收藏",
+            label = if (album.isStarred) {
+                ctx.menuStr(R.string.bm_favorited, "Favorited")
+            } else {
+                ctx.menuStr(R.string.bm_favorite, "Favorite")
+            },
             icon = if (album.isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
             isActive = album.isStarred,
             activeTint = accentColor,
         ),
         AmContextMenuAction(
             id = "share",
-            label = "共享",
+            label = ctx.menuStr(R.string.bm_share, "Share"),
             icon = AmIcons.ShareSquareFilled,
         ),
     ).toImmutableList()
@@ -293,7 +335,7 @@ internal fun buildAlbumMoreMenuSpec(
         add(
             AmContextMenuAction(
                 id = "add_to_playlist",
-                label = "添加到播放列表",
+                label = ctx.menuStr(R.string.bm_menu_add_to_playlist, "Add to a Playlist"),
                 icon = AmIcons.PlaylistAdd,
                 showChevron = false,
                 groupId = 1,
@@ -304,7 +346,7 @@ internal fun buildAlbumMoreMenuSpec(
             add(
                 AmContextMenuAction(
                     id = "play_next",
-                    label = "插播",
+                    label = ctx.menuStr(R.string.bm_menu_play_next, "Play Next"),
                     icon = AmIcons.PlayNextQueue,
                     showChevron = false,
                     groupId = 2,
@@ -315,7 +357,7 @@ internal fun buildAlbumMoreMenuSpec(
             add(
                 AmContextMenuAction(
                     id = "play_later",
-                    label = "随后播放",
+                    label = ctx.menuStr(R.string.bm_menu_play_later, "Play Later"),
                     subtitle = album.title.takeIf { it.isNotBlank() },
                     icon = AmIcons.PlayLaterQueue,
                     showChevron = false,
@@ -359,13 +401,14 @@ internal fun AmContextMenuState.showSongMenu(
     onOpenPlaybackSpeed: (() -> Unit)? = null,
     onOpenSleepTimer: (() -> Unit)? = null,
     onShareLyrics: (() -> Unit)? = null,
-    mediaInfoLabel: String = "查看制作人员",
+    mediaInfoLabel: String? = null,
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
     onOpenLyricsControls: (() -> Unit)? = null,
     leadingActions: List<AmContextMenuAction> = emptyList(),
     onLeadingAction: ((AmContextMenuAction) -> Unit)? = null,
 ) {
+    val ctx = resolveMenuContext(context)
     val spec = buildSongMoreMenuSpec(
         song = song,
         isDownloaded = isDownloaded,
@@ -376,11 +419,12 @@ internal fun AmContextMenuState.showSongMenu(
         lyricsControlsSubtitle = lyricsControlsSubtitle,
         includeAddToLibrary = onDownload != null,
         includePlaySingleSongOnly = onPlaySingleSongOnly != null,
+        context = ctx,
     )
     val baseActions = if (showQueueActions) {
         spec.actions + listOf(
-            AmContextMenuAction("play_next", "插播", AmIcons.PlayNextQueue, groupId = 3),
-            AmContextMenuAction("play_later", "随后播放", AmIcons.PlayLaterQueue, groupId = 3),
+            AmContextMenuAction("play_next", ctx.menuStr(R.string.bm_menu_play_next, "Play Next"), AmIcons.PlayNextQueue, groupId = 3),
+            AmContextMenuAction("play_later", ctx.menuStr(R.string.bm_menu_play_later, "Play Later"), AmIcons.PlayLaterQueue, groupId = 3),
         )
     } else {
         spec.actions
@@ -419,8 +463,8 @@ internal fun AmContextMenuState.showSongMenu(
                 "share" -> {
                     if (onShare != null) {
                         onShare(song)
-                    } else if (context != null) {
-                        ShareMediaHelper.shareSong(context, song)
+                    } else if (ctx != null) {
+                        ShareMediaHelper.shareSong(ctx, song)
                     }
                 }
                 "play_single_song_only" -> onPlaySingleSongOnly?.invoke(song)
@@ -432,7 +476,7 @@ internal fun AmContextMenuState.showSongMenu(
                     if (albumId != null && onGoToAlbum != null) {
                         onGoToAlbum(song.serverId, albumId)
                     } else {
-                        activeToast?.showInfo("暂无可前往的专辑信息")
+                        activeToast?.showInfo(ctx.menuStr(R.string.bm_menu_no_album_info, "No album information available"))
                     }
                 }
                 "go_to_podcast" -> {
@@ -441,14 +485,14 @@ internal fun AmContextMenuState.showSongMenu(
                     if (podcastId != null && onGoToPodcast != null) {
                         onGoToPodcast(song.serverId, podcastId, null)
                     } else {
-                        activeToast?.showInfo("暂无可前往的播客信息")
+                        activeToast?.showInfo(ctx.menuStr(R.string.bm_menu_no_podcast_info, "No podcast information available"))
                     }
                 }
                 "go_to_artist" -> {
                     if (song.effectiveArtists.isNotEmpty() && onGoToArtists != null) {
                         onGoToArtists(song.serverId, song.effectiveArtists)
                     } else {
-                        activeToast?.showInfo("暂无可前往的艺人信息")
+                        activeToast?.showInfo(ctx.menuStr(R.string.bm_menu_no_artist_info, "No artist information available"))
                     }
                 }
                 "media_info" -> onShowMediaInfo(song)
@@ -456,7 +500,7 @@ internal fun AmContextMenuState.showSongMenu(
                     if (onShareLyrics != null) {
                         onShareLyrics()
                     } else {
-                        activeToast?.showInfo("当前歌曲暂无可分享歌词")
+                        activeToast?.showInfo(ctx.menuStr(R.string.bm_menu_no_shareable_lyrics, "No shareable lyrics available for this song"))
                     }
                 }
                 "lyrics_controls" -> onOpenLyricsControls?.invoke()
@@ -488,12 +532,14 @@ internal fun AmContextMenuState.showAlbumMenu(
     onAddToPlaylist: (Album) -> Unit,
     onGoToArtists: ((ServerId, ImmutableList<ArtistRef>) -> Unit)? = null,
 ) {
+    val ctx = resolveMenuContext(context)
     val spec = buildAlbumMoreMenuSpec(
         album = album,
         isDownloaded = isDownloaded,
         accentColor = accentColor,
         includePlayNext = onPlayNext != null,
         includePlayLater = onPlayLater != null,
+        context = ctx,
     )
     val activeToast = toastController ?: AppToastBridge.current
 
@@ -522,14 +568,14 @@ internal fun AmContextMenuState.showAlbumMenu(
                     if (onToggleFavorite != null) {
                         onToggleFavorite(album)
                     } else {
-                        activeToast?.showInfo("暂不支持收藏此专辑")
+                        activeToast?.showInfo(ctx.menuStr(R.string.bm_menu_album_favorite_unsupported, "Favoriting this album is not supported"))
                     }
                 }
                 "share" -> {
                     if (onShare != null) {
                         onShare(album)
-                    } else if (context != null) {
-                        ShareMediaHelper.shareAlbum(context, album)
+                    } else if (ctx != null) {
+                        ShareMediaHelper.shareAlbum(ctx, album)
                     }
                 }
                 "add_to_playlist" -> onAddToPlaylist(album)
@@ -546,7 +592,7 @@ internal fun buildPlaylistContextMenuActions(
     includePlayLater: Boolean = false,
     canToggleSubscribe: Boolean = false,
     isSubscribed: Boolean = false,
-    subscribeLabel: String = "收藏歌单",
+    subscribeLabel: String? = null,
     unsubscribeLabel: String? = null,
     accentColor: Color? = null,
     canCustomizeCover: Boolean = false,
@@ -562,126 +608,137 @@ internal fun buildPlaylistContextMenuActions(
     canDelete: Boolean = false,
     deleteLabel: String? = null,
     deleteIcon: ImageVector? = null,
-): ImmutableList<AmContextMenuAction> = buildList {
-    add(
-        AmContextMenuAction(
-            id = "play_playlist",
-            label = "立即播放",
-            icon = AmIcons.Play,
-            groupId = 0,
-        ),
-    )
-    add(
-        AmContextMenuAction(
-            id = "shuffle_playlist",
-            label = "随机播放",
-            icon = AmIcons.Shuffle,
-            groupId = 0,
-        ),
-    )
-    if (includePlayNext) {
+    context: Context? = null,
+): ImmutableList<AmContextMenuAction> {
+    val ctx = resolveMenuContext(context)
+    return buildList {
         add(
             AmContextMenuAction(
-                id = "play_playlist_next",
-                label = "下一首播放",
-                icon = AmIcons.PlayNextQueue,
+                id = "play_playlist",
+                label = ctx.menuStr(R.string.bm_play_now, "Play Now"),
+                icon = AmIcons.Play,
                 groupId = 0,
             ),
         )
-    }
-    if (includePlayLater) {
         add(
             AmContextMenuAction(
-                id = "play_playlist_later",
-                label = "添加到队列",
-                icon = AmIcons.PlayLaterQueue,
+                id = "shuffle_playlist",
+                label = ctx.menuStr(R.string.bm_shuffle, "Shuffle"),
+                icon = AmIcons.Shuffle,
                 groupId = 0,
             ),
         )
-    }
-    if (canToggleSubscribe) {
-        val resolvedUnsubscribe = unsubscribeLabel?.takeIf { it.isNotBlank() } ?: "取消收藏歌单"
+        if (includePlayNext) {
+            add(
+                AmContextMenuAction(
+                    id = "play_playlist_next",
+                    label = ctx.menuStr(R.string.bm_menu_play_next_queue, "Play Next"),
+                    icon = AmIcons.PlayNextQueue,
+                    groupId = 0,
+                ),
+            )
+        }
+        if (includePlayLater) {
+            add(
+                AmContextMenuAction(
+                    id = "play_playlist_later",
+                    label = ctx.menuStr(R.string.bm_menu_add_to_queue, "Add to Queue"),
+                    icon = AmIcons.PlayLaterQueue,
+                    groupId = 0,
+                ),
+            )
+        }
+        if (canToggleSubscribe) {
+            val resolvedSubscribe = subscribeLabel?.takeIf { it.isNotBlank() }
+                ?: ctx.menuStr(R.string.bm_menu_subscribe_playlist, "Save Playlist")
+            val resolvedUnsubscribe = unsubscribeLabel?.takeIf { it.isNotBlank() }
+                ?: ctx.menuStr(R.string.bm_menu_unsubscribe_playlist, "Remove Saved Playlist")
+            add(
+                AmContextMenuAction(
+                    id = "toggle_subscribe_playlist",
+                    label = if (isSubscribed) resolvedUnsubscribe else resolvedSubscribe,
+                    icon = if (isSubscribed) AmIcons.StarFilled else AmIcons.StarOutline,
+                    isActive = isSubscribed,
+                    activeTint = accentColor,
+                    groupId = 1,
+                    testTag = "playlist_context_toggle_subscribe",
+                ),
+            )
+        }
         add(
             AmContextMenuAction(
-                id = "toggle_subscribe_playlist",
-                label = if (isSubscribed) resolvedUnsubscribe else subscribeLabel,
-                icon = if (isSubscribed) AmIcons.StarFilled else AmIcons.StarOutline,
-                isActive = isSubscribed,
-                activeTint = accentColor,
+                id = "open_playlist",
+                label = ctx.menuStr(R.string.bm_menu_view_playlist_detail, "View Playlist Details"),
+                subtitle = if (playlist.songCount > 0) {
+                    ctx.menuStr(R.string.bm_tracks_count, "${playlist.songCount} Tracks", playlist.songCount)
+                } else {
+                    null
+                },
+                icon = AmIcons.AlbumNote,
+                showChevron = true,
                 groupId = 1,
-                testTag = "playlist_context_toggle_subscribe",
             ),
         )
-    }
-    add(
-        AmContextMenuAction(
-            id = "open_playlist",
-            label = "查看歌单详情",
-            subtitle = if (playlist.songCount > 0) "${playlist.songCount} 首曲目" else null,
-            icon = AmIcons.AlbumNote,
-            showChevron = true,
-            groupId = 1,
-        ),
-    )
-    if (canRename && !renameLabel.isNullOrBlank()) {
-        add(
-            AmContextMenuAction(
-                id = "rename_playlist",
-                label = renameLabel,
-                icon = renameIcon,
-                groupId = 2,
-                testTag = "playlist_context_rename",
-            ),
-        )
-    }
-    if (canCustomizeCover && !customCoverLabel.isNullOrBlank()) {
-        add(
-            AmContextMenuAction(
-                id = "custom_playlist_cover",
-                label = customCoverLabel,
-                icon = customCoverIcon,
-                groupId = 2,
-                testTag = "playlist_context_custom_cover",
-            ),
-        )
-    }
-    if (hasCustomCover && !resetCoverLabel.isNullOrBlank()) {
-        add(
-            AmContextMenuAction(
-                id = "reset_playlist_cover",
-                label = resetCoverLabel,
-                icon = resetCoverIcon,
-                isDestructive = true,
-                groupId = 2,
-                testTag = "playlist_context_reset_cover",
-            ),
-        )
-    }
-    if (!canToggleSubscribe && canUnsubscribe && !unsubscribeLabel.isNullOrBlank()) {
-        add(
-            AmContextMenuAction(
-                id = "unsubscribe_playlist",
-                label = unsubscribeLabel,
-                icon = AmIcons.StarFilled,
-                isDestructive = true,
-                groupId = 3,
-                testTag = "playlist_context_unsubscribe",
-            ),
-        )
-    }
-    if (canDelete && !deleteLabel.isNullOrBlank()) {
-        add(
-            AmContextMenuAction(
-                id = "delete_playlist",
-                label = deleteLabel,
-                icon = deleteIcon,
-                isDestructive = true,
-                groupId = 3,
-                testTag = "playlist_context_delete",
-            ),
-        )
-    }
-}.toImmutableList()
+        if (canRename && !renameLabel.isNullOrBlank()) {
+            add(
+                AmContextMenuAction(
+                    id = "rename_playlist",
+                    label = renameLabel,
+                    icon = renameIcon,
+                    groupId = 2,
+                    testTag = "playlist_context_rename",
+                ),
+            )
+        }
+        if (canCustomizeCover && !customCoverLabel.isNullOrBlank()) {
+            add(
+                AmContextMenuAction(
+                    id = "custom_playlist_cover",
+                    label = customCoverLabel,
+                    icon = customCoverIcon,
+                    groupId = 2,
+                    testTag = "playlist_context_custom_cover",
+                ),
+            )
+        }
+        if (hasCustomCover && !resetCoverLabel.isNullOrBlank()) {
+            add(
+                AmContextMenuAction(
+                    id = "reset_playlist_cover",
+                    label = resetCoverLabel,
+                    icon = resetCoverIcon,
+                    isDestructive = true,
+                    groupId = 2,
+                    testTag = "playlist_context_reset_cover",
+                ),
+            )
+        }
+        if (!canToggleSubscribe && canUnsubscribe && !unsubscribeLabel.isNullOrBlank()) {
+            add(
+                AmContextMenuAction(
+                    id = "unsubscribe_playlist",
+                    label = unsubscribeLabel,
+                    icon = AmIcons.StarFilled,
+                    isDestructive = true,
+                    groupId = 3,
+                    testTag = "playlist_context_unsubscribe",
+                ),
+            )
+        }
+        if (canDelete && !deleteLabel.isNullOrBlank()) {
+            add(
+                AmContextMenuAction(
+                    id = "delete_playlist",
+                    label = deleteLabel,
+                    icon = deleteIcon,
+                    isDestructive = true,
+                    groupId = 3,
+                    testTag = "playlist_context_delete",
+                ),
+            )
+        }
+    }.toImmutableList()
+}
 
 internal fun AmContextMenuState.showPlaylistMenu(
     playlist: Playlist,
@@ -701,7 +758,7 @@ internal fun AmContextMenuState.showPlaylistMenu(
     onOpenDetail: (Playlist) -> Unit,
     canToggleSubscribe: Boolean = false,
     isSubscribed: Boolean = false,
-    subscribeLabel: String = "收藏歌单",
+    subscribeLabel: String? = null,
     onToggleSubscribe: ((Playlist) -> Unit)? = null,
     canCustomizeCover: Boolean = false,
     hasCustomCover: Boolean = false,
@@ -722,7 +779,9 @@ internal fun AmContextMenuState.showPlaylistMenu(
     deleteLabel: String? = null,
     deleteIcon: ImageVector? = null,
     onDelete: ((Playlist) -> Unit)? = null,
+    context: Context? = null,
 ) {
+    val ctx = resolveMenuContext(context)
     val actions = buildPlaylistContextMenuActions(
         playlist = playlist,
         includePlayNext = onPlayNext != null,
@@ -745,6 +804,7 @@ internal fun AmContextMenuState.showPlaylistMenu(
         canDelete = canDelete && onDelete != null,
         deleteLabel = deleteLabel,
         deleteIcon = deleteIcon,
+        context = ctx,
     )
 
     show(
@@ -753,7 +813,11 @@ internal fun AmContextMenuState.showPlaylistMenu(
         } else {
             AmContextMenuHeader(
                 title = playlist.name,
-                subtitle = if (playlist.songCount > 0) "${playlist.songCount} 首曲目" else "",
+                subtitle = if (playlist.songCount > 0) {
+                    ctx.menuStr(R.string.bm_tracks_count, "${playlist.songCount} Tracks", playlist.songCount)
+                } else {
+                    ""
+                },
                 coverRequest = playlist.coverArtId?.let {
                     SubsonicCoverRequest(playlist.serverId, it, CoverArtTier.THUMBNAIL_240)
                 },
@@ -795,45 +859,61 @@ internal fun buildPodcastContextMenuActions(
     canToggleSubscribe: Boolean = false,
     isSubscribed: Boolean = false,
     accentColor: Color? = null,
-    playLatestLabel: String = "播放最新",
-    subscribeLabel: String = "订阅播客",
-    unsubscribeLabel: String = "取消订阅",
-    openDetailLabel: String = "前往播客",
-): ImmutableList<AmContextMenuAction> = buildList {
-    add(
-        AmContextMenuAction(
-            id = PODCAST_CONTEXT_ACTION_PLAY_LATEST,
-            label = playLatestLabel,
-            icon = AmIcons.Play,
-            groupId = 0,
-            testTag = "podcast_context_play_latest",
-        ),
-    )
-    if (canToggleSubscribe) {
+    playLatestLabel: String? = null,
+    subscribeLabel: String? = null,
+    unsubscribeLabel: String? = null,
+    openDetailLabel: String? = null,
+    context: Context? = null,
+): ImmutableList<AmContextMenuAction> {
+    val ctx = resolveMenuContext(context)
+    val resolvedPlayLatest = playLatestLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_menu_play_latest, "Play Latest")
+    val resolvedSubscribe = subscribeLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_menu_subscribe_podcast, "Subscribe")
+    val resolvedUnsubscribe = unsubscribeLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_menu_unsubscribe_podcast, "Unsubscribe")
+    val resolvedOpenDetail = openDetailLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_menu_go_to_podcast, "Go to Podcast")
+    return buildList {
         add(
             AmContextMenuAction(
-                id = PODCAST_CONTEXT_ACTION_TOGGLE_SUBSCRIBE,
-                label = if (isSubscribed) unsubscribeLabel else subscribeLabel,
-                icon = if (isSubscribed) AmIcons.StarFilled else AmIcons.StarOutline,
-                isActive = isSubscribed,
-                activeTint = accentColor,
-                groupId = 1,
-                testTag = "podcast_context_toggle_subscribe",
+                id = PODCAST_CONTEXT_ACTION_PLAY_LATEST,
+                label = resolvedPlayLatest,
+                icon = AmIcons.Play,
+                groupId = 0,
+                testTag = "podcast_context_play_latest",
             ),
         )
-    }
-    add(
-        AmContextMenuAction(
-            id = PODCAST_CONTEXT_ACTION_OPEN_DETAIL,
-            label = openDetailLabel,
-            subtitle = if (podcast.episodeCount > 0) "${podcast.episodeCount} 期单集" else null,
-            icon = PluginAndPodcastIcons.PodcastRadioVector,
-            showChevron = true,
-            groupId = 1,
-            testTag = "podcast_context_open_detail",
-        ),
-    )
-}.toImmutableList()
+        if (canToggleSubscribe) {
+            add(
+                AmContextMenuAction(
+                    id = PODCAST_CONTEXT_ACTION_TOGGLE_SUBSCRIBE,
+                    label = if (isSubscribed) resolvedUnsubscribe else resolvedSubscribe,
+                    icon = if (isSubscribed) AmIcons.StarFilled else AmIcons.StarOutline,
+                    isActive = isSubscribed,
+                    activeTint = accentColor,
+                    groupId = 1,
+                    testTag = "podcast_context_toggle_subscribe",
+                ),
+            )
+        }
+        add(
+            AmContextMenuAction(
+                id = PODCAST_CONTEXT_ACTION_OPEN_DETAIL,
+                label = resolvedOpenDetail,
+                subtitle = if (podcast.episodeCount > 0) {
+                    ctx.menuStr(R.string.bm_menu_podcast_episodes_count, "${podcast.episodeCount} Episodes", podcast.episodeCount)
+                } else {
+                    null
+                },
+                icon = PluginAndPodcastIcons.PodcastRadioVector,
+                showChevron = true,
+                groupId = 1,
+                testTag = "podcast_context_open_detail",
+            ),
+        )
+    }.toImmutableList()
+}
 
 internal fun AmContextMenuState.showPodcastMenu(
     podcast: Podcast,
@@ -851,12 +931,15 @@ internal fun AmContextMenuState.showPodcastMenu(
     canToggleSubscribe: Boolean = false,
     isSubscribed: Boolean = false,
     onToggleSubscribe: ((Podcast) -> Unit)? = null,
+    context: Context? = null,
 ) {
+    val ctx = resolveMenuContext(context)
     val actions = buildPodcastContextMenuActions(
         podcast = podcast,
         canToggleSubscribe = canToggleSubscribe && onToggleSubscribe != null,
         isSubscribed = isSubscribed,
         accentColor = accentColor,
+        context = ctx,
     )
     show(
         header = if (previewCard != null) {
@@ -864,7 +947,7 @@ internal fun AmContextMenuState.showPodcastMenu(
         } else {
             AmContextMenuHeader(
                 title = podcast.title,
-                subtitle = formatPodcastCompactMeta(podcast),
+                subtitle = formatPodcastCompactMeta(podcast, context = ctx),
                 coverRequest = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
             )
         },
@@ -893,25 +976,35 @@ internal const val FAVORITE_ARTIST_ACTION_TOGGLE_STAR = "favorite_artist_toggle_
 internal fun buildFavoriteArtistMenuActions(
     isStarred: Boolean,
     activeTint: Color,
-    openLabel: String = "前往艺人",
-    unstarLabel: String = "取消收藏",
-    starLabel: String = "收藏",
-): ImmutableList<AmContextMenuAction> = listOf(
-    AmContextMenuAction(
-        id = FAVORITE_ARTIST_ACTION_OPEN,
-        label = openLabel,
-        icon = AmIcons.ArtistMic,
-        groupId = 0,
-    ),
-    AmContextMenuAction(
-        id = FAVORITE_ARTIST_ACTION_TOGGLE_STAR,
-        label = if (isStarred) unstarLabel else starLabel,
-        icon = if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
-        isActive = isStarred,
-        activeTint = activeTint,
-        groupId = 0,
-    ),
-).toImmutableList()
+    openLabel: String? = null,
+    unstarLabel: String? = null,
+    starLabel: String? = null,
+    context: Context? = null,
+): ImmutableList<AmContextMenuAction> {
+    val ctx = resolveMenuContext(context)
+    val resolvedOpen = openLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_menu_go_to_artist, "Go to Artist")
+    val resolvedUnstar = unstarLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_unfavorite, "Remove from Favorites")
+    val resolvedStar = starLabel?.takeIf { it.isNotBlank() }
+        ?: ctx.menuStr(R.string.bm_favorite, "Favorite")
+    return listOf(
+        AmContextMenuAction(
+            id = FAVORITE_ARTIST_ACTION_OPEN,
+            label = resolvedOpen,
+            icon = AmIcons.ArtistMic,
+            groupId = 0,
+        ),
+        AmContextMenuAction(
+            id = FAVORITE_ARTIST_ACTION_TOGGLE_STAR,
+            label = if (isStarred) resolvedUnstar else resolvedStar,
+            icon = if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+            isActive = isStarred,
+            activeTint = activeTint,
+            groupId = 0,
+        ),
+    ).toImmutableList()
+}
 
 internal fun AmContextMenuState.showFavoriteArtistMenu(
     artist: Artist,
@@ -920,18 +1013,21 @@ internal fun AmContextMenuState.showFavoriteArtistMenu(
     anchorBoundsInRoot: Rect? = null,
     isDarkSurface: Boolean? = null,
     backdrop: LiquidBackdrop? = null,
-    openLabel: String = "前往艺人",
-    unstarLabel: String = "取消收藏",
-    starLabel: String = "收藏",
+    openLabel: String? = null,
+    unstarLabel: String? = null,
+    starLabel: String? = null,
     onOpenArtist: (Artist) -> Unit,
     onToggleFavorite: (Artist) -> Unit,
+    context: Context? = null,
 ) {
+    val ctx = resolveMenuContext(context)
     val actions = buildFavoriteArtistMenuActions(
         isStarred = artist.isStarred,
         activeTint = activeTint,
         openLabel = openLabel,
         unstarLabel = unstarLabel,
         starLabel = starLabel,
+        context = ctx,
     )
     show(
         header = null,
@@ -963,63 +1059,75 @@ internal fun buildMiniPlayerQuickMenuActions(
     hasAlbum: Boolean,
     activeTint: Color,
     hasPodcast: Boolean = false,
-): ImmutableList<AmContextMenuAction> = buildList {
-    add(
-        AmContextMenuAction(
-            id = MINI_PLAYER_QUICK_ACTION_FAVORITE,
-            label = if (isStarred) "取消收藏" else "收藏",
-            icon = if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
-            isActive = isStarred,
-            activeTint = activeTint,
-            groupId = 0,
-        ),
-    )
-    add(
-        AmContextMenuAction(
-            id = MINI_PLAYER_QUICK_ACTION_SHARE,
-            label = "分享",
-            icon = AmIcons.Share,
-            groupId = 0,
-        ),
-    )
-    add(
-        AmContextMenuAction(
-            id = MINI_PLAYER_QUICK_ACTION_STATUS_BAR_LYRICS,
-            label = if (statusBarLyricsEnabled) "状态栏歌词 · 开" else "状态栏歌词 · 关",
-            icon = if (statusBarLyricsEnabled) AmIcons.LyricsBubbleFilled else AmIcons.LyricsBubble,
-            isActive = statusBarLyricsEnabled,
-            activeTint = activeTint,
-            groupId = 1,
-        ),
-    )
-    if (hasPodcast) {
+    context: Context? = null,
+): ImmutableList<AmContextMenuAction> {
+    val ctx = resolveMenuContext(context)
+    return buildList {
         add(
             AmContextMenuAction(
-                id = MINI_PLAYER_QUICK_ACTION_GO_TO_PODCAST,
-                label = "前往播客",
-                icon = PluginAndPodcastIcons.PodcastRadioVector,
+                id = MINI_PLAYER_QUICK_ACTION_FAVORITE,
+                label = if (isStarred) {
+                    ctx.menuStr(R.string.bm_unfavorite, "Remove from Favorites")
+                } else {
+                    ctx.menuStr(R.string.bm_favorite, "Favorite")
+                },
+                icon = if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline,
+                isActive = isStarred,
+                activeTint = activeTint,
+                groupId = 0,
+            ),
+        )
+        add(
+            AmContextMenuAction(
+                id = MINI_PLAYER_QUICK_ACTION_SHARE,
+                label = ctx.menuStr(R.string.bm_share, "Share"),
+                icon = AmIcons.Share,
+                groupId = 0,
+            ),
+        )
+        add(
+            AmContextMenuAction(
+                id = MINI_PLAYER_QUICK_ACTION_STATUS_BAR_LYRICS,
+                label = if (statusBarLyricsEnabled) {
+                    ctx.menuStr(R.string.bm_menu_status_bar_lyrics_on, "Status Bar Lyrics · On")
+                } else {
+                    ctx.menuStr(R.string.bm_menu_status_bar_lyrics_off, "Status Bar Lyrics · Off")
+                },
+                icon = if (statusBarLyricsEnabled) AmIcons.LyricsBubbleFilled else AmIcons.LyricsBubble,
+                isActive = statusBarLyricsEnabled,
+                activeTint = activeTint,
+                groupId = 1,
+            ),
+        )
+        if (hasPodcast) {
+            add(
+                AmContextMenuAction(
+                    id = MINI_PLAYER_QUICK_ACTION_GO_TO_PODCAST,
+                    label = ctx.menuStr(R.string.bm_menu_go_to_podcast, "Go to Podcast"),
+                    icon = PluginAndPodcastIcons.PodcastRadioVector,
+                    groupId = 2,
+                ),
+            )
+        } else if (hasAlbum) {
+            add(
+                AmContextMenuAction(
+                    id = MINI_PLAYER_QUICK_ACTION_GO_TO_ALBUM,
+                    label = ctx.menuStr(R.string.bm_menu_view_album, "View Album"),
+                    icon = AmIcons.AlbumNote,
+                    groupId = 2,
+                ),
+            )
+        }
+        add(
+            AmContextMenuAction(
+                id = MINI_PLAYER_QUICK_ACTION_OPEN_QUEUE,
+                label = ctx.menuStr(R.string.bm_menu_playing_queue, "Playing Queue"),
+                icon = AmIcons.QueueList,
                 groupId = 2,
             ),
         )
-    } else if (hasAlbum) {
-        add(
-            AmContextMenuAction(
-                id = MINI_PLAYER_QUICK_ACTION_GO_TO_ALBUM,
-                label = "查看专辑",
-                icon = AmIcons.AlbumNote,
-                groupId = 2,
-            ),
-        )
-    }
-    add(
-        AmContextMenuAction(
-            id = MINI_PLAYER_QUICK_ACTION_OPEN_QUEUE,
-            label = "播放队列",
-            icon = AmIcons.QueueList,
-            groupId = 2,
-        ),
-    )
-}.toImmutableList()
+    }.toImmutableList()
+}
 
 internal fun AmContextMenuState.showMiniPlayerQuickMenu(
     song: Song,
@@ -1036,7 +1144,9 @@ internal fun AmContextMenuState.showMiniPlayerQuickMenu(
     onGoToAlbum: ((ServerId, String) -> Unit)? = null,
     onGoToPodcast: ((ServerId, String, Podcast?) -> Unit)? = null,
     onOpenQueue: () -> Unit,
+    context: Context? = null,
 ) {
+    val ctx = resolveMenuContext(context)
     val podcastId = song.podcastEpisodeMeta?.podcastId?.takeIf { it.isNotBlank() }
     val albumId = song.albumId?.takeIf { it.isNotBlank() }
     val actions = buildMiniPlayerQuickMenuActions(
@@ -1045,6 +1155,7 @@ internal fun AmContextMenuState.showMiniPlayerQuickMenu(
         hasAlbum = !song.isPodcastEpisode && albumId != null && onGoToAlbum != null,
         hasPodcast = song.isPodcastEpisode && podcastId != null && onGoToPodcast != null,
         activeTint = activeTint,
+        context = ctx,
     )
     show(
         header = AmContextMenuHeader(
@@ -1080,49 +1191,93 @@ internal fun AmContextMenuState.showMiniPlayerQuickMenu(
     )
 }
 
-internal fun buildMediaInfoRows(song: Song): List<Pair<String, String>> = buildList {
-    val podcastMeta = song.podcastEpisodeMeta
-    if (podcastMeta != null) {
-        add("单集" to song.title)
-        val showTitle = podcastMeta.podcastTitle.trim().ifBlank { song.albumTitle?.trim().orEmpty() }
-        showTitle.takeIf { it.isNotEmpty() }?.let { add("播客" to it) }
-        val host = song.artists.joinToString("、") { it.name }.ifBlank { song.displayArtist }
-        host.takeIf { it.isNotBlank() }?.let { add("主播" to it) }
-        podcastMeta.episodeNumber?.takeIf { it > 0 }?.let { add("期数" to "#$it") }
-        val publishDate = formatEpisodePublishDate(podcastMeta.publishedAtEpochMs)
-        publishDate?.let { add("发布日期" to it) }
-        song.durationMs.takeIf { it > 0L }?.let { add("时长" to formatPlayerTime(it)) }
-        podcastMeta.episodeDescription?.trim()?.takeIf { it.isNotEmpty() }?.let {
-            add("单集简介" to it)
+internal fun buildMediaInfoRows(
+    song: Song,
+    context: Context? = null,
+): List<Pair<String, String>> {
+    val ctx = resolveMenuContext(context)
+    val sep = ctx.menuStr(R.string.bm_list_separator, ", ")
+    return buildList {
+        val podcastMeta = song.podcastEpisodeMeta
+        if (podcastMeta != null) {
+            add(ctx.menuStr(R.string.bm_media_info_episode, "Episode") to song.title)
+            val showTitle = podcastMeta.podcastTitle.trim().ifBlank { song.albumTitle?.trim().orEmpty() }
+            showTitle.takeIf { it.isNotEmpty() }?.let {
+                add(ctx.menuStr(R.string.bm_media_info_podcast, "Podcast") to it)
+            }
+            val host = song.artists.joinToString(sep) { it.name }.ifBlank { song.displayArtist }
+            host.takeIf { it.isNotBlank() }?.let {
+                add(ctx.menuStr(R.string.bm_media_info_host, "Host") to it)
+            }
+            podcastMeta.episodeNumber?.takeIf { it > 0 }?.let {
+                add(ctx.menuStr(R.string.bm_media_info_episode_number, "Episode #") to "#$it")
+            }
+            val publishDate = formatEpisodePublishDate(podcastMeta.publishedAtEpochMs, context = ctx)
+            publishDate.takeIf { it.isNotEmpty() }?.let {
+                add(ctx.menuStr(R.string.bm_media_info_publish_date, "Published") to it)
+            }
+            song.durationMs.takeIf { it > 0L }?.let {
+                add(ctx.menuStr(R.string.bm_media_info_duration, "Duration") to formatPlayerTime(it))
+            }
+            podcastMeta.episodeDescription?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                add(ctx.menuStr(R.string.bm_media_info_episode_desc, "Description") to it)
+            }
+            add(
+                ctx.menuStr(R.string.bm_media_info_source, "Source") to if (song.serverId.isPluginId) {
+                    ctx.menuStr(R.string.bm_media_info_source_plugin, "Plugin Extension")
+                } else {
+                    ctx.menuStr(R.string.bm_media_info_source_server, "Server Library")
+                },
+            )
+            return@buildList
         }
-        add("来源" to if (song.serverId.isPluginId) "扩展插件" else "服务器曲库")
-        return@buildList
+        add(ctx.menuStr(R.string.bm_media_info_track, "Track") to song.title)
+        val artists = song.artists.joinToString(sep) { it.name }.ifBlank { song.displayArtist }
+        artists.takeIf { it.isNotBlank() }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_artist, "Artist") to it)
+        }
+        song.albumTitle?.takeIf { it.isNotBlank() }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_album, "Album") to it)
+        }
+        val albumArtists = song.albumArtists.joinToString(sep) { it.name }.ifBlank { song.displayAlbumArtist.orEmpty() }
+        albumArtists.takeIf { it.isNotBlank() }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_album_artist, "Album Artist") to it)
+        }
+        song.composers.filter { it.isNotBlank() }.joinToString(sep).takeIf { it.isNotEmpty() }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_composer, "Composer") to it)
+        }
+        song.genres.filter { it.isNotBlank() }.joinToString(sep).takeIf { it.isNotEmpty() }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_genre, "Genre") to it)
+        }
+        song.year?.takeIf { it > 0 }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_year, "Year") to it.toString())
+        }
+        song.trackNumber?.takeIf { it > 0 }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_track_number, "Track #") to it.toString())
+        }
+        add(ctx.menuStr(R.string.bm_media_info_disc_number, "Disc #") to song.discNumber.toString())
+        song.durationMs.takeIf { it > 0L }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_duration, "Duration") to formatPlayerTime(it))
+        }
+        song.sizeBytes.takeIf { it > 0L }?.let { bytes ->
+            add(
+                ctx.menuStr(R.string.bm_media_info_file_size, "File Size") to
+                    String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0)),
+            )
+        }
+        val isLocal = song.serverId.isLocalFolderId
+        val path = if (isLocal) LocalCuePlaybackPath.sourceUri(song.path) else song.path
+        path?.takeIf { it.isNotBlank() }?.let {
+            add(ctx.menuStr(R.string.bm_media_info_path, "Path") to it)
+        }
+        add(
+            ctx.menuStr(R.string.bm_media_info_source, "Source") to when {
+                isLocal -> ctx.menuStr(R.string.bm_media_info_source_local, "Local Folder")
+                song.serverId.isPluginId -> ctx.menuStr(R.string.bm_media_info_source_plugin, "Plugin Extension")
+                else -> ctx.menuStr(R.string.bm_media_info_source_server, "Server Library")
+            },
+        )
     }
-    add("曲目" to song.title)
-    val artists = song.artists.joinToString("、") { it.name }.ifBlank { song.displayArtist }
-    artists.takeIf { it.isNotBlank() }?.let { add("艺人" to it) }
-    song.albumTitle?.takeIf { it.isNotBlank() }?.let { add("专辑" to it) }
-    val albumArtists = song.albumArtists.joinToString("、") { it.name }.ifBlank { song.displayAlbumArtist.orEmpty() }
-    albumArtists.takeIf { it.isNotBlank() }?.let { add("专辑艺人" to it) }
-    song.composers.filter { it.isNotBlank() }.joinToString("、").takeIf { it.isNotEmpty() }?.let { add("作曲" to it) }
-    song.genres.filter { it.isNotBlank() }.joinToString("、").takeIf { it.isNotEmpty() }?.let { add("流派" to it) }
-    song.year?.takeIf { it > 0 }?.let { add("年份" to it.toString()) }
-    song.trackNumber?.takeIf { it > 0 }?.let { add("轨号" to it.toString()) }
-    add("碟号" to song.discNumber.toString())
-    song.durationMs.takeIf { it > 0L }?.let { add("时长" to formatPlayerTime(it)) }
-    song.sizeBytes.takeIf { it > 0L }?.let { bytes ->
-        add("文件大小" to String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0)))
-    }
-    val isLocal = song.serverId.isLocalFolderId
-    val path = if (isLocal) LocalCuePlaybackPath.sourceUri(song.path) else song.path
-    path?.takeIf { it.isNotBlank() }?.let { add("路径" to it) }
-    add(
-        "来源" to when {
-            isLocal -> "本地文件夹"
-            song.serverId.isPluginId -> "扩展插件"
-            else -> "服务器曲库"
-        },
-    )
 }
 
 @Composable
@@ -1131,16 +1286,17 @@ internal fun MediaInfoDialog(
     onDismiss: () -> Unit,
     visible: Boolean = true,
 ) {
+    val context = LocalContext.current
     val colors = AmTheme.colors
-    val rows = buildMediaInfoRows(song)
+    val rows = buildMediaInfoRows(song = song, context = context)
 
     WeiloMochiDialog(
         visible = visible,
         onDismissRequest = onDismiss,
-        title = "媒体信息",
+        title = stringResource(R.string.bm_media_info_title),
         actions = listOf(
             weiloDialogAction(
-                label = "好",
+                label = stringResource(R.string.bm_ok),
                 role = MochiDialogActionRole.Primary,
                 onClick = onDismiss,
             ),
@@ -1190,7 +1346,7 @@ internal fun MultiArtistPickerDialog(
         onDismissRequest = onDismiss,
         detents = listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large),
         initialDetent = MochiSheetDetent.Medium,
-        title = "选择合作艺人",
+        title = stringResource(R.string.bm_pick_artist_title),
         actions = {
             WeiloMochiButton(
                 onClick = onDismiss,
@@ -1198,7 +1354,11 @@ internal fun MultiArtistPickerDialog(
                 minHeight = 36.dp,
                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
             ) {
-                Text("取消", style = AmTheme.typography.subhead, color = colors.labelSecondary)
+                Text(
+                    text = stringResource(R.string.bm_cancel),
+                    style = AmTheme.typography.subhead,
+                    color = colors.labelSecondary,
+                )
             }
         },
         modifier = Modifier.testTag("artist_picker_dialog_title"),

@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -52,6 +53,7 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.ui.SettingsNavigationRow
+import com.amplayer.navidrome.ui.common.labelRes
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -69,24 +71,41 @@ internal val wifiPresets = listOf(TranscodeProfile.WiFiDefault, opus160, Transco
 internal val cellularPresets = listOf(TranscodeProfile.CellularDefault, opus160, TranscodeProfile.DataSaver)
 
 internal fun profileLabel(profile: TranscodeProfile): String = when {
-    profile.isOriginalStream -> "原始音质"
+    profile.isOriginalStream -> "Original Quality"
+    profile.maxBitRateKbps == 0 -> profile.format.displayName
+    else -> "${profile.format.displayName} ${profile.maxBitRateKbps}k"
+}
+
+internal fun localizedProfileLabel(
+    profile: TranscodeProfile,
+    originalQualityLabel: String,
+): String = when {
+    profile.isOriginalStream -> originalQualityLabel
     profile.maxBitRateKbps == 0 -> profile.format.displayName
     else -> "${profile.format.displayName} ${profile.maxBitRateKbps}k"
 }
 
 internal fun streamingQualityCeilingLabel(tier: AudioQualityTier): String = when (tier) {
-    AudioQualityTier.HI_RES -> "Hi-Res 无损"
-    AudioQualityTier.LOSSLESS -> "无损 FLAC"
-    AudioQualityTier.HIGH -> "极高音质"
-    AudioQualityTier.STANDARD -> "标准音质"
-    AudioQualityTier.LOW -> "流畅省流"
+    AudioQualityTier.HI_RES -> "Hi-Res Lossless"
+    AudioQualityTier.LOSSLESS -> "Lossless FLAC"
+    AudioQualityTier.HIGH -> "High Quality"
+    AudioQualityTier.STANDARD -> "Standard"
+    AudioQualityTier.LOW -> "Data Saver"
 }
 
 internal fun replayGainModeLabel(mode: ReplayGainMode): String = when (mode) {
-    ReplayGainMode.OFF -> "关闭"
-    ReplayGainMode.TRACK -> "单曲"
-    ReplayGainMode.ALBUM -> "专辑"
-    ReplayGainMode.AUTO -> "智能"
+    ReplayGainMode.OFF -> "Off"
+    ReplayGainMode.TRACK -> "Track"
+    ReplayGainMode.ALBUM -> "Album"
+    ReplayGainMode.AUTO -> "Auto"
+}
+
+@androidx.annotation.StringRes
+internal fun replayGainModeLabelRes(mode: ReplayGainMode): Int = when (mode) {
+    ReplayGainMode.OFF -> R.string.settings_audio_replaygain_off
+    ReplayGainMode.TRACK -> R.string.settings_audio_replaygain_track
+    ReplayGainMode.ALBUM -> R.string.settings_audio_replaygain_album
+    ReplayGainMode.AUTO -> R.string.settings_audio_replaygain_auto
 }
 
 @Composable
@@ -97,12 +116,13 @@ private fun ProfileRow(
     anchorId: String,
     onChange: (TranscodeProfile) -> Unit,
 ) {
+    val originalQualityLabel = stringResource(R.string.settings_audio_original_quality)
     val selected = presets.firstOrNull { it.cacheKeySegment == current.cacheKeySegment } ?: current
     SettingsLiquidOptionMenuRow(
         title = title,
         options = includingCurrent(presets, selected),
         current = selected,
-        label = ::profileLabel,
+        label = { localizedProfileLabel(it, originalQualityLabel) },
         onSelect = onChange,
         rowTestTag = anchorId,
         triggerTestTag = "${anchorId}_trigger",
@@ -119,12 +139,13 @@ internal fun NetworkQualitySection(
     onCellular: (TranscodeProfile) -> Unit,
     onStreamingQualityCeiling: (AudioQualityTier) -> Unit = {},
 ) {
-    AudioSection("在线播放音质") {
+    val context = LocalContext.current
+    AudioSection(stringResource(R.string.settings_audio_network_quality_section)) {
         SettingsLiquidOptionMenuRow(
-            title = "流媒体 / 插件音质上限",
+            title = stringResource(R.string.settings_audio_streaming_ceiling_title),
             options = AudioQualityTier.CEILING_ORDER,
             current = settings.streamingQualityCeiling,
-            label = ::streamingQualityCeilingLabel,
+            label = { context.getString(it.labelRes()) },
             onSelect = onStreamingQualityCeiling,
             rowTestTag = "settings_streaming_quality_ceiling",
             triggerTestTag = "settings_streaming_quality_ceiling_trigger",
@@ -133,7 +154,13 @@ internal fun NetworkQualitySection(
             modifier = Modifier.padding(horizontal = 16.dp),
         )
         ProfileRow("Wi-Fi", wifiPresets, settings.wifiProfile, "settings_wifi_quality", onWifi)
-        ProfileRow("移动网络", cellularPresets, settings.cellularProfile, "settings_cellular_quality", onCellular)
+        ProfileRow(
+            stringResource(R.string.settings_audio_cellular_title),
+            cellularPresets,
+            settings.cellularProfile,
+            "settings_cellular_quality",
+            onCellular,
+        )
     }
 }
 
@@ -144,20 +171,26 @@ internal fun HifiOutputSection(
     onBufferProfile: (AudioBufferProfile) -> Unit,
     onDsdOutputMode: (DsdOutputMode) -> Unit = {},
 ) {
+    val context = LocalContext.current
     val backendTitle = stringResource(R.string.hifi_output_backend_title)
     val bufferTitle = stringResource(R.string.hifi_buffer_profile_title)
     val dsdTitle = stringResource(R.string.hifi_dsd_output_mode_title)
-    val backendPoints = remember {
+    val audioTrackDesc = stringResource(R.string.settings_audio_backend_audiotrack_desc)
+    val aaudioDesc = stringResource(R.string.settings_audio_backend_aaudio_desc)
+    val bitPerfectDesc = stringResource(R.string.settings_audio_backend_bitperfect_desc)
+    val backendPoints = remember(audioTrackDesc, aaudioDesc, bitPerfectDesc) {
         listOf(
-            "AudioTrack" to "兼容性最广，支持系统混音与蓝牙设备。",
-            "AAudio MMAP" to "低延迟内存映射路径，绕过部分系统音频服务缓冲。",
-            "Bit-Perfect" to "Android 14+ USB DAC 支持请求 HAL 原生采样率与位深直通。",
+            "AudioTrack" to audioTrackDesc,
+            "AAudio MMAP" to aaudioDesc,
+            "Bit-Perfect" to bitPerfectDesc,
         )
     }
-    val dsdPoints = remember {
+    val dsdDopDesc = stringResource(R.string.settings_audio_dsd_dop_desc)
+    val dsdPcmDesc = stringResource(R.string.settings_audio_dsd_pcm_desc)
+    val dsdPoints = remember(dsdDopDesc, dsdPcmDesc) {
         listOf(
-            "DoP" to "将 DSD 比特流封装在 24-bit PCM 帧中透传给支持 DoP 的外置 DAC；若不满足直通条件将自动回退 PCM。",
-            "PCM" to "内置解码器实时转为高精度 PCM 输出，兼容所有输出设备。",
+            "DoP" to dsdDopDesc,
+            "PCM" to dsdPcmDesc,
         )
     }
 
@@ -166,14 +199,14 @@ internal fun HifiOutputSection(
             title = backendTitle,
             options = AudioOutputBackendPreference.entries,
             current = settings.outputBackendPreference,
-            label = { it.displayName },
+            label = { context.getString(it.labelRes()) },
             onSelect = onOutputBackend,
             rowTestTag = "settings_output_backend",
             triggerTestTag = "settings_output_backend_trigger",
             optionTestTag = { "settings_output_backend_${it.name}" },
             anchorId = "settings_output_backend",
             infoTitle = backendTitle,
-            infoSummary = "决定音频数据写入 Android 音频驱动的方式，可根据外设与稳定性按需选择。",
+            infoSummary = stringResource(R.string.settings_audio_backend_summary),
             infoPoints = backendPoints,
             infoTestTag = "settings_output_backend_info",
         )
@@ -181,49 +214,64 @@ internal fun HifiOutputSection(
             title = bufferTitle,
             options = AudioBufferProfile.entries,
             current = settings.bufferProfile,
-            label = { it.displayName },
+            label = { context.getString(it.labelRes()) },
             onSelect = onBufferProfile,
             rowTestTag = "settings_buffer_profile",
             triggerTestTag = "settings_buffer_profile_trigger",
             optionTestTag = { "settings_buffer_profile_${it.name}" },
             anchorId = "settings_buffer_profile",
             infoTitle = bufferTitle,
-            infoSummary = "较小缓冲可加快起播与切歌响应，但在高码率或省电调度下更易欠载（XRun）；若出现断音爆音建议调大缓冲档位。",
+            infoSummary = stringResource(R.string.settings_audio_buffer_summary),
             infoTestTag = "settings_buffer_profile_info",
         )
         AudiophileOptionMenuRow(
             title = dsdTitle,
             options = DsdOutputMode.entries,
             current = settings.dsdOutputMode,
-            label = { it.displayName },
+            label = { context.getString(it.labelRes()) },
             onSelect = onDsdOutputMode,
             rowTestTag = "settings_dsd_output_mode",
             triggerTestTag = "settings_dsd_output_mode_trigger",
             optionTestTag = { "settings_dsd_output_mode_${it.name}" },
             anchorId = "settings_dsd_output_mode",
             infoTitle = dsdTitle,
-            infoSummary = "控制播放 DSF / DFF 音轨时的输出封装策略。",
+            infoSummary = stringResource(R.string.settings_audio_dsd_summary),
             infoPoints = dsdPoints,
             infoTestTag = "settings_dsd_output_mode_info",
         )
     }
 }
 
-internal fun summarizeHifiDspStatus(settings: PlaybackSettings): String {
-    if (settings.directBypass) return "音频直通"
+internal fun summarizeHifiDspStatus(
+    settings: PlaybackSettings,
+    context: android.content.Context? = null,
+): String {
+    if (settings.directBypass) {
+        return context?.getString(R.string.settings_dsp_status_direct_bypass) ?: "Audio Direct"
+    }
     val dsp = settings.dspSettings
     val parts = buildList {
         if (dsp.parametricEq.enabled && dsp.parametricEq.bands.isNotEmpty()) {
-            add("PEQ ${dsp.parametricEq.bands.size}段")
+            add(
+                context?.getString(R.string.settings_dsp_status_peq_bands, dsp.parametricEq.bands.size)
+                    ?: "PEQ ${dsp.parametricEq.bands.size}-band",
+            )
         }
         if (dsp.crossfeed > 0.001f) add("Crossfeed")
-        if (abs(dsp.balance) > 0.001f) add("平衡")
-        if (dsp.mono) add("单声道")
+        if (abs(dsp.balance) > 0.001f) {
+            add(context?.getString(R.string.settings_dsp_status_balance) ?: "Balance")
+        }
+        if (dsp.mono) {
+            add(context?.getString(R.string.settings_dsp_status_mono) ?: "Mono")
+        }
         if (dsp.limiter.enabled) add("Limiter")
         if (dsp.dither == DitherMode.TPDF) add("TPDF")
-        if (settings.perDeviceProfilesEnabled) add("外设配置")
+        if (settings.perDeviceProfilesEnabled) {
+            add(context?.getString(R.string.settings_dsp_status_per_device) ?: "Per-Device")
+        }
     }
-    return if (parts.isEmpty()) "默认" else parts.joinToString(" · ")
+    val defaultLabel = context?.getString(R.string.settings_dsp_status_default) ?: "Default"
+    return if (parts.isEmpty()) defaultLabel else parts.joinToString(" · ")
 }
 
 @Composable
@@ -235,23 +283,29 @@ internal fun PlaybackSettingsSection(
     onDirectBypass: (Boolean) -> Unit,
     onOpenHifiDsp: (() -> Unit)? = null,
 ) {
+    val context = LocalContext.current
     val directTitle = stringResource(R.string.audio_direct_title)
     val directSummary = stringResource(R.string.audio_direct_summary)
     val directRowInteraction = remember { MutableInteractionSource() }
-    val directPoints = remember {
-        listOf(
-            "无损透传" to "搭配 Bit-Perfect / USB DAC 可最大限度保持原始采样率与位深。",
-        )
+    val directPointTitle = stringResource(R.string.settings_audio_direct_point_title)
+    val directPointDesc = stringResource(R.string.settings_audio_direct_point_desc)
+    val directPoints = remember(directPointTitle, directPointDesc) {
+        listOf(directPointTitle to directPointDesc)
     }
-    val replayGainPoints = remember {
+    val rgTrackAlbumTitle = stringResource(R.string.settings_audio_replaygain_point_track_album_title)
+    val rgTrackAlbumDesc = stringResource(R.string.settings_audio_replaygain_point_track_album_desc)
+    val rgAutoTitle = stringResource(R.string.settings_audio_replaygain_point_auto_title)
+    val rgAutoDesc = stringResource(R.string.settings_audio_replaygain_point_auto_desc)
+    val replayGainPoints = remember(rgTrackAlbumTitle, rgTrackAlbumDesc, rgAutoTitle, rgAutoDesc) {
         listOf(
-            "单曲 / 专辑" to "分别按单曲响度或整张专辑动态范围校准。",
-            "智能" to "顺序播放专辑时使用专辑增益，随机或歌单播放时切换为单曲增益。",
+            rgTrackAlbumTitle to rgTrackAlbumDesc,
+            rgAutoTitle to rgAutoDesc,
         )
     }
     val zeroDetents = remember { listOf(0f) }
+    val crossfadeOffLabel = stringResource(R.string.settings_audio_replaygain_off)
 
-    AudioSection("播放效果") {
+    AudioSection(stringResource(R.string.settings_audio_effects_section)) {
         WeiloMochiListRow(
             title = directTitle,
             trailing = {
@@ -286,30 +340,31 @@ internal fun PlaybackSettingsSection(
             SettingsNavigationRow(
                 title = stringResource(R.string.hifi_dsp_entry_title),
                 titleColor = AmTheme.colors.labelPrimary,
-                trailingText = summarizeHifiDspStatus(settings),
+                trailingText = summarizeHifiDspStatus(settings, context),
                 testTag = "settings_open_hifi_dsp",
                 onClick = onOpenHifiDsp,
             )
         }
         if (settings.directBypass) return@AudioSection
         AudiophileOptionMenuRow(
-            title = "响度归一化",
+            title = stringResource(R.string.settings_audio_replaygain_title),
             options = ReplayGainMode.entries,
             current = settings.replayGainMode,
-            label = ::replayGainModeLabel,
+            label = { context.getString(replayGainModeLabelRes(it)) },
             onSelect = onMode,
             rowTestTag = "settings_replay_gain",
             triggerTestTag = "settings_replay_gain_trigger",
             optionTestTag = { "settings_replay_gain_${it.name}" },
             anchorId = "settings_replay_gain",
-            infoTitle = "响度归一化 (ReplayGain)",
-            infoSummary = "依据音频标签中的 ReplayGain 响度信息自动平衡不同专辑音量，避免切歌时忽大忽小。",
+            infoTitle = stringResource(R.string.settings_audio_replaygain_info_title),
+            infoSummary = stringResource(R.string.settings_audio_replaygain_info_summary),
             infoPoints = replayGainPoints,
             infoTestTag = "settings_replay_gain_info",
         )
         if (settings.replayGainMode != ReplayGainMode.OFF) {
             SettingsSlider(
-                title = "预增益", value = settings.replayGainPreAmpDb.toFloat(),
+                title = stringResource(R.string.settings_audio_preamp_title),
+                value = settings.replayGainPreAmpDb.toFloat(),
                 range = PlaybackSettings.MIN_PRE_AMP_DB.toFloat()..PlaybackSettings.MAX_PRE_AMP_DB.toFloat(),
                 step = 0.5f, format = { String.format(Locale.US, "%+.1f dB", it) },
                 onCommit = { onGain((it * 2).roundToInt() / 2.0) }, tag = "settings_preamp",
@@ -320,9 +375,14 @@ internal fun PlaybackSettingsSection(
             )
         }
         SettingsSlider(
-            title = "歌曲交叉淡化", value = settings.crossfadeDurationSec.toFloat(),
+            title = stringResource(R.string.settings_audio_crossfade_title),
+            value = settings.crossfadeDurationSec.toFloat(),
             range = PlaybackSettings.MIN_CROSSFADE_DURATION_SEC.toFloat()..PlaybackSettings.MAX_CROSSFADE_DURATION_SEC.toFloat(),
-            step = 1f, format = { if (it.roundToInt() == 0) "关闭" else "${it.roundToInt()} 秒" },
+            step = 1f,
+            format = {
+                val sec = it.roundToInt()
+                if (sec == 0) crossfadeOffLabel else context.getString(R.string.settings_audio_crossfade_seconds, sec)
+            },
             onCommit = { onCrossfade(it.roundToInt()) }, tag = "settings_crossfade",
             modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
         )
@@ -462,6 +522,7 @@ internal fun AudiophileTermPopoverButton(
         )
     }
     val infoIcon = WeiloMochiIcons.infoCircle(selected = expanded)
+    val infoContentDescription = stringResource(R.string.settings_audiophile_term_info_cd, title)
 
     MochiPopoverButton(
         expanded = expanded,
@@ -475,7 +536,7 @@ internal fun AudiophileTermPopoverButton(
         modifier = modifier
             .size(28.dp)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
-            .semantics { contentDescription = "$title 说明" },
+            .semantics { contentDescription = infoContentDescription },
         popover = {
             DisposableEffect(backdropTracker) {
                 if (backdropTracker != null) {

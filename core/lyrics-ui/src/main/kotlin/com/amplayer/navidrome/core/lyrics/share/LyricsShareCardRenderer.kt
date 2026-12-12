@@ -12,10 +12,12 @@ import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
 import android.text.TextPaint
+import androidx.annotation.StringRes
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import com.amplayer.navidrome.core.lyrics.ui.R
 import com.amplayer.navidrome.core.model.AppBrand
 import com.amplayer.navidrome.core.model.LyricLine
 import kotlinx.collections.immutable.ImmutableList
@@ -24,10 +26,13 @@ import kotlinx.collections.immutable.ImmutableList
  * Visual color theme for exported Apple Music lyric share poster cards.
  */
 @Immutable
-enum class LyricsShareCardTheme(val label: String) {
-    FLUID_DARK("流体深色"),
-    FLUID_LIGHT("流体浅色"),
-    OBSIDIAN("极简暗夜"),
+enum class LyricsShareCardTheme(
+    val label: String,
+    @param:StringRes val labelRes: Int,
+) {
+    FLUID_DARK("Fluid Dark", R.string.lyrics_share_theme_fluid_dark),
+    FLUID_LIGHT("Fluid Light", R.string.lyrics_share_theme_fluid_light),
+    OBSIDIAN("Obsidian", R.string.lyrics_share_theme_obsidian),
 }
 
 /**

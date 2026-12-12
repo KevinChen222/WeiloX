@@ -30,13 +30,13 @@
       "type": "string",
       "minLength": 1,
       "pattern": "\\S",
-      "description": "Required non-blank display name of the plugin. When `id` is omitted, deterministically derives `pluginId` (`mf_<slug|sha256_12>` for primary or `lx_<slug|sha256_12>` for lx_enhancer)."
+      "description": "Required non-blank display name of the plugin, or an i18n key / `@i18n:<key>` resolved dynamically against `locales/<lang>.json` (re-resolved live when the user switches the WeiloX app language without reinstalling). When `id` is omitted, the raw untranslated `name` deterministically derives `pluginId` (`mf_<slug|sha256_12>` for primary or `lx_<slug|sha256_12>` for lx_enhancer); setting an explicit `id` is recommended when localizing `name`."
     },
     "version": {
       "type": "string",
       "minLength": 1,
       "description": "Plugin version string (SemVer recommended, e.g. \"1.0.0\"). Displayed in import preview, plugin details, and update checks.",
-      "examples": ["1.1.0", "2.0.36"]
+      "examples": ["1.2.0", "2.0.38"]
     },
     "author": {
       "type": "string",
@@ -44,7 +44,7 @@
     },
     "description": {
       "type": "string",
-      "description": "Short plugin description or i18n key resolved automatically against `locales/<lang>.json`."
+      "description": "Short plugin description or i18n key / `@i18n:<key>` resolved automatically against `locales/<lang>.json` and refreshed live on app language switch."
     },
     "kind": {
       "type": "string",

@@ -72,6 +72,7 @@ internal fun PluginUrlImportDialog(
     onFetchPreview: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var urlInput by rememberSaveable(visible) { mutableStateOf("") }
     var localError by remember(visible) { mutableStateOf<String?>(null) }
     val colors = AmTheme.colors
@@ -81,7 +82,7 @@ internal fun PluginUrlImportDialog(
         if (!trimmed.startsWith("https://", ignoreCase = true) &&
             !trimmed.startsWith("http://", ignoreCase = true)
         ) {
-            localError = "请输入有效的 http(s):// 插件链接"
+            localError = context.getString(R.string.plugin_import_invalid_http_url)
         } else {
             localError = null
             onFetchPreview(trimmed)
@@ -170,6 +171,7 @@ internal fun PluginImportConfirmDialog(
     isUpdate: Boolean = false,
     currentHostVersion: String = BuildConfig.VERSION_NAME,
 ) {
+    val context = androidx.compose.ui.platform.LocalContext.current
     var lastPreview by remember { mutableStateOf<PluginPreviewInfo?>(null) }
     var lastDiff by remember { mutableStateOf<PluginPermissionDiff?>(null) }
     var lastIsUpdate by remember { mutableStateOf(false) }
@@ -185,21 +187,25 @@ internal fun PluginImportConfirmDialog(
     val unknownText = stringResource(R.string.plugin_import_unknown)
     val noneDeclaredText = stringResource(R.string.plugin_import_meta_none)
 
-    val capabilitiesSummary = remember(shown, noneDeclaredText) {
+    val capabilitiesSummary = remember(shown, noneDeclaredText, context) {
         formatPluginCapabilitiesSummary(
             capabilities = shown.capabilities,
             kind = shown.kind,
             librarySectionsCount = shown.librarySections.size,
             customSearchTabsCount = shown.customSearchTabs.size,
             noneLabel = noneDeclaredText,
+            context = context,
         )
     }
 
-    val authModesSummary = remember(shown) {
+    val qrAuthLabel = stringResource(R.string.plugin_auth_method_qr)
+    val webAuthLabel = stringResource(R.string.plugin_auth_method_web)
+    val varsAuthLabel = stringResource(R.string.plugin_auth_method_variables)
+    val authModesSummary = remember(shown, qrAuthLabel, webAuthLabel, varsAuthLabel, noneDeclaredText) {
         buildList {
-            if (shown.authSpec.hasQrAuth) add("扫码登录")
-            if (shown.authSpec.hasWebAuth) add("网页登录")
-            if (shown.authSpec.hasUserVariables) add("参数 / 凭据")
+            if (shown.authSpec.hasQrAuth) add(qrAuthLabel)
+            if (shown.authSpec.hasWebAuth) add(webAuthLabel)
+            if (shown.authSpec.hasUserVariables) add(varsAuthLabel)
         }.joinToString(" · ").ifBlank { noneDeclaredText }
     }
 
@@ -209,12 +215,12 @@ internal fun PluginImportConfirmDialog(
             .ifBlank { noneDeclaredText }
     }
 
-    val networkPolicySummary = remember(shown.networkPolicy) {
-        formatPluginNetworkPolicySummary(shown.networkPolicy)
+    val networkPolicySummary = remember(shown.networkPolicy, context) {
+        formatPluginNetworkPolicySummary(shown.networkPolicy, context)
     }
 
-    val requestPolicySummary = remember(shown.requestPolicy) {
-        formatPluginRequestPolicySummary(shown.requestPolicy)
+    val requestPolicySummary = remember(shown.requestPolicy, context) {
+        formatPluginRequestPolicySummary(shown.requestPolicy, context)
     }
 
     val packageFormatSummary = formatPluginPackageFormatSummary(
@@ -455,17 +461,32 @@ private fun extractNormalizedHost(raw: String): String {
  * Concise summary of a plugin's enforced [PluginNetworkPolicy] (allowlist hosts + private-network
  * SSRF policy) for import previews and detail screens.
  */
-internal fun formatPluginNetworkPolicySummary(policy: PluginNetworkPolicy): String {
+internal fun formatPluginNetworkPolicySummary(
+    policy: PluginNetworkPolicy,
+    context: android.content.Context? = null,
+): String {
     val normalized = policy.normalized()
-    val privateLabel = if (normalized.allowPrivateNetwork) "允许私网" else "禁止私网"
+    val privateLabel = if (normalized.allowPrivateNetwork) {
+        context?.getString(R.string.plugin_network_private_allowed) ?: "Private Network Allowed"
+    } else {
+        context?.getString(R.string.plugin_network_private_blocked) ?: "Private Network Blocked"
+    }
     return if (normalized.isRestricted) {
         val previewHosts = normalized.allowedHosts.take(4).joinToString(", ")
-        val suffix = if (normalized.allowedHosts.size > 4) " 等 ${normalized.allowedHosts.size} 项" else ""
-        "白名单域名：$previewHosts$suffix · $privateLabel"
+        val suffix = if (normalized.allowedHosts.size > 4) {
+            context?.getString(R.string.plugin_network_hosts_more, normalized.allowedHosts.size)
+                ?: " and ${normalized.allowedHosts.size} total"
+        } else {
+            ""
+        }
+        context?.getString(R.string.plugin_network_allowlist_summary, previewHosts, suffix, privateLabel)
+            ?: "Allowed Hosts: $previewHosts$suffix · $privateLabel"
     } else if (normalized.allowPrivateNetwork) {
-        "公网及私网（已放宽私网限制）"
+        context?.getString(R.string.plugin_network_public_and_private)
+            ?: "Public & Private Networks (relaxed)"
     } else {
-        "兼容公网 · $privateLabel"
+        context?.getString(R.string.plugin_network_public_compat, privateLabel)
+            ?: "Public Network · $privateLabel"
     }
 }
 
@@ -473,21 +494,30 @@ internal fun formatPluginNetworkPolicySummary(policy: PluginNetworkPolicy): Stri
  * Concise single-line summary for custom [PluginRequestPolicy] declarations (returns `null` when
  * the plugin relies on host defaults).
  */
-internal fun formatPluginRequestPolicySummary(policy: PluginRequestPolicy): String? {
+internal fun formatPluginRequestPolicySummary(
+    policy: PluginRequestPolicy,
+    context: android.content.Context? = null,
+): String? {
     if (!policy.isCustom) return null
     val parts = buildList {
-        add("并发 ≤ ${policy.effectiveMaxConcurrentRequests}")
+        add(
+            context?.getString(R.string.plugin_policy_concurrency, policy.effectiveMaxConcurrentRequests)
+                ?: "Concurrency ≤ ${policy.effectiveMaxConcurrentRequests}",
+        )
         if (policy.effectiveMinRequestIntervalMs > 0L) {
-            add("间隔 ${policy.effectiveMinRequestIntervalMs}ms")
+            add(
+                context?.getString(R.string.plugin_policy_interval, policy.effectiveMinRequestIntervalMs)
+                    ?: "Interval ${policy.effectiveMinRequestIntervalMs}ms",
+            )
         }
         if (!policy.respectRetryAfter) {
-            add("忽略 429 退避")
+            add(context?.getString(R.string.plugin_policy_ignore_429) ?: "Ignore 429 Backoff")
         }
         if (policy.allowPreload == false) {
-            add("禁用预加载")
+            add(context?.getString(R.string.plugin_policy_disable_preload) ?: "Preload Disabled")
         }
         if (policy.allowDownload == false) {
-            add("禁用离线下载")
+            add(context?.getString(R.string.plugin_policy_disable_download) ?: "Downloads Disabled")
         }
     }
     return parts.joinToString(" · ")
@@ -502,29 +532,63 @@ internal fun formatPluginCapabilitiesSummary(
     kind: PluginKind,
     librarySectionsCount: Int = 0,
     customSearchTabsCount: Int = 0,
-    noneLabel: String = "未声明",
-): String = buildList {
-    if (capabilities.supportsSearch) add("搜索")
-    if (capabilities.supportsSearchSuggestions) add("搜索联想")
-    if (capabilities.supportsHomeFeed || capabilities.supportsRecommendSheets) add("首页推荐")
-    if (capabilities.supportsCustomHomeSections) add("自定义主页")
-    if (capabilities.supportsTopLists) add("榜单")
-    if (capabilities.supportsPodcasts) add("播客")
-    if (capabilities.supportsUserSubscribedPodcasts) add("订阅播客")
-    if (capabilities.supportsRecommendPodcasts) add("推荐播客")
-    if (librarySectionsCount > 0) {
-        add("自定义资料库 ($librarySectionsCount)")
-    } else if (capabilities.supportsCustomLibrarySections) {
-        add("自定义资料库")
-    }
-    if (customSearchTabsCount > 0) {
-        add("自定义搜索 ($customSearchTabsCount)")
-    }
-    if (capabilities.supportsLyrics) add("歌词")
-    if (capabilities.supportsDownload) add("下载")
-    if (capabilities.supportsImportLink) add("链接导入")
-    if (kind == PluginKind.LX_ENHANCER) add("高音质流解析")
-}.joinToString(" · ").ifBlank { noneLabel }
+    noneLabel: String? = null,
+    context: android.content.Context? = null,
+): String {
+    val resolvedNoneLabel = noneLabel ?: context?.getString(R.string.plugin_cap_none) ?: "Not Declared"
+    return buildList {
+        if (capabilities.supportsSearch) {
+            add(context?.getString(R.string.plugin_cap_search) ?: "Search")
+        }
+        if (capabilities.supportsSearchSuggestions) {
+            add(context?.getString(R.string.plugin_cap_search_suggestions) ?: "Search Suggestions")
+        }
+        if (capabilities.supportsHomeFeed || capabilities.supportsRecommendSheets) {
+            add(context?.getString(R.string.plugin_cap_home_feed) ?: "Home Recommendations")
+        }
+        if (capabilities.supportsCustomHomeSections) {
+            add(context?.getString(R.string.plugin_cap_custom_home) ?: "Custom Home")
+        }
+        if (capabilities.supportsTopLists) {
+            add(context?.getString(R.string.plugin_cap_top_lists) ?: "Charts")
+        }
+        if (capabilities.supportsPodcasts) {
+            add(context?.getString(R.string.plugin_cap_podcasts) ?: "Podcasts")
+        }
+        if (capabilities.supportsUserSubscribedPodcasts) {
+            add(context?.getString(R.string.plugin_cap_subscribed_podcasts) ?: "Subscribed Podcasts")
+        }
+        if (capabilities.supportsRecommendPodcasts) {
+            add(context?.getString(R.string.plugin_cap_recommend_podcasts) ?: "Recommended Podcasts")
+        }
+        if (librarySectionsCount > 0) {
+            add(
+                context?.getString(R.string.plugin_cap_custom_library_count, librarySectionsCount)
+                    ?: "Custom Library ($librarySectionsCount)",
+            )
+        } else if (capabilities.supportsCustomLibrarySections) {
+            add(context?.getString(R.string.plugin_cap_custom_library) ?: "Custom Library")
+        }
+        if (customSearchTabsCount > 0) {
+            add(
+                context?.getString(R.string.plugin_cap_custom_search_count, customSearchTabsCount)
+                    ?: "Custom Search ($customSearchTabsCount)",
+            )
+        }
+        if (capabilities.supportsLyrics) {
+            add(context?.getString(R.string.plugin_cap_lyrics) ?: "Lyrics")
+        }
+        if (capabilities.supportsDownload) {
+            add(context?.getString(R.string.plugin_cap_download) ?: "Downloads")
+        }
+        if (capabilities.supportsImportLink) {
+            add(context?.getString(R.string.plugin_cap_import_link) ?: "Link Import")
+        }
+        if (kind == PluginKind.LX_ENHANCER) {
+            add(context?.getString(R.string.plugin_cap_lx_enhancer) ?: "Hi-Res Stream Resolver")
+        }
+    }.joinToString(" · ").ifBlank { resolvedNoneLabel }
+}
 
 /**
  * Formats a concise localized summary distinguishing modular `.zip` packages from single `.js` scripts.
@@ -532,8 +596,8 @@ internal fun formatPluginCapabilitiesSummary(
 internal fun formatPluginPackageFormatSummary(
     packageFormat: PluginPackageFormat,
     packageFileCount: Int,
-    zipPackageLabel: String = "模块化插件包 · ${packageFileCount.coerceAtLeast(1)} 个文件",
-    singleJsLabel: String = "单文件脚本",
+    zipPackageLabel: String = "Modular Package · ${packageFileCount.coerceAtLeast(1)} file(s)",
+    singleJsLabel: String = "Single-File Script",
 ): String = when (packageFormat) {
     PluginPackageFormat.ZIP_PACKAGE -> zipPackageLabel
     PluginPackageFormat.SINGLE_JS -> singleJsLabel

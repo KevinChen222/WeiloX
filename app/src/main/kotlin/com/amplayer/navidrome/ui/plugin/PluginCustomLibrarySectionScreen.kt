@@ -750,7 +750,7 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                             )
                             if (artist.albumCount > 0) {
                                 Text(
-                                    text = "${artist.albumCount} 张专辑",
+                                    text = stringResource(R.string.plugin_artist_albums_count, artist.albumCount),
                                     style = AmTheme.typography.caption1.tabularNumbers,
                                     color = colors.labelSecondary,
                                     maxLines = 1,

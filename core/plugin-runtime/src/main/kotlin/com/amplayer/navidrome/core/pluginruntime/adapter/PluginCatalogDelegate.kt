@@ -283,9 +283,10 @@ internal class PluginCatalogDelegate(
         )
         val groupsArr = raw as? JsonArray ?: return persistentListOf()
         val groups = ArrayList<PluginTopListGroup>()
+        val isZh = invoker.currentLanguage().startsWith("zh", ignoreCase = true)
         for (entry in groupsArr) {
             val gObj = entry as? JsonObject ?: continue
-            val title = gObj.str("title")?.takeIf { it.isNotBlank() } ?: "排行榜"
+            val title = gObj.str("title")?.takeIf { it.isNotBlank() } ?: if (isZh) "排行榜" else "Charts"
             val itemsArr = (gObj["data"] as? JsonArray) ?: continue
             val playlists = itemsArr.mapNotNull { elem ->
                 (elem as? JsonObject)?.let { mapper.mapPlaylist(serverId, it, isTopList = true) }
@@ -531,6 +532,7 @@ internal class PluginCatalogDelegate(
         codeBundle: PluginCodeBundle? = null,
     ): PluginCatalogPage<Playlist> {
         val safePage = page.coerceAtLeast(1)
+        val isZh = invoker.currentLanguage().startsWith("zh", ignoreCase = true)
         val tagArg: JsonElement = if (tag != null) {
             buildJsonObject {
                 put("id", JsonPrimitive(tag.id))
@@ -539,7 +541,7 @@ internal class PluginCatalogDelegate(
         } else {
             buildJsonObject {
                 put("id", JsonPrimitive(""))
-                put("title", JsonPrimitive("默认"))
+                put("title", JsonPrimitive(if (isZh) "默认" else "Default"))
             }
         }
         val raw = invoker.callMethod(
@@ -574,6 +576,8 @@ internal class PluginCatalogDelegate(
         urlLike: String,
         codeBundle: PluginCodeBundle? = null,
     ): PlaylistWithSongs {
+        val isZh = invoker.currentLanguage().startsWith("zh", ignoreCase = true)
+        val fallbackPlaylistName = if (isZh) "导入歌单" else "Imported Playlist"
         val raw = invoker.callMethod(
             pluginId = pluginId,
             scriptCode = scriptCode,
@@ -592,7 +596,7 @@ internal class PluginCatalogDelegate(
                 playlist = Playlist(
                     id = "import_${PluginPayloadCodec.sha256Hex(urlLike).take(12)}",
                     serverId = serverId,
-                    name = "导入歌单",
+                    name = fallbackPlaylistName,
                     songCount = songs.size,
                     coverArtId = songs.firstOrNull()?.coverArtId,
                     isReadOnly = true,
@@ -608,7 +612,7 @@ internal class PluginCatalogDelegate(
                     ?: Playlist(
                         id = raw.str("id") ?: "import_${PluginPayloadCodec.sha256Hex(urlLike).take(12)}",
                         serverId = serverId,
-                        name = raw.str("title") ?: raw.str("name") ?: "导入歌单",
+                        name = raw.str("title") ?: raw.str("name") ?: fallbackPlaylistName,
                         songCount = songs.size,
                         coverArtId = PluginPayloadCodec.normalizeHttpUrl(raw.str("coverImg") ?: raw.str("artwork"))
                             ?: songs.firstOrNull()?.coverArtId,

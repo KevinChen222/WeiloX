@@ -1,0 +1,124 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CacheRefreshPreset -->
+    <string name="model_cache_preset_fast">较快</string>
+    <string name="model_cache_preset_fast_desc">缩短刷新周期，服务端改动更快同步</string>
+    <string name="model_cache_preset_standard">标准</string>
+    <string name="model_cache_preset_standard_desc">平衡响应速度、流量消耗与内容新鲜度</string>
+    <string name="model_cache_preset_data_saver">省流</string>
+    <string name="model_cache_preset_data_saver_desc">延长刷新周期，最大程度减少重复请求</string>
+
+    <!-- OtherCacheCategory -->
+    <string name="model_other_cache_artwork">封面与艺人图</string>
+    <string name="model_other_cache_metadata">目录、歌手与专辑列表</string>
+    <string name="model_other_cache_lyrics">远程歌词</string>
+    <string name="model_other_cache_probe">音轨规格探测</string>
+
+    <!-- CacheResourceKind -->
+    <string name="model_cache_kind_home_dynamic_feed">首页动态榜单</string>
+    <string name="model_cache_kind_home_dynamic_feed_trigger">重新进入主页对应分区</string>
+    <string name="model_cache_kind_favorites_and_playlists">收藏与在线歌单</string>
+    <string name="model_cache_kind_favorites_and_playlists_trigger">重新点开收藏或歌单页</string>
+    <string name="model_cache_kind_catalog_paged_list">专辑分页目录</string>
+    <string name="model_cache_kind_catalog_paged_list_trigger">重新进入该排序或筛选列表</string>
+    <string name="model_cache_kind_artist_albums">歌手页与专辑列表</string>
+    <string name="model_cache_kind_artist_albums_trigger">重新点开歌手页</string>
+    <string name="model_cache_kind_album_tracks">专辑内曲目列表</string>
+    <string name="model_cache_kind_album_tracks_trigger">重新点开专辑页或整专播放</string>
+    <string name="model_cache_kind_static_details">详情、曲风与音乐目录</string>
+    <string name="model_cache_kind_static_details_trigger">重新点开详情或目录列表</string>
+    <string name="model_cache_kind_remote_artwork">专辑封面与艺人图</string>
+    <string name="model_cache_kind_remote_artwork_trigger">封面再次展示时条件校验</string>
+    <string name="model_cache_kind_remote_lyrics">远程与外源歌词</string>
+    <string name="model_cache_kind_remote_lyrics_trigger">重新打开歌词面板</string>
+    <string name="model_cache_kind_remote_lyrics_missing">无歌词记录</string>
+    <string name="model_cache_kind_remote_lyrics_missing_trigger">重新打开歌词面板</string>
+    <string name="model_cache_kind_remote_track_probe">音轨规格探测</string>
+    <string name="model_cache_kind_remote_track_probe_trigger">打开音质详情或专辑代表曲探测</string>
+    <string name="model_cache_kind_remote_track_probe_unsupported">不支持探测记录</string>
+    <string name="model_cache_kind_remote_track_probe_unsupported_trigger">重新打开音质详情</string>
+    <string name="model_cache_kind_search_snapshot">搜索结果快照</string>
+    <string name="model_cache_kind_search_snapshot_trigger">再次搜索同一关键词</string>
+    <string name="model_cache_kind_server_capabilities">服务器扩展能力</string>
+    <string name="model_cache_kind_server_capabilities_trigger">打开连接详情或调用扩展接口</string>
+
+    <!-- Cache TTL duration units -->
+    <string name="model_cache_ttl_immediate">立即</string>
+    <string name="model_cache_ttl_days">%1$d 天</string>
+    <string name="model_cache_ttl_hours">%1$d 小时</string>
+    <string name="model_cache_ttl_minutes">%1$d 分钟</string>
+    <string name="model_cache_ttl_seconds">%1$d 秒</string>
+
+    <!-- LibraryAlbumSortOrder -->
+    <string name="model_library_album_sort_recently_added">最近添加</string>
+    <string name="model_library_album_sort_release_year">发行时间</string>
+    <string name="model_library_album_sort_release_year_desc">发行时间 ↓</string>
+    <string name="model_library_album_sort_release_year_asc">发行时间 ↑</string>
+    <string name="model_library_album_sort_alpha">名称 A-Z</string>
+    <string name="model_library_album_sort_frequent">常听</string>
+    <string name="model_library_album_sort_recent">最近播放</string>
+    <string name="model_library_album_sort_starred">收藏</string>
+    <string name="model_library_album_sort_random">随机</string>
+
+    <!-- ArtistAlbumSortOrder -->
+    <string name="model_artist_album_sort_release_year_desc">发行时间（从新到旧）</string>
+    <string name="model_artist_album_sort_release_year_desc_compact">发行时间 ↓</string>
+    <string name="model_artist_album_sort_release_year_asc">发行时间（从旧到新）</string>
+    <string name="model_artist_album_sort_release_year_asc_compact">发行时间 ↑</string>
+    <string name="model_artist_album_sort_title_asc">名称（A–Z）</string>
+    <string name="model_artist_album_sort_title_asc_compact">名称 A-Z</string>
+    <string name="model_artist_album_sort_recently_added">最近添加</string>
+    <string name="model_artist_album_sort_song_count_desc">曲目数量</string>
+
+    <!-- LocalDirectorySortOrder -->
+    <string name="model_local_dir_sort_track_number">轨号</string>
+    <string name="model_local_dir_sort_file_name">文件名</string>
+    <string name="model_local_dir_sort_title">曲目名</string>
+
+    <!-- LibrarySongSortOrder -->
+    <string name="model_library_song_sort_title_asc">按名称</string>
+    <string name="model_library_song_sort_artist_asc">按艺人</string>
+    <string name="model_library_song_sort_recently_added">最近添加</string>
+    <string name="model_library_song_sort_release_year_desc">发行时间</string>
+    <string name="model_library_song_sort_duration_desc">时长</string>
+
+    <!-- HiFiAudioModels -->
+    <string name="model_audio_backend_auto">智能优选</string>
+    <string name="model_audio_backend_aaudio_low_latency">AAudio 低延迟</string>
+    <string name="model_audio_backend_android14_bit_perfect">Android 14+ 直通优先</string>
+    <string name="model_audio_backend_audiotrack_standard">标准 AudioTrack</string>
+
+    <string name="model_audio_buffer_standard">标准低耗</string>
+    <string name="model_audio_buffer_hires_resilient">高码率抗抖动</string>
+
+    <string name="model_audio_device_speaker">扬声器</string>
+    <string name="model_audio_device_wired">有线耳机/线路</string>
+    <string name="model_audio_device_usb_dac">USB DAC</string>
+    <string name="model_audio_device_bluetooth">蓝牙音频</string>
+    <string name="model_audio_device_other">其他外设</string>
+
+    <string name="model_dsd_output_pcm">PCM</string>
+    <string name="model_dsd_output_dop">DoP</string>
+
+    <!-- ServerConfig -->
+    <string name="model_endpoint_scope_any">任意网络</string>
+    <string name="model_endpoint_scope_wifi_or_lan">Wi-Fi / 局域网</string>
+    <string name="model_endpoint_scope_cellular">移动网络</string>
+    <string name="model_endpoint_scope_vpn">VPN / 组网</string>
+
+    <string name="model_endpoint_route_auto">自动优选</string>
+    <string name="model_endpoint_route_prefer_pinned">优先指定</string>
+    <string name="model_endpoint_route_lock_pinned">仅用指定</string>
+
+    <!-- AudioQualityTier -->
+    <string name="model_quality_tier_low">流畅</string>
+    <string name="model_quality_tier_low_subtitle">流畅 · 省流</string>
+    <string name="model_quality_tier_standard">标准</string>
+    <string name="model_quality_tier_standard_subtitle">标准 · 128k</string>
+    <string name="model_quality_tier_high">极高</string>
+    <string name="model_quality_tier_high_subtitle">极高 · 320k</string>
+    <string name="model_quality_tier_lossless">无损</string>
+    <string name="model_quality_tier_lossless_subtitle">无损 · FLAC</string>
+    <string name="model_quality_tier_hires">Hi-Res</string>
+    <string name="model_quality_tier_hires_subtitle">高解析度无损 · Hi-Res</string>
+</resources>

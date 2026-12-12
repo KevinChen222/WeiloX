@@ -55,9 +55,12 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -72,6 +75,7 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
@@ -234,8 +238,10 @@ internal fun NowPlayingQueueView(
         }
     }
 
-    val displayEntries = remember(effectiveUpcoming, minMoveIndex, draggedItemId, settlingItemId) {
+    val context = LocalContext.current
+    val displayEntries = remember(effectiveUpcoming, minMoveIndex, draggedItemId, settlingItemId, context) {
         buildUnifiedQueueEntries(
+            context = context,
             upcoming = effectiveUpcoming,
             minMoveIndex = minMoveIndex,
             draggedItemId = draggedItemId ?: settlingItemId,
@@ -334,7 +340,9 @@ internal fun NowPlayingQueueView(
             QueueModeGlassPill(
                 icon = AmIcons.Shuffle,
                 iconSize = QueueModePillMetrics.ICON_SIZE_DP.dp,
-                contentDescription = if (playbackState.isShuffleEnabled) "关闭随机播放" else "开启随机播放",
+                contentDescription = stringResource(
+                    if (playbackState.isShuffleEnabled) R.string.player_queue_shuffle_off else R.string.player_queue_shuffle_on,
+                ),
                 active = playbackState.isShuffleEnabled,
                 testTag = "now_playing_shuffle",
                 onClick = {
@@ -351,11 +359,13 @@ internal fun NowPlayingQueueView(
                     AmIcons.Repeat
                 },
                 iconSize = QueueModePillMetrics.ICON_SIZE_DP.dp,
-                contentDescription = when (playbackState.repeatMode) {
-                    RepeatMode.OFF -> "循环播放：关"
-                    RepeatMode.ALL -> "列表循环"
-                    RepeatMode.ONE -> "单曲循环"
-                },
+                contentDescription = stringResource(
+                    when (playbackState.repeatMode) {
+                        RepeatMode.OFF -> R.string.player_queue_repeat_off
+                        RepeatMode.ALL -> R.string.player_queue_repeat_all
+                        RepeatMode.ONE -> R.string.player_queue_repeat_one
+                    },
+                ),
                 active = playbackState.repeatMode != RepeatMode.OFF,
                 testTag = "now_playing_repeat",
                 morphIcon = true,
@@ -369,7 +379,9 @@ internal fun NowPlayingQueueView(
             QueueModeGlassPill(
                 icon = AmIcons.Infinity,
                 iconSize = QueueModePillMetrics.INFINITY_ICON_SIZE_DP.dp,
-                contentDescription = if (playbackState.isAutoplayEnabled) "关闭自动播放" else "开启自动播放",
+                contentDescription = stringResource(
+                    if (playbackState.isAutoplayEnabled) R.string.player_queue_autoplay_off else R.string.player_queue_autoplay_on,
+                ),
                 active = playbackState.isAutoplayEnabled,
                 testTag = "now_playing_autoplay",
                 onClick = {
@@ -382,7 +394,7 @@ internal fun NowPlayingQueueView(
         }
 
         // Header row: left column gets weight(1f) + single-line ellipsis so long album/playlist
-        // titles never squish the right-hand "播放历史 (N)" pill into a vertical column.
+        // titles never squish the right-hand History pill into a vertical column.
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -390,7 +402,11 @@ internal fun NowPlayingQueueView(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (upcomingCount > 0) "继续播放 · $upcomingCount" else "继续播放",
+                    text = if (upcomingCount > 0) {
+                        stringResource(R.string.player_queue_continue_playing_count, upcomingCount)
+                    } else {
+                        stringResource(R.string.player_queue_continue_playing)
+                    },
                     style = AmTheme.typography.headline.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
                     maxLines = 1,
@@ -398,7 +414,7 @@ internal fun NowPlayingQueueView(
                 )
                 snapshot.sourceContext?.let { ctx ->
                     Text(
-                        text = "来自 ${ctx.title}",
+                        text = stringResource(R.string.player_queue_from_source, ctx.title),
                         style = AmTheme.typography.caption1,
                         color = Color.White.copy(alpha = 0.65f),
                         maxLines = 1,
@@ -407,7 +423,11 @@ internal fun NowPlayingQueueView(
                 }
             }
             if (recentHistory.isNotEmpty()) {
-                val historyLabel = if (showHistorySection) "隐藏历史" else "播放历史 (${recentHistory.size})"
+                val historyLabel = if (showHistorySection) {
+                    stringResource(R.string.player_queue_hide_history)
+                } else {
+                    stringResource(R.string.player_queue_history_count_pill, recentHistory.size)
+                }
                 val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
                 LiquidGlassButton(
                     onClick = {
@@ -453,7 +473,7 @@ internal fun NowPlayingQueueView(
             if (showHistorySection && recentHistory.isNotEmpty()) {
                 item(key = "history_hdr", contentType = "queue_header") {
                     QueueSectionLabel(
-                        title = "播放历史 · ${recentHistory.size}",
+                        title = stringResource(R.string.player_queue_history_header, recentHistory.size),
                         modifier = Modifier.animateItem(placementSpec = itemPlacementSpec),
                     )
                 }
@@ -664,11 +684,13 @@ internal fun NowPlayingQueueView(
             if (!hasUpcoming) {
                 item(key = "queue_empty", contentType = "queue_empty") {
                     Text(
-                        text = if (playbackState.isAutoplayEnabled) {
-                            "当前队列播放完毕后将自动续播相似曲目"
-                        } else {
-                            "待播清单为空，可点击上方 ∞ 开启相似歌曲自动续播"
-                        },
+                        text = stringResource(
+                            if (playbackState.isAutoplayEnabled) {
+                                R.string.player_queue_empty_autoplay_on
+                            } else {
+                                R.string.player_queue_empty_autoplay_off
+                            },
+                        ),
                         style = AmTheme.typography.subhead,
                         color = Color.White.copy(alpha = 0.64f),
                         modifier = Modifier.padding(vertical = 20.dp),
@@ -680,6 +702,7 @@ internal fun NowPlayingQueueView(
 }
 
 private fun buildUnifiedQueueEntries(
+    context: Context,
     upcoming: List<PlaybackQueueItem>,
     minMoveIndex: Int,
     draggedItemId: String?,
@@ -700,7 +723,12 @@ private fun buildUnifiedQueueEntries(
 
     val entries = ArrayList<QueueDisplayEntry>(upcoming.size + 3)
     if (priority.isNotEmpty()) {
-        entries.add(QueueDisplayEntry.Header(key = "priority_hdr", title = "插播队列 · ${priority.size}"))
+        entries.add(
+            QueueDisplayEntry.Header(
+                key = "priority_hdr",
+                title = context.getString(R.string.player_queue_section_priority, priority.size),
+            ),
+        )
         priority.forEachIndexed { idx, (absIdx, item) ->
             val nextId = priority.getOrNull(idx + 1)?.second?.queueItemId
             entries.add(
@@ -717,7 +745,12 @@ private fun buildUnifiedQueueEntries(
         }
     }
     if (continuation.isNotEmpty()) {
-        entries.add(QueueDisplayEntry.Header(key = "cont_hdr", title = "队列延续 · ${continuation.size}"))
+        entries.add(
+            QueueDisplayEntry.Header(
+                key = "cont_hdr",
+                title = context.getString(R.string.player_queue_section_continuation, continuation.size),
+            ),
+        )
         continuation.forEachIndexed { idx, (absIdx, item) ->
             val nextId = continuation.getOrNull(idx + 1)?.second?.queueItemId
             entries.add(
@@ -734,7 +767,12 @@ private fun buildUnifiedQueueEntries(
         }
     }
     if (autoplay.isNotEmpty()) {
-        entries.add(QueueDisplayEntry.Header(key = "auto_hdr", title = "∞ 相似歌曲自动播放 · ${autoplay.size}"))
+        entries.add(
+            QueueDisplayEntry.Header(
+                key = "auto_hdr",
+                title = context.getString(R.string.player_queue_section_autoplay, autoplay.size),
+            ),
+        )
         autoplay.forEachIndexed { idx, (absIdx, item) ->
             val nextId = autoplay.getOrNull(idx + 1)?.second?.queueItemId
             entries.add(
@@ -912,6 +950,9 @@ private fun QueueTrackRow(
                 modifier = Modifier.matchParentSize(),
             )
 
+            val removeFromQueueLabel = stringResource(R.string.player_queue_remove)
+            val dragToReorderDesc = stringResource(R.string.player_queue_drag_to_reorder)
+            val moveUpLabel = stringResource(R.string.player_queue_move_up)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -929,7 +970,7 @@ private fun QueueTrackRow(
                     .testTag(rowTestTag)
                     .semantics {
                         customActions = listOf(
-                            CustomAccessibilityAction(label = "从待播清单移除") {
+                            CustomAccessibilityAction(label = removeFromQueueLabel) {
                                 onRemove()
                                 true
                             },
@@ -1015,9 +1056,9 @@ private fun QueueTrackRow(
                         .testTag("queue_drag_${item.song.id}")
                         .semantics {
                             role = Role.Button
-                            contentDescription = "拖动调整顺序"
+                            contentDescription = dragToReorderDesc
                             if (absoluteIndex > minMoveIndex) {
-                                onClick(label = "上移一位") {
+                                onClick(label = moveUpLabel) {
                                     latestOnBumpUp()
                                     true
                                 }

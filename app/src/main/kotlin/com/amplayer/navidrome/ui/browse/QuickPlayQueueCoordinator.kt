@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.browse
 
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
@@ -72,6 +73,7 @@ internal class QuickPlayQueueCoordinator(
     private val dailyRecommendationStore: DailyRecommendationStore?,
     private val clockMs: () -> Long,
     private val emitMutationNotice: (PluginMutationNotice) -> Unit,
+    private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
 ) {
     val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
     private val recentPlayedItemsByServer = HashMap<ServerId, ImmutableList<HomeShelfItem>>()
@@ -986,7 +988,9 @@ internal class QuickPlayQueueCoordinator(
                         initialPositionMs = resumeMs,
                     )
                 } else {
-                    emitMutationNotice(PluginMutationNotice("暂时无法加载该播客节目", isError = true))
+                    emitMutationNotice(
+                        PluginMutationNotice(getString(R.string.bm_podcast_load_failed, emptyArray()), isError = true),
+                    )
                 }
             },
         )

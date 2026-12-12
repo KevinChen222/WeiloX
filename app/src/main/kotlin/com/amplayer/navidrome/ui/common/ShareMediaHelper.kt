@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
 
@@ -92,7 +93,7 @@ object ShareMediaHelper {
     fun shareSong(
         context: Context,
         song: Song,
-        chooserTitle: String = "共享歌曲",
+        chooserTitle: String = context.getString(R.string.bm_share_song_chooser),
     ): Boolean {
         val text = formatSongShareText(
             songTitle = song.title,
@@ -110,7 +111,7 @@ object ShareMediaHelper {
     fun shareAlbum(
         context: Context,
         album: Album,
-        chooserTitle: String = "共享专辑",
+        chooserTitle: String = context.getString(R.string.bm_share_album_chooser),
     ): Boolean {
         val text = formatAlbumShareText(
             albumTitle = album.title,

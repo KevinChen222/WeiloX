@@ -454,6 +454,103 @@ internal class PluginRegistryStore(
         }
 
     /**
+     * Re-resolves localized metadata (`name`, `description`, `userVariables`, `librarySections`,
+     * `customSearchTabs`, `webAuth.hint`, `qrAuth.hint`) for every installed plugin from persisted
+     * `packages/<pluginId>/plugin.json` + `locales/<lang>.json` (for `ZIP_PACKAGE`) or stored `.js`
+     * script `i18n` map (for `SINGLE_JS`), without reinstalling or touching credentials/storage.
+     */
+    suspend fun refreshLocalizedMetadata(): Boolean {
+        val snapshot = mutationMutex.withLock { recordsById.values.toList() }
+        if (snapshot.isEmpty()) return false
+
+        val updates = LinkedHashMap<String, InstalledPlugin>()
+        for (plugin in snapshot) {
+            val relocalized = runCatching {
+                when (plugin.packageFormat) {
+                    PluginPackageFormat.ZIP_PACKAGE -> {
+                        val manifestAndLocales = packageStorage.loadManifestAndLocales(plugin.pluginId)
+                        val fastRelocalized = manifestAndLocales?.let { (manifest, locales) ->
+                            musicFreeAdapter.relocalizePackageMetadata(plugin, manifest, locales)
+                        }
+                        fastRelocalized ?: run {
+                            val zipBytes = packageStorage.repackPackageZipBytes(plugin.pluginId)
+                                ?: return@runCatching null
+                            val extracted = PluginZipExtractor.extractFromZipBytes(zipBytes)
+                            val preview = musicFreeAdapter.inspectPackage(
+                                pkg = extracted,
+                                srcUrl = plugin.srcUrl,
+                                enforceMinHostVersion = false,
+                            )
+                            applyLocalizedPreview(plugin, preview)
+                        }
+                    }
+                    PluginPackageFormat.SINGLE_JS -> {
+                        val scriptCode = packageStorage.readSingleJsFromDisk(plugin.pluginId)
+                            ?: return@runCatching null
+                        val preview = musicFreeAdapter.inspectScript(
+                            sourceCode = scriptCode,
+                            srcUrl = plugin.srcUrl,
+                            enforceMinHostVersion = false,
+                        )
+                        applyLocalizedPreview(plugin, preview)
+                    }
+                }
+            }.getOrNull() ?: continue
+
+            if (relocalized != plugin) {
+                updates[plugin.pluginId] = relocalized
+            }
+        }
+
+        if (updates.isEmpty()) return false
+        mutationMutex.withLock {
+            var changed = false
+            for ((pluginId, updated) in updates) {
+                val latest = recordsById[pluginId] ?: continue
+                recordsById[pluginId] = latest.copy(
+                    name = updated.name,
+                    description = updated.description,
+                    authSpec = updated.authSpec,
+                    librarySections = updated.librarySections,
+                    customSearchTabs = updated.customSearchTabs,
+                    lxEnhancerInfo = latest.lxEnhancerInfo?.copy(
+                        name = updated.name,
+                        description = updated.description,
+                    ),
+                )
+                changed = true
+            }
+            if (changed) {
+                persistAndPublishLocked()
+            }
+            return changed
+        }
+    }
+
+    private fun applyLocalizedPreview(
+        current: InstalledPlugin,
+        preview: PluginPreviewInfo,
+    ): InstalledPlugin = current.copy(
+        name = preview.name,
+        description = preview.description,
+        authSpec = current.authSpec.copy(
+            userVariables = preview.authSpec.userVariables,
+            webAuth = preview.authSpec.webAuth ?: current.authSpec.webAuth,
+            qrAuth = if (current.authSpec.qrAuth != null) {
+                preview.authSpec.qrAuth ?: current.authSpec.qrAuth
+            } else {
+                null
+            },
+        ),
+        librarySections = preview.librarySections,
+        customSearchTabs = preview.customSearchTabs,
+        lxEnhancerInfo = current.lxEnhancerInfo?.copy(
+            name = preview.name,
+            description = preview.description,
+        ),
+    )
+
+    /**
      * Silently re-inspects installed `SINGLE_JS` scripts and `ZIP_PACKAGE` archives when migrating
      * `registry.json` to [CURRENT_REGISTRY_VERSION] so already-installed plugins discover newly
      * added capability flags without touching Keystore-encrypted cookies, `userVariables`, or auth state.

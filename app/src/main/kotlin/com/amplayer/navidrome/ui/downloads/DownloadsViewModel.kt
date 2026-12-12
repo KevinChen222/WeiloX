@@ -101,6 +101,7 @@ class DownloadsViewModel internal constructor(
     scopeOverride: CoroutineScope? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val streamClearSettleDelaysMs: List<Long> = DEFAULT_STREAM_CLEAR_SETTLE_DELAYS_MS,
+    private val appContext: Context? = null,
 ) : ViewModel() {
 
     @Suppress("UNUSED_PARAMETER")
@@ -124,6 +125,7 @@ class DownloadsViewModel internal constructor(
         remoteCoverCacheBytesProvider = { AmImageLoaderFactory.getRemoteCoverCacheUsedBytes(context) },
         localPreviewCacheBytesProvider = { AmImageLoaderFactory.getLocalPreviewCacheUsedBytes(context) },
         clearRemoteCoverCacheAction = { AmImageLoaderFactory.clearRemoteCoverCache(context) },
+        appContext = context,
     )
 
     private val scope: CoroutineScope = scopeOverride ?: viewModelScope
@@ -174,7 +176,11 @@ class DownloadsViewModel internal constructor(
                                 DownloadItemUi(
                                     record = record,
                                     title = songEntity?.title?.takeIf { it.isNotBlank() }
-                                        ?: "曲目 ${record.songId}",
+                                        ?: appContext?.getString(
+                                            com.amplayer.navidrome.R.string.downloads_fallback_track_title,
+                                            record.songId,
+                                        )
+                                        ?: "Track ${record.songId}",
                                     artistName = songEntity?.displayArtist?.takeIf { it.isNotBlank() },
                                     albumTitle = songEntity?.albumTitle?.takeIf { it.isNotBlank() },
                                 )

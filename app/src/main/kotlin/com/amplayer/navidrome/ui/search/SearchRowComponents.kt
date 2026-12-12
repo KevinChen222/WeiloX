@@ -72,6 +72,10 @@ import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
+import androidx.annotation.StringRes
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.ui.showAlbumMenu
 import com.amplayer.navidrome.ui.showPodcastMenu
 import com.amplayer.navidrome.ui.showSongMenu
@@ -81,11 +85,14 @@ import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.MochiBlurText
 import ui.feice.mochi.effect.content.MochiBlurTransitions
 
-internal enum class SearchScopeFilter(val label: String) {
-    ALL("全部"),
-    ARTISTS("艺人"),
-    ALBUMS("专辑"),
-    SONGS("歌曲"),
+internal enum class SearchScopeFilter(
+    val label: String,
+    @StringRes val labelRes: Int,
+) {
+    ALL("All", R.string.bm_search_scope_all),
+    ARTISTS("Artists", R.string.bm_search_scope_artists),
+    ALBUMS("Albums", R.string.bm_search_scope_albums),
+    SONGS("Songs", R.string.bm_search_scope_songs),
 }
 
 private val GenreGradientPalettes: List<Pair<Color, Color>> = listOf(
@@ -117,13 +124,13 @@ internal fun LazyListScope.recentSearchesListItems(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "最近搜索",
+                    text = stringResource(R.string.bm_search_recent_title),
                     style = AmTheme.typography.headline,
                     color = colors.labelPrimary,
                 )
                 val clearInteractionSource = remember { MutableInteractionSource() }
                 Text(
-                    text = "清除",
+                    text = stringResource(R.string.bm_clear),
                     style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                     color = colors.brandText,
                     modifier = Modifier
@@ -202,14 +209,16 @@ internal fun LazyListScope.recentSearchesListItems(
         item(key = "recent_searches_empty", contentType = "search_status") {
             val colors = AmTheme.colors
             Text(
-                text = when {
-                    activeServer.isPlugin && pluginSearchState.supportsAnyPodcastSearch ->
-                        "输入关键词搜索单曲、专辑、艺人、歌单或播客"
-                    activeServer.isPlugin ->
-                        "输入关键词搜索单曲、专辑、艺人或歌单"
-                    else ->
-                        "输入艺人、歌曲、专辑或流派名称开始搜索"
-                },
+                text = stringResource(
+                    when {
+                        activeServer.isPlugin && pluginSearchState.supportsAnyPodcastSearch ->
+                            R.string.bm_search_hint_plugin_podcast
+                        activeServer.isPlugin ->
+                            R.string.bm_search_hint_plugin
+                        else ->
+                            R.string.bm_search_hint_catalog
+                    },
+                ),
                 style = AmTheme.typography.subhead,
                 color = colors.labelSecondary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 20.dp),
@@ -387,7 +396,7 @@ internal fun LazyListScope.pluginSearchSongItems(
                         if (isNotEmpty()) append(" · ")
                         append(albumName)
                     }
-                }.ifBlank { "歌曲" }
+                }.ifBlank { stringResource(R.string.bm_search_scope_songs) }
                 Text(
                     text = sub,
                     style = AmTheme.typography.caption1,
@@ -422,6 +431,7 @@ internal fun LazyListScope.pluginSearchPodcastEpisodeItems(
         contentType = { _, _ -> "search_podcast_episode_row" },
     ) { index, episode ->
         val colors = AmTheme.colors
+        val rowContext = LocalContext.current
         val contextMenu = LocalAmContextMenuState.current
         val playlistActions = LocalPlaylistActions.current
         val songActions = LocalSongActions.current
@@ -482,7 +492,10 @@ internal fun LazyListScope.pluginSearchPodcastEpisodeItems(
                     val meta = formatEpisodeMetaLine(
                         episode = episode,
                         includePodcastTitle = true,
-                    ).ifBlank { episode.displayArtist.ifBlank { "播客单集" } }
+                        context = rowContext,
+                    ).ifBlank {
+                        episode.displayArtist.ifBlank { stringResource(R.string.bm_podcast_episode_fallback) }
+                    }
                     Text(
                         text = meta,
                         style = AmTheme.typography.caption1,
@@ -587,7 +600,7 @@ internal fun LazyListScope.pluginSearchAlbumItems(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = "专辑 · ${album.displayArtist}",
+                    text = stringResource(R.string.bm_search_album_subtitle, album.displayArtist),
                     style = AmTheme.typography.caption1,
                     color = colors.labelSecondary,
                     maxLines = 1,
@@ -648,7 +661,11 @@ internal fun LazyListScope.pluginSearchArtistItems(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = if (artist.albumCount > 0) "艺人 · ${artist.albumCount} 张专辑" else "艺人",
+                    text = if (artist.albumCount > 0) {
+                        stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount)
+                    } else {
+                        stringResource(R.string.bm_artist)
+                    },
                     style = AmTheme.typography.caption1,
                     color = colors.labelSecondary,
                 )
@@ -671,6 +688,7 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
         contentType = { _, _ -> "search_playlist_row" },
     ) { index, playlist ->
         val colors = AmTheme.colors
+        val rowContext = LocalContext.current
         val playlistRowInteraction = remember { MutableInteractionSource() }
         Row(
             modifier = Modifier
@@ -700,7 +718,7 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = HomeShelfItem.formatPlaylistShelfSubtitle(playlist),
+                    text = HomeShelfItem.formatPlaylistShelfSubtitle(playlist, context = rowContext),
                     style = AmTheme.typography.caption1,
                     color = colors.labelSecondary,
                     maxLines = 1,
@@ -735,6 +753,7 @@ internal fun LazyListScope.pluginSearchPodcastItems(
         contentType = { _, _ -> "search_podcast_row" },
     ) { index, podcast ->
         val colors = AmTheme.colors
+        val rowContext = LocalContext.current
         val contextMenu = LocalAmContextMenuState.current
         val coverCoordsRef = remember(podcast.id) { arrayOfNulls<LayoutCoordinates>(1) }
         Row(
@@ -756,7 +775,7 @@ internal fun LazyListScope.pluginSearchPodcastItems(
                             accentColor = colors.brandPrimary,
                             previewCard = AmContextMenuAlbumPreview(
                                 title = podcast.title,
-                                subtitle = formatPodcastCompactMeta(podcast),
+                                subtitle = formatPodcastCompactMeta(podcast, context = rowContext),
                                 coverRequest = SubsonicCoverRequest.fromPodcast(podcast, CoverArtTier.THUMBNAIL_240),
                                 sourceArtworkBoundsInRoot = artworkBounds,
                                 sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
@@ -798,7 +817,8 @@ internal fun LazyListScope.pluginSearchPodcastItems(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = formatPodcastSubtitle(podcast).ifBlank { "播客" },
+                    text = formatPodcastSubtitle(podcast, context = rowContext)
+                        .ifBlank { stringResource(R.string.bm_podcast_fallback) },
                     style = AmTheme.typography.caption1,
                     color = colors.labelSecondary,
                     maxLines = 1,

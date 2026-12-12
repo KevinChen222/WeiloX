@@ -31,6 +31,8 @@ internal class PluginMethodInvoker(
     private val languageProvider: () -> String,
     val json: Json,
 ) {
+    fun currentLanguage(): String = languageProvider()
+
     suspend fun callMethod(
         pluginId: String,
         scriptCode: String,

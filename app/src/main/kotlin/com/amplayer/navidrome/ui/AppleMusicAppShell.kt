@@ -216,9 +216,18 @@ fun AppleMusicAppShell(
                 themeMode = themeMode,
                 customFontFamily = customFontFamily,
             ) {
+        val shellContext = LocalContext.current
         val amColors = AmTheme.colors
         val toastController = rememberWeiloToastController()
         val celebrationEdgeGlowController = remember { CelebrationEdgeGlowController() }
+        DisposableEffect(shellContext) {
+            AppContextMenuLocaleBridge.currentContext = shellContext
+            onDispose {
+                if (AppContextMenuLocaleBridge.currentContext === shellContext) {
+                    AppContextMenuLocaleBridge.currentContext = null
+                }
+            }
+        }
         DisposableEffect(toastController) {
             AppToastBridge.current = toastController
             onDispose {

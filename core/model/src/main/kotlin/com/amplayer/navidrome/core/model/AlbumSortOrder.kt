@@ -11,22 +11,22 @@ import java.util.Locale
 enum class LibraryAlbumSortOrder(
     val label: String,
 ) {
-    RECENTLY_ADDED("最近添加"),
-    RELEASE_YEAR_DESC("发行时间"),
-    RELEASE_YEAR_ASC("发行时间"),
-    ALPHABETICAL_BY_NAME("名称 A-Z"),
-    FREQUENT("常听"),
-    RECENT("最近播放"),
-    STARRED("收藏"),
-    RANDOM("随机"),
+    RECENTLY_ADDED("Recently Added"),
+    RELEASE_YEAR_DESC("Release Date"),
+    RELEASE_YEAR_ASC("Release Date"),
+    ALPHABETICAL_BY_NAME("Title A–Z"),
+    FREQUENT("Most Played"),
+    RECENT("Recently Played"),
+    STARRED("Favorites"),
+    RANDOM("Random"),
     ;
 
     val isReleaseYearSort: Boolean
         get() = this == RELEASE_YEAR_DESC || this == RELEASE_YEAR_ASC
 
     fun pillLabel(selected: Boolean): String = when (this) {
-        RELEASE_YEAR_DESC -> if (selected) "发行时间 ↓" else label
-        RELEASE_YEAR_ASC -> if (selected) "发行时间 ↑" else label
+        RELEASE_YEAR_DESC -> if (selected) "Release Date ↓" else label
+        RELEASE_YEAR_ASC -> if (selected) "Release Date ↑" else label
         else -> label
     }
 
@@ -47,28 +47,28 @@ enum class ArtistAlbumSortOrder(
     val menuGroupId: Int,
 ) {
     RELEASE_YEAR_DESC(
-        label = "发行时间（从新到旧）",
-        compactLabel = "发行时间 ↓",
+        label = "Release Date (Newest First)",
+        compactLabel = "Release Date ↓",
         menuGroupId = 0,
     ),
     RELEASE_YEAR_ASC(
-        label = "发行时间（从旧到新）",
-        compactLabel = "发行时间 ↑",
+        label = "Release Date (Oldest First)",
+        compactLabel = "Release Date ↑",
         menuGroupId = 0,
     ),
     TITLE_ASC(
-        label = "名称（A–Z）",
-        compactLabel = "名称 A-Z",
+        label = "Title (A–Z)",
+        compactLabel = "Title A–Z",
         menuGroupId = 1,
     ),
     RECENTLY_ADDED(
-        label = "最近添加",
-        compactLabel = "最近添加",
+        label = "Recently Added",
+        compactLabel = "Recently Added",
         menuGroupId = 1,
     ),
     SONG_COUNT_DESC(
-        label = "曲目数量",
-        compactLabel = "曲目数量",
+        label = "Track Count",
+        compactLabel = "Track Count",
         menuGroupId = 1,
     ),
     ;
@@ -82,9 +82,9 @@ enum class ArtistAlbumSortOrder(
  * Sort order for tracks inside the local folder browser.
  */
 enum class LocalDirectorySortOrder(val label: String) {
-    TRACK_NUMBER("轨号"),
-    FILE_NAME("文件名"),
-    TITLE("曲目名"),
+    TRACK_NUMBER("Track Number"),
+    FILE_NAME("File Name"),
+    TITLE("Title"),
     ;
 
     companion object {
@@ -102,11 +102,11 @@ enum class LibrarySongSortOrder(
     val label: String,
     val compactLabel: String = label,
 ) {
-    TITLE_ASC("按名称", "按名称"),
-    ARTIST_ASC("按艺人", "按艺人"),
-    RECENTLY_ADDED("最近添加", "最近添加"),
-    RELEASE_YEAR_DESC("发行时间", "发行时间"),
-    DURATION_DESC("时长", "时长"),
+    TITLE_ASC("By Title", "By Title"),
+    ARTIST_ASC("By Artist", "By Artist"),
+    RECENTLY_ADDED("Recently Added", "Recently Added"),
+    RELEASE_YEAR_DESC("Release Date", "Release Date"),
+    DURATION_DESC("Duration", "Duration"),
     ;
 
     companion object {

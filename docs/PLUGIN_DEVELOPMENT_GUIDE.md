@@ -1,9 +1,11 @@
-# WeiloX 音源插件开发指南（独立完整规范 · v2.0.36）
+# WeiloX 音源插件开发指南（独立完整规范 · v2.0.38）
+
+> **Language / 语言**：简体中文（当前文档） · [English Guide (`PLUGIN_DEVELOPMENT_GUIDE.en.md`)](./PLUGIN_DEVELOPMENT_GUIDE.en.md)
 
 > [!IMPORTANT]
 > **项目定位、净室免责声明与文档独立性说明**
 > - **纯开源播放器宿主定位**：**WeiloX 仅作为纯开源播放器宿主与隔离脚本运行时，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
-> - **100% 独立自包含规范（AI-Ready）**：本文档完整定义了 WeiloX **`v2.0.36`** 插件系统的全部打包格式、清单 Schema、**41 项运行时钩子**（含一级**播客 / 单集声音**契约与**灵活插件扩展框架**：自定义资料库栏目、隐藏内置资料库分类、自定义搜索标签、声明式主页货架）、实体字段与单位、沙箱内置 API 与安全限制。**开发者或 AI 仅凭本单篇文档（无需访问 WeiloX 宿主源码）即可独立编写、校验并打包完全符合规范的插件。**
+> - **100% 独立自包含规范（AI-Ready）**：本文档完整定义了 WeiloX **`v2.0.38`** 插件系统的全部打包格式、清单 Schema、**42 项运行时钩子**（含一级**播客 / 单集声音**契约、**灵活插件扩展框架**、**HLS/DASH 自适应流与 MediaDrm**、以及**零重装实时双语切换 `zh-CN` / `en`**）、实体字段与单位、沙箱内置 API 与安全限制。**开发者或 AI 仅凭本单篇文档（无需访问 WeiloX 宿主源码）即可独立编写、校验并打包完全符合规范的插件。**
 > - **官方净室配套文件（仓库内可选参考）**：`plugin.json` Draft-07 JSON Schema 见 [`docs/plugin-sdk/plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json)，TypeScript/JSDoc 类型定义见 [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)，零网络模块化 `.zip` 示例工程见 [`docs/plugin-sdk/demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json)，单文件零网络示例见 [`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 > - 文档中所有域名、接口与示例均使用虚构占位地址（如 `https://api.example.com`），不指向任何真实在线音乐或播客平台。开发者与用户应自行确保所编写或导入的插件符合适用法律法规与相关服务条款。
 
@@ -110,17 +112,26 @@ example-music-pkg/
 2. **运行时函数归 `main` JS**：全部 **41 项**业务方法以及 `qrAuth.createQr` / `qrAuth.pollQr` 由 `main` 指向的 CommonJS 模块导出。在模块化插件包中，`main` JS **可以完全省略** `platform`、`version`、`networkPolicy`、`userVariables`、`librarySections` 等已在 `plugin.json` 中声明的静态字段，保持代码零重复。
 3. **回退兼容**：若某项可选静态字段在 `plugin.json` 中未填（`null`/省略），而 `main` JS 的 `module.exports` 中有提供，宿主会自动回退采用 JS 导出的值。
 
-### 1.4 外部多语言文件 `locales/<lang>.json`
+### 1.4 外部多语言文件 `locales/<lang>.json` 与零重装实时双语切换（v2.0.38+）
 
-- 在包内 `locales/` 目录下放置以 BCP-47 语言标签命名的扁平 JSON 字典（键与值均为字符串），常见文件名：
+- 在包内 `locales/` 目录下放置以 BCP-47 语言标签命名的扁平 JSON 字典（键与值均为字符串），**强烈建议同时提供中英双语**：
   - `locales/zh-CN.json`（简体中文）
   - `locales/zh-TW.json`（繁体中文，自动匹配 `zh-TW` / `zh-HK` / `zh-MO` / `zh-Hant`）
   - `locales/en.json`（英文）
-- **自动合并与语言回退**：
-  - 宿主在加载插件包时自动读取 `locales/*.json` 并合并进沙箱 `i18n` 目录（若 `main` JS 同时导出 `i18n`，`locales/*.json` 同语言同键优先）。
-  - 匹配顺序：先按规范化设备语言精确匹配（如 `zh-CN`），未命中再按主语言前缀回退（如 `en-US` → `en`）。
-  - 导入预检阶段自动翻译 `plugin.json` 中的 `description`、`userVariables[].name`、`userVariables[].hint`、`userVariables[].options[].label`、`webAuth.hint`、`qrAuth.hint`、**`librarySections[].title`、`librarySections[].subtitle` 与 `customSearchTypes[].title`**。
-  - 运行期在任意 JS 模块中（包括动态 `getLibrarySections()` / `getHomeSections()`）调用 `env.t("key.name", { param: value })` 即可读取同一套字典并完成 `{param}` 模板插值。
+- **动态宿主语言与零重装实时重本地化（v2.0.38+）**：
+  - 用户在 WeiloX「设置 → 通用 → 语言」中切换 **简体中文（`zh-CN`）/ English（`en`）/ 跟随系统** 时，宿主会动态读取最新应用内语言，**实时同步至 `env.language`**，并自动对全部已安装插件执行**零重装元数据重本地化**（无需重新导入，且完全保留 Keystore 加密的 Cookie、`userVariables` 与 `env.storage`）。
+  - 支持直接键名（如 `"plugin.description"`）与显式 `@i18n:` 前缀（如 `"@i18n:plugin.name"`，当前语言缺失时自动回退至 `en` 字典，绝不泄露原始 `@i18n:` 占位符）。
+  - 宿主在导入预检及语言切换时都会自动重新解析以下元数据字段：
+    - `name`（**最佳实践**：若本地化 `name`，请在 `plugin.json` 中显式指定稳定的 `"id"`，确保 `pluginId` 跨语言不变）
+    - `description`
+    - `userVariables[].name`、`userVariables[].hint`、`userVariables[].options[].label`
+    - `webAuth.hint`、`qrAuth.hint`
+    - `librarySections[].title`、`librarySections[].subtitle` 与 `customSearchTabs[].title`（别名 `customSearchTypes[].title`）
+  - 单文件 `.js` 插件只需在顶层导出 `i18n: { "zh-CN": {...}, en: {...} }`，同样支持零重装实时双语切换。
+  - 运行期在任意 JS 模块中（包括动态 `getLibrarySections()`、`getHomeSections()`、`getAuthStatus()`、`pollQr()` 及抛出 `PluginSourceException` 错误提示）调用 `env.t("key.name", { param: value })` 或 `env.t("key.name", "Fallback", { param: value })` 即可读取同一套字典并完成 `{param}` 插值；**切勿在插件内硬编码单语种 UI 文案**。
+- **自动合并与匹配顺序**：
+  - 宿主加载插件包时自动读取 `locales/*.json` 并合并进沙箱 `i18n` 目录（若 `main` JS 同时导出 `i18n`，`locales/*.json` 同语言同键优先）。
+  - 匹配顺序：先按规范化应用内语言精确匹配（如 `zh-CN`），未命中再按主语言前缀回退（如 `en-US` → `en`）。
 
 ### 1.5 多文件相对 `require('./...')` 解析规则（零构建）
 
@@ -422,6 +433,14 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 | `bitrateBps` | `integer` | 否 | `bitrate`, `br`, `bitrateKbps`(自动×1000) | 码率（单位 bps，正整数，如 `2822400`） |
 | `sampleRateHz` | `integer` | 否 | `sampleRate`, `sr` | 采样率（单位 Hz，正整数，如 `96000`） |
 | `bitDepth` | `integer` | 否 | `bitsPerSample` | 位深（正整数，如 `24`、`16`） |
+| `streamFormat` | `"progressive" \| "hls" \| "dash"` | 否 | `formatType` | 流封装传输格式；缺省时宿主会依据 `.m3u8` / `.mpd` 或 `mimeType` 自动识别 HLS / DASH，否则按 `progressive` 处理 |
+| `drm` | `PluginDrmConfig` | 否 | 无 | 可选 Android MediaDrm 配置（`scheme: "widevine" \| "clearkey"`、`licenseUrl`、`licenseHeaders`、`serverCertificateBase64`、`multiSession`、`usePluginLicenseHook`、`context`）；`licenseUrl` 严格受 `networkPolicy` 校验；启用 DRM 时强制 `cacheControl = "no-store"`、`audioByteCachePolicy = "no-store"`、`allowDownload = false`、`allowPreload = false` |
+| `allowDownload` | `boolean` | 否 | 无 | 单曲离线下载开关（默认 `true`；试听、HLS/DASH 分段流及 DRM 流由宿主强制禁用离线下载） |
+| `allowPreload` | `boolean` | 否 | 无 | 下一曲预加载开关（默认 `true`；DRM 流由宿主强制禁用预加载） |
+
+- **可选 DRM 许可证交换钩子 `acquireDrmLicense(request)`（v2.0.38+）**：
+  - 当 `getMediaSource` 返回 `drm: { scheme: "widevine" | "clearkey", usePluginLicenseHook: true, context?: ... }` 时，Media3 会将 Android MediaDrm 密钥请求挑战路由至 `acquireDrmLicense({ scheme, keyRequestBase64, defaultUrl, requestType, context })`。
+  - 插件返回 Base64 字符串或 `{ licenseBase64 }`（别名 `{ license }`）；许可证挑战、请求头与返回载荷永不写入日志。
 
 > **HTTP `403` / `410` 自动续播与播客单集分流**：
 > - 播放、拖动进度或离线下载时若 CDN 返回 HTTP `403` 或 `410`，宿主会自动清空该曲短时效 URL 缓存并自动重调一次 `getMediaSource` 无缝续播。

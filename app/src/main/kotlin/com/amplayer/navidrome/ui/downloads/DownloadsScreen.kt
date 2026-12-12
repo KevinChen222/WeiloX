@@ -31,12 +31,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -117,6 +121,7 @@ fun DownloadsScreen(
     val topBarBackdrop = rememberLiquidBackdrop()
     val dialogBackdropTracker = rememberModalBackdropDemandTracker()
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val context = LocalContext.current
     val collapseState = rememberLargeTitleCollapseState(listState)
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -138,14 +143,18 @@ fun DownloadsScreen(
         LocalModalBackdropDemandTracker provides dialogBackdropTracker,
     ) {
         ProvideWeiloMochiBackdrop(backdrop) {
+            val clearAllTitle = stringResource(R.string.downloads_clear_all_dialog_title)
+            val clearAllBody = stringResource(R.string.downloads_clear_all_dialog_body, downloads.size)
+            val clearAllConfirmLabel = stringResource(R.string.downloads_clear_all_confirm)
+            val clearAllCancelLabel = stringResource(R.string.downloads_clear_all_cancel)
             ServerConfirmationHost(
                 modifier = modifier.fillMaxSize(),
                 confirmation = pendingClearTarget?.let {
                     ServerConfirmation.text(
-                        title = "清空全部离线下载？",
-                        body = "将从此设备删除全部 ${downloads.size} 首永久离线文件，此操作不可恢复。仅删除本机离线文件，不会影响服务器上的原始文件。",
-                        actionLabel = "确认清空",
-                        cancelLabel = "取消",
+                        title = clearAllTitle,
+                        body = clearAllBody,
+                        actionLabel = clearAllConfirmLabel,
+                        cancelLabel = clearAllCancelLabel,
                         holdToConfirm = true,
                     )
                 },
@@ -159,8 +168,8 @@ fun DownloadsScreen(
                     pendingClearAllServerId = null
                     onDeleteAllDownloads(target)
                     toastController.showSuccess(
-                        title = "已清空全部离线下载",
-                        subtitle = "共移除 $clearedCount 首本地离线曲目",
+                        title = context.getString(R.string.downloads_cleared_all_toast_title),
+                        subtitle = context.getString(R.string.downloads_cleared_all_toast_subtitle, clearedCount),
                     )
                 },
             ) { confirmationVisible ->
@@ -198,7 +207,7 @@ fun DownloadsScreen(
             ) {
                 item(key = "downloads_large_title") {
                     Text(
-                        text = "离线下载与缓存",
+                        text = stringResource(R.string.downloads_title),
                         style = AmTheme.typography.largeTitle,
                         color = colors.labelPrimary,
                         maxLines = 1,
@@ -214,8 +223,8 @@ fun DownloadsScreen(
                     val offlineRowInteraction = remember { MutableInteractionSource() }
                     WeiloMochiListCard(animateHeight = false) {
                         WeiloMochiListRow(
-                            title = "纯离线模式",
-                            subtitle = "完全跳过网络探测，毫秒级秒开本地已下载/已缓存曲目",
+                            title = stringResource(R.string.downloads_pure_offline_title),
+                            subtitle = stringResource(R.string.downloads_pure_offline_subtitle),
                             trailing = {
                                 WeiloMochiSwitch(
                                     checked = playbackSettings.offlineMode,
@@ -239,8 +248,8 @@ fun DownloadsScreen(
                 // Offline Quality & Wi-Fi Only Card
                 item(key = "download_prefs_card") {
                     WeiloMochiListSection(
-                        header = "下载策略",
-                        footer = "永久离线文件独立保存在本机，清理边听缓存不会删除已离线曲目。",
+                        header = stringResource(R.string.downloads_policy_section_header),
+                        footer = stringResource(R.string.downloads_policy_section_footer),
                         animateHeight = false,
                     ) {
                         WeiloMochiChipGroup(
@@ -251,13 +260,13 @@ fun DownloadsScreen(
                             spacing = 8.dp,
                         ) {
                             DownloadPill(
-                                label = "原画无损 (RAW)",
+                                label = stringResource(R.string.downloads_quality_raw),
                                 selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.ORIGINAL_LOSSLESS,
                                 testTag = "offline_quality_raw",
                                 onClick = { onSetOfflineQuality(OfflineDownloadQuality.ORIGINAL_LOSSLESS) },
                             )
                             DownloadPill(
-                                label = "省流 Opus 160k",
+                                label = stringResource(R.string.downloads_quality_opus160),
                                 selected = playbackSettings.offlineDownloadQuality == OfflineDownloadQuality.OPUS_SPACE_SAVER,
                                 testTag = "offline_quality_opus",
                                 onClick = { onSetOfflineQuality(OfflineDownloadQuality.OPUS_SPACE_SAVER) },
@@ -265,8 +274,8 @@ fun DownloadsScreen(
                         }
                         val wifiRowInteraction = remember { MutableInteractionSource() }
                         WeiloMochiListRow(
-                            title = "仅在 Wi-Fi 下下载",
-                            subtitle = "切换移动网络时自动暂停离线任务",
+                            title = stringResource(R.string.downloads_wifi_only_title),
+                            subtitle = stringResource(R.string.downloads_wifi_only_subtitle),
                             trailing = {
                                 WeiloMochiSwitch(
                                     checked = playbackSettings.wifiOnlyDownloads,
@@ -289,8 +298,9 @@ fun DownloadsScreen(
 
                 // Stream Cache Quota Card
                 item(key = "stream_cache_card") {
+                    val cacheOffLabel = stringResource(R.string.downloads_cache_off)
                     WeiloMochiListSection(
-                        header = "边听边存缓存",
+                        header = stringResource(R.string.downloads_stream_cache_header),
                         animateHeight = false,
                     ) {
                         Column(
@@ -306,7 +316,7 @@ fun DownloadsScreen(
                             ) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "边听缓存：",
+                                        text = stringResource(R.string.downloads_stream_cache_label),
                                         style = AmTheme.typography.caption1,
                                         color = colors.labelSecondary,
                                     )
@@ -319,7 +329,7 @@ fun DownloadsScreen(
                                 }
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        text = "永久离线：",
+                                        text = stringResource(R.string.downloads_permanent_offline_label),
                                         style = AmTheme.typography.caption1,
                                         color = colors.brandText,
                                     )
@@ -361,7 +371,7 @@ fun DownloadsScreen(
                             ) {
                                 CacheQuotaPresetsMb.forEach { mb ->
                                     val label = when (mb) {
-                                        0 -> "关闭"
+                                        0 -> cacheOffLabel
                                         512 -> "512MB"
                                         else -> "${mb / 1024}GB"
                                     }
@@ -382,7 +392,9 @@ fun DownloadsScreen(
                             WeiloMochiButton(
                                 onClick = {
                                     onClearStreamCache()
-                                    toastController.showInfo("已清理边听缓存")
+                                    toastController.showInfo(
+                                        context.getString(R.string.downloads_stream_cache_cleared_toast),
+                                    )
                                 },
                                 style = MochiButtonStyle.Text,
                                 minHeight = 36.dp,
@@ -391,7 +403,7 @@ fun DownloadsScreen(
                                 modifier = Modifier.testTag("clear_stream_cache_button"),
                             ) {
                                 Text(
-                                    text = "一键清理边听缓存（不删除永久下载曲目）",
+                                    text = stringResource(R.string.downloads_clear_stream_cache_button),
                                     style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                     color = colors.brandText,
                                 )
@@ -413,7 +425,7 @@ fun DownloadsScreen(
                         ) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(
-                                    text = "下载队列与已离线 (",
+                                    text = stringResource(R.string.downloads_queue_header_prefix),
                                     style = AmTheme.typography.title3,
                                     color = colors.labelPrimary,
                                 )
@@ -434,7 +446,7 @@ fun DownloadsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                                 ) {
                                     Text(
-                                        text = "已离线",
+                                        text = stringResource(R.string.downloads_status_offline),
                                         style = AmTheme.typography.caption1,
                                         color = colors.labelSecondary,
                                     )
@@ -444,7 +456,7 @@ fun DownloadsScreen(
                                         style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                     )
                                     Text(
-                                        text = "/ ${downloads.size} 首",
+                                        text = stringResource(R.string.downloads_queue_total_tracks, downloads.size),
                                         style = AmTheme.typography.caption1.tabularNumbers,
                                         color = colors.labelSecondary,
                                     )
@@ -463,7 +475,7 @@ fun DownloadsScreen(
                                 modifier = Modifier.testTag("downloads_clear_all_button"),
                             ) {
                                 Text(
-                                    text = "清空全部",
+                                    text = stringResource(R.string.downloads_clear_all_action),
                                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                     color = if (!isClearingAllDownloads) colors.destructive else colors.labelTertiary,
                                 )
@@ -475,7 +487,7 @@ fun DownloadsScreen(
                 if (downloads.isEmpty()) {
                     item(key = "downloads_empty") {
                         Text(
-                            text = "暂无离线下载记录。可在任意专辑详情页点击「+」或曲目菜单将整张专辑或单曲下载至本地。",
+                            text = stringResource(R.string.downloads_empty_hint),
                             style = AmTheme.typography.subhead,
                             color = colors.labelSecondary,
                             modifier = Modifier.padding(vertical = 8.dp),
@@ -499,7 +511,10 @@ fun DownloadsScreen(
                                 onRetryDownload = onRetryDownload,
                                 onDeleteDownload = onDeleteDownload,
                                 onCompletedTapTitle = { title ->
-                                    toastController.showInfo("歌曲已离线保存", title)
+                                    toastController.showInfo(
+                                        context.getString(R.string.downloads_track_saved_toast),
+                                        title,
+                                    )
                                 },
                             )
                         }
@@ -509,7 +524,7 @@ fun DownloadsScreen(
             }
 
             SettingsSubPageFloatingHeader(
-                title = "离线下载与缓存",
+                title = stringResource(R.string.downloads_title),
                 onBack = onBack,
                 backTestTag = "downloads_back",
                 topBarBackdrop = topBarBackdrop,
@@ -545,56 +560,64 @@ internal data class DownloadRowPresentation(
     val showProgressBar: Boolean,
 )
 
-internal fun resolveDownloadRowPresentation(record: OfflineDownloadRecord): DownloadRowPresentation {
+internal fun resolveDownloadRowPresentation(
+    record: OfflineDownloadRecord,
+    context: Context? = null,
+): DownloadRowPresentation {
     val errorText = record.errorMessage?.trim()?.takeIf { it.isNotEmpty() }
+    val deleteLabel = context?.getString(R.string.downloads_action_delete) ?: "Delete"
     return when (record.status) {
         DownloadStatus.QUEUED -> DownloadRowPresentation(
-            statusText = "排队中",
+            statusText = context?.getString(R.string.downloads_state_queued) ?: "Queued",
             statusTone = DownloadStatusTone.NEUTRAL,
             primaryAction = DownloadPrimaryAction.PAUSE,
-            deleteLabel = "删除",
+            deleteLabel = deleteLabel,
             showProgressBar = false,
         )
         DownloadStatus.DOWNLOADING -> DownloadRowPresentation(
-            statusText = "下载中",
+            statusText = context?.getString(R.string.downloads_state_downloading) ?: "Downloading",
             statusTone = DownloadStatusTone.NEUTRAL,
             primaryAction = DownloadPrimaryAction.PAUSE,
-            deleteLabel = "删除",
+            deleteLabel = deleteLabel,
             showProgressBar = record.totalBytes > 0L,
         )
         DownloadStatus.PUBLISHING -> DownloadRowPresentation(
-            statusText = "正在保存",
+            statusText = context?.getString(R.string.downloads_state_saving) ?: "Saving",
             statusTone = DownloadStatusTone.NEUTRAL,
             primaryAction = DownloadPrimaryAction.NONE,
-            deleteLabel = "删除",
+            deleteLabel = deleteLabel,
             showProgressBar = false,
         )
         DownloadStatus.PAUSED -> DownloadRowPresentation(
-            statusText = "已暂停",
+            statusText = context?.getString(R.string.downloads_state_paused) ?: "Paused",
             statusTone = DownloadStatusTone.NEUTRAL,
             primaryAction = DownloadPrimaryAction.RESUME,
-            deleteLabel = "删除",
+            deleteLabel = deleteLabel,
             showProgressBar = false,
         )
         DownloadStatus.COMPLETED -> DownloadRowPresentation(
-            statusText = "已离线",
+            statusText = context?.getString(R.string.downloads_status_offline) ?: "Offline",
             statusTone = DownloadStatusTone.COMPLETED,
             primaryAction = DownloadPrimaryAction.NONE,
-            deleteLabel = "删除",
+            deleteLabel = deleteLabel,
             showProgressBar = false,
         )
         DownloadStatus.DELETING -> DownloadRowPresentation(
-            statusText = errorText ?: "正在删除",
+            statusText = errorText ?: context?.getString(R.string.downloads_state_deleting) ?: "Deleting",
             statusTone = if (errorText != null) DownloadStatusTone.DESTRUCTIVE else DownloadStatusTone.NEUTRAL,
             primaryAction = DownloadPrimaryAction.NONE,
-            deleteLabel = if (errorText != null) "重试删除" else "删除",
+            deleteLabel = if (errorText != null) {
+                context?.getString(R.string.downloads_action_retry_delete) ?: "Retry Delete"
+            } else {
+                deleteLabel
+            },
             showProgressBar = false,
         )
         DownloadStatus.FAILED -> DownloadRowPresentation(
-            statusText = errorText ?: "下载失败",
+            statusText = errorText ?: context?.getString(R.string.downloads_state_failed) ?: "Download failed",
             statusTone = DownloadStatusTone.NEUTRAL,
             primaryAction = DownloadPrimaryAction.RETRY_DOWNLOAD,
-            deleteLabel = "删除",
+            deleteLabel = deleteLabel,
             showProgressBar = false,
         )
     }
@@ -609,64 +632,70 @@ private data class DownloadButtonSpec(
     val primaryAction: DownloadPrimaryAction,
 )
 
-private fun resolveDownloadButtonSpec(record: OfflineDownloadRecord): DownloadButtonSpec? = when (record.status) {
-    DownloadStatus.QUEUED -> DownloadButtonSpec(
-        state = MochiDownloadState.Waiting,
-        label = "暂停",
-        doneLabel = "已离线",
-        enabled = true,
-        contentDescription = "暂停排队中的下载",
-        primaryAction = DownloadPrimaryAction.PAUSE,
-    )
-    DownloadStatus.DOWNLOADING -> {
-        val state = if (record.totalBytes > 0L) {
-            val progress = (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
-            MochiDownloadState.Loading(progress)
-        } else {
-            MochiDownloadState.Waiting
-        }
-        DownloadButtonSpec(
-            state = state,
-            label = "暂停",
-            doneLabel = "已离线",
+private fun resolveDownloadButtonSpec(
+    record: OfflineDownloadRecord,
+    context: Context,
+): DownloadButtonSpec? {
+    val doneLabel = context.getString(R.string.downloads_status_offline)
+    return when (record.status) {
+        DownloadStatus.QUEUED -> DownloadButtonSpec(
+            state = MochiDownloadState.Waiting,
+            label = context.getString(R.string.downloads_action_pause),
+            doneLabel = doneLabel,
             enabled = true,
-            contentDescription = "暂停下载",
+            contentDescription = context.getString(R.string.downloads_cd_pause_queued),
             primaryAction = DownloadPrimaryAction.PAUSE,
         )
+        DownloadStatus.DOWNLOADING -> {
+            val state = if (record.totalBytes > 0L) {
+                val progress = (record.bytesDownloaded.toFloat() / record.totalBytes.toFloat()).coerceIn(0f, 1f)
+                MochiDownloadState.Loading(progress)
+            } else {
+                MochiDownloadState.Waiting
+            }
+            DownloadButtonSpec(
+                state = state,
+                label = context.getString(R.string.downloads_action_pause),
+                doneLabel = doneLabel,
+                enabled = true,
+                contentDescription = context.getString(R.string.downloads_cd_pause),
+                primaryAction = DownloadPrimaryAction.PAUSE,
+            )
+        }
+        DownloadStatus.PUBLISHING -> DownloadButtonSpec(
+            state = MochiDownloadState.Waiting,
+            label = context.getString(R.string.downloads_action_save),
+            doneLabel = doneLabel,
+            enabled = false,
+            contentDescription = context.getString(R.string.downloads_cd_saving),
+            primaryAction = DownloadPrimaryAction.NONE,
+        )
+        DownloadStatus.PAUSED -> DownloadButtonSpec(
+            state = MochiDownloadState.Idle,
+            label = context.getString(R.string.downloads_action_resume),
+            doneLabel = doneLabel,
+            enabled = true,
+            contentDescription = context.getString(R.string.downloads_cd_resume),
+            primaryAction = DownloadPrimaryAction.RESUME,
+        )
+        DownloadStatus.FAILED -> DownloadButtonSpec(
+            state = MochiDownloadState.Idle,
+            label = context.getString(R.string.downloads_action_retry),
+            doneLabel = doneLabel,
+            enabled = true,
+            contentDescription = context.getString(R.string.downloads_cd_retry),
+            primaryAction = DownloadPrimaryAction.RETRY_DOWNLOAD,
+        )
+        DownloadStatus.COMPLETED -> DownloadButtonSpec(
+            state = MochiDownloadState.Done,
+            label = context.getString(R.string.downloads_action_download),
+            doneLabel = doneLabel,
+            enabled = true,
+            contentDescription = context.getString(R.string.downloads_cd_saved_offline),
+            primaryAction = DownloadPrimaryAction.NONE,
+        )
+        DownloadStatus.DELETING -> null
     }
-    DownloadStatus.PUBLISHING -> DownloadButtonSpec(
-        state = MochiDownloadState.Waiting,
-        label = "保存",
-        doneLabel = "已离线",
-        enabled = false,
-        contentDescription = "正在保存",
-        primaryAction = DownloadPrimaryAction.NONE,
-    )
-    DownloadStatus.PAUSED -> DownloadButtonSpec(
-        state = MochiDownloadState.Idle,
-        label = "继续",
-        doneLabel = "已离线",
-        enabled = true,
-        contentDescription = "继续下载",
-        primaryAction = DownloadPrimaryAction.RESUME,
-    )
-    DownloadStatus.FAILED -> DownloadButtonSpec(
-        state = MochiDownloadState.Idle,
-        label = "重试",
-        doneLabel = "已离线",
-        enabled = true,
-        contentDescription = "重试下载",
-        primaryAction = DownloadPrimaryAction.RETRY_DOWNLOAD,
-    )
-    DownloadStatus.COMPLETED -> DownloadButtonSpec(
-        state = MochiDownloadState.Done,
-        label = "下载",
-        doneLabel = "已离线",
-        enabled = true,
-        contentDescription = "已离线保存",
-        primaryAction = DownloadPrimaryAction.NONE,
-    )
-    DownloadStatus.DELETING -> null
 }
 
 @Composable
@@ -679,10 +708,11 @@ private fun DownloadRecordRow(
     onDeleteDownload: (ServerId, String) -> Unit,
     onCompletedTapTitle: (String) -> Unit,
 ) {
+    val context = LocalContext.current
     val record = item.record
     val colors = AmTheme.colors
-    val presentation = resolveDownloadRowPresentation(record)
-    val buttonSpec = resolveDownloadButtonSpec(record)
+    val presentation = resolveDownloadRowPresentation(record, context)
+    val buttonSpec = resolveDownloadButtonSpec(record, context)
     val statusColor = when (presentation.statusTone) {
         DownloadStatusTone.COMPLETED -> colors.brandText
         DownloadStatusTone.DESTRUCTIVE -> colors.destructive

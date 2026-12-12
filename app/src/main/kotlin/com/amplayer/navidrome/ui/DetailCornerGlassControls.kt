@@ -53,6 +53,8 @@ import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import com.amplayer.navidrome.R
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -499,7 +501,7 @@ internal fun DetailCornerBackButton(
     backdrop: LiquidBackdrop?,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
-    contentDescription: String = "返回",
+    contentDescription: String = stringResource(R.string.bm_back),
     testTag: String = "detail_back",
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     canSampleBackdrop: (() -> Boolean)? = null,
@@ -987,6 +989,7 @@ internal fun DetailCornerActionCapsule(
             content = primaryActionIcon,
         )
 
+        val moreDesc = stringResource(R.string.bm_more)
         Box(
             modifier = Modifier
                 .size(
@@ -996,7 +999,7 @@ internal fun DetailCornerActionCapsule(
                 .testTag(moreTestTag)
                 .semantics {
                     role = Role.Button
-                    contentDescription = "更多"
+                    contentDescription = moreDesc
                 }
                 .liquidMenuTrigger(
                     isInScrollableContainer = false,

@@ -127,7 +127,7 @@ internal fun SearchBrowseContent(
         ) {
             item(key = "search_large_header") {
                 AmLargeTitleHeader(
-                    title = "搜索",
+                    title = stringResource(R.string.bm_search_title),
                     collapseState = collapseState,
                     trailingContent = if (activeServer != null && onOpenSettings != null) {
                         {
@@ -146,7 +146,7 @@ internal fun SearchBrowseContent(
             if (activeServer == null) {
                 item(key = "search_no_server") {
                     Text(
-                        text = "请先连接 Navidrome 服务器以启用在线 search3 与离线 FTS4 检索。",
+                        text = stringResource(R.string.bm_search_connect_subsonic_prompt),
                         style = AmTheme.typography.subhead,
                         color = colors.labelSecondary,
                         modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
@@ -203,7 +203,7 @@ internal fun SearchBrowseContent(
         }
 
         AmPinnedGlassTopBar(
-            title = "搜索",
+            title = stringResource(R.string.bm_search_title),
             visible = collapseState.isPinned,
             backdrop = topBarBackdrop,
             canSampleBackdrop = { topBarBackdropEnabled },
@@ -235,10 +235,10 @@ internal fun LazyListScope.catalogActiveSearchItems(
 ) {
     item(key = "search_meta_row", contentType = "search_meta") {
         val sourceLabel = when (searchState.source) {
-            SearchSource.ONLINE_SUBSONIC -> "在线 search3"
-            SearchSource.OFFLINE_FTS -> "离线 FTS4"
+            SearchSource.ONLINE_SUBSONIC -> stringResource(R.string.bm_search_source_online)
+            SearchSource.OFFLINE_FTS -> stringResource(R.string.bm_search_source_offline)
         }
-        val statusLabel = if (searchState.isLoading) "检索中…" else sourceLabel
+        val statusLabel = if (searchState.isLoading) stringResource(R.string.bm_search_searching) else sourceLabel
         SearchSourceMetaRow(
             sourceName = activeServer.name,
             statusLabel = statusLabel,
@@ -246,7 +246,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
     }
 
     item(key = "search_filters_and_source", contentType = "search_filters") {
-        val scopeLabels = remember { SearchScopeFilter.entries.map { it.label } }
+        val scopeLabels = SearchScopeFilter.entries.map { stringResource(it.labelRes) }
         val selectedScopeIndex = SearchScopeFilter.entries.indexOf(scopeFilter).coerceAtLeast(0)
         WeiloMochiSegmentedControl(
             items = scopeLabels,
@@ -286,7 +286,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
     } else if (searchState.results.isEmpty) {
         item(key = "search_empty", contentType = "search_status") {
             Text(
-                text = "未找到匹配「${searchState.query}」的结果",
+                text = stringResource(R.string.bm_search_no_results, searchState.query),
                 style = AmTheme.typography.subhead,
                 color = colors.labelSecondary,
                 modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
@@ -297,7 +297,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
         if (showArtists && searchState.results.artists.isNotEmpty()) {
             item(key = "search_artists_header", contentType = "section_header") {
                 Text(
-                    text = "艺人",
+                    text = stringResource(R.string.bm_search_scope_artists),
                     style = AmTheme.typography.headline,
                     color = colors.labelPrimary,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
@@ -348,7 +348,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "艺人 · ${artist.albumCount} 张专辑",
+                            text = stringResource(R.string.bm_search_artist_albums_subtitle, artist.albumCount),
                             style = AmTheme.typography.caption1,
                             color = colors.labelSecondary,
                         )
@@ -364,7 +364,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
         if (showAlbums && searchState.results.albums.isNotEmpty()) {
             item(key = "search_albums_header", contentType = "section_header") {
                 Text(
-                    text = "专辑",
+                    text = stringResource(R.string.bm_search_scope_albums),
                     style = AmTheme.typography.headline,
                     color = colors.labelPrimary,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
@@ -446,7 +446,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "专辑 · ${album.displayArtist}",
+                            text = stringResource(R.string.bm_search_album_subtitle, album.displayArtist),
                             style = AmTheme.typography.caption1,
                             color = colors.labelSecondary,
                             maxLines = 1,
@@ -464,7 +464,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
         if (showSongs && searchState.results.songs.isNotEmpty()) {
             item(key = "search_songs_header", contentType = "section_header") {
                 Text(
-                    text = "歌曲",
+                    text = stringResource(R.string.bm_search_scope_songs),
                     style = AmTheme.typography.headline,
                     color = colors.labelPrimary,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 4.dp),
@@ -526,7 +526,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "歌曲 · ${song.displayArtist}",
+                            text = stringResource(R.string.bm_search_song_subtitle, song.displayArtist),
                             style = AmTheme.typography.caption1,
                             color = colors.labelSecondary,
                             maxLines = 1,

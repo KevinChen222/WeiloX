@@ -178,19 +178,19 @@ fun LocalFolderManagerCard(
         pickerSnapshot = null
         if (treeUri == null || requestedSnapshot == null) return@rememberLauncherForActivityResult
         if (requestedSnapshot != folderSnapshot || isScanning || pending != null) {
-            notice = "目录状态已变化，请重新选择。"
+            notice = context.getString(com.amplayer.navidrome.R.string.local_folder_notice_state_changed)
             return@rememberLauncherForActivityResult
         }
         if (treeUri.scheme != ContentResolver.SCHEME_CONTENT || treeUri.authority.isNullOrEmpty() ||
             !DocumentsContract.isTreeUri(treeUri)
         ) {
-            notice = "请选择可授权的本地音乐文件夹。"
+            notice = context.getString(com.amplayer.navidrome.R.string.local_folder_notice_pick_grantable)
             return@rememberLauncherForActivityResult
         }
         val folderUri = treeUri.toString()
         val selection = localFolderSelection(folders, folderUri)
         if (!persistFolderReadPermission(context.contentResolver, treeUri)) {
-            notice = "无法保存此目录的读取权限，请重新授权。"
+            notice = context.getString(com.amplayer.navidrome.R.string.local_folder_notice_persist_permission_failed)
             return@rememberLauncherForActivityResult
         }
         when (selection) {
@@ -199,7 +199,7 @@ fun LocalFolderManagerCard(
                 onToggleFolderEnabled(folderUri, true)
             }
             LocalFolderSelection.RESCAN_AFTER_GRANT -> onRescan()
-            LocalFolderSelection.ALREADY_ADDED -> notice = "此目录已添加。"
+            LocalFolderSelection.ALREADY_ADDED -> notice = context.getString(com.amplayer.navidrome.R.string.local_folder_notice_already_added)
         }
     }
 
@@ -224,17 +224,37 @@ fun LocalFolderManagerCard(
                     verticalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     Text(
-                        text = "已配置音乐目录 (${folders.size})",
+                        text = androidx.compose.ui.res.stringResource(
+                            com.amplayer.navidrome.R.string.local_folder_configured_header,
+                            folders.size,
+                        ),
                         style = AmTheme.typography.headline,
                         color = colors.labelPrimary,
                     )
                     Text(
                         text = when {
-                            folders.isEmpty() -> "添加本地文件夹以建立音乐库"
-                            isScanning -> "正在扫描 $enabledCount 个已启用目录…"
-                            enabledCount == 0 -> "所有目录均已停用"
-                            readyCount == enabledCount -> "已启用 $enabledCount/${folders.size} 个目录 · 共 $readySongs 首"
-                            else -> "已启用 $enabledCount/${folders.size} 个目录 · $readyCount 个已扫描"
+                            folders.isEmpty() -> androidx.compose.ui.res.stringResource(
+                                com.amplayer.navidrome.R.string.local_folder_summary_empty,
+                            )
+                            isScanning -> androidx.compose.ui.res.stringResource(
+                                com.amplayer.navidrome.R.string.local_folder_summary_scanning,
+                                enabledCount,
+                            )
+                            enabledCount == 0 -> androidx.compose.ui.res.stringResource(
+                                com.amplayer.navidrome.R.string.local_folder_summary_all_disabled,
+                            )
+                            readyCount == enabledCount -> androidx.compose.ui.res.stringResource(
+                                com.amplayer.navidrome.R.string.local_folder_summary_ready,
+                                enabledCount,
+                                folders.size,
+                                readySongs,
+                            )
+                            else -> androidx.compose.ui.res.stringResource(
+                                com.amplayer.navidrome.R.string.local_folder_summary_partial,
+                                enabledCount,
+                                folders.size,
+                                readyCount,
+                            )
                         },
                         style = AmTheme.typography.caption1.tabularNumbers,
                         color = colors.labelSecondary,
@@ -287,10 +307,10 @@ fun LocalFolderManagerCard(
                                 addFolderLauncher.launch(null)
                             } catch (_: ActivityNotFoundException) {
                                 pickerSnapshot = null
-                                notice = "无法打开系统文件夹选择器。"
+                                notice = context.getString(com.amplayer.navidrome.R.string.local_folder_picker_open_failed)
                             } catch (_: SecurityException) {
                                 pickerSnapshot = null
-                                notice = "无法打开系统文件夹选择器。"
+                                notice = context.getString(com.amplayer.navidrome.R.string.local_folder_picker_open_failed)
                             }
                         }
                     },
@@ -304,7 +324,11 @@ fun LocalFolderManagerCard(
                         .testTag("local_folder_add_button"),
                 ) {
                     Text(
-                        text = if (folders.isEmpty()) "+ 添加音乐文件夹" else "+ 添加文件夹",
+                        text = if (folders.isEmpty()) {
+                            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_add_first)
+                        } else {
+                            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_add_more)
+                        },
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = if (busy) colors.labelTertiary else colors.brandText,
                         maxLines = 1,
@@ -338,14 +362,14 @@ fun LocalFolderManagerCard(
                                 color = colors.brandPrimary,
                             )
                             Text(
-                                text = "扫描中…",
+                                text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_scanning),
                                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                                 color = colors.labelSecondary,
                             )
                         }
                     } else {
                         Text(
-                            text = "重新扫描",
+                            text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_rescan),
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                             color = if (canRescan) colors.labelPrimary else colors.labelTertiary,
                         )
@@ -353,10 +377,15 @@ fun LocalFolderManagerCard(
                 }
             }
             val statusNotice = when {
-                pending != null -> "正在等待目录更新…"
+                pending != null -> androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_pending_update)
                 notice != null -> notice
-                unconfirmed?.isAppliedTo(folders) == false -> "暂未确认目录变更，请查看列表后重试。"
-                unavailableCount > 0 && !isScanning -> "有 $unavailableCount 个目录待重连，已保留上次收录的曲目。重新连接存储设备或选择同一目录授权后重扫。"
+                unconfirmed?.isAppliedTo(folders) == false -> androidx.compose.ui.res.stringResource(
+                    com.amplayer.navidrome.R.string.local_folder_unconfirmed_change,
+                )
+                unavailableCount > 0 && !isScanning -> androidx.compose.ui.res.stringResource(
+                    com.amplayer.navidrome.R.string.local_folder_unavailable_notice,
+                    unavailableCount,
+                )
                 else -> null
             }
             if (statusNotice != null) {
@@ -396,11 +425,24 @@ fun LocalFolderItemRow(
         else -> folder.status
     }
     val statusText = when (status) {
-        LocalFolderScanStatus.SCANNING -> if (isScanning) "扫描中…" else "等待扫描结果"
-        LocalFolderScanStatus.READY -> "${folder.songCount} 首"
-        LocalFolderScanStatus.DISABLED -> "已停用"
-        LocalFolderScanStatus.PENDING_RECONNECT -> "待重连"
-        LocalFolderScanStatus.IDLE -> "待扫描"
+        LocalFolderScanStatus.SCANNING -> if (isScanning) {
+            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_scanning)
+        } else {
+            androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_status_waiting_result)
+        }
+        LocalFolderScanStatus.READY -> androidx.compose.ui.res.stringResource(
+            com.amplayer.navidrome.R.string.local_folder_status_song_count,
+            folder.songCount,
+        )
+        LocalFolderScanStatus.DISABLED -> androidx.compose.ui.res.stringResource(
+            com.amplayer.navidrome.R.string.local_folder_status_disabled,
+        )
+        LocalFolderScanStatus.PENDING_RECONNECT -> androidx.compose.ui.res.stringResource(
+            com.amplayer.navidrome.R.string.local_folder_status_pending_reconnect,
+        )
+        LocalFolderScanStatus.IDLE -> androidx.compose.ui.res.stringResource(
+            com.amplayer.navidrome.R.string.local_folder_status_idle,
+        )
     }
     val statusBg = when (status) {
         LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.PENDING_RECONNECT -> colors.brandContainer
@@ -411,6 +453,10 @@ fun LocalFolderItemRow(
         LocalFolderScanStatus.SCANNING, LocalFolderScanStatus.PENDING_RECONNECT -> colors.brandText
         LocalFolderScanStatus.READY, LocalFolderScanStatus.DISABLED, LocalFolderScanStatus.IDLE -> colors.labelSecondary
     }
+    val toggleContentDesc = androidx.compose.ui.res.stringResource(
+        com.amplayer.navidrome.R.string.local_folder_toggle_cd,
+        folder.displayName,
+    )
 
     Row(
         modifier = modifier
@@ -466,7 +512,7 @@ fun LocalFolderItemRow(
                 modifier = Modifier.testTag("local_folder_remove_${folder.uri}"),
             ) {
                 Text(
-                    text = "移除此目录",
+                    text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.local_folder_remove),
                     style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.Medium),
                     color = if (actionsEnabled) colors.destructive else colors.labelTertiary,
                 )
@@ -478,7 +524,7 @@ fun LocalFolderItemRow(
             onCheckedChange = onToggleEnabled,
             enabled = actionsEnabled,
             modifier = Modifier.semantics {
-                contentDescription = "启用或停用目录 ${folder.displayName}"
+                contentDescription = toggleContentDesc
             },
         )
     }

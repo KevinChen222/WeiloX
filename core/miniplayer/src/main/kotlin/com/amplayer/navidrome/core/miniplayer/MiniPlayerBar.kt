@@ -945,7 +945,9 @@ internal fun MiniPlayerChromeContent(
                 )
             } else if (interactive && onPlayPauseClick != null) {
                 MiniPlayerActionButton(
-                    contentDescription = if (state.isPlaying) "暂停" else "播放",
+                    contentDescription = androidx.compose.ui.res.stringResource(
+                        if (state.isPlaying) R.string.mini_player_pause else R.string.mini_player_play,
+                    ),
                     onClick = onPlayPauseClick,
                     modifier = Modifier.testTag("mini_player_play_pause"),
                 ) {
@@ -1026,7 +1028,7 @@ internal fun MiniPlayerChromeContent(
                     }
                     if (interactive && onNextClick != null) {
                         MiniPlayerActionButton(
-                            contentDescription = "下一曲",
+                            contentDescription = androidx.compose.ui.res.stringResource(R.string.mini_player_next),
                             enabled = isNextInteractive && MiniPlayerChromeSpec.isNextButtonEnabled(state.hasNext),
                             onClick = onNextClick,
                             modifier = Modifier.testTag("mini_player_next"),

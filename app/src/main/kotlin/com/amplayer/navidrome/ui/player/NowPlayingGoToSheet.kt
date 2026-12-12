@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.player
 
+import android.content.Context
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -27,12 +28,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_SINGLE_ROW_HEIGHT_DP
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_TWO_LINE_ROW_HEIGHT_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
@@ -350,14 +353,20 @@ internal const val NOW_PLAYING_GOTO_TEXT_PRESSED_SCALE: Float = 0.98f
 /**
  * Builds unified [AmContextMenuAction] rows for the Now Playing title/artist Go-To popover.
  */
-internal fun buildNowPlayingGoToActions(song: Song): ImmutableList<AmContextMenuAction> {
+internal fun buildNowPlayingGoToActions(
+    song: Song,
+    context: Context? = null,
+    goToPodcastLabel: String = context?.getString(R.string.player_goto_podcast) ?: "Go to Podcast",
+    goToAlbumLabel: String = context?.getString(R.string.player_goto_album) ?: "Go to Album",
+    goToArtistLabel: String = context?.getString(R.string.player_goto_artist) ?: "Go to Artist",
+): ImmutableList<AmContextMenuAction> {
     val targets = resolveGoToTargets(song)
     val items = ArrayList<AmContextMenuAction>(1 + targets.artists.size)
     if (targets.hasPodcast) {
         items.add(
             AmContextMenuAction(
                 id = NOW_PLAYING_GOTO_PODCAST_ACTION_ID,
-                label = "前往播客",
+                label = goToPodcastLabel,
                 subtitle = targets.podcastTitle,
                 icon = PluginAndPodcastIcons.PodcastRadioVector,
                 groupId = 0,
@@ -368,7 +377,7 @@ internal fun buildNowPlayingGoToActions(song: Song): ImmutableList<AmContextMenu
         items.add(
             AmContextMenuAction(
                 id = NOW_PLAYING_GOTO_ALBUM_ACTION_ID,
-                label = "前往专辑",
+                label = goToAlbumLabel,
                 subtitle = targets.albumTitle,
                 icon = AmIcons.Library,
                 groupId = 0,
@@ -386,7 +395,7 @@ internal fun buildNowPlayingGoToActions(song: Song): ImmutableList<AmContextMenu
             items.add(
                 AmContextMenuAction(
                     id = "$NOW_PLAYING_GOTO_ARTIST_ACTION_PREFIX$index",
-                    label = "前往艺人",
+                    label = goToArtistLabel,
                     subtitle = artist.name,
                     icon = AmIcons.MusicNote,
                     groupId = 0,
@@ -413,13 +422,14 @@ internal fun AmContextMenuState.showNowPlayingGoToMenu(
     anchorId: String? = null,
     ambientPalette: ArtworkPalette? = null,
     backdrop: LiquidBackdrop? = null,
+    context: Context? = null,
     onGoToAlbum: (ServerId, String) -> Unit,
     onGoToArtist: (ServerId, ArtistRef) -> Unit,
     onGoToPodcast: ((ServerId, String) -> Unit)? = null,
 ): Boolean {
     val targets = resolveGoToTargets(song)
     if (!targets.hasAnyTarget) return false
-    val actions = buildNowPlayingGoToActions(song)
+    val actions = buildNowPlayingGoToActions(song = song, context = context)
     if (actions.isEmpty()) return false
 
     show(
@@ -503,8 +513,9 @@ internal fun NowPlayingGoToSheet(
     ambientPalette: ArtworkPalette? = null,
     @Suppress("UNUSED_PARAMETER") anchorId: String? = null,
 ) {
+    val context = LocalContext.current
     val targets = remember(song) { resolveGoToTargets(song) }
-    val actions = remember(song) { buildNowPlayingGoToActions(song) }
+    val actions = remember(song, context) { buildNowPlayingGoToActions(song = song, context = context) }
     if (actions.isEmpty()) {
         LaunchedEffect(Unit) { onDismiss() }
         return

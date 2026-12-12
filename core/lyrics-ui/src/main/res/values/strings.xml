@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Lyrics view empty/loading states -->
+    <string name="lyrics_loading">Loading lyrics…</string>
+    <string name="lyrics_empty_title">No Lyrics</string>
+    <string name="lyrics_empty_subtitle">No synced or plain lyrics are available for this track</string>
+    <string name="lyrics_retry_fetch">Retry</string>
+
+    <!-- Floating bilingual toggles -->
+    <string name="lyrics_toggle_translation">Toggle lyrics translation</string>
+    <string name="lyrics_translation_short">Tr</string>
+    <string name="lyrics_toggle_romanization">Toggle pronunciation</string>
+    <string name="lyrics_romanization_short">Pr</string>
+    <string name="lyrics_hide_translation">Hide translation</string>
+    <string name="lyrics_show_translation">Show translation</string>
+    <string name="lyrics_hide_romanization">Hide pronunciation</string>
+    <string name="lyrics_show_romanization">Show pronunciation</string>
+
+    <!-- Timing offset & controls sheet -->
+    <string name="lyrics_controls_title">Lyrics Controls</string>
+    <string name="lyrics_controls_close">Close lyrics controls</string>
+    <string name="lyrics_offset_section">Timing Offset</string>
+    <string name="lyrics_offset_reset_hint">Tap value to reset</string>
+    <string name="lyrics_offset_earlier">Shift lyrics 0.1s earlier</string>
+    <string name="lyrics_offset_later">Shift lyrics 0.1s later</string>
+    <string name="lyrics_offset_value_cd">Lyrics timing offset %1$s</string>
+    <string name="lyrics_actions_section">Lyrics Actions</string>
+    <string name="lyrics_action_share">Share Lyrics</string>
+    <string name="lyrics_action_share_short">Share</string>
+    <string name="lyrics_action_share_card">Share lyrics card</string>
+    <string name="lyrics_action_fetching">Fetching lyrics…</string>
+    <string name="lyrics_action_refetch">Refetch Lyrics</string>
+
+    <!-- Share card themes & sheet -->
+    <string name="lyrics_share_theme_fluid_dark">Fluid Dark</string>
+    <string name="lyrics_share_theme_fluid_light">Fluid Light</string>
+    <string name="lyrics_share_theme_obsidian">Obsidian</string>
+    <string name="lyrics_share_done">Done</string>
+    <string name="lyrics_share_include_translation">Translation</string>
+    <string name="lyrics_share_select_lines_hint">Select contiguous lyrics (%1$d/%2$d lines)</string>
+    <string name="lyrics_share_preview_more_lines">… %1$d lines total</string>
+    <string name="lyrics_share_saved_to_gallery">Saved to Gallery</string>
+    <string name="lyrics_share_save_failed">Failed to save. Please try again.</string>
+    <string name="lyrics_share_save_gallery_cd">Save lyrics card to gallery</string>
+    <string name="lyrics_share_save_gallery">Save to Gallery</string>
+    <string name="lyrics_share_open_chooser_failed">Unable to open system share sheet</string>
+    <string name="lyrics_share_render_failed">Failed to create share card</string>
+    <string name="lyrics_share_poster_cd">Share lyrics poster</string>
+    <string name="lyrics_share_poster">Share Poster</string>
+</resources>

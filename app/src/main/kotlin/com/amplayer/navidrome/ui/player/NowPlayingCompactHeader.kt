@@ -34,6 +34,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -41,6 +42,7 @@ import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberFavoritePopScale
@@ -156,6 +158,8 @@ internal fun NowPlayingCompactHeader(
                 resolveGoToTargets(currentSong).hasAnyTarget
             }
             val canOpenGoTo = hasGoToTargets && (onOpenGoToMenu != null || onOpenGoToSheet != null)
+            val goToDesc = stringResource(R.string.player_a11y_go_to_album_or_artist)
+            val notPlayingLabel = stringResource(R.string.player_not_playing)
             Column(
                 modifier = Modifier
                     .weight(1f)
@@ -169,7 +173,7 @@ internal fun NowPlayingCompactHeader(
                             Modifier
                                 .semantics {
                                     role = Role.Button
-                                    contentDescription = "前往专辑或艺人"
+                                    contentDescription = goToDesc
                                 }
                                 .liquidMenuTrigger(
                                     enabled = true,
@@ -193,7 +197,7 @@ internal fun NowPlayingCompactHeader(
                     ),
             ) {
                 AmFadingMarqueeText(
-                    text = currentSong?.title ?: "未在播放",
+                    text = currentSong?.title ?: notPlayingLabel,
                     style = AmTheme.typography.headline.copy(fontWeight = FontWeight.Bold),
                     color = Color.White,
                     edgeFadeWidth = 12.dp,
@@ -213,7 +217,9 @@ internal fun NowPlayingCompactHeader(
             ) {
                 CircularArtworkPillButton(
                     icon = WeiloMochiIcons.star(selected = isStarred),
-                    contentDescription = if (isStarred) "取消收藏" else "收藏",
+                    contentDescription = stringResource(
+                        if (isStarred) R.string.player_a11y_unfavorite else R.string.player_a11y_favorite,
+                    ),
                     tint = if (isStarred) Color.White else Color.White.copy(alpha = 0.92f),
                     activeBg = isStarred,
                     extraScaleProvider = favoriteScale,
@@ -224,7 +230,7 @@ internal fun NowPlayingCompactHeader(
                     },
                 )
                 CircularArtworkMenuTriggerButton(
-                    contentDescription = "更多",
+                    contentDescription = stringResource(R.string.player_a11y_more),
                     testTag = "now_playing_compact_more",
                     anchorId = "now_playing_compact_more",
                     enabled = currentSong != null,
@@ -369,7 +375,7 @@ internal fun LyricsBottomDockButton(
                 role = Role.Button,
                 highlightColor = Color.White,
                 isLightSurface = false,
-                contentDescription = "歌词",
+                contentDescription = stringResource(R.string.player_a11y_lyrics),
             )
             .clip(CircleShape),
         contentAlignment = Alignment.Center,

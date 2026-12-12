@@ -33,7 +33,7 @@ class PluginImportDialogFormatTest {
             minRequestIntervalMs = 120L,
             respectRetryAfter = true,
         )
-        assertEquals("并发 ≤ 3 · 间隔 120ms", formatPluginRequestPolicySummary(paced))
+        assertEquals("Concurrency ≤ 3 · Interval 120ms", formatPluginRequestPolicySummary(paced))
 
         val strict = PluginRequestPolicy(
             maxConcurrentRequests = 2,
@@ -43,7 +43,7 @@ class PluginImportDialogFormatTest {
             allowDownload = false,
         )
         assertEquals(
-            "并发 ≤ 2 · 间隔 250ms · 忽略 429 退避 · 禁用预加载 · 禁用离线下载",
+            "Concurrency ≤ 2 · Interval 250ms · Ignore 429 Backoff · Preload Disabled · Downloads Disabled",
             formatPluginRequestPolicySummary(strict),
         )
     }

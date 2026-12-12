@@ -69,14 +69,14 @@ class AlbumSortMenuLogicTest {
         assertNull(formatArtistAlbumCardSubtitle(zeroYear, ArtistAlbumSortOrder.RELEASE_YEAR_DESC))
         assertNull(formatArtistAlbumCardSubtitle(noYear, ArtistAlbumSortOrder.RELEASE_YEAR_DESC))
 
-        assertEquals("2023 · 11 首", formatArtistAlbumCardSubtitle(normal, ArtistAlbumSortOrder.SONG_COUNT_DESC))
-        assertEquals("7 首曲目", formatArtistAlbumCardSubtitle(zeroYear, ArtistAlbumSortOrder.SONG_COUNT_DESC))
+        assertEquals("2023 · 11 tracks", formatArtistAlbumCardSubtitle(normal, ArtistAlbumSortOrder.SONG_COUNT_DESC))
+        assertEquals("7 Tracks", formatArtistAlbumCardSubtitle(zeroYear, ArtistAlbumSortOrder.SONG_COUNT_DESC))
         assertNull(formatArtistAlbumCardSubtitle(noYear, ArtistAlbumSortOrder.SONG_COUNT_DESC))
         assertNotNull(formatArtistAlbumCardSubtitle(normal, ArtistAlbumSortOrder.TITLE_ASC))
 
-        assertEquals("2023年", formatArtistAlbumCardDisplaySubtitle(normal, ArtistAlbumSortOrder.RELEASE_YEAR_DESC))
-        assertEquals("2023年 · 11 首", formatArtistAlbumCardDisplaySubtitle(normal, ArtistAlbumSortOrder.SONG_COUNT_DESC))
-        assertEquals("7 首曲目", formatArtistAlbumCardDisplaySubtitle(zeroYear, ArtistAlbumSortOrder.SONG_COUNT_DESC))
+        assertEquals("2023", formatArtistAlbumCardDisplaySubtitle(normal, ArtistAlbumSortOrder.RELEASE_YEAR_DESC))
+        assertEquals("2023 · 11 tracks", formatArtistAlbumCardDisplaySubtitle(normal, ArtistAlbumSortOrder.SONG_COUNT_DESC))
+        assertEquals("7 Tracks", formatArtistAlbumCardDisplaySubtitle(zeroYear, ArtistAlbumSortOrder.SONG_COUNT_DESC))
         assertNull(formatArtistAlbumCardDisplaySubtitle(noYear, ArtistAlbumSortOrder.RELEASE_YEAR_DESC))
     }
 }

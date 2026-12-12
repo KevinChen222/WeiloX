@@ -171,4 +171,6 @@
     <string name="quick_route_picker_subtitle">Switching routes keeps your current playback and queue intact.</string>
     <string name="quick_route_picker_lock_hint">Lock</string>
     <string name="quick_route_picker_prefer_hint">Prefer</string>
+    <string name="server_management_source_local">Local Music Library</string>
+    <string name="server_management_source_plugin">Plugin Source</string>
 </resources>

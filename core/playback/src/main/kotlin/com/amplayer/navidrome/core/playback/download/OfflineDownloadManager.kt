@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.core.playback.download
 
+import android.content.Context
+import androidx.annotation.StringRes
 import androidx.media3.common.util.UnstableApi
 import com.amplayer.navidrome.core.database.DownloadStatus
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
@@ -14,6 +16,7 @@ import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.OfflineDownloadQuality
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.playback.R
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.source.AudioQualityTier
@@ -68,6 +71,7 @@ class OfflineDownloadManager internal constructor(
     private val streamUrlResolver: StreamUrlResolver? = null,
     private val sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
     private val pluginOkHttpClient: OkHttpClient? = null,
+    private val context: Context? = null,
 ) : PluginUninstallCleanupListener {
     constructor(
         downloadStore: OfflineDownloadStore,
@@ -81,6 +85,7 @@ class OfflineDownloadManager internal constructor(
         streamUrlResolver: StreamUrlResolver? = null,
         sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
         pluginOkHttpClient: OkHttpClient? = null,
+        context: Context? = null,
     ) : this(
         downloadStore = downloadStore,
         coverArtUrlProvider = coverArtUrlProvider,
@@ -94,7 +99,11 @@ class OfflineDownloadManager internal constructor(
         streamUrlResolver = streamUrlResolver,
         sourceCapabilitiesLookup = sourceCapabilitiesLookup,
         pluginOkHttpClient = pluginOkHttpClient,
+        context = context,
     )
+
+    private fun localizedMessage(@StringRes resId: Int, fallback: String): String =
+        context?.getString(resId) ?: fallback
 
     private val rangeDownloader = OfflineRangeDownloader(streamingOkHttpClient, storageDirs, fileSystem)
     private val concurrencySemaphore = Semaphore(MAX_CONCURRENT_DOWNLOADS)
@@ -357,7 +366,7 @@ class OfflineDownloadManager internal constructor(
                 key.serverId,
                 key.songId,
                 DownloadStatus.DELETING,
-                errorMessage = DELETE_FAILED_MESSAGE,
+                errorMessage = localizedMessage(R.string.playback_download_delete_failed, DELETE_FAILED_MESSAGE),
             )
         }
     }
@@ -414,7 +423,7 @@ class OfflineDownloadManager internal constructor(
                         key.serverId,
                         key.songId,
                         DownloadStatus.DELETING,
-                        errorMessage = DELETE_FAILED_MESSAGE,
+                        errorMessage = localizedMessage(R.string.playback_download_delete_failed, DELETE_FAILED_MESSAGE),
                     )
                 }
             }
@@ -437,7 +446,7 @@ class OfflineDownloadManager internal constructor(
                         record.serverId,
                         record.songId,
                         DownloadStatus.FAILED,
-                        errorMessage = PUBLISH_INCOMPLETE_MESSAGE,
+                        errorMessage = localizedMessage(R.string.playback_download_publish_incomplete, PUBLISH_INCOMPLETE_MESSAGE),
                     )
                 }
             }
@@ -450,7 +459,7 @@ class OfflineDownloadManager internal constructor(
                         record.serverId,
                         record.songId,
                         DownloadStatus.FAILED,
-                        errorMessage = MISSING_LOCAL_FILE_MESSAGE,
+                        errorMessage = localizedMessage(R.string.playback_download_missing_local_file, MISSING_LOCAL_FILE_MESSAGE),
                     )
                 }
             }
@@ -521,7 +530,12 @@ class OfflineDownloadManager internal constructor(
         val latest = downloadStore.getDownload(key.serverId, key.songId) ?: return
         if (latest.status == DownloadStatus.COMPLETED) return
         if (!supportsDownload(key.serverId)) {
-            downloadStore.markStatus(key.serverId, key.songId, DownloadStatus.FAILED, DOWNLOAD_UNSUPPORTED_MESSAGE)
+            downloadStore.markStatus(
+                key.serverId,
+                key.songId,
+                DownloadStatus.FAILED,
+                localizedMessage(R.string.playback_download_unsupported, DOWNLOAD_UNSUPPORTED_MESSAGE),
+            )
             return
         }
         val target = storageDirs.targetFileFor(key.serverId, key.songId, File(latest.localFilePath).extension)
@@ -557,7 +571,7 @@ class OfflineDownloadManager internal constructor(
                     song.serverId,
                     song.id,
                     DownloadStatus.DELETING,
-                    errorMessage = DELETE_FAILED_MESSAGE,
+                    errorMessage = localizedMessage(R.string.playback_download_delete_failed, DELETE_FAILED_MESSAGE),
                 )
                 return
             }
@@ -642,7 +656,12 @@ class OfflineDownloadManager internal constructor(
                 val pausedJob = activeJobs.getValue(key)
                 wifiPausedJobs[key] = pausedJob
                 try {
-                    downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.PAUSED, WIFI_ONLY_PAUSED_MESSAGE)
+                    downloadStore.markStatus(
+                        record.serverId,
+                        record.songId,
+                        DownloadStatus.PAUSED,
+                        localizedMessage(R.string.playback_download_wifi_only_paused, WIFI_ONLY_PAUSED_MESSAGE),
+                    )
                 } catch (error: Exception) {
                     wifiPausedJobs.remove(key, pausedJob)
                     throw error
@@ -653,7 +672,12 @@ class OfflineDownloadManager internal constructor(
 
             val candidates = resolveDownloadCandidates(record, profile)
             if (candidates.isEmpty()) {
-                downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
+                downloadStore.markStatus(
+                    record.serverId,
+                    record.songId,
+                    DownloadStatus.FAILED,
+                    localizedMessage(R.string.playback_download_url_failed, URL_GENERATION_FAILED_MESSAGE),
+                )
                 return@withContext
             }
             var total = -1L
@@ -702,7 +726,12 @@ class OfflineDownloadManager internal constructor(
     ) {
         val key = DownloadKey(record.serverId, record.songId)
         if (!supportsDownload(record.serverId)) {
-            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, DOWNLOAD_UNSUPPORTED_MESSAGE)
+            downloadStore.markStatus(
+                record.serverId,
+                record.songId,
+                DownloadStatus.FAILED,
+                localizedMessage(R.string.playback_download_unsupported, DOWNLOAD_UNSUPPORTED_MESSAGE),
+            )
             return
         }
         val qualityTier = pluginDownloadQualityTier(record)
@@ -721,7 +750,12 @@ class OfflineDownloadManager internal constructor(
             val pausedJob = activeJobs.getValue(key)
             wifiPausedJobs[key] = pausedJob
             try {
-                downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.PAUSED, WIFI_ONLY_PAUSED_MESSAGE)
+                downloadStore.markStatus(
+                    record.serverId,
+                    record.songId,
+                    DownloadStatus.PAUSED,
+                    localizedMessage(R.string.playback_download_wifi_only_paused, WIFI_ONLY_PAUSED_MESSAGE),
+                )
             } catch (error: Exception) {
                 wifiPausedJobs.remove(key, pausedJob)
                 throw error
@@ -732,7 +766,12 @@ class OfflineDownloadManager internal constructor(
 
         val resolver = streamUrlResolver?.takeIf { it.supports(record.serverId) }
         if (resolver == null) {
-            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
+            downloadStore.markStatus(
+                record.serverId,
+                record.songId,
+                DownloadStatus.FAILED,
+                localizedMessage(R.string.playback_download_url_failed, URL_GENERATION_FAILED_MESSAGE),
+            )
             return
         }
         val song = pendingSongsByKey[key]
@@ -741,7 +780,12 @@ class OfflineDownloadManager internal constructor(
 
         val initial = resolver.resolveStream(song = song, qualityTier = qualityTier, forceRefresh = false)
         if (initial == null) {
-            downloadStore.markStatus(record.serverId, record.songId, DownloadStatus.FAILED, "无法生成下载链接")
+            downloadStore.markStatus(
+                record.serverId,
+                record.songId,
+                DownloadStatus.FAILED,
+                localizedMessage(R.string.playback_download_url_failed, URL_GENERATION_FAILED_MESSAGE),
+            )
             return
         }
         rejectUnsupportedPluginDownload(initial)?.let { rejectionMessage ->
@@ -796,11 +840,11 @@ class OfflineDownloadManager internal constructor(
     private fun rejectUnsupportedPluginDownload(
         resolved: com.amplayer.navidrome.core.source.ResolvedStreamMedia,
     ): String? = when {
-        resolved.isPreview -> PREVIEW_STREAM_REJECTED_MESSAGE
-        resolved.drm != null -> DRM_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE
+        resolved.isPreview -> localizedMessage(R.string.playback_download_preview_rejected, PREVIEW_STREAM_REJECTED_MESSAGE)
+        resolved.drm != null -> localizedMessage(R.string.playback_download_drm_unsupported, DRM_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE)
         resolved.effectiveStreamFormat != com.amplayer.navidrome.core.source.StreamMediaFormat.PROGRESSIVE ->
-            ADAPTIVE_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE
-        !resolved.allowDownload -> DOWNLOAD_UNSUPPORTED_MESSAGE
+            localizedMessage(R.string.playback_download_adaptive_unsupported, ADAPTIVE_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE)
+        !resolved.allowDownload -> localizedMessage(R.string.playback_download_unsupported, DOWNLOAD_UNSUPPORTED_MESSAGE)
         else -> null
     }
 
@@ -922,13 +966,14 @@ class OfflineDownloadManager internal constructor(
     companion object {
         const val MAX_CONCURRENT_DOWNLOADS: Int = 2
         const val OPUS_OFFLINE_BITRATE_KBPS: Int = 128
-        const val WIFI_ONLY_PAUSED_MESSAGE: String = "已暂停：等待 Wi-Fi 网络"
-        const val DELETE_FAILED_MESSAGE: String = "删除本地文件失败，请重试"
-        const val PUBLISH_INCOMPLETE_MESSAGE: String = "保存离线文件未完成，请重试"
-        const val MISSING_LOCAL_FILE_MESSAGE: String = "本地离线文件已丢失"
-        const val DOWNLOAD_UNSUPPORTED_MESSAGE: String = "当前音源不支持离线下载"
-        const val PREVIEW_STREAM_REJECTED_MESSAGE: String = "试听片段不支持离线下载"
-        const val DRM_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE: String = "DRM 保护音频不支持离线下载"
-        const val ADAPTIVE_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE: String = "流媒体分段格式暂不支持离线下载"
+        const val URL_GENERATION_FAILED_MESSAGE: String = "Unable to generate download URL"
+        const val WIFI_ONLY_PAUSED_MESSAGE: String = "Paused: waiting for Wi-Fi"
+        const val DELETE_FAILED_MESSAGE: String = "Failed to delete local file. Please try again."
+        const val PUBLISH_INCOMPLETE_MESSAGE: String = "Failed to save offline file. Please try again."
+        const val MISSING_LOCAL_FILE_MESSAGE: String = "Local offline file is missing"
+        const val DOWNLOAD_UNSUPPORTED_MESSAGE: String = "Offline downloads are not supported by this source"
+        const val PREVIEW_STREAM_REJECTED_MESSAGE: String = "Preview clips cannot be downloaded offline"
+        const val DRM_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE: String = "DRM-protected audio cannot be downloaded offline"
+        const val ADAPTIVE_STREAM_DOWNLOAD_UNSUPPORTED_MESSAGE: String = "Adaptive segmented streams cannot be downloaded offline"
     }
 }

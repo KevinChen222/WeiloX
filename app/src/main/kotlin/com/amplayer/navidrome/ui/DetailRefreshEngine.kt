@@ -26,6 +26,7 @@ internal class DetailRefreshEngine(
     private val sessionCoordinator: ServerSessionCoordinator,
     private val isOfflineMode: () -> Boolean,
     private val formatError: (Throwable) -> String,
+    private val offlineErrorMessage: () -> String = { "Offline mode is active; online tracks cannot be loaded" },
     private val classifyErrorRemediation: (Throwable) -> PluginErrorRemediation? = ::resolvePluginErrorRemediation,
     private val cacheLimit: Int,
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
@@ -81,7 +82,7 @@ internal class DetailRefreshEngine(
             val initialCached = cache.snapshot(key, summary).detail
             val initialHasContent = initialCached != null && hasDisplayableContent(initialCached)
             // Mark loading synchronously BEFORE any Room read when content is missing or on
-            // explicit retry so the UI never flashes or stalls on "该专辑暂无曲目" while Room is busy.
+            // explicit retry so the UI never flashes or stalls on empty track list while Room is busy.
             val preMarkedLoading = !initialHasContent || force
             if (preMarkedLoading) {
                 cache.markLoading(key, generation)
@@ -107,7 +108,7 @@ internal class DetailRefreshEngine(
                     var markedLoading = preMarkedLoading
                     try {
                         var cachedDetail = cache.snapshot(key, summary).detail
-                        // On explicit forced retry ("重新拉取"), skip Room read completely so a busy
+                        // On explicit forced retry, skip Room read completely so a busy
                         // SQLite executor can never delay or block the interactive network fetch.
                         if (!force && cachedDetail == null) {
                             val observed = runCatchingCancellable {
@@ -136,7 +137,7 @@ internal class DetailRefreshEngine(
                         if (!key.serverId.isLocalFolderId && isOfflineMode()) {
                             if (!hasContent) {
                                 commitIfCurrent {
-                                    cache.markError(key, "当前处于离线模式，无法加载在线曲目")
+                                    cache.markError(key, offlineErrorMessage())
                                 }
                             }
                             return

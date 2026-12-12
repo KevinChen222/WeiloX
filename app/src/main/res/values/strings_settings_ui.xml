@@ -1,0 +1,242 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Language selector (Stage 5.1) -->
+    <string name="settings_language_title">Language</string>
+    <string name="settings_language_follow_system">Follow System</string>
+    <string name="settings_language_zh_cn">&#x7B80;&#x4F53;&#x4E2D;&#x6587;</string>
+    <string name="settings_language_en">English</string>
+
+    <!-- Settings Center root & chrome -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_done">Done</string>
+    <string name="settings_back">Back</string>
+    <string name="settings_cancel">Cancel</string>
+    <string name="settings_reset">Reset</string>
+    <string name="settings_section_appearance">Appearance</string>
+    <string name="settings_section_lyrics">Lyrics</string>
+    <string name="settings_section_storage_cache">Storage &amp; Cache</string>
+    <string name="settings_section_system">System</string>
+    <string name="settings_section_about">About</string>
+    <string name="settings_section_sources">Music Sources &amp; Routes</string>
+
+    <!-- Theme & launcher icon -->
+    <string name="settings_theme_mode_title">Theme</string>
+    <string name="settings_theme_mode_system">Follow System</string>
+    <string name="settings_theme_mode_light">Light</string>
+    <string name="settings_theme_mode_dark">Dark</string>
+    <string name="settings_theme_mode_oled">OLED Black</string>
+    <string name="settings_theme_preview_listen_now">Listen Now</string>
+    <string name="settings_app_icon_title">App Icon</string>
+    <string name="settings_app_icon_default">Default Icon</string>
+    <string name="settings_app_icon_alternate">Alternate Icon</string>
+    <string name="settings_app_icon_switched_title">Switched to %1$s icon</string>
+    <string name="settings_app_icon_switched_subtitle">Home screen icon will refresh shortly</string>
+    <string name="settings_app_icon_switch_failed">Failed to switch app icon. Please try again.</string>
+
+    <!-- Music sources & catalog sync -->
+    <string name="settings_sources_manage_title">Manage Sources &amp; Routes</string>
+    <string name="settings_sources_none_selected">No music source selected</string>
+    <string name="settings_sources_local_summary">Local Music · %1$s · %2$d folders</string>
+    <string name="settings_sources_count_suffix"> · %1$d sources</string>
+    <string name="settings_sources_plugin_summary">Plugin Source · %1$s%2$s</string>
+    <string name="settings_sources_remote_summary">%1$s · %2$s%3$s</string>
+    <string name="settings_background_catalog_sync_title">Background Library Sync</string>
+    <string name="settings_background_catalog_sync_subtitle">Gently paginates library and album counts after sign-in; disable on rate-limited shared servers to fetch on demand</string>
+
+    <!-- Lyrics settings -->
+    <string name="settings_lyrics_translation">Lyrics Translation</string>
+    <string name="settings_lyrics_romanization">Lyrics Romanization</string>
+    <string name="settings_lyrics_statusbar_title">Status Bar Lyrics</string>
+    <string name="settings_lyrics_statusbar_subtitle">ColorOS Fluid Cloud native expanded card lyrics and third-party status bar lyrics API</string>
+    <string name="settings_lyrics_lockscreen_title">Lock Screen Lyrics</string>
+    <string name="settings_lyrics_lockscreen_subtitle">Show live lyrics in the lock screen media subtitle while playing; restores artist name on unlock or screen off</string>
+    <string name="settings_lyrics_lrclib">LRCLIB Online Lyrics</string>
+    <string name="settings_lyrics_amll">AMLL Word-by-Word Lyrics</string>
+
+    <!-- Storage & cache -->
+    <string name="settings_storage_offline_mode">Offline Playback</string>
+    <string name="settings_storage_audio_cache_limit">Song Cache Limit</string>
+    <string name="settings_storage_audio_cache_label">Song Cache</string>
+    <string name="settings_storage_other_cache_limit">Other Cache Limit</string>
+    <string name="settings_storage_other_cache_label">Other Cache</string>
+    <string name="settings_storage_manage_downloads">Manage Downloaded Music</string>
+    <string name="settings_storage_used_value">Used %1$s</string>
+    <string name="settings_storage_rebuild_index_title">Rebuild Server Library Index</string>
+    <string name="settings_storage_rebuild_index_dialog_title">Rebuild Library Index</string>
+    <string name="settings_storage_rebuild_index_dialog_message">Clears the local library index for \"%1$s\" and re-syncs from the server. Offline downloads, favorites, device playlists, and local folders will not be deleted.</string>
+    <string name="settings_storage_rebuild_index_confirm">Rebuild</string>
+    <string name="settings_storage_rebuild_index_progress">Rebuilding library index…</string>
+    <string name="settings_cache_quota_off">Off</string>
+    <string name="settings_cache_status_clearing">Clearing…</string>
+    <string name="settings_cache_status_freed_remaining">Freed %1$s · Remaining %2$s</string>
+    <string name="settings_cache_status_freed">Freed %1$s</string>
+    <string name="settings_cache_status_cleared_used">Cleared · Used %1$s</string>
+    <string name="settings_cache_status_used_with_suffix">Used %1$s · %2$s</string>
+    <string name="settings_cache_status_used">Used %1$s</string>
+    <string name="settings_cache_prefix_freed">Freed </string>
+    <string name="settings_cache_prefix_remaining"> · Remaining </string>
+    <string name="settings_cache_prefix_cleared_used">Cleared · Used </string>
+    <string name="settings_cache_prefix_used">Used </string>
+    <string name="settings_cache_protected_note">Synced library index, permanent offline downloads (used %1$s), local library, device playlists, and manual lyric offsets are unaffected by cache cleanup.</string>
+    <string name="settings_cache_cleared_scoped_toast">Cleared %1$s (%2$s)</string>
+    <string name="settings_cache_cleared_toast">Cleared %1$s</string>
+    <string name="settings_cache_freed_subtitle">Freed %1$s</string>
+    <string name="settings_cache_clear_action">Clear</string>
+    <string name="settings_cache_clear_content_desc">Clear %1$s</string>
+    <string name="settings_disclosure_collapse">Collapse</string>
+    <string name="settings_disclosure_expand">Expand</string>
+    <string name="settings_disclosure_expanded">Expanded</string>
+    <string name="settings_disclosure_collapsed">Collapsed</string>
+    <string name="settings_cache_other_breakdown_toggle">View Usage Breakdown</string>
+    <string name="settings_cache_validation_records">Refresh Validation Records</string>
+    <string name="settings_cache_refresh_policy_title">Refresh Policy</string>
+    <string name="settings_cache_refresh_table_toggle">View Max Refresh Intervals</string>
+    <string name="settings_storage_unknown_plugin">Plugin Source (%1$s)</string>
+    <string name="settings_storage_local_library">Local Music Library</string>
+
+    <!-- System & About -->
+    <string name="settings_system_keepalive_title">Background Keep-Alive</string>
+    <string name="settings_system_keepalive_fallback_toast">Open battery management for this app in system settings</string>
+    <string name="settings_about_licenses">Open Source Licenses</string>
+    <string name="settings_about_version">Version</string>
+
+    <!-- Open source licenses screen -->
+    <string name="licenses_title">Open Source Licenses &amp; Credits</string>
+    <string name="licenses_close">Close</string>
+    <string name="licenses_intro_notice">The third-party dependency list below is automatically collected at build time by AboutLibraries; see also LICENSE and NOTICE.md in the repository root.</string>
+    <string name="licenses_loading">Loading open-source dependencies…</string>
+    <string name="licenses_components_header">Third-Party Open Source Components (%1$d)</string>
+
+    <!-- Audio quality, Hi-Fi output, Playback effects & DSP -->
+    <string name="settings_audio_original_quality">Original Quality</string>
+    <string name="settings_audio_network_quality_section">Streaming Quality</string>
+    <string name="settings_audio_streaming_ceiling_title">Streaming / Plugin Quality Ceiling</string>
+    <string name="settings_audio_cellular_title">Cellular</string>
+    <string name="settings_audio_replaygain_off">Off</string>
+    <string name="settings_audio_replaygain_track">Track</string>
+    <string name="settings_audio_replaygain_album">Album</string>
+    <string name="settings_audio_replaygain_auto">Auto</string>
+    <string name="settings_audio_backend_audiotrack_desc">Broadest compatibility, supporting system mixing and Bluetooth devices.</string>
+    <string name="settings_audio_backend_aaudio_desc">Low-latency memory-mapped path that bypasses part of the system audio server buffer.</string>
+    <string name="settings_audio_backend_bitperfect_desc">Android 14+ USB DAC can request native HAL sample rate and bit depth passthrough.</string>
+    <string name="settings_audio_backend_summary">Controls how audio data is written to the Android audio driver; choose based on your hardware and stability needs.</string>
+    <string name="settings_audio_buffer_summary">Smaller buffers speed up playback start and track switches, but are more prone to underruns (XRun) under high bitrates or power saving. Increase buffer size if you hear dropouts or clicks.</string>
+    <string name="settings_audio_dsd_dop_desc">Packs the DSD bitstream inside 24-bit PCM frames for DoP-capable external DACs; falls back to PCM if passthrough conditions are not met.</string>
+    <string name="settings_audio_dsd_pcm_desc">Converts DSD to high-precision PCM in real time using the built-in decoder; compatible with all output devices.</string>
+    <string name="settings_audio_dsd_summary">Controls the output encapsulation strategy when playing DSF / DFF tracks.</string>
+    <string name="settings_dsp_status_direct_bypass">Audio Direct</string>
+    <string name="settings_dsp_status_peq_bands">PEQ %1$d-band</string>
+    <string name="settings_dsp_status_balance">Balance</string>
+    <string name="settings_dsp_status_mono">Mono</string>
+    <string name="settings_dsp_status_per_device">Per-Device</string>
+    <string name="settings_dsp_status_default">Default</string>
+    <string name="settings_audio_effects_section">Playback Effects</string>
+    <string name="settings_audio_direct_point_title">Lossless Passthrough</string>
+    <string name="settings_audio_direct_point_desc">Pair with Bit-Perfect / USB DAC to preserve original sample rate and bit depth as closely as possible.</string>
+    <string name="settings_audio_replaygain_title">Loudness Normalization</string>
+    <string name="settings_audio_replaygain_info_title">Loudness Normalization (ReplayGain)</string>
+    <string name="settings_audio_replaygain_info_summary">Automatically balances volume across albums using ReplayGain tags to avoid sudden loudness jumps between tracks.</string>
+    <string name="settings_audio_replaygain_point_track_album_title">Track / Album</string>
+    <string name="settings_audio_replaygain_point_track_album_desc">Calibrates loudness per individual track or preserves full-album dynamic range.</string>
+    <string name="settings_audio_replaygain_point_auto_title">Auto</string>
+    <string name="settings_audio_replaygain_point_auto_desc">Uses album gain for sequential album playback and switches to track gain for shuffle or playlists.</string>
+    <string name="settings_audio_preamp_title">Pre-amp</string>
+    <string name="settings_audio_crossfade_title">Crossfade</string>
+    <string name="settings_audio_crossfade_seconds">%1$d s</string>
+    <string name="settings_audiophile_term_info_cd">%1$s info</string>
+    <string name="settings_dsp_peq_info_summary">Supports up to 32 high-precision parametric filter bands (Peak / Low Shelf / High Shelf) and direct AutoEQ headphone compensation curve import.</string>
+    <string name="settings_dsp_peq_info_preamp_desc">Lower global Pre-amp when boosting bands to leave headroom for peaks and prevent digital clipping.</string>
+    <string name="settings_dsp_acoustics_info_summary">Acoustic and protective processing tailored for headphone staging and digital output dynamic range.</string>
+    <string name="settings_dsp_crossfeed_info_desc">Simulates natural speaker stereo crosstalk to reduce in-head localization and listening fatigue on headphones.</string>
+    <string name="settings_dsp_limiter_info_desc">Smoothly limits peaks near 0 dBFS to prevent clipping distortion from EQ boosts or loud masters.</string>
+    <string name="settings_dsp_dither_info_desc">%1$s, converting truncation quantization distortion into a gentler low noise floor.</string>
+
+    <!-- Custom Avatar -->
+    <string name="settings_avatar_section_header">User Avatar</string>
+    <string name="settings_avatar_picker_open_failed">Unable to open system gallery</string>
+    <string name="settings_avatar_picker_no_permission">No permission to open system gallery</string>
+    <string name="settings_avatar_importing">Importing avatar…</string>
+    <string name="settings_avatar_choose_from_gallery">Choose Avatar from Gallery</string>
+    <string name="settings_avatar_resetting">Restoring…</string>
+    <string name="settings_avatar_reset_default">Restore Default Avatar</string>
+    <string name="settings_avatar_applied">Custom avatar applied</string>
+    <string name="settings_avatar_restored">Default avatar restored</string>
+    <string name="settings_avatar_error_no_permission">No permission to read or save avatar</string>
+    <string name="settings_avatar_error_import_failed">Unable to import avatar. Please try again.</string>
+    <string name="settings_avatar_error_reset_failed">Unable to restore default avatar. Please try again.</string>
+    <string name="settings_avatar_error_invalid_dimensions">Image dimensions are invalid or too large</string>
+    <string name="settings_avatar_error_too_large">Image is too large. Choose an image under 32 MB.</string>
+    <string name="settings_avatar_error_empty">Selected image is empty</string>
+    <string name="settings_avatar_error_unsupported_uri">Please select an image from the gallery</string>
+    <string name="settings_avatar_error_unreadable">Unable to read selected image</string>
+    <string name="settings_avatar_error_corrupt">Image is corrupt or in an unsupported format</string>
+    <string name="settings_avatar_error_dir_failed">Unable to create avatar directory</string>
+    <string name="settings_avatar_error_save_failed">Unable to save avatar</string>
+
+    <!-- Custom Font -->
+    <string name="settings_font_section_header">Font</string>
+    <string name="settings_font_current_label">Current Font</string>
+    <string name="settings_font_system_default">System Default</string>
+    <string name="settings_font_custom_default_name">Custom Font</string>
+    <string name="settings_font_loading">Loading…</string>
+    <string name="settings_font_unavailable_fallback">Font unavailable, reverted to system default</string>
+    <string name="settings_font_preview_sample">Hello World · WeiloX 1234</string>
+    <string name="settings_font_picker_open_failed">Unable to open system file picker</string>
+    <string name="settings_font_picker_no_permission">No permission to open system file picker</string>
+    <string name="settings_font_importing">Importing…</string>
+    <string name="settings_font_import_button">Import Font</string>
+    <string name="settings_font_resetting">Restoring…</string>
+    <string name="settings_font_reset_button">Restore Default</string>
+    <string name="settings_font_applied_generic">Custom font applied</string>
+    <string name="settings_font_applied_named">Font applied: %1$s</string>
+    <string name="settings_font_restored">System default font restored</string>
+    <string name="settings_font_error_apply_failed">Unable to apply font. Please try again.</string>
+    <string name="settings_font_error_reset_failed">Unable to restore default font. Please try again.</string>
+    <string name="settings_font_error_unsupported_ext">Only .ttf or .otf font files are supported</string>
+    <string name="settings_font_error_too_large">Font file is too large (max 64 MB)</string>
+    <string name="settings_font_error_dir_failed">Unable to create local font storage directory</string>
+    <string name="settings_font_error_empty">Font file is empty or incomplete</string>
+    <string name="settings_font_error_invalid_header">Invalid font file. Please select a standard .ttf or .otf font.</string>
+    <string name="settings_font_error_parse_failed">Unable to parse font file. It may be corrupt or unsupported.</string>
+    <string name="settings_font_error_no_permission">No permission to read the selected font file</string>
+    <string name="settings_font_error_read_failed">Failed to read font file: %1$s</string>
+    <string name="settings_font_error_io">I/O error</string>
+    <string name="settings_font_error_open_stream">Unable to open font file stream</string>
+
+    <!-- Backup & Restore -->
+    <string name="settings_backup_section_header">Backup &amp; Restore</string>
+    <string name="settings_backup_export_subtitle">Select categories to export (v5)</string>
+    <string name="settings_backup_import_title">Import Backup</string>
+    <string name="settings_backup_import_subtitle">Choose categories to restore, compatible with v1–v5</string>
+    <string name="settings_backup_more_options_title">More Backup Options</string>
+    <string name="settings_backup_working">Working…</string>
+    <string name="settings_backup_compat_export">Legacy Export</string>
+    <string name="settings_backup_v2_downgrade_title">Cannot Losslessly Downgrade to v2 Backup</string>
+    <string name="settings_backup_picker_open_failed">Unable to open system file picker. Please try again.</string>
+    <string name="settings_backup_inspecting_export">Checking exportable items…</string>
+    <string name="settings_backup_checking_v2">Checking v2 compatibility…</string>
+    <string name="settings_backup_export_failed_creds">Export failed. Check server credentials and try again.</string>
+    <string name="settings_backup_exporting">Exporting backup…</string>
+    <string name="settings_backup_export_failed">Export failed. Check server credentials and destination, then try again.</string>
+    <string name="settings_backup_reading">Reading backup…</string>
+    <string name="settings_backup_read_failed">Unable to read this file. Please choose a valid WeiloX JSON backup.</string>
+    <string name="settings_backup_restoring">Restoring backup…</string>
+    <string name="settings_backup_restore_incomplete">Restore did not complete; some preferences may have been updated. Check the backup and try again.</string>
+    <string name="settings_backup_v2_warning_header">The following servers use per-route certificate pinning or HTTP cleartext policies that cannot be losslessly downgraded to v2:\n</string>
+    <string name="settings_backup_v2_reason_mixed_http">Some routes enable separate HTTP cleartext policies</string>
+    <string name="settings_backup_v2_reason_distinct_pins">Multiple HTTPS routes pin different certificate fingerprints</string>
+    <string name="settings_backup_v2_reason_mixed_tls">Combines system-trusted HTTPS and self-signed TOFU certificate routes</string>
+    <string name="settings_backup_v2_reason_separator">, </string>
+    <string name="settings_backup_v2_issue_line">• %1$s: %2$s\n</string>
+    <string name="settings_backup_v2_warning_footer">Exporting a full v5 backup is recommended. For older app compatibility, you can also export compatible primary routes only (incompatible routes, plugin manifests, and local listening history will not be written to v2).</string>
+    <string name="settings_backup_restore_failed_none_applied">Restore failed without modifying existing settings. Check the backup file and try again.</string>
+    <string name="settings_backup_restore_partial_failure">%1$s applied, but %2$s failed to restore. Re-import the same backup file to retry.</string>
+    <string name="settings_backup_stage_validation">backup validation</string>
+    <string name="settings_backup_stage_playback">playback settings</string>
+    <string name="settings_backup_stage_appearance">appearance &amp; theme</string>
+    <string name="settings_backup_stage_lyrics">lyrics preferences</string>
+    <string name="settings_backup_stage_servers">server list</string>
+    <string name="settings_backup_stage_local_scanner">local scanner rules</string>
+    <string name="settings_backup_stage_listening_profile">listening history</string>
+    <string name="settings_backup_stage_plugins">plugin manifest</string>
+</resources>

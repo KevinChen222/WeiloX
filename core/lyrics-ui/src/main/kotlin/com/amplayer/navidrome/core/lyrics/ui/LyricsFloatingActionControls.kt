@@ -205,7 +205,9 @@ internal fun LyricsFloatingActionBar(
             LyricsFloatingCircleButton(
                 active = showTranslation,
                 enabled = isInteractive,
-                contentDescription = if (showTranslation) "隐藏翻译" else "显示翻译",
+                contentDescription = androidx.compose.ui.res.stringResource(
+                    if (showTranslation) R.string.lyrics_hide_translation else R.string.lyrics_show_translation,
+                ),
                 stateDescriptionText = null,
                 testTag = "lyrics_toggle_translation",
                 onClick = {
@@ -228,7 +230,9 @@ internal fun LyricsFloatingActionBar(
             LyricsFloatingCircleButton(
                 active = showRomanization,
                 enabled = isInteractive,
-                contentDescription = if (showRomanization) "隐藏发音" else "显示发音",
+                contentDescription = androidx.compose.ui.res.stringResource(
+                    if (showRomanization) R.string.lyrics_hide_romanization else R.string.lyrics_show_romanization,
+                ),
                 stateDescriptionText = null,
                 testTag = "lyrics_toggle_romanization",
                 onClick = {

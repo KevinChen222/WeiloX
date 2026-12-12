@@ -264,7 +264,7 @@ class SignalPathRowsTest {
             telemetry = telemetry,
             includeDetails = true,
         )
-        assertEquals("高解析度无损", info.badgeLabel)
+        assertEquals("Hi-Res Lossless", info.badgeLabel)
         assertEquals(true, info.isLosslessBadge)
         assertEquals(
             "DSD",

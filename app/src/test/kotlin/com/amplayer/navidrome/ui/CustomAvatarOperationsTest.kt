@@ -26,10 +26,10 @@ class CustomAvatarOperationsTest {
         assertEquals(AvatarOperation.IMPORT, operations.state.value.busy)
         save.complete(Unit)
         val applied = withTimeout(2000) { operations.state.first { it.busy == null } }
-        assertEquals("已应用自定义头像", applied.message)
+        assertEquals("Custom avatar applied", applied.message)
         operations.run(AvatarOperation.RESET) { reset = true }
         assertTrue(reset)
-        assertEquals("已恢复默认头像", operations.state.value.message)
+        assertEquals("Default avatar restored", operations.state.value.message)
     }
 
     @Test

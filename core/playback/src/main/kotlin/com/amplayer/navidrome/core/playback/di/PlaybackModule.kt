@@ -248,6 +248,7 @@ internal object PlaybackModule {
     @Provides
     @Singleton
     fun provideOfflineDownloadManager(
+        @ApplicationContext context: Context,
         downloadStore: OfflineDownloadStore,
         coverArtUrlProvider: CoverArtUrlProvider,
         @StreamingOkHttpClient streamingOkHttpClient: OkHttpClient,
@@ -271,6 +272,7 @@ internal object PlaybackModule {
             streamUrlResolver = streamUrlResolver.orElse(null),
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             pluginOkHttpClient = pluginOkHttpClient,
+            context = context,
         )
     }
 
@@ -320,6 +322,9 @@ internal object PlaybackModule {
         shouldBypassStreamCache = upstreamFactory::shouldBypassStreamCache,
         pluginStreamCacheCheck = upstreamFactory::resolveAllowsDiskCacheBlocking,
         pluginStreamTelemetryLookup = upstreamFactory::peekResolvedStreamTelemetry,
+        offlineUnavailableMessageProvider = {
+            context.getString(com.amplayer.navidrome.core.playback.R.string.playback_offline_mode_unavailable)
+        },
     )
 
     @Provides
@@ -456,6 +461,7 @@ internal object PlaybackModule {
     @Provides
     @Singleton
     fun provideAndroidAutoMediaTree(
+        @ApplicationContext context: Context,
         serverRepository: ServerRepository,
         persistenceRepository: PlaybackPersistenceRepository,
         libraryRepository: LibraryRepository,
@@ -467,6 +473,7 @@ internal object PlaybackModule {
         libraryRepository = libraryRepository,
         subsonicApiClient = subsonicApiClient,
         coverArtUrlProvider = coverArtUrlProvider,
+        context = context,
     )
 
     @Provides

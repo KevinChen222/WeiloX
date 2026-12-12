@@ -277,10 +277,23 @@ internal fun LazyListScope.localFolderBrowserItems(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val summary = buildList {
-                    if (folder.subfolderCount > 0) add("${folder.subfolderCount} 个子文件夹")
-                    if (folder.songCount > 0 || folder.subfolderCount == 0) add("${folder.songCount} 首")
-                }.joinToString(" · ")
+                val subfolderLabel = if (folder.subfolderCount > 0) {
+                    androidx.compose.ui.res.stringResource(
+                        com.amplayer.navidrome.R.string.local_browser_subfolder_count,
+                        folder.subfolderCount,
+                    )
+                } else {
+                    null
+                }
+                val songLabel = if (folder.songCount > 0 || folder.subfolderCount == 0) {
+                    androidx.compose.ui.res.stringResource(
+                        com.amplayer.navidrome.R.string.local_browser_song_count,
+                        folder.songCount,
+                    )
+                } else {
+                    null
+                }
+                val summary = listOfNotNull(subfolderLabel, songLabel).joinToString(" · ")
                 Text(
                     text = summary,
                     style = AmTheme.typography.caption1.tabularNumbers,

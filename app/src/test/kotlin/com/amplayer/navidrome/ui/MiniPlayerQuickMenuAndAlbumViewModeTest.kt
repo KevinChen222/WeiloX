@@ -23,7 +23,7 @@ class MiniPlayerQuickMenuAndAlbumViewModeTest {
 
         assertEquals(5, actions.size)
         assertEquals(MINI_PLAYER_QUICK_ACTION_FAVORITE, actions[0].id)
-        assertEquals("取消收藏", actions[0].label)
+        assertEquals("Remove from Favorites", actions[0].label)
         assertTrue(actions[0].isActive)
         assertEquals(0, actions[0].groupId)
 
@@ -31,7 +31,7 @@ class MiniPlayerQuickMenuAndAlbumViewModeTest {
         assertEquals(0, actions[1].groupId)
 
         assertEquals(MINI_PLAYER_QUICK_ACTION_STATUS_BAR_LYRICS, actions[2].id)
-        assertEquals("状态栏歌词 · 开", actions[2].label)
+        assertEquals("Status Bar Lyrics · On", actions[2].label)
         assertTrue(actions[2].isActive)
         assertEquals(1, actions[2].groupId)
 
@@ -51,9 +51,9 @@ class MiniPlayerQuickMenuAndAlbumViewModeTest {
         )
 
         assertEquals(4, actions.size)
-        assertEquals("收藏", actions[0].label)
+        assertEquals("Favorite", actions[0].label)
         assertFalse(actions[0].isActive)
-        assertEquals("状态栏歌词 · 关", actions[2].label)
+        assertEquals("Status Bar Lyrics · Off", actions[2].label)
         assertFalse(actions[2].isActive)
         assertTrue(actions.none { it.id == MINI_PLAYER_QUICK_ACTION_GO_TO_ALBUM })
         assertEquals(MINI_PLAYER_QUICK_ACTION_OPEN_QUEUE, actions[3].id)

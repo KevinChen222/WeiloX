@@ -164,6 +164,24 @@ internal class PluginSnapshotEngine(
         }
     }
 
+    fun clearSlotAcrossAllPlugins(slot: SnapshotSlot) {
+        globalLock.write {
+            for (key in memorySlots.keys.toList()) {
+                if (key.slot == slot) {
+                    memorySlots.remove(key)
+                }
+            }
+            if (!rootDir.isDirectory) return@write
+            rootDir.listFiles()?.forEach { pluginDir ->
+                if (!pluginDir.isDirectory) return@forEach
+                pluginDir.listFiles()?.forEach { scopeDir ->
+                    if (!scopeDir.isDirectory) return@forEach
+                    File(scopeDir, slot.fileName).delete()
+                }
+            }
+        }
+    }
+
     /**
      * Evicts in-memory snapshot slots while keeping disk files warm.
      * When [keepPluginId] is non-null, slots for that active plugin stay resident in memory.

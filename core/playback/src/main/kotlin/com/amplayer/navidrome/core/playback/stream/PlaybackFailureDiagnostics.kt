@@ -76,8 +76,9 @@ internal fun PlaybackException.safePlaybackMessage(
     languageTag: String = Locale.getDefault().language,
 ): String {
     val chain = generateSequence<Throwable>(this) { it.cause }.take(12).toList()
-    if (chain.any { it is OfflineModeUnavailableException }) {
-        return OfflineModeUnavailableException.DEFAULT_MESSAGE
+    val offlineErr = chain.firstOrNull { it is OfflineModeUnavailableException } as? OfflineModeUnavailableException
+    if (offlineErr != null) {
+        return offlineErr.message?.takeIf { it.isNotBlank() } ?: OfflineModeUnavailableException.DEFAULT_MESSAGE
     }
     if (chain.any { it is PluginLocalHelperUnavailableException }) {
         return PluginLocalHelperUnavailableException.localizedMessage(languageTag)

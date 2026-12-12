@@ -121,7 +121,7 @@ internal fun SettingsSlider(
                     modifier = Modifier.testTag("${tag}_reset"),
                 ) {
                     Text(
-                        text = "重置",
+                        text = androidx.compose.ui.res.stringResource(com.amplayer.navidrome.R.string.settings_reset),
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
                         color = colors.brandText,
                     )

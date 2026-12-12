@@ -157,7 +157,7 @@ class PluginSourceViewModel internal constructor(
     ) {
         val manager = pluginManager
         if (manager == null) {
-            _importState.update { it.copy(errorMessage = "插件运行时不可用") }
+            _importState.update { it.copy(errorMessage = getString(R.string.plugin_runtime_unavailable, emptyArray())) }
             return
         }
         viewModelScope.launch {
@@ -225,7 +225,7 @@ class PluginSourceViewModel internal constructor(
         if (manager == null) {
             _importState.value = PluginImportUiState(
                 origin = origin,
-                errorMessage = "插件运行时不可用",
+                errorMessage = getString(R.string.plugin_runtime_unavailable, emptyArray()),
             )
             return
         }

@@ -37,8 +37,10 @@ object PluginRequestHeadersMatcher {
         rawRules: List<PluginRequestHeaderRule>,
         declaredDomains: Collection<String>,
         networkPolicy: PluginNetworkPolicy,
+        language: String = "en",
     ): ValidatedRequestHeaderRules {
         if (rawRules.isEmpty()) return ValidatedRequestHeaderRules(emptyList(), emptyList())
+        val isZh = language.startsWith("zh", ignoreCase = true)
 
         val normalizedPolicy = networkPolicy.normalized()
         val scopePatterns = if (normalizedPolicy.isRestricted) {
@@ -58,7 +60,13 @@ object PluginRequestHeadersMatcher {
         for ((index, rule) in rawRules.withIndex()) {
             val validKinds = rule.kinds
             if (validKinds.isEmpty()) {
-                warnings.add("requestHeaders[$index] 缺少有效 kinds（仅支持 image/audio），已忽略")
+                warnings.add(
+                    if (isZh) {
+                        "requestHeaders[$index] 缺少有效 kinds（仅支持 image/audio），已忽略"
+                    } else {
+                        "requestHeaders[$index] is missing valid kinds (only image/audio are supported); ignored"
+                    },
+                )
                 continue
             }
 
@@ -66,16 +74,34 @@ object PluginRequestHeadersMatcher {
             for (rawHost in rule.hosts) {
                 val trimmed = rawHost.trim()
                 if (trimmed == "*") {
-                    warnings.add("requestHeaders[$index] 禁止使用通配主机 '*'，已拦截")
+                    warnings.add(
+                        if (isZh) {
+                            "requestHeaders[$index] 禁止使用通配主机 '*'，已拦截"
+                        } else {
+                            "requestHeaders[$index] must not use wildcard host '*'; blocked"
+                        },
+                    )
                     continue
                 }
                 val normalizedPattern = HostAllowlistMatcher.normalizePattern(trimmed, allowWildcardAll = false)
                 if (normalizedPattern == null) {
-                    warnings.add("requestHeaders[$index] 包含无效主机模式 '$rawHost'，已忽略")
+                    warnings.add(
+                        if (isZh) {
+                            "requestHeaders[$index] 包含无效主机模式 '$rawHost'，已忽略"
+                        } else {
+                            "requestHeaders[$index] contains invalid host pattern '$rawHost'; ignored"
+                        },
+                    )
                     continue
                 }
                 if (!isHostPatternWithinScope(normalizedPattern, scopePatterns, normalizedPolicy.isRestricted)) {
-                    warnings.add("requestHeaders[$index] 主机 '$normalizedPattern' 超出插件声明或允许域范围，已拦截")
+                    warnings.add(
+                        if (isZh) {
+                            "requestHeaders[$index] 主机 '$normalizedPattern' 超出插件声明或允许域范围，已拦截"
+                        } else {
+                            "requestHeaders[$index] host '$normalizedPattern' is outside declared/allowed domains; blocked"
+                        },
+                    )
                     continue
                 }
                 if (normalizedPattern !in validHosts) {
@@ -88,7 +114,13 @@ object PluginRequestHeadersMatcher {
             for ((rawName, rawValue) in rule.headers) {
                 val name = rawName.trim()
                 if (!PluginRequestHeaderRule.isSafeHeader(name, rawValue)) {
-                    warnings.add("requestHeaders[$index] 包含不安全或禁止的请求头 '$rawName'，已拦截")
+                    warnings.add(
+                        if (isZh) {
+                            "requestHeaders[$index] 包含不安全或禁止的请求头 '$rawName'，已拦截"
+                        } else {
+                            "requestHeaders[$index] contains unsafe or forbidden header '$rawName'; blocked"
+                        },
+                    )
                     continue
                 }
                 safeHeaders[name] = rawValue

@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- MediaSession custom actions -->
+    <string name="playback_action_favorite">收藏</string>
+    <string name="playback_action_unfavorite">取消收藏</string>
+    <string name="playback_action_repeat">循环模式</string>
+
+    <!-- Status bar lyrics notification channel -->
+    <string name="playback_channel_status_bar_lyrics">状态栏歌词</string>
+
+    <!-- Android Auto browse tree -->
+    <string name="playback_auto_continue_listening">继续收听</string>
+    <string name="playback_auto_recent_albums">最近专辑</string>
+    <string name="playback_auto_playlists">歌单</string>
+    <string name="playback_auto_albums">专辑</string>
+    <string name="playback_auto_starred">喜爱</string>
+    <string name="playback_auto_playlist_song_count">%1$d 首歌曲</string>
+
+    <!-- Offline downloads & routing -->
+    <string name="playback_download_url_failed">无法生成下载链接</string>
+    <string name="playback_download_wifi_only_paused">已暂停：等待 Wi-Fi 网络</string>
+    <string name="playback_download_delete_failed">删除本地文件失败，请重试</string>
+    <string name="playback_download_publish_incomplete">保存离线文件未完成，请重试</string>
+    <string name="playback_download_missing_local_file">本地离线文件已丢失</string>
+    <string name="playback_download_unsupported">当前音源不支持离线下载</string>
+    <string name="playback_download_preview_rejected">试听片段不支持离线下载</string>
+    <string name="playback_download_drm_unsupported">DRM 保护音频不支持离线下载</string>
+    <string name="playback_download_adaptive_unsupported">流媒体分段格式暂不支持离线下载</string>
+    <string name="playback_offline_mode_unavailable">当前处于纯离线模式，该曲目尚未离线下载或缓存</string>
+
+    <!-- 5-band EQ presets -->
+    <string name="playback_eq_preset_flat">原声</string>
+    <string name="playback_eq_preset_bass_boost">低音增强</string>
+    <string name="playback_eq_preset_vocal_booster">人声清晰</string>
+    <string name="playback_eq_preset_classical">古典</string>
+    <string name="playback_eq_preset_rock">摇滚</string>
+    <string name="playback_eq_preset_electronic">电子</string>
+    <string name="playback_eq_preset_custom">自定义</string>
+</resources>

@@ -14,8 +14,9 @@ internal class AndroidNetworkRouteObserver(
     context: Context,
     private val resolver: ServerEndpointResolver,
 ) {
+    private val appContext: Context = context.applicationContext
     private val connectivityManager: ConnectivityManager? = runCatching {
-        context.applicationContext.getSystemService(ConnectivityManager::class.java)
+        appContext.getSystemService(ConnectivityManager::class.java)
     }.getOrNull()
 
     private val callback = object : ConnectivityManager.NetworkCallback() {
@@ -56,8 +57,10 @@ internal class AndroidNetworkRouteObserver(
         val (label, scope) = when {
             caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "VPN" to EndpointNetworkScope.VPN
             caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "Wi-Fi" to EndpointNetworkScope.WIFI_OR_LAN
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "局域网" to EndpointNetworkScope.WIFI_OR_LAN
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "移动网络" to EndpointNetworkScope.CELLULAR
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) ->
+                appContext.getString(com.amplayer.navidrome.core.subsonic.R.string.subsonic_network_lan) to EndpointNetworkScope.WIFI_OR_LAN
+            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) ->
+                appContext.getString(com.amplayer.navidrome.core.subsonic.R.string.subsonic_network_cellular) to EndpointNetworkScope.CELLULAR
             else -> null to null
         }
         resolver.onNetworkChanged(networkTypeLabel = label, transportScope = scope)

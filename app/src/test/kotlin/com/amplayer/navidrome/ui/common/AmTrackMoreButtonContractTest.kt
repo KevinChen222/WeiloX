@@ -13,7 +13,7 @@ class AmTrackMoreButtonContractTest {
     fun trackMoreButtonDefaultsMeetAccessibilityAndOpticalSpec() {
         assertEquals(48.dp, AmTrackMoreButtonDefaults.TouchTargetSize)
         assertEquals(19.dp, AmTrackMoreButtonDefaults.IconSize)
-        assertEquals("曲目菜单", AmTrackMoreButtonDefaults.DefaultContentDescription)
+        assertEquals("Track menu", AmTrackMoreButtonDefaults.DefaultContentDescription)
     }
 
     @Test

@@ -17,7 +17,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -25,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -34,6 +37,7 @@ import ui.feice.mochi.basic.MochiButtonStyle
 
 @Composable
 fun CustomAvatarSettingsSection(viewModel: UiSettingsViewModel, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
     val path by viewModel.customAvatarPath.collectAsStateWithLifecycle()
     val operation by viewModel.customAvatarOperation.collectAsStateWithLifecycle()
     var pickerOpen by rememberSaveable { mutableStateOf(false) }
@@ -45,7 +49,7 @@ fun CustomAvatarSettingsSection(viewModel: UiSettingsViewModel, modifier: Modifi
     val enabled = !pickerOpen && operation.busy == null
     val colors = AmTheme.colors
     WeiloMochiListSection(
-        header = "用户头像",
+        header = stringResource(R.string.settings_avatar_section_header),
         modifier = modifier.fillMaxWidth(),
     ) {
         Column(
@@ -66,10 +70,10 @@ fun CustomAvatarSettingsSection(viewModel: UiSettingsViewModel, modifier: Modifi
                                 picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly))
                             } catch (_: ActivityNotFoundException) {
                                 pickerOpen = false
-                                pickerError = "无法打开系统图库"
+                                pickerError = context.getString(R.string.settings_avatar_picker_open_failed)
                             } catch (_: SecurityException) {
                                 pickerOpen = false
-                                pickerError = "没有权限打开系统图库"
+                                pickerError = context.getString(R.string.settings_avatar_picker_no_permission)
                             }
                         }
                     },
@@ -84,7 +88,11 @@ fun CustomAvatarSettingsSection(viewModel: UiSettingsViewModel, modifier: Modifi
                         .testTag("settings_custom_avatar_import"),
                 ) {
                     Text(
-                        text = if (isImporting) "正在导入头像…" else "从图库选择头像",
+                        text = if (isImporting) {
+                            stringResource(R.string.settings_avatar_importing)
+                        } else {
+                            stringResource(R.string.settings_avatar_choose_from_gallery)
+                        },
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = if (enabled) colors.onBrandPrimary else colors.onBrandPrimary.copy(alpha = 0.72f),
                         maxLines = 1,
@@ -108,7 +116,11 @@ fun CustomAvatarSettingsSection(viewModel: UiSettingsViewModel, modifier: Modifi
                         modifier = Modifier.testTag("settings_custom_avatar_reset"),
                     ) {
                         Text(
-                            text = if (isResetting) "正在恢复…" else "恢复默认头像",
+                            text = if (isResetting) {
+                                stringResource(R.string.settings_avatar_resetting)
+                            } else {
+                                stringResource(R.string.settings_avatar_reset_default)
+                            },
                             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                             color = if (enabled) colors.destructive else colors.destructive.copy(alpha = 0.5f),
                             maxLines = 1,

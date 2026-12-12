@@ -41,34 +41,39 @@ enum class AppLauncherIcon(
     val aliasSuffix: String,
     val displayLabel: String,
     val subtitle: String,
+    @param:androidx.annotation.StringRes val subtitleRes: Int,
     @param:DrawableRes val foregroundRes: Int,
     @param:ColorRes val backgroundColorRes: Int,
 ) {
     EIGHT_MAN_W2(
         aliasSuffix = ".Launcher8ManW2",
         displayLabel = "8MAN-W2",
-        subtitle = "默认图标",
+        subtitle = "Default Icon",
+        subtitleRes = R.string.settings_app_icon_default,
         foregroundRes = R.drawable.weilox_8man_w2_icon_foreground,
         backgroundColorRes = R.color.weilox_8man_w2_icon_background,
     ),
     EIGHT_MAN_N(
         aliasSuffix = ".Launcher8ManN",
         displayLabel = "8MAN-N",
-        subtitle = "备用图标",
+        subtitle = "Alternate Icon",
+        subtitleRes = R.string.settings_app_icon_alternate,
         foregroundRes = R.drawable.weilox_8man_n_icon_foreground,
         backgroundColorRes = R.color.weilox_8man_n_icon_background,
     ),
     EIGHT_MAN_W(
         aliasSuffix = ".Launcher8ManW",
         displayLabel = "8MAN-W",
-        subtitle = "备用图标",
+        subtitle = "Alternate Icon",
+        subtitleRes = R.string.settings_app_icon_alternate,
         foregroundRes = R.drawable.weilox_8man_w_icon_foreground,
         backgroundColorRes = R.color.weilox_8man_w_icon_background,
     ),
     EIGHT_MAN(
         aliasSuffix = ".Launcher8Man",
         displayLabel = "8MAN",
-        subtitle = "备用图标",
+        subtitle = "Alternate Icon",
+        subtitleRes = R.string.settings_app_icon_alternate,
         foregroundRes = R.drawable.weilox_8man_icon_foreground,
         backgroundColorRes = R.color.weilox_8man_icon_background,
     );
@@ -285,7 +290,7 @@ internal fun AppLauncherIconSelector(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "应用图标",
+            text = androidx.compose.ui.res.stringResource(R.string.settings_app_icon_title),
             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
             color = colors.labelPrimary,
         )
@@ -312,7 +317,7 @@ internal fun AppLauncherIconSelector(
                             },
                             modifier = Modifier.weight(1f),
                             label = option.displayLabel,
-                            subtitle = option.subtitle,
+                            subtitle = androidx.compose.ui.res.stringResource(option.subtitleRes),
                             showCheck = true,
                             cornerRadius = 18.dp,
                             frameModifier = Modifier

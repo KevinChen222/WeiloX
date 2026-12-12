@@ -302,13 +302,19 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
                     backdrop = backdrop,
                     onToggleFavorite = { libraryBrowseViewModel.toggleFavoriteCurrent() },
                     onShare = { target ->
-                        val shareText = "正在聆听「${target.title}」- ${target.displayArtist}"
+                        val shareText = context.getString(
+                            R.string.bm_share_listening_text,
+                            target.title,
+                            target.displayArtist,
+                        )
                         val sendIntent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, shareText)
                         }
                         runCatching {
-                            context.startActivity(Intent.createChooser(sendIntent, "分享歌曲"))
+                            context.startActivity(
+                                Intent.createChooser(sendIntent, context.getString(R.string.bm_share_song_chooser)),
+                            )
                         }
                     },
                     onToggleStatusBarLyrics = { enabled ->

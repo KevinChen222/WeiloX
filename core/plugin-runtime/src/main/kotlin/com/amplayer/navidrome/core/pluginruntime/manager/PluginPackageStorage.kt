@@ -261,6 +261,34 @@ internal class PluginPackageStorage(
     fun readSingleJsFromDisk(pluginId: String): String? =
         fileStore.readPlainText(scriptRelativePath(pluginId))
 
+    fun loadManifestAndLocales(
+        pluginId: String,
+    ): Pair<PluginPackageManifest, Map<String, Map<String, String>>>? {
+        val index = packageIndexById[pluginId] ?: readPackageIndexFromDisk(pluginId) ?: return null
+        val manifestRaw = fileStore.readPlainText(
+            packageFileRelativePath(pluginId, PluginPackageManifest.MANIFEST_FILE_NAME),
+        ) ?: return null
+        val manifest = runCatching { PluginPackageManifest.parseAndValidate(manifestRaw) }.getOrNull() ?: return null
+        val locales = LinkedHashMap<String, Map<String, String>>(index.localeLangs.size)
+        for (lang in index.localeLangs) {
+            val rawLocale = fileStore.readPlainText(
+                packageFileRelativePath(pluginId, "locales/$lang.json"),
+            ) ?: continue
+            val obj = runCatching { json.parseToJsonElement(rawLocale).jsonObject }.getOrNull() ?: continue
+            val dict = LinkedHashMap<String, String>(obj.size)
+            for ((k, v) in obj) {
+                val prim = v as? JsonPrimitive
+                if (prim != null && prim.isString) {
+                    dict[k] = prim.content
+                }
+            }
+            if (dict.isNotEmpty()) {
+                locales[lang] = dict
+            }
+        }
+        return manifest to locales
+    }
+
     fun exportLocalScriptSource(pluginId: String): String? {
         val cached = synchronized(bundleCacheLock) { cachedBundles[pluginId]?.entryCode }
         return cached?.takeIf { it.isNotBlank() }

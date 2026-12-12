@@ -137,7 +137,7 @@ class PlaylistEditorTest {
         editor.create(online)
         editor.createNamed("Roadtrip")
         assertNull(editor.draft.value)
-        assertTrue(editor.messages.first().contains("服务器已保存"))
+        assertTrue(editor.messages.first().contains("Saved on server"))
     }
 
     @Test fun duplicateResponseHasFriendlyFeedback() = runBlocking {
@@ -145,7 +145,7 @@ class PlaylistEditorTest {
         editor.setServer(online)
         editor.add(songs)
         editor.select(target())
-        assertEquals("歌曲已在「Roadtrip」中", editor.messages.first())
+        assertEquals("Tracks are already in \"Roadtrip\"", editor.messages.first())
     }
 
     @Test fun partialAlbumCacheLoadsAllTracksInAlbumOrder() {
@@ -168,7 +168,7 @@ class PlaylistEditorTest {
         editor.addAlbum(album)
         assertEquals(1, library.refreshes)
         assertNull(editor.draft.value)
-        assertEquals("无法读取专辑曲目，请稍后重试", editor.messages.first())
+        assertEquals("Unable to load album tracks. Please try again.", editor.messages.first())
     }
 
     @Test fun localAlbumUsesCacheDirectlyWithoutRefresh() {
@@ -225,16 +225,16 @@ class PlaylistEditorTest {
 
         editor.removeFromPlaylist(target("pl-1", online), track, 2)
         assertEquals(listOf(Call("removeRemote", online, "pl-1:2", listOf(track))), library.calls)
-        assertEquals("已从「Roadtrip」移除", editor.messages.first())
+        assertEquals("Removed from \"Roadtrip\"", editor.messages.first())
 
         val deviceTarget = target("device-playlist:local-1", online)
         editor.removeFromPlaylist(deviceTarget, track, 0)
         assertEquals(Call("removeDevice", online, "device-playlist:local-1:0", listOf(track)), library.calls.last())
-        assertEquals("已从「Roadtrip」移除", editor.messages.first())
+        assertEquals("Removed from \"Roadtrip\"", editor.messages.first())
 
         library.remoteError = SubsonicApiException(50, "Forbidden")
         editor.removeFromPlaylist(target("pl-1", online), track, 1)
-        assertEquals("无法修改此歌单，服务器限制写入", editor.messages.first())
+        assertEquals("Unable to modify this playlist; the server restricts writes.", editor.messages.first())
     }
 
     private data class Call(val action: String, val server: ServerId, val target: String, val songs: List<Song>)

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.browse
 
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.model.Album
@@ -65,6 +66,7 @@ internal class DetailRouteCoordinator(
         sessionCoordinator = sessionCoordinator,
         isOfflineMode = isOfflineMode,
         formatError = { error -> ErrorMessages.formatDetailLoadError(error, getString) },
+        offlineErrorMessage = { getString(R.string.bm_detail_offline_cannot_load, emptyArray()) },
         cacheLimit = BROWSE_DETAIL_CACHE_LIMIT,
     )
 
@@ -922,7 +924,9 @@ internal class DetailRouteCoordinator(
                     }
                 } ?: Result.failure(IllegalStateException("Plugin runtime unavailable"))
             } else {
-                Result.failure(UnsupportedOperationException("Podcasts require a podcast-capable plugin source"))
+                Result.failure(
+                    UnsupportedOperationException(getString(R.string.bm_podcast_unsupported_source, emptyArray())),
+                )
             }
         },
         isFreshInLedger = { _, _ -> false },

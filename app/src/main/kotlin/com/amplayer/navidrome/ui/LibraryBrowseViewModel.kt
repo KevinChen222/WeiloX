@@ -448,6 +448,7 @@ class LibraryBrowseViewModel internal constructor(
         sourceRegistry = sourceRegistry,
         detailCoordinator = detailCoordinator,
         pluginCoordinator = pluginCoordinator,
+        getString = getString,
     )
     val pluginMutationNotices: Flow<PluginMutationNotice> = mutationCoordinator.pluginMutationNotices
 
@@ -465,6 +466,7 @@ class LibraryBrowseViewModel internal constructor(
         dailyRecommendationStore = dailyRecommendationStore,
         clockMs = clockMs,
         emitMutationNotice = mutationCoordinator::emitNotice,
+        getString = getString,
     )
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = quickPlayCoordinator.albumPlaybackNotices
 
@@ -501,6 +503,7 @@ class LibraryBrowseViewModel internal constructor(
         detailCoordinator = detailCoordinator,
         quickPlayCoordinator = quickPlayCoordinator,
         fullCatalogSyncStartupDelayMs = fullCatalogSyncStartupDelayMs,
+        getString = getString,
     )
 
     val isRefreshingSongs: StateFlow<Boolean> = syncAndLocalCoordinator.isRefreshingSongs

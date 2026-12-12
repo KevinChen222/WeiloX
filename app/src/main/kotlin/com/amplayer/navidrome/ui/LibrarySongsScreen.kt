@@ -97,6 +97,8 @@ import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorBanner
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.common.compactLabelRes
+import com.amplayer.navidrome.ui.common.labelRes
 import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -116,13 +118,14 @@ internal fun buildLibrarySongsSortMenuActions(
     selectedSortOrder: LibrarySongSortOrder,
     activeTint: Color,
     canRefreshOnline: Boolean,
+    context: android.content.Context? = AppContextMenuLocaleBridge.currentContext,
 ): ImmutableList<AmContextMenuAction> = buildList {
     LibrarySongSortOrder.entries.forEach { order ->
         val isSelected = order == selectedSortOrder
         add(
             AmContextMenuAction(
                 id = "$LIBRARY_SONGS_SORT_ACTION_PREFIX${order.name}",
-                label = order.label,
+                label = context?.getString(order.labelRes()) ?: order.label,
                 icon = AmIcons.MusicNote,
                 isActive = isSelected,
                 activeTint = activeTint,
@@ -134,7 +137,7 @@ internal fun buildLibrarySongsSortMenuActions(
         add(
             AmContextMenuAction(
                 id = LIBRARY_SONGS_ACTION_REFRESH,
-                label = "刷新在线曲库单曲",
+                label = context?.getString(R.string.bm_library_songs_refresh_online) ?: "Refresh Online Library Songs",
                 icon = AmIcons.QueueList,
                 groupId = 1,
             ),
@@ -402,8 +405,9 @@ fun LibrarySongsScreen(
                         .padding(bottom = 14.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    val compactSortLabel = stringResource(selectedSortOrder.compactLabelRes())
                     Text(
-                        text = "单曲",
+                        text = stringResource(R.string.bm_library_songs_title),
                         style = AmTheme.typography.largeTitle,
                         color = colors.labelPrimary,
                         maxLines = 1,
@@ -419,9 +423,9 @@ fun LibrarySongsScreen(
                     ) {
                         Text(
                             text = if (isPluginMode) {
-                                "$displaySongCount 首喜欢的单曲"
+                                stringResource(R.string.bm_library_songs_liked_count, displaySongCount)
                             } else {
-                                "$displaySongCount 首单曲 · ${selectedSortOrder.compactLabel}"
+                                stringResource(R.string.bm_library_songs_count_sorted, displaySongCount, compactSortLabel)
                             },
                             style = AmTheme.typography.subhead.tabularNumbers,
                             color = colors.labelSecondary,
@@ -440,7 +444,7 @@ fun LibrarySongsScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         LibrarySongsActionButton(
-                            label = "播放全部",
+                            label = stringResource(R.string.bm_play_all),
                             icon = AmIcons.Play,
                             enabled = loadedCount > 0,
                             testTag = "library_songs_play_all",
@@ -451,7 +455,7 @@ fun LibrarySongsScreen(
                             modifier = Modifier.weight(1f),
                         )
                         LibrarySongsActionButton(
-                            label = "随机播放",
+                            label = stringResource(R.string.bm_shuffle),
                             icon = AmIcons.Shuffle,
                             enabled = loadedCount > 0,
                             testTag = "library_songs_shuffle_all",
@@ -507,28 +511,28 @@ fun LibrarySongsScreen(
                                     color = colors.brandPrimary,
                                 )
                                 Text(
-                                    text = if (isPluginMode) {
-                                        stringResource(R.string.plugin_library_loading)
-                                    } else {
-                                        "正在加载曲库单曲…"
-                                    },
+                                    text = stringResource(
+                                        if (isPluginMode) R.string.plugin_library_loading else R.string.bm_library_songs_loading,
+                                    ),
                                     style = AmTheme.typography.subhead,
                                     color = colors.labelSecondary,
                                 )
                             } else {
                                 Text(
-                                    text = if (canRefreshOnline) "暂无已索引单曲" else "当前资料库暂无单曲",
+                                    text = stringResource(
+                                        if (canRefreshOnline) R.string.bm_library_songs_empty_online else R.string.bm_library_songs_empty_local,
+                                    ),
                                     style = AmTheme.typography.headline,
                                     color = colors.labelPrimary,
                                 )
                                 if (canRefreshOnline) {
                                     Text(
-                                        text = "点击下方按钮从服务器同步全部单曲到本地索引。",
+                                        text = stringResource(R.string.bm_library_songs_sync_hint),
                                         style = AmTheme.typography.subhead,
                                         color = colors.labelSecondary,
                                     )
                                     AmPillButton(
-                                        text = "刷新单曲",
+                                        text = stringResource(R.string.bm_library_songs_refresh_cta),
                                         onClick = onRefreshSongs,
                                         modifier = Modifier.testTag("library_songs_empty_refresh"),
                                     )
@@ -654,6 +658,7 @@ fun LibrarySongsScreen(
                                 color = colors.labelTertiary,
                             )
                         }
+                        val moreActionsLabel = stringResource(R.string.bm_more_actions)
                         AmTrackMoreButton(
                             tint = colors.labelSecondary,
                             onOpenMenu = { anchorY, anchorBounds ->
@@ -661,8 +666,8 @@ fun LibrarySongsScreen(
                                 openSongMenu(anchorY, anchorBounds)
                             },
                             testTag = "library_song_more_${song.id}",
-                            contentDescription = "更多操作",
-                            onClickLabel = "更多操作",
+                            contentDescription = moreActionsLabel,
+                            onClickLabel = moreActionsLabel,
                         )
                     }
                     if (index < loadedCount - 1) {
@@ -712,7 +717,7 @@ fun LibrarySongsScreen(
                 modifier = Modifier.align(Alignment.CenterStart),
             )
             Text(
-                text = "单曲",
+                text = stringResource(R.string.bm_library_songs_title),
                 style = AmTheme.typography.navInlineTitle,
                 color = colors.labelPrimary,
                 maxLines = 1,
@@ -724,6 +729,7 @@ fun LibrarySongsScreen(
                     },
             )
             if (!isPluginMode) {
+                val topBarSortLabel = stringResource(selectedSortOrder.compactLabelRes())
                 Box(
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
@@ -739,14 +745,14 @@ fun LibrarySongsScreen(
                             isInScrollableContainer = false,
                             bloomShape = AmShapes.Pill,
                             anchorId = LIBRARY_SONGS_SORT_ANCHOR_ID,
-                            onOpenMenuLabel = "排序：${selectedSortOrder.compactLabel}",
+                            onOpenMenuLabel = stringResource(R.string.bm_library_sort_a11y, topBarSortLabel),
                             onOpenMenu = openSortMenu,
                         )
                         .padding(horizontal = 13.dp, vertical = 6.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = "排序 · ${selectedSortOrder.compactLabel}",
+                        text = stringResource(R.string.bm_library_sort_pill, topBarSortLabel),
                         style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.brandPrimary,
                         maxLines = 1,

@@ -150,6 +150,8 @@ import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.data.AppLanguagePreference
+import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
@@ -172,13 +174,14 @@ import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
+import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
 import com.amplayer.navidrome.ui.settings.otherCachePresets
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
-import com.amplayer.navidrome.ui.settings.themeModeDisplayName
+import com.amplayer.navidrome.ui.settings.themeModeLabelRes
 import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
 import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
 import com.amplayer.navidrome.ui.settings.LauncherIconSwitcher
@@ -253,6 +256,8 @@ fun SettingsCenterScreen(
     onRebuildCatalogIndex: () -> Unit = {},
     showBackdropScrim: Boolean = true,
     onDismissDragProgress: ((Float) -> Unit)? = null,
+    appLanguage: AppLanguagePreference? = null,
+    onSelectAppLanguage: ((AppLanguagePreference) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -268,6 +273,18 @@ fun SettingsCenterScreen(
         viewModel()
     } else {
         null
+    }
+    val vmAppLanguage = perSourceStorageViewModel?.appLanguage?.collectAsStateWithLifecycle()?.value
+    val resolvedAppLanguage = appLanguage
+        ?: vmAppLanguage
+        ?: remember(context) { AppLocaleController.readCurrentLanguagePreference(context) }
+    val resolvedOnSelectAppLanguage: (AppLanguagePreference) -> Unit = onSelectAppLanguage ?: { next ->
+        DebugEventRecorder.log("SETTINGS", "AppLanguage -> ${next.wireKey}")
+        if (perSourceStorageViewModel != null) {
+            perSourceStorageViewModel.setAppLanguage(next)
+        } else {
+            AppLocaleController.applyLanguage(context, next)
+        }
     }
     val perSourceStats = perSourceStorageViewModel?.perSourceStorageStats?.collectAsStateWithLifecycle()?.value
         ?: PerSourceStorageUiState()
@@ -505,9 +522,12 @@ fun SettingsCenterScreen(
                 }
             }
 
-            // Appearance: Theme Mode & App Launcher Icon
+            // Appearance: Theme Mode, App Launcher Icon & Language
             item(key = "settings_appearance") {
-                WeiloMochiListSection(header = "外观") {
+                val followSystemLanguageLabel = stringResource(R.string.settings_language_follow_system)
+                val zhCnLanguageLabel = stringResource(R.string.settings_language_zh_cn)
+                val enLanguageLabel = stringResource(R.string.settings_language_en)
+                WeiloMochiListSection(header = stringResource(R.string.settings_section_appearance)) {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -547,15 +567,39 @@ fun SettingsCenterScreen(
                                     activeLauncherIcon = nextIcon
                                     DebugEventRecorder.log("SETTINGS", "LauncherIcon -> ${nextIcon.name}")
                                     toastController.showSuccess(
-                                        title = "已切换为${nextIcon.displayLabel}图标",
-                                        subtitle = "桌面图标稍后刷新",
+                                        title = context.getString(
+                                            R.string.settings_app_icon_switched_title,
+                                            nextIcon.displayLabel,
+                                        ),
+                                        subtitle = context.getString(R.string.settings_app_icon_switched_subtitle),
                                     )
                                 } else {
-                                    toastController.showError("图标切换失败，请重试")
+                                    toastController.showError(
+                                        context.getString(R.string.settings_app_icon_switch_failed),
+                                    )
                                 }
                             },
                         )
                     }
+
+                    SettingsLiquidOptionMenuRow(
+                        title = stringResource(R.string.settings_language_title),
+                        options = AppLanguagePreference.entries,
+                        current = resolvedAppLanguage,
+                        label = { pref ->
+                            when (pref) {
+                                AppLanguagePreference.SYSTEM -> followSystemLanguageLabel
+                                AppLanguagePreference.ZH_CN -> zhCnLanguageLabel
+                                AppLanguagePreference.EN -> enLanguageLabel
+                            }
+                        },
+                        onSelect = resolvedOnSelectAppLanguage,
+                        rowTestTag = "settings_app_language",
+                        triggerTestTag = "settings_app_language_trigger",
+                        optionTestTag = { "settings_app_language_${it.wireKey}" },
+                        anchorId = "settings_app_language",
+                        modifier = Modifier.padding(horizontal = 16.dp),
+                    )
                 }
             }
 
@@ -601,22 +645,22 @@ fun SettingsCenterScreen(
 
             // Lyrics
             item(key = "settings_lyrics") {
-                WeiloMochiListSection(header = "歌词") {
+                WeiloMochiListSection(header = stringResource(R.string.settings_section_lyrics)) {
                     SettingsToggleRow(
-                        title = "歌词翻译",
+                        title = stringResource(R.string.settings_lyrics_translation),
                         checked = lyricsPreferences.showTranslation,
                         testTag = "settings_lyrics_show_translation",
                         onCheckedChange = onSetLyricsShowTranslation,
                     )
                     SettingsToggleRow(
-                        title = "歌词音译",
+                        title = stringResource(R.string.settings_lyrics_romanization),
                         checked = lyricsPreferences.showRomanization,
                         testTag = "settings_lyrics_show_romanization",
                         onCheckedChange = onSetLyricsShowRomanization,
                     )
                     SettingsToggleRow(
-                        title = "状态栏歌词",
-                        subtitle = "ColorOS 流体云展开卡片原生歌词与第三方状态栏歌词接口",
+                        title = stringResource(R.string.settings_lyrics_statusbar_title),
+                        subtitle = stringResource(R.string.settings_lyrics_statusbar_subtitle),
                         checked = playbackSettings.statusBarLyricsEnabled,
                         testTag = "settings_statusbar_lyrics_switch",
                         onCheckedChange = {
@@ -625,8 +669,8 @@ fun SettingsCenterScreen(
                         },
                     )
                     SettingsToggleRow(
-                        title = "锁屏歌词",
-                        subtitle = "锁屏亮屏播放时在系统锁屏媒体卡片副标题显示实时歌词，解锁或息屏自动恢复歌手名",
+                        title = stringResource(R.string.settings_lyrics_lockscreen_title),
+                        subtitle = stringResource(R.string.settings_lyrics_lockscreen_subtitle),
                         checked = playbackSettings.lockscreenLyricsEnabled,
                         testTag = "settings_lockscreen_lyrics_switch",
                         onCheckedChange = {
@@ -635,13 +679,13 @@ fun SettingsCenterScreen(
                         },
                     )
                     SettingsToggleRow(
-                        title = "LRCLIB 在线词库",
+                        title = stringResource(R.string.settings_lyrics_lrclib),
                         checked = lyricsPreferences.enableLrcLib,
                         testTag = "settings_lyrics_enable_lrclib",
                         onCheckedChange = onSetLyricsEnableLrcLib,
                     )
                     SettingsToggleRow(
-                        title = "AMLL 逐字词库",
+                        title = stringResource(R.string.settings_lyrics_amll),
                         checked = lyricsPreferences.enableAmllTtmlDb,
                         testTag = "settings_lyrics_enable_amll",
                         onCheckedChange = onSetLyricsEnableAmllTtmlDb,
@@ -678,11 +722,11 @@ fun SettingsCenterScreen(
                 }
 
                 WeiloMochiListSection(
-                    header = "存储与缓存",
+                    header = stringResource(R.string.settings_section_storage_cache),
                     animateHeight = false,
                 ) {
                     SettingsToggleRow(
-                        title = "离线播放",
+                        title = stringResource(R.string.settings_storage_offline_mode),
                         subtitle = offlineSubtitle,
                         checked = playbackSettings.offlineMode,
                         testTag = "settings_offline_mode_switch",
@@ -692,7 +736,8 @@ fun SettingsCenterScreen(
                         },
                     )
                     SettingsCacheQuotaBlock(
-                        title = "歌曲缓存上限",
+                        title = stringResource(R.string.settings_storage_audio_cache_limit),
+                        cacheDisplayName = stringResource(R.string.settings_storage_audio_cache_label),
                         usedBytes = displayStreamBytes,
                         selectedQuotaMb = playbackSettings.cacheSizeLimitMb,
                         presets = audioCachePresets,
@@ -740,7 +785,8 @@ fun SettingsCenterScreen(
                         perSourceUsage = perSourceStats.streamUsageBySource,
                     )
                     SettingsCacheQuotaBlock(
-                        title = "其他缓存上限",
+                        title = stringResource(R.string.settings_storage_other_cache_limit),
+                        cacheDisplayName = stringResource(R.string.settings_storage_other_cache_label),
                         usedBytes = displayOtherBytes,
                         selectedQuotaMb = otherCacheLimitMb,
                         presets = otherCachePresets,
@@ -801,15 +847,18 @@ fun SettingsCenterScreen(
                         },
                     )
                     SettingsNavigationRow(
-                        title = "管理下载的音乐",
+                        title = stringResource(R.string.settings_storage_manage_downloads),
                         titleColor = colors.brandText,
-                        trailingText = "已用 ${cacheUsageLabel(storageStats.offlineDownloadsBytes)}",
+                        trailingText = stringResource(
+                            R.string.settings_storage_used_value,
+                            cacheUsageLabel(storageStats.offlineDownloadsBytes),
+                        ),
                         testTag = "settings_open_downloads",
                         onClick = onOpenDownloads,
                     )
                     if (activeServer != null && activeServer.isSubsonic) {
                         SettingsNavigationRow(
-                            title = "重建当前服务器曲库索引",
+                            title = stringResource(R.string.settings_storage_rebuild_index_title),
                             titleColor = colors.labelPrimary,
                             testTag = "settings_rebuild_catalog_index",
                             onClick = { showRebuildIndexConfirm = true },
@@ -820,15 +869,17 @@ fun SettingsCenterScreen(
 
             // System Integration
             item(key = "settings_system_compat") {
-                WeiloMochiListSection(header = "系统") {
+                WeiloMochiListSection(header = stringResource(R.string.settings_section_system)) {
                     SettingsNavigationRow(
-                        title = "后台保活设置",
+                        title = stringResource(R.string.settings_system_keepalive_title),
                         titleColor = colors.labelPrimary,
                         testTag = "settings_coloros_keepalive",
                         onClick = {
                             DebugEventRecorder.log("SETTINGS", "Open ColorOS keep-alive guide")
                             if (!ColorOsKeepAliveHelper.openBatteryKeepAliveSettings(context)) {
-                                toastController.showInfo("请在系统设置中打开应用的电池管理")
+                                toastController.showInfo(
+                                    context.getString(R.string.settings_system_keepalive_fallback_toast),
+                                )
                             }
                         },
                     )
@@ -837,15 +888,15 @@ fun SettingsCenterScreen(
 
             // About
             item(key = "settings_about") {
-                WeiloMochiListSection(header = "关于") {
+                WeiloMochiListSection(header = stringResource(R.string.settings_section_about)) {
                     SettingsNavigationRow(
-                        title = "开源许可",
+                        title = stringResource(R.string.settings_about_licenses),
                         titleColor = colors.labelPrimary,
                         testTag = "settings_open_licenses",
                         onClick = onOpenLicenses,
                     )
                     WeiloMochiListRow(
-                        title = "版本",
+                        title = stringResource(R.string.settings_about_version),
                         value = "v${BuildConfig.VERSION_NAME}",
                     )
                 }
@@ -912,14 +963,14 @@ fun SettingsCenterScreen(
                                     .padding(horizontal = 16.dp),
                             ) {
                                 Text(
-                                    text = "设置",
+                                    text = stringResource(R.string.settings_title),
                                     style = AmTheme.typography.navInlineTitle,
                                     color = colors.labelPrimary,
                                     modifier = Modifier.align(Alignment.Center),
                                 )
                                 LiquidGlassCircleButton(
                                     onClick = onBack,
-                                    contentDescription = "完成",
+                                    contentDescription = stringResource(R.string.settings_done),
                                     size = 36.dp,
                                     style = LiquidGlassStyle.CLEAR,
                                     backdrop = rootTopBarBackdrop,
@@ -973,8 +1024,11 @@ fun SettingsCenterScreen(
                 WeiloMochiDialog(
                     visible = rebuildDialogVisible,
                     onDismissRequest = { showRebuildIndexConfirm = false },
-                    title = "重建曲库索引",
-                    message = "将清除「${rebuildTarget.name}」的本地曲库索引并重新从服务器同步，不会删除离线下载、收藏、设备歌单与本地曲库。",
+                    title = stringResource(R.string.settings_storage_rebuild_index_dialog_title),
+                    message = stringResource(
+                        R.string.settings_storage_rebuild_index_dialog_message,
+                        rebuildTarget.name,
+                    ),
                     icon = {
                         WeiloMochiIcon(
                             spec = WeiloMochiIcons.Refresh,
@@ -984,16 +1038,18 @@ fun SettingsCenterScreen(
                     },
                     actions = listOf(
                         weiloDialogAction(
-                            label = "取消",
+                            label = stringResource(R.string.settings_cancel),
                             role = MochiDialogActionRole.Cancel,
                         ),
                         weiloDialogAction(
-                            label = "重建",
+                            label = stringResource(R.string.settings_storage_rebuild_index_confirm),
                             role = MochiDialogActionRole.Destructive,
                             onClick = {
                                 DebugEventRecorder.log("SETTINGS", "RebuildCatalogIndex -> ${rebuildTarget.id.value}")
                                 onRebuildCatalogIndex()
-                                toastController.showInfo("正在重建曲库索引…")
+                                toastController.showInfo(
+                                    context.getString(R.string.settings_storage_rebuild_index_progress),
+                                )
                             },
                         ),
                     ),
@@ -1013,15 +1069,19 @@ private fun SettingsMusicSources(
     onSetBackgroundCatalogSyncEnabled: (ServerId, Boolean) -> Unit,
 ) {
     val colors = AmTheme.colors
+    val countSuffix = if (serverCount > 1) {
+        stringResource(R.string.settings_sources_count_suffix, serverCount)
+    } else {
+        ""
+    }
     val sourceSummary = when {
-        activeServer == null -> "尚未选择音乐来源"
+        activeServer == null -> stringResource(R.string.settings_sources_none_selected)
         activeServer.isLocalFolder -> {
             val count = LocalFolderManifestCodec.decode(activeServer.primaryUrl).size
-            "本机音乐 · ${activeServer.name} · 共 $count 个目录"
+            stringResource(R.string.settings_sources_local_summary, activeServer.name, count)
         }
         activeServer.isPlugin -> {
-            val countSuffix = if (serverCount > 1) " · 共 $serverCount 个来源" else ""
-            "音源插件 · ${activeServer.name}$countSuffix"
+            stringResource(R.string.settings_sources_plugin_summary, activeServer.name, countSuffix)
         }
         else -> {
             val activeEp = resolveActiveEndpoint(activeServer, activeRouteRuntime)
@@ -1031,15 +1091,14 @@ private fun SettingsMusicSources(
                 ?.takeIf { it.status == EndpointProbeStatus.REACHABLE }
                 ?.latencyMs
             val routeSuffix = if (latency != null) "$epLabel (${latency}ms)" else epLabel
-            val countSuffix = if (serverCount > 1) " · 共 $serverCount 个来源" else ""
-            "${activeServer.name} · $routeSuffix$countSuffix"
+            stringResource(R.string.settings_sources_remote_summary, activeServer.name, routeSuffix, countSuffix)
         }
     }
 
     val leadingTileShape = remember { MochiRoundedRectangle(6.25.dp) }
-    WeiloMochiListSection(header = "音乐来源与线路") {
+    WeiloMochiListSection(header = stringResource(R.string.settings_section_sources)) {
         WeiloMochiListRow(
-            title = "管理音乐来源与线路",
+            title = stringResource(R.string.settings_sources_manage_title),
             subtitle = sourceSummary,
             chevron = true,
             leading = {
@@ -1062,8 +1121,8 @@ private fun SettingsMusicSources(
         )
         if (activeServer != null && activeServer.isSubsonic) {
             SettingsToggleRow(
-                title = "后台曲库同步",
-                subtitle = "登录后温和分页补全曲库与专辑总数；限流严格的共享服可关闭改用按需拉取",
+                title = stringResource(R.string.settings_background_catalog_sync_title),
+                subtitle = stringResource(R.string.settings_background_catalog_sync_subtitle),
                 checked = activeServer.backgroundCatalogSyncEnabled,
                 testTag = "settings_background_catalog_sync_switch",
                 onCheckedChange = { enabled ->
@@ -1194,6 +1253,7 @@ private data class ThemeMiniatureCacheKey(
     val fontScale: Float,
     val screenWidthDp: Int,
     val customFontFamily: FontFamily?,
+    val localeTag: String,
 )
 
 private val ThemeMiniatureBitmapCache: MutableMap<Any, ImageBitmap> =
@@ -1209,7 +1269,9 @@ private fun ThemeModeMiniatureSelector(
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
-    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val configuration = LocalConfiguration.current
+    val screenWidthDp = configuration.screenWidthDp
+    val localeTag = configuration.locales.toLanguageTags()
     val customFontFamily = AmTheme.customFontFamily
 
     Column(
@@ -1217,7 +1279,7 @@ private fun ThemeModeMiniatureSelector(
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Text(
-            text = "主题模式",
+            text = stringResource(R.string.settings_theme_mode_title),
             style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
             color = colors.labelPrimary,
         )
@@ -1244,6 +1306,7 @@ private fun ThemeModeMiniatureSelector(
                             density.fontScale,
                             screenWidthDp,
                             customFontFamily,
+                            localeTag,
                         ) {
                             ThemeMiniatureCacheKey(
                                 mode = option,
@@ -1251,6 +1314,7 @@ private fun ThemeModeMiniatureSelector(
                                 fontScale = density.fontScale,
                                 screenWidthDp = screenWidthDp,
                                 customFontFamily = customFontFamily,
+                                localeTag = localeTag,
                             )
                         }
                         WeiloMochiSelectFrame(
@@ -1261,7 +1325,7 @@ private fun ThemeModeMiniatureSelector(
                                 }
                             },
                             modifier = Modifier.weight(1f),
-                            label = themeModeDisplayName(option),
+                            label = stringResource(themeModeLabelRes(option)),
                             showCheck = true,
                             cornerRadius = 18.dp,
                             frameModifier = Modifier
@@ -1372,7 +1436,7 @@ private fun ThemeModeMiniatureCanvas(palette: AmColors) {
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BasicText(
-                text = "现在就听",
+                text = stringResource(R.string.settings_theme_preview_listen_now),
                 style = AmTheme.typography.largeTitle.copy(
                     color = palette.labelPrimary,
                     fontSize = 26.sp,

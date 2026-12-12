@@ -155,6 +155,12 @@ class DefaultPluginManager(
     override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy =
         streamCoordinator.networkPolicyFor(serverId)
 
+    override suspend fun refreshLocalizedMetadata() {
+        registryStore.refreshLocalizedMetadata()
+        snapshotCacheStore?.clearHomeFeedSnapshots()
+        _authRevision.value = _authRevision.value + 1L
+    }
+
     override fun trimMemory(keepActivePluginId: String?) {
         val keepIds = if (keepActivePluginId != null) {
             val attachedEnhancerId = registryStore.recordsSnapshot[keepActivePluginId]?.attachedEnhancerId

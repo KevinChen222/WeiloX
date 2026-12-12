@@ -63,6 +63,7 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
+import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
@@ -263,6 +264,8 @@ fun PlaylistDetailScreen(
     val trashIcon = WeiloMochiIcons.trash(selected = false)
     val moveUpIcon = WeiloMochiIcons.chevronUp()
     val moveDownIcon = WeiloMochiIcons.chevronDown()
+    val playNowActionLabel = stringResource(R.string.bm_play_now)
+    val shuffleActionLabel = stringResource(R.string.bm_shuffle)
     val playlistMoreActions = remember(
         songs.isNotEmpty(),
         canCustomizeCover,
@@ -282,6 +285,8 @@ fun PlaylistDetailScreen(
         deletePlaylistLabel,
         trashIcon,
         colors.brandPrimary,
+        playNowActionLabel,
+        shuffleActionLabel,
     ) {
         buildPlaylistDetailMoreMenuActions(
             hasSongs = songs.isNotEmpty(),
@@ -302,6 +307,8 @@ fun PlaylistDetailScreen(
             canDeletePlaylist = canDeletePluginPlaylist && onDeletePluginPlaylist != null,
             deleteLabel = deletePlaylistLabel,
             deleteIcon = trashIcon,
+            playLabel = playNowActionLabel,
+            shuffleLabel = shuffleActionLabel,
         )
     }
     val handlePlaylistMoreAction: (AmContextMenuAction) -> Unit = { action ->
@@ -453,8 +460,21 @@ fun PlaylistDetailScreen(
                             )
 
                             val displayedTrackCount = maxOf(playlist.songCount, songs.size)
+                            val localizedStorage = stringResource(
+                                when {
+                                    playlist.isDevicePlaylist -> R.string.bm_playlist_storage_device
+                                    playlist.serverId.isLocalFolderId -> R.string.bm_playlist_storage_m3u
+                                    playlist.serverId.isPluginId -> R.string.bm_playlist_storage_plugin
+                                    playlist.isPublic -> R.string.bm_playlist_storage_server_public
+                                    else -> R.string.bm_playlist_storage_server
+                                },
+                            )
                             Text(
-                                text = "${playlist.storageLabel} · $displayedTrackCount 首曲目",
+                                text = stringResource(
+                                    R.string.bm_playlist_storage_tracks,
+                                    localizedStorage,
+                                    displayedTrackCount,
+                                ),
                                 style = AmTheme.typography.subhead,
                                 color = colors.labelSecondary,
                             )
@@ -483,6 +503,8 @@ fun PlaylistDetailScreen(
                                 )
                             }
                             val actionEnabled = songs.isNotEmpty()
+                            val playLabel = stringResource(R.string.bm_play)
+                            val shuffleLabel = stringResource(R.string.bm_shuffle)
                             WeiloMochiButtonGroup(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -498,7 +520,7 @@ fun PlaylistDetailScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .semantics { contentDescription = "播放" },
+                                        .semantics { contentDescription = playLabel },
                                 ) {
                                     val playInk = if (actionEnabled) colors.onBrandPrimary else colors.labelTertiary
                                     Image(
@@ -508,7 +530,7 @@ fun PlaylistDetailScreen(
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
-                                        text = "播放",
+                                        text = playLabel,
                                         style = AmTheme.typography.headline,
                                         color = playInk,
                                     )
@@ -524,7 +546,7 @@ fun PlaylistDetailScreen(
                                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .semantics { contentDescription = "随机播放" },
+                                        .semantics { contentDescription = shuffleLabel },
                                 ) {
                                     val shuffleInk = if (actionEnabled) colors.brandText else colors.labelTertiary
                                     Image(
@@ -534,7 +556,7 @@ fun PlaylistDetailScreen(
                                         modifier = Modifier.size(16.dp),
                                     )
                                     Text(
-                                        text = "随机播放",
+                                        text = shuffleLabel,
                                         style = AmTheme.typography.headline,
                                         color = shuffleInk,
                                     )
@@ -606,7 +628,7 @@ fun PlaylistDetailScreen(
                                             modifier = Modifier.testTag("playlist_detail_retry_btn"),
                                         ) {
                                             Text(
-                                                text = "重试",
+                                                text = stringResource(R.string.bm_retry),
                                                 style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
                                                 color = colors.brandText,
                                             )
@@ -885,13 +907,13 @@ fun PlaylistDetailScreen(
         }
 
         AmPinnedGlassTopBar(
-            title = playlist?.name ?: "播放列表",
+            title = playlist?.name ?: stringResource(R.string.bm_library_playlists_title),
             visible = collapseState.isPinned,
             backdrop = playlistScrollBackdrop,
             canSampleBackdrop = { topBarBackdropEnabled },
             onGlassVisibleChanged = { isTopBarGlassVisible = it },
             onBackClick = onBack,
-            backLabel = "返回",
+            backLabel = stringResource(R.string.bm_back),
             actions = {
                 if (playlist != null && playlistMoreActions.isNotEmpty()) {
                     Box(
@@ -1024,9 +1046,9 @@ internal fun buildPlaylistTrackLeadingActions(
     totalCount: Int,
     canReorder: Boolean,
     canRemove: Boolean,
-    moveUpLabel: String = "上移一位",
-    moveDownLabel: String = "下移一位",
-    removeLabel: String = "从歌单移除",
+    moveUpLabel: String = "Move Up",
+    moveDownLabel: String = "Move Down",
+    removeLabel: String = "Remove from Playlist",
     moveUpIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     moveDownIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     removeIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
@@ -1079,21 +1101,23 @@ internal fun buildPlaylistDetailMoreMenuActions(
     resetCoverIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     showSubscribeAction: Boolean = false,
     isSubscribed: Boolean = false,
-    subscribeLabel: String = "收藏歌单",
-    unsubscribeLabel: String = "取消收藏歌单",
+    subscribeLabel: String = "Save Playlist",
+    unsubscribeLabel: String = "Remove Saved Playlist",
     accentColor: Color? = null,
     canRenamePlaylist: Boolean = false,
-    renameLabel: String = "重命名歌单",
+    renameLabel: String = "Rename Playlist",
     renameIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     canDeletePlaylist: Boolean = false,
-    deleteLabel: String = "删除歌单",
+    deleteLabel: String = "Delete Playlist",
     deleteIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
+    playLabel: String = "Play Now",
+    shuffleLabel: String = "Shuffle",
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasSongs) {
         add(
             AmContextMenuAction(
                 id = PLAYLIST_MENU_ACTION_PLAY,
-                label = "立即播放",
+                label = playLabel,
                 icon = AmIcons.Play,
                 groupId = 0,
             ),
@@ -1101,7 +1125,7 @@ internal fun buildPlaylistDetailMoreMenuActions(
         add(
             AmContextMenuAction(
                 id = PLAYLIST_MENU_ACTION_SHUFFLE,
-                label = "随机播放",
+                label = shuffleLabel,
                 icon = AmIcons.Shuffle,
                 groupId = 0,
             ),

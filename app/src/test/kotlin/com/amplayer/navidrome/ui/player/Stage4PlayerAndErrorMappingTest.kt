@@ -85,8 +85,8 @@ class Stage4PlayerAndErrorMappingTest {
 
     @Test
     fun previewStreamsExplicitlyIndicatePreviewInBadgeAndSignalPath() {
-        val zhBadge = formatPreviewQualityBadgeLabel(AnnotatedString("AAC"), isPreview = true, languageTag = "zh-CN")
-        val enBadge = formatPreviewQualityBadgeLabel(AnnotatedString("AAC"), isPreview = true, languageTag = "en-US")
+        val zhBadge = formatPreviewQualityBadgeLabel(AnnotatedString("AAC"), isPreview = true, previewLabel = "试听")
+        val enBadge = formatPreviewQualityBadgeLabel(AnnotatedString("AAC"), isPreview = true)
         assertEquals("试听 · AAC", zhBadge.text)
         assertEquals("Preview · AAC", enBadge.text)
 
@@ -96,8 +96,8 @@ class Stage4PlayerAndErrorMappingTest {
             isLosslessBadge = false,
             isSourceLossless = false,
         )
-        val zhStatus = resolveSignalPathSourceStatus(mediaInfo, isPreview = true, languageTag = "zh-CN")
-        val enStatus = resolveSignalPathSourceStatus(mediaInfo, isPreview = true, languageTag = "en-US")
+        val zhStatus = resolveSignalPathSourceStatus(mediaInfo, isPreview = true, previewLabel = "试听")
+        val enStatus = resolveSignalPathSourceStatus(mediaInfo, isPreview = true)
         assertEquals("试听 · AAC", zhStatus?.literal)
         assertEquals("Preview · AAC", enStatus?.literal)
 

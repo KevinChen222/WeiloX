@@ -443,9 +443,9 @@ internal fun PluginQrAuthPane(
     val toastController = LocalWeiloToastController.current
     val successGreen = if (colors.isDark) WeiloSwitchGreenDark else WeiloSwitchGreenLight
     val scrollState = rememberScrollState()
-    val isZh = remember { Locale.getDefault().language.startsWith("zh", ignoreCase = true) }
-    val copiedToast = if (isZh) "已复制到剪贴板" else "Copied to clipboard"
-    val openFailedToast = if (isZh) "无法打开该链接" else "Could not open link"
+    val copiedToast = stringResource(R.string.plugin_qr_copied_toast)
+    val openFailedToast = stringResource(R.string.plugin_qr_open_link_failed_toast)
+    val qrClipboardLabel = stringResource(R.string.plugin_qr_login_cd)
 
     val classifiedPayload = remember(state.qrUrl) {
         state.qrUrl?.let(::classifyQrPayload)
@@ -496,7 +496,7 @@ internal fun PluginQrAuthPane(
                             onCopyOversizedContent = { rawContent ->
                                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
                                 if (clipboard != null) {
-                                    clipboard.setPrimaryClip(ClipData.newPlainText("Plugin QR Login", rawContent))
+                                    clipboard.setPrimaryClip(ClipData.newPlainText(qrClipboardLabel, rawContent))
                                     toastController.showSuccess(copiedToast)
                                 }
                             },
@@ -611,10 +611,10 @@ internal fun PluginQrAuthPane(
                             )
                             val waitingLabel = when (classifiedPayload) {
                                 is QrRenderablePayload.OversizedContent -> {
-                                    if (isZh) "请打开或复制上方授权链接完成登录" else "Open or copy the link above to authorize"
+                                    stringResource(R.string.plugin_qr_open_or_copy_hint)
                                 }
                                 is QrRenderablePayload.InvalidDataImage -> {
-                                    if (isZh) "二维码图像解析失败，请点击刷新" else "QR image invalid — tap refresh"
+                                    stringResource(R.string.plugin_qr_image_parse_failed)
                                 }
                                 else -> {
                                     state.message?.takeIf { it.isNotBlank() }

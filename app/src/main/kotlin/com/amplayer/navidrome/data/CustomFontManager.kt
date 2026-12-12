@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontLoadingStrategy
 import androidx.compose.ui.text.font.FontStyle as ComposeFontStyle
 import androidx.compose.ui.text.font.FontVariation
 import androidx.compose.ui.text.font.FontWeight
+import com.amplayer.navidrome.R
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.io.FileInputStream
@@ -54,7 +55,7 @@ sealed interface CustomFontImportResult {
  * Pure-JVM validation and filename formatting helpers for custom `.ttf` / `.otf` font imports.
  */
 object CustomFontValidation {
-    const val DEFAULT_DISPLAY_NAME: String = "自定义字体"
+    const val DEFAULT_DISPLAY_NAME: String = "Custom Font"
     const val MIN_FONT_FILE_BYTES: Long = 12L
     const val MAX_FONT_FILE_BYTES: Long = 64L * 1024L * 1024L
 
@@ -220,17 +221,19 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
 
         if (CustomFontValidation.hasUnsupportedExplicitExtension(rawDisplayName)) {
             return CustomFontImportResult.Failure(
-                "仅支持导入 .ttf 或 .otf 字体文件",
+                appContext.getString(R.string.settings_font_error_unsupported_ext),
             )
         }
         if (metadata.sizeBytes != null && metadata.sizeBytes > CustomFontValidation.MAX_FONT_FILE_BYTES) {
             return CustomFontImportResult.Failure(
-                "字体文件过大（最大支持 64 MB）",
+                appContext.getString(R.string.settings_font_error_too_large),
             )
         }
 
         if (!directory.isDirectory && !directory.mkdirs()) {
-            return CustomFontImportResult.Failure("无法创建本地字体存储目录")
+            return CustomFontImportResult.Failure(
+                appContext.getString(R.string.settings_font_error_dir_failed),
+            )
         }
 
         val importId = UUID.randomUUID()
@@ -240,13 +243,15 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
         return try {
             val copiedBytes = copyUriToFileWithLimit(uri, tempFile)
             if (copiedBytes < CustomFontValidation.MIN_FONT_FILE_BYTES) {
-                return CustomFontImportResult.Failure("字体文件为空或内容不完整")
+                return CustomFontImportResult.Failure(
+                    appContext.getString(R.string.settings_font_error_empty),
+                )
             }
 
             val header = readHeaderBytes(tempFile)
             if (!CustomFontValidation.isValidFontHeader(header)) {
                 return CustomFontImportResult.Failure(
-                    "无效的字体文件，请选择标准的 .ttf 或 .otf 字体",
+                    appContext.getString(R.string.settings_font_error_invalid_header),
                 )
             }
 
@@ -258,7 +263,9 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
             }
 
             val typeface = runCatching { buildCustomFallbackTypeface(importedFile) }.getOrElse {
-                return CustomFontImportResult.Failure("无法解析该字体文件，可能已损坏或不受系统支持")
+                return CustomFontImportResult.Failure(
+                    appContext.getString(R.string.settings_font_error_parse_failed),
+                )
             }
             val cacheKey = buildCacheKey(importedFile)
             putCachedFontFamily(cacheKey, buildMultiWeightComposeFontFamily(cacheKey, typeface))
@@ -270,11 +277,14 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
             prepared = true
             result
         } catch (e: FontTooLargeException) {
-            CustomFontImportResult.Failure("字体文件过大（最大支持 64 MB）")
+            CustomFontImportResult.Failure(appContext.getString(R.string.settings_font_error_too_large))
         } catch (e: SecurityException) {
-            CustomFontImportResult.Failure("没有权限读取所选字体文件")
+            CustomFontImportResult.Failure(appContext.getString(R.string.settings_font_error_no_permission))
         } catch (e: IOException) {
-            CustomFontImportResult.Failure("读取字体文件失败：${e.localizedMessage ?: "I/O 错误"}")
+            val ioFallback = appContext.getString(R.string.settings_font_error_io)
+            CustomFontImportResult.Failure(
+                appContext.getString(R.string.settings_font_error_read_failed, e.localizedMessage ?: ioFallback),
+            )
         } finally {
             runCatching { tempFile.delete() }
             if (!prepared) runCatching { finalFile?.delete() }
@@ -362,7 +372,7 @@ class CustomFontManager @Inject constructor(@ApplicationContext context: Context
     private suspend fun copyUriToFileWithLimit(uri: Uri, target: File): Long {
         val coroutineContext = currentCoroutineContext()
         val input = appContext.contentResolver.openInputStream(uri)
-            ?: throw IOException("无法打开字体文件流")
+            ?: throw IOException(appContext.getString(R.string.settings_font_error_open_stream))
         var totalBytes = 0L
         input.use { stream ->
             FileOutputStream(target).use { out ->
