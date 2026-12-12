@@ -14,7 +14,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackCacheController
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthState
-import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
@@ -35,7 +34,6 @@ import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -412,36 +410,6 @@ class PluginSourceViewModel internal constructor(
                 onCompleted?.invoke(results)
             } finally {
                 _isCheckingUpdates.value = false
-            }
-        }
-    }
-
-    fun updatePluginFromUrl(
-        pluginId: String,
-        onResult: (Result<PluginImportResult>) -> Unit = {},
-    ) {
-        val manager = pluginManager ?: return
-        if (pluginId in _updatingPluginIds.value) return
-        viewModelScope.launch {
-            _updatingPluginIds.update { it + pluginId }
-            try {
-                val res = runCatchingCancellable {
-                    manager.updatePluginFromUrl(pluginId).getOrThrow()
-                }
-                res.onSuccess { updated ->
-                    if (updated.plugin.isPrimarySource && updated.plugin.enabled) {
-                        runCatchingCancellable {
-                            serverRepository.savePluginServer(
-                                serverId = updated.plugin.serverId,
-                                name = updated.plugin.name,
-                                activateImmediately = false,
-                            )
-                        }
-                    }
-                }
-                onResult(res)
-            } finally {
-                _updatingPluginIds.update { it - pluginId }
             }
         }
     }
