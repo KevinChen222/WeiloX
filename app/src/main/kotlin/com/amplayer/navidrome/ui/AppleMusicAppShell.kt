@@ -42,6 +42,7 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePa
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.components.amBottomChromeHeight
+import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottom
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalPreviewChromeOccluders
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
@@ -233,10 +234,11 @@ fun AppleMusicAppShell(
         val globalOverlayTracker = rememberModalBackdropDemandTracker()
         var isSettledModalOccludingBrowse by remember { mutableStateOf(false) }
 
-        val navBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val rawNavBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+        val effectiveNavBarBottom = resolveEffectiveDockNavigationBarBottom(rawNavBarBottom)
         val bottomChromeClearance = amBottomChromeHeight(
             showMiniPlayer = isSignedIn && hasCurrentSong,
-            navigationBarBottom = navBarBottom,
+            navigationBarBottom = effectiveNavBarBottom,
             tabBarHeight = AmTheme.spacing.tabBarHeight,
             miniPlayerHeight = AmTheme.spacing.miniPlayerHeight,
             gap = AmTheme.spacing.bottomChromeGap,

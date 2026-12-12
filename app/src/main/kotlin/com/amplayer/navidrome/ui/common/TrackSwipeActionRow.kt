@@ -94,8 +94,11 @@ internal object TrackSwipeActionMath {
     const val SWIPE_SPRING_DAMPING: Float = 0.82f
     const val SWIPE_SPRING_STIFFNESS: Float = 480f
 
-    /** Trigger fill color (`#626FFE`) for both Play Next and Add to Queue floating capsule tiles. */
-    val TRIGGER_TILE_COLOR: Color = Color(0xFF626FFE)
+    /** Trigger fill color (`#626FFE`) for the Play Next (swipe-right) floating capsule tile. */
+    val PLAY_NEXT_TILE_COLOR: Color = Color(0xFF626FFE)
+
+    /** Trigger fill color (`#FF9F0A`) for the Play Later / Add to Queue End (swipe-left) floating capsule tile. */
+    val PLAY_LATER_TILE_COLOR: Color = Color(0xFFFF9F0A)
 
     /** High-contrast foreground icon tint inside the armed floating capsule tile. */
     val TRIGGER_ICON_COLOR: Color = Color.White
@@ -104,6 +107,15 @@ internal object TrackSwipeActionMath {
         NONE,
         PLAY_NEXT,
         PLAY_LATER,
+    }
+
+    /**
+     * Resolves the armed floating capsule tile fill color for the given swipe [direction].
+     */
+    fun resolveArmedTileColor(direction: SwipeDirection): Color = when (direction) {
+        SwipeDirection.PLAY_NEXT -> PLAY_NEXT_TILE_COLOR
+        SwipeDirection.PLAY_LATER -> PLAY_LATER_TILE_COLOR
+        SwipeDirection.NONE -> Color.Transparent
     }
 
     enum class GestureLockDecision {
@@ -561,8 +573,10 @@ private class TrackSwipeOffsetNode(
  *   on the trailing edge and invokes [onPlayLater] upon release past threshold, then springs back.
  * - Guards the leading `24dp` edge so system/parallax back gestures are never obstructed.
  *
- * The armed floating capsule tile uses [actionTileColor] (default `#626FFE`) and [actionIconTint]
- * (default pure white). [armedIconTint] is retained in the signature for call-site compatibility.
+ * The armed floating capsule tiles use [playNextTileColor] (default `#626FFE`) for Play Next and
+ * [playLaterTileColor] (default `#FF9F0A`) for Play Later / Add to Queue End, both paired with
+ * [actionIconTint] (default pure white). [armedIconTint] is retained in the signature for call-site
+ * compatibility.
  */
 @Composable
 internal fun TrackSwipeActionRow(
@@ -573,8 +587,8 @@ internal fun TrackSwipeActionRow(
     idleIconTint: Color = AmTheme.colors.labelPrimary.copy(alpha = 0.72f),
     @Suppress("UNUSED_PARAMETER")
     armedIconTint: Color = TrackSwipeActionMath.TRIGGER_ICON_COLOR,
-    armedBadgeColor: Color = TrackSwipeActionMath.TRIGGER_TILE_COLOR,
-    actionTileColor: Color = armedBadgeColor,
+    playNextTileColor: Color = TrackSwipeActionMath.PLAY_NEXT_TILE_COLOR,
+    playLaterTileColor: Color = TrackSwipeActionMath.PLAY_LATER_TILE_COLOR,
     actionIconTint: Color = TrackSwipeActionMath.TRIGGER_ICON_COLOR,
     content: @Composable () -> Unit,
 ) {
@@ -802,7 +816,7 @@ internal fun TrackSwipeActionRow(
                 revealDeadzonePx = revealDeadzonePx,
                 idleIconTint = idleIconTint,
                 idleTileColor = idleTileColor,
-                armedTileColor = actionTileColor,
+                armedTileColor = playNextTileColor,
                 armedIconTint = actionIconTint,
                 offsetProvider = { rowState.currentOffsetPx() },
                 modifier = Modifier.matchParentSize(),
@@ -822,7 +836,7 @@ internal fun TrackSwipeActionRow(
                 revealDeadzonePx = revealDeadzonePx,
                 idleIconTint = idleIconTint,
                 idleTileColor = idleTileColor,
-                armedTileColor = actionTileColor,
+                armedTileColor = playLaterTileColor,
                 armedIconTint = actionIconTint,
                 offsetProvider = { rowState.currentOffsetPx() },
                 modifier = Modifier.matchParentSize(),

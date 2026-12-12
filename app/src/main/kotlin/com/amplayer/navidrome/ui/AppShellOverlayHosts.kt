@@ -7,13 +7,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.runtime.Composable
@@ -61,6 +64,8 @@ import com.amplayer.navidrome.core.designsystem.components.AmDockSearchConfig
 import com.amplayer.navidrome.core.designsystem.components.AmSplitGlassBottomDock
 import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.computeDockSearchImeLiftPx
+import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottom
+import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottomPx
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
@@ -418,11 +423,18 @@ internal fun BoxScope.AppShellBottomDockHost(
         }
     }
 
+    val rawNavBarBottom = navBarInsets.asPaddingValues().calculateBottomPadding()
+    val effectiveNavBarBottom = resolveEffectiveDockNavigationBarBottom(rawNavBarBottom)
+
     val imeLiftPxProvider: () -> Int = {
         if (isSearchDockMode && navState.isSearchActive) {
+            val effectiveNavBarBottomPx = resolveEffectiveDockNavigationBarBottomPx(
+                rawNavigationBarBottomPx = navBarInsets.getBottom(density),
+                density = density.density,
+            )
             computeDockSearchImeLiftPx(
                 imeBottomPx = imeInsets.getBottom(density),
-                navBarBottomPx = navBarInsets.getBottom(density),
+                navBarBottomPx = effectiveNavBarBottomPx,
                 extraGapPx = imeGapPx,
             )
         } else {
@@ -574,9 +586,9 @@ internal fun BoxScope.AppShellBottomDockHost(
         modifier = Modifier
             .align(Alignment.BottomCenter)
             .fillMaxWidth()
-            .navigationBarsPadding()
+            .windowInsetsPadding(navBarInsets.only(WindowInsetsSides.Horizontal))
             .padding(horizontal = 16.dp)
-            .padding(bottom = 4.dp)
+            .padding(bottom = effectiveNavBarBottom + 4.dp)
             .offset { IntOffset(0, -imeLiftPxProvider()) },
     )
 }

@@ -544,7 +544,10 @@ fun AmSplitGlassBottomDock(
 
     val colors = AmTheme.colors
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
-    val navBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat()
+    val navBarBottomPx = resolveEffectiveDockNavigationBarBottomPx(
+        rawNavigationBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat(),
+        density = density.density,
+    )
     val probeBounds = rememberDockBackdropProbeBounds()
     val probeRegions = remember(
         selectedTab,

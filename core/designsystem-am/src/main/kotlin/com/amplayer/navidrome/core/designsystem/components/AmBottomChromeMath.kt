@@ -1146,6 +1146,65 @@ internal fun computeTabBarSympathyCushion(
 }
 
 /**
+ * Minimum effective bottom navigation bar inset (`16.dp`) applied when the system gesture pill is
+ * hidden (`WindowInsets.navigationBars` bottom `< 16.dp`), raising the floating bottom dock to a
+ * comfortable floating clearance (`16.dp + 4.dp = 20.dp`) while preserving devices reporting
+ * `>= 16.dp` (e.g. `16.dp`, `24.dp`, or 3-button `48.dp`) with zero extra pixels.
+ */
+const val HIDDEN_PILL_MIN_BOTTOM_INSET_DP: Float = 16f
+
+/**
+ * Resolves the effective bottom navigation bar inset in [Dp] for all coupled bottom-dock sites.
+ * Returns [minInset] (`16.dp`) when the system reports a hidden or tiny navigation pill
+ * (`rawNavigationBarBottom < minInset`), and returns [rawNavigationBarBottom] untouched otherwise.
+ */
+fun resolveEffectiveDockNavigationBarBottom(
+    rawNavigationBarBottom: Dp,
+    minInset: Dp = HIDDEN_PILL_MIN_BOTTOM_INSET_DP.dp,
+): Dp {
+    val safeRaw = if (rawNavigationBarBottom.value.isFinite()) {
+        rawNavigationBarBottom.coerceAtLeast(0.dp)
+    } else {
+        0.dp
+    }
+    val safeMin = if (minInset.value.isFinite()) {
+        minInset.coerceAtLeast(0.dp)
+    } else {
+        HIDDEN_PILL_MIN_BOTTOM_INSET_DP.dp
+    }
+    return maxOf(safeRaw, safeMin)
+}
+
+/**
+ * Pixel overload of [resolveEffectiveDockNavigationBarBottom] for draw-phase scrim bounds and
+ * MiniPlayer cold-start fallback math.
+ */
+fun resolveEffectiveDockNavigationBarBottomPx(
+    rawNavigationBarBottomPx: Float,
+    density: Float,
+    minInsetDp: Float = HIDDEN_PILL_MIN_BOTTOM_INSET_DP,
+): Float {
+    val safeRaw = if (rawNavigationBarBottomPx.isFinite()) rawNavigationBarBottomPx.coerceAtLeast(0f) else 0f
+    val safeDensity = if (density.isFinite()) density.coerceAtLeast(0f) else 0f
+    val safeMinDp = if (minInsetDp.isFinite()) minInsetDp.coerceAtLeast(0f) else HIDDEN_PILL_MIN_BOTTOM_INSET_DP
+    return maxOf(safeRaw, safeMinDp * safeDensity)
+}
+
+/**
+ * Integer-pixel overload of [resolveEffectiveDockNavigationBarBottom] for IME lift calculation.
+ */
+fun resolveEffectiveDockNavigationBarBottomPx(
+    rawNavigationBarBottomPx: Int,
+    density: Float,
+    minInsetDp: Float = HIDDEN_PILL_MIN_BOTTOM_INSET_DP,
+): Int {
+    val safeRaw = rawNavigationBarBottomPx.coerceAtLeast(0)
+    val safeDensity = if (density.isFinite()) density.coerceAtLeast(0f) else 0f
+    val safeMinDp = if (minInsetDp.isFinite()) minInsetDp.coerceAtLeast(0f) else HIDDEN_PILL_MIN_BOTTOM_INSET_DP
+    return maxOf(safeRaw, (safeMinDp * safeDensity).roundToInt())
+}
+
+/**
  * Computes exact bottom clearance padding for [LocalAmBottomChromePadding].
  */
 fun amBottomChromeHeight(

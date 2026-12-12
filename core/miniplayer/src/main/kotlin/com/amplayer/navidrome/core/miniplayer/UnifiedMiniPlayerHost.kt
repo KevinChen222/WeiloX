@@ -10,8 +10,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -59,6 +61,7 @@ import coil3.compose.asPainter
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.computeArtworkDropShadowParams
+import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottomPx
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
@@ -310,9 +313,14 @@ fun UnifiedMiniPlayerHost(
             (if (compactMode) MiniPlayerChromeSpec.COMPACT_BAR_HEIGHT_DP.dp else AmTheme.spacing.miniPlayerHeight).toPx()
         }
         val defaultMiniHorizMarginPx = with(density) { 16.dp.toPx() }
-        val defaultMiniBottomMarginPx = with(density) {
-            if (compactMode) 10.dp.toPx() else (AmTheme.spacing.tabBarHeight + AmTheme.spacing.bottomChromeGap + 10.dp).toPx()
-        }
+        val defaultMiniBottomMarginPx = computeDefaultMiniPlayerBottomMarginPx(
+            rawNavigationBarBottomPx = WindowInsets.navigationBars.getBottom(density).toFloat(),
+            density = density.density,
+            compactMode = compactMode,
+            tabBarHeightPx = with(density) { AmTheme.spacing.tabBarHeight.toPx() },
+            bottomChromeGapPx = with(density) { AmTheme.spacing.bottomChromeGap.toPx() },
+            dockBottomMarginPx = with(density) { 4.dp.toPx() },
+        )
         val defaultMiniContainerRect = Rect(
             left = defaultMiniHorizMarginPx,
             top = (fullHeightPx - defaultMiniBottomMarginPx - defaultMiniHeightPx).coerceAtLeast(0f),
@@ -1114,4 +1122,31 @@ internal fun resolveVesselMorphBlurPlan(
         useHalfRes = useHalfRes,
         effectiveBlurPx = if (useHalfRes) safeBlur * 0.5f else safeBlur,
     )
+}
+
+/**
+ * Pure cold-start fallback bottom margin (in px) for the MiniPlayer morph container before
+ * `onGloballyPositioned` reports live measured bounds, synchronized with the bottom dock's
+ * effective navigation-bar inset (`resolveEffectiveDockNavigationBarBottomPx`) + `4.dp` margin so
+ * first-frame expand/collapse has 0.0px jump on hidden-pill and visible-pill devices alike.
+ */
+internal fun computeDefaultMiniPlayerBottomMarginPx(
+    rawNavigationBarBottomPx: Float,
+    density: Float,
+    compactMode: Boolean,
+    tabBarHeightPx: Float,
+    bottomChromeGapPx: Float,
+    dockBottomMarginPx: Float,
+): Float {
+    val effectiveNavBarBottomPx = resolveEffectiveDockNavigationBarBottomPx(
+        rawNavigationBarBottomPx = rawNavigationBarBottomPx,
+        density = density,
+    )
+    val safeDockBottomMargin = if (dockBottomMarginPx.isFinite()) dockBottomMarginPx.coerceAtLeast(0f) else 0f
+    if (compactMode) {
+        return effectiveNavBarBottomPx + safeDockBottomMargin
+    }
+    val safeTabHeight = if (tabBarHeightPx.isFinite()) tabBarHeightPx.coerceAtLeast(0f) else 0f
+    val safeGap = if (bottomChromeGapPx.isFinite()) bottomChromeGapPx.coerceAtLeast(0f) else 0f
+    return effectiveNavBarBottomPx + safeDockBottomMargin + safeTabHeight + safeGap
 }

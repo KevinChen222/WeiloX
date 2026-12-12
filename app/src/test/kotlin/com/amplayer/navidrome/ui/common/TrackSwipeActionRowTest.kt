@@ -172,15 +172,37 @@ class TrackSwipeActionRowTest {
     }
 
     @Test
-    fun `trigger tile uses exact sampled #626FFE fill with high-contrast white foreground`() {
-        val tile = TrackSwipeActionMath.TRIGGER_TILE_COLOR
+    fun `trigger tiles lock exact #626FFE for Play Next and #FF9F0A for Play Later with white icon foreground`() {
+        val playNextTile = TrackSwipeActionMath.PLAY_NEXT_TILE_COLOR
+        val playLaterTile = TrackSwipeActionMath.PLAY_LATER_TILE_COLOR
         val icon = TrackSwipeActionMath.TRIGGER_ICON_COLOR
 
-        assertEquals(Color(0xFF626FFE), tile)
+        assertEquals(Color(0xFF626FFE), playNextTile)
+        assertEquals(Color(0xFFFF9F0A), playLaterTile)
         assertEquals(Color.White, icon)
 
-        val contrastRatio = (icon.luminance() + 0.05f) / (tile.luminance() + 0.05f)
-        assertTrue("Expected crisp WCAG UI contrast >= 3.0, got $contrastRatio", contrastRatio >= 3.0f)
+        // Lock exact sRGB byte channels for Play Later (#FF9F0A = rgb(255, 159, 10))
+        assertEquals(255, kotlin.math.round(playLaterTile.red * 255f).toInt())
+        assertEquals(159, kotlin.math.round(playLaterTile.green * 255f).toInt())
+        assertEquals(10, kotlin.math.round(playLaterTile.blue * 255f).toInt())
+        assertEquals(1f, playLaterTile.alpha, 1e-4f)
+
+        // Direction mapping helper resolves each swipe direction cleanly
+        assertEquals(
+            Color(0xFF626FFE),
+            TrackSwipeActionMath.resolveArmedTileColor(TrackSwipeActionMath.SwipeDirection.PLAY_NEXT),
+        )
+        assertEquals(
+            Color(0xFFFF9F0A),
+            TrackSwipeActionMath.resolveArmedTileColor(TrackSwipeActionMath.SwipeDirection.PLAY_LATER),
+        )
+        assertEquals(
+            Color.Transparent,
+            TrackSwipeActionMath.resolveArmedTileColor(TrackSwipeActionMath.SwipeDirection.NONE),
+        )
+
+        val playNextContrast = (icon.luminance() + 0.05f) / (playNextTile.luminance() + 0.05f)
+        assertTrue("Expected crisp WCAG UI contrast >= 3.0 for Play Next, got $playNextContrast", playNextContrast >= 3.0f)
     }
 
     @Test
