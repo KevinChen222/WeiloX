@@ -143,7 +143,9 @@ class AdaptiveDockLumaTest {
         val lightOnDark = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 1f)
         assertTrue("Light theme over white uses dark-tone resting mask", lightOnBright.fillColor.luminance() < 0.08f)
         assertTrue("Light theme over dark art switches to light-tone resting mask", lightOnDark.fillColor.luminance() > 0.90f)
-        assertTrue("Light-tone mask over dark art has clear translucent lift", lightOnDark.liveFillAlpha in 0.20f..0.30f)
+        // The lens is now an optical drop over the already-frosted dock capture, so its own veil is
+        // a whisper of tonal separation rather than a visible fill.
+        assertTrue("Light-tone mask over dark art keeps only a faint lift", lightOnDark.liveFillAlpha in 0.02f..0.09f)
         assertTrue("Light-tone mask adds subtle white hairline over dark art", lightOnDark.restingBorderColor.alpha > lightOnBright.restingBorderColor.alpha)
 
         // Dark theme over dark canvas -> refined light silver-charcoal lift mask
@@ -152,7 +154,7 @@ class AdaptiveDockLumaTest {
         val darkOnBright = resolveTabLensSurfaceTokens(isDark = true, liquidIntensity = 0f, backdropDarkness = 0f)
         assertTrue("Dark theme over dark content uses lifted light mask", darkOnDark.fillColor.luminance() > 0.70f)
         assertTrue("Dark theme over bright cover switches to dark-tone mask", darkOnBright.fillColor.luminance() < 0.05f)
-        assertTrue(darkOnBright.liveFillAlpha in 0.18f..0.30f)
+        assertTrue(darkOnBright.liveFillAlpha in 0.02f..0.09f)
 
         // Smooth interpolation midpoint stays valid and finite
         val mid = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 0.5f)
@@ -705,6 +707,34 @@ class AdaptiveDockLumaTest {
         // Transition preview commands never mutate scroll state or force extra sampleTriggerEpoch bumps
         assertFalse(signal.isScrolling)
         assertEquals(0, signal.sampleTriggerEpoch)
+    }
+
+    @Test
+    fun `neutral icon pass is only cut out while the lens really emits refracted pixels`() {
+        val active = 1f
+
+        // Happy path: blur on, samplable backdrop, visible + active lens -> cut.
+        assertTrue(
+            shouldCutNeutralPassForLens(
+                blurEnabled = true,
+                hasBackdrop = true,
+                canSampleBackdrop = true,
+                lensLayerVisible = true,
+                backdropAlpha = active,
+            ),
+        )
+
+        // Lens cannot supply pixels -> the neutral pass must keep its icons (no blank hole).
+        val suppressed = listOf(
+            shouldCutNeutralPassForLens(true, true, true, true, 0f),
+            shouldCutNeutralPassForLens(true, true, true, true, Float.NaN),
+            shouldCutNeutralPassForLens(false, true, true, true, active),
+            shouldCutNeutralPassForLens(true, false, true, true, active),
+            shouldCutNeutralPassForLens(true, true, false, true, active),
+            shouldCutNeutralPassForLens(true, true, true, false, active),
+            shouldCutNeutralPassForLens(true, true, true, true, 0.0005f),
+        )
+        assertTrue("every non-refracting state must skip the cut", suppressed.none { it })
     }
 
     private fun collectPaths(group: VectorGroup): List<VectorPath> {

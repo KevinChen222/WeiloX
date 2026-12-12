@@ -238,16 +238,32 @@ data class LiquidSlidingLensStyle(
     val restThreshold: Float = DEFAULT_SLIDING_LENS_REST_THRESHOLD,
     val restingFillColor: Color = Color.Unspecified,
     val restingBorderColor: Color = Color.Transparent,
+    /**
+     * Per-style RGB dispersion switch. Deliberately **not** read from the global optics tuning:
+     * the Dock lens and the Context-Menu sliding pill share this modifier, and a dock-only effect
+     * must never leak into the menu (or vice versa).
+     */
+    val chromaticAberration: Boolean = false,
 ) {
     companion object {
-        /** Calibrated sliding glass lens recipe for the floating Bottom Dock TabBar indicator. */
+        /**
+         * Calibrated sliding glass lens recipe for the floating Bottom Dock TabBar indicator.
+         *
+         * The lens samples the Dock's own content capture (frosted face + icons), so its own blur
+         * is near-zero: the input is already frosted, and any extra Gaussian would smear the icons
+         * the lens is supposed to magnify. Refraction is tuned as a narrow high-gradient edge band
+         * (small `refractionHeight`, high `refractionAmount`) so the pill centre stays optically
+         * flat and crisp while the rim ring does the strong bending, backed by a brighter caustic
+         * rim than before.
+         */
         val TabBarDefault: LiquidSlidingLensStyle = LiquidSlidingLensStyle(
-            restBlurDp = 2.5f,
-            activeBlurDp = 0.75f,
-            restRefractionHeightDp = 10f,
-            activeRefractionHeightDp = 20f,
-            restRefractionAmountDp = 22f,
-            activeRefractionAmountDp = 44f,
+            chromaticAberration = true,
+            restBlurDp = 0.80f,
+            activeBlurDp = 0.15f,
+            restRefractionHeightDp = 7f,
+            activeRefractionHeightDp = 13f,
+            restRefractionAmountDp = 26f,
+            activeRefractionAmountDp = 52f,
             highlightWidthRestDp = 0.80f,
             highlightWidthActiveDp = 1.65f,
             highlightBlurDp = 0.55f,
@@ -290,16 +306,16 @@ data class LiquidSlidingLensStyle(
             rimDarkAlphaDark = 0.20f,
             rimDarkAlphaLightRest = 0.08f,
             rimDarkAlphaLightActive = 0.16f,
-            rimWhiteTopDarkRest = 0.34f,
-            rimWhiteTopDarkActive = 0.76f,
-            rimWhiteTopLightRest = 0.44f,
-            rimWhiteTopLightActive = 0.72f,
-            rimWhiteBottomDarkRest = 0.16f,
-            rimWhiteBottomDarkActive = 0.42f,
-            rimWhiteBottomLightRest = 0.16f,
-            rimWhiteBottomLightActive = 0.34f,
-            rimWidthRestDp = 0.75f,
-            rimWidthActiveDp = 1.35f,
+            rimWhiteTopDarkRest = 0.52f,
+            rimWhiteTopDarkActive = 1f,
+            rimWhiteTopLightRest = 0.64f,
+            rimWhiteTopLightActive = 1f,
+            rimWhiteBottomDarkRest = 0.24f,
+            rimWhiteBottomDarkActive = 0.62f,
+            rimWhiteBottomLightRest = 0.24f,
+            rimWhiteBottomLightActive = 0.52f,
+            rimWidthRestDp = 0.90f,
+            rimWidthActiveDp = 1.60f,
         )
 
         /** Calibrated floating glass lens recipe for Liquid Menu / Context Menu sliding selection. */
@@ -451,7 +467,7 @@ fun Modifier.liquidSlidingLens(
                         liquid,
                     ) * refractionScale,
                     depthEffect = opticsTuning.dockCapsule.depthEffect,
-                    chromaticAberration = opticsTuning.dockCapsule.chromaticAberration,
+                    chromaticAberration = style.chromaticAberration,
                     applyVibrancy = opticsTuning.dockCapsule.vibrancy,
                     faceRecipe = faceRecipe,
                 )

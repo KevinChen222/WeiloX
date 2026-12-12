@@ -439,10 +439,11 @@ class LiquidGlassSafetyAndLensTest {
             1e-5f,
         )
 
-        // Regression guard for press-release unblurred-text flash bug:
-        // Across the ENTIRE release sweep (including tiny rebound ticks right above restThreshold),
-        // whenever backdrop sampling is enabled, blur MUST stay >= baseBlurDp and > 0.5px so raw
-        // unblurred page text can never punch through the frosted outer Dock capsule.
+        // Release-tail guard, re-based on the new sampling contract:
+        // the dock lens now samples the Dock's own capture (already-frosted face + icons), so its
+        // own blur is near-zero by design — the frost comes from the captured layer, not from the
+        // lens. What must still hold across the whole release sweep is that blur never collapses
+        // to a negative/NaN value and that it stays >= baseBlurDp (no post-cap fade regression).
         val style = LiquidSlidingLensStyle.TabBarDefault.copy(gateRestingLens = true)
         val density = 3f
         val sweepIntensities = listOf(1.0f, 0.5f, 0.20f, 0.10f, 0.05f, 0.025f, 0.015f, 0.0114f, 0.0105f)
@@ -465,6 +466,10 @@ class LiquidGlassSafetyAndLensTest {
                     "Blur must never shrink below baseBlurDp at intensity=$intensity (got $effectiveBlurDp < $baseBlurDp)",
                     effectiveBlurDp >= baseBlurDp - 1e-4f,
                 )
+                assertTrue(
+                    "Lens blur must stay finite and non-negative at intensity=$intensity",
+                    effectiveBlurDp.isFinite() && effectiveBlurDp >= 0f,
+                )
                 val safe = computeSafeLiquidGlassEffects(
                     widthPx = 360f,
                     heightPx = 156f,
@@ -473,12 +478,38 @@ class LiquidGlassSafetyAndLensTest {
                     refractionAmountPx = (style.restRefractionAmountDp * density) * smoothAlpha,
                     shapeSupportedForLens = true,
                 )
+                // Near-zero lens blur is intentional and contract-bound: the lens samples the
+                // Dock's own pre-frosted capture, never the raw page. Enforce that contract
+                // strictly: blur must track the requested value and never re-frost the input.
                 assertTrue(
-                    "Safe blurRadiusPx must remain visibly frosted (> 2px) whenever backdrop draws at intensity=$intensity, got ${safe.blurRadiusPx}",
-                    safe.blurRadiusPx > 2f,
+                    "Safe lens blur must track the requested near-zero blur at intensity=$intensity " +
+                        "(got ${safe.blurRadiusPx}px for ${effectiveBlurDp * density}px)",
+                    safe.blurRadiusPx.isFinite() &&
+                        safe.blurRadiusPx >= 0f &&
+                        safe.blurRadiusPx <= effectiveBlurDp * density + 1e-3f,
                 )
             }
         }
+    }
+
+    @Test
+    fun `dock glass face keeps a visible frost over raw page content`() {
+        // The lens no longer blurs raw page pixels (it samples the Dock's own capture), so the
+        // original "> 2px" no-unblurred-text guard now belongs to the Dock glass face — the layer
+        // that really does sit on top of raw page content.
+        val density = 3f
+        val face = computeSafeLiquidGlassEffects(
+            widthPx = 360f,
+            heightPx = 156f,
+            blurRadiusPx = 5f * density,
+            refractionHeightPx = 14f * density,
+            refractionAmountPx = 28f * density,
+            shapeSupportedForLens = false,
+        )
+        assertTrue(
+            "Dock glass face must stay visibly frosted (> 2px), got ${face.blurRadiusPx}",
+            face.blurRadiusPx > 2f,
+        )
     }
 
     @Test
@@ -544,14 +575,18 @@ class LiquidGlassSafetyAndLensTest {
         assertTrue("ContextMenu rimWhiteTopLightActive stays restrained (0.62..0.84)", menu.rimWhiteTopLightActive in 0.62f..0.84f)
         assertTrue("ContextMenu refraction depth stays vivid", menu.activeRefractionHeightDp >= 20f && menu.activeRefractionAmountDp >= 44f)
 
-        // Dock TabBarDefault invariants remain untouched
+        // Dock TabBarDefault: near-zero blur (the lens samples the already-frosted dock capture)
+        // and a bright caustic rim, while ContextMenuDefault stays restrained.
         assertEquals(0.78f, dock.highlightAlphaActive, 1e-4f)
         assertEquals(0.16f, dock.upperSheenDarkActive, 1e-4f)
         assertEquals(0.22f, dock.upperSheenLightActive, 1e-4f)
         assertEquals(0.12f, dock.fingertipCoreDark, 1e-4f)
         assertEquals(0.18f, dock.fingertipCoreLight, 1e-4f)
-        assertEquals(0.76f, dock.rimWhiteTopDarkActive, 1e-4f)
-        assertEquals(0.72f, dock.rimWhiteTopLightActive, 1e-4f)
+        assertTrue("Dock lens rest blur stays near-zero (input is pre-frosted)", dock.restBlurDp < 1.5f)
+        assertTrue("Dock lens active blur stays near-zero", dock.activeBlurDp < 0.5f)
+        assertTrue("Dock rim is brighter than the menu rim", dock.rimWhiteTopDarkActive > menu.rimWhiteTopDarkActive)
+        assertEquals(1f, dock.rimWhiteTopDarkActive, 1e-4f)
+        assertEquals(1f, dock.rimWhiteTopLightActive, 1e-4f)
     }
 
     @Test

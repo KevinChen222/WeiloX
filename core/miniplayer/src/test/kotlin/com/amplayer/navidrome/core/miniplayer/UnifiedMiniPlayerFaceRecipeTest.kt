@@ -32,7 +32,10 @@ class UnifiedMiniPlayerFaceRecipeTest {
             backdropDarkness = 0f,
             expandProgress = 1f,
         )
-        assertEquals(LiquidGlassFaceRecipe.LightRegular, darkOnLightStart)
+        // Dark theme is the authority: the adaptive darkFraction cannot flip a dark-theme surface
+        // to the light recipe, so p = 0 already resolves to DarkSmall (a bright album behind a
+        // dark-theme dock must never produce a pale, milky face). p = 1 stays DarkSmall.
+        assertEquals(LiquidGlassFaceRecipe.DarkSmall, darkOnLightStart)
         assertEquals(LiquidGlassFaceRecipe.DarkSmall, darkOnLightEnd)
 
         // OLED mode + Light album: p = 0 uses LightRegular, p = 1 uses OledDarkSmall
@@ -48,7 +51,8 @@ class UnifiedMiniPlayerFaceRecipeTest {
             backdropDarkness = 0f,
             expandProgress = 1f,
         )
-        assertEquals(LiquidGlassFaceRecipe.LightRegular, oledOnLightStart)
+        // Same dark-theme authority in OLED: both ends resolve to the OLED dark recipe.
+        assertEquals(LiquidGlassFaceRecipe.OledDarkSmall, oledOnLightStart)
         assertEquals(LiquidGlassFaceRecipe.OledDarkSmall, oledOnLightEnd)
 
         // Smooth monotonic progression from p = 0 -> 1 with zero midpoint discontinuity

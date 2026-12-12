@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.liquidglass.tuning
 
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensStyle
 import com.amplayer.navidrome.core.liquidglass.optics.computeSafeLiquidGlassEffects
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -99,7 +100,7 @@ class BottomBarBlurDefaultsTest {
         assertEquals(14.dp, optics.miniPlayerCapsule.refractionHeight)
         assertEquals(28.dp, optics.miniPlayerCapsule.refractionAmount)
 
-        // Context menu optical depth & vibrancy (chromatic aberration globally disabled)
+        // Context menu optical depth & vibrancy (chromatic aberration stays off outside the dock)
         assertEquals(20.dp, optics.contextMenuPanel.refractionHeight)
         assertEquals(48.dp, optics.contextMenuPanel.refractionAmount)
         assertTrue(optics.contextMenuPanel.vibrancy)
@@ -108,8 +109,19 @@ class BottomBarBlurDefaultsTest {
         assertFalse(optics.buttonDefault.chromaticAberration)
         assertFalse(optics.circleButtonDefault.chromaticAberration)
         assertFalse(optics.onArtworkButton.chromaticAberration)
-        assertFalse(optics.dockCapsule.chromaticAberration)
         assertFalse(optics.miniPlayerCapsule.chromaticAberration)
+        // No optics preset carries dispersion: the Dock glass face keeps the shared half-res strip.
+        // RGB fringe is a lens-style property (`LiquidSlidingLensStyle.chromaticAberration`) so the
+        // menu pill can never inherit it from the dock preset.
+        assertFalse("Dock face must not carry surface dispersion", optics.dockCapsule.chromaticAberration)
+        assertTrue(
+            "Dock lens style opts into real RGB dispersion",
+            LiquidSlidingLensStyle.TabBarDefault.chromaticAberration,
+        )
+        assertFalse(
+            "Context-menu lens style stays dispersion-free",
+            LiquidSlidingLensStyle.ContextMenuDefault.chromaticAberration,
+        )
 
         // Pinned top bar: 5dp real blur with zero edge refraction and Glasmio planar face enabled
         assertEquals(0.dp, optics.pinnedTopBar.refractionHeight)
@@ -170,5 +182,43 @@ class BottomBarBlurDefaultsTest {
         assertEquals(darkSmall, LiquidGlassFaceRecipe.lerp(light, darkSmall, 1f))
         assertEquals(oledLarge, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, isLarge = true))
         assertEquals(clear, LiquidGlassFaceRecipe.resolve(isDark = true, isClear = true))
+    }
+
+    @Test
+    fun `dark theme ignores backdrop luminance so bright artwork cannot flip glass to light`() {
+        val darkSmall = LiquidGlassFaceRecipe.DarkSmall
+        val darkLarge = LiquidGlassFaceRecipe.DarkLarge
+        val oledSmall = LiquidGlassFaceRecipe.OledDarkSmall
+        assertEquals(1f, LiquidGlassFaceRecipe.DARK_THEME_MIN_DARK_FRACTION, 1e-5f)
+
+        // Bright artwork behind a dark-theme dock reports darkFraction ~ 0; the face must stay dark.
+        assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = true, darkFraction = 0f))
+        assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = true, darkFraction = 0.3f))
+        assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = true, darkFraction = 1f))
+        assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = true, darkFraction = -1f))
+        assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = true, darkFraction = Float.NaN))
+
+        // Size and OLED presets keep winning on a dark theme.
+        assertEquals(darkLarge, LiquidGlassFaceRecipe.resolve(isDark = true, isLarge = true, darkFraction = 0f))
+        assertEquals(oledSmall, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, darkFraction = 0f))
+        assertEquals(
+            LiquidGlassFaceRecipe.OledDarkLarge,
+            LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, isLarge = true, darkFraction = 0f),
+        )
+
+        // Light theme keeps the full 0..1 adaptive range: a dark backdrop may darken light glass.
+        assertEquals(
+            LiquidGlassFaceRecipe.LightRegular,
+            LiquidGlassFaceRecipe.resolve(isDark = false, darkFraction = 0f),
+        )
+        assertEquals(
+            LiquidGlassFaceRecipe.lerp(LiquidGlassFaceRecipe.LightRegular, darkSmall, 0.5f),
+            LiquidGlassFaceRecipe.resolve(isDark = false, darkFraction = 0.5f),
+        )
+        assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = false, darkFraction = 1f))
+        assertEquals(
+            LiquidGlassFaceRecipe.LightRegular,
+            LiquidGlassFaceRecipe.resolve(isDark = false, darkFraction = Float.NaN),
+        )
     }
 }

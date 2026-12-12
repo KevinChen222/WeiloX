@@ -55,16 +55,25 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorProducer
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
@@ -75,6 +84,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
@@ -105,9 +115,12 @@ import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensFrame
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensStyle
 import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensActiveWeight
+import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensBackdropAlpha
 import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensRestingMaskAlpha
 import com.amplayer.navidrome.core.liquidglass.optics.liquidSlidingLens
 import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
@@ -122,6 +135,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tuning.BottomBarBlurDefaults
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.math.abs
 import kotlin.math.hypot
@@ -390,6 +404,26 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
             raw?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f
         }
     }
+    // Dark/OLED faces are clamped to the dark preset by `LiquidGlassFaceRecipe`
+    // (`DARK_THEME_MIN_DARK_FRACTION`). Foreground ink and the outer contact stroke must use the
+    // same lower bound, otherwise a bright cover in dark mode paints near-black text on a dark
+    // glass face.
+    val readSurfaceDarkness: () -> Float? = remember(colors.isDark) {
+        {
+            val raw = readBackdropDarkness()
+            if (colors.isDark) {
+                max(raw ?: 0f, LiquidGlassFaceRecipe.DARK_THEME_MIN_DARK_FRACTION)
+            } else {
+                raw
+            }
+        }
+    }
+    // Composition-time twin for the non-provider API surface (no extra snapshot reads).
+    val staticSurfaceDarkness: Float? = if (colors.isDark) {
+        max(backdropDarkness ?: 0f, LiquidGlassFaceRecipe.DARK_THEME_MIN_DARK_FRACTION)
+    } else {
+        backdropDarkness
+    }
     // Interpolate directly from the single unified animated backdropDarkness so capsule fill,
     // resting mask/border, and bottom edge gradient scrim transition in 100% visual lockstep.
     val dockTint = resolveDockGlassTint(
@@ -397,7 +431,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         engine = liveLensEngine,
         isMiniPlayer = false,
         palette = dynamicPalette,
-        backdropDarkness = backdropDarkness,
+        backdropDarkness = staticSurfaceDarkness,
     )
     val dockOptics = opticsTuning.dockCapsule
     val showLensLayer by remember(readExpandFraction) {
@@ -412,8 +446,19 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
     val isCollapsedSemanticsActive by remember(readExpandFraction) {
         derivedStateOf { readExpandFraction() <= 0.55f }
     }
-    val readForeground = rememberDockAdaptiveForeground(readBackdropDarkness)
+    val readForeground = rememberDockAdaptiveForeground(readSurfaceDarkness)
     var measuredCapsuleWidthPx by remember { mutableFloatStateOf(expandedMaxWidthPx) }
+    // Nested capture of the Dock's own composited content: the frosted glass face plus the tab
+    // icons and labels. The sliding lens samples this instead of the raw page backdrop so it
+    // refracts an already-frosted, icon-bearing surface rather than letting unblurred page
+    // pixels punch through the dock glass.
+    val dockContentBackdrop = rememberLiquidBackdrop()
+    // Accent-tinted icon row, recorded into its own layer and replayed only into the offscreen
+    // capture (never onto the screen). This is what puts accent glyphs in the lens' refraction
+    // input without painting a second icon on top of the pill.
+    val accentIconsLayer = rememberGraphicsLayer()
+    // Reused every frame for the neutral-pass pill cut (no per-frame Path allocation).
+    val neutralPassCutPath = remember { Path() }
 
     // Plain Box (eliminating BoxWithConstraints Subcomposition overhead per MochiTabBar) so
     // Mochi-style placedAt layout-phase width morphing runs at 120Hz with zero recomposition
@@ -920,97 +965,184 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
             }
         }
 
-        // Separate background glass capsule so the magnified Liquid Glass Lens Indicator can
-        // swell and overflow past the top/bottom capsule borders unclipped, while the outer
-        // capsule subtly swells (1.045x) and follows the finger within <= 4dp x 2dp.
+            // Accent icon row recorder: invisible on screen (alpha = 0), but its pixels are
+            // recorded into `accentIconsLayer`, which the capture's `onDrawOverlay` replays into
+            // the offscreen lens input. Geometry mirrors the neutral pass exactly.
+            if (showExpandedTabsLayer) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer { alpha = 0f }
+                        .padding(horizontal = capsuleHorizontalPadding, vertical = capsuleVerticalPadding),
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .wrapContentWidth(Alignment.Start, unbounded = true)
+                            .width(innerWidthDp)
+                            .fillMaxHeight()
+                            .drawWithContent {
+                                val visibleW = (measuredCapsuleWidthPx - capsuleHorizontalPaddingPx * 2f)
+                                    .coerceAtLeast(0f)
+                                if (visibleW <= 0f) return@drawWithContent
+                                accentIconsLayer.record {
+                                    // Same collapse clip as the neutral pass, recorded into the
+                                    // layer so the refracted row shrinks in lockstep with it.
+                                    clipRect(right = visibleW) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                }
+                                // Deliberately NOT painted to the screen: these accent glyphs
+                                // exist only inside the lens' offscreen refraction input.
+                            },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        primaryTabs.forEachIndexed { index, destination ->
+                            AmFloatingTabItem(
+                                destination = destination,
+                                selected = index == highlightedIndex,
+                                bounceSelected = destination == selectedTab,
+                                tabIndex = index,
+                                isMotionActive = isTabMotionActive,
+                                indicatorProgressProvider = { liveHeadPos },
+                                unselectedTint = ColorProducer { readForeground().primaryInk },
+                                lensProximityProvider = {
+                                    val proximity = AmTabLensMath.computeTabLabelSelectionWeight(liveHeadPos, index)
+                                    proximity * pressProgress.value.coerceIn(0f, 1.15f)
+                                },
+                                onSemanticClick = {},
+                                modifier = Modifier.weight(1f),
+                                accentOverlay = true,
+                            )
+                        }
+                    }
+                }
+            }
+
+        // ── Dock content capture stage ────────────────────────────────────────────
+        // Everything the lens should refract is recorded into `dockContentBackdrop`: the frosted
+        // dock face PLUS the accent-coloured icon row. The accent row is supplied through
+        // `onDrawOverlay`, which writes only into the offscreen capture and never onto the screen —
+        // so the accent glyphs exist in the lens input and nowhere else. On screen the neutral
+        // white icons are painted outside this capture and clipped to everything except the pill,
+        // making the two passes exact complements with exactly one glyph visible per pixel.
         Box(
             modifier = Modifier
                 .matchParentSize()
-                .graphicsLayer {
-                    val dragDxPx = if (isPointerActive) activeContainerDragDxPx else containerDragOffsetPx.value
-                    val dragDyPx = if (isPointerActive) activeContainerDragDyPx else containerDragOffsetYPx.value
-                    val follow = AmTabLensMath.computeSubtleTrackFollow(
-                        dragDxPx = dragDxPx,
-                        dragDyPx = dragDyPx,
-                        containerWidthPx = size.width,
-                        containerHeightPx = size.height,
-                        maxFollowXPx = maxContainerPullXPx,
-                        maxFollowYPx = maxContainerPullYPx,
-                    )
-                    val coupling = AmTabLensMath.computeContainerCoupling(
-                        dragDeltaPx = dragDxPx,
-                        containerWidthPx = size.width,
-                        pressFraction = if (reduceMotion) 0f else pressProgress.value,
-                        maxTranslationXPx = maxContainerPullXPx,
-                        pressScale = DOCK_CONTAINER_PRESS_SCALE,
-                        dragDyPx = dragDyPx,
-                        containerHeightPx = size.height,
-                        maxTranslationYPx = maxContainerPullYPx,
-                    )
-                    translationX = if (reduceMotion) 0f else follow.x
-                    translationY = if (reduceMotion) 0f else follow.y
-                    scaleX = coupling.scaleX
-                    scaleY = coupling.scaleY
-                }
-                .liquidGlassSurface(
-                    shape = AmShapes.Pill,
-                    blurRadius = dockOptics.blurRadius,
-                    tintColor = dockTint,
-                    borderColor = colors.glassBorderHighlight,
-                    blurEnabled = blurEnabled,
-                    showBorder = true,
-                    glassTier = glassTier,
-                    backdrop = backdrop,
-                    refractionHeight = dockOptics.refractionHeight,
-                    refractionAmount = dockOptics.refractionAmount,
-                    canSampleBackdrop = canSampleBackdrop,
-                    elevationShadow = {
-                        resolveLiquidGlassElevationShadow(
-                            isDarkSurface = colors.isDark,
-                            backdropDarkness = readBackdropDarkness(),
+                .liquidGlassSource(
+                    backdrop = dockContentBackdrop,
+                    enabled = blurEnabled && backdrop != null,
+                    onDrawOverlay = { _ ->
+                        // Accent icon row, pre-recorded into its own layer, replayed ONLY into the
+                        // offscreen capture so the lens refracts accent glyphs.
+                        if (accentIconsLayer.size.height > 0) {
+                            // The recording is in row-local coordinates; the neutral pass (and the
+                            // lens) sit one capsule inset in. Shift the replay so all three share
+                            // a single origin.
+                            translate(
+                                left = capsuleHorizontalPaddingPx,
+                                top = capsuleVerticalPaddingPx,
+                            ) {
+                                drawLayer(accentIconsLayer)
+                            }
+                        }
+                    },
+                ),
+        ) {
+            // Separate background glass capsule so the magnified Liquid Glass Lens Indicator can
+            // swell and overflow past the top/bottom capsule borders unclipped, while the outer
+            // capsule subtly swells (1.045x) and follows the finger within <= 4dp x 2dp.
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .graphicsLayer {
+                        val dragDxPx = if (isPointerActive) activeContainerDragDxPx else containerDragOffsetPx.value
+                        val dragDyPx = if (isPointerActive) activeContainerDragDyPx else containerDragOffsetYPx.value
+                        val follow = AmTabLensMath.computeSubtleTrackFollow(
+                            dragDxPx = dragDxPx,
+                            dragDyPx = dragDyPx,
+                            containerWidthPx = size.width,
+                            containerHeightPx = size.height,
+                            maxFollowXPx = maxContainerPullXPx,
+                            maxFollowYPx = maxContainerPullYPx,
                         )
-                    },
-                    outerContactStrokeColor = resolveLiquidGlassOuterContactStrokeColor(
-                        isDarkSurface = colors.isDark,
-                        backdropDarkness = backdropDarkness,
-                    ),
-                    tintColorProvider = if (backdropDarknessProvider != null) {
-                        {
-                            resolveDockGlassTint(
-                                colors = colors,
-                                engine = liveLensEngine,
-                                isMiniPlayer = false,
-                                palette = dynamicPalette,
-                                backdropDarkness = readBackdropDarkness(),
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    outerContactStrokeColorProvider = if (backdropDarknessProvider != null) {
-                        {
-                            resolveLiquidGlassOuterContactStrokeColor(
-                                isDarkSurface = colors.isDark,
-                                backdropDarkness = readBackdropDarkness(),
-                            )
-                        }
-                    } else {
-                        null
-                    },
-                    useFastRoundRect = useFastRoundRectProvider,
-                    faceDarkFraction = effectiveBackdropDarkness,
-                    faceDarkFractionProvider = readEffectiveBackdropDarkness,
-                )
-                .clip(CircleShape)
-                .drawWithContent {
-                    drawContent()
-                    val pressLift = pressProgress.value.coerceIn(0f, 1f)
-                    if (pressLift > 0.002f) {
-                        val liftAlpha = (if (colors.isDark) 0.055f else 0.04f) * pressLift
-                        drawRect(color = Color.White.copy(alpha = liftAlpha))
+                        val coupling = AmTabLensMath.computeContainerCoupling(
+                            dragDeltaPx = dragDxPx,
+                            containerWidthPx = size.width,
+                            pressFraction = if (reduceMotion) 0f else pressProgress.value,
+                            maxTranslationXPx = maxContainerPullXPx,
+                            pressScale = DOCK_CONTAINER_PRESS_SCALE,
+                            dragDyPx = dragDyPx,
+                            containerHeightPx = size.height,
+                            maxTranslationYPx = maxContainerPullYPx,
+                        )
+                        translationX = if (reduceMotion) 0f else follow.x
+                        translationY = if (reduceMotion) 0f else follow.y
+                        scaleX = coupling.scaleX
+                        scaleY = coupling.scaleY
                     }
-                },
-        )
+                    .liquidGlassSurface(
+                        shape = AmShapes.Pill,
+                        blurRadius = dockOptics.blurRadius,
+                        tintColor = dockTint,
+                        borderColor = colors.glassBorderHighlight,
+                        blurEnabled = blurEnabled,
+                        showBorder = true,
+                        glassTier = glassTier,
+                        backdrop = backdrop,
+                        refractionHeight = dockOptics.refractionHeight,
+                        refractionAmount = dockOptics.refractionAmount,
+                        canSampleBackdrop = canSampleBackdrop,
+                        elevationShadow = {
+                            resolveLiquidGlassElevationShadow(
+                                isDarkSurface = colors.isDark,
+                                backdropDarkness = readSurfaceDarkness(),
+                            )
+                        },
+                        outerContactStrokeColor = resolveLiquidGlassOuterContactStrokeColor(
+                            isDarkSurface = colors.isDark,
+                            backdropDarkness = staticSurfaceDarkness,
+                        ),
+                        tintColorProvider = if (backdropDarknessProvider != null) {
+                            {
+                                resolveDockGlassTint(
+                                    colors = colors,
+                                    engine = liveLensEngine,
+                                    isMiniPlayer = false,
+                                    palette = dynamicPalette,
+                                    backdropDarkness = readSurfaceDarkness(),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        outerContactStrokeColorProvider = if (backdropDarknessProvider != null) {
+                            {
+                                resolveLiquidGlassOuterContactStrokeColor(
+                                    isDarkSurface = colors.isDark,
+                                    backdropDarkness = readSurfaceDarkness(),
+                                )
+                            }
+                        } else {
+                            null
+                        },
+                        useFastRoundRect = useFastRoundRectProvider,
+                        faceDarkFraction = effectiveBackdropDarkness,
+                        faceDarkFractionProvider = readEffectiveBackdropDarkness,
+                    )
+                    .clip(CircleShape)
+                    .drawWithContent {
+                        drawContent()
+                        val pressLift = pressProgress.value.coerceIn(0f, 1f)
+                        if (pressLift > 0.002f) {
+                            val liftAlpha = (if (colors.isDark) 0.055f else 0.04f) * pressLift
+                            drawRect(color = Color.White.copy(alpha = liftAlpha))
+                        }
+                    },
+            )
+
+        }
+
 
         Box(
             modifier = Modifier
@@ -1068,6 +1200,52 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 )
             }
 
+            // Resolves the pill cut-out for the neutral pass. Every input is read from snapshot
+            // state *inside the draw pass* (never during composition), so a drag invalidates
+            // drawing only, and the cut can never diverge from what the lens is actually emitting:
+            // no blur / no backdrop / un-samplable backdrop / resting lens all mean "do not cut".
+            val resolveNeutralPassPillBounds: (Float) -> Rect? = { rowHeightPx ->
+                val trail = AmTabLensMath.computeTrailIndicatorGeometry(
+                    headPos = liveHeadPos,
+                    tailPos = liveTailPos,
+                )
+                val liquid = activeLiquidIntensity(
+                    if (isActivelyDragging) dragVelocityAnim.value else liveLensVelocity,
+                    liveHeadPos,
+                )
+                val activeWeight = computeSlidingLensActiveWeight(
+                    liquidIntensity = liquid,
+                    restThreshold = tabLensStyle.restThreshold,
+                    gateRestingLens = tabLensStyle.gateRestingLens,
+                )
+                if (!shouldCutNeutralPassForLens(
+                        blurEnabled = blurEnabled,
+                        hasBackdrop = backdrop != null,
+                        canSampleBackdrop = canSampleBackdrop?.invoke() ?: true,
+                        lensLayerVisible = showLensLayer,
+                        backdropAlpha = computeSlidingLensBackdropAlpha(activeWeight),
+                    )
+                ) {
+                    null
+                } else {
+                    val press = if (reduceMotion) {
+                        0f
+                    } else {
+                        max(lensEngageProgress.value.coerceIn(0f, 1.18f), liquid * 0.78f)
+                    }
+                    val presence = lerp(0.92f, 1f, lensAlpha.value.coerceIn(0f, 1f))
+                    val scaleX = (1f + (1.14f - 1f) * press) * trail.widthMultiplier * presence
+                    computeDockLensPillBounds(
+                        centerProgress = trail.centerProgress,
+                        slotWidthPx = slotWidthPx,
+                        expandFraction = readExpandFraction(),
+                        scaleX = scaleX,
+                        topPx = 0f,
+                        heightPx = rowHeightPx,
+                    )
+                }
+            }
+
             // Single continuous refractive Liquid Glass Lens Indicator (zero per-frame recompositions)
             val lensModifier = Modifier
                 .width(slotWidthDp)
@@ -1076,7 +1254,8 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     shape = AmShapes.Pill,
                     style = tabLensStyle,
                     isDarkSurface = colors.isDark,
-                    backdrop = if (blurEnabled) backdrop else null,
+                    // Sample the Dock's own capture (frosted face + icons), never the raw page.
+                    backdrop = if (blurEnabled && backdrop != null) dockContentBackdrop else null,
                     glassTier = glassTier,
                     frameProvider = {
                         val activeVel = if (isActivelyDragging) dragVelocityAnim.value else liveLensVelocity
@@ -1338,9 +1517,13 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                 }
             }
 
-            // Foreground tab icons + labels: stay at full undistorted expanded width clipped to
-            // the live shrinking capsule width (exact MochiTabBar collapse pattern) so labels and
-            // icons never stretch or squash horizontally during collapse/expand.
+            // ── Neutral (unselected) icon pass ──────────────────────────────────────────────
+            // Drawn OUTSIDE the capture, and clipped to everything EXCEPT the lens pill. The pill
+            // interior is supplied solely by the lens refracting the capture (which holds the same
+            // icons in accent colour). Because the two passes are exact complements there is
+            // always exactly one glyph on screen — never the old doubled/ghosted pair.
+            // Pill geometry is resolved inside the draw pass (see `resolveNeutralPassPillBounds`)
+            // so dragging never recomposes the dock, and the cut path is reused frame to frame.
             if (showExpandedTabsLayer) {
                 Row(
                     modifier = Modifier
@@ -1352,21 +1535,41 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                             alpha = computeTabCapsuleMorphAlphas(readExpandFraction()).expandedTabsAlpha
                         }
                         .drawWithContent {
-                            if (readExpandFraction() < 0.999f) {
-                                val visibleW = (measuredCapsuleWidthPx - capsuleHorizontalPaddingPx * 2f)
-                                    .coerceAtLeast(0f)
-                                clipRect(right = visibleW) { this@drawWithContent.drawContent() }
-                            } else {
-                                drawContent()
+                            val visibleW = (measuredCapsuleWidthPx - capsuleHorizontalPaddingPx * 2f)
+                                .coerceAtLeast(0f)
+                            if (visibleW <= 0f) return@drawWithContent
+                            clipRect(right = visibleW) {
+                                val bounds = resolveNeutralPassPillBounds(size.height)
+                                if (bounds != null && bounds.right > bounds.left) {
+                                    // Cut the pill out: only the region OUTSIDE the drop paints.
+                                    val pillHeight = size.height
+                                    val radius = pillHeight * 0.5f
+                                    neutralPassCutPath.rewind()
+                                    neutralPassCutPath.addRoundRect(
+                                        RoundRect(
+                                            rect = Rect(
+                                                left = bounds.left,
+                                                top = 0f,
+                                                right = bounds.right,
+                                                bottom = pillHeight,
+                                            ),
+                                            cornerRadius = CornerRadius(radius, radius),
+                                        ),
+                                    )
+                                    clipPath(path = neutralPassCutPath, clipOp = ClipOp.Difference) {
+                                        this@drawWithContent.drawContent()
+                                    }
+                                } else {
+                                    this@drawWithContent.drawContent()
+                                }
                             }
                         },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     primaryTabs.forEachIndexed { index, destination ->
-                        val isVisualSelected = index == highlightedIndex
                         AmFloatingTabItem(
                             destination = destination,
-                            selected = isVisualSelected,
+                            selected = index == highlightedIndex,
                             bounceSelected = destination == selectedTab,
                             tabIndex = index,
                             isMotionActive = isTabMotionActive,
@@ -1385,6 +1588,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     }
                 }
             }
+
         }
     }
 }
@@ -1512,6 +1716,13 @@ private fun AmFloatingTabItem(
     modifier: Modifier = Modifier,
     unselectedTint: ColorProducer,
     lensProximityProvider: () -> Float = { 0f },
+    /**
+     * Paints the item flat in the accent colour for the lens-masked pass. Geometry, proximity
+     * scaling and bounce are deliberately **unchanged**: the accent pass must stay a pixel-exact
+     * copy of the neutral pass (only the tint differs), otherwise the two passes seam at the lens
+     * rim while icons scale or bounce.
+     */
+    accentOverlay: Boolean = false,
 ) {
     val colors = AmTheme.colors
     val icon = destinationIcon(destination)
@@ -1523,16 +1734,20 @@ private fun AmFloatingTabItem(
         label = "am_floating_tab_selection_weight",
     )
     val animatedTint = ColorProducer {
-        val weight = if (isMotionActive) {
-            AmTabLensMath.computeTabLabelSelectionWeight(indicatorProgressProvider(), tabIndex)
+        if (accentOverlay) {
+            colors.brandPrimary
         } else {
-            selectionWeightState.value
+            val weight = if (isMotionActive) {
+                AmTabLensMath.computeTabLabelSelectionWeight(indicatorProgressProvider(), tabIndex)
+            } else {
+                selectionWeightState.value
+            }
+            resolveTabItemForegroundColor(
+                unselectedInk = unselectedTint(),
+                selectedInk = colors.brandPrimary,
+                selectionWeight = weight,
+            )
         }
-        resolveTabItemForegroundColor(
-            unselectedInk = unselectedTint(),
-            selectedInk = colors.brandPrimary,
-            selectionWeight = weight,
-        )
     }
     val selectedBrandTint = remember(colors.brandPrimary) { ColorProducer { colors.brandPrimary } }
     val baseLabelStyle = AmTheme.typography.caption1
@@ -1558,21 +1773,30 @@ private fun AmFloatingTabItem(
             .fillMaxHeight()
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .graphicsLayer {
+                // Geometry/animation is identical in both passes; only the tint differs.
                 val activeBoost = lensProximityProvider().coerceIn(0f, 1.15f)
                 val s = 1f + 0.12f * activeBoost
                 scaleX = s
                 scaleY = s
             }
-            .testTag(destination.testTag)
-            .semantics(mergeDescendants = true) {
-                this.selected = selected
-                this.contentDescription = destination.label
-                this.role = Role.Tab
-                onClick(label = destination.label) {
-                    onSemanticClick()
-                    true
-                }
-            },
+            .then(
+                if (accentOverlay) {
+                    // Decorative duplicate: the neutral pass owns semantics and input.
+                    Modifier.clearAndSetSemantics {}
+                } else {
+                    Modifier
+                        .testTag(destination.testTag)
+                        .semantics(mergeDescendants = true) {
+                            this.selected = selected
+                            this.contentDescription = destination.label
+                            this.role = Role.Tab
+                            onClick(label = destination.label) {
+                                onSemanticClick()
+                                true
+                            }
+                        }
+                },
+            ),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {

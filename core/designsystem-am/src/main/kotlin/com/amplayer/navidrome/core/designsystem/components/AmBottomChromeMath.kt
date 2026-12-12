@@ -9,6 +9,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.unit.Dp
@@ -143,12 +144,15 @@ internal fun resolveTabLensSurfaceTokens(
     } else {
         0f
     }
+    // The lens is now an optical water-drop over the already-frosted dock face (it samples the
+    // Dock content capture: blurred face + icons), not a flat fill over raw page pixels. Its own
+    // veil therefore only needs a whisper of tonal separation — anything heavier reads as an
+    // opaque solid block sitting on the glass and kills the refraction underneath.
     return if (isDark) {
         // Dark theme over dark content (darkness = 1f) vs bright/white artwork (darkness = 0f).
-        // Resting mask is pure neutral translucent lift; active lens clears to crystal glass.
         val overDark = AmTabLensSurfaceTokens(
             fillColor = Color(0xFFE5E5EA),
-            liveFillAlpha = lerp(0.16f, 0.04f, liquid),
+            liveFillAlpha = lerp(0.055f, 0.008f, liquid),
             fallbackTopAlpha = lerp(0.17f, 0.22f, liquid),
             fallbackBottomAlpha = lerp(0.10f, 0.14f, liquid),
             brandTintAlpha = 0f,
@@ -156,7 +160,7 @@ internal fun resolveTabLensSurfaceTokens(
         )
         val overBright = AmTabLensSurfaceTokens(
             fillColor = Color(0xFF0E0E12),
-            liveFillAlpha = lerp(0.24f, 0.08f, liquid),
+            liveFillAlpha = lerp(0.075f, 0.012f, liquid),
             fallbackTopAlpha = lerp(0.26f, 0.18f, liquid),
             fallbackBottomAlpha = lerp(0.20f, 0.12f, liquid),
             brandTintAlpha = 0f,
@@ -169,7 +173,7 @@ internal fun resolveTabLensSurfaceTokens(
         // Light theme over bright/white page (darkness = 0f) vs dark/colorful imagery (darkness = 1f)
         val overBright = AmTabLensSurfaceTokens(
             fillColor = Color(0xFF1C1C22),
-            liveFillAlpha = lerp(0.115f, 0.045f, liquid),
+            liveFillAlpha = lerp(0.045f, 0.008f, liquid),
             fallbackTopAlpha = lerp(0.105f, 0.135f, liquid),
             fallbackBottomAlpha = lerp(0.135f, 0.165f, liquid),
             brandTintAlpha = 0f,
@@ -177,7 +181,7 @@ internal fun resolveTabLensSurfaceTokens(
         )
         val overDark = AmTabLensSurfaceTokens(
             fillColor = Color(0xFFFFFFFF),
-            liveFillAlpha = lerp(0.24f, 0.06f, liquid),
+            liveFillAlpha = lerp(0.070f, 0.010f, liquid),
             fallbackTopAlpha = lerp(0.26f, 0.20f, liquid),
             fallbackBottomAlpha = lerp(0.18f, 0.12f, liquid),
             brandTintAlpha = 0f,
@@ -187,6 +191,58 @@ internal fun resolveTabLensSurfaceTokens(
         else if (darkness >= 0.999f) overDark
         else lerpTabLensSurfaceTokens(overBright, overDark, darkness)
     }
+}
+
+/**
+ * Resolves the sliding lens pill's bounds inside the dock's icon-row coordinate space.
+ *
+ * The lens container is laid out at the row origin and displaced purely by `translationX`
+ * (layout-phase, zero recomposition), so the visible pill is the untranslated slot width scaled
+ * about its own centre and shifted by [centerProgress]:
+ *
+ * `left = centerProgress * slotWidthPx * expand - (slotWidthPx * scaleX) / 2 + slotWidthPx / 2`
+ *
+ * Returns `null` when the geometry is not finite or the lens is not laid out, so callers can skip
+ * the mask pass entirely instead of clipping to a degenerate rect.
+ */
+/**
+ * Whether the neutral icon pass may be cut out for the lens pill.
+ *
+ * The lens only supplies pixels while it is genuinely refracting: blur/backdrop sampling must be
+ * enabled, the backdrop must be samplable, the lens layer must be visible and the lens must be
+ * active (a resting lens degrades to a plain mask with no refraction). Cutting in any other state
+ * leaves a blank hole where the icons were.
+ */
+internal fun shouldCutNeutralPassForLens(
+    blurEnabled: Boolean,
+    hasBackdrop: Boolean,
+    canSampleBackdrop: Boolean,
+    lensLayerVisible: Boolean,
+    backdropAlpha: Float,
+): Boolean = blurEnabled &&
+    hasBackdrop &&
+    canSampleBackdrop &&
+    lensLayerVisible &&
+    backdropAlpha.isFinite() &&
+    backdropAlpha > 0.001f
+
+internal fun computeDockLensPillBounds(
+    centerProgress: Float,
+    slotWidthPx: Float,
+    expandFraction: Float,
+    scaleX: Float,
+    topPx: Float,
+    heightPx: Float,
+): Rect? {
+    if (!centerProgress.isFinite() || !slotWidthPx.isFinite() || !expandFraction.isFinite()) return null
+    if (!scaleX.isFinite() || !topPx.isFinite() || !heightPx.isFinite()) return null
+    if (slotWidthPx <= 1f || heightPx <= 1f) return null
+    val expand = expandFraction.coerceIn(0f, 1f)
+    val safeScale = scaleX.coerceIn(0.05f, 4f)
+    val scaledWidth = slotWidthPx * safeScale
+    val left = centerProgress * slotWidthPx * expand - scaledWidth * 0.5f + slotWidthPx * 0.5f
+    val right = left + scaledWidth
+    return Rect(left = left, top = topPx, right = right, bottom = topPx + heightPx)
 }
 
 private fun lerpTabLensSurfaceTokens(

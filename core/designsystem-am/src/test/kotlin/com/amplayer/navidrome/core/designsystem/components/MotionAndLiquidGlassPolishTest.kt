@@ -307,19 +307,21 @@ class MotionAndLiquidGlassPolishTest {
     }
 
     @Test
-    fun `resolveTabLensSurfaceTokens calibrates neutral resting mask and crystal-clear active lens`() {
+    fun `resolveTabLensSurfaceTokens calibrates faint lens veil over the frosted dock capture`() {
         val lightRest = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f)
         val lightActive = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 1f)
         assertEquals(Color(0xFF1C1C22), lightRest.fillColor)
-        assertTrue("Light rest fill alpha must be in 0.10..0.14", lightRest.liveFillAlpha in 0.10f..0.14f)
+        // The lens samples the already-frosted dock capture; its own veil stays a whisper so the
+        // refraction underneath reads clearly instead of being covered by an opaque block.
+        assertTrue("Light rest veil stays faint (0.02..0.06)", lightRest.liveFillAlpha in 0.02f..0.06f)
         assertTrue("Light active clears for crystal refraction", lightActive.liveFillAlpha < lightRest.liveFillAlpha)
         assertEquals("Light rest stays cool-neutral with zero pink wash", 0f, lightRest.brandTintAlpha, 1e-5f)
         assertEquals("Light active stays neutral with zero snap tint", 0f, lightActive.brandTintAlpha, 1e-5f)
 
         val darkRest = resolveTabLensSurfaceTokens(isDark = true, liquidIntensity = 0f)
         val darkActive = resolveTabLensSurfaceTokens(isDark = true, liquidIntensity = 1f)
-        assertTrue("Dark rest lift is distinct yet never glared white", darkRest.liveFillAlpha in 0.12f..0.20f)
-        assertTrue("Dark active clears to near-transparent crystal glass", darkActive.liveFillAlpha <= 0.06f)
+        assertTrue("Dark rest veil stays faint (0.02..0.08)", darkRest.liveFillAlpha in 0.02f..0.08f)
+        assertTrue("Dark active clears to near-transparent crystal glass", darkActive.liveFillAlpha <= 0.02f)
         assertEquals("Dark rest stays pure neutral gray (matches reference RGB)", 0f, darkRest.brandTintAlpha, 1e-5f)
         assertEquals("Dark active stays neutral with zero red wash snap", 0f, darkActive.brandTintAlpha, 1e-5f)
     }

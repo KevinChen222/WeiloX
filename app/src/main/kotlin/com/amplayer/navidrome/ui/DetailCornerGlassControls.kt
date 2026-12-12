@@ -376,8 +376,14 @@ internal fun resolveDetailCornerFaceRecipe(
 ): LiquidGlassFaceRecipe {
     val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
     val darkFraction = (1f - safeLight).coerceIn(0f, 1f)
+    // Surface polarity (not app theme) drives this face, and it must stay continuous across the
+    // whole 0..1 range. `isDark` is deliberately false here: passing true would raise
+    // `DARK_THEME_MIN_DARK_FRACTION` to 1f and snap the face to the dark preset the instant the
+    // weight crosses 0.5, reintroducing the exact discrete jump this resolver exists to avoid.
+    // With `isDark = false` the lower bound stays 0f, so `darkFraction` lerps freely and the
+    // endpoints still resolve to `LightRegular` (weight 1) and `Dark*`/`OledDark*` (weight 0).
     return LiquidGlassFaceRecipe.resolve(
-        isDark = darkFraction >= 0.5f,
+        isDark = false,
         isOled = isOled,
         isLarge = false,
         darkFraction = darkFraction,

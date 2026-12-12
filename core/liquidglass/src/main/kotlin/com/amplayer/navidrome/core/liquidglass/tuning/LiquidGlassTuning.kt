@@ -226,6 +226,21 @@ data class LiquidGlassFaceRecipe(
         const val LARGE_FACE_MIN_DIM_DP: Float = 128f
 
         /**
+         * Lower bound applied to the adaptive [darkFraction] while the app theme is dark.
+         *
+         * Without it, a brightly coloured backdrop (album art under the dock) drives
+         * `darkFraction -> 0`, which resolves to [LightRegular] — a bright face with `black=0.40`,
+         * `saturation=1.20` and a 20% white frosting. On a dark theme that inverts the glass
+         * polarity: a dark-theme dock renders as pale, milky glass and the artwork behind it stays
+         * legible instead of being suppressed.
+         *
+         * Theme polarity is the authority. On a dark theme the face is always the dark preset;
+         * backdrop luminance may only modulate *within* light-theme glass (`0..1`), never flip a
+         * dark-theme surface to the light recipe.
+         */
+        const val DARK_THEME_MIN_DARK_FRACTION: Float = 1f
+
+        /**
          * Linearly interpolates between [light] (`darkFraction = 0f`) and [dark] (`darkFraction = 1f`)
          * for smooth adaptive Light <-> Dark transitions driven by behind-dock luminance.
          */
@@ -253,6 +268,11 @@ data class LiquidGlassFaceRecipe(
         /**
          * Resolves the calibrated [LiquidGlassFaceRecipe] for polarity, OLED mode, surface size,
          * Clear style, and optional continuous [darkFraction] override.
+         *
+         * Theme polarity sets the floor for [darkFraction]: on a dark theme the adaptive fraction is
+         * clamped up to [DARK_THEME_MIN_DARK_FRACTION], so a bright backdrop can never flip a dark
+         * dock to [LightRegular]. On a light theme the fraction keeps its full `0..1` range (a dark
+         * backdrop legitimately darkens light-theme glass, which is the intended iOS behaviour).
          */
         fun resolve(
             isDark: Boolean,
@@ -269,7 +289,8 @@ data class LiquidGlassFaceRecipe(
                 else -> DarkSmall
             }
             if (darkFraction != null && darkFraction.isFinite()) {
-                return lerp(LightRegular, darkPreset, darkFraction)
+                val lowerBound = if (isDark) DARK_THEME_MIN_DARK_FRACTION else 0f
+                return lerp(LightRegular, darkPreset, darkFraction.coerceIn(lowerBound, 1f))
             }
             return if (isDark) darkPreset else LightRegular
         }
@@ -333,6 +354,10 @@ data class LiquidOpticsPresets(
         blurRadius = UNIFIED_BLUR_RADIUS,
         refractionHeight = 14.dp,
         refractionAmount = 28.dp,
+        // No surface-level dispersion: the Dock's glass face keeps the shared half-res strip.
+        // The RGB fringe belongs to the sliding lens rim only and is switched there, per style
+        // (`LiquidSlidingLensStyle.chromaticAberration`), so it can never leak into the menu pill.
+        chromaticAberration = false,
         outerRefractionHeight = 16.dp,
         outerRefractionAmount = 16.dp,
         outerRefractionOpacity = 0.60f,

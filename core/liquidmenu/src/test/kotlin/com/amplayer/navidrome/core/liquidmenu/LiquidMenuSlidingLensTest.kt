@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensStyle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -195,15 +196,26 @@ class LiquidMenuSlidingLensTest {
             menuStyle.rimWhiteTopLightActive in 0.65f..0.82f,
         )
 
-        // Regression guard: Dock TabBarDefault remains completely untouched
-        assertEquals(2.5f, dockStyle.restBlurDp, 1e-4f)
-        assertEquals(0.75f, dockStyle.activeBlurDp, 1e-4f)
-        assertEquals(20f, dockStyle.activeRefractionHeightDp, 1e-4f)
-        assertEquals(44f, dockStyle.activeRefractionAmountDp, 1e-4f)
+        // Regression guard: exact Dock TabBarDefault optics. The lens samples the already-frosted
+        // dock capture, so its own blur is near-zero by design (exact values, not ranges — a silent
+        // drift here would smear or re-frost the icons the lens is meant to magnify).
+        assertEquals(0.80f, dockStyle.restBlurDp, 1e-4f)
+        assertEquals(0.15f, dockStyle.activeBlurDp, 1e-4f)
+        assertEquals(7f, dockStyle.restRefractionHeightDp, 1e-4f)
+        assertEquals(13f, dockStyle.activeRefractionHeightDp, 1e-4f)
+        assertEquals(26f, dockStyle.restRefractionAmountDp, 1e-4f)
+        assertEquals(52f, dockStyle.activeRefractionAmountDp, 1e-4f)
+        // Dispersion is a per-style switch so the dock fringe can never leak into the menu pill.
+        assertTrue("dock lens style carries RGB dispersion", dockStyle.chromaticAberration)
+        assertFalse("menu lens style stays dispersion-free", menuStyle.chromaticAberration)
         assertEquals(0.78f, dockStyle.highlightAlphaActive, 1e-4f)
         assertEquals(0.16f, dockStyle.upperSheenDarkActive, 1e-4f)
         assertEquals(0.12f, dockStyle.fingertipCoreDark, 1e-4f)
-        assertEquals(0.76f, dockStyle.rimWhiteTopDarkActive, 1e-4f)
+        assertEquals(1f, dockStyle.rimWhiteTopDarkActive, 1e-4f)
+        assertTrue(
+            "menu rim stays strictly dimmer than the dock rim",
+            menuStyle.rimWhiteTopDarkActive < dockStyle.rimWhiteTopDarkActive,
+        )
         // Menu pill uses Dock-style gliding lens WITHOUT Dock resting mask
         assertEquals(false, menuStyle.gateRestingLens)
         assertEquals(false, menuStyle.externalRestingMask)
