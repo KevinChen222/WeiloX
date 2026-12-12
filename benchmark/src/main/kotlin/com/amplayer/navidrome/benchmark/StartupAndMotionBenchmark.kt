@@ -26,7 +26,7 @@ import org.junit.runner.RunWith
  *    scrolling, floating Liquid Glass / Haze chrome, MiniPlayer shared-artwork expansion, live
  *    lyrics scrolling, queue subview switching, and sheet collapse.
  *
- * Run on a physical Android 10+ (API 29+) device or headless emulator (`emulator-5554`):
+ * Run on a physical Android 14+ (API 34+) device or headless emulator (`emulator-5554`):
  * ```bash
  * ./gradlew :benchmark:connectedBenchmarkReleaseAndroidTest \
  *   -Pandroid.testInstrumentationRunnerArguments.class=com.amplayer.navidrome.benchmark.StartupAndMotionBenchmark,com.amplayer.navidrome.benchmark.BenchmarkJourneyContractTest

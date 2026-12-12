@@ -1,6 +1,6 @@
 # =============================================================================
 # AmPlayer (Navidrome Apple Music Client) - R8 Full Mode Rules
-# Target: android.enableR8.fullMode=true, minSdk=29, arm64-v8a < 8MB (M0 < 5MB)
+# Target: android.enableR8.fullMode=true, minSdk=34, arm64-v8a < 8MB (M0 < 5MB)
 # =============================================================================
 
 # Retain line numbers & source file names for crash stack traces
@@ -78,7 +78,7 @@
 }
 
 # -----------------------------------------------------------------------------
-# AGSL RuntimeShader (API 33+ platform class guard for minSdk 29)
+# AGSL RuntimeShader (API 33+ platform class guard for minSdk 34)
 # -----------------------------------------------------------------------------
 -dontwarn android.graphics.RuntimeShader
 

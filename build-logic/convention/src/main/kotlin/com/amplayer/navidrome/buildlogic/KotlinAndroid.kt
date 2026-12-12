@@ -10,7 +10,7 @@ import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 internal object AndroidSdkConfig {
     const val COMPILE_SDK = 36
     const val TARGET_SDK = 35
-    const val MIN_SDK = 29
+    const val MIN_SDK = 34
 }
 
 internal fun Project.configureKotlinAndroid(

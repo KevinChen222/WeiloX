@@ -6,7 +6,7 @@
 
 ### 高仿 Apple Music 体验的原生 Android 音乐播放器（Navidrome / OpenSubsonic · 本地无损 · 隔离插件宿主）
 
-![Platform](https://img.shields.io/badge/Platform-Android%2010%2B%20(API%2029%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)
+![Platform](https://img.shields.io/badge/Platform-Android%2014%2B%20(API%2034%2B)-3DDC84?style=flat-square&logo=android&logoColor=white)
 ![Kotlin](https://img.shields.io/badge/Kotlin-2.3.21-7F52FF?style=flat-square&logo=kotlin&logoColor=white)
 ![Compose](https://img.shields.io/badge/Jetpack%20Compose-Mochi%20iOS%2026-4285F4?style=flat-square&logo=jetpackcompose&logoColor=white)
 ![Media3](https://img.shields.io/badge/Media3-ExoPlayer%201.11.1-0F9D58?style=flat-square)
@@ -91,7 +91,7 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 
 ### 6. Mochi Compose iOS 26 界面、Liquid Glass 光学与 120Hz 动效体系
 - **全量 iOS 26 控件与连续几何**：基于 [`feice11/mochi-compose`](https://github.com/feice11/mochi-compose) 构建全应用 iOS 26 控件与 G2 同心圆角几何（`MochiContinuity` / `MochiConcentric`）、全局 **Cresto** 越界阻尼回弹、**16 段防色带平滑渐变**（`MochiSmoothGradient`）、顶部灵动岛提示（Dynamic Island Toast）、四态主题平滑揭开动效与 **Ionicons** 图标基线。
-- **共享 `0.5x` 液态玻璃光学与 120Hz 流畅度**：Android 13+ 实时光学液态玻璃折射透镜与背景深浅自适应反色（Android 10–12 自动回退静态磨砂）、底栏多胶囊共享单条 `0.5x` 离屏融合模糊带、单 Pass 解析式 `erfc()` AGSL 封面无缝高斯投影、AGSL 封面流体渐变背景，以及高频列表硬件圆角裁切快路径。
+- **共享 `0.5x` 液态玻璃光学与 120Hz 流畅度**：Android 14+ 实时光学液态玻璃折射透镜与背景深浅自适应反色（保留关闭模糊时的内部静态磨砂回退）、底栏多胶囊共享单条 `0.5x` 离屏融合模糊带、单 Pass 解析式 `erfc()` AGSL 封面无缝高斯投影、AGSL 封面流体渐变背景，以及高频列表硬件圆角裁切快路径。
 - **独立果冻弹性物理与交互细节**：**MiniPlayer 长按直开滑选快捷菜单**与单容器连续果冻形变、分体底栏双弹簧拖尾滑块与 4 态搜索无缝变形、卡片锚点原位齐边展开液态菜单、沉浸式专辑/艺人详情页与悬浮设置中心。
 
 ### 7. 隔离音源插件运行时（纯开源宿主，零内置第三方音源）
@@ -167,7 +167,7 @@ WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi
 | 项目 | 版本 / 要求 |
 | :--- | :--- |
 | **JDK** | JDK 17（推荐 Eclipse Temurin 17） |
-| **Android SDK** | `compileSdk = 36` · `targetSdk = 35` · `minSdk = 29`（Android 10+） |
+| **Android SDK** | `compileSdk = 36` · `targetSdk = 35` · `minSdk = 34`（Android 14+） |
 | **Gradle / AGP** | Gradle `8.13` · AGP `8.13.2`（已启用 R8 Full Mode） |
 | **Kotlin / KSP** | Kotlin `2.3.21` · KSP `2.3.14` |
 | **UI 框架** | Jetpack Compose BOM `2026.05.01` · Mochi Compose `0.3.0`（Apache-2.0/MIT Composite Build）· Glance `1.2.0` |
