@@ -269,8 +269,10 @@ internal object PlaybackModule {
     @Provides
     @IntoSet
     fun provideOfflineDownloadPluginUninstallCleanupListener(
-        offlineDownloadManager: OfflineDownloadManager,
-    ): PluginUninstallCleanupListener = offlineDownloadManager
+        offlineDownloadManager: dagger.Lazy<OfflineDownloadManager>,
+    ): PluginUninstallCleanupListener = PluginUninstallCleanupListener { pluginId, serverId ->
+        offlineDownloadManager.get().onPluginUninstalled(pluginId, serverId)
+    }
 
     @Provides
     @Singleton

@@ -2109,6 +2109,7 @@ class DefaultPluginManager(
                             qualityTier = qualityTier,
                             defaultAudioByteCachePolicy = effectiveLxBytePolicy,
                             codeBundle = enhancerBundle,
+                            userVariables = authCoordinator.getUserVariables(enhancerInfo.pluginId),
                         )
                     }.getOrNull()
                     if (enhanced != null) {
@@ -2233,6 +2234,7 @@ class DefaultPluginManager(
                             scriptCode = enhancerBundle.entryCode,
                             song = song,
                             codeBundle = enhancerBundle,
+                            userVariables = authCoordinator.getUserVariables(enhancerInfo.pluginId),
                         )
                     }.getOrNull()
                 }
