@@ -211,9 +211,12 @@ fun DebugPerfHudOverlay(modifier: Modifier = Modifier) {
             val memInfo = Debug.MemoryInfo()
             var hasSampledOnce = false
             var lastSampledTotalFrames = -1
+            var hudInducedFrameAllowance = 0
             while (isActive) {
                 val currentTotal = accumulator.currentTotalFrames()
-                val shouldSample = !hasSampledOnce || latestExpanded || currentTotal != lastSampledTotalFrames
+                val frameDelta = currentTotal - lastSampledTotalFrames
+                val hasExternalFrameActivity = frameDelta < 0 || frameDelta > hudInducedFrameAllowance
+                val shouldSample = !hasSampledOnce || latestExpanded || hasExternalFrameActivity
                 if (shouldSample) {
                     val next = withContext(Dispatchers.Default) {
                         Debug.getMemoryInfo(memInfo)
@@ -234,7 +237,13 @@ fun DebugPerfHudOverlay(modifier: Modifier = Modifier) {
                     lastSampledTotalFrames = next.totalFrames
                     if (next != snapshot) {
                         snapshot = next
+                        hudInducedFrameAllowance = if (latestExpanded) 0 else 1
+                    } else {
+                        hudInducedFrameAllowance = 0
                     }
+                } else {
+                    lastSampledTotalFrames = currentTotal
+                    hudInducedFrameAllowance = 0
                 }
                 delay(SAMPLE_INTERVAL_MS)
             }

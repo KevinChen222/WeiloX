@@ -23,7 +23,8 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
+import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -1076,28 +1077,28 @@ internal fun NowPlayingProgressSection(
                                         colorFilter = ColorFilter.tint(snapshotTint),
                                         modifier = Modifier.size(width = 16.2.dp, height = 8.5.dp),
                                     )
-                                    Text(
+                                    BasicText(
                                         text = snapshot.label,
                                         style = AmTheme.typography.badgeMicro.copy(
                                             fontSize = 10.5.sp,
                                             fontWeight = FontWeight.SemiBold,
                                             lineHeight = 13.sp,
+                                            color = snapshotTint,
                                         ),
-                                        color = snapshotTint,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                     )
                                 }
                             }
                             else -> {
-                                Text(
+                                BasicText(
                                     text = snapshot.label,
                                     style = AmTheme.typography.badgeMicro.copy(
                                         fontSize = 10.5.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         lineHeight = 13.sp,
+                                        color = snapshotTint,
                                     ),
-                                    color = snapshotTint,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )

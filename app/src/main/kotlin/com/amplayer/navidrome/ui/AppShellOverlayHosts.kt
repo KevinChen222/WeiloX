@@ -370,6 +370,7 @@ internal fun BoxScope.AppShellBottomDockHost(
     liquidBackdrop: LiquidBackdrop,
     onBackdropDarknessProviderChanged: ((() -> Float) -> Unit)? = null,
     miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
+    isOccludedByModal: Boolean = false,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -558,6 +559,7 @@ internal fun BoxScope.AppShellBottomDockHost(
                     onMiniArtworkBoundsChanged = { morphAnchors.miniArtworkBounds = it },
                     onMiniContainerBoundsChanged = { morphAnchors.miniContainerBounds = it },
                     longPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
+                    isOccludedByModal = isOccludedByModal,
                     modifier = slotModifier,
                 )
             }
@@ -1097,6 +1099,7 @@ internal fun AppShellPlayerOverlayHost(
     isWideLayout: Boolean,
     backdropDarknessProvider: () -> Float? = { null },
     miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
+    isOccludedByModal: Boolean = false,
 ) {
     val amColors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
@@ -1157,6 +1160,7 @@ internal fun AppShellPlayerOverlayHost(
         compactMode = morphAnchors.isMiniPlayerCompact,
         backdropDarknessProvider = backdropDarknessProvider,
         longPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
+        isOccludedByModal = isOccludedByModal,
     ) { expandProgress, isExpanded ->
         NowPlayingFullScreenHost(
             activeServerId = activeServerId,

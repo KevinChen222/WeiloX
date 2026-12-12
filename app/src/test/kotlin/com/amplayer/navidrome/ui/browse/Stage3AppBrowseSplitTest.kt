@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
@@ -76,8 +77,10 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
@@ -506,13 +509,29 @@ class Stage3AppBrowseSplitTest {
             }
             assertEquals(1, artistWorksCalls.get())
 
-            // 4. Podcast playback position ticks cause 0 VM saveEpisodeResumeProgress calls, and pausing
-            //    reloads episodeResumeMap from storage!
+            // 4. Podcast playback position ticks cause 0 VM saveEpisodeResumeProgress calls, live
+            //    podcastResumeCheckpoints update episodeResumeMap immediately while playing, and
+            //    pausing reloads episodeResumeMap from storage!
             val activeEp = song("ep_resume", podcastId = "pod_1")
             playback.mutablePlaybackState.value = PlaybackUiState(currentSong = activeEp, isPlaying = true, positionMs = 10_000L)
             playback.mutablePlaybackState.value = PlaybackUiState(currentSong = activeEp, isPlaying = true, positionMs = 30_000L)
             delay(60L)
             assertEquals("ViewModel must never call saveEpisodeResumeProgress directly", 0, storage.saveResumeCalls.get())
+
+            playback.mutableCheckpoints.tryEmit(
+                PodcastResumeCheckpoint(
+                    serverId = pluginServerId,
+                    episodeId = "ep_resume",
+                    podcastId = "pod_1",
+                    positionMs = 30_000L,
+                    durationMs = 120_000L,
+                    completed = false,
+                    updatedAtEpochMs = 1_500L,
+                ),
+            )
+            withTimeout(2_000L) {
+                vm.pluginLibraryState.first { it.episodeResumeMap["ep_resume"]?.positionMs == 30_000L }
+            }
 
             playback.mutablePlaybackState.value = PlaybackUiState(currentSong = activeEp, isPlaying = false, positionMs = 45_000L)
             withTimeout(2_000L) {
@@ -657,8 +676,10 @@ class Stage3AppBrowseSplitTest {
 
     private class RecordingPlaybackController : PlaybackController {
         val mutablePlaybackState = MutableStateFlow(PlaybackUiState())
+        val mutableCheckpoints = MutableSharedFlow<PodcastResumeCheckpoint>(extraBufferCapacity = 4)
         override val playbackState: StateFlow<PlaybackUiState> = mutablePlaybackState.asStateFlow()
         override val sleepTimerState: StateFlow<SleepTimerState> = MutableStateFlow(SleepTimerState()).asStateFlow()
+        override val podcastResumeCheckpoints: Flow<PodcastResumeCheckpoint> = mutableCheckpoints.asSharedFlow()
         override val eqState: StateFlow<EqualizerState> = MutableStateFlow(EqualizerState()).asStateFlow()
         val lastPlayedSongs = CopyOnWriteArrayList<Song>()
 

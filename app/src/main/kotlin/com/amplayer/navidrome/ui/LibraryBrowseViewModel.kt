@@ -399,6 +399,7 @@ class LibraryBrowseViewModel internal constructor(
         getString = getString,
         clockMs = clockMs,
         onSearchMetadataChanged = searchCoordinator::bumpSearchRefresh,
+        podcastResumeCheckpoints = playbackController.podcastResumeCheckpoints,
     )
 
     val pluginLibraryState: StateFlow<PluginLibraryState> = pluginCoordinator.pluginLibraryState

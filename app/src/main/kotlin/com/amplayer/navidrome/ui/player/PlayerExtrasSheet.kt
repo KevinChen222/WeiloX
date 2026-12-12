@@ -14,7 +14,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Text
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.theme.LocalTextStyle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
@@ -395,7 +396,7 @@ internal fun PlayerExtrasSheet(
                             } else {
                                 Text(
                                     text = "关闭",
-                                    fontSize = 11.sp,
+                                    style = LocalTextStyle.current.copy(fontSize = 11.sp),
                                     color = Color(0x99FFFFFF),
                                     modifier = Modifier.testTag("crossfade_duration_label"),
                                 )
@@ -563,7 +564,7 @@ internal fun PlayerExtrasSheet(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text("锁定原音高", style = AmTheme.typography.caption1, color = Color.White)
-                            Text("关闭后将模拟黑胶变速同步变调", fontSize = 11.sp, color = Color(0x99FFFFFF))
+                            Text("关闭后将模拟黑胶变速同步变调", style = LocalTextStyle.current.copy(fontSize = 11.sp), color = Color(0x99FFFFFF))
                         }
                         WeiloMochiSwitch(
                             checked = lockPitch,

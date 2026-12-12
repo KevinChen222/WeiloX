@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
@@ -20,8 +21,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import org.junit.Assert.assertEquals
@@ -435,6 +438,7 @@ class AlbumCacheCompletenessTest {
         private val queue: DualTierQueueManager,
     ) : PlaybackController by unusedProxy() {
         override val playbackState: StateFlow<PlaybackUiState> = MutableStateFlow(PlaybackUiState())
+        override val podcastResumeCheckpoints: Flow<PodcastResumeCheckpoint> = emptyFlow()
         val playAlbumCalls = mutableListOf<PlayAlbumCall>()
         val playNextCalls = mutableListOf<List<Song>>()
         val playLaterCalls = mutableListOf<List<Song>>()

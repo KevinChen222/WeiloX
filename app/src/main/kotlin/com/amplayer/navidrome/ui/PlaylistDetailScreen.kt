@@ -27,7 +27,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.Text
+import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -448,9 +448,8 @@ fun PlaylistDetailScreen(
 
                             Text(
                                 text = playlist.name,
-                                style = AmTheme.typography.title2,
+                                style = AmTheme.typography.title2.copy(textAlign = TextAlign.Center),
                                 color = colors.labelPrimary,
-                                textAlign = TextAlign.Center,
                             )
 
                             val displayedTrackCount = maxOf(playlist.songCount, songs.size)
@@ -463,9 +462,8 @@ fun PlaylistDetailScreen(
                             if (!playlist.comment.isNullOrBlank()) {
                                 Text(
                                     text = playlist.comment!!,
-                                    style = AmTheme.typography.subhead,
+                                    style = AmTheme.typography.subhead.copy(textAlign = TextAlign.Center),
                                     color = colors.labelSecondary,
-                                    textAlign = TextAlign.Center,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
@@ -835,9 +833,8 @@ fun PlaylistDetailScreen(
                                         if (!loadMoreSongsError.isNullOrBlank()) {
                                             Text(
                                                 text = loadMoreSongsError,
-                                                style = AmTheme.typography.caption1,
+                                                style = AmTheme.typography.caption1.copy(textAlign = TextAlign.Center),
                                                 color = colors.labelSecondary,
-                                                textAlign = TextAlign.Center,
                                             )
                                         }
                                         WeiloMochiButton(

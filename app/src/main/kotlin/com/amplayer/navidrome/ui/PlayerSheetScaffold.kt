@@ -144,6 +144,7 @@ fun PlayerSheetOverlay(
     compactMode: Boolean = false,
     backdropDarknessProvider: () -> Float? = { null },
     longPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
+    isOccludedByModal: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable (expandProgress: () -> Float, isExpanded: Boolean) -> Unit,
 ) {
@@ -166,6 +167,7 @@ fun PlayerSheetOverlay(
         compactMode = compactMode,
         backdropDarknessProvider = backdropDarknessProvider,
         longPressMenuCallbacks = longPressMenuCallbacks,
+        isOccludedByModal = isOccludedByModal,
         modifier = modifier,
         content = content,
     )

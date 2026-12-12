@@ -7,9 +7,11 @@ import coil3.ImageLoader
 import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
+import com.amplayer.navidrome.core.designsystem.fluid.FluidArtworkProcessor
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
+import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -84,6 +86,8 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
             SingletonImageLoader.get(this).memoryCache?.clear()
+            CoverArtworkCache.trimMemory(level)
+            FluidArtworkProcessor.trimMemory(level)
             val deps = entryPoint()
             val keepActivePluginId = if (
                 level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
@@ -101,6 +105,8 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         super.onLowMemory()
         if (Process.isIsolated()) return
         SingletonImageLoader.get(this).memoryCache?.clear()
+        CoverArtworkCache.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
+        FluidArtworkProcessor.trimMemory(ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL)
         entryPoint().optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = null) }
     }
 }

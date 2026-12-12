@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
@@ -41,12 +42,14 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
@@ -74,6 +77,7 @@ internal class PluginLibraryCoordinator(
     private val getString: (Int, Array<out Any>) -> String,
     private val clockMs: () -> Long,
     private val onSearchMetadataChanged: () -> Unit,
+    private val podcastResumeCheckpoints: Flow<PodcastResumeCheckpoint> = emptyFlow(),
 ) {
     private data class PodcastPlaybackBoundary(
         val songId: String?,
@@ -284,8 +288,24 @@ internal class PluginLibraryCoordinator(
             }
         }
 
+        // Live position-tick-free podcast episode resume checkpoints from `:core:playback`
+        // (emitted on 30s active-podcast checkpoints, seeks, pauses, and track transitions).
+        scope.launch {
+            podcastResumeCheckpoints.collect { checkpoint ->
+                if (!checkpoint.serverId.isPluginId) return@collect
+                val progress = checkpoint.toEpisodeResumeProgress()
+                _pluginLibraryState.update { state ->
+                    if (state.serverId == checkpoint.serverId) {
+                        state.withEpisodeResumeUpdated(progress)
+                    } else {
+                        state
+                    }
+                }
+            }
+        }
+
         // Zero-tick podcast episode resume sync: `:core:playback` PodcastResumeTracker persists
-        // checkpoints directly; we only re-read `loadEpisodeResumeMap` on podcast pause or track switch.
+        // checkpoints directly; we also re-read `loadEpisodeResumeMap` on podcast pause or track switch.
         if (snapshotStorage != null) {
             scope.launch {
                 var previousBoundary: PodcastPlaybackBoundary? = null

@@ -5,7 +5,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.material3.Text
+import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -1164,9 +1164,9 @@ internal fun MediaInfoDialog(
                         modifier = Modifier.weight(0.6f),
                         style = AmTheme.typography.subhead.tabularNumbers.copy(
                             fontWeight = FontWeight.Medium,
+                            textAlign = TextAlign.End,
                         ),
                         color = colors.labelPrimary,
-                        textAlign = TextAlign.End,
                     )
                 }
                 if (index < rows.lastIndex) {

@@ -362,6 +362,7 @@ fun AppleMusicAppShell(
                                     liquidBackdrop = liquidBackdrop,
                                     onBackdropDarknessProviderChanged = onDockBackdropProviderChanged,
                                     miniPlayerLongPressMenuCallbacks = miniPlayerLongPressCallbacks,
+                                    isOccludedByModal = isSettledModalOccludingBrowse,
                                 )
                             }
                         }
@@ -402,6 +403,7 @@ fun AppleMusicAppShell(
                                 morphAnchors = morphAnchors,
                                 backdrop = liquidBackdrop,
                             ),
+                            isOccludedByModal = isSettledModalOccludingBrowse,
                         )
                     }
 

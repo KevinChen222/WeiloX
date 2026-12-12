@@ -35,7 +35,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
+import androidx.compose.foundation.text.BasicText
+import ui.feice.mochi.basic.Text
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
@@ -750,9 +751,9 @@ fun AlbumDetailScreen(
                                     lineHeight = 25.sp,
                                     fontWeight = FontWeight.Medium,
                                     letterSpacing = (-0.2).sp,
+                                    textAlign = TextAlign.Center,
                                 ),
                                 color = artistInk,
-                                textAlign = TextAlign.Center,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier
@@ -1412,9 +1413,8 @@ fun AlbumDetailScreen(
                                     if (!loadMoreSongsError.isNullOrBlank()) {
                                         Text(
                                             text = loadMoreSongsError,
-                                            style = AmTheme.typography.caption1,
+                                            style = AmTheme.typography.caption1.copy(textAlign = TextAlign.Center),
                                             color = secondaryInk,
-                                            textAlign = TextAlign.Center,
                                         )
                                     }
                                     WeiloMochiButton(
@@ -1739,10 +1739,9 @@ private fun AlbumDescriptionBlock(
                     expanded = !expanded
                 },
         ) {
-            Text(
+            BasicText(
                 text = description,
-                style = bodyStyle,
-                color = textColor,
+                style = bodyStyle.copy(color = textColor),
                 maxLines = if (expanded) Int.MAX_VALUE else 2,
                 overflow = TextOverflow.Clip,
                 onTextLayout = { layoutResult ->
@@ -2083,17 +2082,15 @@ private fun AlbumDetailEmptyStatusBlock(
         if (!title.isNullOrBlank()) {
             Text(
                 text = title,
-                style = AmTheme.typography.headline,
+                style = AmTheme.typography.headline.copy(textAlign = TextAlign.Center),
                 color = primaryInk,
-                textAlign = TextAlign.Center,
             )
         }
         if (message.isNotBlank()) {
             Text(
                 text = message,
-                style = AmTheme.typography.subhead,
+                style = AmTheme.typography.subhead.copy(textAlign = TextAlign.Center),
                 color = secondaryInk,
-                textAlign = TextAlign.Center,
             )
         }
         val hasPrimary = !primaryActionLabel.isNullOrBlank() && onPrimaryAction != null
