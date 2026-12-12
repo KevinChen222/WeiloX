@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.subsonic
 
+import android.content.ComponentCallbacks2
 import com.amplayer.navidrome.core.model.ServerId
 
 /** Stores one encoded payload per entry. Album lookups scan only the small, bounded hot set. */
@@ -82,6 +83,44 @@ internal class CoverArtworkMemoryStore {
             if (matches) {
                 aliasIterator.remove()
             }
+        }
+    }
+
+    @Synchronized
+    fun entryCount(): Int = entries.size
+
+    @Synchronized
+    fun usedBytes(): Int = bytes
+
+    @Suppress("DEPRECATION")
+    @Synchronized
+    fun trimMemory(level: Int) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> clear()
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW -> trimToLimitsLocked(
+                maxEntries = MAX_ENTRIES / 2,
+                maxBytes = MAX_BYTES / 2,
+                maxAliases = MAX_ALIASES / 2,
+            )
+        }
+    }
+
+    private fun trimToLimitsLocked(
+        maxEntries: Int,
+        maxBytes: Int,
+        maxAliases: Int,
+    ) {
+        val entryIterator = entries.entries.iterator()
+        while ((entries.size > maxEntries || bytes > maxBytes) && entryIterator.hasNext()) {
+            val (_, value) = entryIterator.next()
+            bytes = (bytes - value.artwork.bytes.size).coerceAtLeast(0)
+            entryIterator.remove()
+        }
+        val aliasIterator = aliases.entries.iterator()
+        while (aliases.size > maxAliases && aliasIterator.hasNext()) {
+            aliasIterator.next()
+            aliasIterator.remove()
         }
     }
 

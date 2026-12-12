@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.lyrics.physics
 
 import android.os.Build
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.BlurEffect
@@ -26,10 +27,7 @@ class LyricsDepthBlurPool(
 ) {
     private val blurEffects: Array<BlurEffect?> = arrayOfNulls(CACHED_BLUR_SLOT_COUNT)
 
-    private val luminanceFilters: Array<ColorFilter> = Array(LyricsPhysicsMath.LUMINANCE_STEPS) { index ->
-        val gain = LyricsPhysicsMath.luminanceGainForStep(index)
-        ColorFilter.colorMatrix(ColorMatrix().apply { setToScale(gain, gain, gain, 1f) })
-    }
+    private val luminanceFilters: Array<ColorFilter?> = arrayOfNulls(LyricsPhysicsMath.LUMINANCE_STEPS)
 
     val supportsHardwareBlur: Boolean
         get() = sdkInt >= Build.VERSION_CODES.S
@@ -39,6 +37,9 @@ class LyricsDepthBlurPool(
 
     internal val populatedBlurSlotCount: Int
         get() = blurEffects.count { it != null }
+
+    internal val populatedLuminanceFilterCount: Int
+        get() = luminanceFilters.count { it != null }
 
     /**
      * Returns a quantized `0.5px` [RenderEffect] for [radiusPx], or `null` when crisp (`<= 0px`)
@@ -84,6 +85,7 @@ class LyricsDepthBlurPool(
      */
     fun clear() {
         blurEffects.fill(null)
+        luminanceFilters.fill(null)
     }
 
     /**
@@ -112,15 +114,18 @@ class LyricsDepthBlurPool(
     }
 
     /**
-     * Returns a pre-allocated RGB-scaling [ColorFilter] for [luminance] (`0.40f .. 1.0f`), or
+     * Returns a lazily-allocated RGB-scaling [ColorFilter] for [luminance] (`0.20f .. 1.0f`), or
      * `null` at full `1.0f` luminance so active lines incur zero extra shader work.
      */
     fun colorFilterForLuminance(luminance: Float): ColorFilter? {
         val step = LyricsPhysicsMath.luminanceStepIndex(luminance)
-        return if (step >= LyricsPhysicsMath.LUMINANCE_STEPS) {
-            null
-        } else {
-            luminanceFilters[step.coerceAtLeast(0)]
+        if (step >= LyricsPhysicsMath.LUMINANCE_STEPS) return null
+        val slot = step.coerceAtLeast(0)
+        return luminanceFilters[slot] ?: run {
+            val gain = LyricsPhysicsMath.luminanceGainForStep(slot)
+            ColorFilter.colorMatrix(
+                ColorMatrix().apply { setToScale(gain, gain, gain, 1f) },
+            ).also { luminanceFilters[slot] = it }
         }
     }
 
@@ -131,5 +136,10 @@ class LyricsDepthBlurPool(
 }
 
 @Composable
-fun rememberLyricsDepthBlurPool(): LyricsDepthBlurPool =
-    remember { LyricsDepthBlurPool() }
+fun rememberLyricsDepthBlurPool(): LyricsDepthBlurPool {
+    val pool = remember { LyricsDepthBlurPool() }
+    DisposableEffect(pool) {
+        onDispose { pool.clear() }
+    }
+    return pool
+}

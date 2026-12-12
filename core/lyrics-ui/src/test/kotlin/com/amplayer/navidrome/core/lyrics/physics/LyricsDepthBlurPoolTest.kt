@@ -77,7 +77,9 @@ class LyricsDepthBlurPoolTest {
     @Test
     fun luminanceColorFilterCacheReturnsNullAtFullBrightnessAndReusesSteppedFilters() {
         val pool = LyricsDepthBlurPool(sdkInt = 34)
+        assertEquals(0, pool.populatedLuminanceFilterCount)
         assertNull(pool.colorFilterForLuminance(1.0f))
+        assertEquals(0, pool.populatedLuminanceFilterCount)
 
         val idleA = pool.colorFilterForLuminance(LyricsPhysicsMath.IDLE_INACTIVE_LINE_LUMINANCE)
         val idleB = pool.colorFilterForLuminance(0.20f)
@@ -87,6 +89,11 @@ class LyricsDepthBlurPoolTest {
         assertSame(idleA, idleB)
         assertNotNull(browse)
         assertNotSame(idleA, browse)
+        assertEquals(2, pool.populatedLuminanceFilterCount)
+
+        pool.clear()
+        assertEquals(0, pool.populatedLuminanceFilterCount)
+        assertEquals(0, pool.populatedBlurSlotCount)
     }
 
     @Test

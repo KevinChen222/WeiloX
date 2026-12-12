@@ -847,6 +847,18 @@ class CoverArtworkCache internal constructor(
         disk?.trim(0L)
     }
 
+    /**
+     * Evicts or trims in-memory encoded artwork bytes in response to [android.content.ComponentCallbacks2]
+     * memory pressure while keeping the on-disk artwork cache completely intact.
+     */
+    fun trimMemory(level: Int) = synchronized(storageLock) {
+        memory.trimMemory(level)
+    }
+
+    internal fun memoryEntryCountForTest(): Int = synchronized(storageLock) { memory.entryCount() }
+
+    internal fun memoryBytesForTest(): Int = synchronized(storageLock) { memory.usedBytes() }
+
     private fun isCoolingDown(key: CoverArtworkKey): Boolean = synchronized(lock) {
         val previous = failures[key] ?: return@synchronized false
         val now = nowMs()
@@ -923,6 +935,15 @@ class CoverArtworkCache internal constructor(
 
         /** Creates an isolated in-memory [CoverArtworkCache] without disk backing (primarily for tests). */
         fun inMemory(): CoverArtworkCache = CoverArtworkCache(disk = null)
+
+        /**
+         * Trims all active [CoverArtworkCache] instances in-memory stores without touching disk caches.
+         */
+        @Synchronized
+        fun trimMemory(level: Int) {
+            withoutDisk.trimMemory(level)
+            caches.values.forEach { it.trimMemory(level) }
+        }
 
         @Synchronized
         internal fun getOrCreate(context: Context): CoverArtworkCache {

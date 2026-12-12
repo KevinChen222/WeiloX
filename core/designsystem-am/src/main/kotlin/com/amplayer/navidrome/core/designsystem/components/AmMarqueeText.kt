@@ -53,6 +53,7 @@ fun AmFadingMarqueeText(
     resetKey: Any = Unit,
     colorProducer: ColorProducer? = null,
     edgeFadeWidthDpProvider: (() -> Float)? = null,
+    renderEdgeFade: Boolean = true,
 ) {
     val density = LocalDensity.current
     val safeRightEdge = edgeFadeWidth.coerceAtLeast(0.dp)
@@ -67,21 +68,17 @@ fun AmFadingMarqueeText(
         var textWidth by remember { mutableIntStateOf(0) }
         val leftFadeAlpha = remember { Animatable(0f) }
 
-        val hasMeasuredViewport by remember {
-            derivedStateOf { viewportWidth > 0 }
-        }
         val overflowsLayout by remember {
             derivedStateOf { viewportWidth > 0 && textWidth > viewportWidth }
         }
+        val shouldAnimateMarquee = enabled && overflowsLayout
         val marqueeVelocity by remember(density) {
             derivedStateOf {
                 with(density) { (viewportWidth.toDp() / 13.5f).coerceIn(22.dp, 44.dp) }
             }
         }
-        LaunchedEffect(enabled, overflowsLayout, delayMillis) {
-            if (!enabled || !overflowsLayout) {
-                leftFadeAlpha.snapTo(0f)
-            } else {
+        if (shouldAnimateMarquee) {
+            LaunchedEffect(delayMillis) {
                 leftFadeAlpha.snapTo(0f)
                 delay(delayMillis.coerceAtLeast(0).toLong())
                 leftFadeAlpha.animateTo(
@@ -89,6 +86,23 @@ fun AmFadingMarqueeText(
                     animationSpec = tween(durationMillis = 220),
                 )
             }
+        } else if (leftFadeAlpha.value != 0f) {
+            LaunchedEffect(Unit) {
+                leftFadeAlpha.snapTo(0f)
+            }
+        }
+
+        val currentRenderEdgeFade by rememberUpdatedState(renderEdgeFade)
+        val marqueeModifier = if (shouldAnimateMarquee) {
+            Modifier.basicMarquee(
+                iterations = Int.MAX_VALUE,
+                repeatDelayMillis = delayMillis,
+                initialDelayMillis = delayMillis,
+                spacing = MarqueeSpacing(gapWidth.coerceAtLeast(12.dp)),
+                velocity = marqueeVelocity,
+            )
+        } else {
+            Modifier
         }
 
         BasicText(
@@ -103,12 +117,16 @@ fun AmFadingMarqueeText(
                 .fillMaxWidth()
                 .onSizeChanged { viewportWidth = it.width }
                 .graphicsLayer {
-                    val liveRightEdgePx = currentEdgeFadeDpProvider?.invoke()
-                        ?.takeIf { it.isFinite() }
-                        ?.coerceAtLeast(0f)
-                        ?.dp
-                        ?.toPx()
-                        ?: rightEdgePx
+                    val liveRightEdgePx = if (currentRenderEdgeFade) {
+                        currentEdgeFadeDpProvider?.invoke()
+                            ?.takeIf { it.isFinite() }
+                            ?.coerceAtLeast(0f)
+                            ?.dp
+                            ?.toPx()
+                            ?: rightEdgePx
+                    } else {
+                        0f
+                    }
                     val overflows = size.width > 0f && textWidth > size.width
                     compositingStrategy = if (overflows && liveRightEdgePx > 0f) {
                         CompositingStrategy.Offscreen
@@ -151,7 +169,7 @@ fun AmFadingMarqueeText(
                     }
                     onDrawWithContent {
                         drawContent()
-                        if (size.width > 0f && textWidth > size.width) {
+                        if (currentRenderEdgeFade && size.width > 0f && textWidth > size.width) {
                             val provider = currentEdgeFadeDpProvider
                             val rightMask = if (provider != null) {
                                 val dynamicDp = provider().takeIf { it.isFinite() }?.coerceAtLeast(0f) ?: 0f
@@ -197,13 +215,7 @@ fun AmFadingMarqueeText(
                         }
                     }
                 }
-                .basicMarquee(
-                    iterations = if (enabled && hasMeasuredViewport) Int.MAX_VALUE else 0,
-                    repeatDelayMillis = delayMillis,
-                    initialDelayMillis = delayMillis,
-                    spacing = MarqueeSpacing(gapWidth.coerceAtLeast(12.dp)),
-                    velocity = marqueeVelocity,
-                ),
+                .then(marqueeModifier),
         )
     }
 }

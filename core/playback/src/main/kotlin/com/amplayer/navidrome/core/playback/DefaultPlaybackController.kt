@@ -22,6 +22,8 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.google.common.util.concurrent.ListenableFuture
@@ -39,6 +41,7 @@ import kotlinx.coroutines.flow.StateFlow
 internal class DefaultPlaybackController(
     context: Context,
     private val playbackEngine: PlaybackEngine,
+    private val podcastResumeTracker: PodcastResumeTracker? = null,
 ) : PlaybackController {
 
     private val appContext: Context = context.applicationContext
@@ -50,6 +53,9 @@ internal class DefaultPlaybackController(
 
     override val sleepTimerState: StateFlow<SleepTimerState>
         get() = playbackEngine.sleepTimerState
+
+    override val podcastResumeCheckpoints: Flow<PodcastResumeCheckpoint>
+        get() = podcastResumeTracker?.checkpointEvents ?: PodcastResumeTracker.sharedCheckpointEvents
 
     override val eqState: StateFlow<EqualizerState>
         get() = playbackEngine.eqState

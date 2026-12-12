@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.fluid
 
+import android.content.ComponentCallbacks2
 import android.graphics.Bitmap
 import android.graphics.ColorSpace
 import android.os.Build
@@ -56,6 +57,20 @@ internal class FluidTextureLruCache<V : Any>(
     @Synchronized
     fun clear() {
         map.clear()
+    }
+
+    @Synchronized
+    fun trimToSize(targetMaxEntries: Int) {
+        val limit = targetMaxEntries.coerceAtLeast(0)
+        if (limit == 0) {
+            map.clear()
+            return
+        }
+        val iterator = map.entries.iterator()
+        while (map.size > limit && iterator.hasNext()) {
+            iterator.next()
+            iterator.remove()
+        }
     }
 }
 
@@ -119,6 +134,31 @@ object FluidArtworkProcessor {
         }
         return cached
     }
+
+    /**
+     * Trims or clears cached `48x48` fluid textures under system memory pressure:
+     * - `TRIM_MEMORY_UI_HIDDEN (20)` / background (`>= 40`) / `RUNNING_CRITICAL (15)`: clears all slots.
+     * - `TRIM_MEMORY_RUNNING_LOW (10)`: trims to half capacity (`MAX_TEXTURE_CACHE_ENTRIES / 2`).
+     */
+    fun trimMemory(level: Int) {
+        trimCacheByLevel(textureCache, level, MAX_TEXTURE_CACHE_ENTRIES)
+    }
+
+    @Suppress("DEPRECATION")
+    internal fun trimCacheByLevel(
+        cache: FluidTextureLruCache<*>,
+        level: Int,
+        maxEntries: Int = MAX_TEXTURE_CACHE_ENTRIES,
+    ) {
+        when {
+            level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL -> cache.clear()
+            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ->
+                cache.trimToSize(maxEntries / 2)
+        }
+    }
+
+    internal fun cachedTextureCountForTest(): Int = textureCache.size()
 
     /**
      * Pre-renders (if absent) and stores a 48x48 fluid texture in the bounded 16-entry LRU cache
@@ -190,6 +230,19 @@ object FluidArtworkProcessor {
     ): Boolean {
         val threshold = (frameIntervalNanos - FRAME_VSYNC_TOLERANCE_NANOS).coerceAtLeast(1L)
         return deltaNanos >= threshold
+    }
+
+    /**
+     * Computes an inter-frame sleep duration (in milliseconds) after a rendered 60fps fluid step
+     * on high-refresh-rate (`>60Hz`) displays so intermediate VSYNCs that would fail
+     * [shouldStepFluidFrame] do not wake the animation coroutine.
+     *
+     * Returns `0L` on `<=65Hz` displays so 60Hz panels never risk oversleeping a VSYNC.
+     */
+    fun computePostStepSleepMillis(displayRefreshRateHz: Float): Long {
+        if (!displayRefreshRateHz.isFinite() || displayRefreshRateHz <= 65f) return 0L
+        val vsyncMs = 1_000f / displayRefreshRateHz.coerceAtMost(240f)
+        return if (vsyncMs < 14.5f) 8L else 0L
     }
 
     /**

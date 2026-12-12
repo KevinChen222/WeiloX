@@ -14,7 +14,6 @@ import androidx.annotation.RequiresApi
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.core.withInfiniteAnimationFrameNanos
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -28,6 +27,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawWithCache
@@ -44,6 +44,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -52,6 +53,7 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 
 /**
@@ -103,6 +105,7 @@ fun FluidArtworkBackground(
     artworkBitmap: AmStableBitmap? = null,
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
     val isLifecycleStarted = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
@@ -250,21 +253,29 @@ fun FluidArtworkBackground(
         }
 
         val frameIntervalNanos = FluidArtworkProcessor.computeFrameIntervalNanos()
+        val displayRefreshRateHz = runCatching { view.display?.refreshRate ?: 60f }.getOrDefault(60f)
+        val postStepSleepMs = FluidArtworkProcessor.computePostStepSleepMillis(displayRefreshRateHz)
         var lastStepNanos = 0L
         while (true) {
             val liveScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
             if (liveScale <= 0f) return@LaunchedEffect
-            withInfiniteAnimationFrameNanos { frameNanos ->
+            var stepped = false
+            withFrameNanos { frameNanos ->
                 if (lastStepNanos == 0L) {
                     lastStepNanos = frameNanos
-                    return@withInfiniteAnimationFrameNanos
+                    stepped = true
+                    return@withFrameNanos
                 }
                 val deltaNanos = frameNanos - lastStepNanos
                 if (FluidArtworkProcessor.shouldStepFluidFrame(deltaNanos, frameIntervalNanos)) {
                     lastStepNanos = frameNanos
                     val deltaSec = (deltaNanos / 1_000_000_000f).coerceAtMost(0.1f)
                     timeSeconds.floatValue = (timeSeconds.floatValue + deltaSec) % 3600f
+                    stepped = true
                 }
+            }
+            if (stepped && postStepSleepMs > 0L) {
+                delay(postStepSleepMs)
             }
         }
     }

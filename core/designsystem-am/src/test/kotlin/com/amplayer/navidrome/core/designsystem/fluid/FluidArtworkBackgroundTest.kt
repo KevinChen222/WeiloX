@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.designsystem.fluid
 
+import android.content.ComponentCallbacks2
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.designsystem.components.computeAmbientShadowAlpha
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -506,5 +507,39 @@ class FluidArtworkBackgroundTest {
         assertEquals(0.30f, mid[1], 1e-5f)
         assertEquals(0.40f, mid[2], 1e-5f)
         assertEquals(1.0f, mid[3], 1e-5f)
+    }
+
+    @Suppress("DEPRECATION")
+    @Test
+    fun `Stage 3 trimMemory halves FluidTextureLruCache on RUNNING_LOW and clears on UI_HIDDEN or RUNNING_CRITICAL`() {
+        val cache = FluidTextureLruCache<String>(maxEntries = 16)
+        for (i in 1..14) {
+            cache.put("tex-$i", "val-$i")
+        }
+        // Touch tex-1 so it becomes MRU
+        assertEquals("val-1", cache.get("tex-1"))
+
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE, maxEntries = 16)
+        assertEquals(14, cache.size())
+
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW, maxEntries = 16)
+        assertEquals(8, cache.size())
+        assertEquals("val-1", cache.get("tex-1"))
+        assertNull("LRU tex-2 must be evicted on RUNNING_LOW", cache.get("tex-2"))
+
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL, maxEntries = 16)
+        assertEquals(0, cache.size())
+
+        cache.put("tex-a", "val-a")
+        FluidArtworkProcessor.trimCacheByLevel(cache, ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN, maxEntries = 16)
+        assertEquals(0, cache.size())
+    }
+
+    @Test
+    fun `Stage 3 computePostStepSleepMillis returns 0ms on 60Hz and 8ms on 120Hz`() {
+        assertEquals(0L, FluidArtworkProcessor.computePostStepSleepMillis(60f))
+        assertEquals(0L, FluidArtworkProcessor.computePostStepSleepMillis(Float.NaN))
+        assertEquals(8L, FluidArtworkProcessor.computePostStepSleepMillis(90f))
+        assertEquals(8L, FluidArtworkProcessor.computePostStepSleepMillis(120f))
     }
 }

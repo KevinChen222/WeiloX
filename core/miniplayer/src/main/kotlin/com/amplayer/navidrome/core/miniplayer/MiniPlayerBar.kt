@@ -159,6 +159,7 @@ fun MiniPlayerBar(
     onMiniContainerBoundsChanged: ((androidx.compose.ui.geometry.Rect) -> Unit)? = null,
     backdropDarkness: Float? = LocalDockBackdropDarkness.current,
     longPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
+    isOccludedByModal: Boolean = false,
 ) {
     val colors = AmTheme.colors
     val haptics = rememberAmHaptics()
@@ -689,6 +690,7 @@ fun MiniPlayerBar(
         val isSwipingHorizontally by remember {
             derivedStateOf { abs(horizontalSwipeOffset.value) >= 0.5f }
         }
+        val isChromeVisible = !isRestingHidden && !isOccludedByModal
         val meltBlurPool = rememberQuantizedBlurEffectPool(
             maxEntries = 24,
             stepPx = 0.5f,
@@ -699,9 +701,11 @@ fun MiniPlayerBar(
             collapseProgress = readCollapseProgress,
             interactive = true,
             backdropDarknessProvider = readLiveBackdropDarkness,
-            marqueeEnabled = !isRestingHidden && !isSwipingHorizontally,
+            marqueeEnabled = isChromeVisible && !isSwipingHorizontally,
             marqueeResetKey = marqueeResetKey,
-            titleBlurTransitionEnabled = !isRestingHidden,
+            titleBlurTransitionEnabled = isChromeVisible,
+            renderMarqueeEdgeFade = isChromeVisible,
+            animateBufferingSpinner = isChromeVisible,
             horizontalSwipeOffsetPx = { horizontalSwipeOffset.value },
             onTextViewportWidthChanged = { textViewportWidthPx = it },
             nextTriggerCount = nextTriggerCount,
@@ -753,6 +757,8 @@ internal fun MiniPlayerChromeContent(
     marqueeEnabled: Boolean = true,
     marqueeResetKey: Any = Unit,
     titleBlurTransitionEnabled: Boolean = interactive,
+    renderMarqueeEdgeFade: Boolean = true,
+    animateBufferingSpinner: Boolean = true,
     horizontalSwipeOffsetPx: () -> Float = { 0f },
     onTextViewportWidthChanged: ((Int) -> Unit)? = null,
     nextTriggerCount: Int = 0,
@@ -855,6 +861,7 @@ internal fun MiniPlayerChromeContent(
                             edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
                             enabled = marqueeEnabled,
                             resetKey = marqueeResetKey,
+                            renderEdgeFade = renderMarqueeEdgeFade,
                         )
                         if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
                             AmFadingMarqueeText(
@@ -865,6 +872,7 @@ internal fun MiniPlayerChromeContent(
                                 edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
                                 enabled = marqueeEnabled,
                                 resetKey = marqueeResetKey,
+                                renderEdgeFade = renderMarqueeEdgeFade,
                             )
                         }
                     } else {
@@ -887,6 +895,7 @@ internal fun MiniPlayerChromeContent(
                                     edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
                                     enabled = marqueeEnabled && isCurrentTitle,
                                     resetKey = marqueeResetKey,
+                                    renderEdgeFade = renderMarqueeEdgeFade,
                                 )
                             }
                             if (MiniPlayerChromeSpec.shouldShowArtist(state.artist, compactMode)) {
@@ -905,6 +914,7 @@ internal fun MiniPlayerChromeContent(
                                         edgeFadeWidthDpProvider = readEdgeFadeWidthDp,
                                         enabled = marqueeEnabled && isCurrentArtist,
                                         resetKey = marqueeResetKey,
+                                        renderEdgeFade = renderMarqueeEdgeFade,
                                     )
                                 }
                             }
@@ -930,6 +940,7 @@ internal fun MiniPlayerChromeContent(
             if (state.isBuffering) {
                 MiniPlayerBufferingSpinner(
                     colorProvider = primaryInk,
+                    animate = animateBufferingSpinner,
                     modifier = Modifier.size(width = actionButtonWidth, height = actionButtonHeight),
                 )
             } else if (interactive && onPlayPauseClick != null) {
@@ -1165,17 +1176,23 @@ private fun Modifier.swallowMiniPlayerControlsGapTaps(): Modifier = pointerInput
 private fun MiniPlayerBufferingSpinner(
     colorProvider: ColorProducer,
     modifier: Modifier = Modifier,
+    animate: Boolean = true,
 ) {
-    val transition = rememberInfiniteTransition(label = "mini_player_buffering")
-    val angleState = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "mini_player_buffering_angle",
-    )
+    val angleProvider: () -> Float = if (animate) {
+        val transition = rememberInfiniteTransition(label = "mini_player_buffering")
+        val angleState = transition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart,
+            ),
+            label = "mini_player_buffering_angle",
+        )
+        ({ angleState.value })
+    } else {
+        { 0f }
+    }
 
     Box(
         modifier = modifier,
@@ -1184,7 +1201,7 @@ private fun MiniPlayerBufferingSpinner(
         Canvas(
             modifier = Modifier
                 .size(18.dp)
-                .graphicsLayer { rotationZ = angleState.value },
+                .graphicsLayer { rotationZ = angleProvider() },
         ) {
             val color = colorProvider()
             drawArc(

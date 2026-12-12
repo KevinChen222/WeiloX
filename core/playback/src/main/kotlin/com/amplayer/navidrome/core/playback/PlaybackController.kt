@@ -17,11 +17,13 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.emptyFlow
 
 /**
  * Core playback transport, queue, favorites, sleep timer, and speed control surface.
@@ -29,6 +31,13 @@ import kotlinx.coroutines.flow.StateFlow
 interface PlaybackTransportController {
     val playbackState: StateFlow<PlaybackUiState>
     val sleepTimerState: StateFlow<SleepTimerState>
+
+    /**
+     * Position-tick-free stream of committed podcast episode resume checkpoints so UI coordinators
+     * can update episode progress badges without subscribing to high-frequency [playbackState] ticks.
+     */
+    val podcastResumeCheckpoints: Flow<PodcastResumeCheckpoint>
+        get() = emptyFlow()
 
     /**
      * Returns a smooth, strictly monotonic playback position in milliseconds suitable for

@@ -221,6 +221,7 @@ fun UnifiedMiniPlayerHost(
     compactMode: Boolean = false,
     backdropDarknessProvider: () -> Float? = { null },
     longPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
+    isOccludedByModal: Boolean = false,
     modifier: Modifier = Modifier,
     content: @Composable (expandProgress: () -> Float, isExpanded: Boolean) -> Unit,
 ) {
@@ -802,6 +803,8 @@ fun UnifiedMiniPlayerHost(
                     interactive = false,
                     backdropDarknessProvider = currentBackdropDarknessProvider,
                     marqueeEnabled = false,
+                    renderMarqueeEdgeFade = !isOccludedByModal,
+                    animateBufferingSpinner = !isOccludedByModal,
                     modifier = Modifier.fillMaxSize(),
                 )
             }

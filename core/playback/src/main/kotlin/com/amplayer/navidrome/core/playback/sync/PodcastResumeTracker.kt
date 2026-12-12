@@ -26,6 +26,30 @@ data class PodcastResumeUpdate(
 )
 
 /**
+ * Lightweight `positionMs`-tick-free checkpoint event emitted whenever [PodcastResumeTracker]
+ * persists a podcast episode resume checkpoint (on 30s active-podcast interval, pause, seek,
+ * track transition, or completion).
+ */
+data class PodcastResumeCheckpoint(
+    val serverId: ServerId,
+    val episodeId: String,
+    val podcastId: String = "",
+    val positionMs: Long,
+    val durationMs: Long,
+    val completed: Boolean,
+    val updatedAtEpochMs: Long,
+) {
+    fun toEpisodeResumeProgress(): EpisodeResumeProgress = EpisodeResumeProgress(
+        episodeId = episodeId,
+        podcastId = podcastId,
+        positionMs = positionMs,
+        durationMs = durationMs,
+        updatedAtMs = updatedAtEpochMs,
+        completed = completed,
+    )
+}
+
+/**
  * Background-safe podcast episode resume tracker invoked directly by `PlaybackEngine`.
  *
  * Design guarantees:
@@ -57,6 +81,12 @@ class PodcastResumeTracker(
         onBufferOverflow = BufferOverflow.DROP_OLDEST,
     )
     val updates: SharedFlow<PodcastResumeUpdate> = _updates.asSharedFlow()
+
+    private val _checkpointEvents = MutableSharedFlow<PodcastResumeCheckpoint>(
+        extraBufferCapacity = 16,
+        onBufferOverflow = BufferOverflow.DROP_OLDEST,
+    )
+    val checkpointEvents: SharedFlow<PodcastResumeCheckpoint> = _checkpointEvents.asSharedFlow()
 
     /**
      * Invoked on active playback ticks while `ExoPlayer.isPlaying` is `true`.
@@ -314,8 +344,22 @@ class PodcastResumeTracker(
     }
 
     private fun dispatchPersist(serverId: ServerId, progress: EpisodeResumeProgress) {
+        val checkpoint = PodcastResumeCheckpoint(
+            serverId = serverId,
+            episodeId = progress.episodeId,
+            podcastId = progress.podcastId,
+            positionMs = progress.positionMs,
+            durationMs = progress.durationMs,
+            completed = progress.completed,
+            updatedAtEpochMs = progress.updatedAtMs,
+        )
         _updates.tryEmit(PodcastResumeUpdate(serverId = serverId, progress = progress))
-        val controller = snapshotStorageController ?: return
+        val controller = snapshotStorageController
+        if (controller == null) {
+            _checkpointEvents.tryEmit(checkpoint)
+            _sharedCheckpointEvents.tryEmit(checkpoint)
+            return
+        }
         scope.launch {
             try {
                 controller.saveEpisodeResumeProgress(serverId, progress)
@@ -323,11 +367,20 @@ class PodcastResumeTracker(
                 throw ce
             } catch (_: Throwable) {
                 // Best-effort volatile snapshot persistence.
+            } finally {
+                _checkpointEvents.tryEmit(checkpoint)
+                _sharedCheckpointEvents.tryEmit(checkpoint)
             }
         }
     }
 
     companion object {
+        private val _sharedCheckpointEvents = MutableSharedFlow<PodcastResumeCheckpoint>(
+            extraBufferCapacity = 16,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+        internal val sharedCheckpointEvents: SharedFlow<PodcastResumeCheckpoint> =
+            _sharedCheckpointEvents.asSharedFlow()
         const val DEFAULT_CHECKPOINT_INTERVAL_MS: Long = 30_000L
         const val MIN_SAVE_POSITION_MS: Long = 5_000L
         const val COMPLETION_RATIO: Float = 0.95f
