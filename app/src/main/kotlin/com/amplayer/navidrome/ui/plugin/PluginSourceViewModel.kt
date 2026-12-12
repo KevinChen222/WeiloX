@@ -146,35 +146,6 @@ class PluginSourceViewModel internal constructor(
     private val _isCheckingUpdates = MutableStateFlow(false)
     val isCheckingUpdates: StateFlow<Boolean> = _isCheckingUpdates.asStateFlow()
 
-    init {
-        if (pluginManager != null) {
-            viewModelScope.launch {
-                pluginManager.installedPlugins.collect { plugins ->
-                    reconcileEnabledPrimaryPlugins(plugins)
-                }
-            }
-        }
-    }
-
-    private suspend fun reconcileEnabledPrimaryPlugins(plugins: List<InstalledPlugin>) {
-        val currentServers = runCatchingCancellable { serverRepository.servers.first() }
-            .getOrDefault(persistentListOf())
-        val existingById = currentServers.associateBy { it.id }
-        for (plugin in plugins) {
-            if (!plugin.isPrimarySource || !plugin.enabled) continue
-            val existing = existingById[plugin.serverId]
-            if (existing == null || existing.name != plugin.name) {
-                runCatchingCancellable {
-                    serverRepository.savePluginServer(
-                        serverId = plugin.serverId,
-                        name = plugin.name,
-                        activateImmediately = false,
-                    )
-                }
-            }
-        }
-    }
-
     fun previewLocalScriptUri(uri: Uri) {
         previewLocalPluginBytes(
             readBytes = { readUriBytes(uri) },

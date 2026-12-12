@@ -627,8 +627,29 @@ class LibraryBrowseViewModel internal constructor(
             initialValue = persistentListOf(),
         )
 
-    val libraryOverview: StateFlow<LibraryOverviewState> = activeServer
+    fun observeDevicePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
+        libraryRepository.observePlaylists(serverId)
+            .map { list -> list.filter { it.isDevicePlaylist }.toImmutableList() }
+            .distinctUntilChanged()
+
+    val devicePlaylists: StateFlow<ImmutableList<Playlist>> = activeServer
         .map { it?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) flowOf(persistentListOf())
+            else observeDevicePlaylists(serverId)
+        }
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = persistentListOf(),
+        )
+
+    private fun isRemotePluginPlaylist(serverId: ServerId, playlistId: String): Boolean =
+        serverId.isPluginId && !(playlistId.isNotBlank() && Playlist(id = playlistId, serverId = serverId, name = "_").isDevicePlaylist)
+
+    val libraryOverview: StateFlow<LibraryOverviewState> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) {
@@ -660,7 +681,7 @@ class LibraryBrowseViewModel internal constructor(
         )
 
     val realAlbumCount: StateFlow<Int> = activeServer
-        .map { server -> server?.let { it.id to it.musicFolderId } }
+        .map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }
         .distinctUntilChanged()
         .flatMapLatest { serverPair ->
             if (serverPair == null) {
@@ -681,47 +702,54 @@ class LibraryBrowseViewModel internal constructor(
     /**
      * Lightweight SQLite COUNT(*)-backed category badge counts for Library Root & subpage headers.
      * Avoids collecting 10k+ artist rows or `@Transaction` starred lists on every sync batch.
+     * On plugin sources, short-circuits all catalog tables and tracks only `仅本设备` playlists.
      */
     val libraryCounts: StateFlow<LibraryCountsState> = activeServer
-        .map { server -> server?.let { it.id to it.musicFolderId } }
+        .map { server -> server?.let { Triple(it.id, it.musicFolderId, it.isPlugin) } }
         .distinctUntilChanged()
-        .flatMapLatest { serverPair ->
-            if (serverPair == null) {
+        .flatMapLatest { serverSpec ->
+            if (serverSpec == null) {
                 flowOf(LibraryCountsState())
             } else {
-                val (serverId, musicFolderId) = serverPair
-                combine(
+                val (serverId, musicFolderId, isPlugin) = serverSpec
+                if (isPlugin) {
+                    observeDevicePlaylists(serverId)
+                        .map { deviceList -> LibraryCountsState(playlistCount = deviceList.size) }
+                        .distinctUntilChanged()
+                } else {
                     combine(
-                        libraryRepository.observePlaylistCount(serverId),
-                        libraryRepository.observePlaylists(serverId)
-                            .map { list -> list.count(::isHiddenSystemRecommendationPlaylist) }
-                            .distinctUntilChanged(),
-                    ) { totalPlaylists, hiddenSystemPlaylists ->
-                        (totalPlaylists - hiddenSystemPlaylists).coerceAtLeast(0)
-                    },
-                    libraryRepository.observeArtistCount(serverId),
-                    libraryRepository.observeAlbumCount(serverId, musicFolderId),
-                    libraryRepository.observeSongCount(serverId),
-                    libraryRepository.observeGenreCount(serverId),
-                ) { playlists, artists, albums, songs, genres ->
-                    LibraryCountsState(
-                        playlistCount = playlists,
-                        artistCount = artists,
-                        albumCount = albums,
-                        songCount = songs,
-                        genreCount = genres,
-                    )
-                }.combine(
-                    combine(
-                        libraryRepository.observeStarredCount(serverId),
-                        libraryRepository.observeMusicFolderCount(serverId),
-                    ) { starred, folders -> starred to folders },
-                ) { base, (starred, folders) ->
-                    base.copy(
-                        starredCount = starred,
-                        musicFolderCount = folders,
-                    )
-                }.distinctUntilChanged()
+                        combine(
+                            libraryRepository.observePlaylistCount(serverId),
+                            libraryRepository.observePlaylists(serverId)
+                                .map { list -> list.count(::isHiddenSystemRecommendationPlaylist) }
+                                .distinctUntilChanged(),
+                        ) { totalPlaylists, hiddenSystemPlaylists ->
+                            (totalPlaylists - hiddenSystemPlaylists).coerceAtLeast(0)
+                        },
+                        libraryRepository.observeArtistCount(serverId),
+                        libraryRepository.observeAlbumCount(serverId, musicFolderId),
+                        libraryRepository.observeSongCount(serverId),
+                        libraryRepository.observeGenreCount(serverId),
+                    ) { playlists, artists, albums, songs, genres ->
+                        LibraryCountsState(
+                            playlistCount = playlists,
+                            artistCount = artists,
+                            albumCount = albums,
+                            songCount = songs,
+                            genreCount = genres,
+                        )
+                    }.combine(
+                        combine(
+                            libraryRepository.observeStarredCount(serverId),
+                            libraryRepository.observeMusicFolderCount(serverId),
+                        ) { starred, folders -> starred to folders },
+                    ) { base, (starred, folders) ->
+                        base.copy(
+                            starredCount = starred,
+                            musicFolderCount = folders,
+                        )
+                    }.distinctUntilChanged()
+                }
             }
         }
         .stateIn(
@@ -732,7 +760,7 @@ class LibraryBrowseViewModel internal constructor(
 
     /** Focused genre list observer so Search & Genres screens do not pull in full [libraryOverview]. */
     val libraryGenres: StateFlow<ImmutableList<Genre>> = activeServer
-        .map { it?.id }
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) flowOf(persistentListOf())
@@ -746,7 +774,7 @@ class LibraryBrowseViewModel internal constructor(
 
     /** Focused favorites observer (songs, albums, artists) so Favorites avoids full [libraryOverview]. */
     val starredItems: StateFlow<StarredItems> = activeServer
-        .map { it?.id }
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
         .distinctUntilChanged()
         .flatMapLatest { serverId ->
             if (serverId == null) flowOf(StarredItems())
@@ -782,7 +810,7 @@ class LibraryBrowseViewModel internal constructor(
 
     /** Paging 3 stream over all indexed songs for [LibrarySongsScreen] without loading 400k rows into RAM. */
     val pagedAllSongs: Flow<PagingData<Song>> = combine(
-        activeServer.map { it?.id }.distinctUntilChanged(),
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.id }.distinctUntilChanged(),
         _selectedSongSortOrder,
     ) { serverId, sortOrder ->
         serverId to sortOrder
@@ -798,7 +826,7 @@ class LibraryBrowseViewModel internal constructor(
      * "最近添加" grid and Listen Now fallback, completely isolated from the `ALL_ALBUMS` subpage sort.
      */
     val pagedRecentlyAddedAlbums: Flow<PagingData<Album>> = activeServer
-        .map { server -> server?.let { it.id to it.musicFolderId } }
+        .map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }
         .distinctUntilChanged()
         .flatMapLatest { serverPair ->
             if (serverPair == null) {
@@ -814,7 +842,7 @@ class LibraryBrowseViewModel internal constructor(
         .cachedIn(scope)
 
     val pagedAlbums: Flow<PagingData<Album>> = combine(
-        activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
         selectedAlbumSortOrder,
     ) { serverPair, sortOrder ->
         serverPair to sortOrder
@@ -831,7 +859,7 @@ class LibraryBrowseViewModel internal constructor(
     }.cachedIn(scope)
 
     val allSongs: StateFlow<ImmutableList<Song>> = combine(
-        activeServer.map { it?.id }.distinctUntilChanged(),
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.id }.distinctUntilChanged(),
         _selectedSongSortOrder,
     ) { serverId, sortOrder ->
         serverId to sortOrder
@@ -851,7 +879,7 @@ class LibraryBrowseViewModel internal constructor(
     )
 
     val pagedGenreAlbums: Flow<PagingData<Album>> = combine(
-        activeServer.map { server -> server?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
+        activeServer.map { server -> server?.takeUnless { it.isPlugin }?.let { it.id to it.musicFolderId } }.distinctUntilChanged(),
         _selectedGenre,
     ) { serverPair, genre ->
         serverPair to genre
@@ -1383,7 +1411,25 @@ class LibraryBrowseViewModel internal constructor(
                 }
             }
 
-            playbackController.playbackState.collect { state ->
+            playbackController.playbackState
+                .distinctUntilChanged { a, b ->
+                    a.currentSong?.id == b.currentSong?.id &&
+                        a.currentSong?.serverId == b.currentSong?.serverId &&
+                        a.isPlaying == b.isPlaying &&
+                        (
+                            a.currentSong?.isPodcastEpisode != true || (
+                                a.positionMs / 15_000L == b.positionMs / 15_000L &&
+                                    shouldMarkEpisodeCompleted(
+                                        a.positionMs,
+                                        maxOf(a.durationMs, a.currentSong?.durationMs ?: 0L),
+                                    ) == shouldMarkEpisodeCompleted(
+                                        b.positionMs,
+                                        maxOf(b.durationMs, b.currentSong?.durationMs ?: 0L),
+                                    )
+                                )
+                            )
+                }
+                .collect { state ->
                 val current = state.currentSong
                 val prev = trackedSong
                 if (prev != null && prev.isPodcastEpisode && (current == null || current.id != prev.id || current.serverId != prev.serverId)) {
@@ -2025,7 +2071,11 @@ class LibraryBrowseViewModel internal constructor(
             key = key,
             scope = scope,
             upstreamDetail = {
-                if (serverId.isPluginId) flowOf(null) else libraryRepository.observePlaylistDetail(serverId, playlistId)
+                if (isRemotePluginPlaylist(serverId, playlistId)) {
+                    flowOf(null)
+                } else {
+                    libraryRepository.observePlaylistDetail(serverId, playlistId)
+                }
             },
             extractSummary = { it.playlist },
             commitUpstreamDetail = { observed ->
@@ -2129,7 +2179,9 @@ class LibraryBrowseViewModel internal constructor(
 
     fun ensurePlaylistPrepared(serverId: ServerId, playlistId: String) {
         val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
-        if (serverId.isPluginId && playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail?.songs?.isNotEmpty() == true) {
+        if (isRemotePluginPlaylist(serverId, playlistId) &&
+            playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).detail?.songs?.isNotEmpty() == true
+        ) {
             return
         }
         launchPlaylistRefresh(key)
@@ -2435,8 +2487,9 @@ class LibraryBrowseViewModel internal constructor(
     fun playPlaylist(playlist: Playlist, songs: List<Song>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (songs.isEmpty()) return
         val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
-        val pagination = if (playlist.serverId.isPluginId) playlistPaginationStates.value[key] else null
-        if (!playlist.serverId.isPluginId ||
+        val isRemotePlugin = isRemotePluginPlaylist(playlist.serverId, playlist.id)
+        val pagination = if (isRemotePlugin) playlistPaginationStates.value[key] else null
+        if (!isRemotePlugin ||
             sourceRegistry == null ||
             pagination?.hasMoreSongs != true ||
             songs.size >= PLUGIN_PLAYBACK_MAX_TRACKS
@@ -2497,7 +2550,7 @@ class LibraryBrowseViewModel internal constructor(
         val epoch = sessionCoordinator.currentEpoch()
         val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, playlist.serverId) }
         val fetchDetail: suspend () -> PlaylistWithSongs? = {
-            if (playlist.serverId.isPluginId) {
+            if (isRemotePluginPlaylist(playlist.serverId, playlist.id)) {
                 expandPluginPlaylistForPlayback(
                     playlist = playlist,
                     initialSongs = null,
@@ -5128,10 +5181,14 @@ class LibraryBrowseViewModel internal constructor(
         force = force,
         cache = playlistDetailCache,
         readCached = { serverId, playlistId ->
-            if (serverId.isPluginId) null else libraryRepository.getPlaylistDetail(serverId, playlistId)
+            if (isRemotePluginPlaylist(serverId, playlistId)) {
+                null
+            } else {
+                libraryRepository.getPlaylistDetail(serverId, playlistId)
+            }
         },
         refresh = { serverId, playlistId ->
-            if (serverId.isPluginId) {
+            if (isRemotePluginPlaylist(serverId, playlistId)) {
                 val seed = playlistDetailCache.snapshot(key, PlaylistWithSongs::playlist).summary
                     ?: Playlist(id = playlistId, serverId = serverId, name = playlistId)
                 sourceRegistry?.getPlaylistDetail(serverId, seed)?.map { raw ->
@@ -5145,7 +5202,11 @@ class LibraryBrowseViewModel internal constructor(
             }
         },
         isFreshInLedger = { serverId, playlistId ->
-            if (serverId.isPluginId) false else libraryRepository.isPlaylistDetailFresh(serverId, playlistId)
+            if (isRemotePluginPlaylist(serverId, playlistId)) {
+                false
+            } else {
+                libraryRepository.isPlaylistDetailFresh(serverId, playlistId)
+            }
         },
         isDetailComplete = { detail ->
             detail.playlist.serverId.isLocalFolderId ||

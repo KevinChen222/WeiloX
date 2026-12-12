@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerKind
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
+import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.subsonic.ServerBackupEntry
 import com.amplayer.navidrome.core.subsonic.ServerRepository
@@ -305,19 +306,36 @@ internal class BackupTransfer internal constructor(
             applied += BackupRestoreStage.LYRICS
         }
 
-        if (effective.servers || effective.localFolders) {
+        val previousActiveId = servers.activeServer.first()?.id
+        val manager = pluginManager
+        if (effective.plugins && plan.plugins.isNotEmpty() && manager != null) {
+            runStage(BackupRestoreStage.PLUGINS, applied) {
+                manager.restoreBackupManifest(plan.plugins).getOrThrow()
+            }
+            applied += BackupRestoreStage.PLUGINS
+        }
+
+        val installedPrimaryPlugins: List<InstalledPlugin> = if (effective.plugins && manager != null) {
+            manager.installedPlugins.value.filter { it.isPrimarySource && it.enabled }
+        } else {
+            emptyList()
+        }
+        val installedPrimaryPluginServerIds: Set<ServerId> =
+            installedPrimaryPlugins.mapTo(HashSet()) { it.serverId }
+
+        if (effective.servers || effective.localFolders || effective.plugins) {
             val filteredEntries = plan.serverEntries.filter { entry ->
                 when (entry.config.kind) {
                     ServerKind.SUBSONIC -> effective.servers
                     ServerKind.LOCAL_FOLDER -> effective.localFolders
-                    ServerKind.PLUGIN -> effective.plugins
+                    ServerKind.PLUGIN -> effective.plugins &&
+                        entry.config.id in installedPrimaryPluginServerIds
                 }
             }
+            val hadExplicitActive = filteredEntries.any { it.config.isActive }
             if (filteredEntries.isNotEmpty()) {
                 // Publishing the active server also navigates away from onboarding.
                 runStage(BackupRestoreStage.SERVERS, applied) {
-                    val previousActiveId = servers.activeServer.first()?.id
-                    val hadExplicitActive = filteredEntries.any { it.config.isActive }
                     val normalizedSubset = BackupManager.filterAndNormalizeServersForBackup(
                         entries = filteredEntries,
                         includeSubsonic = effective.servers,
@@ -330,6 +348,33 @@ internal class BackupTransfer internal constructor(
                     }
                 }
                 applied += BackupRestoreStage.SERVERS
+            }
+
+            if (effective.plugins && installedPrimaryPlugins.isNotEmpty()) {
+                val syncStage = if (BackupRestoreStage.PLUGINS in applied) {
+                    BackupRestoreStage.SERVERS
+                } else {
+                    BackupRestoreStage.PLUGINS
+                }
+                runStage(syncStage, applied) {
+                    val existingById = servers.servers.first().associateBy { it.id }
+                    installedPrimaryPlugins.forEach { plugin ->
+                        val existing = existingById[plugin.serverId]
+                        if (existing == null || existing.name != plugin.name) {
+                            servers.savePluginServer(
+                                serverId = plugin.serverId,
+                                name = plugin.name,
+                                activateImmediately = false,
+                            )
+                        }
+                    }
+                    if (!hadExplicitActive && previousActiveId != null) {
+                        servers.setActiveServer(previousActiveId)
+                    }
+                }
+                if (syncStage == BackupRestoreStage.PLUGINS) {
+                    applied += BackupRestoreStage.PLUGINS
+                }
             }
 
             val scannerConfig = plan.localScannerConfig
@@ -356,23 +401,6 @@ internal class BackupTransfer internal constructor(
                 }
             }
             applied += BackupRestoreStage.LISTENING_PROFILE
-        }
-
-        val manager = pluginManager
-        if (effective.plugins && plan.plugins.isNotEmpty() && manager != null) {
-            runStage(BackupRestoreStage.PLUGINS, applied) {
-                manager.restoreBackupManifest(plan.plugins).getOrThrow()
-                manager.installedPlugins.value
-                    .filter { it.isPrimarySource && it.enabled }
-                    .forEach { plugin ->
-                        servers.savePluginServer(
-                            serverId = plugin.serverId,
-                            name = plugin.name,
-                            activateImmediately = false,
-                        )
-                    }
-            }
-            applied += BackupRestoreStage.PLUGINS
         }
     }
 

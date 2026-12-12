@@ -1106,7 +1106,12 @@ class BackupTransferTest {
 
         override suspend fun restoreBackupManifest(entries: List<PluginBackupEntry>): Result<Int> {
             restoredManifest = entries
-            _installedPlugins.value = entries.map { entry ->
+            val installable = entries.filter { entry ->
+                !entry.srcUrl.isNullOrBlank() ||
+                    !entry.localScriptSource.isNullOrBlank() ||
+                    !entry.localPackageBase64.isNullOrBlank()
+            }
+            _installedPlugins.value = installable.map { entry ->
                 InstalledPlugin(
                     pluginId = entry.pluginId,
                     serverId = ServerId.forPlugin(entry.pluginId),
@@ -1118,7 +1123,7 @@ class BackupTransferTest {
                     attachedEnhancerId = entry.attachedEnhancerId,
                 )
             }.toImmutableList()
-            return Result.success(entries.size)
+            return Result.success(installable.size)
         }
 
         override suspend fun getUserVariables(pluginId: String): Map<String, String> = secretValues
@@ -1273,13 +1278,19 @@ class BackupTransferTest {
             name: String,
             activateImmediately: Boolean,
         ): Result<ServerConfig> {
+            val existing = entriesById[serverId]?.config
+            val shouldActivate = when {
+                activateImmediately -> true
+                existing != null -> existing.isActive
+                else -> entriesById.isEmpty()
+            }
             val config = ServerConfig(
                 id = serverId,
                 name = name,
                 primaryUrl = "",
                 username = "",
                 kind = ServerKind.PLUGIN,
-                isActive = activateImmediately || entriesById.isEmpty(),
+                isActive = shouldActivate,
                 backgroundCatalogSyncEnabled = false,
             )
             entriesById[serverId] = ServerBackupEntry(config, null)

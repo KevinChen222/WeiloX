@@ -330,7 +330,7 @@ class PodcastAndExtensionsV36Test {
         )
         assertTrue(LibraryCategoryKey.PODCASTS in podcastOnlyDisplayed)
         assertTrue(LibraryCategoryKey.DOWNLOADS in podcastOnlyDisplayed)
-        assertFalse(LibraryCategoryKey.PLAYLISTS in podcastOnlyDisplayed)
+        assertTrue(LibraryCategoryKey.PLAYLISTS in podcastOnlyDisplayed)
         assertFalse(LibraryCategoryKey.ALBUMS in podcastOnlyDisplayed)
         assertFalse(LibraryCategoryKey.ARTISTS in podcastOnlyDisplayed)
         assertFalse(LibraryCategoryKey.SONGS in podcastOnlyDisplayed)
@@ -347,9 +347,10 @@ class PodcastAndExtensionsV36Test {
             isPluginSource = true,
             supportsPodcasts = true,
             pluginCapabilities = podcastOnlyCaps,
-            pluginHiddenCategories = listOf("podcasts"),
+            pluginHiddenCategories = listOf("podcasts", "playlists"),
         )
         assertFalse(LibraryCategoryKey.PODCASTS in podcastOnlyEdit)
+        assertFalse(LibraryCategoryKey.PLAYLISTS in podcastOnlyEdit)
     }
 
     @Test

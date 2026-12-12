@@ -194,7 +194,7 @@ internal fun buildPagedSongPlaybackWindow(
 @Composable
 fun LibrarySongsScreen(
     activeServer: ServerConfig?,
-    pagedSongs: LazyPagingItems<Song>,
+    pagedSongs: LazyPagingItems<Song>?,
     totalSongCount: Int,
     selectedSortOrder: LibrarySongSortOrder,
     isRefreshing: Boolean,
@@ -256,9 +256,10 @@ fun LibrarySongsScreen(
 
     val isPluginMode = pluginSongs != null
     val canRefreshOnline = activeServer != null && !activeServer.isLocalFolder && !isPluginMode
-    val loadedCount = if (isPluginMode) pluginSongs.size else pagedSongs.itemCount
+    val pagedItemCount = pagedSongs?.itemCount ?: 0
+    val loadedCount = if (isPluginMode) pluginSongs.size else pagedItemCount
     val displaySongCount = maxOf(totalSongCount, loadedCount)
-    val isInitialPagingLoad = !isPluginMode && loadedCount == 0 && pagedSongs.loadState.refresh is LoadState.Loading
+    val isInitialPagingLoad = !isPluginMode && loadedCount == 0 && pagedSongs?.loadState?.refresh is LoadState.Loading
     val showLoadingIndicator = isRefreshing || isInitialPagingLoad
     val showAlphabetIndexBar = !isPluginMode && supportsLibrarySongsAlphabetIndex(selectedSortOrder) && loadedCount > 0
 
@@ -287,7 +288,7 @@ fun LibrarySongsScreen(
             val cachedOffset = initialOffsetCache[letter] ?: return
             val targetListIndex = resolveLibrarySongsListIndex(
                 songOffset = cachedOffset,
-                loadedItemCount = pagedSongs.itemCount,
+                loadedItemCount = pagedSongs?.itemCount ?: 0,
             ) ?: return
             pendingJumpJob = scope.launch {
                 listState.scrollToItem(targetListIndex)
@@ -301,7 +302,7 @@ fun LibrarySongsScreen(
             val targetListIndex = resolvedOffset?.let { offset ->
                 resolveLibrarySongsListIndex(
                     songOffset = offset,
-                    loadedItemCount = pagedSongs.itemCount,
+                    loadedItemCount = pagedSongs?.itemCount ?: 0,
                 )
             } ?: return@launch
             listState.scrollToItem(targetListIndex)
@@ -309,7 +310,7 @@ fun LibrarySongsScreen(
     }
 
     fun launchPlaybackWindow(targetIndex: Int, targetSong: Song?, shuffle: Boolean) {
-        val loadedItems = if (isPluginMode) pluginSongs else pagedSongs.itemSnapshotList.items
+        val loadedItems = if (isPluginMode) pluginSongs else pagedSongs?.itemSnapshotList?.items.orEmpty()
         if (loadedItems.isEmpty()) {
             if (targetSong != null) {
                 onPlaySongsAtIndex(listOf(targetSong), 0, shuffle)
@@ -528,7 +529,7 @@ fun LibrarySongsScreen(
                         if (isPluginMode) {
                             pluginSongs.getOrNull(index)?.let { "plugin_${it.serverId.value}_${it.id}" }
                                 ?: "plugin_song_oob_$index"
-                        } else if (index in 0 until pagedSongs.itemCount) {
+                        } else if (pagedSongs != null && index in 0 until pagedSongs.itemCount) {
                             pagedSongs.peek(index)?.let { "${it.serverId.value}_${it.id}" }
                                 ?: "song_placeholder_$index"
                         } else {
@@ -538,7 +539,7 @@ fun LibrarySongsScreen(
                     contentType = { index ->
                         if (isPluginMode) {
                             "library_song_row"
-                        } else if (index in 0 until pagedSongs.itemCount && pagedSongs.peek(index) != null) {
+                        } else if (pagedSongs != null && index in 0 until pagedSongs.itemCount && pagedSongs.peek(index) != null) {
                             "library_song_row"
                         } else {
                             "library_song_placeholder"
@@ -548,7 +549,7 @@ fun LibrarySongsScreen(
                     val song = if (isPluginMode) {
                         pluginSongs.getOrNull(index)
                     } else {
-                        pagedSongs.safeGet(index)
+                        pagedSongs?.safeGet(index)
                     }
                     if (song == null) {
                         LibrarySongPlaceholderRow(surfaceColor = colors.surfaceElevated)
@@ -653,7 +654,7 @@ fun LibrarySongsScreen(
                         AmHairlineDivider(startIndent = 54.dp)
                     }
                 }
-                if ((!isPluginMode && pagedSongs.loadState.append is LoadState.Loading) ||
+                if ((!isPluginMode && pagedSongs?.loadState?.append is LoadState.Loading) ||
                     (isPluginMode && isRefreshing && loadedCount > 0)
                 ) {
                     item(key = "library_songs_append_loading") {

@@ -257,7 +257,7 @@ private val LibraryEditDragHandleWidth = 40.dp
 fun LibraryRootScreen(
     activeServer: ServerConfig?,
     overview: LibraryOverviewState = LibraryOverviewState(),
-    pagedAlbums: LazyPagingItems<Album>,
+    pagedAlbums: LazyPagingItems<Album>?,
     hiddenCategories: ImmutableSet<LibraryCategoryKey>,
     counts: LibraryCountsState? = null,
     realAlbumCount: Int = 0,
@@ -1028,7 +1028,7 @@ fun LibraryRootScreen(
                             style = AmTheme.typography.title2,
                             color = colors.labelPrimary,
                         )
-                        if (pagedAlbums.itemCount > 0) {
+                        if ((pagedAlbums?.itemCount ?: 0) > 0) {
                             val seeAllInteraction = remember { MutableInteractionSource() }
                             Text(
                                 text = "查看全部",
@@ -1053,14 +1053,14 @@ fun LibraryRootScreen(
                     }
                 }
 
-                val albumCount = pagedAlbums.itemCount
+                val albumCount = pagedAlbums?.itemCount ?: 0
                 val rowCount = (albumCount + 1) / 2
                 items(
                     count = rowCount,
                     key = { rowIndex -> "lib_al_row_$rowIndex" },
                 ) { rowIndex ->
-                    val left = pagedAlbums.safeGet(rowIndex * 2)
-                    val right = pagedAlbums.safeGet(rowIndex * 2 + 1)
+                    val left = pagedAlbums?.safeGet(rowIndex * 2)
+                    val right = pagedAlbums?.safeGet(rowIndex * 2 + 1)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -1199,7 +1199,10 @@ internal fun resolveLibraryCategoryCountLabel(
         val scoped = pluginLibrary?.takeIf { it.serverId == activeServer.id }
         return when (category) {
             LibraryCategoryKey.DOWNLOADS -> downloadedCount.takeIf { it > 0 }?.toString().orEmpty()
-            LibraryCategoryKey.PLAYLISTS -> scoped?.totalPlaylistCount?.takeIf { it > 0 }?.toString().orEmpty()
+            LibraryCategoryKey.PLAYLISTS -> {
+                val total = (scoped?.totalPlaylistCount ?: 0) + (counts?.playlistCount ?: 0)
+                total.takeIf { it > 0 }?.toString().orEmpty()
+            }
             LibraryCategoryKey.ARTISTS -> scoped?.followedArtists?.size?.takeIf { it > 0 }?.toString().orEmpty()
             LibraryCategoryKey.ALBUMS -> scoped?.savedAlbums?.size?.takeIf { it > 0 }?.toString().orEmpty()
             LibraryCategoryKey.SONGS -> scoped?.effectiveLikedSongCount?.takeIf { it > 0 }?.toString().orEmpty()
@@ -1303,7 +1306,7 @@ internal fun resolveLibraryDisplayedCategories(
         if (key in pluginExplicitlyHidden) return@filterNot true
         val caps = pluginCapabilities ?: return@filterNot false
         when (key) {
-            LibraryCategoryKey.PLAYLISTS -> !caps.supportsUserPlaylists
+            LibraryCategoryKey.PLAYLISTS -> false
             LibraryCategoryKey.SONGS -> !caps.supportsUserLikedSongs
             LibraryCategoryKey.ALBUMS -> !caps.supportsUserSavedAlbums
             LibraryCategoryKey.ARTISTS -> !caps.supportsUserFollowedArtists

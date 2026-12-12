@@ -63,6 +63,7 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
+import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
@@ -155,7 +156,7 @@ import ui.feice.mochi.basic.MochiEmptyState
 @Composable
 internal fun LibraryAlbumsScreen(
     activeServer: ServerConfig?,
-    pagedAlbums: LazyPagingItems<Album>,
+    pagedAlbums: LazyPagingItems<Album>?,
     selectedAlbumSortOrder: LibraryAlbumSortOrder,
     onSelectAlbumSortOrder: (LibraryAlbumSortOrder) -> Unit,
     albumViewMode: LibraryAlbumViewMode,
@@ -235,14 +236,18 @@ internal fun LibraryAlbumsScreen(
         }
     }
 
-    val albumSnapshot = pagedAlbums.itemSnapshotList
-    val albumCount = pagedAlbums.itemCount
+    val albumSnapshot = pagedAlbums?.itemSnapshotList
+    val albumCount = pagedAlbums?.itemCount ?: 0
     val albumLetterIndexMap = remember(albumSnapshot, selectedAlbumSortOrder) {
-        buildLibraryAlbumLetterIndexMap(
-            useLocalReleaseYearFallback = false,
-            fallbackReleaseYearAlbums = emptyList(),
-            albumSnapshot = albumSnapshot,
-        )
+        if (albumSnapshot == null) {
+            persistentMapOf()
+        } else {
+            buildLibraryAlbumLetterIndexMap(
+                useLocalReleaseYearFallback = false,
+                fallbackReleaseYearAlbums = emptyList(),
+                albumSnapshot = albumSnapshot,
+            )
+        }
     }
     val showAzBar = !isPluginSource && selectedAlbumSortOrder == LibraryAlbumSortOrder.ALPHABETICAL_BY_NAME
     val menuCheckmarkIcon = WeiloMochiIcons.checkmark()
@@ -463,7 +468,7 @@ internal fun LibraryAlbumsScreen(
                         }
                     }
                 }
-            } else {
+            } else if (pagedAlbums != null) {
                 libraryAllAlbumsGridItems(
                     colors = colors,
                     effectiveAlbumSortOrder = selectedAlbumSortOrder,
@@ -929,10 +934,10 @@ internal fun LibraryPlaylistsScreen(
         }
     }
 
-    val canCreatePlaylist = createPlaylistServerId != null && (
-        !isPluginSource ||
-            (scopedPluginLibrary?.isLoggedIn == true && scopedPluginLibrary.capabilities.supportsPlaylistCreate)
-        )
+    val canCreatePlaylist = createPlaylistServerId != null
+    val deviceOnlyPlaylists = remember(isPluginSource, playlists) {
+        if (isPluginSource) playlists.filter { it.isDevicePlaylist } else emptyList()
+    }
 
     LibrarySubPageScaffold(
         pageTitle = "播放列表",
@@ -979,6 +984,7 @@ internal fun LibraryPlaylistsScreen(
                 )
             }
             if (isPluginSource) {
+                val hasAccountPlaylists = scopedPluginLibrary?.hasAnyAccountPlaylists == true
                 when {
                     scopedPluginLibrary?.showSignInPrompt == true && onOpenPluginAuth != null -> {
                         item(key = "plugin_playlists_signin") {
@@ -989,7 +995,7 @@ internal fun LibraryPlaylistsScreen(
                         }
                     }
 
-                    scopedPluginLibrary?.isLoadingPlaylists == true && !scopedPluginLibrary.hasAnyAccountPlaylists -> {
+                    scopedPluginLibrary?.isLoadingPlaylists == true && !hasAccountPlaylists && deviceOnlyPlaylists.isEmpty() -> {
                         item(key = "plugin_playlists_loading") {
                             Box(
                                 modifier = Modifier
@@ -1005,7 +1011,7 @@ internal fun LibraryPlaylistsScreen(
                         }
                     }
 
-                    scopedPluginLibrary?.hasAnyAccountPlaylists != true -> {
+                    !hasAccountPlaylists && deviceOnlyPlaylists.isEmpty() -> {
                         item(key = "plugin_playlists_empty") {
                             MochiEmptyState(
                                 title = stringResource(R.string.plugin_library_empty_title),
@@ -1022,7 +1028,7 @@ internal fun LibraryPlaylistsScreen(
                         }
                     }
 
-                    else -> {
+                    hasAccountPlaylists && scopedPluginLibrary != null -> {
                         val likedPlaylist = scopedPluginLibrary.likedPlaylist
                         if (likedPlaylist != null) {
                             item(key = "plugin_playlist_liked_${likedPlaylist.id}") {
@@ -1226,6 +1232,81 @@ internal fun LibraryPlaylistsScreen(
                                     )
                                 }
                             }
+                        }
+                    }
+                }
+                if (deviceOnlyPlaylists.isNotEmpty()) {
+                    item(key = "plugin_playlists_device_header") {
+                        Text(
+                            text = "仅本设备",
+                            style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.labelSecondary,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 18.dp, bottom = 6.dp)
+                                .testTag("plugin_playlists_device_header"),
+                        )
+                    }
+                    itemsIndexed(
+                        items = deviceOnlyPlaylists,
+                        key = { _, p -> "plugin_device_${p.id}" },
+                    ) { index, playlist ->
+                        val sourceKey = "library_playlist_${playlist.id}"
+                        val subtitle = "${playlist.storageLabel} · ${playlist.songCount} 首曲目"
+                        val canCustomizeCover = customArtworkController != null &&
+                            PlaylistCustomCoverPolicy.canCustomizeCover(playlist, writablePlaylistIds, activeServer)
+                        val hasCustomCover = customArtworkState.hasPlaylistCover(playlist.serverId, playlist.id)
+                        LibraryPlaylistRow(
+                            playlist = playlist,
+                            sourceKey = sourceKey,
+                            subtitleText = subtitle,
+                            isNavTransitioning = isNavTransitioning,
+                            onTap = { onOpenPlaylist(playlist) },
+                            onOpenMenu = { anchorY, anchorBounds, artworkBounds ->
+                                contextMenu?.showPlaylistMenu(
+                                    playlist = playlist,
+                                    anchorYFraction = anchorY,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    anchorId = sourceKey,
+                                    isDarkSurface = colors.isDark,
+                                    backdrop = appMenuBackdrop,
+                                    accentColor = colors.brandPrimary,
+                                    previewCard = AmContextMenuAlbumPreview(
+                                        title = playlist.name,
+                                        subtitle = subtitle,
+                                        coverRequest = SubsonicCoverRequest.from(playlist, CoverArtTier.THUMBNAIL_240),
+                                        customCoverFilePath = customArtworkState.playlistCoverPath(playlist.serverId, playlist.id),
+                                        sourceArtworkBoundsInRoot = artworkBounds,
+                                        sourceCornerRadiusDp = AmArtworkRadii.ListThumbDp,
+                                        onPreviewClick = { _ ->
+                                            onOpenPlaylist(playlist)
+                                            false
+                                        },
+                                    ),
+                                    onPlayNow = { onPlayPlaylistQuick(it, false) },
+                                    onShuffle = { onPlayPlaylistQuick(it, true) },
+                                    onPlayNext = onPlayPlaylistNext,
+                                    onPlayLater = onPlayPlaylistLater,
+                                    onOpenDetail = onOpenPlaylist,
+                                    canCustomizeCover = canCustomizeCover,
+                                    hasCustomCover = hasCustomCover,
+                                    customCoverLabel = customPlaylistCoverLabel,
+                                    resetCoverLabel = resetPlaylistCoverLabel,
+                                    customCoverIcon = playlistCustomCoverIcon,
+                                    resetCoverIcon = playlistResetCoverIcon,
+                                    onCustomizeCover = { target ->
+                                        pendingCoverServerId = target.serverId.value
+                                        pendingCoverPlaylistId = target.id
+                                        launchPlaylistCoverPicker()
+                                    },
+                                    onResetCover = { target ->
+                                        customArtworkController?.resetPlaylistCover(target.serverId, target.id)
+                                    },
+                                )
+                            },
+                        )
+                        if (index < deviceOnlyPlaylists.lastIndex) {
+                            AmHairlineDivider(startIndent = 60.dp)
                         }
                     }
                 }

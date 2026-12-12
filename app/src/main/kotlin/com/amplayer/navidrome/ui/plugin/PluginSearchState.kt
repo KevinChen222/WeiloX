@@ -142,13 +142,19 @@ data class PluginCustomSearchTabResultState(
         } else {
             podcasts
         }
-        val incomingEmpty = when (itemType) {
-            PluginItemType.SONG, PluginItemType.PODCAST_EPISODE -> result.songs.isEmpty()
-            PluginItemType.ALBUM -> result.albums.isEmpty()
-            PluginItemType.ARTIST -> result.artists.isEmpty()
-            PluginItemType.PLAYLIST -> result.playlists.isEmpty()
-            PluginItemType.PODCAST -> result.podcasts.isEmpty()
+        val (incomingEmpty, addedCount) = when (itemType) {
+            PluginItemType.SONG, PluginItemType.PODCAST_EPISODE ->
+                result.songs.isEmpty() to (nextSongs.size - if (result.page <= 1) 0 else songs.size)
+            PluginItemType.ALBUM ->
+                result.albums.isEmpty() to (nextAlbums.size - if (result.page <= 1) 0 else albums.size)
+            PluginItemType.ARTIST ->
+                result.artists.isEmpty() to (nextArtists.size - if (result.page <= 1) 0 else artists.size)
+            PluginItemType.PLAYLIST ->
+                result.playlists.isEmpty() to (nextPlaylists.size - if (result.page <= 1) 0 else playlists.size)
+            PluginItemType.PODCAST ->
+                result.podcasts.isEmpty() to (nextPodcasts.size - if (result.page <= 1) 0 else podcasts.size)
         }
+        val noNewItems = result.page > 1 && addedCount <= 0
         return copy(
             songs = nextSongs,
             albums = nextAlbums,
@@ -156,7 +162,7 @@ data class PluginCustomSearchTabResultState(
             playlists = nextPlaylists,
             podcasts = nextPodcasts,
             page = result.page,
-            isEnd = result.isEnd || incomingEmpty,
+            isEnd = result.isEnd || incomingEmpty || noNewItems,
         )
     }
 }
@@ -267,15 +273,17 @@ data class PluginSearchUiState(
 
     fun mergePage(result: PluginSearchResult): PluginSearchUiState = when (result.type) {
         PluginSearchType.SONG -> {
+            val previousCount = if (result.page <= 1) 0 else songs.size
             val merged = if (result.page <= 1) {
                 result.songs
             } else {
                 (songs + result.songs).distinctBy { it.id }.toImmutableList()
             }
+            val noNewItems = result.page > 1 && (merged.size - previousCount) <= 0
             copy(
                 songs = merged,
                 songsPage = result.page,
-                songsEnd = result.isEnd || result.songs.isEmpty(),
+                songsEnd = result.isEnd || result.songs.isEmpty() || noNewItems,
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
@@ -284,15 +292,17 @@ data class PluginSearchUiState(
         }
 
         PluginSearchType.ALBUM -> {
+            val previousCount = if (result.page <= 1) 0 else albums.size
             val merged = if (result.page <= 1) {
                 result.albums
             } else {
                 (albums + result.albums).distinctBy { it.id }.toImmutableList()
             }
+            val noNewItems = result.page > 1 && (merged.size - previousCount) <= 0
             copy(
                 albums = merged,
                 albumsPage = result.page,
-                albumsEnd = result.isEnd || result.albums.isEmpty(),
+                albumsEnd = result.isEnd || result.albums.isEmpty() || noNewItems,
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
@@ -301,15 +311,17 @@ data class PluginSearchUiState(
         }
 
         PluginSearchType.ARTIST -> {
+            val previousCount = if (result.page <= 1) 0 else artists.size
             val merged = if (result.page <= 1) {
                 result.artists
             } else {
                 (artists + result.artists).distinctBy { it.id }.toImmutableList()
             }
+            val noNewItems = result.page > 1 && (merged.size - previousCount) <= 0
             copy(
                 artists = merged,
                 artistsPage = result.page,
-                artistsEnd = result.isEnd || result.artists.isEmpty(),
+                artistsEnd = result.isEnd || result.artists.isEmpty() || noNewItems,
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
@@ -318,15 +330,17 @@ data class PluginSearchUiState(
         }
 
         PluginSearchType.PLAYLIST -> {
+            val previousCount = if (result.page <= 1) 0 else playlists.size
             val merged = if (result.page <= 1) {
                 result.playlists
             } else {
                 (playlists + result.playlists).distinctBy { it.id }.toImmutableList()
             }
+            val noNewItems = result.page > 1 && (merged.size - previousCount) <= 0
             copy(
                 playlists = merged,
                 playlistsPage = result.page,
-                playlistsEnd = result.isEnd || result.playlists.isEmpty(),
+                playlistsEnd = result.isEnd || result.playlists.isEmpty() || noNewItems,
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
@@ -335,15 +349,17 @@ data class PluginSearchUiState(
         }
 
         PluginSearchType.PODCAST -> {
+            val previousCount = if (result.page <= 1) 0 else podcasts.size
             val merged = if (result.page <= 1) {
                 result.podcasts
             } else {
                 (podcasts + result.podcasts).distinctBy { it.id }.toImmutableList()
             }
+            val noNewItems = result.page > 1 && (merged.size - previousCount) <= 0
             copy(
                 podcasts = merged,
                 podcastsPage = result.page,
-                podcastsEnd = result.isEnd || result.podcasts.isEmpty(),
+                podcastsEnd = result.isEnd || result.podcasts.isEmpty() || noNewItems,
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,
@@ -352,15 +368,17 @@ data class PluginSearchUiState(
         }
 
         PluginSearchType.PODCAST_EPISODE -> {
+            val previousCount = if (result.page <= 1) 0 else podcastEpisodes.size
             val merged = if (result.page <= 1) {
                 result.songs
             } else {
                 (podcastEpisodes + result.songs).distinctBy { it.id }.toImmutableList()
             }
+            val noNewItems = result.page > 1 && (merged.size - previousCount) <= 0
             copy(
                 podcastEpisodes = merged,
                 podcastEpisodesPage = result.page,
-                podcastEpisodesEnd = result.isEnd || result.songs.isEmpty(),
+                podcastEpisodesEnd = result.isEnd || result.songs.isEmpty() || noNewItems,
                 isLoadingInitial = false,
                 isLoadingMore = false,
                 errorMessage = null,

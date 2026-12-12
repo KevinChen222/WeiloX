@@ -62,6 +62,8 @@ import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import kotlinx.collections.immutable.persistentListOf
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.BrowseNavigator
+import com.amplayer.navidrome.core.database.isDevicePlaylist
+import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
@@ -316,8 +318,16 @@ private fun SignedInBrowseHost(
     val librarySubScrollStates = rememberLibrarySubPageScrollStates()
     val searchListState = rememberLazyListState()
     val detailScrollStates = rememberBrowseDetailScrollStates()
-    val pagedRecentlyAddedAlbums = libraryBrowseViewModel.pagedRecentlyAddedAlbums.collectAsLazyPagingItems()
-    val pagedAlbums = libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()
+    val pagedRecentlyAddedAlbums = if (signedInServer.isPlugin) {
+        null
+    } else {
+        libraryBrowseViewModel.pagedRecentlyAddedAlbums.collectAsLazyPagingItems()
+    }
+    val pagedAlbums = if (signedInServer.isPlugin) {
+        null
+    } else {
+        libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()
+    }
 
     val activeBackStackIds = navState.backStack.mapTo(HashSet()) { it.id }
     val previousEntryIdRef = remember { mutableStateOf<Long?>(null) }
@@ -666,7 +676,7 @@ private fun SignedInBrowseHost(
 @Composable
 private fun ListenNowTabHost(
     activeServer: ServerConfig,
-    pagedAlbums: LazyPagingItems<Album>,
+    pagedAlbums: LazyPagingItems<Album>?,
     scrollStates: ListenNowScrollStates,
     serverSessionViewModel: ServerSessionViewModel,
     libraryBrowseViewModel: LibraryBrowseViewModel,
@@ -934,7 +944,7 @@ private fun ListenNowTabHost(
 @Composable
 private fun LibraryTabHost(
     activeServer: ServerConfig,
-    pagedAlbums: LazyPagingItems<Album>,
+    pagedAlbums: LazyPagingItems<Album>?,
     listState: LazyListState,
     serverSessionViewModel: ServerSessionViewModel,
     libraryBrowseViewModel: LibraryBrowseViewModel,
@@ -945,7 +955,11 @@ private fun LibraryTabHost(
     onOpenAlbumWithZoom: (Album, AlbumZoomAnchor) -> Unit,
 ) {
     val libraryCounts by libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle()
-    val realAlbumCount by libraryBrowseViewModel.realAlbumCount.collectAsStateWithLifecycle()
+    val realAlbumCount = if (activeServer.isPlugin) {
+        0
+    } else {
+        libraryBrowseViewModel.realAlbumCount.collectAsStateWithLifecycle().value
+    }
     val hiddenCategories by uiSettingsViewModel.hiddenLibraryCategories.collectAsStateWithLifecycle()
     val categoryOrder by uiSettingsViewModel.libraryCategoryOrder.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
@@ -1201,7 +1215,7 @@ private fun SearchTabHost(
 private fun LibrarySubRouteHost(
     subPage: LibrarySubPage,
     activeServer: ServerConfig,
-    pagedAlbums: LazyPagingItems<Album>,
+    pagedAlbums: LazyPagingItems<Album>?,
     scrollStates: LibrarySubPageScrollStates,
     serverSessionViewModel: ServerSessionViewModel,
     libraryBrowseViewModel: LibraryBrowseViewModel,
@@ -1226,8 +1240,16 @@ private fun LibrarySubRouteHost(
 
     when (subPage) {
         LibrarySubPage.ALL_SONGS -> {
-            val pagedSongs = libraryBrowseViewModel.pagedAllSongs.collectAsLazyPagingItems()
-            val libraryCounts by libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle()
+            val pagedSongs = if (activeServer.isPlugin) {
+                null
+            } else {
+                libraryBrowseViewModel.pagedAllSongs.collectAsLazyPagingItems()
+            }
+            val libraryCounts = if (activeServer.isPlugin) {
+                LibraryCountsState()
+            } else {
+                libraryBrowseViewModel.libraryCounts.collectAsStateWithLifecycle().value
+            }
             val selectedSongSortOrder by libraryBrowseViewModel.selectedSongSortOrder.collectAsStateWithLifecycle()
             val isRefreshingSongs by libraryBrowseViewModel.isRefreshingSongs.collectAsStateWithLifecycle()
             val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
@@ -1429,6 +1451,7 @@ private fun LibrarySubRouteHost(
 
         LibrarySubPage.ALL_PLAYLISTS -> {
             if (activeServer.isPlugin) {
+                val devicePlaylists by libraryBrowseViewModel.devicePlaylists.collectAsStateWithLifecycle()
                 LaunchedEffect(
                     activeServer.id,
                     scopedPluginLibrary?.isLoggedIn,
@@ -1441,7 +1464,7 @@ private fun LibrarySubRouteHost(
 
                 LibraryPlaylistsScreen(
                     activeServer = activeServer,
-                    playlists = persistentListOf(),
+                    playlists = devicePlaylists,
                     onBack = navigator::popRoute,
                     onOpenPlaylist = navigator::openPlaylist,
                     onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
@@ -1994,9 +2017,13 @@ private fun PlaylistDetailRouteHost(
     val pluginViewModel: PluginSourceViewModel? = if (serverId.isPluginId) viewModel() else null
     var showPluginAuthSheet by rememberSaveable(serverId.value, playlistId) { mutableStateOf(false) }
     var pluginAuthInitialTab by remember(serverId.value, playlistId) { mutableStateOf<PluginAuthTab?>(null) }
+    val isDeviceOnlyPlaylist = playlistRouteState.summary?.isDevicePlaylist == true ||
+        playlistRouteState.detail?.playlist?.isDevicePlaylist == true ||
+        (playlistId.isNotBlank() && Playlist(id = playlistId, serverId = serverId, name = "_").isDevicePlaylist)
+    val isRemotePluginPlaylist = serverId.isPluginId && !isDeviceOnlyPlaylist
     val scopedPluginLibrary = pluginLibrary?.takeIf { it.serverId == serverId }
-    LaunchedEffect(serverId, playlistId, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.authRevision) {
-        if (serverId.isPluginId && scopedPluginLibrary?.isLoggedIn == true) {
+    LaunchedEffect(serverId, playlistId, isRemotePluginPlaylist, scopedPluginLibrary?.isLoggedIn, scopedPluginLibrary?.authRevision) {
+        if (isRemotePluginPlaylist && scopedPluginLibrary?.isLoggedIn == true) {
             libraryBrowseViewModel.checkPluginPlaylistSaved(serverId, playlistId)
         }
     }
@@ -2005,33 +2032,34 @@ private fun PlaylistDetailRouteHost(
         val likedIds = scopedPluginLibrary?.likedSongIds ?: return@remember detail
         detail.copy(songs = detail.songs.withPluginLikedOverlay(likedIds))
     }
-    val isOwnedPluginPlaylist = scopedPluginLibrary?.isPlaylistOwned(playlistId) == true
-    val isLikedPluginPlaylist = scopedPluginLibrary?.likedPlaylist?.id == playlistId
-    val isWritablePluginPlaylist = !isLikedPluginPlaylist && (
+    val isOwnedPluginPlaylist = isRemotePluginPlaylist && scopedPluginLibrary?.isPlaylistOwned(playlistId) == true
+    val isLikedPluginPlaylist = isRemotePluginPlaylist && scopedPluginLibrary?.likedPlaylist?.id == playlistId
+    val isWritablePluginPlaylist = isRemotePluginPlaylist && !isLikedPluginPlaylist && (
         isOwnedPluginPlaylist ||
             playlistRouteState.summary?.isReadOnly == false ||
             playlistRouteState.detail?.playlist?.isReadOnly == false
         )
-    val canEditPluginTracks = serverId.isPluginId &&
+    val canEditPluginTracks = isRemotePluginPlaylist &&
         scopedPluginLibrary?.isLoggedIn == true &&
         scopedPluginLibrary.capabilities.supportsPlaylistEditTracks &&
         isWritablePluginPlaylist
-    val showPluginSubscribeAction = serverId.isPluginId &&
+    val showPluginSubscribeAction = isRemotePluginPlaylist &&
         scopedPluginLibrary?.isLoggedIn == true &&
         scopedPluginLibrary.capabilities.supportsCollectionSaveMutation &&
         !isOwnedPluginPlaylist
-    val isPluginPlaylistSubscribed = scopedPluginLibrary?.isPlaylistSubscribed(playlistId) == true
-    val canDeletePluginPlaylist = serverId.isPluginId &&
+    val isPluginPlaylistSubscribed = isRemotePluginPlaylist &&
+        scopedPluginLibrary?.isPlaylistSubscribed(playlistId) == true
+    val canDeletePluginPlaylist = isRemotePluginPlaylist &&
         scopedPluginLibrary?.isLoggedIn == true &&
         scopedPluginLibrary.capabilities.supportsPlaylistDelete &&
         isOwnedPluginPlaylist &&
         !isLikedPluginPlaylist
-    val canRenamePluginPlaylist = serverId.isPluginId &&
+    val canRenamePluginPlaylist = isRemotePluginPlaylist &&
         scopedPluginLibrary?.isLoggedIn == true &&
         scopedPluginLibrary.capabilities.supportsPlaylistRename &&
         isOwnedPluginPlaylist &&
         !isLikedPluginPlaylist
-    val canReorderPluginPlaylistTracks = serverId.isPluginId &&
+    val canReorderPluginPlaylistTracks = isRemotePluginPlaylist &&
         scopedPluginLibrary?.isLoggedIn == true &&
         scopedPluginLibrary.capabilities.supportsPlaylistReorder &&
         isWritablePluginPlaylist
@@ -2090,10 +2118,10 @@ private fun PlaylistDetailRouteHost(
         onScrollMinimizedChanged = navState::updateDockMinimized,
         handleSystemBack = false,
         listState = listState,
-        hasMoreSongs = serverId.isPluginId && playlistPagination.hasMoreSongs,
-        isLoadingMoreSongs = serverId.isPluginId && playlistPagination.isLoadingMoreSongs,
-        loadMoreSongsError = if (serverId.isPluginId) playlistPagination.songsLoadMoreError else null,
-        onLoadMoreSongs = if (serverId.isPluginId) {
+        hasMoreSongs = isRemotePluginPlaylist && playlistPagination.hasMoreSongs,
+        isLoadingMoreSongs = isRemotePluginPlaylist && playlistPagination.isLoadingMoreSongs,
+        loadMoreSongsError = if (isRemotePluginPlaylist) playlistPagination.songsLoadMoreError else null,
+        onLoadMoreSongs = if (isRemotePluginPlaylist) {
             { libraryBrowseViewModel.loadMorePluginPlaylistSongs(serverId, playlistId) }
         } else {
             null
