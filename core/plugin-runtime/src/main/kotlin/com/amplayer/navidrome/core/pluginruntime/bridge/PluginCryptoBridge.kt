@@ -14,7 +14,6 @@ import java.util.Locale
 import java.util.zip.Deflater
 import java.util.zip.DeflaterOutputStream
 import java.util.zip.GZIPInputStream
-import java.util.zip.GZIPOutputStream
 import java.util.zip.Inflater
 import java.util.zip.InflaterInputStream
 import javax.crypto.Cipher
@@ -211,18 +210,6 @@ class PluginCryptoBridge(
             .recoverCatching { gunzipBounded(input) }
             .getOrThrow()
         return base64Encoder.encodeToString(bytes)
-    }
-
-    fun gzipBase64(dataBase64: String): String {
-        val input = decodeBase64(dataBase64)
-        val baos = ByteArrayOutputStream()
-        GZIPOutputStream(baos).use { it.write(input) }
-        return base64Encoder.encodeToString(baos.toByteArray())
-    }
-
-    fun gunzipBase64(dataBase64: String): String {
-        val input = decodeBase64(dataBase64)
-        return base64Encoder.encodeToString(gunzipBounded(input))
     }
 
     private fun inflateBounded(input: ByteArray, nowrap: Boolean): ByteArray {

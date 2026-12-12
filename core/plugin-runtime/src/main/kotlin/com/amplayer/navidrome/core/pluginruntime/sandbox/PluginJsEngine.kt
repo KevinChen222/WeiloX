@@ -68,6 +68,12 @@ data class PluginJsEvalRequest(
     /** Optional JSON-encoded locale catalog (`{"zh-CN":{...},"en":{...}}`) merged from `locales/<lang>.json`. */
     val packageLocalesJson: String? = null,
     val limits: PluginWatchdogLimits = PluginWatchdogLimits(),
+    /** Per-evaluation identifier used for targeted cancellation across Binder (`cancelEval`). */
+    val evalId: String = "",
+    /** Content-addressed SHA-256 digest of the plugin script or multi-file package bundle. */
+    val codeSha256: String? = null,
+    /** When true, `scriptCode` and `packageModules` are omitted over IPC and hydrated from sandbox cache. */
+    val omitCodePayload: Boolean = false,
 )
 
 @Serializable
@@ -78,12 +84,23 @@ data class PluginJsEvalResult(
     val errorCode: String? = null,
     /** Optional JSON patch (`{"set":{...},"remove":[...]}`) emitted by `env.storage` mutations. */
     val storagePatchJson: String? = null,
-)
+    /** Bounded diagnostic `console.*` lines captured during evaluation (max 64 entries). */
+    val consoleLogs: List<String> = emptyList(),
+) {
+    companion object {
+        const val ERROR_BUNDLE_CACHE_MISS: String = "BUNDLE_CACHE_MISS"
+        const val ERROR_SANDBOX_PEER_RESET: String = "SANDBOX_PEER_RESET"
+        const val ERROR_EVAL_CANCELLED: String = "EVAL_CANCELLED"
+        const val ERROR_WATCHDOG_SINGLE_CALL: String = "WATCHDOG_SINGLE_CALL_TIMEOUT"
+        const val ERROR_WATCHDOG_TOTAL: String = "WATCHDOG_TOTAL_TIMEOUT"
+    }
+}
 
 open class PluginScriptException(
     message: String,
     val errorCode: String? = null,
     cause: Throwable? = null,
+    val consoleLogs: List<String> = emptyList(),
 ) : RuntimeException(message, cause)
 
 class PluginWatchdogTimeoutException(
@@ -92,7 +109,11 @@ class PluginWatchdogTimeoutException(
     cause: Throwable? = null,
 ) : PluginScriptException(
     message = message,
-    errorCode = if (isSingleCallLimit) "WATCHDOG_SINGLE_CALL_TIMEOUT" else "WATCHDOG_TOTAL_TIMEOUT",
+    errorCode = if (isSingleCallLimit) {
+        PluginJsEvalResult.ERROR_WATCHDOG_SINGLE_CALL
+    } else {
+        PluginJsEvalResult.ERROR_WATCHDOG_TOTAL
+    },
     cause = cause,
 )
 

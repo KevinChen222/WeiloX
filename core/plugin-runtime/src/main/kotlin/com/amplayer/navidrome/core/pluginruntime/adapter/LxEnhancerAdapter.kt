@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginBundleDigest
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
@@ -83,11 +84,12 @@ class LxEnhancerAdapter(
                 lxSourceKey = sourceKey,
                 lxAction = "musicUrl",
                 lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
-                lxScriptInfoJson = encodeScriptInfo(header, effectiveScriptCode),
+                lxScriptInfoJson = encodeScriptInfo(header),
                 entryModulePath = codeBundle?.entryModulePath,
                 packageModules = codeBundle?.packageModules.orEmpty(),
                 packageLocalesJson = codeBundle?.packageLocalesJson,
                 limits = limits,
+                codeSha256 = resolveBundleSha256(effectiveScriptCode, codeBundle),
             ),
         )
         runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
@@ -183,11 +185,12 @@ class LxEnhancerAdapter(
                 lxSourceKey = sourceKey,
                 lxAction = "lyric",
                 lxInfoJson = json.encodeToString(JsonObject.serializer(), infoJson),
-                lxScriptInfoJson = encodeScriptInfo(header, effectiveScriptCode),
+                lxScriptInfoJson = encodeScriptInfo(header),
                 entryModulePath = codeBundle?.entryModulePath,
                 packageModules = codeBundle?.packageModules.orEmpty(),
                 packageLocalesJson = codeBundle?.packageLocalesJson,
                 limits = limits,
+                codeSha256 = resolveBundleSha256(effectiveScriptCode, codeBundle),
             ),
         )
         runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
@@ -285,7 +288,14 @@ class LxEnhancerAdapter(
         return runCatching { json.parseToJsonElement(payloadJson).jsonObject }.getOrNull()
     }
 
-    private fun encodeScriptInfo(header: LxScriptHeader, rawScript: String): String =
+    private fun resolveBundleSha256(effectiveScriptCode: String, codeBundle: PluginCodeBundle?): String =
+        codeBundle?.effectiveCodeSha256 ?: PluginBundleDigest.compute(
+            scriptCode = effectiveScriptCode,
+            entryModulePath = null,
+            packageModules = emptyMap(),
+        )
+
+    private fun encodeScriptInfo(header: LxScriptHeader): String =
         json.encodeToString(
             buildJsonObject {
                 put("name", JsonPrimitive(header.name.orEmpty()))
@@ -293,7 +303,6 @@ class LxEnhancerAdapter(
                 put("version", JsonPrimitive(header.version.orEmpty()))
                 put("author", JsonPrimitive(header.author.orEmpty()))
                 put("homepage", JsonPrimitive(header.homepage.orEmpty()))
-                put("rawScript", JsonPrimitive(rawScript))
             },
         )
 

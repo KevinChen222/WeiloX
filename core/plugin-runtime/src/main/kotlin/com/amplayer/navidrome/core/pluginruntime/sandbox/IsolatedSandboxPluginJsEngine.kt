@@ -7,140 +7,68 @@ import android.content.ServiceConnection
 import android.os.DeadObjectException
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
+import android.os.RemoteException
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
+import com.amplayer.navidrome.core.pluginruntime.pkg.PluginBundleDigest
 import java.io.IOException
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
-/**
- * Production Android [PluginJsEngine] communicating with [QuickJsSandboxService]
- * (`android:isolatedProcess="true"`, `:source_sandbox`) over AIDL + length-prefixed
- * `ParcelFileDescriptor` pipes.
- *
- * Automatically reconnects if `:source_sandbox` was killed by a watchdog timeout or low-memory
- * pressure, and enforces host-side cancellation + timeout supervision.
- */
-class IsolatedSandboxPluginJsEngine internal constructor(
-    private val httpProxy: PluginHttpProxy,
-    private val bindServiceAction: (ServiceConnection) -> Boolean,
-    private val unbindServiceAction: (ServiceConnection) -> Unit,
-    private val bindTimeoutMs: Long = BIND_TIMEOUT_MS,
-) : PluginJsEngine {
+internal interface SandboxRpcTransport {
+    fun isAlive(sandbox: IQuickJsSandbox): Boolean
 
-    constructor(
-        context: Context,
-        httpProxy: PluginHttpProxy,
-    ) : this(
-        httpProxy = httpProxy,
-        bindServiceAction = { connection ->
-            val intent = Intent(context, QuickJsSandboxService::class.java)
-            context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
-        },
-        unbindServiceAction = { connection ->
-            try {
-                context.unbindService(connection)
-            } catch (_: Throwable) {
-                // Service may already be unbound after process death.
-            }
-        },
-        bindTimeoutMs = BIND_TIMEOUT_MS,
-    )
-
-    private val json = Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-    }
-
-    private val bindMutex = Mutex()
-    private val activeJobsByPlugin = ConcurrentHashMap<String, MutableSet<Job>>()
-
-    @Volatile
-    private var boundService: IQuickJsSandbox? = null
-
-    @Volatile
-    private var serviceConnection: ServiceConnection? = null
-
-    @Volatile
-    private var closed: Boolean = false
-
-    override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = coroutineScope {
-        check(!closed) { "IsolatedSandboxPluginJsEngine has been closed" }
-        val pluginJobs = activeJobsByPlugin.computeIfAbsent(request.pluginId) {
-            java.util.Collections.synchronizedSet(HashSet())
-        }
-        val currentJob = coroutineContext[Job]
-        if (currentJob != null) pluginJobs.add(currentJob)
-
-        val activeHttpCount = AtomicInteger(0)
-        val totalLimitMs = request.limits.totalTimeoutMs + HOST_WATCHDOG_GRACE_MS
-
-        try {
-            // Bind outside the JS watchdog timeout so startup/bind failures never get mislabeled
-            // as JS watchdog timeouts.
-            val sandbox = ensureBoundSandbox()
-            withTimeout(totalLimitMs) {
-                executeOverAidl(sandbox, request, activeHttpCount)
-            }
-        } catch (t: TimeoutCancellationException) {
-            httpProxy.cancelPlugin(request.pluginId)
-            unbindSandbox()
-            throw PluginWatchdogTimeoutException(
-                message = "Isolated sandbox host watchdog exceeded (${request.limits.totalTimeoutMs}ms)",
-                isSingleCallLimit = activeHttpCount.get() == 0,
-                cause = t,
-            )
-        } catch (t: CancellationException) {
-            httpProxy.cancelPlugin(request.pluginId)
-            throw t
-        } finally {
-            if (currentJob != null) pluginJobs.remove(currentJob)
-        }
-    }
-
-    override fun cancelPluginTasks(pluginId: String) {
-        httpProxy.cancelPlugin(pluginId)
-        activeJobsByPlugin.remove(pluginId)?.let { jobs ->
-            synchronized(jobs) {
-                jobs.forEach { it.cancel() }
-                jobs.clear()
-            }
-        }
-    }
-
-    override fun cancelAll() {
-        httpProxy.cancelAll()
-        for (key in activeJobsByPlugin.keys.toList()) {
-            cancelPluginTasks(key)
-        }
-    }
-
-    override fun close() {
-        closed = true
-        cancelAll()
-        unbindSandbox()
-    }
-
-    private suspend fun executeOverAidl(
+    suspend fun execute(
         sandbox: IQuickJsSandbox,
         request: PluginJsEvalRequest,
+        httpProxy: PluginHttpProxy,
         activeHttpCount: AtomicInteger,
+        json: Json,
+    ): PluginJsEvalResult
+
+    fun cancelEval(sandbox: IQuickJsSandbox, evalId: String)
+}
+
+internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
+    override fun isAlive(sandbox: IQuickJsSandbox): Boolean =
+        runCatching { sandbox.asBinder()?.isBinderAlive == true }.getOrDefault(false)
+
+    override fun cancelEval(sandbox: IQuickJsSandbox, evalId: String) {
+        if (evalId.isNotBlank()) {
+            runCatching { sandbox.cancelEval(evalId) }
+        }
+    }
+
+    override suspend fun execute(
+        sandbox: IQuickJsSandbox,
+        request: PluginJsEvalRequest,
+        httpProxy: PluginHttpProxy,
+        activeHttpCount: AtomicInteger,
+        json: Json,
     ): PluginJsEvalResult = withContext(Dispatchers.IO) {
         val reqBytes = json.encodeToString(PluginJsEvalRequest.serializer(), request)
             .toByteArray(Charsets.UTF_8)
@@ -182,7 +110,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
         }
 
-        // Read response concurrently so payloads > 64 KiB can never fill the Linux pipe buffer.
+        // Read response concurrently so payloads > 64 KiB never fill the Linux pipe buffer.
         val readerDeferred = async(Dispatchers.IO) {
             try {
                 PipePayloadCodec.readFramedBytes(respReadFd)
@@ -199,29 +127,10 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                 PluginJsEvalResult.serializer(),
                 responseBytes.toString(Charsets.UTF_8),
             )
-        } catch (dead: DeadObjectException) {
-            readerDeferred.cancel()
-            runCatching { respWriteFd.close() }
-            runCatching { respReadFd.close() }
-            unbindSandbox()
-            throw PluginWatchdogTimeoutException(
-                message = "Isolated sandbox process terminated during execution (watchdog or memory limit)",
-                isSingleCallLimit = activeHttpCount.get() == 0,
-                cause = dead,
-            )
         } catch (t: Throwable) {
             readerDeferred.cancel()
             runCatching { respWriteFd.close() }
             runCatching { respReadFd.close() }
-            if (t is CancellationException) throw t
-            if (t is android.os.RemoteException) {
-                unbindSandbox()
-                throw PluginWatchdogTimeoutException(
-                    message = "Isolated sandbox IPC failed: ${t.message}",
-                    isSingleCallLimit = activeHttpCount.get() == 0,
-                    cause = t,
-                )
-            }
             throw t
         } finally {
             runCatching { reqReadFd.close() }
@@ -229,20 +138,359 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             runCatching { respReadFd.close() }
         }
     }
+}
 
-    private suspend fun ensureBoundSandbox(): IQuickJsSandbox = bindMutex.withLock {
-        val current = boundService
-        if (current != null && current.asBinder().isBinderAlive) {
-            return@withLock current
+/**
+ * Production Android [PluginJsEngine] communicating with [QuickJsSandboxService]
+ * (`android:isolatedProcess="true"`, `:source_sandbox`) over AIDL + length-prefixed
+ * `ParcelFileDescriptor` pipes.
+ *
+ * Manages:
+ * - Reference-counted binding lifecycle under [bindMutex] with automatic idle unbind after
+ *   [idleUnbindTimeoutMs] (default `45s`) so Android reclaims `:source_sandbox` (`0 MB` idle RAM)
+ *   and transparently re-binds on the next evaluation.
+ * - Content-addressed `(pluginId, codeSha256)` code deduplication across IPC with automatic
+ *   single-retry fallback on [PluginJsEvalResult.ERROR_BUNDLE_CACHE_MISS].
+ * - Targeted per-evaluation cancellation (`cancelEval`) and automatic single-retry recovery for
+ *   innocent concurrent calls interrupted by a peer's watchdog reset (`SANDBOX_PEER_RESET`).
+ */
+class IsolatedSandboxPluginJsEngine internal constructor(
+    private val httpProxy: PluginHttpProxy,
+    private val bindServiceAction: (ServiceConnection) -> Boolean,
+    private val unbindServiceAction: (ServiceConnection) -> Unit,
+    private val bindTimeoutMs: Long = BIND_TIMEOUT_MS,
+    private val idleUnbindTimeoutMs: Long = DEFAULT_IDLE_UNBIND_TIMEOUT_MS,
+    private val rpcTransport: SandboxRpcTransport = AidlPipeSandboxRpcTransport,
+) : PluginJsEngine {
+
+    constructor(
+        context: Context,
+        httpProxy: PluginHttpProxy,
+    ) : this(
+        httpProxy = httpProxy,
+        bindServiceAction = { connection ->
+            val intent = Intent(context, QuickJsSandboxService::class.java)
+            context.bindService(intent, connection, Context.BIND_AUTO_CREATE)
+        },
+        unbindServiceAction = { connection ->
+            try {
+                context.unbindService(connection)
+            } catch (_: Throwable) {
+                // Service may already be unbound after process death.
+            }
+        },
+        bindTimeoutMs = BIND_TIMEOUT_MS,
+        idleUnbindTimeoutMs = DEFAULT_IDLE_UNBIND_TIMEOUT_MS,
+        rpcTransport = AidlPipeSandboxRpcTransport,
+    )
+
+    private class SandboxSession(
+        val sandbox: IQuickJsSandbox,
+        val connection: ServiceConnection,
+        val generation: Long,
+    ) {
+        val knownCachedBundles: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val timedOutEvalIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
+        val peerResetTriggered = AtomicBoolean(false)
+    }
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val bindMutex = Mutex()
+    private val stateLock = Any()
+    private val generationSeq = AtomicLong(0L)
+    private val activeJobsByPlugin = ConcurrentHashMap<String, MutableSet<Job>>()
+
+    @Volatile
+    private var currentSession: SandboxSession? = null
+
+    private var activeEvalCount: Int = 0
+    private var idleUnbindJob: Job? = null
+
+    @Volatile
+    private var closed: Boolean = false
+
+    internal fun isBoundForTesting(): Boolean = synchronized(stateLock) { currentSession != null }
+
+    internal fun activeEvalCountForTesting(): Int = synchronized(stateLock) { activeEvalCount }
+
+    override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = coroutineScope {
+        check(!closed) { "IsolatedSandboxPluginJsEngine has been closed" }
+        val pluginJobs = activeJobsByPlugin.computeIfAbsent(request.pluginId) {
+            java.util.Collections.synchronizedSet(HashSet())
+        }
+        val currentJob = coroutineContext[Job]
+        if (currentJob != null) pluginJobs.add(currentJob)
+
+        val codeSha = request.codeSha256?.trim()?.takeIf { it.isNotEmpty() }
+            ?: PluginBundleDigest.compute(
+                scriptCode = request.scriptCode,
+                entryModulePath = request.entryModulePath,
+                packageModules = request.packageModules,
+            )
+        val bundleCacheKey = "${request.pluginId}:$codeSha"
+        val hasInlinePackageLocales = request.packageModules.keys.any { path ->
+            path.startsWith("locales/", ignoreCase = true) && path.endsWith(".json", ignoreCase = true)
+        }
+        val totalLimitMs = request.limits.totalTimeoutMs + HOST_WATCHDOG_GRACE_MS
+
+        var peerResetRetried = false
+        try {
+            while (true) {
+                val session = acquireEvalSession()
+                var retryAfterPeerReset = false
+                try {
+                    var forceFullPayload = false
+                    while (true) {
+                        val evalId = UUID.randomUUID().toString()
+                        val activeHttpCount = AtomicInteger(0)
+                        val canOmitCode = !forceFullPayload &&
+                            (bundleCacheKey in session.knownCachedBundles) &&
+                            (request.scriptCode.isNotEmpty() || request.packageModules.isNotEmpty())
+                        val wireRequest = if (canOmitCode) {
+                            request.copy(
+                                evalId = evalId,
+                                codeSha256 = codeSha,
+                                omitCodePayload = true,
+                                scriptCode = "",
+                                packageModules = emptyMap(),
+                                packageLocalesJson = null,
+                            )
+                        } else {
+                            request.copy(
+                                evalId = evalId,
+                                codeSha256 = codeSha,
+                                omitCodePayload = false,
+                                packageLocalesJson = if (hasInlinePackageLocales) null else request.packageLocalesJson,
+                            )
+                        }
+
+                        val result: PluginJsEvalResult = try {
+                            withTimeout(totalLimitMs) {
+                                rpcTransport.execute(
+                                    sandbox = session.sandbox,
+                                    request = wireRequest,
+                                    httpProxy = httpProxy,
+                                    activeHttpCount = activeHttpCount,
+                                    json = json,
+                                )
+                            }
+                        } catch (timeout: TimeoutCancellationException) {
+                            session.timedOutEvalIds.add(evalId)
+                            session.peerResetTriggered.set(true)
+                            rpcTransport.cancelEval(session.sandbox, evalId)
+                            httpProxy.cancelPlugin(request.pluginId)
+                            invalidateSession(session)
+                            throw PluginWatchdogTimeoutException(
+                                message = "Isolated sandbox host watchdog exceeded (${request.limits.totalTimeoutMs}ms)",
+                                isSingleCallLimit = activeHttpCount.get() == 0,
+                                cause = timeout,
+                            )
+                        } catch (cancel: CancellationException) {
+                            rpcTransport.cancelEval(session.sandbox, evalId)
+                            httpProxy.cancelPlugin(request.pluginId)
+                            throw cancel
+                        } catch (dead: DeadObjectException) {
+                            val causedByPeer = session.peerResetTriggered.get() ||
+                                session.timedOutEvalIds.any { it != evalId }
+                            invalidateSession(session)
+                            if (causedByPeer && !peerResetRetried) {
+                                retryAfterPeerReset = true
+                                break
+                            }
+                            throw PluginWatchdogTimeoutException(
+                                message = "Isolated sandbox process terminated during execution (watchdog or memory limit)",
+                                isSingleCallLimit = activeHttpCount.get() == 0,
+                                cause = dead,
+                            )
+                        } catch (remote: RemoteException) {
+                            val causedByPeer = session.peerResetTriggered.get() ||
+                                session.timedOutEvalIds.any { it != evalId }
+                            invalidateSession(session)
+                            if (causedByPeer && !peerResetRetried) {
+                                retryAfterPeerReset = true
+                                break
+                            }
+                            throw PluginWatchdogTimeoutException(
+                                message = "Isolated sandbox IPC failed: ${remote.message}",
+                                isSingleCallLimit = activeHttpCount.get() == 0,
+                                cause = remote,
+                            )
+                        }
+
+                        when (result.errorCode) {
+                            PluginJsEvalResult.ERROR_BUNDLE_CACHE_MISS -> {
+                                session.knownCachedBundles.remove(bundleCacheKey)
+                                if (!forceFullPayload) {
+                                    forceFullPayload = true
+                                    continue
+                                }
+                                return@coroutineScope result
+                            }
+
+                            PluginJsEvalResult.ERROR_WATCHDOG_SINGLE_CALL,
+                            PluginJsEvalResult.ERROR_WATCHDOG_TOTAL,
+                            -> {
+                                session.timedOutEvalIds.add(evalId)
+                                session.peerResetTriggered.set(true)
+                                httpProxy.cancelPlugin(request.pluginId)
+                                invalidateSession(session)
+                                throw PluginWatchdogTimeoutException(
+                                    message = result.errorMessage ?: "Isolated sandbox watchdog exceeded",
+                                    isSingleCallLimit = result.errorCode == PluginJsEvalResult.ERROR_WATCHDOG_SINGLE_CALL,
+                                )
+                            }
+
+                            PluginJsEvalResult.ERROR_SANDBOX_PEER_RESET -> {
+                                session.peerResetTriggered.set(true)
+                                invalidateSession(session)
+                                if (!peerResetRetried) {
+                                    retryAfterPeerReset = true
+                                    break
+                                }
+                                throw PluginScriptException(
+                                    message = result.errorMessage ?: "Isolated sandbox reset by peer",
+                                    errorCode = PluginJsEvalResult.ERROR_SANDBOX_PEER_RESET,
+                                )
+                            }
+
+                            else -> {
+                                if (request.scriptCode.isNotEmpty() || request.packageModules.isNotEmpty()) {
+                                    session.knownCachedBundles.add(bundleCacheKey)
+                                }
+                                return@coroutineScope result
+                            }
+                        }
+                    }
+                } finally {
+                    withContext(NonCancellable) {
+                        releaseEvalSession()
+                    }
+                }
+
+                if (retryAfterPeerReset && !peerResetRetried) {
+                    peerResetRetried = true
+                    continue
+                }
+                error("Unreachable evaluation loop exit")
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("Unreachable evaluation exit")
+        } finally {
+            if (currentJob != null) pluginJobs.remove(currentJob)
+        }
+    }
+
+    override fun cancelPluginTasks(pluginId: String) {
+        httpProxy.cancelPlugin(pluginId)
+        activeJobsByPlugin.remove(pluginId)?.let { jobs ->
+            synchronized(jobs) {
+                jobs.forEach { it.cancel() }
+                jobs.clear()
+            }
+        }
+    }
+
+    override fun cancelAll() {
+        httpProxy.cancelAll()
+        for (key in activeJobsByPlugin.keys.toList()) {
+            cancelPluginTasks(key)
+        }
+    }
+
+    override fun close() {
+        closed = true
+        cancelAll()
+        val connToUnbind = synchronized(stateLock) {
+            idleUnbindJob?.cancel()
+            idleUnbindJob = null
+            val existing = currentSession
+            currentSession = null
+            existing?.connection
+        }
+        if (connToUnbind != null) {
+            unbindServiceAction(connToUnbind)
+        }
+        engineScope.cancel()
+    }
+
+    private suspend fun acquireEvalSession(): SandboxSession = bindMutex.withLock {
+        check(!closed) { "IsolatedSandboxPluginJsEngine has been closed" }
+        synchronized(stateLock) {
+            idleUnbindJob?.cancel()
+            idleUnbindJob = null
+        }
+        val session = ensureBoundSessionLocked()
+        synchronized(stateLock) {
+            activeEvalCount += 1
+        }
+        session
+    }
+
+    private suspend fun releaseEvalSession() = bindMutex.withLock {
+        val (shouldUnbindImmediately, scheduleGen) = synchronized(stateLock) {
+            activeEvalCount = (activeEvalCount - 1).coerceAtLeast(0)
+            if (closed) {
+                true to null
+            } else if (activeEvalCount == 0 && currentSession != null && idleUnbindTimeoutMs > 0L) {
+                false to currentSession?.generation
+            } else {
+                false to null
+            }
+        }
+
+        if (shouldUnbindImmediately) {
+            unbindSandboxLocked()
+            return@withLock
+        }
+
+        if (scheduleGen != null) {
+            synchronized(stateLock) {
+                idleUnbindJob?.cancel()
+                idleUnbindJob = engineScope.launch {
+                    delay(idleUnbindTimeoutMs)
+                    bindMutex.withLock {
+                        val shouldUnbindIdle = synchronized(stateLock) {
+                            !closed &&
+                                activeEvalCount == 0 &&
+                                currentSession?.generation == scheduleGen
+                        }
+                        if (shouldUnbindIdle) {
+                            unbindSandboxLocked()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private suspend fun invalidateSession(failedSession: SandboxSession) = bindMutex.withLock {
+        val matches = synchronized(stateLock) {
+            currentSession?.generation == failedSession.generation
+        }
+        if (matches) {
+            unbindSandboxLocked()
+        }
+    }
+
+    private suspend fun ensureBoundSessionLocked(): SandboxSession {
+        val existing = synchronized(stateLock) { currentSession }
+        if (existing != null && rpcTransport.isAlive(existing.sandbox)) {
+            return existing
         }
         unbindSandboxLocked()
 
+        val generation = generationSeq.incrementAndGet()
         val connected = CompletableDeferred<IQuickJsSandbox>()
-        val connection = object : ServiceConnection {
+        lateinit var connection: ServiceConnection
+        connection = object : ServiceConnection {
             override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
                 val iface = IQuickJsSandbox.Stub.asInterface(service)
                 if (iface != null) {
-                    boundService = iface
                     if (connected.isActive) connected.complete(iface)
                 } else if (connected.isActive) {
                     connected.completeExceptionally(
@@ -252,7 +500,11 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
 
             override fun onServiceDisconnected(name: ComponentName?) {
-                boundService = null
+                synchronized(stateLock) {
+                    if (currentSession?.generation == generation) {
+                        currentSession = null
+                    }
+                }
                 if (connected.isActive) {
                     connected.completeExceptionally(
                         IllegalStateException("Isolated QuickJsSandboxService disconnected during bind"),
@@ -261,7 +513,11 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
 
             override fun onBindingDied(name: ComponentName?) {
-                boundService = null
+                synchronized(stateLock) {
+                    if (currentSession?.generation == generation) {
+                        currentSession = null
+                    }
+                }
                 if (connected.isActive) {
                     connected.completeExceptionally(
                         IllegalStateException("Isolated QuickJsSandboxService binding died before connecting"),
@@ -270,7 +526,11 @@ class IsolatedSandboxPluginJsEngine internal constructor(
             }
 
             override fun onNullBinding(name: ComponentName?) {
-                boundService = null
+                synchronized(stateLock) {
+                    if (currentSession?.generation == generation) {
+                        currentSession = null
+                    }
+                }
                 if (connected.isActive) {
                     connected.completeExceptionally(
                         IllegalStateException("Isolated QuickJsSandboxService returned null binding"),
@@ -283,39 +543,49 @@ class IsolatedSandboxPluginJsEngine internal constructor(
         if (!ok) {
             throw IllegalStateException("Failed to bind isolated QuickJsSandboxService")
         }
-        serviceConnection = connection
 
-        try {
+        val boundIface = try {
             withTimeout(bindTimeoutMs) {
                 connected.await()
             }
         } catch (timeout: TimeoutCancellationException) {
-            unbindSandboxLocked()
+            unbindServiceAction(connection)
             throw IllegalStateException(
                 "Timed out binding isolated QuickJsSandboxService (${bindTimeoutMs}ms)",
                 timeout,
             )
         } catch (t: Throwable) {
-            unbindSandboxLocked()
+            unbindServiceAction(connection)
             throw t
         }
-    }
 
-    private fun unbindSandbox() {
-        val conn = serviceConnection
-        boundService = null
-        serviceConnection = null
-        if (conn != null) {
-            unbindServiceAction(conn)
+        val newSession = SandboxSession(
+            sandbox = boundIface,
+            connection = connection,
+            generation = generation,
+        )
+        synchronized(stateLock) {
+            currentSession = newSession
         }
+        return newSession
     }
 
     private fun unbindSandboxLocked() {
-        unbindSandbox()
+        val connToUnbind = synchronized(stateLock) {
+            idleUnbindJob?.cancel()
+            idleUnbindJob = null
+            val existing = currentSession
+            currentSession = null
+            existing?.connection
+        }
+        if (connToUnbind != null) {
+            unbindServiceAction(connToUnbind)
+        }
     }
 
-    private companion object {
-        const val BIND_TIMEOUT_MS: Long = 5_000L
-        const val HOST_WATCHDOG_GRACE_MS: Long = 1_500L
+    companion object {
+        const val DEFAULT_IDLE_UNBIND_TIMEOUT_MS: Long = 45_000L
+        private const val BIND_TIMEOUT_MS: Long = 5_000L
+        private const val HOST_WATCHDOG_GRACE_MS: Long = 1_500L
     }
 }

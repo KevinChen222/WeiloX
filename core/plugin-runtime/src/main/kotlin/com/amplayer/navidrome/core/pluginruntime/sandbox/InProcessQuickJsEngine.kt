@@ -11,18 +11,20 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 
 /**
- * In-process [PluginJsEngine] running the exact same [QuickJsScriptExecutor] and shims as
- * [QuickJsSandboxService], designed for JVM unit tests and deterministic watchdog testing.
+ * In-process [PluginJsEngine] running the exact same [QuickJsScriptExecutor], [SandboxBundleCache],
+ * and shims as [QuickJsSandboxService], designed for JVM unit tests and offline verification.
  */
 class InProcessQuickJsEngine(
     private val httpProxy: PluginHttpProxy,
     cryptoBridge: PluginCryptoBridge = PluginCryptoBridge(),
+    bundleCacheCapacity: Int = SandboxBundleCache.DEFAULT_MAX_ENTRIES,
 ) : PluginJsEngine {
 
     private val executor = QuickJsScriptExecutor(
         cryptoBridge = cryptoBridge,
         ioDispatcher = Dispatchers.IO,
     )
+    private val bundleCache = SandboxBundleCache(maxEntries = bundleCacheCapacity)
     private val activeJobsByPlugin = ConcurrentHashMap<String, MutableSet<Job>>()
 
     private val httpBridge = object : SandboxHttpBridge {
@@ -33,18 +35,25 @@ class InProcessQuickJsEngine(
     }
 
     override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = coroutineScope {
-        val jobs = activeJobsByPlugin.computeIfAbsent(request.pluginId) {
+        val hydrated = bundleCache.hydrateOrStore(request)
+            ?: return@coroutineScope PluginJsEvalResult(
+                ok = false,
+                errorMessage = "Sandbox bundle cache miss for plugin '${request.pluginId}'",
+                errorCode = PluginJsEvalResult.ERROR_BUNDLE_CACHE_MISS,
+            )
+
+        val jobs = activeJobsByPlugin.computeIfAbsent(hydrated.pluginId) {
             java.util.Collections.synchronizedSet(HashSet())
         }
         val currentJob = coroutineContext[Job]
         if (currentJob != null) jobs.add(currentJob)
         try {
             executor.execute(
-                request = request,
+                request = hydrated,
                 httpBridge = httpBridge,
             )
         } catch (t: CancellationException) {
-            httpProxy.cancelPlugin(request.pluginId)
+            httpProxy.cancelPlugin(hydrated.pluginId)
             throw t
         } finally {
             if (currentJob != null) jobs.remove(currentJob)
@@ -72,8 +81,11 @@ class InProcessQuickJsEngine(
 
     internal fun clearBytecodeCache() = executor.clearBytecodeCache()
 
+    internal fun bundleCacheSize(): Int = bundleCache.size()
+
     override fun close() {
         cancelAll()
+        bundleCache.clear()
         executor.shutdown()
     }
 }

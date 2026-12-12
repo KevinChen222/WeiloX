@@ -4,8 +4,10 @@ import android.os.ParcelFileDescriptor
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
-import java.util.concurrent.ExecutorService
-import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Length-prefixed `ParcelFileDescriptor` pipe transport for moving arbitrarily large JSON/script
@@ -15,14 +17,32 @@ import java.util.concurrent.Executors
 internal object PipePayloadCodec {
 
     const val MAX_IPC_PAYLOAD_BYTES: Int = 12 * 1024 * 1024
+    const val MAX_WRITER_THREADS: Int = 8
+    private const val WRITER_KEEP_ALIVE_SECONDS: Long = 15L
 
-    private val writerExecutor: ExecutorService = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, "weilox-pipe-writer").apply { isDaemon = true }
+    private val threadSeq = AtomicInteger(1)
+
+    private val writerPool: ThreadPoolExecutor = ThreadPoolExecutor(
+        MAX_WRITER_THREADS,
+        MAX_WRITER_THREADS,
+        WRITER_KEEP_ALIVE_SECONDS,
+        TimeUnit.SECONDS,
+        LinkedBlockingQueue(),
+    ) { runnable ->
+        Thread(runnable, "weilox-pipe-writer-${threadSeq.getAndIncrement()}").apply {
+            isDaemon = true
+        }
+    }.apply {
+        allowCoreThreadTimeOut(true)
     }
 
+    internal fun activeWriterPoolSize(): Int = writerPool.poolSize
+
+    internal fun maxWriterPoolSize(): Int = writerPool.maximumPoolSize
+
     /**
-     * Creates a pipe, starts streaming length-prefixed [payload] on a background daemon thread,
-     * and returns the readable [ParcelFileDescriptor] for immediate handoff across Binder.
+     * Creates a pipe, starts streaming length-prefixed [payload] on a bounded background daemon
+     * worker, and returns the readable [ParcelFileDescriptor] for immediate handoff across Binder.
      */
     fun createReadablePipe(payload: ByteArray): ParcelFileDescriptor {
         require(payload.size <= MAX_IPC_PAYLOAD_BYTES) {
@@ -31,7 +51,7 @@ internal object PipePayloadCodec {
         val pipe = ParcelFileDescriptor.createPipe()
         val readEnd = pipe[0]
         val writeEnd = pipe[1]
-        writerExecutor.execute {
+        writerPool.execute {
             runCatching {
                 writeFramedBytes(writeEnd, payload)
             }.onFailure {

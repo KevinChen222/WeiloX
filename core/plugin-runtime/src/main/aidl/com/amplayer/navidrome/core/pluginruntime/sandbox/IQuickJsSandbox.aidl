@@ -9,4 +9,5 @@ interface IQuickJsSandbox {
         in ParcelFileDescriptor responseWriteFd,
         in IPluginHostBridge hostBridge
     );
+    oneway void cancelEval(String evalId);
 }

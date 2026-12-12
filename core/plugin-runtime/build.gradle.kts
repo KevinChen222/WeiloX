@@ -5,6 +5,7 @@ import org.gradle.api.GradleException
 import org.gradle.api.file.DirectoryProperty
 import org.gradle.api.file.RegularFileProperty
 import org.gradle.api.tasks.CacheableTask
+import org.gradle.api.tasks.InputDirectory
 import org.gradle.api.tasks.InputFile
 import org.gradle.api.tasks.JavaExec
 import org.gradle.api.tasks.OutputDirectory
@@ -95,9 +96,47 @@ abstract class GeneratePluginHostVersionTask : DefaultTask() {
     }
 }
 
+@CacheableTask
+abstract class AssembleSandboxBootstrapTask : DefaultTask() {
+    @get:InputDirectory
+    @get:PathSensitive(PathSensitivity.RELATIVE)
+    abstract val partialsDir: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun assemble() {
+        val partials = partialsDir.get().asFile
+            .listFiles { file -> file.isFile && file.name.endsWith(".js") }
+            ?.sortedBy { it.name }
+            .orEmpty()
+        if (partials.size != 6) {
+            throw GradleException(
+                "Expected 6 sandbox_bootstrap.js partials under ${partialsDir.get().asFile}, found ${partials.size}",
+            )
+        }
+        val assembled = buildString {
+            partials.forEachIndexed { index, partialFile ->
+                if (index > 0) append('\n')
+                append(partialFile.readText(Charsets.UTF_8).trimEnd('\r', '\n'))
+                append('\n')
+            }
+        }
+        val targetDir = File(outputDir.get().asFile, "plugin_runtime")
+        targetDir.mkdirs()
+        File(targetDir, "sandbox_bootstrap.js").writeText(assembled, Charsets.UTF_8)
+    }
+}
+
 val generatePluginHostVersion by tasks.registering(GeneratePluginHostVersionTask::class) {
     appBuildGradleFile.set(appBuildGradleKtsFile)
     outputDir.set(layout.buildDirectory.dir("generated/source/pluginHostVersion/main/kotlin"))
+}
+
+val assembleSandboxBootstrap by tasks.registering(AssembleSandboxBootstrapTask::class) {
+    partialsDir.set(layout.projectDirectory.dir("src/main/resources/plugin_runtime/partials"))
+    outputDir.set(layout.buildDirectory.dir("generated/resources/sandboxBootstrap/main"))
 }
 
 extensions.configure<KotlinAndroidProjectExtension> {
@@ -132,10 +171,22 @@ android {
         aidl = true
     }
 
+    sourceSets {
+        getByName("main") {
+            resources.srcDir(assembleSandboxBootstrap.flatMap { it.outputDir })
+        }
+    }
+
+    packaging {
+        resources {
+            excludes += "plugin_runtime/partials/**"
+        }
+    }
+
     testOptions {
         unitTests.isReturnDefaultValues = true
         unitTests.all { test ->
-            test.dependsOn(extractQuickJsHostNative)
+            test.dependsOn(extractQuickJsHostNative, assembleSandboxBootstrap)
             test.systemProperty(
                 "com.dokar.quickjs.library.path",
                 extractedQuickJsNativeDir.get().asFile.absolutePath,
@@ -143,6 +194,10 @@ android {
             test.systemProperty("com.dokar.quickjs.library.name", hostNativeLibFileName)
         }
     }
+}
+
+tasks.matching { it.name.contains("JavaRes") }.configureEach {
+    dependsOn(assembleSandboxBootstrap)
 }
 
 dependencies {
@@ -169,13 +224,14 @@ dependencies {
 tasks.register<JavaExec>("verifyPluginScript") {
     group = "verification"
     description = "Verifies a WeiloX plugin (.js script, .zip/.wlxplugin package, or unpacked directory) inside the JVM QuickJS sandbox."
-    dependsOn(extractQuickJsHostNative, "compileDebugUnitTestKotlin", "processDebugJavaRes")
+    dependsOn(extractQuickJsHostNative, assembleSandboxBootstrap, "compileDebugUnitTestKotlin", "processDebugJavaRes")
     mainClass.set("com.amplayer.navidrome.core.pluginruntime.verifier.PluginScriptVerifierCli")
 
     val unitTestTask = tasks.named<Test>("testDebugUnitTest")
     classpath = files(
         unitTestTask.map { it.classpath },
         layout.projectDirectory.dir("src/main/resources"),
+        assembleSandboxBootstrap.map { it.outputDir },
     )
     systemProperty(
         "com.dokar.quickjs.library.path",
@@ -212,6 +268,9 @@ tasks.register<JavaExec>("verifyPluginScript") {
             cliArgs.add("--lang")
             cliArgs.add(it)
         }
+        if (project.findProperty("json")?.toString()?.trim()?.equals("true", ignoreCase = true) == true) {
+            cliArgs.add("--json")
+        }
         args = cliArgs
     }
 }
@@ -219,13 +278,14 @@ tasks.register<JavaExec>("verifyPluginScript") {
 tasks.register<JavaExec>("packPluginZip") {
     group = "build"
     description = "Validates a modular WeiloX plugin directory inside the JVM QuickJS sandbox and packs it into a clean .zip archive."
-    dependsOn(extractQuickJsHostNative, "compileDebugUnitTestKotlin", "processDebugJavaRes")
+    dependsOn(extractQuickJsHostNative, assembleSandboxBootstrap, "compileDebugUnitTestKotlin", "processDebugJavaRes")
     mainClass.set("com.amplayer.navidrome.core.pluginruntime.verifier.PluginZipPackerCli")
 
     val unitTestTask = tasks.named<Test>("testDebugUnitTest")
     classpath = files(
         unitTestTask.map { it.classpath },
         layout.projectDirectory.dir("src/main/resources"),
+        assembleSandboxBootstrap.map { it.outputDir },
     )
     systemProperty(
         "com.dokar.quickjs.library.path",
@@ -265,6 +325,9 @@ tasks.register<JavaExec>("packPluginZip") {
         project.findProperty("lang")?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let {
             cliArgs.add("--lang")
             cliArgs.add(it)
+        }
+        if (project.findProperty("json")?.toString()?.trim()?.equals("true", ignoreCase = true) == true) {
+            cliArgs.add("--json")
         }
         args = cliArgs
     }

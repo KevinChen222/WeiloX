@@ -8,109 +8,20 @@ import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
 import com.amplayer.navidrome.core.pluginruntime.pkg.ExtractedPluginPackage
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginZipExtractor
 import com.amplayer.navidrome.core.pluginruntime.sandbox.InProcessQuickJsEngine
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
-import com.amplayer.navidrome.core.source.PluginKind
-import com.amplayer.navidrome.core.source.PluginPackageFormat
 import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import java.io.File
 import java.util.Locale
 import kotlinx.coroutines.runBlocking
-import kotlin.system.exitProcess
-
-/**
- * Structured audit report produced by [PluginScriptVerifier] after running real JVM QuickJS
- * inspection on a single-file `.js` script, `.zip`/`.wlxplugin` package, or unpacked directory.
- */
-data class PluginVerificationReport(
-    val passed: Boolean,
-    val filePath: String? = null,
-    val hostVersion: String = MusicFreePluginAdapter.DEFAULT_HOST_VERSION,
-    val hostVersionCompatible: Boolean = true,
-    val preview: PluginPreviewInfo? = null,
-    val errors: List<String> = emptyList(),
-    val warnings: List<String> = emptyList(),
-    val enabledCapabilities: List<String> = emptyList(),
-) {
-    fun formatText(): String = buildString {
-        appendLine("=== WeiloX Plugin Verifier ===")
-        filePath?.let { appendLine("Target      : $it") }
-        appendLine("Host Version: $hostVersion")
-        val p = preview
-        if (p != null) {
-            appendLine("Plugin ID   : ${p.pluginId}")
-            appendLine("Kind        : ${p.kind.name}")
-            val formatLabel = if (p.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
-                "ZIP_PACKAGE (${p.packageFileCount} files)"
-            } else {
-                "SINGLE_JS"
-            }
-            appendLine("Format      : $formatLabel")
-            if (p.packageFormat == PluginPackageFormat.ZIP_PACKAGE) {
-                appendLine("Icon        : ${if (!p.iconBase64.isNullOrBlank()) "bundled" else "(none)"}")
-            }
-            appendLine("Name        : ${p.name}")
-            appendLine("Version     : ${p.version ?: "(unspecified)"}")
-            appendLine("Author      : ${p.author ?: "(unspecified)"}")
-            appendLine("Min Host    : ${p.minHostVersion ?: "(any)"} (${if (hostVersionCompatible) "COMPATIBLE" else "INCOMPATIBLE"})")
-            appendLine("SHA-256     : ${p.sha256Digest}")
-            appendLine(
-                "Network     : allowedHosts=${p.networkPolicy.allowedHosts.ifEmpty { listOf("(unrestricted public)") }}, " +
-                    "allowPrivateNetwork=${p.networkPolicy.allowPrivateNetwork}",
-            )
-            appendLine("Domains     : ${p.declaredDomains.ifEmpty { listOf("(none detected)") }}")
-            appendLine(
-                "ReqPolicy   : maxConcurrent=${p.requestPolicy.effectiveMaxConcurrentRequests}, " +
-                    "minIntervalMs=${p.requestPolicy.effectiveMinRequestIntervalMs}, " +
-                    "respectRetryAfter=${p.requestPolicy.respectRetryAfter}, " +
-                    "allowPreload=${p.requestPolicy.allowPreload ?: "default"}, " +
-                    "allowDownload=${p.requestPolicy.allowDownload ?: "default"}, " +
-                    "audioByteCache=${p.defaultAudioByteCachePolicy.name}",
-            )
-            appendLine("ReqHeaders  : ${p.requestHeaders.size} validated rule(s)")
-            for ((idx, rule) in p.requestHeaders.withIndex()) {
-                appendLine("  [$idx] kinds=${rule.kinds.map { it.wireKey }} hosts=${rule.hosts} headers=${rule.headers.keys}")
-            }
-            appendLine(
-                "Auth        : userVariables=${p.authSpec.userVariables.size} " +
-                    "(types=${p.authSpec.userVariables.map { "${it.key}:${it.effectiveType.wireKey}" }}), " +
-                    "webAuth=${p.authSpec.hasWebAuth}, qrAuth=${p.authSpec.hasQrAuth}, " +
-                    "status=${p.authSpec.supportsAuthStatus}, logout=${p.authSpec.supportsLogout}",
-            )
-            if (p.kind == PluginKind.PRIMARY) {
-                appendLine("SearchTypes : ${p.supportedSearchTypes.map { it.musicFreeKey }}")
-                if (p.customSearchTabs.isNotEmpty()) {
-                    appendLine("CustomSearch: ${p.customSearchTabs.map { "${it.id}(${it.itemType.wireValue})" }}")
-                }
-                if (p.librarySections.isNotEmpty()) {
-                    appendLine("LibSections : ${p.librarySections.map { "${it.id}(${it.itemType.wireValue})" }}")
-                }
-                if (p.hiddenLibraryCategories.isNotEmpty()) {
-                    appendLine("HiddenLib   : ${p.hiddenLibraryCategories}")
-                }
-                appendLine("Capabilities: ${enabledCapabilities.joinToString(", ").ifEmpty { "(none)" }}")
-            } else {
-                appendLine("LX Sources  : ${p.lxEnhancerInfo?.supportedSourceKeys.orEmpty()}")
-            }
-        }
-        if (warnings.isNotEmpty()) {
-            appendLine("Warnings (${warnings.size}):")
-            warnings.forEach { appendLine("  [WARN] $it") }
-        }
-        if (errors.isNotEmpty()) {
-            appendLine("Errors (${errors.size}):")
-            errors.forEach { appendLine("  [ERR]  $it") }
-        }
-        appendLine("Result      : ${if (passed) "PASS" else "FAIL"}")
-    }
-}
 
 /**
  * Offline, hermetic verifier that executes a WeiloX single-file `.js` script, `.zip`/`.wlxplugin`
  * modular package, or unpacked plugin directory inside the real JVM QuickJS sandbox and audits its
- * manifest, files, capabilities, domains, `networkPolicy`, `requestHeaders`, `requestPolicy`, and
- * `minHostVersion` compatibility.
+ * manifest, files, capabilities, domains, `networkPolicy`, `requestHeaders`, `requestPolicy`,
+ * `minHostVersion` compatibility, and captured `console.*` diagnostic logs.
  */
 object PluginScriptVerifier {
 
@@ -247,6 +158,7 @@ object PluginScriptVerifier {
                 filePath = filePath,
                 hostVersion = effectiveHostVersion,
                 errors = listOf("Sandbox inspection failed: ${t.message ?: t::class.java.simpleName}"),
+                consoleLogs = (t as? PluginScriptException)?.consoleLogs.orEmpty(),
             )
         } finally {
             engine.close()
@@ -259,6 +171,7 @@ object PluginScriptVerifier {
             attemptedUrls = offlineProxy.attemptedUrls,
             initialWarnings = extraWarnings,
             initialErrors = audit.extensionSpecErrors,
+            consoleLogs = audit.consoleLogs,
         )
     }
 
@@ -306,6 +219,7 @@ object PluginScriptVerifier {
                 filePath = filePath,
                 hostVersion = effectiveHostVersion,
                 errors = listOf("Sandbox inspection failed: ${t.message ?: t::class.java.simpleName}"),
+                consoleLogs = (t as? PluginScriptException)?.consoleLogs.orEmpty(),
             )
         } finally {
             engine.close()
@@ -318,6 +232,7 @@ object PluginScriptVerifier {
             attemptedUrls = offlineProxy.attemptedUrls,
             initialWarnings = extraWarnings,
             initialErrors = audit.extensionSpecErrors,
+            consoleLogs = audit.consoleLogs,
         )
     }
 
@@ -356,6 +271,7 @@ object PluginScriptVerifier {
         attemptedUrls: List<String>,
         initialWarnings: List<String>,
         initialErrors: List<String> = emptyList(),
+        consoleLogs: List<String> = emptyList(),
     ): PluginVerificationReport {
         val errors = ArrayList<String>(initialErrors)
         val warnings = ArrayList<String>(initialWarnings)
@@ -396,7 +312,6 @@ object PluginScriptVerifier {
             }
         }
 
-        val enabledCaps = summarizeCapabilities(preview.capabilities)
         return PluginVerificationReport(
             passed = errors.isEmpty(),
             filePath = filePath,
@@ -405,7 +320,8 @@ object PluginScriptVerifier {
             preview = preview,
             errors = errors,
             warnings = warnings.distinct(),
-            enabledCapabilities = enabledCaps,
+            enabledCapabilities = summarizeCapabilities(preview.capabilities),
+            consoleLogs = consoleLogs,
         )
     }
 
@@ -459,110 +375,5 @@ object PluginScriptVerifier {
         override fun cancelRequest(requestId: String) = Unit
         override fun cancelPlugin(pluginId: String) = Unit
         override fun cancelAll() = Unit
-    }
-}
-
-/**
- * CLI entry point invoked by `./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=<path>`.
- * Accepts `.js`, `.zip`, `.wlxplugin`, or an unpacked modular plugin directory.
- */
-object PluginScriptVerifierCli {
-    @JvmStatic
-    fun main(args: Array<String>) {
-        if (args.isEmpty()) {
-            System.err.println(
-                "Usage: PluginScriptVerifierCli <plugin.js|plugin.zip|plugin-dir> [--host-version <ver>] [--lang <lang>]",
-            )
-            exitProcess(2)
-        }
-        var pluginPath: String? = null
-        var hostVersion = PluginScriptVerifier.DEFAULT_HOST_VERSION
-        var language = "en"
-        var i = 0
-        while (i < args.size) {
-            when (args[i]) {
-                "--host-version" -> {
-                    hostVersion = args.getOrNull(i + 1)?.trim()?.takeIf { it.isNotEmpty() } ?: hostVersion
-                    i += 2
-                }
-                "--lang" -> {
-                    language = args.getOrNull(i + 1) ?: language
-                    i += 2
-                }
-                else -> {
-                    if (pluginPath == null) pluginPath = args[i]
-                    i++
-                }
-            }
-        }
-        val targetPath = pluginPath ?: run {
-            System.err.println("Missing plugin file or directory argument")
-            exitProcess(2)
-        }
-        val report = PluginScriptVerifier.verifyFile(
-            file = File(targetPath),
-            hostVersion = hostVersion,
-            language = language,
-        )
-        println(report.formatText())
-        if (!report.passed) {
-            exitProcess(1)
-        }
-    }
-}
-
-/**
- * CLI entry point invoked by
- * `./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=<dir> -PoutputZip=<zip>`.
- */
-object PluginZipPackerCli {
-    @JvmStatic
-    fun main(args: Array<String>) {
-        if (args.size < 2) {
-            System.err.println(
-                "Usage: PluginZipPackerCli <plugin-dir> <output.zip> [--host-version <ver>] [--lang <lang>]",
-            )
-            exitProcess(2)
-        }
-        val positional = ArrayList<String>(2)
-        var hostVersion = PluginScriptVerifier.DEFAULT_HOST_VERSION
-        var language = "en"
-        var i = 0
-        while (i < args.size) {
-            when (args[i]) {
-                "--host-version" -> {
-                    hostVersion = args.getOrNull(i + 1)?.trim()?.takeIf { it.isNotEmpty() } ?: hostVersion
-                    i += 2
-                }
-                "--lang" -> {
-                    language = args.getOrNull(i + 1) ?: language
-                    i += 2
-                }
-                else -> {
-                    positional.add(args[i])
-                    i++
-                }
-            }
-        }
-        if (positional.size < 2) {
-            System.err.println("Missing <plugin-dir> or <output.zip> argument")
-            exitProcess(2)
-        }
-        val pluginDir = File(positional[0])
-        val outputZip = File(positional[1])
-        try {
-            val (report, extracted) = PluginScriptVerifier.packDirectoryToZip(
-                pluginDir = pluginDir,
-                outputZip = outputZip,
-                hostVersion = hostVersion,
-                language = language,
-            )
-            println(report.formatText())
-            println("Packed ZIP  : ${outputZip.absolutePath}")
-            println("Archive Size: ${extracted.rawZipBytes.size} bytes (${extracted.fileCount} files)")
-        } catch (t: Throwable) {
-            System.err.println("Failed to pack plugin ZIP: ${t.message ?: t::class.java.simpleName}")
-            exitProcess(1)
-        }
     }
 }

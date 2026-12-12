@@ -2,7 +2,6 @@ package com.amplayer.navidrome.core.pluginruntime.bridge
 
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Document
@@ -30,11 +29,19 @@ internal data class CheerioResult(
 /**
  * Lightweight Jsoup-backed DOM query bridge exposed to sandboxed JS as `require('cheerio')`.
  *
- * Scoped to a single sandbox evaluation session and cleared on completion to keep memory bounded.
+ * Scoped to a single sandbox evaluation session, enforcing both a document LRU bound
+ * ([maxDocuments]) and a cumulative UTF-8 HTML byte budget ([maxCumulativeHtmlBytes], default
+ * `16 MiB`) so scraping loops cannot exhaust heap memory.
  */
 class PluginCheerioBridge(
-    private val maxDocuments: Int = 32,
+    private val maxDocuments: Int = DEFAULT_MAX_DOCUMENTS,
+    private val maxCumulativeHtmlBytes: Long = DEFAULT_MAX_CUMULATIVE_HTML_BYTES,
 ) {
+    init {
+        require(maxDocuments >= 1) { "maxDocuments must be >= 1" }
+        require(maxCumulativeHtmlBytes >= 1024L) { "maxCumulativeHtmlBytes must be >= 1024" }
+    }
+
     private class DocSession(val document: Document) {
         val nextNodeId = AtomicInteger(1)
         val nodeById = HashMap<Int, Element>()
@@ -53,10 +60,14 @@ class PluginCheerioBridge(
 
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val nextDocId = AtomicInteger(1)
+    private var cumulativeHtmlBytes: Long = 0L
+
     private val docs = object : LinkedHashMap<Int, DocSession>(16, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, DocSession>?): Boolean =
             size > maxDocuments
     }
+
+    internal fun cumulativeHtmlBytesLoaded(): Long = cumulativeHtmlBytes
 
     fun executeJson(commandJson: String): String {
         val cmd = json.decodeFromString(CheerioCommand.serializer(), commandJson)
@@ -66,10 +77,17 @@ class PluginCheerioBridge(
 
     fun clear() {
         docs.clear()
+        cumulativeHtmlBytes = 0L
     }
 
     private fun execute(cmd: CheerioCommand): CheerioResult {
         if (cmd.op == "load") {
+            val htmlBytes = estimateUtf8ByteLength(cmd.html)
+            val nextTotal = cumulativeHtmlBytes + htmlBytes
+            require(htmlBytes <= maxCumulativeHtmlBytes && nextTotal <= maxCumulativeHtmlBytes) {
+                "Cheerio cumulative HTML byte cap exceeded ($nextTotal bytes > $maxCumulativeHtmlBytes bytes limit)"
+            }
+            cumulativeHtmlBytes = nextTotal
             val document = Jsoup.parse(cmd.html)
             val docId = nextDocId.getAndIncrement()
             val session = DocSession(document)
@@ -195,5 +213,30 @@ class PluginCheerioBridge(
             }
             else -> CheerioResult(docId = cmd.docId)
         }
+    }
+
+    private fun estimateUtf8ByteLength(text: String): Long {
+        var bytes = 0L
+        var i = 0
+        val len = text.length
+        while (i < len) {
+            val c = text[i]
+            when {
+                c.code < 0x80 -> bytes += 1L
+                c.code < 0x800 -> bytes += 2L
+                c.isHighSurrogate() && i + 1 < len && text[i + 1].isLowSurrogate() -> {
+                    bytes += 4L
+                    i += 1
+                }
+                else -> bytes += 3L
+            }
+            i += 1
+        }
+        return bytes
+    }
+
+    companion object {
+        const val DEFAULT_MAX_DOCUMENTS: Int = 32
+        const val DEFAULT_MAX_CUMULATIVE_HTML_BYTES: Long = 16L * 1024L * 1024L
     }
 }
