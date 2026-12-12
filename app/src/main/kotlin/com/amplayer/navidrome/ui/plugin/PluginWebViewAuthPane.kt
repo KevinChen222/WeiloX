@@ -21,7 +21,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
@@ -43,12 +42,14 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiProgressRing
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTipBanner
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloTipBannerTone
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.source.PluginWebAuthSpec
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.shape.MochiRoundedRectangle
@@ -137,10 +138,101 @@ private fun normalizeCookieDomainKey(url: String): String = runCatching {
 }.getOrNull() ?: url.removePrefix("https://").removePrefix("http://").substringBefore('/').lowercase()
 
 /**
+ * Purges all WebView cookies and web storage asynchronously and delays initial [loadUrl] until
+ * [removeAllCookies] invokes its completion callback, preventing stale cookies from racing initial
+ * navigation.
+ */
+internal fun purgeCookiesThenLoadLoginUrl(
+    loginUrl: String,
+    removeAllCookies: (onRemoved: () -> Unit) -> Unit,
+    flushCookies: () -> Unit,
+    clearWebStorage: () -> Unit,
+    isWebViewAlive: () -> Boolean,
+    onCookiesPurged: () -> Unit,
+    loadUrl: (String) -> Unit,
+) {
+    runCatching { clearWebStorage() }
+    val loaded = AtomicBoolean(false)
+    val proceed: () -> Unit = {
+        if (loaded.compareAndSet(false, true)) {
+            runCatching { flushCookies() }
+            onCookiesPurged()
+            if (isWebViewAlive()) {
+                loadUrl(loginUrl)
+            }
+        }
+    }
+    val scheduled = runCatching {
+        removeAllCookies(proceed)
+    }.isSuccess
+    if (!scheduled) {
+        proceed()
+    }
+}
+
+/**
+ * Tracks automatic WebView cookie submission state so a rejected pre-login cookie capture
+ * (`loggedIn == false`) resets [autoCaptured] to `false` without endlessly re-submitting the exact
+ * same rejected `(url, cookieHeader)` snapshot before navigation or cookies change.
+ */
+internal class WebAuthAutoCaptureGate {
+    var autoCaptured: Boolean = false
+        private set
+
+    private var lastRejectedUrl: String? = null
+    private var lastRejectedCookieHeader: String? = null
+
+    fun tryAcquireSubmit(
+        manualTrigger: Boolean,
+        currentUrl: String?,
+        rawCookieHeader: String,
+    ): Boolean {
+        if (manualTrigger) {
+            autoCaptured = true
+            return true
+        }
+        if (autoCaptured) {
+            return false
+        }
+        if (lastRejectedCookieHeader != null &&
+            lastRejectedCookieHeader == rawCookieHeader &&
+            lastRejectedUrl == currentUrl
+        ) {
+            return false
+        }
+        autoCaptured = true
+        return true
+    }
+
+    fun onSubmitResolved(
+        loggedIn: Boolean,
+        submittedUrl: String?,
+        submittedCookieHeader: String,
+    ) {
+        if (loggedIn) {
+            autoCaptured = true
+            lastRejectedUrl = null
+            lastRejectedCookieHeader = null
+        } else {
+            autoCaptured = false
+            lastRejectedUrl = submittedUrl
+            lastRejectedCookieHeader = submittedCookieHeader.takeIf { it.isNotEmpty() }
+        }
+    }
+
+    fun onReload() {
+        autoCaptured = false
+        lastRejectedUrl = null
+        lastRejectedCookieHeader = null
+    }
+}
+
+/**
  * Isolated WebView login host rendered strictly with Mochi Compose chrome (zero Material 3).
  *
- * Clears all WebView cookies and web storage both before loading [spec.loginUrl] and immediately
- * upon disposal so credentials never leak across plugins or linger after sign-in completes.
+ * Clears all WebView cookies and web storage both before loading [spec.loginUrl] (waiting for the
+ * async `removeAllCookies` callback) and immediately upon disposal so credentials never leak across
+ * plugins or linger after sign-in completes.
  */
 @SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
@@ -149,7 +241,11 @@ internal fun PluginWebViewAuthPane(
     spec: PluginWebAuthSpec,
     isSubmitting: Boolean,
     errorMessage: String?,
-    onCaptureCookies: (cookiesByDomain: Map<String, Map<String, String>>, rawCookieHeader: String) -> Unit,
+    onCaptureCookies: (
+        cookiesByDomain: Map<String, Map<String, String>>,
+        rawCookieHeader: String,
+        onCaptureResult: (loggedIn: Boolean) -> Unit,
+    ) -> Unit,
     onMissingCookies: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -158,7 +254,8 @@ internal fun PluginWebViewAuthPane(
     var loadProgress by remember(pluginId) { mutableIntStateOf(0) }
     var isLoading by remember(pluginId) { mutableStateOf(true) }
     var canGoBack by remember(pluginId) { mutableStateOf(false) }
-    var autoCaptured by remember(pluginId) { mutableStateOf(false) }
+    var initialCookiesPurged by remember(pluginId, spec.loginUrl) { mutableStateOf(false) }
+    val captureGate = remember(pluginId, spec.loginUrl) { WebAuthAutoCaptureGate() }
     var webViewRef by remember(pluginId) { mutableStateOf<WebView?>(null) }
 
     val latestOnCapture by rememberUpdatedState(onCaptureCookies)
@@ -166,19 +263,33 @@ internal fun PluginWebViewAuthPane(
     val latestIsSubmitting by rememberUpdatedState(isSubmitting)
 
     fun readAndMaybeSubmit(manualTrigger: Boolean) {
-        if (latestIsSubmitting) return
+        if (!initialCookiesPurged || latestIsSubmitting) return
         val cm = CookieManager.getInstance()
         cm.flush()
-        val urls = buildWebAuthCookieProbeUrls(spec, webViewRef?.url ?: currentUrl)
+        val activeUrl = webViewRef?.url ?: currentUrl
+        val urls = buildWebAuthCookieProbeUrls(spec, activeUrl)
         val rawMap = LinkedHashMap<String, String?>(urls.size)
         for (url in urls) {
             rawMap[url] = cm.getCookie(url)
         }
         val extracted = extractWebAuthCookiesFromSnapshot(spec, rawMap)
         if (extracted.hasRequiredCookies) {
-            if (manualTrigger || !autoCaptured) {
-                autoCaptured = true
-                latestOnCapture(extracted.cookiesByDomain, extracted.rawCookieHeader)
+            if (captureGate.tryAcquireSubmit(
+                    manualTrigger = manualTrigger,
+                    currentUrl = activeUrl,
+                    rawCookieHeader = extracted.rawCookieHeader,
+                )
+            ) {
+                latestOnCapture(
+                    extracted.cookiesByDomain,
+                    extracted.rawCookieHeader,
+                ) { loggedIn ->
+                    captureGate.onSubmitResolved(
+                        loggedIn = loggedIn,
+                        submittedUrl = activeUrl,
+                        submittedCookieHeader = extracted.rawCookieHeader,
+                    )
+                }
             }
         } else if (manualTrigger) {
             latestOnMissing()
@@ -241,23 +352,23 @@ internal fun PluginWebViewAuthPane(
                 style = MochiButtonStyle.Tonal,
             ) {
                 WeiloMochiIcon(
-                    spec = com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons.ChevronBack,
+                    spec = WeiloMochiIcons.ChevronBack,
                     size = 16.dp,
                     tint = if (canGoBack) colors.labelPrimary else colors.labelTertiary,
                 )
             }
             WeiloMochiIconButton(
                 onClick = {
-                    autoCaptured = false
+                    captureGate.onReload()
                     webViewRef?.reload()
                 },
                 contentDescription = stringResource(R.string.plugin_auth_web_reload),
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && initialCookiesPurged,
                 size = 34.dp,
                 style = MochiButtonStyle.Tonal,
             ) {
                 WeiloMochiIcon(
-                    spec = com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons.Reload,
+                    spec = WeiloMochiIcons.Reload,
                     size = 16.dp,
                     tint = colors.labelPrimary,
                 )
@@ -275,7 +386,7 @@ internal fun PluginWebViewAuthPane(
                     )
                 } else {
                     WeiloMochiIcon(
-                        spec = com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons.ShieldCheckmark,
+                        spec = WeiloMochiIcons.ShieldCheckmark,
                         selected = true,
                         size = 15.dp,
                         tint = colors.brandPrimary,
@@ -291,7 +402,7 @@ internal fun PluginWebViewAuthPane(
             }
             WeiloMochiButton(
                 onClick = { readAndMaybeSubmit(manualTrigger = true) },
-                enabled = !isSubmitting,
+                enabled = !isSubmitting && initialCookiesPurged,
                 loading = isSubmitting,
                 style = MochiButtonStyle.Filled,
                 minHeight = 34.dp,
@@ -338,13 +449,7 @@ internal fun PluginWebViewAuthPane(
             AndroidView(
                 modifier = Modifier.fillMaxSize(),
                 factory = { ctx ->
-                    // Purge any prior cookies before starting a fresh isolated login session.
                     val cm = CookieManager.getInstance()
-                    runCatching {
-                        cm.removeAllCookies(null)
-                        cm.flush()
-                        WebStorage.getInstance().deleteAllData()
-                    }
                     WebView(ctx).apply {
                         layoutParams = ViewGroup.LayoutParams(
                             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -364,6 +469,7 @@ internal fun PluginWebViewAuthPane(
                         settings.apply {
                             javaScriptEnabled = true
                             domStorageEnabled = true
+                            @Suppress("DEPRECATION")
                             databaseEnabled = true
                             cacheMode = WebSettings.LOAD_NO_CACHE
                             allowFileAccess = false
@@ -418,7 +524,18 @@ internal fun PluginWebViewAuthPane(
                             }
                         }
                         webViewRef = this
-                        loadUrl(spec.loginUrl)
+                        val targetView = this
+                        purgeCookiesThenLoadLoginUrl(
+                            loginUrl = spec.loginUrl,
+                            removeAllCookies = { onRemoved ->
+                                cm.removeAllCookies { onRemoved() }
+                            },
+                            flushCookies = { cm.flush() },
+                            clearWebStorage = { WebStorage.getInstance().deleteAllData() },
+                            isWebViewAlive = { webViewRef === targetView },
+                            onCookiesPurged = { initialCookiesPurged = true },
+                            loadUrl = { targetUrl -> targetView.loadUrl(targetUrl) },
+                        )
                     }
                 },
             )

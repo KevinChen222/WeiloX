@@ -561,19 +561,32 @@ internal fun PluginDetailScreen(
         LocalModalBackdropDemandTracker provides dialogBackdropTracker,
     ) {
         ProvideWeiloMochiBackdrop(dialogBackdrop) {
+            val authActions = remember(
+                onStartQrLogin,
+                onPollQrLogin,
+                onSubmitWebAuthCookies,
+                onLoadUserVariables,
+                onSaveUserVariables,
+                onRefreshAuthStatus,
+                onLogout,
+            ) {
+                PluginAuthActions(
+                    onStartQrLogin = onStartQrLogin,
+                    onPollQrLogin = onPollQrLogin,
+                    onSubmitWebAuthCookies = onSubmitWebAuthCookies,
+                    onLoadUserVariables = onLoadUserVariables,
+                    onSaveUserVariables = onSaveUserVariables,
+                    onRefreshAuthStatus = onRefreshAuthStatus,
+                    onLogout = onLogout,
+                )
+            }
             // Mochi 3-state Login Sheet
             PluginAuthSheet(
                 visible = showAuthSheet,
                 plugin = plugin,
+                actions = authActions,
                 initialTab = authInitialTab,
                 onDismissRequest = { showAuthSheet = false },
-                onStartQrLogin = onStartQrLogin,
-                onPollQrLogin = onPollQrLogin,
-                onSubmitWebAuthCookies = onSubmitWebAuthCookies,
-                onLoadUserVariables = onLoadUserVariables,
-                onSaveUserVariables = onSaveUserVariables,
-                onRefreshAuthStatus = onRefreshAuthStatus,
-                onLogout = onLogout,
                 onAuthChanged = onAuthChanged,
             )
 
