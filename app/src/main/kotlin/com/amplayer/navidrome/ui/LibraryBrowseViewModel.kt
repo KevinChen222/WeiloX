@@ -363,7 +363,7 @@ class LibraryBrowseViewModel internal constructor(
     private var pluginLikedSongsJob: Job? = null
     private var pluginDailySongsJob: Job? = null
     private val onlineHomeRefreshLock = Mutex()
-    private val recentPlaylistsByServer = HashMap<ServerId, ImmutableList<HomeShelfItem>>()
+    private val recentPlayedItemsByServer = HashMap<ServerId, ImmutableList<HomeShelfItem>>()
     private var unregisterIsolationListener: (() -> Unit)? = null
 
     private val _pluginLibraryState = MutableStateFlow(PluginLibraryState())
@@ -981,14 +981,14 @@ class LibraryBrowseViewModel internal constructor(
 
                     when {
                         server.isLocalFolder -> {
-                            restoreRecentPlaylistsForServer(server.id)
+                            restoreRecentPlayedItemsForServer(server.id)
                             activateLocalFolderSession(server, epoch)
                         }
                         server.isPlugin -> {
                             launchPluginHomeRefresh(server, epoch)
                         }
                         else -> {
-                            restoreRecentPlaylistsForServer(server.id)
+                            restoreRecentPlayedItemsForServer(server.id)
                             launchOnlineHomeRefresh(server, epoch, force = false)
                             if (server.backgroundCatalogSyncEnabled) {
                                 launchFullCatalogSync(server, epoch)
@@ -1797,7 +1797,6 @@ class LibraryBrowseViewModel internal constructor(
     fun openAlbum(album: Album) {
         val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
         albumDetailCache.seedSummary(key = key, summary = album, overwrite = false)
-        recordRecentlyPlayedAlbum(album)
         launchAlbumRefresh(key = key)
     }
 
@@ -1882,7 +1881,6 @@ class LibraryBrowseViewModel internal constructor(
     fun openPlaylist(playlist: Playlist) {
         val key = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
         playlistDetailCache.seedSummary(key = key, summary = playlist, overwrite = false)
-        recordRecentlyPlayedPlaylist(playlist)
         launchPlaylistRefresh(key = key)
     }
 
@@ -2635,16 +2633,19 @@ class LibraryBrowseViewModel internal constructor(
     }
 
     private fun recordRecentlyPlayedAlbum(album: Album) {
-        if (!album.serverId.isPluginId) return
         val shelfItem = HomeShelfItem.Album(album = album)
-        _pluginLibraryState.update { state ->
-            if (state.serverId == album.serverId) state.withRecentlyPlayedItem(shelfItem) else state
-        }
-        val manager = pluginManager ?: return
-        scope.launch {
-            runCatchingCancellable {
-                manager.recordRecentlyPlayedItem(album.serverId, PluginShelfItem.AlbumItem(album = album))
+        if (album.serverId.isPluginId) {
+            _pluginLibraryState.update { state ->
+                if (state.serverId == album.serverId) state.withRecentlyPlayedItem(shelfItem) else state
             }
+            val manager = pluginManager ?: return
+            scope.launch {
+                runCatchingCancellable {
+                    manager.recordRecentlyPlayedItem(album.serverId, PluginShelfItem.AlbumItem(album = album))
+                }
+            }
+        } else {
+            recordNonPluginRecentlyPlayedItem(album.serverId, shelfItem)
         }
     }
 
@@ -2664,21 +2665,28 @@ class LibraryBrowseViewModel internal constructor(
                 }
             }
         } else {
-            val existing = recentPlaylistsByServer[playlist.serverId].orEmpty()
-            val updated = (listOf(shelfItem) + existing.filterNot { it.stableKey == shelfItem.stableKey })
-                .take(HOME_SECTION_PAGE_SIZE)
-                .toImmutableList()
-            recentPlaylistsByServer[playlist.serverId] = updated
-            if (activeServer.value?.id == playlist.serverId) {
-                _listenNowSections.update { current ->
-                    if (current.recentItems == updated) current else current.copy(recentItems = updated)
-                }
+            recordNonPluginRecentlyPlayedItem(playlist.serverId, shelfItem)
+        }
+    }
+
+    private fun recordNonPluginRecentlyPlayedItem(
+        serverId: ServerId,
+        shelfItem: HomeShelfItem,
+    ) {
+        val existing = recentPlayedItemsByServer[serverId].orEmpty()
+        val updated = (listOf(shelfItem) + existing.filterNot { it.stableKey == shelfItem.stableKey })
+            .take(HOME_SECTION_PAGE_SIZE)
+            .toImmutableList()
+        recentPlayedItemsByServer[serverId] = updated
+        if (activeServer.value?.id == serverId) {
+            _listenNowSections.update { current ->
+                if (current.recentItems == updated) current else current.copy(recentItems = updated)
             }
         }
     }
 
-    private fun restoreRecentPlaylistsForServer(serverId: ServerId) {
-        val recorded = recentPlaylistsByServer[serverId] ?: return
+    private fun restoreRecentPlayedItemsForServer(serverId: ServerId) {
+        val recorded = recentPlayedItemsByServer[serverId] ?: return
         if (recorded.isEmpty()) return
         _listenNowSections.update { current ->
             if (current.recentItems == recorded) current else current.copy(recentItems = recorded)

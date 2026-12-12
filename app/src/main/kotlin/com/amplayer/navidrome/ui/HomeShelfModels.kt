@@ -198,7 +198,7 @@ internal fun synthesizeRecentAlbumsFromSongs(
 
 /**
  * Builds the strictly Album/Playlist "最近播放" shelf list for Home:
- * 1. Explicitly recorded recently played/opened playlists & albums (most recent first).
+ * 1. Explicitly recorded recently played playlists & albums (most recent first).
  * 2. Server/Local recent albums ([recentAlbums]).
  * 3. Unique albums synthesized from [recentSongs] (deduplicated by `albumId` with valid artwork).
  * 4. Active created/subscribed [accountPlaylists] when still sparse.

@@ -199,6 +199,22 @@ internal fun shouldAutoScrollHeroToDailySlot(
     firstVisibleItemScrollOffset: Int,
 ): Boolean = firstVisibleItemIndex <= 1 && firstVisibleItemScrollOffset == 0
 
+/**
+ * Returns `true` when the leading item of Home "最近播放" changes to a different playlist/album
+ * on the same active server, indicating a newly played collection was prepended to index 0 and
+ * the keyed horizontal `LazyRow` should snap back to index 0 instead of staying anchored on the
+ * shifted prior first item.
+ */
+internal fun shouldAutoScrollRecentToHead(
+    previousServerId: ServerId?,
+    previousHeadKey: String?,
+    currentServerId: ServerId,
+    currentHeadKey: String?,
+): Boolean = previousServerId == currentServerId &&
+    previousHeadKey != null &&
+    currentHeadKey != null &&
+    previousHeadKey != currentHeadKey
+
 @Stable
 class ListenNowScrollStates(
     val vertical: LazyListState = LazyListState(),
@@ -207,6 +223,8 @@ class ListenNowScrollStates(
     initialSections: Map<String, LazyListState> = emptyMap(),
 ) {
     internal var lastHasDailyHeroCard: Boolean = false
+    internal var lastRecentServerId: ServerId? = null
+    internal var lastRecentHeadKey: String? = null
     private val sectionStates = HashMap<String, LazyListState>(initialSections)
 
     val newest: LazyListState get() = sectionState(ListenNowSectionIds.NEWEST)
@@ -552,6 +570,31 @@ fun ListenNowScreen(
             recentSongs = recentHistory,
             accountPlaylists = recentAccountPlaylists,
         )
+    }
+    val recentHeadKey = effectiveRecentShelfItems.firstOrNull()?.stableKey
+    LaunchedEffect(activeServer.id, recentHeadKey) {
+        val shouldScrollToHead = shouldAutoScrollRecentToHead(
+            previousServerId = scrollStates.lastRecentServerId,
+            previousHeadKey = scrollStates.lastRecentHeadKey,
+            currentServerId = activeServer.id,
+            currentHeadKey = recentHeadKey,
+        )
+        if (scrollStates.lastRecentServerId != activeServer.id) {
+            scrollStates.lastRecentServerId = activeServer.id
+            scrollStates.lastRecentHeadKey = recentHeadKey
+        } else if (recentHeadKey != null) {
+            scrollStates.lastRecentHeadKey = recentHeadKey
+        }
+        if (shouldScrollToHead) {
+            scrollStates.recent.scrollToItem(0)
+            withFrameNanos { }
+            if (
+                scrollStates.recent.firstVisibleItemIndex > 0 ||
+                scrollStates.recent.firstVisibleItemScrollOffset > 0
+            ) {
+                scrollStates.recent.scrollToItem(0)
+            }
+        }
     }
     val displaySections = remember(
         listenNow,

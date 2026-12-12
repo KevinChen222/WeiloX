@@ -457,7 +457,7 @@ class PluginSnapshotCacheStore(
     }
 
     /**
-     * Loads up to [MAX_RECENT_COLLECTIONS] deduplicated recently played/opened Albums & Playlists
+     * Loads up to [MAX_RECENT_COLLECTIONS] deduplicated recently played Albums & Playlists
      * for `(pluginId, accountScopeKey)` in most-recent-first order.
      */
     fun loadRecentCollections(

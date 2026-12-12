@@ -2314,7 +2314,7 @@ class MusicFreePluginAdapter(
     }.getOrNull()
 
     companion object {
-        const val DEFAULT_HOST_VERSION: String = "2.0.33"
+        const val DEFAULT_HOST_VERSION: String = "2.0.34"
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
         private const val MAX_SOURCE_PAYLOAD_CHARS: Int = 65_536
         private const val MAX_DECLARED_DOMAINS: Int = 24

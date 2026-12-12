@@ -104,7 +104,7 @@ interface PluginSnapshotStorageController {
 
     suspend fun saveUserLikedSongsSnapshot(serverId: ServerId, page: PluginCatalogPage<Song>) {}
 
-    /** Loads up to 24 deduplicated recently played/opened albums & playlists for [serverId]. */
+    /** Loads up to 24 deduplicated recently played albums & playlists for [serverId]. */
     suspend fun loadRecentlyPlayedItems(serverId: ServerId): PluginSnapshotEntry<ImmutableList<PluginShelfItem>>? = null
 
     /** Records an album or playlist at the head of [serverId]'s deduplicated recent items list. */

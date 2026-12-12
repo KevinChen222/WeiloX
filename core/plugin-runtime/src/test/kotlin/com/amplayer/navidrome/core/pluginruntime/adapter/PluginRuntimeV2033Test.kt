@@ -561,9 +561,9 @@ class PluginRuntimeV2033Test {
             assertFalse(manager.getUserFollowedArtists(sid, page = 1).getOrThrow().isEnd)
             assertTrue(manager.getUserFollowedArtists(sid, page = 2).getOrThrow().isEnd)
 
-            // 6. Default host version constant bumped to 2.0.33
+            // 6. Default host version constant stays aligned with current host version
             assertNotNull(MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
-            assertEquals("2.0.33", MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
+            assertEquals("2.0.34", MusicFreePluginAdapter.DEFAULT_HOST_VERSION)
         }
 
     private fun createDispatcher(): Dispatcher = object : Dispatcher() {
