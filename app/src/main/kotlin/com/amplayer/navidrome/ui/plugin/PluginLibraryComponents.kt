@@ -117,6 +117,109 @@ internal fun PluginLibrarySignInCard(
 }
 
 /**
+ * Compact 100%-Mochi error banner for plugin library slices, surfacing a retry button and an
+ * optional remediation CTA (`SIGN_IN` -> Login tab, `CONFIGURE_VARS` -> Variables tab).
+ */
+@Composable
+internal fun PluginErrorBanner(
+    message: String,
+    remediation: PluginErrorRemediation? = null,
+    onRetry: (() -> Unit)? = null,
+    onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    val iconShape = remember { MochiRoundedRectangle(12.dp) }
+    WeiloMochiListCard(
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("plugin_library_error_banner"),
+        showDividers = false,
+        animateHeight = false,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(iconShape)
+                        .background(colors.destructive.copy(alpha = 0.14f), iconShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    WeiloMochiIcon(
+                        spec = WeiloMochiIcons.AlertCircle,
+                        selected = true,
+                        size = 20.dp,
+                        tint = colors.destructive,
+                    )
+                }
+                Text(
+                    text = message,
+                    style = MochiTheme.textStyles.footnote,
+                    color = colors.labelPrimary,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            if ((remediation != null && onOpenPluginAuth != null) || onRetry != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.End),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    if (remediation != null && onOpenPluginAuth != null) {
+                        val actionLabel = when (remediation) {
+                            PluginErrorRemediation.SIGN_IN ->
+                                stringResource(R.string.plugin_error_action_sign_in)
+                            PluginErrorRemediation.CONFIGURE_VARS ->
+                                stringResource(R.string.plugin_error_action_configure)
+                        }
+                        WeiloMochiButton(
+                            onClick = { onOpenPluginAuth(remediation.toInitialAuthTab()) },
+                            style = MochiButtonStyle.Filled,
+                            minHeight = 34.dp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("plugin_error_banner_remediate_btn"),
+                        ) {
+                            Text(
+                                text = actionLabel,
+                                style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                    if (onRetry != null) {
+                        WeiloMochiButton(
+                            onClick = onRetry,
+                            style = MochiButtonStyle.Tonal,
+                            minHeight = 34.dp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                            modifier = Modifier.testTag("plugin_error_banner_retry_btn"),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.plugin_home_retry),
+                                style = MochiTheme.textStyles.footnote.copy(fontWeight = FontWeight.SemiBold),
+                                color = colors.labelPrimary,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
  * Reusable [PluginAuthSheet] host bound to the currently active plugin server so Library Root and
  * sub-pages can open the 3-state Mochi login sheet in one tap.
  */

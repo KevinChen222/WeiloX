@@ -45,12 +45,13 @@ internal class ListenNowLoader(
         serverId: ServerId,
         epoch: Long,
         force: Boolean = false,
+        hasVisibleSections: () -> Boolean = { false },
         updateSections: ((ListenNowSectionsState) -> ListenNowSectionsState) -> Unit,
         onRefreshingChanged: (Boolean) -> Unit,
         onError: (Throwable?) -> Unit = {},
     ) {
         if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return
-        var hasCachedHome = false
+        var hasCachedHome = hasVisibleSections()
         if (!force && snapshotStorage != null) {
             val snapshot = runCatchingCancellable {
                 snapshotStorage.loadHomeFeedSnapshot(serverId)
@@ -85,19 +86,24 @@ internal class ListenNowLoader(
                 onError(null)
                 val next = feed.toListenNowSectionsState(fallbackServerId = serverId)
                 val hasNetworkContent = next.heroItems.isNotEmpty() || next.customSections.isNotEmpty()
-                if (hasNetworkContent || !hasCachedHome) {
-                    updateSections { current ->
+                var preservedExistingOnEmptyForce = false
+                updateSections { current ->
+                    val hasCurrentVisible = current.heroItems.isNotEmpty() || current.customSections.isNotEmpty()
+                    if (!hasNetworkContent && (hasCachedHome || hasCurrentVisible)) {
+                        preservedExistingOnEmptyForce = true
+                        current
+                    } else {
                         val merged = next.copy(recentItems = current.recentItems)
                         if (merged == current) current else merged
                     }
-                    if (snapshotStorage != null && hasNetworkContent) {
-                        runCatchingCancellable {
-                            snapshotStorage.saveHomeFeedSnapshot(serverId, feed)
-                        }
+                }
+                if (!preservedExistingOnEmptyForce && snapshotStorage != null && hasNetworkContent) {
+                    runCatchingCancellable {
+                        snapshotStorage.saveHomeFeedSnapshot(serverId, feed)
                     }
                 }
             }.onFailure { err ->
-                if (!hasCachedHome) {
+                if (!hasCachedHome && !hasVisibleSections()) {
                     onError(err)
                 }
             }

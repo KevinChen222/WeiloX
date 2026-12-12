@@ -16,7 +16,9 @@ import com.amplayer.navidrome.core.source.PluginItemType
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.ui.HomeSectionSpec
 import com.amplayer.navidrome.ui.HomeShelfItem
+import com.amplayer.navidrome.ui.ListenNowSectionsState
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
@@ -26,6 +28,70 @@ import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.collections.immutable.toImmutableSet
+
+/**
+ * Unified immutable pagination slice for plugin-backed lists with built-in duplicate-page
+ * termination (`page > 1 && addedCount <= 0 -> isEnd = true`), SWR timestamp tracking, and
+ * structured error + remediation state.
+ */
+@Immutable
+data class PluginPaginatedSlice<T>(
+    val items: ImmutableList<T> = persistentListOf(),
+    val page: Int = 0,
+    val isEnd: Boolean = true,
+    val isLoading: Boolean = false,
+    val savedAtMs: Long = 0L,
+    val errorMessage: String? = null,
+    val errorRemediation: PluginErrorRemediation? = null,
+) {
+    val hasMore: Boolean
+        get() = !isEnd && page > 0
+
+    fun isFresh(nowEpochMs: Long, ttlMs: Long): Boolean =
+        page > 0 && isCacheTimestampFresh(savedAtMs, nowEpochMs, ttlMs)
+
+    fun withLoading(clearError: Boolean = true): PluginPaginatedSlice<T> = copy(
+        isLoading = true,
+        errorMessage = if (clearError) null else errorMessage,
+        errorRemediation = if (clearError) null else errorRemediation,
+    )
+
+    fun withError(
+        message: String,
+        remediation: PluginErrorRemediation?,
+    ): PluginPaginatedSlice<T> = copy(
+        isLoading = false,
+        errorMessage = message,
+        errorRemediation = remediation,
+    )
+
+    fun mergePage(
+        pageNumber: Int,
+        incoming: List<T>,
+        incomingIsEnd: Boolean,
+        keySelector: (T) -> String,
+        savedAtEpochMs: Long? = null,
+    ): PluginPaginatedSlice<T> {
+        val previousCount = if (pageNumber <= 1) 0 else items.size
+        val merged = if (pageNumber <= 1) {
+            incoming.distinctBy(keySelector).toImmutableList()
+        } else {
+            (items + incoming).distinctBy(keySelector).toImmutableList()
+        }
+        val addedCount = merged.size - previousCount
+        val reachedEnd = incomingIsEnd ||
+            (pageNumber > 1 && (incoming.isEmpty() || addedCount <= 0))
+        return copy(
+            items = merged,
+            page = pageNumber,
+            isEnd = reachedEnd,
+            isLoading = false,
+            savedAtMs = savedAtEpochMs ?: savedAtMs,
+            errorMessage = null,
+            errorRemediation = null,
+        )
+    }
+}
 
 /**
  * Paginated in-memory cache state for a single plugin-declared custom Library section
@@ -193,8 +259,74 @@ data class PluginLibraryState(
     val followedArtistsSavedAtMs: Long = 0L,
     val likedSongsSavedAtMs: Long = 0L,
     val playlistSavedOverrides: ImmutableMap<String, Boolean> = persistentMapOf(),
-    val authError: String? = null,
+    val playlistsError: String? = null,
+    val playlistsRemediation: PluginErrorRemediation? = null,
+    val savedAlbumsError: String? = null,
+    val savedAlbumsRemediation: PluginErrorRemediation? = null,
+    val followedArtistsError: String? = null,
+    val followedArtistsRemediation: PluginErrorRemediation? = null,
+    val likedSongsError: String? = null,
+    val likedSongsRemediation: PluginErrorRemediation? = null,
+    val subscribedPodcastsError: String? = null,
+    val subscribedPodcastsRemediation: PluginErrorRemediation? = null,
+    val recommendPodcastsError: String? = null,
+    val recommendPodcastsRemediation: PluginErrorRemediation? = null,
+    val dailySongsError: String? = null,
+    val dailySongsRemediation: PluginErrorRemediation? = null,
 ) {
+    val savedAlbumsSlice: PluginPaginatedSlice<Album>
+        get() = PluginPaginatedSlice(
+            items = savedAlbums,
+            page = albumsPage,
+            isEnd = albumsEnd,
+            isLoading = isLoadingAlbums,
+            savedAtMs = savedAlbumsSavedAtMs,
+            errorMessage = savedAlbumsError,
+            errorRemediation = savedAlbumsRemediation,
+        )
+
+    val followedArtistsSlice: PluginPaginatedSlice<Artist>
+        get() = PluginPaginatedSlice(
+            items = followedArtists,
+            page = artistsPage,
+            isEnd = artistsEnd,
+            isLoading = isLoadingArtists,
+            savedAtMs = followedArtistsSavedAtMs,
+            errorMessage = followedArtistsError,
+            errorRemediation = followedArtistsRemediation,
+        )
+
+    val likedSongsSlice: PluginPaginatedSlice<Song>
+        get() = PluginPaginatedSlice(
+            items = likedSongs,
+            page = likedSongsPage,
+            isEnd = likedSongsEnd,
+            isLoading = isLoadingLikedSongs,
+            savedAtMs = likedSongsSavedAtMs,
+            errorMessage = likedSongsError,
+            errorRemediation = likedSongsRemediation,
+        )
+
+    val subscribedPodcastsSlice: PluginPaginatedSlice<Podcast>
+        get() = PluginPaginatedSlice(
+            items = subscribedPodcasts,
+            page = subscribedPodcastsPage,
+            isEnd = subscribedPodcastsEnd,
+            isLoading = isLoadingSubscribedPodcasts,
+            savedAtMs = subscribedPodcastsSavedAtMs,
+            errorMessage = subscribedPodcastsError,
+            errorRemediation = subscribedPodcastsRemediation,
+        )
+
+    val recommendPodcastsSlice: PluginPaginatedSlice<Podcast>
+        get() = PluginPaginatedSlice(
+            items = recommendPodcasts,
+            page = recommendPodcastsPage,
+            isEnd = recommendPodcastsEnd,
+            isLoading = isLoadingRecommendPodcasts,
+            errorMessage = recommendPodcastsError,
+            errorRemediation = recommendPodcastsRemediation,
+        )
     val recentAccountPlaylists: ImmutableList<Playlist>
         get() = buildList {
             addAll(createdPlaylists)
@@ -330,7 +462,8 @@ data class PluginLibraryState(
                 (pageResult.page > 1 && addedCount <= 0),
             isLoadingPlaylists = false,
             playlistsSavedAtMs = savedAtEpochMs ?: playlistsSavedAtMs,
-            authError = null,
+            playlistsError = null,
+            playlistsRemediation = null,
         )
     }
 
@@ -339,20 +472,21 @@ data class PluginLibraryState(
         savedAtEpochMs: Long? = null,
     ): PluginLibraryState {
         val incoming = pageResult.items.map { if (it.isStarred) it else it.copy(isStarred = true) }
-        val merged = if (pageResult.page <= 1) {
-            incoming.distinctBy { it.id }.toImmutableList()
-        } else {
-            (savedAlbums + incoming).distinctBy { it.id }.toImmutableList()
-        }
-        val addedCount = merged.size - savedAlbums.size
+        val nextSlice = savedAlbumsSlice.mergePage(
+            pageNumber = pageResult.page,
+            incoming = incoming,
+            incomingIsEnd = pageResult.isEnd,
+            keySelector = Album::id,
+            savedAtEpochMs = savedAtEpochMs,
+        )
         return copy(
-            savedAlbums = merged,
-            albumsPage = pageResult.page,
-            albumsEnd = pageResult.isEnd ||
-                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
+            savedAlbums = nextSlice.items,
+            albumsPage = nextSlice.page,
+            albumsEnd = nextSlice.isEnd,
             isLoadingAlbums = false,
-            savedAlbumsSavedAtMs = savedAtEpochMs ?: savedAlbumsSavedAtMs,
-            authError = null,
+            savedAlbumsSavedAtMs = nextSlice.savedAtMs,
+            savedAlbumsError = null,
+            savedAlbumsRemediation = null,
         )
     }
 
@@ -361,23 +495,24 @@ data class PluginLibraryState(
         savedAtEpochMs: Long? = null,
     ): PluginLibraryState {
         val incoming = pageResult.items.map { if (it.isStarred) it else it.copy(isStarred = true) }
-        val merged = if (pageResult.page <= 1) {
-            incoming.distinctBy { it.id }.toImmutableList()
-        } else {
-            (followedArtists + incoming).distinctBy { it.id }.toImmutableList()
-        }
-        val addedCount = merged.size - followedArtists.size
-        val (sorted, letterMap) = buildSortedArtistsAndIndex(merged)
+        val nextSlice = followedArtistsSlice.mergePage(
+            pageNumber = pageResult.page,
+            incoming = incoming,
+            incomingIsEnd = pageResult.isEnd,
+            keySelector = Artist::id,
+            savedAtEpochMs = savedAtEpochMs,
+        )
+        val (sorted, letterMap) = buildSortedArtistsAndIndex(nextSlice.items)
         return copy(
-            followedArtists = merged,
+            followedArtists = nextSlice.items,
             sortedFollowedArtists = sorted,
             followedArtistLetterMap = letterMap,
-            artistsPage = pageResult.page,
-            artistsEnd = pageResult.isEnd ||
-                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
+            artistsPage = nextSlice.page,
+            artistsEnd = nextSlice.isEnd,
             isLoadingArtists = false,
-            followedArtistsSavedAtMs = savedAtEpochMs ?: followedArtistsSavedAtMs,
-            authError = null,
+            followedArtistsSavedAtMs = nextSlice.savedAtMs,
+            followedArtistsError = null,
+            followedArtistsRemediation = null,
         )
     }
 
@@ -386,22 +521,23 @@ data class PluginLibraryState(
         savedAtEpochMs: Long? = null,
     ): PluginLibraryState {
         val incoming = pageResult.items.map { if (it.isStarred) it else it.copy(isStarred = true) }
-        val merged = if (pageResult.page <= 1) {
-            incoming.distinctBy { it.id }.toImmutableList()
-        } else {
-            (likedSongs + incoming).distinctBy { it.id }.toImmutableList()
-        }
-        val addedCount = merged.size - likedSongs.size
+        val nextSlice = likedSongsSlice.mergePage(
+            pageNumber = pageResult.page,
+            incoming = incoming,
+            incomingIsEnd = pageResult.isEnd,
+            keySelector = Song::id,
+            savedAtEpochMs = savedAtEpochMs,
+        )
         val nextIds = (likedSongIds + incoming.map { it.id }).toImmutableSet()
         return copy(
-            likedSongs = merged,
+            likedSongs = nextSlice.items,
             likedSongIds = nextIds,
-            likedSongsPage = pageResult.page,
-            likedSongsEnd = pageResult.isEnd ||
-                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
+            likedSongsPage = nextSlice.page,
+            likedSongsEnd = nextSlice.isEnd,
             isLoadingLikedSongs = false,
-            likedSongsSavedAtMs = savedAtEpochMs ?: likedSongsSavedAtMs,
-            authError = null,
+            likedSongsSavedAtMs = nextSlice.savedAtMs,
+            likedSongsError = null,
+            likedSongsRemediation = null,
         )
     }
 
@@ -410,29 +546,29 @@ data class PluginLibraryState(
         savedAtEpochMs: Long? = null,
     ): PluginLibraryState {
         val incoming = pageResult.items.map { podcast ->
-            val withServer = if (podcast.serverId == null && serverId != null) {
+            if (podcast.serverId == null && serverId != null) {
                 podcast.copy(serverId = serverId, subscribed = true)
             } else if (!podcast.subscribed) {
                 podcast.copy(subscribed = true)
             } else {
                 podcast
             }
-            withServer
         }
-        val merged = if (pageResult.page <= 1) {
-            incoming.distinctBy { it.id }.toImmutableList()
-        } else {
-            (subscribedPodcasts + incoming).distinctBy { it.id }.toImmutableList()
-        }
-        val addedCount = merged.size - subscribedPodcasts.size
+        val nextSlice = subscribedPodcastsSlice.mergePage(
+            pageNumber = pageResult.page,
+            incoming = incoming,
+            incomingIsEnd = pageResult.isEnd,
+            keySelector = Podcast::id,
+            savedAtEpochMs = savedAtEpochMs,
+        )
         return copy(
-            subscribedPodcasts = merged,
-            subscribedPodcastsPage = pageResult.page,
-            subscribedPodcastsEnd = pageResult.isEnd ||
-                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
+            subscribedPodcasts = nextSlice.items,
+            subscribedPodcastsPage = nextSlice.page,
+            subscribedPodcastsEnd = nextSlice.isEnd,
             isLoadingSubscribedPodcasts = false,
-            subscribedPodcastsSavedAtMs = savedAtEpochMs ?: subscribedPodcastsSavedAtMs,
-            authError = null,
+            subscribedPodcastsSavedAtMs = nextSlice.savedAtMs,
+            subscribedPodcastsError = null,
+            subscribedPodcastsRemediation = null,
         )
     }
 
@@ -442,18 +578,19 @@ data class PluginLibraryState(
         val incoming = pageResult.items.map { podcast ->
             if (podcast.serverId == null && serverId != null) podcast.copy(serverId = serverId) else podcast
         }
-        val merged = if (pageResult.page <= 1) {
-            incoming.distinctBy { it.id }.toImmutableList()
-        } else {
-            (recommendPodcasts + incoming).distinctBy { it.id }.toImmutableList()
-        }
-        val addedCount = merged.size - recommendPodcasts.size
+        val nextSlice = recommendPodcastsSlice.mergePage(
+            pageNumber = pageResult.page,
+            incoming = incoming,
+            incomingIsEnd = pageResult.isEnd,
+            keySelector = Podcast::id,
+        )
         return copy(
-            recommendPodcasts = merged,
-            recommendPodcastsPage = pageResult.page,
-            recommendPodcastsEnd = pageResult.isEnd ||
-                (pageResult.page > 1 && (pageResult.items.isEmpty() || addedCount <= 0)),
+            recommendPodcasts = nextSlice.items,
+            recommendPodcastsPage = nextSlice.page,
+            recommendPodcastsEnd = nextSlice.isEnd,
             isLoadingRecommendPodcasts = false,
+            recommendPodcastsError = null,
+            recommendPodcastsRemediation = null,
         )
     }
 
@@ -706,4 +843,98 @@ internal fun ImmutableList<Song>.withPluginLikedOverlay(
         }
     }
     return if (changed) mapped.toImmutableList() else this
+}
+
+internal fun HomeShelfItem.withPluginLikedOverlay(likedSongIds: Set<String>): HomeShelfItem =
+    when (this) {
+        is HomeShelfItem.SongItem -> {
+            if (!song.serverId.isPluginId) {
+                this
+            } else {
+                val liked = song.id in likedSongIds
+                if (song.isStarred != liked) copy(song = song.copy(isStarred = liked)) else this
+            }
+        }
+        else -> this
+    }
+
+internal fun ImmutableList<HomeShelfItem>.withPluginLikedShelfOverlay(
+    likedSongIds: Set<String>,
+): ImmutableList<HomeShelfItem> {
+    if (isEmpty()) return this
+    var changed = false
+    val mapped = map { item ->
+        val updated = item.withPluginLikedOverlay(likedSongIds)
+        if (updated !== item) changed = true
+        updated
+    }
+    return if (changed) mapped.toImmutableList() else this
+}
+
+internal fun ListenNowSectionsState.withPluginLikedOverlay(
+    likedSongIds: Set<String>,
+): ListenNowSectionsState {
+    val nextHero = heroItems.withPluginLikedShelfOverlay(likedSongIds)
+    val nextRecent = recentItems.withPluginLikedShelfOverlay(likedSongIds)
+    var sectionsChanged = false
+    val nextCustomSections = customSections.map { section: HomeSectionSpec ->
+        val nextItems = section.items.withPluginLikedShelfOverlay(likedSongIds)
+        if (nextItems !== section.items) {
+            sectionsChanged = true
+            section.copy(items = nextItems)
+        } else {
+            section
+        }
+    }
+    return if (nextHero === heroItems && nextRecent === recentItems && !sectionsChanged) {
+        this
+    } else {
+        copy(
+            heroItems = nextHero,
+            recentItems = nextRecent,
+            customSections = if (sectionsChanged) nextCustomSections.toImmutableList() else customSections,
+        )
+    }
+}
+
+internal fun PluginCustomLibrarySectionState.withPluginLikedOverlay(
+    likedSongIds: Set<String>,
+): PluginCustomLibrarySectionState {
+    val nextSongs = songs.withPluginLikedOverlay(likedSongIds)
+    return if (nextSongs === songs) this else copy(songs = nextSongs)
+}
+
+internal fun PluginCustomSearchTabResultState.withPluginLikedOverlay(
+    likedSongIds: Set<String>,
+): PluginCustomSearchTabResultState {
+    val nextSongs = songs.withPluginLikedOverlay(likedSongIds)
+    return if (nextSongs === songs) this else copy(songs = nextSongs)
+}
+
+internal fun PluginSearchUiState.withPluginLikedOverlay(
+    likedSongIds: Set<String>,
+): PluginSearchUiState {
+    val nextSongs = songs.withPluginLikedOverlay(likedSongIds)
+    val nextEpisodes = podcastEpisodes.withPluginLikedOverlay(likedSongIds)
+    var tabsChanged = false
+    val nextTabs = if (customTabResults.isEmpty()) {
+        customTabResults
+    } else {
+        buildMap(customTabResults.size) {
+            for ((tabId, bucket) in customTabResults) {
+                val updated = bucket.withPluginLikedOverlay(likedSongIds)
+                if (updated !== bucket) tabsChanged = true
+                put(tabId, updated)
+            }
+        }.toImmutableMap()
+    }
+    return if (nextSongs === songs && nextEpisodes === podcastEpisodes && !tabsChanged) {
+        this
+    } else {
+        copy(
+            songs = nextSongs,
+            podcastEpisodes = nextEpisodes,
+            customTabResults = if (tabsChanged) nextTabs else customTabResults,
+        )
+    }
 }

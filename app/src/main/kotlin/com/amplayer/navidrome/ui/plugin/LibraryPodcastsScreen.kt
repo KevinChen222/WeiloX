@@ -15,7 +15,6 @@ import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -63,8 +62,16 @@ import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.showPodcastMenu
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 import ui.feice.mochi.basic.MochiEmptyState
+import ui.feice.mochi.basic.MochiRefreshIndicator
+import ui.feice.mochi.basic.Text
+import ui.feice.mochi.basic.mochiRefreshHold
+import ui.feice.mochi.basic.rememberMochiRefreshState
+import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
 /**
  * Reusable 2-column G2 squircle artwork card for podcasts across Library Root, Favorites,
@@ -201,6 +208,12 @@ internal fun LibraryPodcastsScreen(
     onToggleSubscribe: ((Podcast) -> Unit)?,
     onOpenPluginAuth: (() -> Unit)?,
     onBack: () -> Unit,
+    onRefresh: (() -> Unit)? = null,
+    subscribedErrorMessage: String? = null,
+    subscribedErrorRemediation: PluginErrorRemediation? = null,
+    recommendErrorMessage: String? = null,
+    recommendErrorRemediation: PluginErrorRemediation? = null,
+    onOpenPluginAuthWithTab: ((PluginAuthTab?) -> Unit)? = null,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
     handleSystemBack: Boolean = true,
     gridState: LazyGridState = rememberLazyGridState(),
@@ -209,8 +222,30 @@ internal fun LibraryPodcastsScreen(
     val colors = AmTheme.colors
     val isNavTransitioning = LocalIsNavTransitioning.current
     val latestOnEnsureLoaded by rememberUpdatedState(onEnsureLoaded)
+    val latestOnRefresh by rememberUpdatedState(onRefresh ?: onEnsureLoaded)
     val latestOnLoadMoreSubscribed by rememberUpdatedState(onLoadMoreSubscribed)
     val latestOnLoadMoreRecommend by rememberUpdatedState(onLoadMoreRecommend)
+    val latestIsLoadingAny by rememberUpdatedState(isLoadingSubscribed || isLoadingRecommend)
+    val resolveAuthLauncher: ((PluginAuthTab?) -> Unit)? = onOpenPluginAuthWithTab
+        ?: onOpenPluginAuth?.let { fn -> { _ -> fn() } }
+
+    val overscroll = rememberMochiOverscrollEffect()
+    val refreshState = rememberMochiRefreshState(
+        overscroll = overscroll,
+        onRefresh = {
+            latestOnRefresh()
+            withTimeoutOrNull(250L) {
+                snapshotFlow { latestIsLoadingAny }.first { it }
+            }
+            if (latestIsLoadingAny) {
+                withTimeoutOrNull(12_000L) {
+                    snapshotFlow { latestIsLoadingAny }.first { !it }
+                }
+            } else {
+                delay(200L)
+            }
+        },
+    )
 
     LaunchedEffect(Unit) {
         latestOnEnsureLoaded()
@@ -256,11 +291,14 @@ internal fun LibraryPodcastsScreen(
         handleSystemBack = handleSystemBack,
         modifier = modifier,
     ) { contentPadding ->
+        Box(modifier = Modifier.fillMaxSize()) {
         LazyVerticalGrid(
             columns = GridCells.Fixed(2),
             state = gridState,
+            overscrollEffect = overscroll,
             modifier = Modifier
                 .fillMaxSize()
+                .mochiRefreshHold(refreshState)
                 .testTag("library_podcasts_grid"),
             contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -331,6 +369,19 @@ internal fun LibraryPodcastsScreen(
                                     color = colors.brandPrimary,
                                 )
                             }
+                        }
+                    } else if (subscribedPodcasts.isEmpty() && !subscribedErrorMessage.isNullOrBlank()) {
+                        item(
+                            key = "podcasts_subscribed_error",
+                            span = { GridItemSpan(maxLineSpan) },
+                        ) {
+                            PluginErrorBanner(
+                                message = subscribedErrorMessage,
+                                remediation = subscribedErrorRemediation,
+                                onRetry = onRefresh ?: onEnsureLoaded,
+                                onOpenPluginAuth = resolveAuthLauncher,
+                                modifier = Modifier.padding(bottom = 12.dp),
+                            )
                         }
                     } else if (subscribedPodcasts.isEmpty() && !supportsRecommendPodcasts) {
                         item(
@@ -439,6 +490,19 @@ internal fun LibraryPodcastsScreen(
                             )
                         }
                     }
+                } else if (recommendPodcasts.isEmpty() && !recommendErrorMessage.isNullOrBlank()) {
+                    item(
+                        key = "podcasts_recommend_error",
+                        span = { GridItemSpan(maxLineSpan) },
+                    ) {
+                        PluginErrorBanner(
+                            message = recommendErrorMessage,
+                            remediation = recommendErrorRemediation,
+                            onRetry = onRefresh ?: onEnsureLoaded,
+                            onOpenPluginAuth = resolveAuthLauncher,
+                            modifier = Modifier.padding(bottom = 12.dp),
+                        )
+                    }
                 } else if (recommendPodcasts.isEmpty() && !supportsSubscribedPodcasts) {
                     item(
                         key = "podcasts_recommend_empty",
@@ -497,6 +561,14 @@ internal fun LibraryPodcastsScreen(
                     }
                 }
             }
+        }
+        MochiRefreshIndicator(
+            state = refreshState,
+            color = colors.brandPrimary,
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = contentPadding.calculateTopPadding()),
+        )
         }
     }
 }

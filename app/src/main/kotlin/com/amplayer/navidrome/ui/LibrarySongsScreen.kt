@@ -23,7 +23,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.Text
+import ui.feice.mochi.basic.Text
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
@@ -94,6 +94,9 @@ import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorBanner
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -211,7 +214,11 @@ fun LibrarySongsScreen(
     pluginSongs: ImmutableList<Song>? = null,
     pluginShowSignInPrompt: Boolean = false,
     pluginHasMore: Boolean = false,
+    pluginErrorMessage: String? = null,
+    pluginErrorRemediation: PluginErrorRemediation? = null,
+    onRetryPluginSongs: (() -> Unit)? = null,
     onOpenPluginAuth: (() -> Unit)? = null,
+    onOpenPluginAuthWithTab: ((PluginAuthTab?) -> Unit)? = onOpenPluginAuth?.let { fn -> { _ -> fn() } },
     onLoadMorePluginSongs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
@@ -464,6 +471,14 @@ fun LibrarySongsScreen(
                         PluginLibrarySignInCard(
                             onSignIn = onOpenPluginAuth,
                             modifier = Modifier.padding(top = 8.dp),
+                        )
+                    } else if (isPluginMode && !showLoadingIndicator && pluginErrorMessage != null) {
+                        PluginErrorBanner(
+                            message = pluginErrorMessage,
+                            remediation = pluginErrorRemediation,
+                            onRetry = onRetryPluginSongs,
+                            onOpenPluginAuth = onOpenPluginAuthWithTab,
+                            modifier = Modifier.padding(top = 12.dp),
                         )
                     } else if (isPluginMode && !showLoadingIndicator) {
                         MochiEmptyState(

@@ -1,0 +1,600 @@
+package com.amplayer.navidrome.ui.browse
+
+import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.Podcast
+import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.PlaybackController
+import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.source.PluginCollectionType
+import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
+import com.amplayer.navidrome.ui.DetailRouteKey
+import com.amplayer.navidrome.ui.PluginMutationNotice
+import com.amplayer.navidrome.ui.ServerSessionCoordinator
+import com.amplayer.navidrome.ui.plugin.isPluginAuthFailure
+import com.amplayer.navidrome.ui.plugin.isPluginSetupFailure
+import com.amplayer.navidrome.ui.plugin.movePlaylistTrack
+import com.amplayer.navidrome.util.runCatchingCancellable
+import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.launch
+
+/**
+ * Coordinates optimistic favorite/save/follow/subscribe/playlist CRUD mutations across Subsonic,
+ * Local Folder, and Plugin sources, with write-through SWR disk snapshot updates on `plugin:*`
+ * so navigating back or cold-rehydrating never resurrects stale items.
+ */
+internal class CatalogMutationCoordinator(
+    private val scope: CoroutineScope,
+    private val activeServer: StateFlow<ServerConfig?>,
+    private val playbackState: StateFlow<PlaybackUiState>,
+    private val nowPlayingPlaybackState: StateFlow<PlaybackUiState>,
+    private val playbackController: PlaybackController,
+    private val sessionCoordinator: ServerSessionCoordinator,
+    private val sourceRegistry: SourceRegistry?,
+    private val detailCoordinator: DetailRouteCoordinator,
+    private val pluginCoordinator: PluginLibraryCoordinator,
+) {
+    private val _pluginMutationNotices = Channel<PluginMutationNotice>(Channel.BUFFERED)
+    val pluginMutationNotices: Flow<PluginMutationNotice> = _pluginMutationNotices.receiveAsFlow()
+
+    fun emitNotice(notice: PluginMutationNotice) {
+        _pluginMutationNotices.trySend(notice)
+    }
+
+    fun toggleFavoriteCurrent() {
+        val current = nowPlayingPlaybackState.value.currentSong ?: playbackState.value.currentSong
+        if (current != null && current.serverId.isPluginId) {
+            toggleFavorite(current)
+        } else {
+            playbackController.toggleFavoriteCurrent()
+        }
+    }
+
+    fun toggleFavorite(song: Song) {
+        if (!song.serverId.isPluginId) {
+            playbackController.toggleFavorite(song)
+            return
+        }
+        val source = sourceRegistry?.getSource(song.serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsSongLikeMutation) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持收藏歌曲"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.serverId == song.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val currentlyLiked = if (snapshot.serverId == song.serverId &&
+            (snapshot.hasLoadedLikedSongIds || snapshot.likedSongsPage > 0)
+        ) {
+            song.id in snapshot.likedSongIds
+        } else {
+            song.isStarred || (snapshot.serverId == song.serverId && song.id in snapshot.likedSongIds)
+        }
+        val nextLiked = !currentlyLiked
+        val epoch = sessionCoordinator.currentEpoch()
+        pluginCoordinator.updateState { state ->
+            if (state.serverId == song.serverId) state.withSongLikedOptimistic(song, nextLiked) else state
+        }
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.setSongLiked(song, nextLiked).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, song.serverId)) return@launch
+            result.onSuccess { confirmedLiked ->
+                if (confirmedLiked != nextLiked) {
+                    pluginCoordinator.updateState { state ->
+                        if (state.serverId == song.serverId) state.withSongLikedOptimistic(song, confirmedLiked) else state
+                    }
+                }
+                pluginCoordinator.persistLikedSongsMutation(song.serverId, song, confirmedLiked)
+            }.onFailure { err ->
+                pluginCoordinator.updateState { state ->
+                    if (state.serverId == song.serverId) state.withSongLikedOptimistic(song, currentlyLiked) else state
+                }
+                emitPluginMutationFailure(err, fallback = "收藏操作失败，请重试")
+            }
+        }
+    }
+
+    fun toggleFavoriteAlbum(album: Album) {
+        if (!album.serverId.isPluginId) {
+            val nextStarred = !album.isStarred
+            val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
+            synchronized(detailCoordinator.commitLock) {
+                detailCoordinator.albumStarOverlay.recordToggle(key, nextStarred)
+                detailCoordinator.albumDetailCache.updateSummaryIfPresent(key) { current ->
+                    current.copy(isStarred = nextStarred)
+                }
+                detailCoordinator.albumDetailCache.updateDetailIfPresent(key) { current ->
+                    current.copy(album = current.album.copy(isStarred = nextStarred))
+                }
+            }
+            playbackController.toggleFavoriteAlbum(album)
+            return
+        }
+
+        val source = sourceRegistry?.getSource(album.serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsCollectionSaveMutation) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持收藏专辑"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.serverId == album.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val key = DetailRouteKey(serverId = album.serverId, entityId = album.id)
+        val currentlySaved = album.isStarred ||
+            (snapshot.serverId == album.serverId && snapshot.isAlbumSaved(album.id))
+        val nextSaved = !currentlySaved
+        val epoch = sessionCoordinator.currentEpoch()
+
+        applyPluginAlbumStarOptimistic(key, album, nextSaved)
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.setCollectionSaved(PluginCollectionType.ALBUM, album.id, nextSaved).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, album.serverId)) return@launch
+            result.onSuccess { confirmedSaved ->
+                if (confirmedSaved != nextSaved) {
+                    applyPluginAlbumStarOptimistic(key, album, confirmedSaved)
+                }
+                pluginCoordinator.persistSavedAlbumsMutation(album.serverId, album, confirmedSaved)
+            }.onFailure { err ->
+                applyPluginAlbumStarOptimistic(key, album, currentlySaved)
+                emitPluginMutationFailure(err, fallback = "收藏专辑失败，请重试")
+            }
+        }
+    }
+
+    private fun applyPluginAlbumStarOptimistic(key: DetailRouteKey, album: Album, saved: Boolean) {
+        synchronized(detailCoordinator.commitLock) {
+            detailCoordinator.albumStarOverlay.recordToggle(key, saved)
+            detailCoordinator.albumDetailCache.updateSummaryIfPresent(key) { current ->
+                current.copy(isStarred = saved)
+            }
+            detailCoordinator.albumDetailCache.updateDetailIfPresent(key) { current ->
+                current.copy(album = current.album.copy(isStarred = saved))
+            }
+        }
+        pluginCoordinator.updateState { state ->
+            if (state.serverId == album.serverId) state.withAlbumSavedOptimistic(album, saved) else state
+        }
+    }
+
+    fun toggleFavoriteArtist(artist: Artist) {
+        if (!artist.serverId.isPluginId) {
+            val nextStarred = !artist.isStarred
+            val key = DetailRouteKey(serverId = artist.serverId, entityId = artist.id)
+            synchronized(detailCoordinator.commitLock) {
+                detailCoordinator.artistStarOverlay.recordToggle(key, nextStarred)
+                detailCoordinator.artistDetailCache.updateSummaryIfPresent(key) { current ->
+                    current.copy(isStarred = nextStarred)
+                }
+                detailCoordinator.artistDetailCache.updateDetailIfPresent(key) { current ->
+                    current.copy(artist = current.artist.copy(isStarred = nextStarred))
+                }
+            }
+            playbackController.toggleFavoriteArtist(artist)
+            return
+        }
+
+        val source = sourceRegistry?.getSource(artist.serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsCollectionSaveMutation) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持关注艺人"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.serverId == artist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val key = DetailRouteKey(serverId = artist.serverId, entityId = artist.id)
+        val currentlyFollowed = artist.isStarred ||
+            (snapshot.serverId == artist.serverId && snapshot.isArtistFollowed(artist.id))
+        val nextFollowed = !currentlyFollowed
+        val epoch = sessionCoordinator.currentEpoch()
+
+        applyPluginArtistStarOptimistic(key, artist, nextFollowed)
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.setCollectionSaved(PluginCollectionType.ARTIST, artist.id, nextFollowed).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, artist.serverId)) return@launch
+            result.onSuccess { confirmedFollowed ->
+                if (confirmedFollowed != nextFollowed) {
+                    applyPluginArtistStarOptimistic(key, artist, confirmedFollowed)
+                }
+                pluginCoordinator.persistFollowedArtistsMutation(artist.serverId, artist, confirmedFollowed)
+            }.onFailure { err ->
+                applyPluginArtistStarOptimistic(key, artist, currentlyFollowed)
+                emitPluginMutationFailure(err, fallback = "关注艺人失败，请重试")
+            }
+        }
+    }
+
+    private fun applyPluginArtistStarOptimistic(key: DetailRouteKey, artist: Artist, followed: Boolean) {
+        synchronized(detailCoordinator.commitLock) {
+            detailCoordinator.artistStarOverlay.recordToggle(key, followed)
+            detailCoordinator.artistDetailCache.updateSummaryIfPresent(key) { current ->
+                current.copy(isStarred = followed)
+            }
+            detailCoordinator.artistDetailCache.updateDetailIfPresent(key) { current ->
+                current.copy(artist = current.artist.copy(isStarred = followed))
+            }
+        }
+        pluginCoordinator.updateState { state ->
+            if (state.serverId == artist.serverId) state.withArtistFollowedOptimistic(artist, followed) else state
+        }
+    }
+
+    fun toggleSubscribePluginPlaylist(playlist: Playlist) {
+        if (!playlist.serverId.isPluginId) return
+        val source = sourceRegistry?.getSource(playlist.serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsCollectionSaveMutation) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持收藏歌单"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val currentlySubscribed = snapshot.serverId == playlist.serverId &&
+            snapshot.isPlaylistSubscribed(playlist.id)
+        val nextSubscribed = !currentlySubscribed
+        val epoch = sessionCoordinator.currentEpoch()
+
+        pluginCoordinator.updateState { state ->
+            if (state.serverId == playlist.serverId) {
+                state.withPlaylistSubscribedOptimistic(playlist, nextSubscribed)
+            } else {
+                state
+            }
+        }
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.setCollectionSaved(PluginCollectionType.PLAYLIST, playlist.id, nextSubscribed).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
+            result.onSuccess { confirmed ->
+                if (confirmed != nextSubscribed) {
+                    pluginCoordinator.updateState { state ->
+                        if (state.serverId == playlist.serverId) {
+                            state.withPlaylistSubscribedOptimistic(playlist, confirmed)
+                        } else {
+                            state
+                        }
+                    }
+                }
+                pluginCoordinator.persistPlaylistsMutation(playlist.serverId) { existing ->
+                    val nextSub = if (confirmed) {
+                        (listOf(playlist) + existing.subscribed.filterNot { it.id == playlist.id }).toImmutableList()
+                    } else {
+                        existing.subscribed.filterNot { it.id == playlist.id }.toImmutableList()
+                    }
+                    existing.copy(subscribed = nextSub)
+                }
+                _pluginMutationNotices.trySend(
+                    PluginMutationNotice(if (confirmed) "已收藏歌单" else "已取消收藏歌单"),
+                )
+            }.onFailure { err ->
+                pluginCoordinator.updateState { state ->
+                    if (state.serverId == playlist.serverId) {
+                        state.withPlaylistSubscribedOptimistic(playlist, currentlySubscribed)
+                    } else {
+                        state
+                    }
+                }
+                emitPluginMutationFailure(err, fallback = "操作歌单收藏失败，请重试")
+            }
+        }
+    }
+
+    fun deletePluginPlaylist(playlist: Playlist) {
+        if (!playlist.serverId.isPluginId) return
+        val source = sourceRegistry?.getSource(playlist.serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsPlaylistDelete) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持删除歌单"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val epoch = sessionCoordinator.currentEpoch()
+        pluginCoordinator.updateState { state ->
+            if (state.serverId == playlist.serverId) state.withCreatedPlaylistRemoved(playlist.id) else state
+        }
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.deletePlaylist(playlist).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
+            result.onSuccess {
+                pluginCoordinator.persistPlaylistsMutation(playlist.serverId) { existing ->
+                    existing.copy(created = existing.created.filterNot { it.id == playlist.id }.toImmutableList())
+                }
+                _pluginMutationNotices.trySend(PluginMutationNotice("已删除歌单「${playlist.name}」"))
+            }.onFailure { err ->
+                pluginCoordinator.updateState { state ->
+                    if (state.serverId == playlist.serverId) state.withCreatedPlaylistAdded(playlist) else state
+                }
+                emitPluginMutationFailure(err, fallback = "删除歌单失败，请重试")
+            }
+        }
+    }
+
+    fun renamePluginPlaylist(playlist: Playlist, newTitle: String) {
+        if (!playlist.serverId.isPluginId) return
+        val trimmedTitle = newTitle.trim()
+        if (trimmedTitle.isEmpty() || trimmedTitle == playlist.name) return
+        val source = sourceRegistry?.getSource(playlist.serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsPlaylistRename) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持重命名歌单"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val previousName = playlist.name
+        val routeKey = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        val epoch = sessionCoordinator.currentEpoch()
+
+        fun applyNameLocally(name: String) {
+            pluginCoordinator.updateState { state ->
+                if (state.serverId == playlist.serverId) {
+                    state.withCreatedPlaylistRenamed(playlist.id, name)
+                } else {
+                    state
+                }
+            }
+            detailCoordinator.playlistDetailCache.updateSummaryIfPresent(routeKey) { it.copy(name = name) }
+            detailCoordinator.playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
+                detail.copy(playlist = detail.playlist.copy(name = name))
+            }
+        }
+
+        applyNameLocally(trimmedTitle)
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.renamePlaylist(playlist, trimmedTitle).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
+            result.onSuccess { updated ->
+                val resolvedTitle = updated.name.trim().ifBlank { trimmedTitle }
+                applyNameLocally(resolvedTitle)
+                pluginCoordinator.persistPlaylistsMutation(playlist.serverId) { existing ->
+                    existing.copy(
+                        created = existing.created.map { pl ->
+                            if (pl.id == playlist.id) pl.copy(name = resolvedTitle) else pl
+                        }.toImmutableList(),
+                    )
+                }
+                _pluginMutationNotices.trySend(PluginMutationNotice("已重命名为「$resolvedTitle」"))
+            }.onFailure { err ->
+                applyNameLocally(previousName)
+                emitPluginMutationFailure(err, fallback = "重命名歌单失败，请重试")
+            }
+        }
+    }
+
+    fun reorderPluginPlaylistTrack(playlist: Playlist, fromIndex: Int, toIndex: Int) {
+        if (!playlist.serverId.isPluginId) return
+        if (fromIndex == toIndex) return
+        val source = sourceRegistry?.getSource(playlist.serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (source == null || !caps.supportsPlaylistReorder) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持调整歌单曲目顺序"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.serverId == playlist.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val routeKey = DetailRouteKey(serverId = playlist.serverId, entityId = playlist.id)
+        val existingDetail = detailCoordinator.playlistDetailCache
+            .snapshot(routeKey, PlaylistWithSongs::playlist)
+            .detail
+            ?: return
+        val previousSongs = existingDetail.songs
+        val reorderedSongs = movePlaylistTrack(previousSongs, fromIndex, toIndex) ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+
+        detailCoordinator.playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
+            detail.copy(songs = reorderedSongs)
+        }
+        scope.launch {
+            val result = runCatchingCancellable {
+                source.reorderPlaylistTracks(playlist, fromIndex, toIndex).getOrThrow()
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, playlist.serverId)) return@launch
+            result.onFailure { err ->
+                detailCoordinator.playlistDetailCache.updateDetailIfPresent(routeKey) { detail ->
+                    detail.copy(songs = previousSongs)
+                }
+                emitPluginMutationFailure(err, fallback = "调整曲目顺序失败，请重试")
+            }
+        }
+    }
+
+    fun onPluginPlaylistCreated(playlist: Playlist) {
+        val caps = pluginCoordinator.pluginLibraryState.value.capabilities
+        val editable = playlist.copy(isReadOnly = !caps.supportsPlaylistEditTracks)
+        pluginCoordinator.updateState { state ->
+            if (state.serverId == playlist.serverId) state.withCreatedPlaylistAdded(playlist) else state
+        }
+        if (playlist.serverId.isPluginId) {
+            pluginCoordinator.persistPlaylistsMutation(playlist.serverId) { existing ->
+                existing.copy(
+                    created = (listOf(editable) + existing.created.filterNot { it.id == editable.id }).toImmutableList(),
+                )
+            }
+        }
+    }
+
+    fun onPluginPlaylistTracksMutated(
+        serverId: ServerId,
+        playlistId: String,
+        removedSongId: String? = null,
+    ) {
+        val key = DetailRouteKey(serverId = serverId, entityId = playlistId)
+        if (removedSongId != null) {
+            detailCoordinator.playlistDetailCache.updateDetailIfPresent(key) { current ->
+                val filtered = current.songs.filterNot { it.id == removedSongId }.toImmutableList()
+                current.copy(
+                    playlist = current.playlist.copy(
+                        songCount = (current.playlist.songCount - 1).coerceAtLeast(filtered.size),
+                    ),
+                    songs = filtered,
+                )
+            }
+        }
+        detailCoordinator.launchPlaylistRefresh(key, force = true)
+        pluginCoordinator.ensurePluginPlaylistsLoaded(force = true)
+    }
+
+    fun checkPluginPlaylistSaved(serverId: ServerId, playlistId: String) {
+        if (!serverId.isPluginId) return
+        val state = pluginCoordinator.pluginLibraryState.value
+        if (state.serverId != serverId || !state.isLoggedIn) return
+        if (state.isPlaylistOwned(playlistId) || !state.capabilities.supportsCollectionSaveMutation) return
+        val registry = sourceRegistry ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val saved = runCatchingCancellable {
+                registry.checkCollectionSaved(serverId, PluginCollectionType.PLAYLIST, playlistId).getOrThrow()
+            }.getOrNull() ?: return@launch
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            pluginCoordinator.updateState { cur ->
+                if (cur.serverId == serverId) cur.withPlaylistSavedOverride(playlistId, saved) else cur
+            }
+        }
+    }
+
+    fun checkPluginPodcastSubscribed(podcast: Podcast) {
+        val serverId = podcast.serverId ?: activeServer.value?.id ?: return
+        if (!serverId.isPluginId) return
+        val state = pluginCoordinator.pluginLibraryState.value
+        if (state.serverId != serverId || !state.isLoggedIn) return
+        if (!state.capabilities.supportsCollectionSaveMutation) return
+        val registry = sourceRegistry ?: return
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val subscribed = runCatchingCancellable {
+                registry.checkPodcastSubscribed(serverId, podcast).getOrThrow()
+            }.getOrNull() ?: return@launch
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            pluginCoordinator.updateState { cur ->
+                if (cur.serverId == serverId) cur.withPodcastSubscribedOverride(podcast.id, subscribed) else cur
+            }
+            val key = DetailRouteKey(serverId = serverId, entityId = podcast.id)
+            detailCoordinator.podcastDetailCache.updateDetailIfPresent(key) { detail ->
+                if (detail.podcast.subscribed != subscribed) {
+                    detail.copy(podcast = detail.podcast.copy(subscribed = subscribed))
+                } else {
+                    detail
+                }
+            }
+        }
+    }
+
+    fun toggleSubscribePluginPodcast(podcast: Podcast) {
+        val serverId = podcast.serverId ?: activeServer.value?.id ?: return
+        if (!serverId.isPluginId) return
+        val source = sourceRegistry?.getSource(serverId)
+        val caps = source?.capabilities ?: pluginCoordinator.pluginLibraryState.value.capabilities
+        if (!caps.supportsCollectionSaveMutation) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("当前插件不支持订阅播客"))
+            return
+        }
+        val snapshot = pluginCoordinator.pluginLibraryState.value
+        if (snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+            _pluginMutationNotices.trySend(PluginMutationNotice("请先登录账号", isError = true, requiresAuth = true))
+            return
+        }
+        val currentlySubscribed = if (snapshot.serverId == serverId) {
+            snapshot.isPodcastSubscribed(podcast.id)
+        } else {
+            podcast.subscribed
+        }
+        val nextSubscribed = !currentlySubscribed
+        val normalized = if (podcast.serverId == null) podcast.copy(serverId = serverId) else podcast
+        val key = DetailRouteKey(serverId = serverId, entityId = normalized.id)
+
+        fun applyLocal(subscribed: Boolean) {
+            pluginCoordinator.updateState { state ->
+                if (state.serverId == serverId) {
+                    state.withPodcastSubscribedOptimistic(normalized, subscribed)
+                } else {
+                    state
+                }
+            }
+            detailCoordinator.podcastDetailCache.updateSummaryIfPresent(key) { it.copy(subscribed = subscribed) }
+            detailCoordinator.podcastDetailCache.updateDetailIfPresent(key) {
+                it.copy(podcast = it.podcast.copy(subscribed = subscribed))
+            }
+        }
+
+        applyLocal(nextSubscribed)
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch {
+            val result = runCatchingCancellable {
+                source?.setPodcastSubscribed(normalized, nextSubscribed)?.getOrThrow()
+                    ?: error("插件源未就绪")
+            }
+            if (!sessionCoordinator.isSessionCurrent(epoch, serverId)) return@launch
+            result.onSuccess { confirmed ->
+                if (confirmed != nextSubscribed) {
+                    applyLocal(confirmed)
+                }
+                pluginCoordinator.persistSubscribedPodcastsMutation(serverId, normalized, confirmed)
+                _pluginMutationNotices.trySend(
+                    PluginMutationNotice(if (confirmed) "已订阅播客" else "已取消订阅播客"),
+                )
+            }.onFailure { err ->
+                applyLocal(currentlySubscribed)
+                emitPluginMutationFailure(err, fallback = "操作播客订阅失败，请重试")
+            }
+        }
+    }
+
+    private fun emitPluginMutationFailure(err: Throwable, fallback: String) {
+        val authFailure = isPluginAuthFailure(err)
+        val setupFailure = isPluginSetupFailure(err)
+        val message = when {
+            authFailure -> "登录已过期，请重新登录"
+            setupFailure -> "插件需要配置参数后使用"
+            else -> err.message?.takeIf { it.isNotBlank() && it.length <= 60 } ?: fallback
+        }
+        _pluginMutationNotices.trySend(
+            PluginMutationNotice(
+                message = message,
+                isError = true,
+                requiresAuth = authFailure,
+                requiresSetup = setupFailure,
+            ),
+        )
+    }
+}

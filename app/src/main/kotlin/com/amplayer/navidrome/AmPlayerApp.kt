@@ -8,6 +8,7 @@ import coil3.PlatformContext
 import coil3.SingletonImageLoader
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
+import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.debug.DebugEventRecorder
@@ -38,6 +39,7 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         fun glanceWidgetSync(): GlanceWidgetSync
         fun serverSessionCoordinator(): ServerSessionCoordinator
         fun pluginServerSyncBridge(): PluginServerSyncBridge
+        fun optionalPluginManager(): Optional<PluginManager>
         fun optionalPluginSessionIsolator(): Optional<PluginSessionIsolator>
     }
 
@@ -82,6 +84,16 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
             level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
             SingletonImageLoader.get(this).memoryCache?.clear()
+            val deps = entryPoint()
+            val keepActivePluginId = if (
+                level >= ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+            ) {
+                null
+            } else {
+                deps.serverSessionCoordinator().currentServerId()?.pluginIdOrNull
+            }
+            deps.optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = keepActivePluginId) }
         }
     }
 
@@ -89,5 +101,6 @@ class AmPlayerApp : Application(), SingletonImageLoader.Factory {
         super.onLowMemory()
         if (Process.isIsolated()) return
         SingletonImageLoader.get(this).memoryCache?.clear()
+        entryPoint().optionalPluginManager().ifPresent { it.trimMemory(keepActivePluginId = null) }
     }
 }
