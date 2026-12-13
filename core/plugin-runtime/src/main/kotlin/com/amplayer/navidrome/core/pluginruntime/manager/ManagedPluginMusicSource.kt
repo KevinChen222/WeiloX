@@ -19,6 +19,7 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogTimeoutException
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
@@ -50,6 +51,7 @@ import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -85,6 +87,7 @@ internal class ManagedPluginMusicSource(
     private val json: Json,
     private val resolveActiveScope: (ServerId) -> Pair<String, String>?,
     private val resolveAttachedEnhancer: (String) -> ResolvedEnhancerContext?,
+    private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
 ) : MusicSource {
 
     override val serverId: ServerId = pluginSnapshot.serverId
@@ -377,7 +380,21 @@ internal class ManagedPluginMusicSource(
         song: Song,
         qualityTier: AudioQualityTier,
         forceRefresh: Boolean,
+    ): ResolvedStreamMedia? = resolveStream(
+        song = song,
+        qualityTier = qualityTier,
+        hints = StreamResolutionHints(forceRefresh = forceRefresh),
+    )
+
+    override suspend fun resolveStream(
+        song: Song,
+        qualityTier: AudioQualityTier,
+        hints: StreamResolutionHints,
     ): ResolvedStreamMedia? {
+        val effectiveHints = hints.copy(
+            deviceAudioCapabilities = hints.deviceAudioCapabilities ?: deviceAudioCapabilitiesProvider(),
+            excludeCodecs = hints.normalizedExcludeCodecs(),
+        )
         val primaryBytePolicy = if (capabilities.supportsStreamCache &&
             pluginSnapshot.defaultAudioByteCachePolicy == StreamCachePolicy.ALLOW
         ) {
@@ -434,7 +451,8 @@ internal class ManagedPluginMusicSource(
                 audioByteCachePolicyDefault = primaryBytePolicy,
                 codeBundle = bundle,
                 networkPolicy = pluginSnapshot.networkPolicy,
-                forceRefresh = forceRefresh,
+                forceRefresh = effectiveHints.forceRefresh,
+                hints = effectiveHints,
             )
         } catch (cancel: CancellationException) {
             throw cancel

@@ -18,6 +18,7 @@ import androidx.media3.exoplayer.dash.DashMediaSource
 import androidx.media3.exoplayer.dash.DefaultDashChunkSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.CompositeMediaSource
+import androidx.media3.exoplayer.source.ForwardingTimeline
 import androidx.media3.exoplayer.source.MediaPeriod
 import androidx.media3.exoplayer.source.MediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
@@ -82,6 +83,7 @@ internal class PluginAdaptiveMediaSource(
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
 ) : CompositeMediaSource<Unit>() {
 
+    private var currentMediaItem: MediaItem = mediaItem
     private var resolveScope: CoroutineScope? = null
     private var resolveJob: Job? = null
     private var playbackHandler: Handler? = null
@@ -91,7 +93,30 @@ internal class PluginAdaptiveMediaSource(
     private var preparationError: IOException? = null
     private var isReleased: Boolean = true
 
-    override fun getMediaItem(): MediaItem = mediaItem
+    @Synchronized
+    override fun getMediaItem(): MediaItem = currentMediaItem
+
+    override fun canUpdateMediaItem(mediaItem: MediaItem): Boolean {
+        val existing = getMediaItem()
+        val existingLocal = existing.localConfiguration ?: return false
+        val newLocal = mediaItem.localConfiguration ?: return false
+        // Support in-place MediaMetadata updates (e.g. artwork/lyrics overlays) without tearing
+        // down active HLS/DASH/DRM sessions, while forcing a full MediaSource rebuild whenever
+        // retry/fallback allocates a fresh observation tag or changes stream URI/cache key.
+        return existing.mediaId == mediaItem.mediaId &&
+            existingLocal.uri == newLocal.uri &&
+            existingLocal.mimeType == newLocal.mimeType &&
+            existingLocal.customCacheKey == newLocal.customCacheKey &&
+            existingLocal.drmConfiguration == newLocal.drmConfiguration &&
+            existingLocal.streamKeys == newLocal.streamKeys &&
+            existingLocal.tag === newLocal.tag &&
+            existing.liveConfiguration == mediaItem.liveConfiguration
+    }
+
+    @Synchronized
+    override fun updateMediaItem(mediaItem: MediaItem) {
+        currentMediaItem = mediaItem
+    }
 
     override fun prepareSourceInternal(mediaTransferListener: TransferListener?) {
         super.prepareSourceInternal(mediaTransferListener)
@@ -168,7 +193,10 @@ internal class PluginAdaptiveMediaSource(
         mediaSource: MediaSource,
         newTimeline: Timeline,
     ) {
-        refreshSourceInfo(newTimeline)
+        // Keep the outer amplayer://stream MediaItem on Timeline windows so later metadata-only
+        // replaceMediaItem calls never observe the resolved child manifest URI (which lacks the
+        // outer plugin routing URI and DRM session factory wiring).
+        refreshSourceInfo(newTimeline.withOuterMediaItem(getMediaItem()))
     }
 
     override fun createPeriod(
@@ -241,6 +269,7 @@ internal class PluginAdaptiveMediaSource(
             )
         }
 
+        val activeItem = getMediaItem()
         val effectiveFormat = resolved.effectiveStreamFormat
         val childBase: MediaSource = when (effectiveFormat) {
             StreamMediaFormat.HLS -> {
@@ -253,7 +282,7 @@ internal class PluginAdaptiveMediaSource(
                     )
                     hlsFactory.setDrmSessionManagerProvider { drmSessionManager }
                 }
-                val hlsItem = mediaItem.buildUpon()
+                val hlsItem = activeItem.buildUpon()
                     .setUri(Uri.parse(resolved.uri))
                     .setMimeType(MimeTypes.APPLICATION_M3U8)
                     .setCustomCacheKey(null)
@@ -276,7 +305,7 @@ internal class PluginAdaptiveMediaSource(
                     DashMediaSource.Factory(segmentFactory)
                         .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 }
-                val dashItem = mediaItem.buildUpon()
+                val dashItem = activeItem.buildUpon()
                     .setUri(Uri.parse(resolved.uri))
                     .setMimeType(MimeTypes.APPLICATION_MPD)
                     .setCustomCacheKey(null)
@@ -307,9 +336,9 @@ internal class PluginAdaptiveMediaSource(
                     progressiveFactory.setDrmSessionManagerProvider { drmSessionManager }
                 }
                 val progressiveItem = if (bypassSimpleCache) {
-                    mediaItem.buildUpon().setCustomCacheKey(null).build()
+                    activeItem.buildUpon().setCustomCacheKey(null).build()
                 } else {
-                    mediaItem
+                    activeItem
                 }
                 progressiveFactory.createMediaSource(progressiveItem)
             }
@@ -350,6 +379,21 @@ internal class PluginAdaptiveMediaSource(
     }
 
     companion object {
+        internal fun Timeline.withOuterMediaItem(outerMediaItem: MediaItem): Timeline =
+            object : ForwardingTimeline(this) {
+                override fun getWindow(
+                    windowIndex: Int,
+                    window: Timeline.Window,
+                    defaultPositionProjectionUs: Long,
+                ): Timeline.Window {
+                    super.getWindow(windowIndex, window, defaultPositionProjectionUs)
+                    window.mediaItem = outerMediaItem
+                    @Suppress("DEPRECATION")
+                    window.tag = outerMediaItem.localConfiguration?.tag
+                    return window
+                }
+            }
+
         internal fun selectChildMode(resolved: ResolvedStreamMedia): ChildPlaybackPlan {
             val format = resolved.effectiveStreamFormat
             val bypassSimpleCache = resolved.drm != null ||

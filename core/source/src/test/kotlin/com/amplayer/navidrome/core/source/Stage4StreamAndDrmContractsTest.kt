@@ -1,6 +1,10 @@
 package com.amplayer.navidrome.core.source
 
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.model.Song
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -164,5 +168,78 @@ class Stage4StreamAndDrmContractsTest {
         assertEquals("https://key.example.com/license", detailed.keyServerUrl)
         assertEquals("cHNzaC1ieXRlcw==", detailed.initDataBase64)
         assertEquals(listOf("00112233445566778899aabbccddeeff"), detailed.keyIds)
+    }
+
+    @Test
+    fun deviceAudioCapabilitiesSerializesAndStreamResolutionHintsDelegatesCompatibly() = runBlocking {
+        val defaults = DeviceAudioCapabilities()
+        assertTrue(defaults.supportedMimeTypes.isEmpty())
+        assertFalse(defaults.supportsDolbyAtmos)
+        assertFalse(defaults.supportsAc3)
+        assertFalse(defaults.supportsEac3)
+        assertFalse(defaults.supportsAlac)
+        assertTrue(defaults.drmSchemes.isEmpty())
+
+        val capabilities = DeviceAudioCapabilities(
+            supportedMimeTypes = listOf("audio/alac", "audio/eac3", "audio/eac3-joc", "audio/mp4a-latm"),
+            supportsDolbyAtmos = true,
+            supportsAc3 = false,
+            supportsEac3 = true,
+            supportsAlac = true,
+            drmSchemes = listOf("clearkey", "widevine"),
+        )
+        val json = Json { encodeDefaults = true }
+        val encoded = json.encodeToString(capabilities)
+        val decoded = json.decodeFromString<DeviceAudioCapabilities>(encoded)
+        assertEquals(capabilities, decoded)
+
+        val hints = StreamResolutionHints(
+            forceRefresh = true,
+            deviceAudioCapabilities = capabilities,
+            excludeCodecs = listOf(" AUDIO/EAC3-JOC ", "audio/ac3", "", "audio/eac3-joc"),
+            preferCompatibleAudio = true,
+        )
+        assertEquals(listOf("audio/ac3", "audio/eac3-joc"), hints.normalizedExcludeCodecs())
+
+        val serverId = ServerId.forPlugin("compat_demo")
+        val song = Song(
+            id = "s1",
+            serverId = serverId,
+            title = "Compat Song",
+            displayArtist = "Artist",
+        )
+        var capturedResolverForceRefresh: Boolean? = null
+        val legacyResolver = object : StreamUrlResolver {
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia {
+                capturedResolverForceRefresh = forceRefresh
+                return ResolvedStreamMedia(uri = "https://cdn.example.com/compat.m4a", actualQuality = qualityTier)
+            }
+        }
+        val resolverResult = legacyResolver.resolveStream(song, AudioQualityTier.LOSSLESS, hints)
+        assertEquals("https://cdn.example.com/compat.m4a", resolverResult?.uri)
+        assertEquals(true, capturedResolverForceRefresh)
+
+        var capturedSourceForceRefresh: Boolean? = null
+        val legacySource = object : MusicSource {
+            override val serverId: ServerId = serverId
+            override val displayName: String = "Compat Source"
+            override val capabilities: SourceCapabilities = SourceCapabilities.PLUGIN_DEFAULT
+
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia {
+                capturedSourceForceRefresh = forceRefresh
+                return ResolvedStreamMedia(uri = "https://cdn.example.com/source-compat.m4a", actualQuality = qualityTier)
+            }
+        }
+        val sourceResult = legacySource.resolveStream(song, AudioQualityTier.HI_RES, hints)
+        assertEquals("https://cdn.example.com/source-compat.m4a", sourceResult?.uri)
+        assertEquals(true, capturedSourceForceRefresh)
     }
 }

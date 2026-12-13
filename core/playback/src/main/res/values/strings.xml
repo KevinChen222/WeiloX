@@ -38,6 +38,7 @@
     <string name="playback_error_drm_license_failed">Failed to acquire track DRM license. Please retry later (%1$d).</string>
     <string name="playback_error_network_offline">Network connection unavailable. Check your connection and retry (%1$d).</string>
     <string name="playback_error_network_tls">Secure connection certificate check failed. Check system time or network and retry (%1$d).</string>
+    <string name="playback_error_audio_codec_unsupported">This device does not support the encrypted audio codec for this track.</string>
 
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">Flat</string>

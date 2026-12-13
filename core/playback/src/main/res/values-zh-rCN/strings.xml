@@ -38,6 +38,7 @@
     <string name="playback_error_drm_license_failed">获取歌曲版权许可失败。请稍后重试（%1$d）。</string>
     <string name="playback_error_network_offline">网络连接不可用。请检查网络后重试（%1$d）。</string>
     <string name="playback_error_network_tls">安全连接证书校验失败。请检查系统时间或网络后重试（%1$d）。</string>
+    <string name="playback_error_audio_codec_unsupported">当前设备不支持该加密音轨编码，已尝试回退仍无法播放。</string>
 
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">原声</string>

@@ -8,6 +8,8 @@ import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
 import com.amplayer.navidrome.core.pluginruntime.http.OkHttpPluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginManager
+import com.amplayer.navidrome.core.pluginruntime.media.AndroidDeviceAudioCapabilitiesProvider
+import com.amplayer.navidrome.core.pluginruntime.media.buildDeviceAudioCapabilities
 import com.amplayer.navidrome.core.pluginruntime.sandbox.InProcessQuickJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
@@ -18,6 +20,7 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.pluginruntime.security.PluginSecretCipher
 import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginDrmScheme
 import com.amplayer.navidrome.core.source.PluginErrorCode
@@ -26,6 +29,7 @@ import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -38,11 +42,18 @@ import java.net.URI
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Dns
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
@@ -74,6 +85,7 @@ class Stage4DrmAndLoopbackRuntimeTest {
         limits: PluginWatchdogLimits = PluginWatchdogLimits(),
         dns: Dns? = null,
         proxySelectorProvider: () -> ProxySelector? = ProxySelector::getDefault,
+        deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
     ): Triple<DefaultPluginManager, OkHttpPluginHttpProxy, InProcessQuickJsEngine> {
         val fileStore = PluginEncryptedFileStore(File(tempFolder.root, "plugins"), passthroughCipher)
         val cookieRegistry = PluginCookieJarRegistry(fileStore)
@@ -88,7 +100,12 @@ class Stage4DrmAndLoopbackRuntimeTest {
         val jsEngine = InProcessQuickJsEngine(httpProxy = httpProxy)
         val storage = PluginEncryptedStorage(fileStore)
         val userVarsStore = PluginUserVariablesStore(fileStore)
-        val mfAdapter = MusicFreePluginAdapter(jsEngine = jsEngine, limits = limits, encryptedStorage = storage)
+        val mfAdapter = MusicFreePluginAdapter(
+            jsEngine = jsEngine,
+            limits = limits,
+            encryptedStorage = storage,
+            deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
+        )
         val lxAdapter = LxEnhancerAdapter(jsEngine = jsEngine, limits = limits, encryptedStorage = storage)
         val authCoordinator = PluginAuthCoordinator(
             adapter = mfAdapter,
@@ -104,6 +121,7 @@ class Stage4DrmAndLoopbackRuntimeTest {
             lxEnhancerAdapter = lxAdapter,
             authCoordinator = authCoordinator,
             encryptedStorage = storage,
+            deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
         )
         return Triple(manager, httpProxy, jsEngine)
     }
@@ -723,5 +741,300 @@ class Stage4DrmAndLoopbackRuntimeTest {
         assertTrue(out.contains("\"host\":\"cdn.example.com:8443\""))
         assertTrue(out.contains("\"origin\":\"https://cdn.example.com:8443\""))
         assertTrue(out.contains("\"pathname\":\"/Track/CaseSensitive\""))
+    }
+
+    @Test
+    fun buildDeviceAudioCapabilitiesMapsDolbyAlacBaselineDevicesAndCachesProbeResult() {
+        val dolby = buildDeviceAudioCapabilities(
+            decoderMimeTypes = listOf(
+                " VIDEO/AVC ",
+                "AUDIO/EAC3-JOC",
+                "audio/eac3",
+                "audio/ac3",
+                "audio/mp4a-latm",
+                "audio/ac3",
+                "audio/",
+                "",
+            ),
+            supportedDrmSchemes = listOf("Widevine", "CLEARKEY", "widevine", "unknown-drm"),
+        )
+        assertEquals(
+            listOf("audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/mp4a-latm"),
+            dolby.supportedMimeTypes,
+        )
+        assertTrue(dolby.supportsDolbyAtmos)
+        assertTrue(dolby.supportsAc3)
+        assertTrue(dolby.supportsEac3)
+        assertFalse(dolby.supportsAlac)
+        assertEquals(listOf("clearkey", "widevine"), dolby.drmSchemes)
+
+        val eac3Only = buildDeviceAudioCapabilities(
+            decoderMimeTypes = listOf("audio/eac3", "audio/mp4a-latm"),
+            supportedDrmSchemes = listOf("widevine"),
+        )
+        assertTrue(eac3Only.supportsDolbyAtmos)
+        assertTrue(eac3Only.supportsEac3)
+        assertFalse(eac3Only.supportsAc3)
+        assertFalse(eac3Only.supportsAlac)
+
+        val alacDevice = buildDeviceAudioCapabilities(
+            decoderMimeTypes = listOf("audio/alac", "audio/flac", "audio/mp4a-latm"),
+            supportedDrmSchemes = listOf("widevine"),
+        )
+        assertEquals(listOf("audio/alac", "audio/flac", "audio/mp4a-latm"), alacDevice.supportedMimeTypes)
+        assertTrue(alacDevice.supportsAlac)
+        assertFalse(alacDevice.supportsDolbyAtmos)
+        assertFalse(alacDevice.supportsAc3)
+        assertFalse(alacDevice.supportsEac3)
+        assertEquals(listOf("widevine"), alacDevice.drmSchemes)
+
+        val baselineAac = buildDeviceAudioCapabilities(
+            decoderMimeTypes = listOf("audio/mp4a-latm", "audio/mpeg", "video/hevc"),
+            supportedDrmSchemes = emptyList(),
+        )
+        assertEquals(listOf("audio/mp4a-latm", "audio/mpeg"), baselineAac.supportedMimeTypes)
+        assertFalse(baselineAac.supportsDolbyAtmos)
+        assertFalse(baselineAac.supportsAc3)
+        assertFalse(baselineAac.supportsEac3)
+        assertFalse(baselineAac.supportsAlac)
+        assertTrue(baselineAac.drmSchemes.isEmpty())
+
+        val mimeProbeCount = AtomicInteger(0)
+        val drmProbeCount = AtomicInteger(0)
+        val provider = AndroidDeviceAudioCapabilitiesProvider(
+            codecMimeTypesProbe = {
+                mimeProbeCount.incrementAndGet()
+                listOf("audio/alac", "audio/mp4a-latm")
+            },
+            drmSchemesProbe = {
+                drmProbeCount.incrementAndGet()
+                listOf("widevine")
+            },
+        )
+        val first = provider()
+        val second = provider()
+        assertEquals(first, second)
+        assertTrue(first.supportsAlac)
+        assertEquals(1, mimeProbeCount.get())
+        assertEquals(1, drmProbeCount.get())
+    }
+
+    @Test
+    fun getMediaSourceReceivesDeviceCapabilitiesExcludeCodecsPreferCompatibleAndForceRefresh() = runBlocking {
+        val defaultCaps = DeviceAudioCapabilities(
+            supportedMimeTypes = listOf("audio/alac", "audio/flac", "audio/mp4a-latm"),
+            supportsDolbyAtmos = false,
+            supportsAc3 = false,
+            supportsEac3 = false,
+            supportsAlac = true,
+            drmSchemes = listOf("widevine"),
+        )
+        val (manager, _, _) = createRuntime(deviceAudioCapabilitiesProvider = { defaultCaps })
+        val script = """
+            module.exports = {
+              platform: 'CapabilitiesWireDemo',
+              version: '1.0.0',
+              async getMediaSource(item, quality, options) {
+                return {
+                  url: options.preferCompatibleAudio
+                    ? 'https://cdn.example.com/compatible.m4a'
+                    : 'https://cdn.example.com/primary.m4a',
+                  headers: {
+                    'X-Captured-Options': JSON.stringify(options)
+                  },
+                  cacheControl: 'no-store'
+                };
+              }
+            };
+        """.trimIndent()
+        val installed = manager.confirmInstallPlugin(
+            manager.previewPluginFromSource(script).getOrThrow(),
+        ).getOrThrow().plugin
+        val song = Song(id = "cap-1", serverId = installed.serverId, title = "Cap Track", displayArtist = "Artist")
+
+        // 1. Legacy overload auto-populates deviceAudioCapabilities from provider
+        val legacyResolved = manager.resolveStream(song, AudioQualityTier.HI_RES, forceRefresh = false)!!
+        assertEquals("https://cdn.example.com/primary.m4a", legacyResolved.uri)
+        val legacyOptions = Json.parseToJsonElement(legacyResolved.headers["X-Captured-Options"]!!).jsonObject
+        assertEquals("hires", legacyOptions["qualityTier"]!!.jsonPrimitive.content)
+        assertFalse(legacyOptions["forceRefresh"]!!.jsonPrimitive.boolean)
+        assertFalse(legacyOptions["preferCompatibleAudio"]!!.jsonPrimitive.boolean)
+        assertTrue(legacyOptions["excludeCodecs"]!!.jsonArray.isEmpty())
+        val legacyCaps = legacyOptions["deviceAudioCapabilities"]!!.jsonObject
+        assertEquals(
+            listOf("audio/alac", "audio/flac", "audio/mp4a-latm"),
+            legacyCaps["supportedMimeTypes"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        assertFalse(legacyCaps["supportsDolbyAtmos"]!!.jsonPrimitive.boolean)
+        assertFalse(legacyCaps["supportsAc3"]!!.jsonPrimitive.boolean)
+        assertFalse(legacyCaps["supportsEac3"]!!.jsonPrimitive.boolean)
+        assertTrue(legacyCaps["supportsAlac"]!!.jsonPrimitive.boolean)
+        assertEquals(listOf("widevine"), legacyCaps["drmSchemes"]!!.jsonArray.map { it.jsonPrimitive.content })
+
+        // 2. Hints overload forwards normalized excludeCodecs, preferCompatibleAudio, forceRefresh, and override caps
+        val overrideCaps = DeviceAudioCapabilities(
+            supportedMimeTypes = listOf("audio/ac3", "audio/eac3", "audio/eac3-joc", "audio/mp4a-latm"),
+            supportsDolbyAtmos = true,
+            supportsAc3 = true,
+            supportsEac3 = true,
+            supportsAlac = false,
+            drmSchemes = listOf("clearkey", "widevine"),
+        )
+        val fallbackResolved = manager.resolveStream(
+            song = song,
+            qualityTier = AudioQualityTier.LOSSLESS,
+            hints = StreamResolutionHints(
+                forceRefresh = true,
+                deviceAudioCapabilities = overrideCaps,
+                excludeCodecs = listOf(" AUDIO/EAC3-JOC ", "audio/ac3", "audio/eac3-joc"),
+                preferCompatibleAudio = true,
+            ),
+        )!!
+        assertEquals("https://cdn.example.com/compatible.m4a", fallbackResolved.uri)
+        val fallbackOptions = Json.parseToJsonElement(fallbackResolved.headers["X-Captured-Options"]!!).jsonObject
+        assertEquals("lossless", fallbackOptions["qualityTier"]!!.jsonPrimitive.content)
+        assertTrue(fallbackOptions["forceRefresh"]!!.jsonPrimitive.boolean)
+        assertTrue(fallbackOptions["preferCompatibleAudio"]!!.jsonPrimitive.boolean)
+        assertEquals(
+            listOf("audio/ac3", "audio/eac3-joc"),
+            fallbackOptions["excludeCodecs"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+        val fallbackCaps = fallbackOptions["deviceAudioCapabilities"]!!.jsonObject
+        assertTrue(fallbackCaps["supportsDolbyAtmos"]!!.jsonPrimitive.boolean)
+        assertTrue(fallbackCaps["supportsAc3"]!!.jsonPrimitive.boolean)
+        assertTrue(fallbackCaps["supportsEac3"]!!.jsonPrimitive.boolean)
+        assertFalse(fallbackCaps["supportsAlac"]!!.jsonPrimitive.boolean)
+        assertEquals(
+            listOf("clearkey", "widevine"),
+            fallbackCaps["drmSchemes"]!!.jsonArray.map { it.jsonPrimitive.content },
+        )
+    }
+
+    @Test
+    fun singleFlightDedupSeparatesExcludeCodecsAndPreferCompatibleAudioCalls() = runBlocking {
+        val server = MockWebServer()
+        val enteredLatchRef = AtomicReference(CountDownLatch(2))
+        val releaseLatchRef = AtomicReference(CountDownLatch(1))
+        val requestCount = AtomicInteger(0)
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                requestCount.incrementAndGet()
+                enteredLatchRef.get().countDown()
+                releaseLatchRef.get().await(5, TimeUnit.SECONDS)
+                val tag = request.requestUrl?.queryParameter("tag").orEmpty()
+                return MockResponse()
+                    .setResponseCode(200)
+                    .addHeader("Content-Type", "application/json")
+                    .setBody("""{"url":"https://cdn.example.com/$tag.m4a"}""")
+            }
+        }
+        server.start()
+        try {
+            val (manager, _, _) = createRuntime()
+            val port = server.port
+            val script = """
+                const axios = require('axios');
+                module.exports = {
+                  platform: 'SingleFlightHintsDemo',
+                  version: '1.0.0',
+                  networkPolicy: { allowedHosts: ['127.0.0.1'], allowPrivateNetwork: true },
+                  async getMediaSource(item, quality, options) {
+                    const ex = (options.excludeCodecs || []).join(',');
+                    const pref = options.preferCompatibleAudio ? 'compat' : 'normal';
+                    const tag = encodeURIComponent(pref + '_' + (ex || 'none'));
+                    const res = await axios.get('http://127.0.0.1:$port/resolve?tag=' + tag, { timeout: 5000 });
+                    return { url: res.data.url, cacheControl: 'allow' };
+                  }
+                };
+            """.trimIndent()
+            val installed = manager.confirmInstallPlugin(
+                manager.previewPluginFromSource(script).getOrThrow(),
+            ).getOrThrow().plugin
+            val song = Song(id = "sf-1", serverId = installed.serverId, title = "SF Track", displayArtist = "Artist")
+
+            // Phase 1: distinct excludeCodecs must NOT coalesce, while normalized duplicates DO coalesce
+            val normalDeferred = async(Dispatchers.IO) {
+                manager.resolveStream(song, AudioQualityTier.HI_RES, StreamResolutionHints())
+            }
+            val excludedDeferred = async(Dispatchers.IO) {
+                manager.resolveStream(
+                    song,
+                    AudioQualityTier.HI_RES,
+                    StreamResolutionHints(excludeCodecs = listOf("audio/eac3-joc")),
+                )
+            }
+            val excludedDuplicateDeferred = async(Dispatchers.IO) {
+                manager.resolveStream(
+                    song,
+                    AudioQualityTier.HI_RES,
+                    StreamResolutionHints(excludeCodecs = listOf(" AUDIO/EAC3-JOC ")),
+                )
+            }
+
+            assertTrue(
+                "Distinct excludeCodecs calls must run concurrently without coalescing",
+                enteredLatchRef.get().await(5, TimeUnit.SECONDS),
+            )
+            releaseLatchRef.get().countDown()
+
+            val normal = normalDeferred.await()!!
+            val excluded = excludedDeferred.await()!!
+            val excludedDuplicate = excludedDuplicateDeferred.await()!!
+            assertEquals("https://cdn.example.com/normal_none.m4a", normal.uri)
+            assertEquals("https://cdn.example.com/normal_audio/eac3-joc.m4a", excluded.uri)
+            assertEquals("https://cdn.example.com/normal_audio/eac3-joc.m4a", excludedDuplicate.uri)
+            assertEquals("Identical normalized excludeCodecs should coalesce into 2 total calls", 2, requestCount.get())
+
+            // Phase 2: preferCompatibleAudio=false vs true must NOT coalesce or share URL cache
+            enteredLatchRef.set(CountDownLatch(2))
+            releaseLatchRef.set(CountDownLatch(1))
+            val song2 = song.copy(id = "sf-2")
+            val nonCompatDeferred = async(Dispatchers.IO) {
+                manager.resolveStream(
+                    song2,
+                    AudioQualityTier.HI_RES,
+                    StreamResolutionHints(
+                        excludeCodecs = listOf("audio/ac3"),
+                        preferCompatibleAudio = false,
+                    ),
+                )
+            }
+            val compatDeferred = async(Dispatchers.IO) {
+                manager.resolveStream(
+                    song2,
+                    AudioQualityTier.HI_RES,
+                    StreamResolutionHints(
+                        excludeCodecs = listOf("audio/ac3"),
+                        preferCompatibleAudio = true,
+                    ),
+                )
+            }
+            assertTrue(
+                "Distinct preferCompatibleAudio calls must run concurrently without coalescing",
+                enteredLatchRef.get().await(5, TimeUnit.SECONDS),
+            )
+            releaseLatchRef.get().countDown()
+
+            val nonCompat = nonCompatDeferred.await()!!
+            val compat = compatDeferred.await()!!
+            assertEquals("https://cdn.example.com/normal_audio/ac3.m4a", nonCompat.uri)
+            assertEquals("https://cdn.example.com/compat_audio/ac3.m4a", compat.uri)
+            assertEquals(4, requestCount.get())
+
+            // Cached lookup for compat must return compat URL without hitting server again
+            val cachedCompat = manager.resolveStream(
+                song2,
+                AudioQualityTier.HI_RES,
+                StreamResolutionHints(
+                    excludeCodecs = listOf("audio/ac3"),
+                    preferCompatibleAudio = true,
+                ),
+            )!!
+            assertEquals("https://cdn.example.com/compat_audio/ac3.m4a", cachedCompat.uri)
+            assertEquals(4, requestCount.get())
+        } finally {
+            releaseLatchRef.get().countDown()
+            server.shutdown()
+        }
     }
 }

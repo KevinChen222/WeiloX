@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.HostAccessDecision
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.PluginDrmConfig
@@ -21,6 +22,7 @@ import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import java.util.Base64
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -42,6 +44,7 @@ internal class PluginMediaDelegate(
     private val invoker: PluginMethodInvoker,
     private val payloadCodec: PluginPayloadCodec,
     private val clockMs: () -> Long,
+    private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
 ) {
     suspend fun getMediaSource(
         pluginId: String,
@@ -55,7 +58,12 @@ internal class PluginMediaDelegate(
         networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
         forceRefresh: Boolean = false,
         hasAcquireDrmLicenseHook: Boolean? = null,
+        hints: StreamResolutionHints? = null,
     ): ResolvedStreamMedia? {
+        val effectiveForceRefresh = forceRefresh || (hints?.forceRefresh == true)
+        val effectiveCapabilities = hints?.deviceAudioCapabilities ?: deviceAudioCapabilitiesProvider()
+        val normalizedExcludeCodecs = hints?.normalizedExcludeCodecs().orEmpty()
+        val effectivePreferCompatibleAudio = hints?.preferCompatibleAudio ?: false
         val itemJson = payloadCodec.restoreSongPayload(song)
         val raw = invoker.callMethod(
             pluginId = pluginId,
@@ -69,7 +77,35 @@ internal class PluginMediaDelegate(
                     buildJsonObject {
                         put("qualityTier", JsonPrimitive(qualityTier.wireKey))
                         put("maxTier", JsonPrimitive(qualityTier.wireKey))
-                        put("forceRefresh", JsonPrimitive(forceRefresh))
+                        put("forceRefresh", JsonPrimitive(effectiveForceRefresh))
+                        put(
+                            "deviceAudioCapabilities",
+                            buildJsonObject {
+                                put(
+                                    "supportedMimeTypes",
+                                    buildJsonArray {
+                                        effectiveCapabilities.supportedMimeTypes.forEach { add(JsonPrimitive(it)) }
+                                    },
+                                )
+                                put("supportsDolbyAtmos", JsonPrimitive(effectiveCapabilities.supportsDolbyAtmos))
+                                put("supportsAc3", JsonPrimitive(effectiveCapabilities.supportsAc3))
+                                put("supportsEac3", JsonPrimitive(effectiveCapabilities.supportsEac3))
+                                put("supportsAlac", JsonPrimitive(effectiveCapabilities.supportsAlac))
+                                put(
+                                    "drmSchemes",
+                                    buildJsonArray {
+                                        effectiveCapabilities.drmSchemes.forEach { add(JsonPrimitive(it)) }
+                                    },
+                                )
+                            },
+                        )
+                        put(
+                            "excludeCodecs",
+                            buildJsonArray {
+                                normalizedExcludeCodecs.forEach { add(JsonPrimitive(it)) }
+                            },
+                        )
+                        put("preferCompatibleAudio", JsonPrimitive(effectivePreferCompatibleAudio))
                     },
                 )
             },

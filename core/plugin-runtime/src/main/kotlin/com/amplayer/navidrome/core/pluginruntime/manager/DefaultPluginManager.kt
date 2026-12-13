@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileSto
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
@@ -47,6 +48,7 @@ import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import com.amplayer.navidrome.core.source.StreamUrlResolver
 import java.util.Base64
 import java.util.Locale
@@ -80,6 +82,7 @@ class DefaultPluginManager(
     private val encryptedStorage: PluginEncryptedStorage? = null,
     initialUninstallCleanupListeners: Set<PluginUninstallCleanupListener> = emptySet(),
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
 ) : PluginManager,
     SourceRegistry,
     StreamUrlResolver,
@@ -122,6 +125,7 @@ class DefaultPluginManager(
         musicFreeAdapter = musicFreeAdapter,
         flightScope = flightScope,
         clockMs = clockMs,
+        deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
     )
 
     private val remoteUpdater = PluginRemoteUpdater(
@@ -474,6 +478,12 @@ class DefaultPluginManager(
     override suspend fun resolveStream(song: Song, qualityTier: AudioQualityTier, forceRefresh: Boolean): ResolvedStreamMedia? =
         streamCoordinator.resolveStream(song, qualityTier, forceRefresh)
 
+    override suspend fun resolveStream(
+        song: Song,
+        qualityTier: AudioQualityTier,
+        hints: StreamResolutionHints,
+    ): ResolvedStreamMedia? = streamCoordinator.resolveStream(song, qualityTier, hints)
+
     override fun invalidateCachedStream(serverId: ServerId, songId: String) =
         streamCoordinator.invalidateCachedStream(serverId, songId)
 
@@ -540,6 +550,7 @@ class DefaultPluginManager(
                 json = json,
                 resolveActiveScope = ::resolveScope,
                 resolveAttachedEnhancer = ::resolveAttachedEnhancer,
+                deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
             )
         }
         sourcesByServerId.clear()

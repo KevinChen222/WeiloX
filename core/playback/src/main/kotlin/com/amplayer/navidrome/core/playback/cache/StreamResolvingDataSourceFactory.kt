@@ -10,11 +10,14 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamMediaFormat
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import com.amplayer.navidrome.core.source.StreamUrlResolver
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
@@ -78,7 +81,13 @@ class StreamResolvingDataSourceFactory internal constructor(
         maxShortTtlMs = maxShortTtlMs,
         noStoreUrlHandoffTtlMs = noStoreUrlHandoffTtlMs,
     )
+    private data class PendingCompatibleFallback(
+        val excludeCodecs: List<String>,
+        val qualityOverride: AudioQualityTier? = null,
+    )
+
     private val pendingForceRefreshKeys = ConcurrentHashMap.newKeySet<Pair<ServerId, String>>()
+    private val pendingCompatibleFallbacks = ConcurrentHashMap<Pair<ServerId, String>, PendingCompatibleFallback>()
 
     /**
      * Records a plugin [Song] (preserving `sourcePayloadJson`) in a bounded hot map before
@@ -90,8 +99,10 @@ class StreamResolvingDataSourceFactory internal constructor(
     fun invalidateCachedStreams(serverId: ServerId? = null) {
         if (serverId == null) {
             pendingForceRefreshKeys.clear()
+            pendingCompatibleFallbacks.clear()
         } else {
             pendingForceRefreshKeys.removeIf { it.first == serverId }
+            pendingCompatibleFallbacks.keys.removeIf { it.first == serverId }
         }
         adaptivePrefetchCache?.invalidateServer(serverId)
         val invalidatedPairs = resolutionCache.invalidateServer(serverId)
@@ -102,7 +113,9 @@ class StreamResolvingDataSourceFactory internal constructor(
     }
 
     fun invalidateCachedStream(serverId: ServerId, songId: String) {
-        pendingForceRefreshKeys.remove(serverId to songId)
+        val key = serverId to songId
+        pendingForceRefreshKeys.remove(key)
+        pendingCompatibleFallbacks.remove(key)
         adaptivePrefetchCache?.invalidateSong(serverId, songId)
         resolutionCache.invalidateSong(serverId, songId)
         streamUrlResolver?.invalidateCachedStream(serverId, songId)
@@ -115,10 +128,41 @@ class StreamResolvingDataSourceFactory internal constructor(
      */
     fun requestForceRefreshNext(serverId: ServerId, songId: String) {
         if (!serverId.isPluginId || songId.isBlank()) return
+        val key = serverId to songId
+        pendingCompatibleFallbacks.remove(key)
         adaptivePrefetchCache?.invalidateSong(serverId, songId)
         resolutionCache.invalidateSong(serverId, songId)
         streamUrlResolver?.invalidateCachedStream(serverId, songId)
-        pendingForceRefreshKeys.add(serverId to songId)
+        pendingForceRefreshKeys.add(key)
+    }
+
+    /**
+     * Invalidates cached stream and in-memory adaptive prefetch state for `(serverId, songId)`
+     * and schedules a one-shot compatible-audio resolution hint for the next [resolvePluginStream]
+     * call on that track.
+     */
+    fun requestCompatibleFallbackNext(
+        serverId: ServerId,
+        songId: String,
+        excludeCodecs: List<String>,
+        qualityOverride: AudioQualityTier? = null,
+    ) {
+        if (!serverId.isPluginId || songId.isBlank()) return
+        val key = serverId to songId
+        val normalizedExclusions = excludeCodecs
+            .asSequence()
+            .map { it.trim().lowercase(Locale.ROOT) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .toList()
+        pendingForceRefreshKeys.remove(key)
+        adaptivePrefetchCache?.invalidateSong(serverId, songId)
+        resolutionCache.invalidateSong(serverId, songId)
+        streamUrlResolver?.invalidateCachedStream(serverId, songId)
+        pendingCompatibleFallbacks[key] = PendingCompatibleFallback(
+            excludeCodecs = normalizedExclusions,
+            qualityOverride = qualityOverride,
+        )
     }
 
     /**
@@ -145,6 +189,7 @@ class StreamResolvingDataSourceFactory internal constructor(
     override fun close() {
         subsonicFactory.close()
         pendingForceRefreshKeys.clear()
+        pendingCompatibleFallbacks.clear()
         adaptivePrefetchCache?.clear()
         resolutionCache.clear()
     }
@@ -198,8 +243,10 @@ class StreamResolvingDataSourceFactory internal constructor(
     ): ResolvedStreamMedia? {
         if (!request.serverId.isPluginId || request.songId.isBlank()) return null
 
-        val consumedPendingRefresh = pendingForceRefreshKeys.remove(request.serverId to request.songId)
-        val effectiveForceRefresh = forceRefresh || consumedPendingRefresh
+        val key = request.serverId to request.songId
+        val pendingFallback = pendingCompatibleFallbacks.remove(key)
+        val consumedPendingRefresh = pendingForceRefreshKeys.remove(key)
+        val effectiveForceRefresh = forceRefresh || consumedPendingRefresh || pendingFallback != null
 
         if (!effectiveForceRefresh) {
             resolutionCache.peekFreshStream(request)?.let { return it }
@@ -209,11 +256,24 @@ class StreamResolvingDataSourceFactory internal constructor(
 
         val resolver = streamUrlResolver?.takeIf { it.supports(request.serverId) } ?: return null
         val song = resolutionCache.resolveSong(request.serverId, request.songId)
-        val resolved = resolver.resolveStream(
-            song = song,
-            qualityTier = request.effectiveQualityTier,
-            forceRefresh = effectiveForceRefresh,
-        ) ?: return null
+        val resolved = if (pendingFallback != null) {
+            val effectiveQuality = pendingFallback.qualityOverride ?: request.effectiveQualityTier
+            resolver.resolveStream(
+                song = song,
+                qualityTier = effectiveQuality,
+                hints = StreamResolutionHints(
+                    forceRefresh = true,
+                    excludeCodecs = pendingFallback.excludeCodecs,
+                    preferCompatibleAudio = true,
+                ),
+            )
+        } else {
+            resolver.resolveStream(
+                song = song,
+                qualityTier = request.effectiveQualityTier,
+                forceRefresh = effectiveForceRefresh,
+            )
+        } ?: return null
 
         resolutionCache.recordResolution(request, resolved)
         return resolved

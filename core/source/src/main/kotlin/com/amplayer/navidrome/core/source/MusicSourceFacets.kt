@@ -133,6 +133,16 @@ interface MusicMediaResolveSource : MusicSourceIdentity {
         forceRefresh: Boolean = false,
     ): ResolvedStreamMedia?
 
+    suspend fun resolveStream(
+        song: Song,
+        qualityTier: AudioQualityTier = AudioQualityTier.HIGH,
+        hints: StreamResolutionHints,
+    ): ResolvedStreamMedia? = resolveStream(
+        song = song,
+        qualityTier = qualityTier,
+        forceRefresh = hints.forceRefresh,
+    )
+
     suspend fun resolveArtwork(
         coverArtId: String,
         sizePx: Int? = null,

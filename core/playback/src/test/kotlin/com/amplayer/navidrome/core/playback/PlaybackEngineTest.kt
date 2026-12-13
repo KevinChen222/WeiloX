@@ -1,12 +1,16 @@
 package com.amplayer.navidrome.core.playback
 
 import androidx.media3.common.C
+import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.TrackGroup
+import androidx.media3.common.TrackSelectionParameters
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheSpan
@@ -1026,13 +1030,15 @@ class PlaybackEngineTest {
         cause: Throwable,
         errorCode: Int = PlaybackException.ERROR_CODE_DECODING_FAILED,
         type: Int = ExoPlaybackException.TYPE_RENDERER,
+        rendererName: String = "renderer",
+        format: Format? = null,
     ): PlaybackException {
         // The public factory calls Android TextUtils and SystemClock on this JVM.
         val constructor = ExoPlaybackException::class.java.declaredConstructors.single { it.parameterCount == 11 }
         constructor.isAccessible = true
         return constructor.newInstance(
             "renderer failure", cause, errorCode,
-            type, "renderer", 0, null, C.FORMAT_HANDLED,
+            type, rendererName, 0, format, C.FORMAT_HANDLED,
             MediaSource.MediaPeriodId(periodUid), 0L, false,
         ) as PlaybackException
     }
@@ -1060,6 +1066,7 @@ class PlaybackEngineTest {
         qualityAwareMediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?, AudioQualityTier?) -> MediaItem)? = null,
         resolveString: PlaybackStringResolver? = null,
         onPluginRetryCurrentTrack: ((ServerId, String) -> Unit)? = null,
+        onPluginCompatibleFallback: ((ServerId, String, List<String>, AudioQualityTier?) -> Unit)? = null,
         onNetworkSwitched: (() -> Unit)? = null,
         networkPolicy: FakeNetworkStreamPolicy = FakeNetworkStreamPolicy(),
     ): TestHarness {
@@ -1171,6 +1178,7 @@ class PlaybackEngineTest {
             qualityAwareMediaItemFactory = qualityAwareMediaItemFactory,
             resolveString = resolveString,
             onPluginRetryCurrentTrack = onPluginRetryCurrentTrack,
+            onPluginCompatibleFallback = onPluginCompatibleFallback,
             onNetworkSwitched = onNetworkSwitched,
         )
         return TestHarness(
@@ -1243,6 +1251,16 @@ class PlaybackEngineTest {
             changePlayback(state = Player.STATE_IDLE)
             listener?.onPlayerError(error)
         }
+
+        var currentTracks: Tracks = Tracks.EMPTY
+            private set
+
+        fun reportTracks(tracks: Tracks) {
+            currentTracks = tracks
+            listener?.onTracksChanged(tracks)
+        }
+
+        fun setPlaybackStateForTest(state: Int) = changePlayback(state = state)
         private val timeline = object : Timeline() {
             override fun getWindowCount() = items.size
             override fun getPeriodCount() = items.size
@@ -1312,6 +1330,9 @@ class PlaybackEngineTest {
             private set
         var prepareCalls: Int = 0
             private set
+        var stopCalls: Int = 0
+            private set
+        var trackSelectionParameters: TrackSelectionParameters = TrackSelectionParameters.DEFAULT
         val seekHistory = mutableListOf<Long>()
         var isSeekableWhenReady: Boolean = true
         var ignoreSeeks = false
@@ -1448,10 +1469,17 @@ class PlaybackEngineTest {
                 "isCurrentMediaItemSeekable" -> playbackState != Player.STATE_IDLE && isSeekableWhenReady
                 "prepare" -> {
                     activePlayerError = null
+                    currentTracks = Tracks.EMPTY
                     prepareCalls++
                     changePlayback(state = Player.STATE_READY)
                 }
-                "stop" -> changePlayback(state = Player.STATE_IDLE)
+                "stop" -> {
+                    currentTracks = Tracks.EMPTY
+                    stopCalls++
+                    changePlayback(state = Player.STATE_IDLE)
+                }
+                "getCurrentTracks" -> currentTracks
+                "getTrackSelectionParameters" -> trackSelectionParameters
                 "pause" -> changePlayback(wantsPlayback = false)
                 "play" -> changePlayback(wantsPlayback = true)
                 "isPlaying" -> playing
@@ -2690,6 +2718,416 @@ class PlaybackEngineTest {
             testScheduler.runCurrent()
             assertEquals("DRM license 403 must never trigger HLS URL refresh", 0, retriedSongs.size)
             assertTrue(harness.engine.uiState.value.errorMessage.orEmpty().contains("6004"))
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun compatibleAudioFallback_zeroSelectedAudioTracksRunsTwoStepsThenStopsCleanlyWithLocalizedError() = runTest {
+        data class FallbackCall(
+            val serverId: ServerId,
+            val songId: String,
+            val excludeCodecs: List<String>,
+            val qualityOverride: AudioQualityTier?,
+        )
+        val pluginServerId = ServerId.forPlugin("compat_fallback_plugin")
+        val fallbackCalls = mutableListOf<FallbackCall>()
+        val builtQualities = mutableListOf<Pair<String, AudioQualityTier?>>()
+        val localizedUnsupportedCodecError = "Localized unsupported encrypted codec message"
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(streamingQualityCeiling = AudioQualityTier.LOSSLESS),
+            qualityAwareMediaItemFactory = { item, _, _, quality ->
+                builtQualities += item.song.id to quality
+                MediaItem.Builder().setMediaId(item.queueItemId).build()
+            },
+            resolveString = { resId, _ ->
+                if (resId == R.string.playback_error_audio_codec_unsupported) {
+                    localizedUnsupportedCodecError
+                } else {
+                    ""
+                }
+            },
+            onPluginCompatibleFallback = { sid, songId, excludeCodecs, qualityOverride ->
+                fallbackCalls += FallbackCall(sid, songId, excludeCodecs, qualityOverride)
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            val song1 = song(pluginServerId, "s1")
+            val song2 = song(pluginServerId, "s2")
+            harness.engine.playSongs(listOf(song1, song2), startIndex = 0)
+            testScheduler.runCurrent()
+            harness.player.setPosition(28_000L)
+            val setMediaItemsBefore = harness.player.setMediaItemsCalls
+            val preparesBefore = harness.player.prepareCalls
+
+            val dolbyUnselectedTracks = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/eac3-joc").build()),
+                        false,
+                        intArrayOf(C.FORMAT_UNSUPPORTED_SUBTYPE),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+
+            // Step 1: 0 selected audio tracks triggers codec exclusion at same quality tier.
+            // Duplicate callback before rebuild coroutine runs must be ignored rather than jumping to Step 2.
+            harness.player.reportTracks(dolbyUnselectedTracks)
+            harness.player.reportTracks(dolbyUnselectedTracks)
+            testScheduler.runCurrent()
+
+            assertEquals(1, fallbackCalls.size)
+            assertEquals(
+                FallbackCall(
+                    serverId = pluginServerId,
+                    songId = "s1",
+                    excludeCodecs = listOf("audio/eac3-joc", "audio/eac3", "audio/ac3"),
+                    qualityOverride = null,
+                ),
+                fallbackCalls[0],
+            )
+            assertEquals("Must replace only current item, not whole queue", setMediaItemsBefore, harness.player.setMediaItemsCalls)
+            assertEquals(listOf(0), harness.player.replaceMediaItemHistory.map { it.first })
+            assertEquals(preparesBefore + 1, harness.player.prepareCalls)
+            assertEquals(28_000L, harness.player.lastStartPositionMs)
+            assertTrue(harness.player.playWhenReady)
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // Step 2: plugin still returned an unselected audio track on LOSSLESS -> retry with HIGH override.
+            val alacUnselectedTracks = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/alac").build()),
+                        false,
+                        intArrayOf(C.FORMAT_UNSUPPORTED_SUBTYPE),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+            harness.player.reportTracks(alacUnselectedTracks)
+            testScheduler.runCurrent()
+
+            assertEquals(2, fallbackCalls.size)
+            assertEquals(
+                FallbackCall(
+                    serverId = pluginServerId,
+                    songId = "s1",
+                    excludeCodecs = listOf("audio/eac3-joc", "audio/eac3", "audio/ac3", "audio/alac"),
+                    qualityOverride = AudioQualityTier.HIGH,
+                ),
+                fallbackCalls[1],
+            )
+            assertEquals("s1" to AudioQualityTier.HIGH, builtQualities.last())
+            assertEquals(2, harness.player.replaceMediaItemHistory.size)
+            assertEquals(28_000L, harness.player.lastStartPositionMs)
+            assertTrue(harness.player.playWhenReady)
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // Exhausted: still 0 selected audio tracks -> MUST stop cleanly (no silent scrubber) and show localized error.
+            val stopsBeforeExhausted = harness.player.stopCalls
+            harness.player.reportTracks(alacUnselectedTracks)
+            testScheduler.runCurrent()
+
+            assertEquals("Bounded fallback must stop after Step 2", 2, fallbackCalls.size)
+            assertEquals(stopsBeforeExhausted + 1, harness.player.stopCalls)
+            assertEquals(Player.STATE_IDLE, harness.player.playbackState)
+            assertFalse(harness.player.playWhenReady)
+            assertFalse(harness.engine.uiState.value.isPlaying)
+            assertFalse(harness.engine.uiState.value.isBuffering)
+            assertEquals(localizedUnsupportedCodecError, harness.engine.uiState.value.errorMessage)
+
+            // Manual retryCurrentPlayback() resets fallback state cleanly so a subsequent failure gets Step 1 again.
+            harness.engine.retryCurrentPlayback()
+            testScheduler.runCurrent()
+            assertNull(harness.engine.uiState.value.errorMessage)
+            harness.player.reportTracks(dolbyUnselectedTracks)
+            testScheduler.runCurrent()
+            assertEquals(3, fallbackCalls.size)
+            assertNull(fallbackCalls[2].qualityOverride)
+            assertEquals(listOf("audio/eac3-joc", "audio/eac3", "audio/ac3"), fallbackCalls[2].excludeCodecs)
+
+            // Switching tracks resets fallback state cleanly for the new track.
+            harness.engine.skipToNext()
+            testScheduler.runCurrent()
+            harness.player.reportTracks(dolbyUnselectedTracks)
+            testScheduler.runCurrent()
+            assertEquals(4, fallbackCalls.size)
+            assertEquals("s2", fallbackCalls[3].songId)
+            assertNull(fallbackCalls[3].qualityOverride)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun compatibleAudioFallback_skipsQualityDowngradeStepWhenCeilingIsAlreadyHighOrLower() = runTest {
+        val pluginServerId = ServerId.forPlugin("compat_high_ceiling_plugin")
+        val qualityOverrides = mutableListOf<AudioQualityTier?>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(streamingQualityCeiling = AudioQualityTier.HIGH),
+            onPluginCompatibleFallback = { _, _, _, qualityOverride ->
+                qualityOverrides += qualityOverride
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            harness.engine.playSongs(listOf(song(pluginServerId, "s1")), startIndex = 0)
+            testScheduler.runCurrent()
+
+            val unselectedAudio = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/eac3-joc").build()),
+                        false,
+                        intArrayOf(C.FORMAT_UNSUPPORTED_SUBTYPE),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+
+            // Step 1 executes at current tier.
+            harness.player.reportTracks(unselectedAudio)
+            testScheduler.runCurrent()
+            assertEquals(listOf<AudioQualityTier?>(null), qualityOverrides)
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // Second 0-audio-track event at HIGH ceiling skips Step 2 and stops cleanly with error.
+            val stopsBefore = harness.player.stopCalls
+            harness.player.reportTracks(unselectedAudio)
+            testScheduler.runCurrent()
+            assertEquals(1, qualityOverrides.size)
+            assertEquals(stopsBefore + 1, harness.player.stopCalls)
+            assertEquals(Player.STATE_IDLE, harness.player.playbackState)
+            assertEquals(
+                AudioOutputFallbackCoordinator.FALLBACK_AUDIO_CODEC_UNSUPPORTED_MESSAGE,
+                harness.engine.uiState.value.errorMessage,
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun compatibleAudioFallback_encryptedDecoderErrorTriggersFallbackWhileDrm6002And6005NeverDo() = runTest {
+        val pluginServerId = ServerId.forPlugin("compat_decoder_plugin")
+        val fallbackCalls = mutableListOf<Triple<String, List<String>, AudioQualityTier?>>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(streamingQualityCeiling = AudioQualityTier.LOSSLESS),
+            onPluginCompatibleFallback = { _, songId, excludeCodecs, qualityOverride ->
+                fallbackCalls += Triple(songId, excludeCodecs, qualityOverride)
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            harness.engine.playSongs(listOf(song(pluginServerId, "enc-1")), startIndex = 0)
+            testScheduler.runCurrent()
+            harness.player.setPosition(15_000L)
+
+            val encryptedAlacFormat = Format.Builder()
+                .setSampleMimeType("audio/alac")
+                .setCryptoType(C.CRYPTO_TYPE_FRAMEWORK)
+                .build()
+            val encryptedDecodeError = rendererPlaybackError(
+                periodUid = 0,
+                cause = IllegalStateException("secure decoder failed"),
+                errorCode = PlaybackException.ERROR_CODE_DECODING_FAILED,
+                type = ExoPlaybackException.TYPE_RENDERER,
+                rendererName = MEDIA_CODEC_AUDIO_RENDERER,
+                format = encryptedAlacFormat,
+            )
+            harness.player.reportError(encryptedDecodeError)
+            testScheduler.runCurrent()
+
+            assertEquals(1, fallbackCalls.size)
+            assertEquals(Triple("enc-1", listOf("audio/alac"), null), fallbackCalls[0])
+            assertEquals(15_000L, harness.player.lastStartPositionMs)
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // DRM 6002 provisioning failure must NEVER trigger compatible fallback.
+            harness.engine.playSongs(listOf(song(pluginServerId, "drm-6002")), startIndex = 0)
+            testScheduler.runCurrent()
+            fallbackCalls.clear()
+            val drm6002 = rendererPlaybackError(
+                periodUid = 0,
+                cause = DrmCallbackStageException(
+                    phase = DrmRequestPhase.PROVISIONING,
+                    networkStage = DrmNetworkStage.HTTP,
+                    attempt = 1,
+                    elapsedMs = 300L,
+                    rootCauseName = "IOException",
+                ),
+                errorCode = PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
+                type = ExoPlaybackException.TYPE_SOURCE,
+            )
+            harness.player.reportError(drm6002)
+            testScheduler.runCurrent()
+            assertTrue("6002 must never trigger compatible fallback", fallbackCalls.isEmpty())
+            assertTrue(harness.engine.uiState.value.errorMessage.orEmpty().contains("6002"))
+
+            // DRM 6005 disallowed operation must NEVER trigger compatible fallback.
+            harness.engine.playSongs(listOf(song(pluginServerId, "drm-6005")), startIndex = 0)
+            testScheduler.runCurrent()
+            fallbackCalls.clear()
+            val drm6005 = rendererPlaybackError(
+                periodUid = 0,
+                cause = java.io.IOException("disallowed"),
+                errorCode = PlaybackException.ERROR_CODE_DRM_DISALLOWED_OPERATION,
+                type = ExoPlaybackException.TYPE_SOURCE,
+            )
+            harness.player.reportError(drm6005)
+            testScheduler.runCurrent()
+            assertTrue("6005 must never trigger compatible fallback", fallbackCalls.isEmpty())
+            assertTrue(harness.engine.uiState.value.errorMessage.orEmpty().contains("6005"))
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun compatibleAudioFallback_ignoresNonPluginTracksSelectedAudioEmptyTracksAndDisabledAudio() = runTest {
+        val pluginServerId = ServerId.forPlugin("compat_guard_plugin")
+        val fallbackCalls = mutableListOf<String>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = serverA,
+            emitPlaybackEvents = true,
+            onPluginCompatibleFallback = { _, songId, _, _ -> fallbackCalls += songId },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            val unselectedDolby = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/eac3-joc").build()),
+                        false,
+                        intArrayOf(C.FORMAT_UNSUPPORTED_SUBTYPE),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+
+            // 1. Non-plugin Subsonic track must never trigger plugin compatible fallback.
+            harness.engine.playSongs(listOf(song(serverA.id, "sub-1")), startIndex = 0)
+            testScheduler.runCurrent()
+            harness.player.reportTracks(unselectedDolby)
+            testScheduler.runCurrent()
+            assertTrue(fallbackCalls.isEmpty())
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // 2. Plugin track with a selected audio track plays normally with zero fallback.
+            harness.engine.playSongs(listOf(song(pluginServerId, "plug-1")), startIndex = 0)
+            testScheduler.runCurrent()
+            val selectedAac = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/mp4a-latm").build()),
+                        false,
+                        intArrayOf(C.FORMAT_HANDLED),
+                        booleanArrayOf(true),
+                    ),
+                ),
+            )
+            harness.player.reportTracks(selectedAac)
+            harness.player.reportTracks(Tracks.EMPTY)
+            testScheduler.runCurrent()
+            assertTrue(fallbackCalls.isEmpty())
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // 3. Explicitly disabled audio track type does NOT trigger compatible fallback.
+            harness.player.trackSelectionParameters = TrackSelectionParameters.Builder()
+                .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                .build()
+            harness.player.reportTracks(unselectedDolby)
+            testScheduler.runCurrent()
+            assertTrue(fallbackCalls.isEmpty())
+            assertNull(harness.engine.uiState.value.errorMessage)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun compatibleAudioFallback_ignoresTransientBufferingAndSupportedUnselectedAudioThenCatchesUnsupportedOnReady() = runTest {
+        val pluginServerId = ServerId.forPlugin("compat_transient_guard_plugin")
+        val fallbackCalls = mutableListOf<Pair<String, List<String>>>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(streamingQualityCeiling = AudioQualityTier.LOSSLESS),
+            onPluginCompatibleFallback = { _, songId, excludeCodecs, _ ->
+                fallbackCalls += songId to excludeCodecs
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            harness.engine.playSongs(listOf(song(pluginServerId, "s-transient")), startIndex = 0)
+            testScheduler.runCurrent()
+
+            // 1. Transient unselected AAC whose renderer reports FORMAT_HANDLED (isTrackSupported == true)
+            //    must NEVER trigger compatible fallback or exclude audio/mp4a-latm even in STATE_READY.
+            val transientSupportedAac = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/mp4a-latm").build()),
+                        false,
+                        intArrayOf(C.FORMAT_HANDLED),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+            harness.player.reportTracks(transientSupportedAac)
+            testScheduler.runCurrent()
+            assertTrue("Supported unselected AAC must never trigger fallback", fallbackCalls.isEmpty())
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // 2. Unsupported audio reported during STATE_BUFFERING must NOT fire prematurely
+            //    while HLS/DRM prepare is still settling.
+            val unsupportedDolby = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/eac3-joc").build()),
+                        false,
+                        intArrayOf(C.FORMAT_UNSUPPORTED_SUBTYPE),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+            harness.player.setPlaybackStateForTest(Player.STATE_BUFFERING)
+            harness.player.reportTracks(unsupportedDolby)
+            testScheduler.runCurrent()
+            assertTrue("Must not trigger fallback during STATE_BUFFERING", fallbackCalls.isEmpty())
+
+            // 3. The instant STATE_READY arrives with all audio tracks unsupported, fallback fires!
+            harness.player.setPlaybackStateForTest(Player.STATE_READY)
+            testScheduler.runCurrent()
+            assertEquals(1, fallbackCalls.size)
+            assertEquals(
+                "s-transient" to listOf("audio/eac3-joc", "audio/eac3", "audio/ac3"),
+                fallbackCalls[0],
+            )
         } finally {
             harness.close()
         }
