@@ -687,4 +687,159 @@ class IosParallaxNavTransitionTest {
         assertNull(state.outgoingState)
         assertEquals("entry_1_album_A", state.activeKey)
     }
+
+    @Test
+    fun anchorExpandAndCollapseMaintainZOrderAndCleanDisposal() {
+        val anchor = AnchorCardHostRect(
+            left = 40f,
+            top = 600f,
+            right = 520f,
+            bottom = 1_000f,
+            cornerRadiusDp = 18f,
+        )
+        val state = IosNavTransitionState(initialState = "tab_library", initialKey = "tab_library")
+
+        val expandStarted = state.onTargetChanged(
+            nextState = "entry_1_albums",
+            nextKey = "entry_1_albums",
+            isRootSwitch = false,
+            isForward = true,
+            currentProgress = 1f,
+            anchorRect = anchor,
+        )
+        assertTrue(expandStarted)
+        assertTrue(state.isTransitioning)
+        assertEquals(NavTransitionMode.ANCHOR_EXPAND, state.mode)
+        assertEquals(anchor, state.activeAnchorRect)
+        assertEquals(0f, state.pendingStartProgress, 1e-4f)
+        assertTrue(
+            "Expanded page must grow above the blurred source page",
+            state.activeLayerZIndex() > state.outgoingLayerZIndex(),
+        )
+
+        val expandVersion = state.transitionVersion
+        state.onTransitionFinished(expandVersion)
+        assertFalse(state.isTransitioning)
+        assertNull(state.outgoingState)
+        assertNull("Settled anchor flight must release its rect", state.activeAnchorRect)
+
+        val collapseStarted = state.onTargetChanged(
+            nextState = "tab_library",
+            nextKey = "tab_library",
+            isRootSwitch = false,
+            isForward = false,
+            currentProgress = 1f,
+            anchorRect = anchor,
+        )
+        assertTrue(collapseStarted)
+        assertTrue(state.isTransitioning)
+        assertEquals(NavTransitionMode.ANCHOR_COLLAPSE, state.mode)
+        assertEquals(anchor, state.activeAnchorRect)
+        assertTrue(
+            "Collapsing page must stay above the returning source page",
+            state.outgoingLayerZIndex() > state.activeLayerZIndex(),
+        )
+
+        // A stale completion from the finished expand must never clear the collapse leg.
+        state.onTransitionFinished(expandVersion)
+        assertTrue(state.isTransitioning)
+        assertEquals(anchor, state.activeAnchorRect)
+
+        state.onTransitionFinished(state.transitionVersion)
+        assertFalse(state.isTransitioning)
+        assertNull(state.outgoingState)
+        assertNull(state.activeAnchorRect)
+        assertEquals("tab_library", state.activeKey)
+        assertEquals(0f, state.activeLayerZIndex(), 1e-4f)
+    }
+
+    @Test
+    fun midFlightAnchorExpandReversalPreservesExactProgressAndAnchorRect() {
+        val anchor = AnchorCardHostRect(
+            left = 24f,
+            top = 800f,
+            right = 504f,
+            bottom = 1_280f,
+            cornerRadiusDp = 20f,
+        )
+        for (inFlightProgress in listOf(0f, 0.12f, 0.37f, 0.86f)) {
+            val state = IosNavTransitionState(initialState = "tab_library", initialKey = "tab_library")
+            state.onTargetChanged(
+                nextState = "entry_1_playlists",
+                nextKey = "entry_1_playlists",
+                isRootSwitch = false,
+                isForward = true,
+                currentProgress = 1f,
+                anchorRect = anchor,
+            )
+            val expandVersion = state.transitionVersion
+            assertEquals(NavTransitionMode.ANCHOR_EXPAND, state.mode)
+            assertEquals(anchor, state.activeAnchorRect)
+
+            // Immediately go Back mid-flight. The resolver may already return null when the
+            // source card scrolled away; the conserved rect must keep the anchor mode alive.
+            val reversed = state.onTargetChanged(
+                nextState = "tab_library",
+                nextKey = "tab_library",
+                isRootSwitch = false,
+                isForward = false,
+                currentProgress = inFlightProgress,
+                anchorRect = null,
+            )
+            assertTrue(reversed)
+            assertEquals(NavTransitionMode.ANCHOR_COLLAPSE, state.mode)
+            assertEquals("tab_library", state.activeKey)
+            assertEquals("entry_1_playlists", state.outgoingKey)
+            assertEquals(anchor, state.activeAnchorRect)
+            assertEquals(1f - inFlightProgress, state.pendingStartProgress, 1e-4f)
+            assertTrue(state.outgoingLayerZIndex() > state.activeLayerZIndex())
+
+            // Stale completion from the cancelled expand must not clear the reversed anchor leg.
+            state.onTransitionFinished(expandVersion)
+            assertTrue(state.isTransitioning)
+            assertEquals(anchor, state.activeAnchorRect)
+
+            state.onTransitionFinished(state.transitionVersion)
+            assertFalse(state.isTransitioning)
+            assertNull(state.outgoingState)
+            assertNull(state.activeAnchorRect)
+            assertEquals("tab_library", state.activeKey)
+        }
+    }
+
+    @Test
+    fun nullAnchorFallsBackToStandardPushAndPop() {
+        val state = IosNavTransitionState(initialState = "tab_library", initialKey = "tab_library")
+        state.onTargetChanged(
+            nextState = "entry_1_songs",
+            nextKey = "entry_1_songs",
+            isRootSwitch = false,
+            isForward = true,
+            currentProgress = 1f,
+            anchorRect = null,
+        )
+        assertEquals(NavTransitionMode.PUSH, state.mode)
+        assertNull(state.activeAnchorRect)
+        assertTrue(state.activeLayerZIndex() > state.outgoingLayerZIndex())
+
+        state.onTransitionFinished(state.transitionVersion)
+        assertNull(state.activeAnchorRect)
+
+        state.onTargetChanged(
+            nextState = "tab_library",
+            nextKey = "tab_library",
+            isRootSwitch = false,
+            isForward = false,
+            currentProgress = 1f,
+            anchorRect = null,
+        )
+        assertEquals(NavTransitionMode.POP, state.mode)
+        assertNull(state.activeAnchorRect)
+        assertTrue(state.outgoingLayerZIndex() > state.activeLayerZIndex())
+
+        state.onTransitionFinished(state.transitionVersion)
+        assertFalse(state.isTransitioning)
+        assertNull(state.outgoingState)
+        assertEquals("tab_library", state.activeKey)
+    }
 }

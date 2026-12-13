@@ -28,6 +28,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
@@ -51,10 +52,13 @@ import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
+import com.amplayer.navidrome.ui.navigation.AnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
@@ -418,14 +422,20 @@ private fun SignedInBrowseHost(
     }
     val isZoomPushHandoff = albumZoomController.isHandingOffToNavPush
     var browseStageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var browseStageSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val anchorCardRegistry = remember { AnchorCardRegistry() }
 
-    CompositionLocalProvider(LocalPluginAuthLauncher provides pluginAuthLauncher) {
+    CompositionLocalProvider(
+        LocalPluginAuthLauncher provides pluginAuthLauncher,
+        LocalAnchorCardRegistry provides anchorCardRegistry,
+    ) {
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
                         browseStageOriginInRoot = coords.positionInRoot()
+                        browseStageSizePx = coords.size
                     }
                 },
         ) {
@@ -460,6 +470,28 @@ private fun SignedInBrowseHost(
                             val targetId = albumZoomController.navPushHandoffTargetEntryId
                             navState.clearPendingOutgoingOverride(targetId)
                             albumZoomController.completeNavPushHandoff(targetId)
+                        },
+                        resolveAnchorRect = { outgoing, incoming, isForward ->
+                            val (outTab, outEntry) = outgoing
+                            val (inTab, inEntry) = incoming
+                            val targetRoute = when {
+                                isForward && outEntry.route is BrowseRoute.TabRoot && outTab == inTab ->
+                                    inEntry.route
+                                !isForward && inEntry.route is BrowseRoute.TabRoot && outTab == inTab ->
+                                    outEntry.route
+                                else -> null
+                            }
+                            val key = targetRoute?.let(::anchorCardKeyForBrowseRoute)
+                            if (key != null && browseStageSizePx.width > 0 && browseStageSizePx.height > 0) {
+                                anchorCardRegistry.resolveInHost(
+                                    key = key,
+                                    hostOriginInRoot = browseStageOriginInRoot,
+                                    hostWidthPx = browseStageSizePx.width.toFloat(),
+                                    hostHeightPx = browseStageSizePx.height.toFloat(),
+                                )
+                            } else {
+                                null
+                            }
                         },
                     ) { (renderedTab, entry) ->
                         when (val route = entry.route) {

@@ -56,8 +56,12 @@ import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.LibraryCountsState
 import com.amplayer.navidrome.ui.LibraryOverviewState
+import com.amplayer.navidrome.ui.LibrarySubPage
 import com.amplayer.navidrome.ui.common.pluginSectionIcon
 import com.amplayer.navidrome.ui.common.podcast
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
+import com.amplayer.navidrome.ui.navigation.anchorCardSource
+import com.amplayer.navidrome.ui.navigation.libraryCategoryKeyToSubPage
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
@@ -176,6 +180,17 @@ internal fun LibraryCategoryReorderCard(
                     activeServer = activeServer,
                     pluginLibrary = scopedPluginLibrary,
                 )
+                val subPage = libraryCategoryKeyToSubPage(category)
+                val anchorKey = if (!editMode && subPage != null) {
+                    AnchorCardKey.LibraryCategory(subPage)
+                } else {
+                    null
+                }
+                val anchorCornerDp = if (index == 0 || index == displayedCategories.lastIndex) {
+                    LibraryCategoryCardCorner
+                } else {
+                    12.dp
+                }
                 LibraryCategoryRow(
                     icon = category.vectorIcon(),
                     reorderIcon = hoistedReorderIcon,
@@ -200,7 +215,7 @@ internal fun LibraryCategoryReorderCard(
                         index = index,
                         liftedColor = draggedRowContainerColor,
                         enabled = editMode,
-                    ),
+                    ).anchorCardSource(key = anchorKey, cornerRadiusDp = anchorCornerDp),
                     onClick = {
                         if (reorderState.isDragging) return@LibraryCategoryRow
                         if (editMode) {
@@ -282,6 +297,11 @@ internal fun PluginCustomLibrarySectionsCard(
                 }
                 val cachedCount = scopedPluginLibrary?.customSections?.get(section.id)
                     ?.displayCountFor(section.itemType) ?: 0
+                val anchorCornerDp = if (index == 0 || index == pluginCustomSections.lastIndex) {
+                    LibraryCategoryCardCorner
+                } else {
+                    12.dp
+                }
                 PluginCustomLibrarySectionRow(
                     icon = WeiloMochiIcons.pluginSectionIcon(section.safeIcon, selected = false),
                     chevronIcon = hoistedChevronForward,
@@ -290,7 +310,10 @@ internal fun PluginCustomLibrarySectionsCard(
                     countLabel = cachedCount.takeIf { it > 0 }?.toString().orEmpty(),
                     rowShape = rowShape,
                     testTag = "library_custom_section_${section.id}",
-                    modifier = rowDividerModifier,
+                    modifier = rowDividerModifier.anchorCardSource(
+                        key = AnchorCardKey.LibraryCategory(LibrarySubPage.CUSTOM_SECTION(section.id)),
+                        cornerRadiusDp = anchorCornerDp,
+                    ),
                     onClick = {
                         onHapticTick()
                         onOpenCustomLibrarySection(section)

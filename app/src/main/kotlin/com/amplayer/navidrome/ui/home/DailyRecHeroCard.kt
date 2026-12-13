@@ -69,6 +69,7 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
@@ -84,10 +85,12 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
+import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
 import java.io.File
 import kotlin.math.roundToInt
@@ -667,6 +670,10 @@ internal fun HomeDailyRecommendationsHeroCard(
             .height(320.dp)
             .testTag("daily_recommendations_home_card")
             .weiloCardPressFeedback(shape = HomeHeroCardShape, enabled = enabled)
+            .anchorCardSource(
+                key = AnchorCardKey.DailyRecommendations,
+                cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,
+            )
             .clip(HomeHeroCardShape)
             .background(editorialPlaceholderBrush, HomeHeroCardShape)
             .clickable(

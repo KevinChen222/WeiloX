@@ -28,8 +28,13 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -39,6 +44,8 @@ import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropSc
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import kotlin.math.roundToInt
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.content.mochiBlur
 
 /**
  * True while [IosParallaxNavHost] is actively animating between two routes.
@@ -52,6 +59,8 @@ internal enum class NavTransitionMode {
     ROOT_FADE,
     PUSH,
     POP,
+    ANCHOR_EXPAND,
+    ANCHOR_COLLAPSE,
 }
 
 private data class NavRenderLayer<T>(
@@ -93,6 +102,10 @@ internal class IosNavTransitionState<T>(
     var mode: NavTransitionMode by mutableStateOf(NavTransitionMode.ROOT_FADE)
         private set
 
+    /** Source-card rect captured for the in-flight ANCHOR_EXPAND / ANCHOR_COLLAPSE flight. */
+    var activeAnchorRect: AnchorCardHostRect? by mutableStateOf(null)
+        private set
+
     var transitionVersion: Int by mutableIntStateOf(0)
         private set
 
@@ -125,16 +138,11 @@ internal class IosNavTransitionState<T>(
         outgoingOverrideState: T? = null,
         outgoingOverrideKey: Any? = null,
         suppressOutgoing: Boolean = false,
+        anchorRect: AnchorCardHostRect? = null,
     ): Boolean {
         if (nextKey == activeKey) {
             activeState = nextState
             return false
-        }
-
-        val nextMode = when {
-            isRootSwitch -> NavTransitionMode.ROOT_FADE
-            isForward -> NavTransitionMode.PUSH
-            else -> NavTransitionMode.POP
         }
 
         val useOverride = outgoingOverrideState != null &&
@@ -142,21 +150,52 @@ internal class IosNavTransitionState<T>(
             outgoingOverrideKey != nextKey &&
             !isRootSwitch
 
+        val isPotentialReversal = !useOverride && outgoingState != null && outgoingKey == nextKey
+        // A mid-flight reversal may resolve no fresh rect (the card left the viewport); in that
+        // case the conserved rect from the interrupted leg still selects the anchor mode so the
+        // page collapses back into the exact same card instead of snapping to a horizontal Pop.
+        val hasAnchor = anchorRect != null || (isPotentialReversal && activeAnchorRect != null)
+        val nextMode = when {
+            isRootSwitch -> NavTransitionMode.ROOT_FADE
+            suppressOutgoing -> if (isForward) {
+                NavTransitionMode.PUSH
+            } else {
+                NavTransitionMode.POP
+            }
+            hasAnchor -> if (isForward) {
+                NavTransitionMode.ANCHOR_EXPAND
+            } else {
+                NavTransitionMode.ANCHOR_COLLAPSE
+            }
+            isForward -> NavTransitionMode.PUSH
+            else -> NavTransitionMode.POP
+        }
+
         val isExactReversal = !useOverride &&
             outgoingState != null &&
             outgoingKey == nextKey &&
             ((mode == NavTransitionMode.PUSH && nextMode == NavTransitionMode.POP) ||
                 (mode == NavTransitionMode.POP && nextMode == NavTransitionMode.PUSH) ||
+                (mode == NavTransitionMode.ANCHOR_EXPAND && nextMode == NavTransitionMode.ANCHOR_COLLAPSE) ||
+                (mode == NavTransitionMode.ANCHOR_COLLAPSE && nextMode == NavTransitionMode.ANCHOR_EXPAND) ||
                 (mode == NavTransitionMode.ROOT_FADE && nextMode == NavTransitionMode.ROOT_FADE))
 
         val prevActiveState = activeState
         val prevActiveKey = activeKey
+        val prevAnchorRect = activeAnchorRect
 
         outgoingState = if (useOverride) outgoingOverrideState else prevActiveState
         outgoingKey = if (useOverride) outgoingOverrideKey else prevActiveKey
         activeState = nextState
         activeKey = nextKey
         mode = nextMode
+        activeAnchorRect = when {
+            isRootSwitch -> null
+            // Mid-flight reversal keeps the exact anchor rect captured by the interrupted leg so
+            // the card collapses back into the very same source card with zero jump.
+            isExactReversal -> anchorRect ?: prevAnchorRect
+            else -> anchorRect
+        }
         pendingStartProgress = if (isExactReversal) {
             (1f - currentProgress).coerceIn(0f, 1f)
         } else {
@@ -179,18 +218,22 @@ internal class IosNavTransitionState<T>(
             outgoingState = null
             outgoingKey = null
             suppressOutgoingVersion = -1
+            activeAnchorRect = null
         }
     }
 
     fun activeLayerZIndex(): Float = when {
         outgoingState == null -> 0f
-        mode == NavTransitionMode.POP -> 0f
+        mode == NavTransitionMode.ANCHOR_COLLAPSE || mode == NavTransitionMode.POP -> 0f
         else -> 1f
     }
 
     fun outgoingLayerZIndex(): Float = when (mode) {
-        NavTransitionMode.POP -> 1f
-        NavTransitionMode.PUSH, NavTransitionMode.ROOT_FADE -> 0f
+        NavTransitionMode.POP, NavTransitionMode.ANCHOR_COLLAPSE -> 1f
+        NavTransitionMode.PUSH,
+        NavTransitionMode.ROOT_FADE,
+        NavTransitionMode.ANCHOR_EXPAND,
+        -> 0f
     }
 }
 
@@ -205,9 +248,24 @@ internal const val POP_STIFFNESS_SCALE: Float = 0.98f
  * composition and measure pass before starting the spring clock.
  */
 internal fun shouldDeferFirstFrameForPush(mode: NavTransitionMode, startProgress: Float): Boolean =
-    (mode == NavTransitionMode.PUSH || mode == NavTransitionMode.POP) &&
+    (
+        mode == NavTransitionMode.PUSH ||
+            mode == NavTransitionMode.POP ||
+            mode == NavTransitionMode.ANCHOR_EXPAND ||
+            mode == NavTransitionMode.ANCHOR_COLLAPSE
+        ) &&
         startProgress.isFinite() &&
         startProgress <= 0.001f
+
+/**
+ * Shares Motion Lab's spring-time stretch with the anchor container transform:
+ * `k' = k * f^2` preserves damping while stretching flight duration by `1 / f`.
+ */
+internal fun scaledStiffness(baseStiffness: Float, slowMotionFactor: Float): Float {
+    val safeBase = if (baseStiffness.isFinite()) baseStiffness.coerceAtLeast(0.5f) else 0.5f
+    val safeFactor = if (slowMotionFactor.isFinite()) slowMotionFactor.coerceIn(0.05f, 4f) else 1f
+    return (safeBase * safeFactor * safeFactor).coerceAtLeast(0.5f)
+}
 
 /**
  * Calibrates [NavTransitionMode.POP] slide-back stiffness (`stiffness * 0.98`) so popping a
@@ -268,9 +326,12 @@ fun <T> IosParallaxNavHost(
     containerColor: Color = AmTheme.colors.bgCanvas,
     onProgressProviderReady: (((() -> Float)?) -> Unit)? = null,
     onSuppressedTransitionEnded: (() -> Unit)? = null,
+    resolveAnchorRect: ((outgoing: T, incoming: T, isForward: Boolean) -> AnchorCardHostRect?)? = null,
     content: @Composable (T) -> Unit,
 ) {
     val motionConfig = LocalAmMotionConfig.current
+    val reduceMotion = mochiReduceMotion()
+    val slowMotionFactor = motionConfig.slowMotionFactor
     val resolvedKey = contentKey(targetState)
     val currentOnSuppressedTransitionEnded by rememberUpdatedState(onSuppressedTransitionEnded)
 
@@ -294,6 +355,11 @@ fun <T> IosParallaxNavHost(
             }
         }
         val overrideKey = outgoingOverrideState?.let(contentKey)
+        val anchorRect = if (!isRootSwitch && !suppressOutgoingForOverride) {
+            resolveAnchorRect?.invoke(navState.activeState, targetState, isForward)
+        } else {
+            null
+        }
         navState.onTargetChanged(
             nextState = targetState,
             nextKey = resolvedKey,
@@ -303,6 +369,7 @@ fun <T> IosParallaxNavHost(
             outgoingOverrideState = outgoingOverrideState,
             outgoingOverrideKey = overrideKey,
             suppressOutgoing = suppressOutgoingForOverride,
+            anchorRect = anchorRect,
         )
     }
 
@@ -341,6 +408,30 @@ fun <T> IosParallaxNavHost(
                     SpringSpec(
                         dampingRatio = base.dampingRatio,
                         stiffness = popTransitionStiffness(base.stiffness),
+                        visibilityThreshold = 0.002f,
+                    )
+                }
+                NavTransitionMode.ANCHOR_EXPAND -> if (reduceMotion) {
+                    tween<Float>(durationMillis = 160)
+                } else {
+                    SpringSpec(
+                        dampingRatio = AnchorCardTransitionSpec.OPEN_DAMPING_RATIO,
+                        stiffness = scaledStiffness(
+                            baseStiffness = AnchorCardTransitionSpec.OPEN_STIFFNESS,
+                            slowMotionFactor = slowMotionFactor,
+                        ),
+                        visibilityThreshold = 0.002f,
+                    )
+                }
+                NavTransitionMode.ANCHOR_COLLAPSE -> if (reduceMotion) {
+                    tween<Float>(durationMillis = 150)
+                } else {
+                    SpringSpec(
+                        dampingRatio = AnchorCardTransitionSpec.EXIT_DAMPING_RATIO,
+                        stiffness = scaledStiffness(
+                            baseStiffness = AnchorCardTransitionSpec.EXIT_STIFFNESS,
+                            slowMotionFactor = slowMotionFactor,
+                        ),
                         visibilityThreshold = 0.002f,
                     )
                 }
@@ -395,6 +486,19 @@ fun <T> IosParallaxNavHost(
     val active = navState.activeState
     val activeKey = navState.activeKey
     val mode = navState.mode
+    val isAnchorMode = mode == NavTransitionMode.ANCHOR_EXPAND ||
+        mode == NavTransitionMode.ANCHOR_COLLAPSE
+    val activeAnchor = navState.activeAnchorRect
+    val anchorFallbackMode = when (mode) {
+        NavTransitionMode.ANCHOR_COLLAPSE -> NavTransitionMode.POP
+        NavTransitionMode.ANCHOR_EXPAND -> NavTransitionMode.PUSH
+        else -> mode
+    }
+    // 0f = source card, 1f = fully expanded page (collapsed page during ANCHOR_COLLAPSE).
+    val readExpandFraction: () -> Float = {
+        val p = readProgress().coerceIn(0f, 1f)
+        if (mode == NavTransitionMode.ANCHOR_EXPAND) p else (1f - p)
+    }
 
     val layers = if (outgoing != null && outgoingKey != null && !isSuppressingOutgoing) {
         listOf(
@@ -435,13 +539,13 @@ fun <T> IosParallaxNavHost(
                         navState.outgoingLayerZIndex()
                     }
                     val isTopMovingSheet = isTransitioning && when (mode) {
-                        NavTransitionMode.PUSH -> layer.isActive
-                        NavTransitionMode.POP -> !layer.isActive
+                        NavTransitionMode.PUSH, NavTransitionMode.ANCHOR_EXPAND -> layer.isActive
+                        NavTransitionMode.POP, NavTransitionMode.ANCHOR_COLLAPSE -> !layer.isActive
                         NavTransitionMode.ROOT_FADE -> false
                     }
                     val isUnderlyingSheet = isTransitioning && when (mode) {
-                        NavTransitionMode.PUSH -> !layer.isActive
-                        NavTransitionMode.POP -> layer.isActive
+                        NavTransitionMode.PUSH, NavTransitionMode.ANCHOR_EXPAND -> !layer.isActive
+                        NavTransitionMode.POP, NavTransitionMode.ANCHOR_COLLAPSE -> layer.isActive
                         NavTransitionMode.ROOT_FADE -> false
                     }
 
@@ -458,69 +562,203 @@ fun <T> IosParallaxNavHost(
                         Modifier
                     }
 
+                    val layerMotionModifier: Modifier = when {
+                        // Reduced motion: no clipping, no scale, no slide — a clean cross-fade.
+                        isAnchorMode && reduceMotion -> Modifier.graphicsLayer {
+                            translationX = 0f
+                            scaleX = 1f
+                            scaleY = 1f
+                            alpha = if (!isTransitioning) {
+                                1f
+                            } else if (isTopMovingSheet) {
+                                readExpandFraction()
+                            } else {
+                                1f
+                            }
+                        }
+
+                        // Expanded page itself: hardware rounded-rect clip growing from the source
+                        // card rect, with an opaque backing + hairline border drawn without Path().
+                        isAnchorMode && isTopMovingSheet && activeAnchor != null -> {
+                            val anchor = activeAnchor
+                            Modifier
+                                .graphicsLayer {
+                                    val expand = readExpandFraction()
+                                    val reveal = AnchorCardTransitionSpec.anchorRevealRect(
+                                        source = anchor,
+                                        fullWidth = size.width,
+                                        fullHeight = size.height,
+                                        expandFraction = expand,
+                                    )
+                                    val cornerPx = AnchorCardTransitionSpec.anchorRevealCornerDp(
+                                        sourceCornerDp = anchor.cornerRadiusDp,
+                                        expandFraction = expand,
+                                    ).dp.toPx()
+                                    shape = AnchorRevealClipShape(
+                                        readRect = { reveal },
+                                        readCornerPx = { cornerPx },
+                                    )
+                                    clip = true
+                                    alpha = AnchorCardTransitionSpec.anchorCardShellAlpha(expand)
+                                }
+                                .drawWithContent {
+                                    drawRect(containerColor)
+                                    drawContent()
+                                    val expand = readExpandFraction()
+                                    val borderAlpha =
+                                        AnchorCardTransitionSpec.anchorCardBorderAlpha(expand)
+                                    if (borderAlpha > 0.001f) {
+                                        val reveal = AnchorCardTransitionSpec.anchorRevealRect(
+                                            source = anchor,
+                                            fullWidth = size.width,
+                                            fullHeight = size.height,
+                                            expandFraction = expand,
+                                        )
+                                        val cornerPx = AnchorCardTransitionSpec.anchorRevealCornerDp(
+                                            sourceCornerDp = anchor.cornerRadiusDp,
+                                            expandFraction = expand,
+                                        ).dp.toPx()
+                                        drawRoundRect(
+                                            color = Color.White.copy(alpha = borderAlpha),
+                                            topLeft = Offset(reveal.left, reveal.top),
+                                            size = Size(reveal.width, reveal.height),
+                                            cornerRadius = CornerRadius(cornerPx, cornerPx),
+                                            style = Stroke(width = 1.dp.toPx()),
+                                        )
+                                    }
+                                }
+                        }
+
+                        // Source page underneath: gently recedes and blurs behind the reveal. The
+                        // full-bleed opaque backing guarantees the 0.97f scale never exposes black.
+                        isAnchorMode && isUnderlyingSheet && activeAnchor != null -> Modifier
+                            .background(containerColor)
+                            .graphicsLayer {
+                                val scale = AnchorCardTransitionSpec.anchorUnderlayScale(
+                                    expandFraction = readExpandFraction(),
+                                    reduceMotion = reduceMotion,
+                                )
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = 0f
+                            }
+                            .mochiBlur(continuous = false, overflow = 16.dp) {
+                                AnchorCardTransitionSpec.anchorUnderlayBlurDp(
+                                    expandFraction = readExpandFraction(),
+                                    reduceMotion = reduceMotion,
+                                ).dp
+                            }
+
+                        else -> Modifier.graphicsLayer {
+                            if (!isTransitioning) {
+                                translationX = 0f
+                                scaleX = 1f
+                                scaleY = 1f
+                                alpha = 1f
+                            } else {
+                                val p = readProgress()
+                                when (anchorFallbackMode) {
+                                    NavTransitionMode.ROOT_FADE -> {
+                                        translationX = 0f
+                                        val s = rootFadeLayerScale(isActive = layer.isActive, progress = p)
+                                        scaleX = s
+                                        scaleY = s
+                                        alpha = rootFadeLayerAlpha(isActive = layer.isActive, progress = p)
+                                    }
+
+                                    NavTransitionMode.PUSH -> {
+                                        translationX = if (layer.isActive) {
+                                            size.width * (1f - p)
+                                        } else {
+                                            -(size.width * 0.24f) * p
+                                        }
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        alpha = 1f
+                                    }
+
+                                    NavTransitionMode.POP -> {
+                                        translationX = if (layer.isActive) {
+                                            -(size.width * 0.24f) * (1f - p)
+                                        } else {
+                                            size.width * p
+                                        }
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        alpha = 1f
+                                    }
+
+                                    NavTransitionMode.ANCHOR_EXPAND,
+                                    NavTransitionMode.ANCHOR_COLLAPSE,
+                                    -> {
+                                        translationX = 0f
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        alpha = 1f
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(layerZ)
-                            .graphicsLayer {
-                                if (!isTransitioning) {
-                                    translationX = 0f
-                                    scaleX = 1f
-                                    scaleY = 1f
-                                    alpha = 1f
-                                } else {
-                                    val p = readProgress()
-                                    when (mode) {
-                                        NavTransitionMode.ROOT_FADE -> {
-                                            translationX = 0f
-                                            val s = rootFadeLayerScale(isActive = layer.isActive, progress = p)
-                                            scaleX = s
-                                            scaleY = s
-                                            alpha = rootFadeLayerAlpha(isActive = layer.isActive, progress = p)
-                                        }
-
-                                        NavTransitionMode.PUSH -> {
-                                            translationX = if (layer.isActive) {
-                                                size.width * (1f - p)
-                                            } else {
-                                                -(size.width * 0.24f) * p
-                                            }
-                                            scaleX = 1f
-                                            scaleY = 1f
-                                            alpha = 1f
-                                        }
-
-                                        NavTransitionMode.POP -> {
-                                            translationX = if (layer.isActive) {
-                                                -(size.width * 0.24f) * (1f - p)
-                                            } else {
-                                                size.width * p
-                                            }
-                                            scaleX = 1f
-                                            scaleY = 1f
-                                            alpha = 1f
-                                        }
-                                    }
-                                }
-                            }
+                            .then(layerMotionModifier)
                             .then(interactionBlocker),
                     ) {
-                        content(layer.state)
+                        if (isAnchorMode && !reduceMotion && isTopMovingSheet && activeAnchor != null) {
+                            val anchor = activeAnchor
+                            // 1:1 layout: only opacity + a tiny counter-drift, never scaleX/scaleY,
+                            // so text and artwork reach their final size without interpolation blur.
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        val expand = readExpandFraction()
+                                        alpha = AnchorCardTransitionSpec.anchorCardContentAlpha(expand)
+                                        translationY =
+                                            AnchorCardTransitionSpec.anchorContentFollowOffsetY(
+                                                source = anchor,
+                                                fullHeight = size.height,
+                                                expandFraction = expand,
+                                            )
+                                    },
+                            ) {
+                                content(layer.state)
+                            }
+                        } else {
+                            content(layer.state)
+                        }
 
                         if (isUnderlyingSheet) {
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .graphicsLayer {
-                                        val p = readProgress()
-                                        val dimFraction = if (mode == NavTransitionMode.PUSH) p else (1f - p)
-                                        alpha = (dimFraction * 0.16f).coerceIn(0f, 0.16f)
+                                        alpha = if (isAnchorMode) {
+                                            AnchorCardTransitionSpec.anchorUnderlayScrimAlpha(
+                                                readExpandFraction(),
+                                            )
+                                        } else {
+                                            val p = readProgress()
+                                            val dimFraction = if (mode == NavTransitionMode.PUSH) {
+                                                p
+                                            } else {
+                                                1f - p
+                                            }
+                                            (dimFraction * 0.16f).coerceIn(0f, 0.16f)
+                                        }
                                     }
                                     .background(Color.Black),
                             )
                         }
 
-                        if (isTopMovingSheet) {
+                        if (
+                            isTopMovingSheet &&
+                            (mode == NavTransitionMode.PUSH || mode == NavTransitionMode.POP)
+                        ) {
                             Box(
                                 modifier = Modifier
                                     .align(Alignment.CenterStart)
