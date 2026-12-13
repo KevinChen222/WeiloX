@@ -3,10 +3,14 @@ package com.amplayer.navidrome.core.playback
 import android.net.TestStringUri
 import androidx.media3.common.C
 import androidx.media3.common.Format
+import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import androidx.media3.datasource.TransferListener
+import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.MediaDrmCallbackException
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
@@ -20,12 +24,23 @@ import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
+import com.amplayer.navidrome.core.playback.stream.AdaptiveMediaUrlExpiredException
 import com.amplayer.navidrome.core.playback.stream.AudioExtractorsFactory
+import com.amplayer.navidrome.core.playback.stream.DrmCallbackStageException
+import com.amplayer.navidrome.core.playback.stream.DrmHttpTimeouts
+import com.amplayer.navidrome.core.playback.stream.DrmKeySessionMetadata
+import com.amplayer.navidrome.core.playback.stream.DrmKeySessionMetadataStore
+import com.amplayer.navidrome.core.playback.stream.DrmNetworkStage
+import com.amplayer.navidrome.core.playback.stream.DrmRequestPhase
 import com.amplayer.navidrome.core.playback.stream.PlaybackFailureKind
+import com.amplayer.navidrome.core.playback.stream.PlaybackFailurePhase
 import com.amplayer.navidrome.core.playback.stream.PluginAdaptiveMediaSource
+import com.amplayer.navidrome.core.playback.stream.PluginDirectSegmentDataSource
+import com.amplayer.navidrome.core.playback.stream.PluginDrmLoadErrorHandlingPolicy
 import com.amplayer.navidrome.core.playback.stream.PluginDrmSessionManagerFactory
 import com.amplayer.navidrome.core.playback.stream.PluginMediaDrmCallback
 import com.amplayer.navidrome.core.playback.stream.classifyPlaybackFailure
+import com.amplayer.navidrome.core.playback.stream.classifyPlaybackPhase
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.HostAccessDecision
@@ -50,19 +65,31 @@ import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.net.ServerSocket
+import java.net.Socket
 import java.nio.ByteBuffer
+import java.security.cert.CertificateException
 import java.util.Base64
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+import javax.net.ssl.SSLHandshakeException
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runBlocking
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -465,6 +492,722 @@ class Stage4AdaptiveDrmAndHandoffTest {
                 ffmpegSupport = { platformHandled },
             ),
         )
+    }
+
+    @Test
+    fun drmProvisioningTlsStallAndResponseTimeoutEnforceBoundedRetriesRedactionAndZeroLicenseHookCalls() {
+        // Default provisioning budget: 2 attempts * 10s callTimeout + 1s backoff = 21s (within 20-25s).
+        val defaultWorstCaseMs =
+            PluginMediaDrmCallback.DEFAULT_PROVISION_CALL_TIMEOUT_MS *
+                (PluginDrmLoadErrorHandlingPolicy.DEFAULT_MAX_RETRY_COUNT + 1) +
+                PluginDrmLoadErrorHandlingPolicy.DEFAULT_RETRY_BACKOFF_MS
+        assertTrue(
+            "Default provisioning budget ($defaultWorstCaseMs ms) must stay inside 20-25s",
+            defaultWorstCaseMs in 20_000L..25_000L,
+        )
+
+        val licenseHookCalls = AtomicInteger(0)
+        val hookResolver = object : PluginDrmLicenseResolver {
+            override suspend fun acquireDrmLicense(
+                serverId: ServerId,
+                request: PluginDrmLicenseRequest,
+            ): Result<ByteArray> {
+                licenseHookCalls.incrementAndGet()
+                return Result.success("unexpected".toByteArray())
+            }
+        }
+        val guard = object : PluginOutboundUrlGuard {
+            override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy =
+                PluginNetworkPolicy(allowedHosts = listOf("127.0.0.1"), allowPrivateNetwork = true)
+        }
+        val guardedClient = PluginOkHttpClientFactory.create(
+            appVersionName = "2.0.39",
+            outboundUrlGuard = guard,
+        )
+
+        // 1. Simulated TLS handshake stall: accepts TCP socket and never sends TLS ServerHello.
+        val silentTlsServer = ServerSocket(0)
+        val acceptedSockets = Collections.synchronizedList(mutableListOf<Socket>())
+        val acceptThread = Thread {
+            while (!silentTlsServer.isClosed) {
+                runCatching { silentTlsServer.accept() }.getOrNull()?.let { acceptedSockets.add(it) }
+            }
+        }.apply { isDaemon = true; start() }
+
+        val tlsLogs = Collections.synchronizedList(mutableListOf<String>())
+        val secretQuery = "secretQuery=device-token-999"
+        val secretSignedPayload = "signed-device-cert-request-xyz-account-42"
+        val fastTimeouts = DrmHttpTimeouts(
+            connectTimeoutMs = 400L,
+            readTimeoutMs = 300L,
+            writeTimeoutMs = 300L,
+            callTimeoutMs = 450L,
+            retryOnConnectionFailure = false,
+        )
+        val policy = PluginDrmLoadErrorHandlingPolicy(maxRetryCount = 1, retryBackoffMs = 40L)
+        assertEquals(1, policy.getMinimumLoadableRetryCount(C.DATA_TYPE_DRM))
+
+        try {
+            val callback = PluginMediaDrmCallback(
+                serverId = pluginServerId,
+                drmConfig = PluginDrmConfig(
+                    scheme = PluginDrmScheme.WIDEVINE,
+                    usePluginLicenseHook = true,
+                    keyRequestContextJson = """{"account":"secret-account-id","device":"rmx-secret"}""",
+                ),
+                pluginOkHttpClient = guardedClient,
+                drmLicenseResolver = hookResolver,
+                provisionTimeouts = fastTimeouts,
+                uriParser = ::TestStringUri,
+                diagnosticsLogger = { tlsLogs += it },
+            )
+            val provisionReq = ExoMediaDrm.ProvisionRequest(
+                secretSignedPayload.toByteArray(Charsets.UTF_8),
+                "https://127.0.0.1:${silentTlsServer.localPort}/provision?$secretQuery",
+            )
+
+            // Simulate Media3 DefaultDrmSession retry loop using PluginDrmLoadErrorHandlingPolicy.
+            var errorCount = 0
+            var lastStageError: DrmCallbackStageException? = null
+            val startedMs = System.nanoTime() / 1_000_000L
+            while (true) {
+                try {
+                    callback.executeProvisionRequest(C.WIDEVINE_UUID, provisionReq)
+                    fail("Expected TLS handshake stall to time out")
+                } catch (ex: MediaDrmCallbackException) {
+                    assertTrue("Response headers must be redacted", ex.responseHeaders.isEmpty())
+                    val stageEx = ex.cause as? DrmCallbackStageException
+                    assertNotNull("Expected DrmCallbackStageException", stageEx)
+                    lastStageError = stageEx
+                    assertEquals(DrmRequestPhase.PROVISIONING, stageEx!!.phase)
+                    assertEquals(DrmNetworkStage.TLS, stageEx.networkStage)
+                    assertFalse("Timeout must not be marked externally canceled", stageEx.isCanceled)
+                    errorCount++
+                    val retryDelay = PluginDrmLoadErrorHandlingPolicy.computeRetryDelayMs(
+                        exception = stageEx,
+                        errorCount = errorCount,
+                        maxRetryCount = 1,
+                        retryBackoffMs = 40L,
+                    )
+                    if (retryDelay == C.TIME_UNSET) break
+                    assertEquals(40L, retryDelay)
+                }
+            }
+            val totalElapsedMs = (System.nanoTime() / 1_000_000L) - startedMs
+            assertEquals("Expected strictly 1 retry (2 total attempts)", 2, errorCount)
+            assertTrue("Total bounded retry elapsed ($totalElapsedMs ms) should stay short", totalElapsedMs < 4_000L)
+            assertEquals("Provisioning failure must NEVER invoke plugin license hook", 0, licenseHookCalls.get())
+            assertNotNull(lastStageError)
+
+            assertEquals(2, tlsLogs.size)
+            assertTrue(tlsLogs[0].contains("phase=PROVISIONING"))
+            assertTrue(tlsLogs[0].contains("stage=TLS"))
+            assertTrue(tlsLogs[0].contains("attempt=1"))
+            assertTrue(tlsLogs[1].contains("attempt=2"))
+            assertTrue(tlsLogs[1].contains("retries=1"))
+            val combinedTlsLogs = tlsLogs.joinToString("\n")
+            for (forbidden in listOf(
+                "127.0.0.1",
+                "provision",
+                secretQuery,
+                secretSignedPayload,
+                "secret-account-id",
+                "rmx-secret",
+                "https://",
+            )) {
+                assertFalse("Provisioning log leaked '$forbidden': $combinedTlsLogs", combinedTlsLogs.contains(forbidden))
+            }
+        } finally {
+            runCatching { silentTlsServer.close() }
+            acceptedSockets.forEach { runCatching { it.close() } }
+            acceptThread.interrupt()
+        }
+
+        // 2. Simulated HTTP response timeout (server accepts HTTP POST, never responds).
+        val slowHttpServer = MockWebServer()
+        slowHttpServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        slowHttpServer.enqueue(MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))
+        slowHttpServer.start()
+        val httpLogs = Collections.synchronizedList(mutableListOf<String>())
+        try {
+            val callback = PluginMediaDrmCallback(
+                serverId = pluginServerId,
+                drmConfig = PluginDrmConfig(
+                    scheme = PluginDrmScheme.WIDEVINE,
+                    usePluginLicenseHook = true,
+                ),
+                pluginOkHttpClient = guardedClient,
+                drmLicenseResolver = hookResolver,
+                provisionTimeouts = fastTimeouts,
+                uriParser = ::TestStringUri,
+                diagnosticsLogger = { httpLogs += it },
+            )
+            val provisionReq = ExoMediaDrm.ProvisionRequest(
+                secretSignedPayload.toByteArray(Charsets.UTF_8),
+                "http://127.0.0.1:${slowHttpServer.port}/provision?$secretQuery",
+            )
+            var attempts = 0
+            while (true) {
+                try {
+                    callback.executeProvisionRequest(C.WIDEVINE_UUID, provisionReq)
+                    fail("Expected HTTP response timeout")
+                } catch (ex: MediaDrmCallbackException) {
+                    val stageEx = ex.cause as DrmCallbackStageException
+                    assertEquals(DrmRequestPhase.PROVISIONING, stageEx.phase)
+                    assertEquals(DrmNetworkStage.HTTP, stageEx.networkStage)
+                    attempts++
+                    val delayMs = PluginDrmLoadErrorHandlingPolicy.computeRetryDelayMs(stageEx, attempts, 1, 40L)
+                    if (delayMs == C.TIME_UNSET) break
+                }
+            }
+            assertEquals(2, attempts)
+            assertEquals(0, licenseHookCalls.get())
+            assertTrue(httpLogs.all { it.contains("phase=PROVISIONING") && it.contains("stage=HTTP") })
+            assertFalse(httpLogs.joinToString("\n").contains(secretSignedPayload))
+        } finally {
+            slowHttpServer.shutdown()
+        }
+    }
+
+    @Test
+    fun provisionedDeviceLicenseFailureNeverMisreportsAs6002AndMalformedUrlsAreWrapped() {
+        val server = MockWebServer()
+        server.enqueue(MockResponse().setResponseCode(200).setBody("provision-ok"))
+        server.enqueue(MockResponse().setResponseCode(403).setBody("denied-secret-body"))
+        server.start()
+        val logs = Collections.synchronizedList(mutableListOf<String>())
+        try {
+            val guard = object : PluginOutboundUrlGuard {
+                override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy =
+                    PluginNetworkPolicy(allowedHosts = listOf("127.0.0.1"), allowPrivateNetwork = true)
+            }
+            val guardedClient = PluginOkHttpClientFactory.create(
+                appVersionName = "2.0.39",
+                outboundUrlGuard = guard,
+            )
+            val callback = PluginMediaDrmCallback(
+                serverId = pluginServerId,
+                drmConfig = PluginDrmConfig(
+                    scheme = PluginDrmScheme.WIDEVINE,
+                    licenseUrl = "http://127.0.0.1:${server.port}/wv/license?token=secret-license-tok",
+                    licenseHeaders = mapOf("Authorization" to "Bearer top-secret-jwt"),
+                ),
+                pluginOkHttpClient = guardedClient,
+                uriParser = ::TestStringUri,
+                diagnosticsLogger = { logs += it },
+            )
+
+            // Provisioning succeeds
+            val provResp = callback.executeProvisionRequest(
+                C.WIDEVINE_UUID,
+                ExoMediaDrm.ProvisionRequest("prov-ok".toByteArray(), "http://127.0.0.1:${server.port}/prov"),
+            )
+            assertArrayEquals("provision-ok".toByteArray(), provResp.data)
+
+            // License returns HTTP 403 -> must fail fast (no retry) and never map to 6002
+            try {
+                callback.executeKeyRequest(
+                    C.WIDEVINE_UUID,
+                    ExoMediaDrm.KeyRequest("challenge-secret".toByteArray(), "", ExoMediaDrm.KeyRequest.REQUEST_TYPE_INITIAL),
+                )
+                fail("Expected HTTP 403 license rejection")
+            } catch (ex: MediaDrmCallbackException) {
+                val stageEx = ex.cause as DrmCallbackStageException
+                assertEquals(DrmRequestPhase.LICENSE, stageEx.phase)
+                assertEquals(403, stageEx.httpStatusCode)
+                assertEquals(
+                    "HTTP 403 license denial must not retry",
+                    C.TIME_UNSET,
+                    PluginDrmLoadErrorHandlingPolicy.computeRetryDelayMs(stageEx, errorCount = 1),
+                )
+                val playbackEx = object : PlaybackException(
+                    "license denied",
+                    stageEx,
+                    PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+                    android.os.Bundle.EMPTY,
+                    0L,
+                ) {}
+                assertEquals(PlaybackFailureKind.DRM_LICENSE_DENIED, classifyPlaybackFailure(playbackEx))
+                assertEquals(PlaybackFailurePhase.LICENSE, classifyPlaybackPhase(playbackEx))
+                val msg = playbackEx.safePlaybackMessage()
+                assertTrue("Expected 6004 in license error message: $msg", msg.contains("6004"))
+                assertFalse("License failure must NEVER report 6002: $msg", msg.contains("6002"))
+            }
+
+            val allLogs = logs.joinToString("\n")
+            assertTrue(allLogs.contains("phase=PROVISIONING") && allLogs.contains("result=ok"))
+            assertTrue(allLogs.contains("phase=LICENSE") && allLogs.contains("httpStatus=403"))
+            assertFalse(allLogs.contains("top-secret-jwt"))
+            assertFalse(allLogs.contains("secret-license-tok"))
+            assertFalse(allLogs.contains("denied-secret-body"))
+
+            // Malformed non-HTTP URLs must throw MediaDrmCallbackException (not raw IllegalArgumentException)
+            try {
+                callback.executeProvisionRequest(
+                    C.WIDEVINE_UUID,
+                    ExoMediaDrm.ProvisionRequest("p".toByteArray(), "not-a-valid-url"),
+                )
+                fail("Expected MediaDrmCallbackException for malformed provision URL")
+            } catch (_: MediaDrmCallbackException) {
+                // expected
+            }
+            val badLicCallback = PluginMediaDrmCallback(
+                serverId = pluginServerId,
+                drmConfig = PluginDrmConfig(scheme = PluginDrmScheme.WIDEVINE, licenseUrl = "ftp://invalid.example/lic"),
+                pluginOkHttpClient = guardedClient,
+                uriParser = ::TestStringUri,
+            )
+            try {
+                badLicCallback.executeKeyRequest(
+                    C.WIDEVINE_UUID,
+                    ExoMediaDrm.KeyRequest("c".toByteArray(), "", ExoMediaDrm.KeyRequest.REQUEST_TYPE_INITIAL),
+                )
+                fail("Expected MediaDrmCallbackException for malformed license URL")
+            } catch (_: MediaDrmCallbackException) {
+                // expected
+            }
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun drmCallbackCancelAbortsInFlightProvisionAndHookAndPolicyFailsFastOnCertErrorsAnd6002NeverTriggersFfmpeg() {
+        val guard = object : PluginOutboundUrlGuard {
+            override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy =
+                PluginNetworkPolicy(allowedHosts = listOf("127.0.0.1"), allowPrivateNetwork = true)
+        }
+        val guardedClient = PluginOkHttpClientFactory.create(
+            appVersionName = "2.0.39",
+            outboundUrlGuard = guard,
+        )
+
+        // 1. Cancel aborts an in-flight blocking provisioning HTTP call rapidly
+        val silentServer = ServerSocket(0)
+        val connected = CountDownLatch(1)
+        val accepted = AtomicReference<Socket?>()
+        val acceptThread = Thread {
+            runCatching {
+                val s = silentServer.accept()
+                accepted.set(s)
+                connected.countDown()
+            }
+        }.apply { isDaemon = true; start() }
+
+        try {
+            val callback = PluginMediaDrmCallback(
+                serverId = pluginServerId,
+                drmConfig = PluginDrmConfig(scheme = PluginDrmScheme.WIDEVINE),
+                pluginOkHttpClient = guardedClient,
+                provisionTimeouts = DrmHttpTimeouts(
+                    connectTimeoutMs = 5_000L,
+                    readTimeoutMs = 10_000L,
+                    writeTimeoutMs = 10_000L,
+                    callTimeoutMs = 10_000L,
+                ),
+                uriParser = ::TestStringUri,
+            )
+            val cancelThread = Thread {
+                connected.await(2, TimeUnit.SECONDS)
+                Thread.sleep(60L)
+                callback.cancel()
+            }.apply { isDaemon = true; start() }
+
+            val startMs = System.nanoTime() / 1_000_000L
+            try {
+                callback.executeProvisionRequest(
+                    C.WIDEVINE_UUID,
+                    ExoMediaDrm.ProvisionRequest("prov".toByteArray(), "https://127.0.0.1:${silentServer.localPort}/prov"),
+                )
+                fail("Expected canceled provisioning exception")
+            } catch (ex: MediaDrmCallbackException) {
+                val elapsed = (System.nanoTime() / 1_000_000L) - startMs
+                val stageEx = ex.cause as DrmCallbackStageException
+                assertTrue("Expected stageEx.isCanceled=true", stageEx.isCanceled)
+                assertTrue("Cancel should abort rapidly (<3000ms), took $elapsed ms", elapsed < 3_000L)
+                assertEquals(
+                    "Canceled DRM call must not be retried",
+                    C.TIME_UNSET,
+                    PluginDrmLoadErrorHandlingPolicy.computeRetryDelayMs(stageEx, errorCount = 1),
+                )
+            }
+            cancelThread.join(1_000L)
+        } finally {
+            runCatching { silentServer.close() }
+            runCatching { accepted.get()?.close() }
+            acceptThread.interrupt()
+        }
+
+        // 2. Cancel aborts an in-flight plugin license hook coroutine
+        val hookStarted = CountDownLatch(1)
+        val slowHookResolver = object : PluginDrmLicenseResolver {
+            override suspend fun acquireDrmLicense(
+                serverId: ServerId,
+                request: PluginDrmLicenseRequest,
+            ): Result<ByteArray> {
+                hookStarted.countDown()
+                delay(10_000L)
+                return Result.success("late".toByteArray())
+            }
+        }
+        val hookCallback = PluginMediaDrmCallback(
+            serverId = pluginServerId,
+            drmConfig = PluginDrmConfig(scheme = PluginDrmScheme.WIDEVINE, usePluginLicenseHook = true),
+            pluginOkHttpClient = guardedClient,
+            drmLicenseResolver = slowHookResolver,
+            licenseTimeoutMs = 10_000L,
+            uriParser = ::TestStringUri,
+        )
+        Thread {
+            hookStarted.await(2, TimeUnit.SECONDS)
+            Thread.sleep(40L)
+            hookCallback.cancel()
+        }.apply { isDaemon = true; start() }
+        try {
+            hookCallback.executeKeyRequest(
+                C.WIDEVINE_UUID,
+                ExoMediaDrm.KeyRequest("chal".toByteArray(), "", ExoMediaDrm.KeyRequest.REQUEST_TYPE_INITIAL),
+            )
+            fail("Expected canceled plugin hook exception")
+        } catch (ex: MediaDrmCallbackException) {
+            val stageEx = ex.cause as DrmCallbackStageException
+            assertTrue(stageEx.isCanceled)
+            assertEquals(C.TIME_UNSET, PluginDrmLoadErrorHandlingPolicy.computeRetryDelayMs(stageEx, 1))
+        }
+
+        // 3. TLS certificate error must NOT retry
+        val certFailure = DrmCallbackStageException(
+            phase = DrmRequestPhase.PROVISIONING,
+            networkStage = DrmNetworkStage.TLS,
+            attempt = 1,
+            elapsedMs = 120L,
+            rootCauseName = "SSLHandshakeException",
+            cause = SSLHandshakeException("cert invalid").apply { initCause(CertificateException("untrusted")) },
+        )
+        assertEquals(C.TIME_UNSET, PluginDrmLoadErrorHandlingPolicy.computeRetryDelayMs(certFailure, errorCount = 1))
+
+        // 4. 6002 and 6004 must NEVER trigger FFmpeg software decoder retry
+        val aacFormat = Format.Builder().setSampleMimeType("audio/mp4a-latm").build()
+        val exoCtor = ExoPlaybackException::class.java.declaredConstructors.single { it.parameterCount == 11 }.apply {
+            isAccessible = true
+        }
+        val drm6002RendererEx = exoCtor.newInstance(
+            "drm provisioning failed",
+            IOException("drm provisioning failed"),
+            PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
+            ExoPlaybackException.TYPE_RENDERER,
+            MEDIA_CODEC_AUDIO_RENDERER,
+            0,
+            aacFormat,
+            C.FORMAT_HANDLED,
+            null,
+            0L,
+            false,
+        ) as ExoPlaybackException
+        assertNull("6002 must never trigger FFmpeg software retry", drm6002RendererEx.ffmpegRetryFormat())
+        val drm6004RendererEx = exoCtor.newInstance(
+            "drm license failed",
+            IOException("drm license failed"),
+            PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+            ExoPlaybackException.TYPE_RENDERER,
+            MEDIA_CODEC_AUDIO_RENDERER,
+            0,
+            aacFormat,
+            C.FORMAT_HANDLED,
+            null,
+            0L,
+            false,
+        ) as ExoPlaybackException
+        assertNull("6004 must never trigger FFmpeg software retry", drm6004RendererEx.ffmpegRetryFormat())
+    }
+
+    @Test
+    fun drmKeySessionMetadataStoreParsesPsshKeyIdsAndCorrelatesByChallenge() {
+        val kidBytes = ByteArray(16) { (it + 1).toByte() }
+        val expectedKidHex = "0102030405060708090a0b0c0d0e0f10"
+        val widevineProto = byteArrayOf(0x12, 0x10) + kidBytes
+        val psshBody = ByteBuffer.allocate(4 + 16 + 4 + widevineProto.size)
+            .putInt(0) // version 0
+            .put(ByteArray(16)) // systemId
+            .putInt(widevineProto.size)
+            .put(widevineProto)
+            .array()
+        val psshBox = box("pssh", psshBody)
+
+        assertEquals(listOf(expectedKidHex), DrmKeySessionMetadataStore.extractKeyIdsFromPssh(psshBox))
+
+        val store = DrmKeySessionMetadataStore()
+        val challenge1 = "challenge-payload-1".toByteArray()
+        val meta1 = DrmKeySessionMetadata(
+            initDataBase64 = Base64.getEncoder().encodeToString(psshBox),
+            keyIds = listOf(expectedKidHex),
+            keyServerUrl = "https://lic.example.com/key1",
+        )
+        val kid2Bytes = ByteArray(16) { (0xA0 + it).toByte() }
+        val expectedKid2Hex = "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf"
+        val widevineProto2 = byteArrayOf(0x12, 0x10) + kid2Bytes
+        val psshBody2 = ByteBuffer.allocate(4 + 16 + 4 + widevineProto2.size)
+            .putInt(0)
+            .put(ByteArray(16))
+            .putInt(widevineProto2.size)
+            .put(widevineProto2)
+            .array()
+        val psshBox2 = box("pssh", psshBody2)
+        val challenge2 = "challenge-payload-2".toByteArray()
+        val meta2 = DrmKeySessionMetadata(
+            initDataBase64 = Base64.getEncoder().encodeToString(psshBox2),
+            keyIds = listOf(expectedKid2Hex),
+            keyServerUrl = "https://lic.example.com/key2",
+        )
+        store.record(challenge1, meta1)
+        store.record(challenge2, meta2)
+
+        // End-to-end multi-key correlation through PluginMediaDrmCallback -> PluginDrmLicenseRequest
+        val capturedRequests = mutableListOf<PluginDrmLicenseRequest>()
+        val hookResolver = object : PluginDrmLicenseResolver {
+            override suspend fun acquireDrmLicense(
+                serverId: ServerId,
+                request: PluginDrmLicenseRequest,
+            ): Result<ByteArray> {
+                capturedRequests += request
+                return Result.success("license-ok".toByteArray())
+            }
+        }
+        val callback = PluginMediaDrmCallback(
+            serverId = pluginServerId,
+            drmConfig = PluginDrmConfig(
+                scheme = PluginDrmScheme.WIDEVINE,
+                licenseUrl = "https://lic.example.com/stream-default",
+                multiSession = true,
+                usePluginLicenseHook = true,
+                keyRequestContextJson = """{"track":"t1"}""",
+            ),
+            pluginOkHttpClient = OkHttpClient(),
+            drmLicenseResolver = hookResolver,
+            uriParser = ::TestStringUri,
+            metadataStore = store,
+        )
+        callback.executeKeyRequest(
+            C.WIDEVINE_UUID,
+            ExoMediaDrm.KeyRequest(challenge2, "", ExoMediaDrm.KeyRequest.REQUEST_TYPE_INITIAL),
+        )
+        callback.executeKeyRequest(
+            C.WIDEVINE_UUID,
+            ExoMediaDrm.KeyRequest(challenge1, "", ExoMediaDrm.KeyRequest.REQUEST_TYPE_INITIAL),
+        )
+        assertEquals(2, capturedRequests.size)
+        assertEquals("https://lic.example.com/stream-default", capturedRequests[0].licenseUrl)
+        assertEquals("https://lic.example.com/key2", capturedRequests[0].keyServerUrl)
+        assertEquals("https://lic.example.com/key2", capturedRequests[0].defaultUrl)
+        assertEquals(meta2.initDataBase64, capturedRequests[0].initDataBase64)
+        assertEquals(listOf(expectedKid2Hex), capturedRequests[0].keyIds)
+
+        assertEquals("https://lic.example.com/stream-default", capturedRequests[1].licenseUrl)
+        assertEquals("https://lic.example.com/key1", capturedRequests[1].keyServerUrl)
+        assertEquals(meta1.initDataBase64, capturedRequests[1].initDataBase64)
+        assertEquals(listOf(expectedKidHex), capturedRequests[1].keyIds)
+        assertNull("consume() should pop entry once", store.consume(challenge1))
+    }
+
+    @Test
+    fun pluginAdaptiveMediaSourceSurfacesOwnTimeoutViaPreparationErrorWhileExternalCancelStaysSilent() = runBlocking {
+        val hangingStarted = CompletableDeferred<Unit>()
+        val hangingResolver = object : StreamUrlResolver {
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia {
+                hangingStarted.complete(Unit)
+                delay(10_000L)
+                return ResolvedStreamMedia(uri = "https://cdn.example.com/master.m3u8")
+            }
+        }
+        val streamFactory = createStreamResolvingFactory(
+            resolver = hangingResolver,
+            capabilities = SourceCapabilities.DELEGATED_DRM_DEFAULT,
+        )
+        val req = PlaybackStreamRequest(
+            serverId = pluginServerId,
+            songId = "timeout-song",
+            transcodeProfile = TranscodeProfile.WiFiDefault,
+            qualityTier = AudioQualityTier.HIGH,
+        )
+        val mediaItem = MediaItem.Builder().setMediaId("q-timeout").build()
+        val posted = CountDownLatch(1)
+        val source = PluginAdaptiveMediaSource(
+            mediaItem = mediaItem,
+            request = req,
+            injectedDurationMs = 0L,
+            streamResolvingFactory = streamFactory,
+            cacheableProgressiveDataSourceFactory = DataSource.Factory { error("unused") },
+            directProgressiveDataSourceFactory = DataSource.Factory { error("unused") },
+            pluginOkHttpClient = OkHttpClient(),
+            drmLicenseResolver = null,
+            loadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
+            extractorsFactory = AudioExtractorsFactory(),
+            ioDispatcher = Dispatchers.IO,
+            resolveTimeoutMs = 100L,
+            playbackThreadPoster = { block ->
+                block()
+                posted.countDown()
+            },
+        )
+        source.launchStreamResolve { block ->
+            block()
+            posted.countDown()
+        }
+        assertTrue("Expected timeout failure to be posted", posted.await(2, TimeUnit.SECONDS))
+        try {
+            source.maybeThrowSourceInfoRefreshError()
+            fail("Expected preparationError to be thrown on withTimeout expiration")
+        } catch (ex: IOException) {
+            assertTrue("Expected TimeoutCancellationException cause", ex.cause is TimeoutCancellationException)
+        }
+        source.cancelStreamResolve()
+
+        // Now verify external cancellation (releaseSource before timeout) stays silent and never throws preparationError
+        val cancelStarted = CompletableDeferred<Unit>()
+        val cancelResolver = object : StreamUrlResolver {
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia {
+                cancelStarted.complete(Unit)
+                delay(10_000L)
+                return ResolvedStreamMedia(uri = "https://cdn.example.com/master.m3u8")
+            }
+        }
+        val cancelFactory = createStreamResolvingFactory(
+            resolver = cancelResolver,
+            capabilities = SourceCapabilities.DELEGATED_DRM_DEFAULT,
+        )
+        val cancelPosted = AtomicBoolean(false)
+        val cancelSource = PluginAdaptiveMediaSource(
+            mediaItem = mediaItem,
+            request = req,
+            injectedDurationMs = 0L,
+            streamResolvingFactory = cancelFactory,
+            cacheableProgressiveDataSourceFactory = DataSource.Factory { error("unused") },
+            directProgressiveDataSourceFactory = DataSource.Factory { error("unused") },
+            pluginOkHttpClient = OkHttpClient(),
+            drmLicenseResolver = null,
+            loadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
+            extractorsFactory = AudioExtractorsFactory(),
+            ioDispatcher = Dispatchers.IO,
+            resolveTimeoutMs = 5_000L,
+            playbackThreadPoster = { block ->
+                cancelPosted.set(true)
+                block()
+            },
+        )
+        cancelSource.launchStreamResolve { block ->
+            cancelPosted.set(true)
+            block()
+        }
+        cancelStarted.await()
+        cancelSource.cancelStreamResolve()
+        delay(120L)
+        assertFalse("External cancellation must not post preparationError", cancelPosted.get())
+        cancelSource.maybeThrowSourceInfoRefreshError() // must not throw
+    }
+
+    @Test
+    fun hlsDirectSegment403WrapsAsAdaptiveUrlExpiredWithoutConfusingLicense403AndRequestForceRefreshRunsOnce() = runBlocking {
+        val expiredDataSpec = DataSpec(TestStringUri("https://cdn.example.com/seg_001.m4s"))
+        val delegate = object : DataSource {
+            override fun addTransferListener(transferListener: TransferListener) = Unit
+            override fun open(dataSpec: DataSpec): Long {
+                throw HttpDataSource.InvalidResponseCodeException(
+                    403,
+                    "Forbidden",
+                    IOException("segment expired"),
+                    emptyMap(),
+                    dataSpec,
+                    ByteArray(0),
+                )
+            }
+            override fun read(buffer: ByteArray, offset: Int, length: Int): Int = C.RESULT_END_OF_INPUT
+            override fun getUri(): android.net.Uri? = null
+            override fun close() = Unit
+        }
+        val segmentSource = PluginDirectSegmentDataSource(
+            delegate = delegate,
+            serverId = pluginServerId,
+            manifestOrigin = "https://cdn.example.com:443",
+            resolvedHeaders = mapOf("User-Agent" to "WeiloX-Test"),
+            streamFormat = StreamMediaFormat.HLS,
+        )
+        try {
+            segmentSource.open(expiredDataSpec)
+            fail("Expected AdaptiveMediaUrlExpiredException on HTTP 403")
+        } catch (expired: AdaptiveMediaUrlExpiredException) {
+            assertEquals(StreamMediaFormat.HLS, expired.streamFormat)
+            assertEquals(403, expired.responseCode)
+            assertFalse(
+                "NasResilientLoadErrorPolicy must fail fast on 403 so single rebuild handles it",
+                NasResilientLoadErrorPolicy.isRetryableException(expired),
+            )
+            val hlsPlaybackEx = object : PlaybackException(
+                "hls 403",
+                expired,
+                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                android.os.Bundle.EMPTY,
+                0L,
+            ) {}
+            assertTrue(AudioOutputFallbackCoordinator.isAdaptiveUrlExpiryEligible(hlsPlaybackEx))
+            assertEquals(PlaybackFailurePhase.HLS, classifyPlaybackPhase(hlsPlaybackEx))
+        }
+
+        // DRM license 403 must NEVER be eligible for adaptive URL expiry rebuild
+        val drmLicense403 = object : PlaybackException(
+            "drm license 403",
+            DrmCallbackStageException(
+                phase = DrmRequestPhase.LICENSE,
+                networkStage = DrmNetworkStage.HTTP,
+                attempt = 1,
+                elapsedMs = 95L,
+                httpStatusCode = 403,
+                rootCauseName = "HttpStatusException",
+            ),
+            PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+            android.os.Bundle.EMPTY,
+            0L,
+        ) {}
+        assertFalse(AudioOutputFallbackCoordinator.isAdaptiveUrlExpiryEligible(drmLicense403))
+
+        // StreamResolvingDataSourceFactory.requestForceRefreshNext passes forceRefresh=true exactly once
+        val seenForceRefresh = mutableListOf<Boolean>()
+        val resolver = object : StreamUrlResolver {
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia {
+                seenForceRefresh += forceRefresh
+                return ResolvedStreamMedia(
+                    uri = "https://cdn.example.com/master_${seenForceRefresh.size}.m3u8",
+                    streamFormat = StreamMediaFormat.HLS,
+                    cachePolicy = com.amplayer.navidrome.core.source.StreamCachePolicy.ALLOW,
+                )
+            }
+        }
+        val factory = createStreamResolvingFactory(
+            resolver = resolver,
+            capabilities = SourceCapabilities.DELEGATED_DRM_DEFAULT,
+        )
+        val req = PlaybackStreamRequest(
+            serverId = pluginServerId,
+            songId = "hls-song-1",
+            transcodeProfile = TranscodeProfile.WiFiDefault,
+            qualityTier = AudioQualityTier.HIGH,
+        )
+        factory.resolvePluginStream(req)
+        factory.requestForceRefreshNext(pluginServerId, "hls-song-1")
+        factory.resolvePluginStream(req)
+        factory.resolvePluginStream(req) // served from cache now
+        assertEquals(listOf(false, true), seenForceRefresh)
     }
 
     private fun box(type: String, payload: ByteArray): ByteArray {

@@ -21,6 +21,7 @@
     <string name="player_media_info_label">View Media Info</string>
     <string name="player_lyrics_share_unavailable">No shareable lyrics available for this song</string>
     <string name="player_close">Close</string>
+    <string name="player_retry">Retry</string>
     <string name="player_wide_tab_queue">Playing Next</string>
     <string name="player_wide_tab_lyrics">Live Lyrics</string>
     <string name="player_goto_podcast">Go to Podcast</string>

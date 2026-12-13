@@ -31,6 +31,7 @@ data class NowPlayingTransportActions(
     val onToggleAutoplay: () -> Unit,
     val onToggleFavoriteCurrent: () -> Unit,
     val onDismissError: () -> Unit,
+    val onRetryPlayback: () -> Unit = {},
 )
 
 /**

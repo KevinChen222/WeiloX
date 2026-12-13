@@ -188,6 +188,12 @@ interface PlaybackTransportController {
 
     fun clearError()
 
+    /**
+     * Rebuilds the media source for the current queue item only, clears any displayed error,
+     * and preserves playback intent so the user can retry after transient DRM or network failures.
+     */
+    fun retryCurrentPlayback() = play()
+
     // --- Sleep Timer ---
 
     fun startSleepTimer(minutes: Int)

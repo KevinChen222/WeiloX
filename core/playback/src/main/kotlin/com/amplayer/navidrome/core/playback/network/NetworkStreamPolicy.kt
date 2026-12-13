@@ -19,11 +19,14 @@ import kotlinx.coroutines.flow.flowOf
 interface NetworkStreamPolicy {
     val isMetered: StateFlow<Boolean>
     val hasNetwork: Flow<Boolean> get() = flowOf(true)
+    val networkEpoch: StateFlow<Long> get() = DEFAULT_NETWORK_EPOCH
 
     fun currentProfile(settings: PlaybackSettings): TranscodeProfile =
         resolveProfile(settings = settings, isMetered = isMetered.value)
 
     companion object {
+        private val DEFAULT_NETWORK_EPOCH: StateFlow<Long> = MutableStateFlow(0L).asStateFlow()
+
         fun resolveProfile(
             settings: PlaybackSettings,
             isMetered: Boolean,
@@ -46,14 +49,28 @@ internal class AndroidNetworkStreamPolicy(
     override val isMetered: StateFlow<Boolean> = _isMetered.asStateFlow()
     private val _hasNetwork = MutableStateFlow(queryHasNetwork())
     override val hasNetwork: StateFlow<Boolean> = _hasNetwork.asStateFlow()
+    private val _networkEpoch = MutableStateFlow(0L)
+    override val networkEpoch: StateFlow<Long> = _networkEpoch.asStateFlow()
+
+    @Volatile
+    private var lastObservedNetworkHandle: Long? = queryActiveNetworkHandle()
 
     private val networkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
             _hasNetwork.value = true
             _isMetered.value = queryIsMetered()
+            val handle = runCatching { network.networkHandle }.getOrNull()
+            if (handle != null && handle != lastObservedNetworkHandle) {
+                lastObservedNetworkHandle = handle
+                _networkEpoch.value = _networkEpoch.value + 1L
+            }
         }
 
         override fun onLost(network: Network) {
+            val lostHandle = runCatching { network.networkHandle }.getOrNull()
+            if (lostHandle != null && lostHandle == lastObservedNetworkHandle) {
+                lastObservedNetworkHandle = queryActiveNetworkHandle()
+            }
             refreshNetworkState()
         }
 
@@ -81,6 +98,11 @@ internal class AndroidNetworkStreamPolicy(
     private fun queryHasNetwork(): Boolean {
         val cm = connectivityManager ?: return true
         return runCatching { cm.activeNetwork != null }.getOrDefault(true)
+    }
+
+    private fun queryActiveNetworkHandle(): Long? {
+        val cm = connectivityManager ?: return null
+        return runCatching { cm.activeNetwork?.networkHandle }.getOrNull()
     }
 
     private fun queryIsMetered(): Boolean {

@@ -516,6 +516,7 @@ internal object PlaybackModule {
         recommendationStore: DailyRecommendationStore,
         nextTrackPreloader: NextTrackStreamPreloader,
         streamResolvingFactory: StreamResolvingDataSourceFactory,
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         podcastResumeTracker: PodcastResumeTracker,
         pluginManager: Optional<PluginManager>,
     ): PlaybackEngine = PlaybackEngine(
@@ -567,6 +568,19 @@ internal object PlaybackModule {
         pluginAuthRevision = pluginManager.orElse(null)?.authRevision,
         onPluginAuthRevisionChanged = {
             streamResolvingFactory.invalidateCachedStreams(null)
+        },
+        resolveString = { resId, args ->
+            if (args.isEmpty()) {
+                context.getString(resId)
+            } else {
+                context.getString(resId, *args)
+            }
+        },
+        onPluginRetryCurrentTrack = { serverId, songId ->
+            streamResolvingFactory.requestForceRefreshNext(serverId, songId)
+        },
+        onNetworkSwitched = {
+            pluginOkHttpClient.connectionPool.evictAll()
         },
     )
 

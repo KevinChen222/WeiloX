@@ -27,6 +27,9 @@ import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.output.PerDeviceProfileCoordinator
+import com.amplayer.navidrome.core.playback.stream.AdaptiveMediaUrlExpiredException
+import com.amplayer.navidrome.core.playback.stream.DrmCallbackStageException
+import com.amplayer.navidrome.core.playback.stream.PlaybackStringResolver
 import com.amplayer.navidrome.core.playback.stream.TranscodeSeekPlan
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
 import java.io.IOException
@@ -54,10 +57,13 @@ internal class AudioOutputFallbackCoordinator(
     private val stopProgressTicker: () -> Unit,
     private val updateInterpolatorOnError: (snapshot: PlaybackQueueSnapshot, retrying: Boolean) -> Unit,
     private val applyPlayerErrorUiState: (retrying: Boolean, errorMessage: String?) -> Unit,
+    private val resolveString: PlaybackStringResolver? = null,
+    private val onPluginRetryCurrentTrack: ((serverId: ServerId, songId: String) -> Unit)? = null,
 ) {
     var onOutputBackendConfigChanged: (() -> Unit)? = null
 
     private val dopReprepareQueued = AtomicBoolean(false)
+    private var adaptiveUrlRefreshAttemptedQueueItemId: String? = null
 
     @Volatile
     var lastObservedDeviceCategory: AudioDeviceCategory? = null
@@ -281,6 +287,72 @@ internal class AudioOutputFallbackCoordinator(
     }
 
     @MainThread
+    fun onActiveTrackChanged(queueItemId: String?) {
+        if (adaptiveUrlRefreshAttemptedQueueItemId != queueItemId) {
+            adaptiveUrlRefreshAttemptedQueueItemId = null
+        }
+    }
+
+    @MainThread
+    fun onNetworkSwitched() {
+        adaptiveUrlRefreshAttemptedQueueItemId = null
+    }
+
+    /**
+     * Rebuilds the media source strictly for the current queue item while preserving its playback
+     * position and play intent. Never modifies other queue items, clears authentication, or
+     * downgrades to a preview stream.
+     */
+    @MainThread
+    fun retryCurrentPlayback(autoPlay: Boolean = true) {
+        val exo = host.player ?: return
+        val snapshot = host.queueManager.currentSnapshot
+        val currentItem = snapshot.currentItem ?: return
+        val song = currentItem.song
+
+        host.clearErrorMessage()
+        nextTrackPreloader?.cancel()
+        host.effects.cancelCrossfade()
+        host.effects.resetCrossfadeAttempt()
+        host.decoderRetry?.onCurrentItem(null)
+        adaptiveUrlRefreshAttemptedQueueItemId = null
+        if (song.serverId.isPluginId) {
+            onPluginRetryCurrentTrack?.invoke(song.serverId, song.id)
+        }
+
+        val targetPositionMs = resolveRetryPositionMs(exo, currentItem.queueItemId, song, snapshot.positionMs)
+        host.queueManager.updatePositionMs(targetPositionMs)
+        val currentIndex = exo.indexOfMediaId(currentItem.queueItemId)
+        if (exo.mediaItemCount == 0 || currentIndex < 0) {
+            queueRestoreProvider().loadSnapshotIntoPlayer(
+                snapshot = host.queueManager.currentSnapshot,
+                autoPlay = autoPlay,
+                prepareImmediately = true,
+            )
+        } else {
+            val profile = host.activeTranscodeProfile()
+            val rebuiltItem = queueRestoreProvider().buildMediaItemForQueueItem(
+                item = currentItem,
+                profile = profile,
+                timeOffsetSec = null,
+            )
+            host.withInternalMutation {
+                host.audioAnalytics?.clear()
+                host.seekController.onTrackChanged(currentItem.queueItemId)
+                exo.replaceMediaItem(currentIndex, rebuiltItem)
+                exo.seekTo(currentIndex, targetPositionMs)
+                exo.playWhenReady = autoPlay
+                exo.prepare()
+                if (autoPlay) {
+                    exo.play()
+                }
+            }
+        }
+        host.lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
+        host.refreshUiState(forceSnapClock = true)
+    }
+
+    @MainThread
     fun handlePlayerError(error: PlaybackException) {
         val exo = host.player ?: return
         val uid = (error as? ExoPlaybackException)?.mediaPeriodId?.periodUid
@@ -300,10 +372,13 @@ internal class AudioOutputFallbackCoordinator(
         stopProgressTicker()
         host.effects.onPlaybackInterrupted()
         host.audioAnalytics?.clear()
-        val retrying = scheduleFfmpegRetry(error)
+        val retrying = scheduleFfmpegRetry(error) || scheduleAdaptiveUrlRefreshRetry(error)
         val snapshot = host.queueManager.currentSnapshot
         updateInterpolatorOnError(snapshot, retrying)
-        applyPlayerErrorUiState(retrying, if (retrying) null else error.safePlaybackMessage())
+        applyPlayerErrorUiState(
+            retrying,
+            if (retrying) null else error.safePlaybackMessage(resolveString = resolveString),
+        )
     }
 
     fun seekBy(deltaMs: Long) {
@@ -616,7 +691,91 @@ internal class AudioOutputFallbackCoordinator(
         return true
     }
 
+    /**
+     * Performs at most one forced stream re-resolution and MediaSource rebuild for the current
+     * plugin item when an HLS/DASH manifest or segment URL expires with HTTP 403/410.
+     * Strictly ignores all DRM errors (6000..6008 / [DrmCallbackStageException]) so license
+     * denials are never misclassified as URL expiry.
+     */
+    private fun scheduleAdaptiveUrlRefreshRetry(error: PlaybackException): Boolean {
+        if (!isAdaptiveUrlExpiryEligible(error)) return false
+        val exo = host.player ?: return false
+        val item = exo.currentMediaItem ?: return false
+        val queueItem = host.queueManager.currentSnapshot.currentItem ?: return false
+        if (item.mediaId != queueItem.queueItemId || !queueItem.song.serverId.isPluginId) return false
+        if (adaptiveUrlRefreshAttemptedQueueItemId == queueItem.queueItemId) return false
+
+        val preservedPlayWhenReady = exo.playWhenReady
+        val preservedPositionMs = resolveRetryPositionMs(
+            exo = exo,
+            queueItemId = queueItem.queueItemId,
+            song = queueItem.song,
+            fallbackPositionMs = host.queueManager.currentSnapshot.positionMs,
+        )
+        adaptiveUrlRefreshAttemptedQueueItemId = queueItem.queueItemId
+
+        host.mainScope.launch {
+            yield()
+            if (host.player !== exo ||
+                exo.playerError !== error ||
+                exo.currentMediaItem?.mediaId != queueItem.queueItemId ||
+                host.queueManager.currentSnapshot.currentItem?.queueItemId != queueItem.queueItemId
+            ) {
+                return@launch
+            }
+            val currentIndex = exo.indexOfMediaId(queueItem.queueItemId)
+            if (currentIndex < 0) return@launch
+            onPluginRetryCurrentTrack?.invoke(queueItem.song.serverId, queueItem.song.id)
+            val profile = host.activeTranscodeProfile()
+            val rebuiltItem = queueRestoreProvider().buildMediaItemForQueueItem(
+                item = queueItem,
+                profile = profile,
+                timeOffsetSec = null,
+            )
+            host.queueManager.updatePositionMs(preservedPositionMs)
+            host.withInternalMutation {
+                host.audioAnalytics?.clear()
+                exo.replaceMediaItem(currentIndex, rebuiltItem)
+                exo.seekTo(currentIndex, preservedPositionMs)
+                exo.playWhenReady = preservedPlayWhenReady
+                exo.prepare()
+            }
+            host.refreshUiState()
+        }
+        return true
+    }
+
+    private fun resolveRetryPositionMs(
+        exo: ExoPlayer,
+        queueItemId: String,
+        song: Song,
+        fallbackPositionMs: Long,
+    ): Long {
+        if (exo.currentMediaItem?.mediaId != queueItemId) {
+            return fallbackPositionMs.coerceAtLeast(0L)
+        }
+        val rawPlayerPosMs = exo.currentPosition.coerceAtLeast(0L)
+        if (rawPlayerPosMs > 0L) {
+            val durationMs = resolveDurationMs(exo, song)
+            return if (host.seekController.activeQueueItemId == queueItemId) {
+                host.seekController.resolveEffectivePositionMs(rawPlayerPosMs, durationMs)
+            } else {
+                rawPlayerPosMs
+            }
+        }
+        return currentEffectivePositionMs(exo, song).coerceAtLeast(0L)
+    }
+
     companion object {
+        internal fun isAdaptiveUrlExpiryEligible(error: PlaybackException): Boolean {
+            val code = error.errorCode
+            if (code in PlaybackException.ERROR_CODE_DRM_UNSPECIFIED..PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED) {
+                return false
+            }
+            val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+            if (chain.any { it is DrmCallbackStageException }) return false
+            return chain.any { it is AdaptiveMediaUrlExpiredException }
+        }
         private const val MIN_STALL_REWIND_MS: Long = 100L
         private const val STALL_RECOVERY_BACKWARD_TOLERANCE_MS: Long = 100L
         private const val STALL_RECOVERY_DRIFT_TOLERANCE_MS: Long = 2_000L

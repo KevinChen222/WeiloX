@@ -53,6 +53,11 @@ import com.amplayer.navidrome.core.playback.lyrics.NoOpExternalLyricsSource
 import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
+import com.amplayer.navidrome.core.playback.stream.AdaptiveMediaUrlExpiredException
+import com.amplayer.navidrome.core.playback.stream.DrmCallbackStageException
+import com.amplayer.navidrome.core.playback.stream.DrmNetworkStage
+import com.amplayer.navidrome.core.playback.stream.DrmRequestPhase
+import com.amplayer.navidrome.core.playback.stream.PlaybackStringResolver
 import com.amplayer.navidrome.core.playback.stream.playbackFailureDetails
 import com.amplayer.navidrome.core.playback.sync.BaseStubSubsonicApiClient
 import com.amplayer.navidrome.core.playback.sync.InMemorySyncMutationRepository
@@ -95,6 +100,7 @@ import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -1015,13 +1021,18 @@ class PlaybackEngineTest {
         }
     }
 
-    private fun rendererPlaybackError(periodUid: Any, cause: Throwable): PlaybackException {
+    private fun rendererPlaybackError(
+        periodUid: Any,
+        cause: Throwable,
+        errorCode: Int = PlaybackException.ERROR_CODE_DECODING_FAILED,
+        type: Int = ExoPlaybackException.TYPE_RENDERER,
+    ): PlaybackException {
         // The public factory calls Android TextUtils and SystemClock on this JVM.
         val constructor = ExoPlaybackException::class.java.declaredConstructors.single { it.parameterCount == 11 }
         constructor.isAccessible = true
         return constructor.newInstance(
-            "renderer failure", cause, PlaybackException.ERROR_CODE_DECODING_FAILED,
-            ExoPlaybackException.TYPE_RENDERER, "renderer", 0, null, C.FORMAT_HANDLED,
+            "renderer failure", cause, errorCode,
+            type, "renderer", 0, null, C.FORMAT_HANDLED,
             MediaSource.MediaPeriodId(periodUid), 0L, false,
         ) as PlaybackException
     }
@@ -1047,6 +1058,10 @@ class PlaybackEngineTest {
         recommendationStore: RecommendationListenStore? = null,
         onPluginQualityCeilingChanged: ((serverId: ServerId?, songId: String?) -> Unit)? = null,
         qualityAwareMediaItemFactory: ((PlaybackQueueItem, TranscodeProfile, Int?, AudioQualityTier?) -> MediaItem)? = null,
+        resolveString: PlaybackStringResolver? = null,
+        onPluginRetryCurrentTrack: ((ServerId, String) -> Unit)? = null,
+        onNetworkSwitched: (() -> Unit)? = null,
+        networkPolicy: FakeNetworkStreamPolicy = FakeNetworkStreamPolicy(),
     ): TestHarness {
         val dispatcher = StandardTestDispatcher(scheduler)
         val managerScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -1056,7 +1071,6 @@ class PlaybackEngineTest {
             streamCacheDir = tempFolder.newFolder("engine_cache_${System.nanoTime()}"),
         )
         val settingsRepo = FakePlaybackSettingsRepository(initialSettings)
-        val networkPolicy = FakeNetworkStreamPolicy()
         val persistence = FakePersistenceRepository(onLoad = onLoad)
         val servers = FakeServerRepository(initialServer)
         val downloadStore = TrackingOfflineDownloadStore()
@@ -1155,6 +1169,9 @@ class PlaybackEngineTest {
             recommendationStore = recommendationStore,
             onPluginQualityCeilingChanged = onPluginQualityCeilingChanged,
             qualityAwareMediaItemFactory = qualityAwareMediaItemFactory,
+            resolveString = resolveString,
+            onPluginRetryCurrentTrack = onPluginRetryCurrentTrack,
+            onNetworkSwitched = onNetworkSwitched,
         )
         return TestHarness(
             engine = engine,
@@ -1163,6 +1180,7 @@ class PlaybackEngineTest {
             persistence = persistence,
             downloadStore = downloadStore,
             player = RecordingExoPlayer(emitPlaybackEvents),
+            networkPolicy = networkPolicy,
             persistenceErrors = errors,
             playbackFailures = playbackFailures,
             extraScopes = listOf(managerScope, scrobbleScope),
@@ -1176,6 +1194,7 @@ class PlaybackEngineTest {
         val persistence: FakePersistenceRepository,
         val downloadStore: TrackingOfflineDownloadStore,
         val player: RecordingExoPlayer,
+        val networkPolicy: FakeNetworkStreamPolicy,
         val persistenceErrors: List<Pair<String, Throwable>>,
         val playbackFailures: List<String>,
         private val extraScopes: List<CoroutineScope>,
@@ -1216,7 +1235,12 @@ class PlaybackEngineTest {
         private var listener: Player.Listener? = null
         val mediaItems: List<MediaItem> get() = items.toList()
 
+        var activePlayerError: PlaybackException? = null
+            private set
+
         fun reportError(error: PlaybackException) {
+            activePlayerError = error
+            changePlayback(state = Player.STATE_IDLE)
             listener?.onPlayerError(error)
         }
         private val timeline = object : Timeline() {
@@ -1423,6 +1447,7 @@ class PlaybackEngineTest {
                 "getPlaybackState" -> playbackState
                 "isCurrentMediaItemSeekable" -> playbackState != Player.STATE_IDLE && isSeekableWhenReady
                 "prepare" -> {
+                    activePlayerError = null
                     prepareCalls++
                     changePlayback(state = Player.STATE_READY)
                 }
@@ -1440,7 +1465,7 @@ class PlaybackEngineTest {
                 "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
                 "getCurrentTimeline" -> timeline
                 "getCurrentPeriodIndex" -> lastStartIndex.coerceAtLeast(0)
-                "getPlayerError" -> null
+                "getPlayerError" -> activePlayerError
                 "equals" -> proxy === args[0]
                 "hashCode" -> System.identityHashCode(this)
                 "toString" -> "RecordingExoPlayer"
@@ -1564,6 +1589,12 @@ class PlaybackEngineTest {
 
     private class FakeNetworkStreamPolicy : NetworkStreamPolicy {
         override val isMetered: StateFlow<Boolean> = MutableStateFlow(false)
+        private val _networkEpoch = MutableStateFlow(0L)
+        override val networkEpoch: StateFlow<Long> = _networkEpoch.asStateFlow()
+
+        fun triggerNetworkSwitch() {
+            _networkEpoch.value = _networkEpoch.value + 1L
+        }
     }
 
     private class FakePlaybackSettingsRepository(initialSettings: PlaybackSettings) : PlaybackSettingsRepository {
@@ -2476,6 +2507,189 @@ class PlaybackEngineTest {
             assertEquals(initialPrepares + 1, harness.player.prepareCalls)
             assertEquals(30_000L, harness.player.lastStartPositionMs)
             assertEquals(listOf(newWifiProfile), builtProfiles)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun drm6002RetryRebuildsCurrentItemOnlyPreservesPlayIntentAndIsolatesTrackSwitchAndNetworkSwitch() = runTest {
+        val pluginServerId = ServerId.forPlugin("drm_test_plugin")
+        val retriedSongs = mutableListOf<Pair<ServerId, String>>()
+        val networkSwitchCount = mutableListOf<Unit>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            onPluginRetryCurrentTrack = { sid, songId -> retriedSongs += sid to songId },
+            onNetworkSwitched = { networkSwitchCount += Unit },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            val song1 = song(pluginServerId, "s1")
+            val song2 = song(pluginServerId, "s2")
+            harness.engine.playSongs(listOf(song1, song2), startIndex = 0)
+            testScheduler.runCurrent()
+            val item1Id = harness.engine.uiState.value.queueSnapshot.items[0].queueItemId
+            val item2Id = harness.engine.uiState.value.queueSnapshot.items[1].queueItemId
+
+            // 1. Report 6002 timeout on current track -> leaves buffering, shows 6002 message, keeps queue intact
+            val drm6002 = rendererPlaybackError(
+                periodUid = 0,
+                cause = DrmCallbackStageException(
+                    phase = DrmRequestPhase.PROVISIONING,
+                    networkStage = DrmNetworkStage.TLS,
+                    attempt = 2,
+                    elapsedMs = 8_500L,
+                    rootCauseName = "SocketTimeoutException",
+                    cause = java.net.SocketTimeoutException("Read timed out"),
+                ),
+                errorCode = PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
+                type = ExoPlaybackException.TYPE_SOURCE,
+            )
+            harness.player.reportError(drm6002)
+            testScheduler.runCurrent()
+
+            val errState = harness.engine.uiState.value
+            assertFalse("6002 must leave buffering state", errState.isBuffering)
+            assertFalse("6002 must stop playing state", errState.isPlaying)
+            assertTrue("Expected 6002 error message", errState.errorMessage.orEmpty().contains("6002"))
+
+            // 2. Explicit Retry rebuilds ONLY current index 0, preserves play intent, clears error, calls forceRefresh hook
+            val preparesBeforeRetry = harness.player.prepareCalls
+            val setMediaItemsBeforeRetry = harness.player.setMediaItemsCalls
+            harness.engine.retryCurrentPlayback()
+            testScheduler.runCurrent()
+
+            assertNull("Retry must clear error banner", harness.engine.uiState.value.errorMessage)
+            assertTrue("Retry must preserve play intent", harness.player.playWhenReady)
+            assertEquals(preparesBeforeRetry + 1, harness.player.prepareCalls)
+            assertEquals("Retry should replace only current item, not whole queue", setMediaItemsBeforeRetry, harness.player.setMediaItemsCalls)
+            assertEquals(listOf(0), harness.player.replaceMediaItemHistory.map { it.first })
+            assertEquals(listOf(item1Id, item2Id), harness.player.currentMediaIds)
+            assertEquals(listOf(pluginServerId to "s1"), retriedSongs)
+
+            // 3. Stale 6002 from outgoing track after switching to track 2 must NOT pollute track 2
+            harness.engine.skipToNext()
+            testScheduler.runCurrent()
+            assertEquals(item2Id, harness.engine.uiState.value.queueSnapshot.currentItem?.queueItemId)
+            val staleErrorFromPeriod0 = rendererPlaybackError(
+                periodUid = 0,
+                cause = java.io.IOException("stale 6002"),
+                errorCode = PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
+                type = ExoPlaybackException.TYPE_SOURCE,
+            )
+            harness.player.reportError(staleErrorFromPeriod0)
+            testScheduler.runCurrent()
+            assertNull("Stale 6002 from previous track must not overwrite current track error", harness.engine.uiState.value.errorMessage)
+
+            // 4. Close (detach) & reopen (attach) followed by play() cleanly recovers
+            val drm6002Track2 = rendererPlaybackError(
+                periodUid = 1,
+                cause = DrmCallbackStageException(
+                    phase = DrmRequestPhase.PROVISIONING,
+                    networkStage = DrmNetworkStage.TLS,
+                    attempt = 2,
+                    elapsedMs = 8_500L,
+                    rootCauseName = "SocketTimeoutException",
+                    cause = java.net.SocketTimeoutException("Read timed out"),
+                ),
+                errorCode = PlaybackException.ERROR_CODE_DRM_PROVISIONING_FAILED,
+                type = ExoPlaybackException.TYPE_SOURCE,
+            )
+            harness.player.reportError(drm6002Track2)
+            testScheduler.runCurrent()
+            assertNotNull(harness.engine.uiState.value.errorMessage)
+            harness.engine.detachServicePlayer()
+            testScheduler.runCurrent()
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+            harness.engine.play()
+            testScheduler.runCurrent()
+            assertNull("Play after reopen must clear stale error", harness.engine.uiState.value.errorMessage)
+            assertTrue(harness.player.playWhenReady)
+
+            // 5. Network switch triggers connection pool eviction callback
+            harness.networkPolicy.triggerNetworkSwitch()
+            testScheduler.runCurrent()
+            assertEquals(1, networkSwitchCount.size)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun adaptiveUrl403PerformsSingleCurrentItemRebuildWhileDrmLicense403NeverTriggersUrlRebuild() = runTest {
+        val pluginServerId = ServerId.forPlugin("hls_test_plugin")
+        val retriedSongs = mutableListOf<Pair<ServerId, String>>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            onPluginRetryCurrentTrack = { sid, songId -> retriedSongs += sid to songId },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+            harness.engine.playSongs(listOf(song(pluginServerId, "hls-1")), startIndex = 0)
+            testScheduler.runCurrent()
+            harness.player.setPosition(42_000L)
+
+            val hls403 = rendererPlaybackError(
+                periodUid = 0,
+                cause = AdaptiveMediaUrlExpiredException(
+                    streamFormat = com.amplayer.navidrome.core.source.StreamMediaFormat.HLS,
+                    responseCode = 403,
+                    cause = androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException(
+                        403,
+                        "Forbidden",
+                        java.io.IOException("expired"),
+                        emptyMap(),
+                        androidx.media3.datasource.DataSpec(android.net.TestStringUri("https://cdn.example.com/seg1.m4s")),
+                        ByteArray(0),
+                    ),
+                ),
+                errorCode = PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+                type = ExoPlaybackException.TYPE_SOURCE,
+            )
+
+            // First 403 triggers single rebuild preserving position and play intent
+            harness.player.reportError(hls403)
+            testScheduler.runCurrent()
+            assertEquals(1, retriedSongs.size)
+            assertEquals(1, harness.player.replaceMediaItemHistory.size)
+            assertEquals(42_000L, harness.player.lastStartPositionMs)
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // Second consecutive 403 on same item must NOT loop — surfaces error cleanly
+            harness.player.reportError(hls403)
+            testScheduler.runCurrent()
+            assertEquals(1, retriedSongs.size)
+            assertNotNull(harness.engine.uiState.value.errorMessage)
+
+            // DRM license 403 on fresh track must NEVER trigger adaptive URL rebuild
+            harness.engine.playSongs(listOf(song(pluginServerId, "hls-drm-2")), startIndex = 0)
+            testScheduler.runCurrent()
+            retriedSongs.clear()
+            val drm403 = rendererPlaybackError(
+                periodUid = 0,
+                cause = DrmCallbackStageException(
+                    phase = DrmRequestPhase.LICENSE,
+                    networkStage = DrmNetworkStage.HTTP,
+                    attempt = 1,
+                    elapsedMs = 100L,
+                    httpStatusCode = 403,
+                    rootCauseName = "HttpStatusException",
+                ),
+                errorCode = PlaybackException.ERROR_CODE_DRM_LICENSE_ACQUISITION_FAILED,
+                type = ExoPlaybackException.TYPE_SOURCE,
+            )
+            harness.player.reportError(drm403)
+            testScheduler.runCurrent()
+            assertEquals("DRM license 403 must never trigger HLS URL refresh", 0, retriedSongs.size)
+            assertTrue(harness.engine.uiState.value.errorMessage.orEmpty().contains("6004"))
         } finally {
             harness.close()
         }

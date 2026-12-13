@@ -9,6 +9,7 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.dash.DashMediaSource
@@ -37,6 +38,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import okhttp3.Call
@@ -70,12 +73,15 @@ internal class PluginAdaptiveMediaSource(
     private val sourceObservation: PlaybackAudioSourceObservation? = null,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val resolveTimeoutMs: Long = StreamResolvingDataSourceFactory.DEFAULT_RESOLVE_TIMEOUT_MS,
+    private val playbackThreadPoster: ((() -> Unit) -> Unit)? = null,
 ) : CompositeMediaSource<Unit>() {
 
     private var resolveScope: CoroutineScope? = null
     private var resolveJob: Job? = null
     private var playbackHandler: Handler? = null
     private var activeChildSource: MediaSource? = null
+    private var activeDrmCallback: PluginMediaDrmCallback? = null
+    private var activeDrmMetadataStore: DrmKeySessionMetadataStore? = null
     private var preparationError: IOException? = null
     private var isReleased: Boolean = true
 
@@ -83,11 +89,22 @@ internal class PluginAdaptiveMediaSource(
 
     override fun prepareSourceInternal(mediaTransferListener: TransferListener?) {
         super.prepareSourceInternal(mediaTransferListener)
+        val poster: (() -> Unit) -> Unit = playbackThreadPoster ?: run {
+            val handler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
+            playbackHandler = handler
+            { block -> handler.post(block) }
+        }
+        launchStreamResolve(poster)
+    }
+
+    internal fun launchStreamResolve(poster: (() -> Unit) -> Unit) {
         isReleased = false
         preparationError = null
         activeChildSource = null
-        val handler = Handler(Looper.myLooper() ?: Looper.getMainLooper())
-        playbackHandler = handler
+        activeDrmCallback?.cancel()
+        activeDrmCallback = null
+        activeDrmMetadataStore?.clear()
+        activeDrmMetadataStore = null
 
         resolveJob?.cancel()
         val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -109,14 +126,22 @@ internal class PluginAdaptiveMediaSource(
                         ),
                     )
                 }
+            } catch (timeout: TimeoutCancellationException) {
+                coroutineContext.ensureActive()
+                Result.failure(
+                    IOException(
+                        "Timed out resolving plugin stream for server=${request.serverId.value}",
+                        timeout,
+                    ),
+                )
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: Throwable) {
                 Result.failure(error)
             }
 
-            handler.post {
-                if (isReleased) return@post
+            poster {
+                if (isReleased) return@poster
                 outcome.onSuccess { resolved ->
                     attachResolvedChildSourceOnPlaybackThread(resolved)
                 }.onFailure { error ->
@@ -156,15 +181,23 @@ internal class PluginAdaptiveMediaSource(
     }
 
     override fun releaseSourceInternal() {
+        cancelStreamResolve()
+        super.releaseSourceInternal()
+        activeChildSource = null
+    }
+
+    internal fun cancelStreamResolve() {
         isReleased = true
         resolveJob?.cancel()
         resolveJob = null
         resolveScope = null
+        activeDrmCallback?.cancel()
+        activeDrmCallback = null
+        activeDrmMetadataStore?.clear()
+        activeDrmMetadataStore = null
         playbackHandler?.removeCallbacksAndMessages(null)
         playbackHandler = null
         preparationError = null
-        super.releaseSourceInternal()
-        activeChildSource = null
     }
 
     private fun attachResolvedChildSourceOnPlaybackThread(resolved: ResolvedStreamMedia) {
@@ -183,19 +216,27 @@ internal class PluginAdaptiveMediaSource(
         )
 
         val drmSessionManager = resolved.drm?.let { drmConfig ->
+            val metadataStore = DrmKeySessionMetadataStore()
             val callback = PluginMediaDrmCallback(
                 serverId = request.serverId,
                 drmConfig = drmConfig,
                 pluginOkHttpClient = pluginOkHttpClient,
                 drmLicenseResolver = drmLicenseResolver,
+                metadataStore = metadataStore,
             )
-            PluginDrmSessionManagerFactory.create(drmConfig = drmConfig, callback = callback)
+            activeDrmCallback = callback
+            activeDrmMetadataStore = metadataStore
+            PluginDrmSessionManagerFactory.create(
+                drmConfig = drmConfig,
+                callback = callback,
+                metadataStore = metadataStore,
+            )
         }
 
         val effectiveFormat = resolved.effectiveStreamFormat
         val childBase: MediaSource = when (effectiveFormat) {
             StreamMediaFormat.HLS -> {
-                val segmentFactory = createDirectSegmentDataSourceFactory(resolved)
+                val segmentFactory = createDirectSegmentDataSourceFactory(resolved, StreamMediaFormat.HLS)
                 val hlsFactory = HlsMediaSource.Factory(segmentFactory)
                     .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 if (drmSessionManager != null) {
@@ -210,7 +251,7 @@ internal class PluginAdaptiveMediaSource(
             }
 
             StreamMediaFormat.DASH -> {
-                val segmentFactory = createDirectSegmentDataSourceFactory(resolved)
+                val segmentFactory = createDirectSegmentDataSourceFactory(resolved, StreamMediaFormat.DASH)
                 val dashFactory = DashMediaSource.Factory(segmentFactory)
                     .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 if (drmSessionManager != null) {
@@ -257,7 +298,10 @@ internal class PluginAdaptiveMediaSource(
         prepareChildSource(Unit, wrappedChild)
     }
 
-    private fun createDirectSegmentDataSourceFactory(resolved: ResolvedStreamMedia): DataSource.Factory {
+    private fun createDirectSegmentDataSourceFactory(
+        resolved: ResolvedStreamMedia,
+        streamFormat: StreamMediaFormat,
+    ): DataSource.Factory {
         val baseOkHttpFactory = OkHttpDataSource.Factory(
             Call.Factory { httpRequest -> pluginOkHttpClient.newCall(httpRequest) },
         )
@@ -268,6 +312,7 @@ internal class PluginAdaptiveMediaSource(
                 serverId = request.serverId,
                 manifestOrigin = manifestOrigin,
                 resolvedHeaders = resolved.headers,
+                streamFormat = streamFormat,
             )
         }
     }
@@ -304,17 +349,31 @@ internal class PluginAdaptiveMediaSource(
 }
 
 /**
+ * Thrown strictly by [PluginDirectSegmentDataSource] when an adaptive manifest or segment URL
+ * expires with HTTP 403/410, signaling the playback coordinator to perform at most one forced
+ * stream re-resolution and MediaSource rebuild for the current item without substituting a
+ * master playlist into an individual segment request or conflating DRM license denials.
+ */
+@UnstableApi
+internal class AdaptiveMediaUrlExpiredException(
+    val streamFormat: StreamMediaFormat,
+    val responseCode: Int,
+    cause: HttpDataSource.InvalidResponseCodeException,
+) : IOException("Adaptive ${streamFormat.wireKey} URL expired with HTTP $responseCode", cause)
+
+/**
  * Wraps an `OkHttpDataSource` for HLS/DASH manifest + segment fetches so every request carries the
  * internal plugin [ServerId] header (enforcing [PluginOutboundUrlGuard] on every segment hop) and
  * forwards non-sensitive resolved headers while scoping sensitive credential headers to the
  * manifest's origin.
  */
 @UnstableApi
-private class PluginDirectSegmentDataSource(
+internal class PluginDirectSegmentDataSource(
     private val delegate: DataSource,
     private val serverId: ServerId,
     private val manifestOrigin: String?,
     private val resolvedHeaders: Map<String, String>,
+    private val streamFormat: StreamMediaFormat = StreamMediaFormat.HLS,
 ) : DataSource {
 
     override fun addTransferListener(transferListener: TransferListener) {
@@ -342,7 +401,18 @@ private class PluginDirectSegmentDataSource(
             .setHttpRequestHeaders(guardedHeaders)
             .setKey(null)
             .build()
-        return delegate.open(guardedSpec)
+        return try {
+            delegate.open(guardedSpec)
+        } catch (e: HttpDataSource.InvalidResponseCodeException) {
+            if (e.responseCode == 403 || e.responseCode == 410) {
+                throw AdaptiveMediaUrlExpiredException(
+                    streamFormat = streamFormat,
+                    responseCode = e.responseCode,
+                    cause = e,
+                )
+            }
+            throw e
+        }
     }
 
     override fun read(buffer: ByteArray, offset: Int, length: Int): Int =

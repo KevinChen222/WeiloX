@@ -229,6 +229,11 @@ internal class DefaultPlaybackController(
 
     override fun clearError() = playbackEngine.clearError()
 
+    override fun retryCurrentPlayback() {
+        ensureConnectedForPlayback()
+        playbackEngine.retryCurrentPlayback()
+    }
+
     override fun startSleepTimer(minutes: Int) = playbackEngine.startSleepTimer(minutes)
 
     override fun startSleepTimerEndOfTrack() = playbackEngine.startSleepTimerEndOfTrack()

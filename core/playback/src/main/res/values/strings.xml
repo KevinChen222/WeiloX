@@ -28,6 +28,17 @@
     <string name="playback_download_adaptive_unsupported">Adaptive segmented streams cannot be downloaded offline</string>
     <string name="playback_offline_mode_unavailable">Offline mode is active and this track is not downloaded or cached</string>
 
+    <!-- Playback DRM & network diagnostics -->
+    <string name="playback_error_drm_provisioning_timeout">Device DRM verification timed out. Switch networks and retry (6002).</string>
+    <string name="playback_error_drm_provisioning_network">Network unavailable for device DRM verification. Check your connection and retry (6002).</string>
+    <string name="playback_error_drm_provisioning_tls">Secure connection certificate check failed during device DRM verification. Check system time or network and retry (6002).</string>
+    <string name="playback_error_drm_provisioning_failed">Device DRM verification failed. Switch networks or retry later (6002).</string>
+    <string name="playback_error_drm_scheme_unsupported">This device does not support the DRM scheme required for this track (%1$d).</string>
+    <string name="playback_error_drm_license_denied">Track DRM authorization was denied. Check account access and retry (%1$d).</string>
+    <string name="playback_error_drm_license_failed">Failed to acquire track DRM license. Please retry later (%1$d).</string>
+    <string name="playback_error_network_offline">Network connection unavailable. Check your connection and retry (%1$d).</string>
+    <string name="playback_error_network_tls">Secure connection certificate check failed. Check system time or network and retry (%1$d).</string>
+
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">Flat</string>
     <string name="playback_eq_preset_bass_boost">Bass Boost</string>

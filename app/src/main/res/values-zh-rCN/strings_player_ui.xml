@@ -21,6 +21,7 @@
     <string name="player_media_info_label">查看媒体信息</string>
     <string name="player_lyrics_share_unavailable">当前歌曲暂无可分享歌词</string>
     <string name="player_close">关闭</string>
+    <string name="player_retry">重试</string>
     <string name="player_wide_tab_queue">待播清单</string>
     <string name="player_wide_tab_lyrics">实时歌词</string>
     <string name="player_goto_podcast">前往播客</string>

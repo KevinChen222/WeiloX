@@ -26,6 +26,7 @@ import java.io.IOException
 import java.io.InterruptedIOException
 import java.util.Collections
 import java.util.IdentityHashMap
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Composite [DataSource.Factory] for logical `amplayer://stream` URIs:
@@ -74,6 +75,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         maxShortTtlMs = maxShortTtlMs,
         noStoreUrlHandoffTtlMs = noStoreUrlHandoffTtlMs,
     )
+    private val pendingForceRefreshKeys = ConcurrentHashMap.newKeySet<Pair<ServerId, String>>()
 
     /**
      * Records a plugin [Song] (preserving `sourcePayloadJson`) in a bounded hot map before
@@ -83,6 +85,11 @@ class StreamResolvingDataSourceFactory internal constructor(
 
     /** Invalidates cached short-TTL plugin stream URLs for [serverId], or all plugins if `null`. */
     fun invalidateCachedStreams(serverId: ServerId? = null) {
+        if (serverId == null) {
+            pendingForceRefreshKeys.clear()
+        } else {
+            pendingForceRefreshKeys.removeIf { it.first == serverId }
+        }
         val invalidatedPairs = resolutionCache.invalidateServer(serverId)
         val resolver = streamUrlResolver ?: return
         invalidatedPairs.forEach { (sid, songId) ->
@@ -91,8 +98,21 @@ class StreamResolvingDataSourceFactory internal constructor(
     }
 
     fun invalidateCachedStream(serverId: ServerId, songId: String) {
+        pendingForceRefreshKeys.remove(serverId to songId)
         resolutionCache.invalidateSong(serverId, songId)
         streamUrlResolver?.invalidateCachedStream(serverId, songId)
+    }
+
+    /**
+     * Invalidates any cached stream for `(serverId, songId)` and marks the very next
+     * [resolvePluginStream] call for that track to pass `forceRefresh = true` to the plugin
+     * resolver (used by explicit user retry and single-shot HLS/DASH 403/410 recovery).
+     */
+    fun requestForceRefreshNext(serverId: ServerId, songId: String) {
+        if (!serverId.isPluginId || songId.isBlank()) return
+        resolutionCache.invalidateSong(serverId, songId)
+        streamUrlResolver?.invalidateCachedStream(serverId, songId)
+        pendingForceRefreshKeys.add(serverId to songId)
     }
 
     /** Returns non-sensitive audio telemetry from the last plugin resolution for [request]. */
@@ -103,6 +123,7 @@ class StreamResolvingDataSourceFactory internal constructor(
 
     override fun close() {
         subsonicFactory.close()
+        pendingForceRefreshKeys.clear()
         resolutionCache.clear()
     }
 
@@ -155,7 +176,10 @@ class StreamResolvingDataSourceFactory internal constructor(
     ): ResolvedStreamMedia? {
         if (!request.serverId.isPluginId || request.songId.isBlank()) return null
 
-        if (!forceRefresh) {
+        val consumedPendingRefresh = pendingForceRefreshKeys.remove(request.serverId to request.songId)
+        val effectiveForceRefresh = forceRefresh || consumedPendingRefresh
+
+        if (!effectiveForceRefresh) {
             resolutionCache.peekFreshStream(request)?.let { return it }
         } else {
             resolutionCache.removeStream(request)
@@ -166,7 +190,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         val resolved = resolver.resolveStream(
             song = song,
             qualityTier = request.effectiveQualityTier,
-            forceRefresh = forceRefresh,
+            forceRefresh = effectiveForceRefresh,
         ) ?: return null
 
         resolutionCache.recordResolution(request, resolved)

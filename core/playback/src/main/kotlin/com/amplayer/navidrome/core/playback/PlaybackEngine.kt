@@ -48,6 +48,7 @@ import com.amplayer.navidrome.core.playback.lyrics.StatusBarLyricsBridge
 import com.amplayer.navidrome.core.playback.media.MediaMetadataMapper
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.queue.DualTierQueueManager
+import com.amplayer.navidrome.core.playback.stream.PlaybackStringResolver
 import com.amplayer.navidrome.core.playback.stream.TranscodeOffsetSeekController
 import com.amplayer.navidrome.core.playback.stream.logPlaybackFailure
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
@@ -125,6 +126,9 @@ internal class PlaybackEngine(
     private val podcastResumeTracker: PodcastResumeTracker? = null,
     private val pluginAuthRevision: StateFlow<Long>? = null,
     private val onPluginAuthRevisionChanged: (() -> Unit)? = null,
+    private val resolveString: PlaybackStringResolver? = null,
+    private val onPluginRetryCurrentTrack: ((serverId: ServerId, songId: String) -> Unit)? = null,
+    private val onNetworkSwitched: (() -> Unit)? = null,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -233,6 +237,9 @@ internal class PlaybackEngine(
         override fun updateActiveServerId(serverId: ServerId?) {
             this@PlaybackEngine.activeServerId = serverId
         }
+        override fun clearErrorMessage() = this@PlaybackEngine.clearError()
+        override fun retryCurrentPlayback(autoPlay: Boolean) =
+            audioOutputFallbackCoordinator.retryCurrentPlayback(autoPlay = autoPlay)
     }
 
     private val audioOutputFallbackCoordinator: AudioOutputFallbackCoordinator = AudioOutputFallbackCoordinator(
@@ -269,6 +276,8 @@ internal class PlaybackEngine(
                 )
             }
         },
+        resolveString = resolveString,
+        onPluginRetryCurrentTrack = onPluginRetryCurrentTrack,
     )
 
     var onOutputBackendConfigChanged: (() -> Unit)?
@@ -546,6 +555,13 @@ internal class PlaybackEngine(
                     }
                     autoplayQueueFeeder.syncNextTrackPreload()
                 }
+            }
+        }
+
+        mainScope.launch {
+            networkStreamPolicy.networkEpoch.drop(1).collectLatest {
+                onNetworkSwitched?.invoke()
+                audioOutputFallbackCoordinator.onNetworkSwitched()
             }
         }
 
@@ -869,7 +885,9 @@ internal class PlaybackEngine(
 
         val cleared = queueManager.clear()
         decoderRetry?.onCurrentItem(null)
+        audioOutputFallbackCoordinator.onActiveTrackChanged(null)
         seekController.onTrackChanged(null)
+        _uiState.update { it.copy(errorMessage = null) }
         effects.applyReplayGain(cleared)
         statusBarLyricsBridge.onPlaybackStateChanged(false)
         statusBarLyricsBridge.onTrackChanged(null, null)
@@ -1084,6 +1102,12 @@ internal class PlaybackEngine(
         _uiState.update { it.copy(errorMessage = null) }
     }
 
+    fun retryCurrentPlayback() {
+        runWithPlayer {
+            audioOutputFallbackCoordinator.retryCurrentPlayback(autoPlay = true)
+        }
+    }
+
     fun setDirectBypass(enabled: Boolean) = ioCoordinator.setDirectBypass(enabled)
 
     fun setOutputBackendPreference(preference: AudioOutputBackendPreference) =
@@ -1118,6 +1142,7 @@ internal class PlaybackEngine(
         val currentItem = snapshot.currentItem
         val currentId = currentItem?.queueItemId
         decoderRetry?.onCurrentItem(currentId)
+        audioOutputFallbackCoordinator.onActiveTrackChanged(currentId)
         if (seekController.activeQueueItemId != currentId) {
             val previousId = seekController.activeQueueItemId
             seekController.onTrackChanged(currentId)

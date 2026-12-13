@@ -184,6 +184,7 @@ private fun NowPlayingFullScreenHost(
             onToggleAutoplay = libraryBrowseViewModel::toggleAutoplay,
             onToggleFavoriteCurrent = libraryBrowseViewModel::toggleFavoriteCurrent,
             onDismissError = libraryBrowseViewModel::clearPlaybackError,
+            onRetryPlayback = libraryBrowseViewModel::retryPlayback,
         )
     }
     val queueActions = remember(libraryBrowseViewModel, songActions) {

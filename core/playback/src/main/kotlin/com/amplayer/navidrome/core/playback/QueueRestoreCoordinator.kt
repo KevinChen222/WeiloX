@@ -63,6 +63,8 @@ internal interface PlaybackEngineHost {
     fun onActiveTrackBecameCurrent(snapshot: PlaybackQueueSnapshot, recordHistory: Boolean)
     fun stopAndClearQueueOnMain()
     fun updateActiveServerId(serverId: ServerId?)
+    fun clearErrorMessage()
+    fun retryCurrentPlayback(autoPlay: Boolean = true)
 }
 
 /**
@@ -227,6 +229,11 @@ internal class QueueRestoreCoordinator(
             return
         }
         if (exo.playbackState == Player.STATE_IDLE) {
+            host.clearErrorMessage()
+            if (exo.playerError != null) {
+                host.retryCurrentPlayback(autoPlay = true)
+                return
+            }
             val currentId = snapshot.currentItem?.queueItemId
             if (currentId != null && exo.currentMediaItem?.mediaId != currentId) {
                 val targetIndex = exo.indexOfMediaId(currentId)

@@ -643,12 +643,22 @@ fun NowPlayingFullScreen(
                                         modifier = Modifier.weight(1f),
                                     )
                                     Text(
-                                        text = stringResource(R.string.player_close),
+                                        text = stringResource(R.string.player_retry),
                                         style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                                         color = Color.White,
                                         modifier = Modifier
-                                            .clickable(onClick = transportActions.onDismissError)
+                                            .clickable(onClick = transportActions.onRetryPlayback)
+                                            .testTag("now_playing_error_retry")
                                             .padding(start = 10.dp),
+                                    )
+                                    Text(
+                                        text = stringResource(R.string.player_close),
+                                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                        color = Color.White.copy(alpha = 0.85f),
+                                        modifier = Modifier
+                                            .clickable(onClick = transportActions.onDismissError)
+                                            .testTag("now_playing_error_dismiss")
+                                            .padding(start = 12.dp),
                                     )
                                 }
                             }

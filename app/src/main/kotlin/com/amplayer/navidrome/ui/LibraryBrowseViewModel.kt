@@ -839,6 +839,7 @@ class LibraryBrowseViewModel internal constructor(
     fun removeQueueItem(queueItemId: String) = playbackController.removeQueueItem(queueItemId)
     fun moveQueueItem(fromIndex: Int, toIndex: Int) = playbackController.moveQueueItem(fromIndex, toIndex)
     fun clearPlaybackError() = playbackController.clearError()
+    fun retryPlayback() = playbackController.retryCurrentPlayback()
 
     // --- Mutation Delegation ---
     fun toggleFavoriteCurrent() = mutationCoordinator.toggleFavoriteCurrent()

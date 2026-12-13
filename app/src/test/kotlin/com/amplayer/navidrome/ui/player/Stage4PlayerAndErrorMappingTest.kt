@@ -141,4 +141,29 @@ class Stage4PlayerAndErrorMappingTest {
         val remoteConnect = ConnectException("Failed to connect to api.example.com/93.184.216.34:443")
         assertFalse(ErrorMessages.isLocalHelperConnectionRefused(remoteConnect))
     }
+
+    @Test
+    fun nowPlayingTransportActionsWiresRetryPlaybackIndependentlyFromDismissError() {
+        var retried = 0
+        var dismissed = 0
+        val actions = NowPlayingTransportActions(
+            onTogglePlayPause = {},
+            onSkipPrevious = {},
+            onSkipNext = {},
+            onSeekTo = {},
+            onToggleShuffle = {},
+            onCycleRepeatMode = {},
+            onToggleAutoplay = {},
+            onToggleFavoriteCurrent = {},
+            onDismissError = { dismissed++ },
+            onRetryPlayback = { retried++ },
+        )
+        actions.onRetryPlayback()
+        assertEquals(1, retried)
+        assertEquals(0, dismissed)
+
+        actions.onDismissError()
+        assertEquals(1, retried)
+        assertEquals(1, dismissed)
+    }
 }

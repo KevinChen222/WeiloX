@@ -28,6 +28,17 @@
     <string name="playback_download_adaptive_unsupported">流媒体分段格式暂不支持离线下载</string>
     <string name="playback_offline_mode_unavailable">当前处于纯离线模式，该曲目尚未离线下载或缓存</string>
 
+    <!-- Playback DRM & network diagnostics -->
+    <string name="playback_error_drm_provisioning_timeout">设备版权验证超时。请换个网络后重试（6002）。</string>
+    <string name="playback_error_drm_provisioning_network">网络不可用，无法完成设备版权验证。请检查网络后重试（6002）。</string>
+    <string name="playback_error_drm_provisioning_tls">安全连接证书校验失败，无法完成设备版权验证。请检查系统时间或网络后重试（6002）。</string>
+    <string name="playback_error_drm_provisioning_failed">设备版权验证失败。请换个网络或稍后重试（6002）。</string>
+    <string name="playback_error_drm_scheme_unsupported">当前设备不支持该曲目所需的版权保护方案（%1$d）。</string>
+    <string name="playback_error_drm_license_denied">歌曲版权授权被拒绝。请检查账号权限后重试（%1$d）。</string>
+    <string name="playback_error_drm_license_failed">获取歌曲版权许可失败。请稍后重试（%1$d）。</string>
+    <string name="playback_error_network_offline">网络连接不可用。请检查网络后重试（%1$d）。</string>
+    <string name="playback_error_network_tls">安全连接证书校验失败。请检查系统时间或网络后重试（%1$d）。</string>
+
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">原声</string>
     <string name="playback_eq_preset_bass_boost">低音增强</string>
