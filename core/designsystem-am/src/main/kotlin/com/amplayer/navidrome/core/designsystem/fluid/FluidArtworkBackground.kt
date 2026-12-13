@@ -866,7 +866,7 @@ half3 srgbToOklab(half3 srgb) {
     half l = half(0.412166) * lin.r + half(0.536275) * lin.g + half(0.051458) * lin.b;
     half m = half(0.211859) * lin.r + half(0.680719) * lin.g + half(0.107407) * lin.b;
     half s = half(0.088310) * lin.r + half(0.281847) * lin.g + half(0.630261) * lin.b;
-    half3 lms = pow(max(half3(l, m, s), half3(0.0)), half3(0.33333334));
+    half3 lms = pow(max(half3(l, m, s), half3(0.0001)), half3(0.33333334));
     return half3(
         half(0.2104542553) * lms.x + half(0.7936177850) * lms.y - half(0.0040720468) * lms.z,
         half(1.9779984951) * lms.x - half(2.4285922050) * lms.y + half(0.4505937099) * lms.z,

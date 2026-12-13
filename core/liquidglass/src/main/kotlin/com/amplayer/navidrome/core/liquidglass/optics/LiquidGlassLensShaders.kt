@@ -21,7 +21,7 @@ half4 main(float2 coord) {
     c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
     c = mix(c, ff.rgb, ff.a);
     c = clamp(c, half3(0.0), half3(1.0));
-    return half4(c * a, sampled.a);
+    return half4(c * sampled.a, sampled.a);
 }
 """
 
@@ -69,7 +69,7 @@ half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
     c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
     c = mix(c, ff.rgb, ff.a);
     c = clamp(c, half3(0.0), half3(1.0));
-    return half4(c * a, sampled.a);
+    return half4(c * sampled.a, sampled.a);
 }
 
 half4 main(float2 coord) {

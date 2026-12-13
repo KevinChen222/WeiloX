@@ -342,6 +342,10 @@ class FluidArtworkBackgroundTest {
         assertTrue(src.contains("uniform shader uOldTex;"))
         assertTrue(src.contains("uniform shader uNewTex;"))
         assertTrue("Shader must define fast perceptual Oklab forward conversion", src.contains("half3 srgbToOklab("))
+        assertTrue(
+            "Shader must clamp LMS floor above fp16 min normal before pow() to avoid Adreno/Mali NaN on black pixels",
+            src.contains("pow(max(half3(l, m, s), half3(0.0001)), half3(0.33333334))"),
+        )
         assertTrue("Shader must define fast perceptual Oklab inverse conversion", src.contains("half3 oklabToSrgb("))
         assertTrue("Shader must mix crossfade/composite colors in Oklab", src.contains("half3 mixOklab("))
         assertTrue(src.contains("mixOklab(lobeColor, coverFluid, half(0.62))"))

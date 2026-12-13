@@ -77,22 +77,54 @@ internal object OklabColorMath {
      * Interpolates [a] -> [b] at [t] by converting both colors to Oklab, lerping the perceptual
      * components, converting back to sRGB, and blending alpha linearly. Exact endpoint fast paths
      * (`NaN -> b`, `t <= 0 -> a`, `t >= 1 -> b`) keep crossfade boundaries snap-free.
+     *
+     * Computed with scalar locals so per-frame draw paths incur zero heap allocations.
      */
     fun lerpSrgbViaOklab(a: Color, b: Color, t: Float): Color {
         if (!t.isFinite()) return b
         if (t <= 0f) return a
         if (t >= 1f) return b
-        val labA = srgbToOklab(a.red, a.green, a.blue)
-        val labB = srgbToOklab(b.red, b.green, b.blue)
-        val labL = labA[0] + (labB[0] - labA[0]) * t
-        val labA2 = labA[1] + (labB[1] - labA[1]) * t
-        val labB2 = labA[2] + (labB[2] - labA[2]) * t
-        val rgb = oklabToSrgb(labL, labA2, labB2)
+
+        val ar = srgbToLinear(a.red)
+        val ag = srgbToLinear(a.green)
+        val ab = srgbToLinear(a.blue)
+        val alc = cbrtSafe(0.412166f * ar + 0.536275f * ag + 0.051458f * ab)
+        val amc = cbrtSafe(0.211859f * ar + 0.680719f * ag + 0.107407f * ab)
+        val asc = cbrtSafe(0.088310f * ar + 0.281847f * ag + 0.630261f * ab)
+        val aL = 0.2104542553f * alc + 0.7936177850f * amc - 0.0040720468f * asc
+        val aA = 1.9779984951f * alc - 2.4285922050f * amc + 0.4505937099f * asc
+        val aB = 0.0259040371f * alc + 0.7827717662f * amc - 0.8086757660f * asc
+
+        val br = srgbToLinear(b.red)
+        val bg = srgbToLinear(b.green)
+        val bb = srgbToLinear(b.blue)
+        val blc = cbrtSafe(0.412166f * br + 0.536275f * bg + 0.051458f * bb)
+        val bmc = cbrtSafe(0.211859f * br + 0.680719f * bg + 0.107407f * bb)
+        val bsc = cbrtSafe(0.088310f * br + 0.281847f * bg + 0.630261f * bb)
+        val bL = 0.2104542553f * blc + 0.7936177850f * bmc - 0.0040720468f * bsc
+        val bA = 1.9779984951f * blc - 2.4285922050f * bmc + 0.4505937099f * bsc
+        val bB = 0.0259040371f * blc + 0.7827717662f * bmc - 0.8086757660f * bsc
+
+        val labL = aL + (bL - aL) * t
+        val labA = aA + (bA - aA) * t
+        val labB = aB + (bB - aB) * t
+
+        val lc = labL + 0.3963377774f * labA + 0.2158037573f * labB
+        val mc = labL - 0.1055613458f * labA - 0.0638541728f * labB
+        val sc = labL - 0.0894841775f * labA - 1.2914855480f * labB
+        val l = lc * lc * lc
+        val m = mc * mc * mc
+        val s = sc * sc * sc
+
+        val linR = +4.076725f * l - 3.307217f * m + 0.230759f * s
+        val linG = -1.268144f * l + 2.609332f * m - 0.341134f * s
+        val linB = -0.004112f * l - 0.703476f * m + 1.706863f * s
+
         val alpha = (a.alpha + (b.alpha - a.alpha) * t).coerceIn(0f, 1f)
         return Color(
-            red = rgb[0].coerceIn(0f, 1f),
-            green = rgb[1].coerceIn(0f, 1f),
-            blue = rgb[2].coerceIn(0f, 1f),
+            red = linearToSrgb(linR).coerceIn(0f, 1f),
+            green = linearToSrgb(linG).coerceIn(0f, 1f),
+            blue = linearToSrgb(linB).coerceIn(0f, 1f),
             alpha = alpha,
         )
     }

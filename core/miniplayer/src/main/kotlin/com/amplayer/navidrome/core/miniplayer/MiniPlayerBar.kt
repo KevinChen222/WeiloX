@@ -8,6 +8,7 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -255,6 +256,7 @@ fun MiniPlayerBar(
             var lastPosition = down.position
             var maxDistFromDown = 0f
             var longPressEnded = false
+            var swipeEnded = false
             val downNanos = System.nanoTime()
 
             fun resolveLiveBarBoundsInRoot(): Rect {
@@ -343,6 +345,7 @@ fun MiniPlayerBar(
                             currentLongPressCallbacks?.onDragEnd(toRootOffset(change.position))
                         } else if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE) {
                             change.consume()
+                            swipeEnded = true
                             val vx = velocityTracker.calculateVelocity().x
                             val width = textViewportWidthPx.toFloat().coerceAtLeast(160f)
                             val dir = AmMiniPlayerChromeMath.resolveSwipeDirection(
@@ -363,9 +366,14 @@ fun MiniPlayerBar(
                                     if (reduceMotion) {
                                         horizontalSwipeOffset.snapTo(0f)
                                     } else {
+                                        val commitBase = motion.appleSnapInSpring()
                                         horizontalSwipeOffset.animateTo(
                                             targetValue = -dir * width * 0.45f,
-                                            animationSpec = motion.appleSnapInSpring(),
+                                            animationSpec = spring(
+                                                dampingRatio = commitBase.dampingRatio,
+                                                stiffness = commitBase.stiffness,
+                                                visibilityThreshold = 0.5f,
+                                            ),
                                             initialVelocity = vx,
                                         )
                                         horizontalSwipeOffset.snapTo(0f)
@@ -373,10 +381,14 @@ fun MiniPlayerBar(
                                 }
                             } else {
                                 scope.launch {
-                                    horizontalSwipeOffset.animateTo(
-                                        targetValue = 0f,
-                                        animationSpec = motion.tactilePressSpring(),
-                                    )
+                                    if (reduceMotion) {
+                                        horizontalSwipeOffset.snapTo(0f)
+                                    } else {
+                                        horizontalSwipeOffset.animateTo(
+                                            targetValue = 0f,
+                                            animationSpec = motion.tactilePressSpring(),
+                                        )
+                                    }
                                 }
                             }
                         } else if (axis == MiniPlayerDragAxis.VERTICAL_SHEET_DRAG && hasInteractiveDrag) {
@@ -457,9 +469,13 @@ fun MiniPlayerBar(
                 if (axis == MiniPlayerDragAxis.LONG_PRESS_MENU && !longPressEnded) {
                     currentLongPressCallbacks?.onDragCancel()
                 }
-                if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE && horizontalSwipeOffset.value != 0f) {
+                if (axis == MiniPlayerDragAxis.HORIZONTAL_TRACK_SWIPE && !swipeEnded && horizontalSwipeOffset.value != 0f) {
                     scope.launch {
-                        horizontalSwipeOffset.animateTo(0f, animationSpec = motion.tactilePressSpring())
+                        if (reduceMotion) {
+                            horizontalSwipeOffset.snapTo(0f)
+                        } else {
+                            horizontalSwipeOffset.animateTo(0f, animationSpec = motion.tactilePressSpring())
+                        }
                     }
                 }
             }

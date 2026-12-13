@@ -61,6 +61,7 @@ private const val WAVE_CENTER_Y: Float = 12f
 private const val WAVE_STROKE_WIDTH: Float = 2.5f
 private const val WAVE_SWEEP_DEG: Float = 94f
 private val WAVE_RADII: FloatArray = floatArrayOf(3.1f, 5.6f, 8.1f)
+private val WAVE_STROKE: Stroke = Stroke(width = WAVE_STROKE_WIDTH, cap = StrokeCap.Round)
 
 /**
  * Pure draw-state snapshot for the Apple speaker icon's progressive sound waves.
@@ -117,7 +118,11 @@ fun AmVolumeLowIcon(
 ) {
     val providerState = rememberUpdatedState(volumeProvider)
     val reduceMotion = mochiReduceMotion()
-    val strikeProgress = remember { Animatable(0f) }
+    val strikeProgress = remember {
+        val initialVolume = volumeProvider()
+        val initialMuted = !initialVolume.isFinite() || initialVolume <= AM_VOLUME_MUTE_THRESHOLD
+        Animatable(if (initialMuted) 1f else 0f)
+    }
 
     LaunchedEffect(reduceMotion) {
         snapshotFlow {
@@ -126,10 +131,13 @@ fun AmVolumeLowIcon(
         }
             .distinctUntilChanged()
             .collect { muted ->
-                strikeProgress.animateTo(
-                    targetValue = if (muted) 1f else 0f,
-                    animationSpec = if (reduceMotion) snap() else AmMotion.AppleSnapInSpring,
-                )
+                val target = if (muted) 1f else 0f
+                if (strikeProgress.value != target) {
+                    strikeProgress.animateTo(
+                        targetValue = target,
+                        animationSpec = if (reduceMotion) snap() else AmMotion.AppleSnapInSpring,
+                    )
+                }
             }
     }
 
@@ -206,7 +214,7 @@ private fun DrawScope.drawVolumeWave(radiusIndex: Int, waveAlpha: Float, tint: C
         useCenter = false,
         topLeft = Offset(WAVE_CENTER_X - radius, WAVE_CENTER_Y - radius),
         size = Size(radius * 2f, radius * 2f),
-        style = Stroke(width = WAVE_STROKE_WIDTH, cap = StrokeCap.Round),
+        style = WAVE_STROKE,
     )
 }
 

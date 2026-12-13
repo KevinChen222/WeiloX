@@ -1593,4 +1593,24 @@ class LiquidGlassSafetyAndLensTest {
             ),
         )
     }
+
+    @Test
+    fun `glass face AGSL shaders premultiply output RGB by raw sampled alpha`() {
+        assertTrue(
+            "Planar face shader must premultiply RGB by sampled.a (not clamped divisor a)",
+            LIQUID_GLASS_PLANAR_FACE_AGSL.contains("return half4(c * sampled.a, sampled.a);"),
+        )
+        assertFalse(
+            "Planar face shader must not premultiply by clamped a (violates premul when alpha == 0)",
+            LIQUID_GLASS_PLANAR_FACE_AGSL.contains("return half4(c * a, sampled.a);"),
+        )
+        assertTrue(
+            "Rounded refraction face helper must premultiply RGB by sampled.a",
+            LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("return half4(c * sampled.a, sampled.a);"),
+        )
+        assertFalse(
+            "Rounded refraction face helper must not premultiply by clamped a",
+            LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("return half4(c * a, sampled.a);"),
+        )
+    }
 }
