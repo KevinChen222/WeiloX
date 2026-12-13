@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.LibrarySubPage
 import org.junit.Assert.assertEquals
@@ -694,6 +695,98 @@ class AnchorCardTransitionMathTest {
     }
 
     @Test
+    fun albumZoomUnderlayBlurRampsWithProgressAndDissolve() {
+        assertEquals(7f, ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP, 1e-4f)
+        assertEquals(
+            "An inactive album zoom must leave the browse stage sharp",
+            0f,
+            computeAlbumZoomUnderlayBlurDp(
+                isActive = false,
+                phase = JellyZoomPhase.OPENING,
+                isHandingOffToNavPush = false,
+                progress = 0.5f,
+                dissolveAlpha = 1f,
+                reduceMotion = false,
+            ),
+            1e-4f,
+        )
+
+        val activePhases = listOf(
+            JellyZoomPhase.OPENING,
+            JellyZoomPhase.DRAGGING,
+            JellyZoomPhase.CANCELING,
+            JellyZoomPhase.CLOSING,
+        )
+        for (phase in activePhases) {
+            for (i in 0..10) {
+                val progress = i / 10f
+                for (j in 0..10) {
+                    val dissolve = j / 10f
+                    assertEquals(
+                        "Blur must be 7.dp * progress * dissolve at $phase p=$progress d=$dissolve",
+                        ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP * progress * dissolve,
+                        computeAlbumZoomUnderlayBlurDp(
+                            isActive = true,
+                            phase = phase,
+                            isHandingOffToNavPush = false,
+                            progress = progress,
+                            dissolveAlpha = dissolve,
+                            reduceMotion = false,
+                        ),
+                        1e-4f,
+                    )
+                }
+            }
+        }
+    }
+
+    @Test
+    fun albumZoomUnderlayBlurGuardsSettledHandoffReduceMotionAndNaN() {
+        fun blur(
+            phase: JellyZoomPhase = JellyZoomPhase.OPENING,
+            isHandingOffToNavPush: Boolean = false,
+            progress: Float = 1f,
+            dissolveAlpha: Float = 1f,
+            reduceMotion: Boolean = false,
+        ): Float = computeAlbumZoomUnderlayBlurDp(
+            isActive = true,
+            phase = phase,
+            isHandingOffToNavPush = isHandingOffToNavPush,
+            progress = progress,
+            dissolveAlpha = dissolveAlpha,
+            reduceMotion = reduceMotion,
+        )
+
+        assertEquals("SETTLED must stay sharp", 0f, blur(phase = JellyZoomPhase.SETTLED), 1e-4f)
+        assertEquals(
+            "Nav-push handoff must stay sharp",
+            0f,
+            blur(isHandingOffToNavPush = true),
+            1e-4f,
+        )
+        assertEquals("Reduce motion must stay sharp", 0f, blur(reduceMotion = true), 1e-4f)
+        assertEquals("NaN progress must read as 0f", 0f, blur(progress = Float.NaN), 1e-4f)
+        assertEquals(
+            "NaN dissolve must read as 0f",
+            0f,
+            blur(dissolveAlpha = Float.NaN),
+            1e-4f,
+        )
+        assertEquals(
+            "Out-of-range inputs must clamp to the 7.dp ceiling",
+            ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP,
+            blur(progress = 4f, dissolveAlpha = 4f),
+            1e-4f,
+        )
+        assertEquals(
+            "Negative inputs must clamp to 0f",
+            0f,
+            blur(progress = -1f, dissolveAlpha = -1f),
+            1e-4f,
+        )
+    }
+
+    @Test
     fun anchorSpringSpecsUsePolishedDampingAndVisibilityThresholds() {
         assertEquals(0.88f, AnchorCardTransitionSpec.OPEN_DAMPING_RATIO, 1e-4f)
         assertEquals(215f, AnchorCardTransitionSpec.OPEN_STIFFNESS, 1e-4f)
@@ -903,6 +996,28 @@ class AnchorCardTransitionMathTest {
         registry.clearFlight()
         assertNull(registry.activeHiddenKey)
         assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
+    }
+
+    @Test
+    fun anchorRegistryFlightTracksTopChromeKeyLifecycle() {
+        val registry = AnchorCardRegistry()
+        val chromeKey = AlbumZoomTopChromeKey()
+        assertNull(registry.activeTopChromeKey)
+
+        registry.beginFlight(
+            key = AnchorCardKey.DailyRecommendations,
+            hasSourceBridge = true,
+            isClosing = false,
+            readExpandFraction = { 0f },
+            topChromeKey = chromeKey,
+        )
+        assertSame(chromeKey, registry.activeTopChromeKey)
+
+        registry.clearFlight()
+        assertNull(
+            "clearFlight must reset the latched top-chrome key",
+            registry.activeTopChromeKey,
+        )
     }
 
     @Test

@@ -140,6 +140,7 @@ class AnchorCardRegistry {
     private val listRowBridgeMap = HashMap<AnchorCardKey, AnchorListRowBridgeVisual>()
 
     var activeHiddenKey by mutableStateOf<AnchorCardKey?>(null)
+    var activeTopChromeKey by mutableStateOf<AlbumZoomTopChromeKey?>(null)
 
     private var activeHasSourceBridge by mutableStateOf(false)
     private var activeIsClosing by mutableStateOf(false)
@@ -150,8 +151,10 @@ class AnchorCardRegistry {
         hasSourceBridge: Boolean,
         isClosing: Boolean,
         readExpandFraction: (() -> Float)?,
+        topChromeKey: AlbumZoomTopChromeKey? = null,
     ) {
         activeHiddenKey = key
+        activeTopChromeKey = topChromeKey
         activeHasSourceBridge = hasSourceBridge
         activeIsClosing = isClosing
         activeExpandFractionProvider = readExpandFraction
@@ -159,6 +162,7 @@ class AnchorCardRegistry {
 
     fun clearFlight() {
         activeHiddenKey = null
+        activeTopChromeKey = null
         activeHasSourceBridge = false
         activeIsClosing = false
         activeExpandFractionProvider = null

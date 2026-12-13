@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -364,6 +365,11 @@ fun <T> IosParallaxNavHost(
     val anchorRegistry = LocalAnchorCardRegistry.current
     val albumZoomController = LocalAlbumZoomController.current
     var hostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    val topChromeSnapshotLayer = rememberGraphicsLayer()
+    var topChromeSnapshotKey by remember { mutableStateOf<AlbumZoomTopChromeKey?>(null) }
+    var topChromeSnapshotOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var topChromeSnapshotValid by remember { mutableStateOf(false) }
+    var topChromeSnapshotCapturedVersion by remember { mutableIntStateOf(-1) }
     val elevatedColor = AmTheme.colors.surfaceElevated
     val resolvedKey = contentKey(targetState)
     val currentOnSuppressedTransitionEnded by rememberUpdatedState(onSuppressedTransitionEnded)
@@ -435,6 +441,7 @@ fun <T> IosParallaxNavHost(
                 hasSourceBridge = hasBridge,
                 isClosing = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE,
                 readExpandFraction = readExpandFraction,
+                topChromeKey = navState.activeAnchorRect?.topChromeKey,
             )
         } else {
             anchorRegistry?.clearFlight()
@@ -547,6 +554,12 @@ fun <T> IosParallaxNavHost(
     val active = navState.activeState
     val activeKey = navState.activeKey
     val mode = navState.mode
+    LaunchedEffect(mode) {
+        if (mode == NavTransitionMode.ROOT_FADE) {
+            topChromeSnapshotValid = false
+            topChromeSnapshotKey = null
+        }
+    }
     val isAnchorMode = mode == NavTransitionMode.ANCHOR_EXPAND ||
         mode == NavTransitionMode.ANCHOR_COLLAPSE
     val activeAnchor = navState.activeAnchorRect
@@ -1136,22 +1149,54 @@ fun <T> IosParallaxNavHost(
                             )
                         }
                         .drawBehind {
-                            val chromeState =
-                                albumZoomController.resolveSourceTopChrome(topChromeKey)
-                                    ?: return@drawBehind
-                            if (!chromeState.hasRecorded) return@drawBehind
-                            if (
+                            val topChromeAlpha =
                                 AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
                                     readExpandFraction(),
-                                ) <= 0.001f
-                            ) {
+                                )
+                            if (topChromeAlpha <= 0.001f) {
                                 return@drawBehind
                             }
-                            translate(
-                                left = chromeState.originInRoot.x - hostOriginInRoot.x,
-                                top = chromeState.originInRoot.y - hostOriginInRoot.y,
+                            if (
+                                mode == NavTransitionMode.ANCHOR_EXPAND &&
+                                topChromeSnapshotCapturedVersion != navState.transitionVersion
                             ) {
-                                drawLayer(chromeState.layer)
+                                val liveChrome =
+                                    albumZoomController.resolveSourceTopChrome(topChromeKey)
+                                if (liveChrome != null &&
+                                    liveChrome.hasRecorded &&
+                                    liveChrome.recordedSize.width > 0 &&
+                                    liveChrome.recordedSize.height > 0
+                                ) {
+                                    topChromeSnapshotLayer.record(
+                                        size = liveChrome.recordedSize,
+                                    ) {
+                                        drawLayer(liveChrome.layer)
+                                    }
+                                    topChromeSnapshotKey = topChromeKey
+                                    topChromeSnapshotOriginInRoot = liveChrome.originInRoot
+                                    topChromeSnapshotValid = true
+                                    topChromeSnapshotCapturedVersion =
+                                        navState.transitionVersion
+                                }
+                            }
+                            if (topChromeSnapshotValid && topChromeSnapshotKey == topChromeKey) {
+                                translate(
+                                    left = topChromeSnapshotOriginInRoot.x - hostOriginInRoot.x,
+                                    top = topChromeSnapshotOriginInRoot.y - hostOriginInRoot.y,
+                                ) {
+                                    drawLayer(topChromeSnapshotLayer)
+                                }
+                            } else {
+                                val chromeState =
+                                    albumZoomController.resolveSourceTopChrome(topChromeKey)
+                                        ?: return@drawBehind
+                                if (!chromeState.hasRecorded) return@drawBehind
+                                translate(
+                                    left = chromeState.originInRoot.x - hostOriginInRoot.x,
+                                    top = chromeState.originInRoot.y - hostOriginInRoot.y,
+                                ) {
+                                    drawLayer(chromeState.layer)
+                                }
                             }
                         },
                 )

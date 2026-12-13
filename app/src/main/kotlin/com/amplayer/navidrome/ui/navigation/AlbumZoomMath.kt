@@ -141,6 +141,31 @@ internal fun computeAlbumDetailContentAlpha(
     }
 }
 
+internal const val ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP: Float = 7f
+
+/**
+ * Unified `0 -> 7.dp` underlay blur for the Layer-0 browse stage beneath an active [AlbumZoom]:
+ * ramps with flight [progress] and simultaneously dissolves with [dissolveAlpha] so the blur
+ * never pops when a flight is torn down. Inactive, nav-push handoff, reduce-motion, and settled
+ * states stay strictly at `0f`.
+ */
+internal fun computeAlbumZoomUnderlayBlurDp(
+    isActive: Boolean,
+    phase: JellyZoomPhase,
+    isHandingOffToNavPush: Boolean,
+    progress: Float,
+    dissolveAlpha: Float,
+    reduceMotion: Boolean,
+): Float {
+    if (!isActive || isHandingOffToNavPush || reduceMotion || phase == JellyZoomPhase.SETTLED) {
+        return 0f
+    }
+    val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+    val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 0f
+    return (ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP * safeProgress * safeDissolve)
+        .coerceIn(0f, ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP)
+}
+
 internal val HERO_EDITORIAL_BLUR_RADIUS_DP = 10.dp
 internal const val HERO_EDITORIAL_BLUR_DOWNSCALE: Float = 0.5f
 internal const val HERO_BOTTOM_BLUR_STRIP_FRACTION: Float = 0.54f

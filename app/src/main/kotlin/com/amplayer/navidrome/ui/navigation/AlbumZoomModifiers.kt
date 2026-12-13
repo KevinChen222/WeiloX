@@ -166,6 +166,7 @@ private class AlbumZoomSourceArtworkNode(
 fun Modifier.albumZoomSourceTopChrome(
     key: AlbumZoomTopChromeKey,
 ): Modifier = composed {
+    val anchorRegistry = LocalAnchorCardRegistry.current
     val zoomController = LocalAlbumZoomController.current ?: return@composed this
     val chromeLayer = rememberGraphicsLayer()
     val chromeState = remember(chromeLayer) { AlbumZoomSourceTopChromeState(chromeLayer) }
@@ -191,6 +192,9 @@ fun Modifier.albumZoomSourceTopChrome(
             val heightPx = size.height.roundToInt()
             val currentSize = IntSize(widthPx, heightPx)
             onDrawWithContent {
+                if (anchorRegistry?.activeTopChromeKey == key) {
+                    return@onDrawWithContent
+                }
                 if (!zoomController.shouldProxySourceTopChrome(key)) {
                     if (widthPx > 0 && heightPx > 0) {
                         chromeLayer.record(size = currentSize) {

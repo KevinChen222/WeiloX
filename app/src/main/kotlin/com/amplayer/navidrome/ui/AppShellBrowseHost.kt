@@ -30,6 +30,7 @@ import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleStartEffect
@@ -59,6 +60,7 @@ import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
+import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
@@ -81,6 +83,8 @@ import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.effect.content.mochiBlur
 
 /**
  * Layer 0 main browse stage. Keeps onboarding vs signed-in route subscriptions strictly scoped
@@ -102,6 +106,7 @@ internal fun AppShellBrowseHost(
     isOccludedByModal: Boolean = false,
 ) {
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
+    val reduceMotion = mochiReduceMotion()
     val browseScope = rememberCoroutineScope()
     val nestedScrollKey = remember { Any() }
 
@@ -424,6 +429,7 @@ private fun SignedInBrowseHost(
     var browseStageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var browseStageSizePx by remember { mutableStateOf(IntSize.Zero) }
     val anchorCardRegistry = remember { AnchorCardRegistry() }
+    val reduceMotion = mochiReduceMotion()
 
     CompositionLocalProvider(
         LocalPluginAuthLauncher provides pluginAuthLauncher,
@@ -447,7 +453,17 @@ private fun SignedInBrowseHost(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .zIndex(if (isZoomPushHandoff) 2f else 0f),
+                    .zIndex(if (isZoomPushHandoff) 2f else 0f)
+                    .mochiBlur(continuous = false, overflow = 16.dp) {
+                        computeAlbumZoomUnderlayBlurDp(
+                            isActive = albumZoomController.isActive,
+                            phase = albumZoomController.phase,
+                            isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
+                            progress = albumZoomController.progress,
+                            dissolveAlpha = albumZoomController.dissolveAlpha,
+                            reduceMotion = reduceMotion,
+                        ).dp
+                    },
             ) {
                 key(dailyNavigationReset) {
                     IosParallaxNavHost(
