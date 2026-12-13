@@ -87,6 +87,7 @@ import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
+import com.amplayer.navidrome.ui.navigation.AnchorHeroBridgeVisual
 import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
@@ -648,13 +649,6 @@ internal fun HomeDailyRecommendationsHeroCard(
         },
     )
     val anchorRegistry = LocalAnchorCardRegistry.current
-    LaunchedEffect(anchorRegistry, loadedCoverPainter, isCoverLoaded) {
-        if (isCoverLoaded) {
-            loadedCoverPainter?.let { painter ->
-                anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, painter)
-            }
-        }
-    }
     val editorialOverlay = remember(eyebrow, title, subtitle) {
         AlbumZoomEditorialOverlay(
             genreLabel = eyebrow,
@@ -673,6 +667,31 @@ internal fun HomeDailyRecommendationsHeroCard(
     }
     val cardInteractionSource = remember { MutableInteractionSource() }
     val effectivePlayClick = onPlayClick.takeIf { enabled && leadSong != null }
+    val resolvedBridgePainter = if (leadSong != null) {
+        loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
+    } else {
+        null
+    }
+    LaunchedEffect(
+        anchorRegistry,
+        resolvedBridgePainter,
+        editorialOverlay,
+        bottomBlurEffect,
+        effectivePlayClick,
+    ) {
+        if (resolvedBridgePainter != null) {
+            anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, resolvedBridgePainter)
+        }
+        anchorRegistry?.updateHeroBridge(
+            AnchorCardKey.DailyRecommendations,
+            AnchorHeroBridgeVisual(
+                painter = resolvedBridgePainter,
+                editorialOverlay = editorialOverlay,
+                bottomBlurEffect = bottomBlurEffect,
+                showPlayButton = effectivePlayClick != null,
+            ),
+        )
+    }
 
     Box(
         modifier = modifier

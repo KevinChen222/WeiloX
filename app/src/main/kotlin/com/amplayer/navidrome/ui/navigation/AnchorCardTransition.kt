@@ -13,9 +13,10 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
-import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
@@ -98,6 +99,17 @@ data class AnchorCardHostRect(
 }
 
 /**
+ * Latched visual payload that lets the navigation host rebuild the hero card's 3-layer bridge
+ * (cover + bottom blur + editorial overlay + play button) while the source card is hidden.
+ */
+data class AnchorHeroBridgeVisual(
+    val painter: Painter?,
+    val editorialOverlay: AlbumZoomEditorialOverlay?,
+    val bottomBlurEffect: RenderEffect?,
+    val showPlayButton: Boolean,
+)
+
+/**
  * Shared registry of anchor card bounds.
  *
  * Deliberately backed by a plain [HashMap] instead of `mutableStateMapOf`: layout passes update
@@ -108,6 +120,7 @@ data class AnchorCardHostRect(
 class AnchorCardRegistry {
     private val bounds = HashMap<AnchorCardKey, AnchorCardBounds>()
     private val painterMap = HashMap<AnchorCardKey, Painter>()
+    private val heroBridgeMap = HashMap<AnchorCardKey, AnchorHeroBridgeVisual>()
 
     var activeHiddenKey by mutableStateOf<AnchorCardKey?>(null)
 
@@ -155,6 +168,12 @@ class AnchorCardRegistry {
     }
 
     fun resolvePainter(key: AnchorCardKey): Painter? = painterMap[key]
+
+    fun updateHeroBridge(key: AnchorCardKey, visual: AnchorHeroBridgeVisual) {
+        heroBridgeMap[key] = visual
+    }
+
+    fun resolveHeroBridge(key: AnchorCardKey): AnchorHeroBridgeVisual? = heroBridgeMap[key]
 
     fun resolveInHost(
         key: AnchorCardKey,
@@ -249,12 +268,12 @@ fun Modifier.anchorCardSource(
  * Kept stateless and allocation-free so 120Hz transitions never allocate `Path` objects.
  */
 object AnchorCardTransitionSpec {
-    const val OPEN_DAMPING_RATIO: Float = 0.86f
-    const val OPEN_STIFFNESS: Float = 310f
+    const val OPEN_DAMPING_RATIO: Float = 0.88f
+    const val OPEN_STIFFNESS: Float = 215f
     const val VISIBILITY_THRESHOLD: Float = 0.0005f
 
-    const val EXIT_DAMPING_RATIO: Float = 0.90f
-    const val EXIT_STIFFNESS: Float = 340f
+    const val EXIT_DAMPING_RATIO: Float = 0.92f
+    const val EXIT_STIFFNESS: Float = 235f
 
     const val UNDERLAY_MAX_BLUR_DP: Float = 7f
     const val UNDERLAY_MIN_SCALE: Float = 0.955f
@@ -275,9 +294,9 @@ object AnchorCardTransitionSpec {
     const val HERO_CARD_MAX_START_SCALE: Float = 0.92f
 
     /**
-     * Interpolates the reveal window from the source card rect to the full host viewport
-     * asymmetrically: the horizontal window opens through a fast custom cubic while the vertical
-     * window follows a smootherstep, avoiding the static keyhole look of uniform interpolation.
+     * Interpolates the reveal window from the source card rect to the full host viewport with a
+     * direct linear lerp on every edge. Pacing comes exclusively from the physics spring, so no
+     * extra easing is stacked on top of the animated progress.
      * `NaN` is treated as `0f` (fully collapsed) so a bad read can never produce an invisible
      * zero-size clip that flashes the screen.
      */
@@ -294,13 +313,11 @@ object AnchorCardTransitionSpec {
         val sourceTop = finiteOrZero(source.top)
         val sourceRight = finiteOrZero(source.right)
         val sourceBottom = finiteOrZero(source.bottom)
-        val widthT = cubicBezier1D(fraction, 0.38f, 0.95f)
-        val heightT = smootherstep(fraction)
         return Rect(
-            left = lerp(sourceLeft, 0f, widthT),
-            top = lerp(sourceTop, 0f, heightT),
-            right = lerp(sourceRight, targetWidth, widthT),
-            bottom = lerp(sourceBottom, targetHeight, heightT),
+            left = lerp(sourceLeft, 0f, fraction),
+            top = lerp(sourceTop, 0f, fraction),
+            right = lerp(sourceRight, targetWidth, fraction),
+            bottom = lerp(sourceBottom, targetHeight, fraction),
         )
     }
 
@@ -333,7 +350,7 @@ object AnchorCardTransitionSpec {
         } else {
             LIST_ROW_MIN_CONTENT_SCALE
         }
-        return lerp(startScale, 1f, smootherstep(fraction))
+        return lerp(startScale, 1f, fraction)
     }
 
     /**
@@ -362,20 +379,54 @@ object AnchorCardTransitionSpec {
         }
     }
 
-    /** Incoming page content fades in after the source shell has begun expanding. */
+    /**
+     * Incoming page content fades in as an overlapping cross-dissolve with the source bridge so no
+     * dark gap opens mid-flight. Opening ramps `0.12 -> 0.52`, closing ramps `0.25 -> 0.85`.
+     */
     fun anchorCardContentAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
         val fraction = safeExpandFraction(expandFraction)
         return if (isClosing) {
-            smoothStep(((fraction - 0.38f) / 0.52f).coerceIn(0f, 1f))
+            smoothStep(((fraction - 0.25f) / 0.60f).coerceIn(0f, 1f))
         } else {
-            smoothStep(((fraction - 0.10f) / 0.36f).coerceIn(0f, 1f))
+            smoothStep(((fraction - 0.12f) / 0.40f).coerceIn(0f, 1f))
         }
     }
 
-    /** Source-cover bridge fades out early so destination content can take over cleanly. */
-    fun anchorSourceBridgeAlpha(expandFraction: Float): Float {
+    /**
+     * Source-cover bridge fades out as the destination fades in. Opening ramps `0.00 -> 0.55`,
+     * closing ramps `0.05 -> 0.68`, keeping the combined `max(content, bridge)` bright throughout.
+     */
+    fun anchorSourceBridgeAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
         val fraction = safeExpandFraction(expandFraction)
-        return 1f - smoothStep((fraction / SOURCE_BRIDGE_FADE_END).coerceIn(0f, 1f))
+        return if (isClosing) {
+            1f - smoothStep(((fraction - 0.05f) / 0.63f).coerceIn(0f, 1f))
+        } else {
+            1f - smoothStep((fraction / 0.55f).coerceIn(0f, 1f))
+        }
+    }
+
+    /**
+     * Editorial overlay alpha of the bridged hero card: fully opaque on the source card and gone by
+     * 36% of the flight, keeping the 3-layer bridge visually identical at both ends.
+     */
+    fun anchorHeroEditorialAlpha(expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return 1f - smoothStep((fraction / 0.36f).coerceIn(0f, 1f))
+    }
+
+    /**
+     * Vertical landing translation for the destination content. Compensates the status-bar inset
+     * proportionally to the remaining collapse so the page starts inset-correct and lands at `0f`.
+     */
+    fun anchorContentTranslationY(
+        revealTop: Float,
+        statusBarTopPx: Float,
+        expandFraction: Float,
+    ): Float {
+        val safeTop = if (revealTop.isFinite()) revealTop else 0f
+        val safeInset = if (statusBarTopPx.isFinite()) statusBarTopPx.coerceAtLeast(0f) else 0f
+        val f = safeExpandFraction(expandFraction)
+        return (safeTop - safeInset * (1f - f)).coerceAtLeast(-safeInset)
     }
 
     /** The clipped shell fades in almost instantly unless a source bridge already covers it. */
@@ -438,19 +489,6 @@ object AnchorCardTransitionSpec {
 
     private fun lerp(start: Float, stop: Float, fraction: Float): Float =
         start + (stop - start) * fraction
-
-    /** Cubic bezier with implicit endpoints `(0,0)` and `(1,1)`. */
-    private fun cubicBezier1D(u: Float, c1: Float, c2: Float): Float {
-        val inverse = 1f - u
-        return 3f * inverse * inverse * u * c1 +
-            3f * inverse * u * u * c2 +
-            u * u * u
-    }
-
-    private fun smootherstep(fraction: Float): Float {
-        val t = fraction.coerceIn(0f, 1f)
-        return t * t * t * (t * (t * 6f - 15f) + 10f)
-    }
 
     private fun smoothStep(fraction: Float): Float {
         val t = fraction.coerceIn(0f, 1f)

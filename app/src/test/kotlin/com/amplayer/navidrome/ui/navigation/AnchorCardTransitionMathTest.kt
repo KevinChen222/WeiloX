@@ -21,7 +21,7 @@ class AnchorCardTransitionMathTest {
     )
 
     @Test
-    fun anchorRevealRectInterpolatesFromSourceCardToFullViewport() {
+    fun anchorRevealRectLinearLerpReachesExactMidpoint() {
         val start = AnchorCardTransitionSpec.anchorRevealRect(
             source = source,
             fullWidth = 1080f,
@@ -36,16 +36,9 @@ class AnchorCardTransitionMathTest {
             fullHeight = 2400f,
             expandFraction = 0.5f,
         )
-        val widthT = (source.left - midpoint.left) / source.left
-        val heightT = (source.top - midpoint.top) / source.top
-        assertTrue(
-            "Horizontal reveal must lead the vertical smootherstep",
-            widthT > heightT,
-        )
-        assertEquals(37.625f, midpoint.left, 1e-3f)
-        assertEquals(100f, midpoint.top, 1e-4f)
-        assertEquals(786.525f, midpoint.right, 1e-3f)
-        assertEquals(1400f, midpoint.bottom, 1e-4f)
+        // Physics spring drives pacing only: every edge is a direct linear lerp, so 0.5f is the
+        // exact geometric midpoint between the source card and the full viewport on all edges.
+        assertEquals(Rect(50f, 100f, 690f, 1400f), midpoint)
 
         val end = AnchorCardTransitionSpec.anchorRevealRect(
             source = source,
@@ -91,27 +84,27 @@ class AnchorCardTransitionMathTest {
     }
 
     @Test
-    fun anchorCardContentAlphaIsAsymmetricForOpeningAndClosing() {
+    fun anchorCardContentAlphaUsesOverlappingRampsForOpeningAndClosing() {
         assertEquals(0f, AnchorCardTransitionSpec.anchorCardContentAlpha(0f), 1e-4f)
-        assertEquals(0f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.10f), 1e-4f)
-        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.28f), 1e-4f)
-        assertEquals(1f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.46f), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.12f), 1e-4f)
+        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.32f), 1e-4f)
+        assertEquals(1f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.52f), 1e-4f)
         assertEquals(1f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.8f), 1e-4f)
         assertEquals(0f, AnchorCardTransitionSpec.anchorCardContentAlpha(Float.NaN), 1e-4f)
 
         assertEquals(
             0f,
-            AnchorCardTransitionSpec.anchorCardContentAlpha(0.38f, isClosing = true),
+            AnchorCardTransitionSpec.anchorCardContentAlpha(0.25f, isClosing = true),
             1e-4f,
         )
         assertEquals(
             0.5f,
-            AnchorCardTransitionSpec.anchorCardContentAlpha(0.64f, isClosing = true),
+            AnchorCardTransitionSpec.anchorCardContentAlpha(0.55f, isClosing = true),
             1e-4f,
         )
         assertEquals(
             1f,
-            AnchorCardTransitionSpec.anchorCardContentAlpha(0.90f, isClosing = true),
+            AnchorCardTransitionSpec.anchorCardContentAlpha(0.85f, isClosing = true),
             1e-4f,
         )
         assertEquals(
@@ -143,18 +136,153 @@ class AnchorCardTransitionMathTest {
         )
 
         assertEquals(1f, AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0f), 1e-4f)
-        assertEquals(0.5f, AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.22f), 1e-4f)
-        assertEquals(0f, AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.44f), 1e-4f)
+        assertEquals(0.5f, AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.275f), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.55f), 1e-4f)
         assertEquals(0f, AnchorCardTransitionSpec.anchorSourceBridgeAlpha(1f), 1e-4f)
         assertEquals(
             1f,
             AnchorCardTransitionSpec.anchorSourceBridgeAlpha(Float.NaN),
             1e-4f,
         )
+
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.05f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            0.5f,
+            AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.365f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.68f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorSourceBridgeAlpha(Float.NaN, isClosing = true),
+            1e-4f,
+        )
     }
 
     @Test
-    fun anchorContentScaleStartsFromHeroWidthOrListRowFloor() {
+    fun crossDissolveNeverOpensADarkVoidOnOpenOrClose() {
+        var fraction = 0f
+        while (fraction <= 1.0001f) {
+            val openBrightness = maxOf(
+                AnchorCardTransitionSpec.anchorCardContentAlpha(fraction),
+                AnchorCardTransitionSpec.anchorSourceBridgeAlpha(fraction),
+            )
+            val closeBrightness = maxOf(
+                AnchorCardTransitionSpec.anchorCardContentAlpha(fraction, isClosing = true),
+                AnchorCardTransitionSpec.anchorSourceBridgeAlpha(fraction, isClosing = true),
+            )
+            assertTrue(
+                "Opening cross-dissolve dropped to $openBrightness at $fraction",
+                openBrightness >= 0.25f,
+            )
+            assertTrue(
+                "Closing cross-dissolve dropped to $closeBrightness at $fraction",
+                closeBrightness >= 0.25f,
+            )
+            fraction += 0.05f
+        }
+        assertTrue(
+            "The mid-flight 0.50f frame must stay lit",
+            maxOf(
+                AnchorCardTransitionSpec.anchorCardContentAlpha(0.50f),
+                AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.50f),
+            ) > 0.35f,
+        )
+        assertTrue(
+            "The closing 0.50f frame must stay lit",
+            maxOf(
+                AnchorCardTransitionSpec.anchorCardContentAlpha(0.50f, isClosing = true),
+                AnchorCardTransitionSpec.anchorSourceBridgeAlpha(0.50f, isClosing = true),
+            ) > 0.35f,
+        )
+    }
+
+    @Test
+    fun anchorHeroEditorialAlphaFadesOutSymmetricallyByThirtySixPercent() {
+        assertEquals(1f, AnchorCardTransitionSpec.anchorHeroEditorialAlpha(0f), 1e-4f)
+        assertEquals(0.5f, AnchorCardTransitionSpec.anchorHeroEditorialAlpha(0.18f), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.anchorHeroEditorialAlpha(0.36f), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.anchorHeroEditorialAlpha(1f), 1e-4f)
+        assertEquals(1f, AnchorCardTransitionSpec.anchorHeroEditorialAlpha(Float.NaN), 1e-4f)
+
+        var fraction = 0f
+        while (fraction < 0.36f) {
+            val next = fraction + 0.02f
+            assertTrue(
+                "Editorial fade must be monotonic",
+                AnchorCardTransitionSpec.anchorHeroEditorialAlpha(next) <=
+                    AnchorCardTransitionSpec.anchorHeroEditorialAlpha(fraction) + 1e-4f,
+            )
+            assertEquals(
+                "Editorial fade must be symmetric around the ramp",
+                1f,
+                AnchorCardTransitionSpec.anchorHeroEditorialAlpha(fraction) +
+                    AnchorCardTransitionSpec.anchorHeroEditorialAlpha(0.36f - fraction),
+                1e-4f,
+            )
+            fraction = next
+        }
+    }
+
+    @Test
+    fun anchorContentTranslationLandsAtRestAndCompensatesStatusBarMidFlight() {
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorContentTranslationY(
+                revealTop = 0f,
+                statusBarTopPx = 72f,
+                expandFraction = 1f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            12f,
+            AnchorCardTransitionSpec.anchorContentTranslationY(
+                revealTop = 24f,
+                statusBarTopPx = 24f,
+                expandFraction = 0.5f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            -12f,
+            AnchorCardTransitionSpec.anchorContentTranslationY(
+                revealTop = 0f,
+                statusBarTopPx = 24f,
+                expandFraction = 0.5f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            -24f,
+            AnchorCardTransitionSpec.anchorContentTranslationY(
+                revealTop = 0f,
+                statusBarTopPx = 24f,
+                expandFraction = 0f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorContentTranslationY(
+                revealTop = Float.NaN,
+                statusBarTopPx = Float.NaN,
+                expandFraction = 1f,
+            ),
+            1e-4f,
+        )
+    }
+
+    @Test
+    fun anchorContentScaleLinearLerpsFromHeroWidthOrListRowFloor() {
         assertEquals(
             AnchorCardTransitionSpec.LIST_ROW_MIN_CONTENT_SCALE,
             AnchorCardTransitionSpec.anchorContentScale(source, fullWidth = 1080f, expandFraction = 0f),
@@ -286,10 +414,10 @@ class AnchorCardTransitionMathTest {
 
     @Test
     fun anchorSpringSpecsUsePolishedDampingAndVisibilityThresholds() {
-        assertEquals(0.86f, AnchorCardTransitionSpec.OPEN_DAMPING_RATIO, 1e-4f)
-        assertEquals(310f, AnchorCardTransitionSpec.OPEN_STIFFNESS, 1e-4f)
-        assertEquals(0.90f, AnchorCardTransitionSpec.EXIT_DAMPING_RATIO, 1e-4f)
-        assertEquals(340f, AnchorCardTransitionSpec.EXIT_STIFFNESS, 1e-4f)
+        assertEquals(0.88f, AnchorCardTransitionSpec.OPEN_DAMPING_RATIO, 1e-4f)
+        assertEquals(215f, AnchorCardTransitionSpec.OPEN_STIFFNESS, 1e-4f)
+        assertEquals(0.92f, AnchorCardTransitionSpec.EXIT_DAMPING_RATIO, 1e-4f)
+        assertEquals(235f, AnchorCardTransitionSpec.EXIT_STIFFNESS, 1e-4f)
         assertEquals(0.0005f, AnchorCardTransitionSpec.VISIBILITY_THRESHOLD, 1e-6f)
     }
 
@@ -362,6 +490,27 @@ class AnchorCardTransitionMathTest {
 
         registry.update(key, Rect(Float.NaN, 0f, 300f, 400f), 12f)
         assertEquals(100f, registry.resolveInHost(key, Offset.Zero, 1080f, 2400f)!!.left, 1e-4f)
+    }
+
+    @Test
+    fun anchorRegistryLatchesAndResolvesHeroBridgeVisuals() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.DailyRecommendations
+        assertNull(registry.resolveHeroBridge(key))
+
+        val visual = AnchorHeroBridgeVisual(
+            painter = null,
+            editorialOverlay = null,
+            bottomBlurEffect = null,
+            showPlayButton = true,
+        )
+        registry.updateHeroBridge(key, visual)
+        assertEquals(visual, registry.resolveHeroBridge(key))
+        assertNull(
+            "Unknown anchor keys must not leak another card's bridge",
+            registry.resolveHeroBridge(AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)),
+        )
+        assertNull(registry.resolvePainter(key))
     }
 
     @Test
