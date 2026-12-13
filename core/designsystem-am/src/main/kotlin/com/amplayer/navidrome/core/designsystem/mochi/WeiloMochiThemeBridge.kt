@@ -266,8 +266,9 @@ fun buildWeiloMochiMotionScheme(timeScale: Float): MochiMotionScheme {
 /**
  * Bridges WeiloX's [LiquidGlassTuning] onto Mochi's clean-room Apache-2.0 [MochiGlassTuning].
  *
- * Calibrates Glasmio Regular/Thick blur (`5.dp` / `6.dp`), de-fogged API 33+ translucent veil
- * alphas (`0.04/0.02` Regular, `0.16/0.14` Thick), Glasmio face-matrix transfer (`Light`, `Dark`,
+ * Calibrates Glasmio Regular/Thick blur (`5.dp` / `6.dp`), thick-panel refraction floors
+ * (`15.dp` height / `30.dp` amount), de-fogged API 33+ translucent veil alphas
+ * (`0.04/0.02` Regular, `0.16/0.10` Thick), Glasmio face-matrix transfer (`Light`, `Dark`,
  * and deeper `OLED_BLACK` black point/roll-off), and `Y +8.dp` elevation shadow while explicitly
  * keeping `allowAdaptiveLumaSampling = false` so WeiloX's event-driven zero-scroll-polling
  * `BackdropLuminanceSampler` remains the single polarity pipeline.
@@ -286,6 +287,8 @@ fun buildWeiloMochiGlassTuning(
         frostedBlurRadius = (surfaceOptics.blurRadius * 2.4f).coerceAtLeast(12.dp),
         refractionHeight = surfaceOptics.refractionHeight,
         refractionAmount = surfaceOptics.refractionAmount,
+        thickRefractionHeight = maxOf(menuOptics.refractionHeight, surfaceOptics.refractionHeight, 15.dp),
+        thickRefractionAmount = maxOf(menuOptics.refractionAmount, surfaceOptics.refractionAmount, 30.dp),
         depthEffect = surfaceOptics.depthEffect,
         chromaticAberration = surfaceOptics.chromaticAberration,
         vibrancy = surfaceOptics.vibrancy,
@@ -301,7 +304,7 @@ fun buildWeiloMochiGlassTuning(
         regularTintAlphaLight = 0.04f,
         regularTintAlphaDark = 0.02f,
         thickTintAlphaLight = 0.16f,
-        thickTintAlphaDark = 0.14f,
+        thickTintAlphaDark = 0.10f,
         frostedTintAlphaLight = 0.64f,
         frostedTintAlphaDark = 0.54f,
         faceSaturationLight = 1.20f,
@@ -312,7 +315,7 @@ fun buildWeiloMochiGlassTuning(
         faceWhiteDark = if (isOled) 1.10f else 1.125f,
         faceWhiteFillLight = 0.20f,
         faceLumaRollOffDarkRegular = if (isOled) 0.48f else 0.40f,
-        faceLumaRollOffDarkThick = if (isOled) 0.70f else 0.65f,
+        faceLumaRollOffDarkThick = if (isOled) 0.64f else 0.58f,
         allowAdaptiveLumaSampling = false,
     )
 }

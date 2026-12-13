@@ -42,6 +42,7 @@ import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
@@ -188,6 +189,9 @@ internal fun GlassBody(
     freezeBackdrop: (() -> Boolean)? = null,
     fillMerge: ((GlassMergeBuffer) -> Boolean)? = null,
     liveRect: (() -> Rect)? = null,
+    liveDroplet: (() -> Rect?)? = null,
+    liveDropletRadiusPx: (() -> Float)? = null,
+    liveSmoothPx: (() -> Float)? = null,
     backdropEpoch: (() -> Long)? = null,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -267,6 +271,9 @@ internal fun GlassBody(
             cornerRadius = cornerRadius,
             cornerRadiusPx = cornerRadiusPx,
             liveRect = liveRect,
+            liveDroplet = liveDroplet,
+            liveDropletRadiusPx = liveDropletRadiusPx,
+            liveSmoothPx = liveSmoothPx,
             hold = hold,
             scaleX = scaleX,
             scaleY = scaleY,
@@ -598,6 +605,9 @@ private fun LiveScreenSpaceGlassBody(
     cornerRadius: Dp?,
     cornerRadiusPx: (() -> Float)?,
     liveRect: (() -> Rect)?,
+    liveDroplet: (() -> Rect?)? = null,
+    liveDropletRadiusPx: (() -> Float)? = null,
+    liveSmoothPx: (() -> Float)? = null,
     hold: (() -> Rect?)?,
     scaleX: () -> Float,
     scaleY: () -> Float,
@@ -624,6 +634,9 @@ private fun LiveScreenSpaceGlassBody(
             cornerRadius = cornerRadius,
             cornerRadiusPx = cornerRadiusPx,
             liveRect = liveRect,
+            liveDroplet = liveDroplet,
+            liveDropletRadiusPx = liveDropletRadiusPx,
+            liveSmoothPx = liveSmoothPx,
             hold = hold,
             scaleX = scaleX,
             scaleY = scaleY,
@@ -673,6 +686,9 @@ private class LiveScreenSpaceGlassElement(
     val cornerRadius: Dp?,
     val cornerRadiusPx: (() -> Float)?,
     val liveRect: (() -> Rect)?,
+    val liveDroplet: (() -> Rect?)? = null,
+    val liveDropletRadiusPx: (() -> Float)? = null,
+    val liveSmoothPx: (() -> Float)? = null,
     val hold: (() -> Rect?)?,
     val scaleX: () -> Float,
     val scaleY: () -> Float,
@@ -694,6 +710,9 @@ private class LiveScreenSpaceGlassElement(
         cornerRadius = cornerRadius,
         cornerRadiusPx = cornerRadiusPx,
         liveRect = liveRect,
+        liveDroplet = liveDroplet,
+        liveDropletRadiusPx = liveDropletRadiusPx,
+        liveSmoothPx = liveSmoothPx,
         hold = hold,
         scaleX = scaleX,
         scaleY = scaleY,
@@ -712,6 +731,9 @@ private class LiveScreenSpaceGlassElement(
             node.isDark != isDark ||
             node.isApi33Plus != isApi33Plus ||
             node.tuning != tuning
+        val dropletInputsChanged = node.liveDroplet !== liveDroplet ||
+            node.liveDropletRadiusPx !== liveDropletRadiusPx ||
+            node.liveSmoothPx !== liveSmoothPx
         node.backdrop = backdrop
         node.backdropEpoch = backdropEpoch
         node.glass = glass
@@ -721,6 +743,9 @@ private class LiveScreenSpaceGlassElement(
         node.cornerRadius = cornerRadius
         node.cornerRadiusPx = cornerRadiusPx
         node.liveRect = liveRect
+        node.liveDroplet = liveDroplet
+        node.liveDropletRadiusPx = liveDropletRadiusPx
+        node.liveSmoothPx = liveSmoothPx
         node.hold = hold
         node.scaleX = scaleX
         node.scaleY = scaleY
@@ -733,6 +758,8 @@ private class LiveScreenSpaceGlassElement(
         node.rimCache = rimCache
         if (bakeInputsChanged) {
             node.invalidateBake()
+            node.invalidateDraw()
+        } else if (dropletInputsChanged) {
             node.invalidateDraw()
         }
     }
@@ -755,6 +782,9 @@ private class LiveScreenSpaceGlassElement(
             cornerRadius == other.cornerRadius &&
             cornerRadiusPx === other.cornerRadiusPx &&
             liveRect === other.liveRect &&
+            liveDroplet === other.liveDroplet &&
+            liveDropletRadiusPx === other.liveDropletRadiusPx &&
+            liveSmoothPx === other.liveSmoothPx &&
             hold === other.hold &&
             scaleX === other.scaleX &&
             scaleY === other.scaleY &&
@@ -774,10 +804,33 @@ private class LiveScreenSpaceGlassElement(
         result = 31 * result + isApi33Plus.hashCode()
         result = 31 * result + tintVeilColor.hashCode()
         result = 31 * result + (cornerRadius?.hashCode() ?: 0)
+        result = 31 * result + System.identityHashCode(liveDroplet)
+        result = 31 * result + System.identityHashCode(liveDropletRadiusPx)
+        result = 31 * result + System.identityHashCode(liveSmoothPx)
         result = 31 * result + tuning.hashCode()
         return result
     }
 }
+
+private data class LiveLensMetaballKey(
+    val panelCx: Int,
+    val panelCy: Int,
+    val panelHalfX: Int,
+    val panelHalfY: Int,
+    val panelRadius: Int,
+    val dropCx: Int,
+    val dropCy: Int,
+    val dropHalfX: Int,
+    val dropHalfY: Int,
+    val dropRadius: Int,
+    val smoothK: Int,
+    val veilR: Int,
+    val veilG: Int,
+    val veilB: Int,
+    val veilA: Int,
+    val rimWidth: Int,
+    val rimAlpha: Int,
+)
 
 private class LiveScreenSpaceGlassNode(
     var backdrop: Backdrop,
@@ -789,6 +842,9 @@ private class LiveScreenSpaceGlassNode(
     var cornerRadius: Dp?,
     var cornerRadiusPx: (() -> Float)?,
     var liveRect: (() -> Rect)?,
+    var liveDroplet: (() -> Rect?)? = null,
+    var liveDropletRadiusPx: (() -> Float)? = null,
+    var liveSmoothPx: (() -> Float)? = null,
     var hold: (() -> Rect?)?,
     var scaleX: () -> Float,
     var scaleY: () -> Float,
@@ -842,6 +898,8 @@ private class LiveScreenSpaceGlassNode(
     private var cachedLensRefrHKey: Int = -1
     private var cachedLensRefrAmtKey: Int = -1
     private var cachedLensDepth: Boolean = false
+    private var cachedLensMetaball: Boolean = false
+    private var cachedLensMetaballParams: LiveLensMetaballKey? = null
 
     private var shadowShader: RuntimeShader? = null
     private val shadowPaint: AndroidPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -882,6 +940,8 @@ private class LiveScreenSpaceGlassNode(
         lensShader = null
         cachedLensEffect = null
         cachedLensValid = false
+        cachedLensMetaball = false
+        cachedLensMetaballParams = null
         shadowShader = null
         cachedBlurMaskFilter = null
         cachedBlurMaskKey = -1
@@ -995,6 +1055,17 @@ private class LiveScreenSpaceGlassNode(
             ?: cornerRadius?.toPx()
             ?: maxRadius
         val liveRadius = if (rawRadius.isFinite()) rawRadius.coerceIn(0f, maxRadius) else maxRadius
+        val isFrosted = glass.style == MochiGlassStyle.Frosted
+        val droplet = liveDroplet?.invoke()
+        val rawSmooth = liveSmoothPx?.invoke() ?: 0f
+        val rawDropR = liveDropletRadiusPx?.invoke() ?: 0f
+        val isMetaballActive = isApi33Plus &&
+            !isFrosted &&
+            droplet != null &&
+            droplet.width >= 1f &&
+            droplet.height >= 1f &&
+            rawSmooth > 0.5f
+        val metaballDroplet = droplet.takeIf { isMetaballActive }
 
         val isActivelyMorphing = hasDrawnFrame && (
             abs(rect.left - lastDrawnLiveRect.left) > 0.5f ||
@@ -1023,11 +1094,30 @@ private class LiveScreenSpaceGlassNode(
         val coords = hostCoords
         val blurDp = resolveGlassBlurDp(glass.style, 1f, tuning)
         val blurPx = if (MochiGraphics.blur) (blurDp.toPx() * MochiGraphics.blurScale).coerceAtLeast(0f) else 0f
-        val isFrosted = glass.style == MochiGlassStyle.Frosted
-        val refrPadPx = if (isApi33Plus && !isFrosted) tuning.refractionAmount.toPx().coerceAtLeast(0f) else 0f
+        val refrHeightPx = if (glass.style == MochiGlassStyle.Thick) {
+            tuning.thickRefractionHeight.toPx()
+        } else {
+            tuning.refractionHeight.toPx()
+        }
+        val refrAmountPx = if (glass.style == MochiGlassStyle.Thick) {
+            tuning.thickRefractionAmount.toPx()
+        } else {
+            tuning.refractionAmount.toPx()
+        }
+        val refrPadPx = if (isApi33Plus && !isFrosted) refrAmountPx.coerceAtLeast(0f) else 0f
         val effectPadPx = ceil(blurPx + refrPadPx + 4f)
+        val roiSource = if (metaballDroplet != null) {
+            Rect(
+                min(rect.left, metaballDroplet.left),
+                min(rect.top, metaballDroplet.top),
+                max(rect.right, metaballDroplet.right),
+                max(rect.bottom, metaballDroplet.bottom),
+            )
+        } else {
+            rect
+        }
         val roi = computeScreenSpaceGlassRoi(
-            liveRect = rect,
+            liveRect = roiSource,
             hintRect = hold?.invoke(),
             prevRoi = heldRoi,
             containerW = size.width,
@@ -1126,39 +1216,81 @@ private class LiveScreenSpaceGlassNode(
             }
         }
 
-        // Clip strictly to the live 1.0x rounded rect so neither lens nor veil ever shades outside.
-        clipPathBuf.rewind()
-        clipPathBuf.addRoundRect(RoundRect(rect, CornerRadius(liveRadius, liveRadius)))
-        clipPath(clipPathBuf) {
+        val lensParams = if (isApi33Plus && !isFrosted) {
+            computeClampedLensParams(
+                widthPx = rect.width,
+                heightPx = rect.height,
+                desiredRefractionHeightPx = refrHeightPx,
+                desiredRefractionAmountPx = refrAmountPx,
+            )
+        } else {
+            null
+        }
+        val bakedScale = lastBakedSamplingScale
+        val lensEffect = if (lensParams != null) {
+            obtainLiveLensEffect(
+                sizeX = rect.width * bakedScale,
+                sizeY = rect.height * bakedScale,
+                offsetX = -(rect.left - lastBakedRoi.left) * bakedScale,
+                offsetY = -(rect.top - lastBakedRoi.top) * bakedScale,
+                texMaxX = max(lastBakedSize.width - 0.5f, 0.5f),
+                texMaxY = max(lastBakedSize.height - 0.5f, 0.5f),
+                cornerRadiusScaled = liveRadius * bakedScale,
+                refrHeightScaled = lensParams.refractionHeightPx * bakedScale,
+                refrAmountSignedScaled = -lensParams.refractionAmountPx * bakedScale,
+                depthEffect = tuning.depthEffect,
+                isMetaballActive = isMetaballActive,
+                panelCenterX = if (metaballDroplet != null) {
+                    (rect.center.x - lastBakedRoi.left) * bakedScale
+                } else {
+                    0f
+                },
+                panelCenterY = if (metaballDroplet != null) {
+                    (rect.center.y - lastBakedRoi.top) * bakedScale
+                } else {
+                    0f
+                },
+                panelHalfX = if (metaballDroplet != null) rect.width * 0.5f * bakedScale else 0f,
+                panelHalfY = if (metaballDroplet != null) rect.height * 0.5f * bakedScale else 0f,
+                panelRadius = if (metaballDroplet != null) liveRadius * bakedScale else 0f,
+                dropCenterX = if (metaballDroplet != null) {
+                    (metaballDroplet.center.x - lastBakedRoi.left) * bakedScale
+                } else {
+                    0f
+                },
+                dropCenterY = if (metaballDroplet != null) {
+                    (metaballDroplet.center.y - lastBakedRoi.top) * bakedScale
+                } else {
+                    0f
+                },
+                dropHalfX = if (metaballDroplet != null) metaballDroplet.width * 0.5f * bakedScale else 0f,
+                dropHalfY = if (metaballDroplet != null) metaballDroplet.height * 0.5f * bakedScale else 0f,
+                dropRadius = if (metaballDroplet != null) {
+                    min(rawDropR, min(metaballDroplet.width, metaballDroplet.height) * 0.5f) * bakedScale
+                } else {
+                    0f
+                },
+                smoothK = if (metaballDroplet != null) rawSmooth * bakedScale else 0f,
+                veilColor = tintVeilColor,
+                rimWidth = if (metaballDroplet != null) {
+                    tuning.highlightWidth.toPx().coerceAtLeast(1f) * 2.2f * bakedScale
+                } else {
+                    0f
+                },
+                rimAlpha = if (metaballDroplet != null) {
+                    ((if (isDark) 0.28f else 0.44f) * tuning.highlightAlpha * 2.2f)
+                        .coerceIn(0f, 0.65f)
+                } else {
+                    0f
+                },
+            )
+        } else {
+            null
+        }
+
+        fun DrawScope.drawLensLayer() {
             val lens = lensLayer
             if (hasBaked && lens != null && !lens.isReleased && GlassDrawSuppression.depth == 0) {
-                val lensParams = if (isApi33Plus && !isFrosted) {
-                    computeClampedLensParams(
-                        widthPx = rect.width,
-                        heightPx = rect.height,
-                        desiredRefractionHeightPx = tuning.refractionHeight.toPx(),
-                        desiredRefractionAmountPx = tuning.refractionAmount.toPx(),
-                    )
-                } else {
-                    null
-                }
-                val bakedScale = lastBakedSamplingScale
-                val lensEffect = if (lensParams != null) {
-                    obtainLiveLensEffect(
-                        sizeX = rect.width * bakedScale,
-                        sizeY = rect.height * bakedScale,
-                        offsetX = -(rect.left - lastBakedRoi.left) * bakedScale,
-                        offsetY = -(rect.top - lastBakedRoi.top) * bakedScale,
-                        texMaxX = max(lastBakedSize.width - 0.5f, 0.5f),
-                        texMaxY = max(lastBakedSize.height - 0.5f, 0.5f),
-                        cornerRadiusScaled = liveRadius * bakedScale,
-                        refrHeightScaled = lensParams.refractionHeightPx * bakedScale,
-                        refrAmountSignedScaled = -lensParams.refractionAmountPx * bakedScale,
-                        depthEffect = tuning.depthEffect,
-                    )
-                } else {
-                    null
-                }
                 if (lens.renderEffect !== lensEffect) {
                     lens.renderEffect = lensEffect
                 }
@@ -1179,22 +1311,43 @@ private class LiveScreenSpaceGlassNode(
                     size = rect.size,
                 )
             }
-
-            if (tintVeilColor.alpha > 0.001f) {
-                drawRect(
-                    color = tintVeilColor.copy(alpha = tintVeilColor.alpha * currentAlpha),
-                    topLeft = rect.topLeft,
-                    size = rect.size,
-                )
-            }
         }
 
-        // 3. 1:1 native-stroke specular rim & contact hairline on the live silhouette.
-        drawLiveRectSpecularRim(
-            rect = rect,
-            cornerRadiusPx = liveRadius,
-            alphaMultiplier = currentAlpha,
-        )
+        if (metaballDroplet != null) {
+            // The AGSL shader shades the exact AA metaball silhouette, veil, edge lens
+            // refraction, and directional specular rim across both shapes and the neck.
+            val unionRect = Rect(
+                min(rect.left, metaballDroplet.left),
+                min(rect.top, metaballDroplet.top),
+                max(rect.right, metaballDroplet.right),
+                max(rect.bottom, metaballDroplet.bottom),
+            ).inflate(rawSmooth * 0.35f + 4f)
+            clipRect(unionRect.left, unionRect.top, unionRect.right, unionRect.bottom) {
+                drawLensLayer()
+            }
+        } else {
+            // Clip strictly to the live 1.0x rounded rect so neither lens nor veil ever shades outside.
+            clipPathBuf.rewind()
+            clipPathBuf.addRoundRect(RoundRect(rect, CornerRadius(liveRadius, liveRadius)))
+            clipPath(clipPathBuf) {
+                drawLensLayer()
+
+                if (tintVeilColor.alpha > 0.001f) {
+                    drawRect(
+                        color = tintVeilColor.copy(alpha = tintVeilColor.alpha * currentAlpha),
+                        topLeft = rect.topLeft,
+                        size = rect.size,
+                    )
+                }
+            }
+
+            // 3. 1:1 native-stroke specular rim & contact hairline on the live silhouette.
+            drawLiveRectSpecularRim(
+                rect = rect,
+                cornerRadiusPx = liveRadius,
+                alphaMultiplier = currentAlpha,
+            )
+        }
 
         drawContent()
     }
@@ -1385,6 +1538,21 @@ private class LiveScreenSpaceGlassNode(
         refrHeightScaled: Float,
         refrAmountSignedScaled: Float,
         depthEffect: Boolean,
+        isMetaballActive: Boolean = false,
+        panelCenterX: Float = 0f,
+        panelCenterY: Float = 0f,
+        panelHalfX: Float = 0f,
+        panelHalfY: Float = 0f,
+        panelRadius: Float = 0f,
+        dropCenterX: Float = 0f,
+        dropCenterY: Float = 0f,
+        dropHalfX: Float = 0f,
+        dropHalfY: Float = 0f,
+        dropRadius: Float = 0f,
+        smoothK: Float = 0f,
+        veilColor: Color = Color.Transparent,
+        rimWidth: Float = 0f,
+        rimAlpha: Float = 0f,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         if (refrHeightScaled <= 0.25f || abs(refrAmountSignedScaled) <= 0.05f) return null
@@ -1398,6 +1566,29 @@ private class LiveScreenSpaceGlassNode(
         val rKey = (cornerRadiusScaled * 4f).roundToInt()
         val rhKey = (refrHeightScaled * 4f).roundToInt()
         val raKey = (refrAmountSignedScaled * 4f).roundToInt()
+        val metaballKey = if (isMetaballActive) {
+            LiveLensMetaballKey(
+                panelCx = (panelCenterX * 4f).roundToInt(),
+                panelCy = (panelCenterY * 4f).roundToInt(),
+                panelHalfX = (panelHalfX * 4f).roundToInt(),
+                panelHalfY = (panelHalfY * 4f).roundToInt(),
+                panelRadius = (panelRadius * 4f).roundToInt(),
+                dropCx = (dropCenterX * 4f).roundToInt(),
+                dropCy = (dropCenterY * 4f).roundToInt(),
+                dropHalfX = (dropHalfX * 4f).roundToInt(),
+                dropHalfY = (dropHalfY * 4f).roundToInt(),
+                dropRadius = (dropRadius * 4f).roundToInt(),
+                smoothK = (smoothK * 4f).roundToInt(),
+                veilR = (veilColor.red * 255f).roundToInt(),
+                veilG = (veilColor.green * 255f).roundToInt(),
+                veilB = (veilColor.blue * 255f).roundToInt(),
+                veilA = (veilColor.alpha * 255f).roundToInt(),
+                rimWidth = (rimWidth * 4f).roundToInt(),
+                rimAlpha = (rimAlpha * 255f).roundToInt(),
+            )
+        } else {
+            null
+        }
         if (cachedLensValid &&
             cachedLensSizeXKey == sxKey &&
             cachedLensSizeYKey == syKey &&
@@ -1408,7 +1599,9 @@ private class LiveScreenSpaceGlassNode(
             cachedLensRadiusKey == rKey &&
             cachedLensRefrHKey == rhKey &&
             cachedLensRefrAmtKey == raKey &&
-            cachedLensDepth == depthEffect
+            cachedLensDepth == depthEffect &&
+            cachedLensMetaball == isMetaballActive &&
+            cachedLensMetaballParams == metaballKey
         ) {
             return cachedLensEffect
         }
@@ -1424,6 +1617,17 @@ private class LiveScreenSpaceGlassNode(
         shader.setFloatUniform("uRefractionHeight", refrHeightScaled)
         shader.setFloatUniform("uRefractionAmount", refrAmountSignedScaled)
         shader.setFloatUniform("uDepthEffect", if (depthEffect) 1f else 0f)
+        shader.setFloatUniform("uMetaballMode", if (isMetaballActive) 1f else 0f)
+        shader.setFloatUniform("uPanelCenter", panelCenterX, panelCenterY)
+        shader.setFloatUniform("uPanelHalf", panelHalfX, panelHalfY)
+        shader.setFloatUniform("uPanelRadius", panelRadius)
+        shader.setFloatUniform("uDropCenter", dropCenterX, dropCenterY)
+        shader.setFloatUniform("uDropHalf", dropHalfX, dropHalfY)
+        shader.setFloatUniform("uDropRadius", dropRadius)
+        shader.setFloatUniform("uSmoothK", smoothK)
+        shader.setFloatUniform("uVeilColor", veilColor.red, veilColor.green, veilColor.blue, veilColor.alpha)
+        shader.setFloatUniform("uRimWidth", rimWidth)
+        shader.setFloatUniform("uRimAlpha", rimAlpha)
 
         val composed = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         cachedLensEffect = composed
@@ -1438,6 +1642,8 @@ private class LiveScreenSpaceGlassNode(
         cachedLensRefrHKey = rhKey
         cachedLensRefrAmtKey = raKey
         cachedLensDepth = depthEffect
+        cachedLensMetaball = isMetaballActive
+        cachedLensMetaballParams = metaballKey
         return composed
     }
 }
@@ -1451,6 +1657,17 @@ uniform float uCornerRadius;
 uniform float uRefractionHeight;
 uniform float uRefractionAmount;
 uniform float uDepthEffect;
+uniform float uMetaballMode;
+uniform float2 uPanelCenter;
+uniform float2 uPanelHalf;
+uniform float uPanelRadius;
+uniform float2 uDropCenter;
+uniform float2 uDropHalf;
+uniform float uDropRadius;
+uniform float uSmoothK;
+uniform float4 uVeilColor;
+uniform float uRimWidth;
+uniform float uRimAlpha;
 
 float sdRoundedRect(float2 p, float2 b, float r) {
     float2 q = abs(p) - b + r;
@@ -1468,8 +1685,59 @@ float2 gradSdRoundedRect(float2 p, float2 b, float r) {
     return q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y);
 }
 
+half4 metaballLens(float2 coord) {
+    float2 panelP = coord - uPanelCenter;
+    float2 dropP = coord - uDropCenter;
+    float panelR = min(uPanelRadius, min(uPanelHalf.x, uPanelHalf.y));
+    float dropR = min(uDropRadius, min(uDropHalf.x, uDropHalf.y));
+    float sdP = sdRoundedRect(panelP, uPanelHalf, panelR);
+    float sdD = sdRoundedRect(dropP, uDropHalf, dropR);
+    float k = max(uSmoothK, 0.001);
+    float h = clamp(0.5 + 0.5 * (sdD - sdP) / k, 0.0, 1.0);
+    float sd = mix(sdD, sdP, h) - k * h * (1.0 - h);
+    if (sd > 1.0) {
+        return half4(0.0);
+    }
+
+    float2 gP = gradSdRoundedRect(panelP, uPanelHalf, panelR);
+    float2 gD = gradSdRoundedRect(dropP, uDropHalf, dropR);
+    float2 grad = mix(gD, gP, h);
+    float2 sampleCoord = coord;
+    if (sd < 0.0 && -sd < uRefractionHeight) {
+        float refrH = max(uRefractionHeight, 1.0);
+        float circleH = refrH + sd;
+        float disp = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (refrH * refrH)))) * uRefractionAmount;
+        float2 centered = coord - mix(uDropCenter, uPanelCenter, h);
+        float cLen = length(centered);
+        float2 depthDir = cLen > 0.0001 ? (centered / cLen) : float2(0.0);
+        float2 dir = grad + uDepthEffect * depthDir;
+        float dirLen = length(dir);
+        float2 unitDir = dirLen > 0.0001 ? (dir / dirLen) : float2(0.0);
+        sampleCoord = coord + disp * unitDir;
+    }
+
+    half4 bg = content.eval(clamp(sampleCoord, float2(0.5), uTexBounds));
+    float bgA = clamp(float(bg.a), 0.0, 1.0);
+    float veilA = clamp(uVeilColor.a, 0.0, 1.0);
+    float outA = veilA + bgA * (1.0 - veilA);
+    float3 rgb = uVeilColor.rgb * veilA + float3(bg.rgb) * (1.0 - veilA);
+
+    float2 unitGrad = length(grad) > 0.0001 ? normalize(grad) : float2(0.0, -1.0);
+    float rimBand = 1.0 - smoothstep(0.0, max(uRimWidth, 0.5), max(-sd, 0.0));
+    float2 lightDir = normalize(float2(-0.35, -1.0));
+    float directional = clamp(0.5 + 0.5 * dot(unitGrad, lightDir), 0.0, 1.0);
+    float rim = clamp(uRimAlpha, 0.0, 0.65) * rimBand * directional;
+    rgb += float3(rim);
+
+    float mask = 1.0 - smoothstep(-0.75, 0.75, sd);
+    return half4(half3(rgb * mask), half(outA * mask));
+}
+
 half4 main(float2 coord) {
     float2 local = coord + uOffset;
+    if (uMetaballMode > 0.5) {
+        return metaballLens(coord);
+    }
     float2 halfSize = uSize * 0.5;
     float2 centered = local - halfSize;
     float r = min(uCornerRadius, min(halfSize.x, halfSize.y));

@@ -860,7 +860,7 @@ private fun ContextMenuCompactHeader(
 }
 
 /**
- * Top 3-column horizontal quick-action strip (`~68.dp` tall icon+label tiles, or compact `46.dp`
+ * Top 3-column horizontal quick-action strip (`~58.dp` tall icon+label tiles, or compact `46.dp`
  * text-only confirm tiles) registered with [Modifier.mochiMenuTarget] so tiles share the same
  * continuous dual-spring highlight pill, fingertip glow, and drag-select handoff as rows below.
  */
@@ -884,7 +884,7 @@ private fun ContextMenuQuickActionStrip(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("am_context_menu_quick_row")
-            .padding(horizontal = innerInset, vertical = innerInset),
+            .padding(horizontal = innerInset, vertical = 6.dp),
         horizontalArrangement = Arrangement.spacedBy(if (isTextOnlyRow) 6.dp else 2.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -983,9 +983,9 @@ private fun ContextMenuQuickActionTile(
                     painter = rememberVectorPainter(resolvedIcon),
                     contentDescription = null,
                     colorFilter = ColorFilter.tint(iconTint),
-                    modifier = Modifier.size(22.dp),
+                    modifier = Modifier.size(20.dp),
                 )
-                Spacer(modifier = Modifier.height(5.dp))
+                Spacer(modifier = Modifier.height(4.dp))
             }
             BasicText(
                 text = action.label,
