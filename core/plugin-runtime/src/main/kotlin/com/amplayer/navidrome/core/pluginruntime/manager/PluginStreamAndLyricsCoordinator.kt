@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
@@ -17,6 +18,7 @@ import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import com.amplayer.navidrome.core.source.StreamUrlResolver
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +30,8 @@ private data class StreamCacheKey(
     val serverId: ServerId,
     val songId: String,
     val qualityTier: AudioQualityTier,
+    val excludeCodecs: List<String> = emptyList(),
+    val preferCompatibleAudio: Boolean = false,
 )
 
 private data class StreamFlightKey(
@@ -35,6 +39,8 @@ private data class StreamFlightKey(
     val songId: String,
     val qualityTier: AudioQualityTier,
     val forceRefresh: Boolean,
+    val excludeCodecs: List<String> = emptyList(),
+    val preferCompatibleAudio: Boolean = false,
 )
 
 private data class LyricsFlightKey(
@@ -53,6 +59,7 @@ internal class PluginStreamAndLyricsCoordinator(
     private val musicFreeAdapter: MusicFreePluginAdapter,
     private val flightScope: CoroutineScope,
     private val clockMs: () -> Long,
+    private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
 ) : StreamUrlResolver,
     ArtworkUrlResolver,
     PluginLyricsResolver,
@@ -94,10 +101,31 @@ internal class PluginStreamAndLyricsCoordinator(
         song: Song,
         qualityTier: AudioQualityTier,
         forceRefresh: Boolean,
+    ): ResolvedStreamMedia? = resolveStream(
+        song = song,
+        qualityTier = qualityTier,
+        hints = StreamResolutionHints(forceRefresh = forceRefresh),
+    )
+
+    override suspend fun resolveStream(
+        song: Song,
+        qualityTier: AudioQualityTier,
+        hints: StreamResolutionHints,
     ): ResolvedStreamMedia? {
         val source = sourceLookup(song.serverId) ?: return null
-        val cacheKey = StreamCacheKey(song.serverId, song.id, qualityTier)
-        if (!forceRefresh) {
+        val normalizedExcludeCodecs = hints.normalizedExcludeCodecs()
+        val effectiveHints = hints.copy(
+            deviceAudioCapabilities = hints.deviceAudioCapabilities ?: deviceAudioCapabilitiesProvider(),
+            excludeCodecs = normalizedExcludeCodecs,
+        )
+        val cacheKey = StreamCacheKey(
+            serverId = song.serverId,
+            songId = song.id,
+            qualityTier = qualityTier,
+            excludeCodecs = normalizedExcludeCodecs,
+            preferCompatibleAudio = effectiveHints.preferCompatibleAudio,
+        )
+        if (!effectiveHints.forceRefresh) {
             val cached = getCachedStream(cacheKey)
             if (cached != null) {
                 return cached
@@ -110,7 +138,9 @@ internal class PluginStreamAndLyricsCoordinator(
             serverId = song.serverId,
             songId = song.id,
             qualityTier = qualityTier,
-            forceRefresh = forceRefresh,
+            forceRefresh = effectiveHints.forceRefresh,
+            excludeCodecs = normalizedExcludeCodecs,
+            preferCompatibleAudio = effectiveHints.preferCompatibleAudio,
         )
         var createdFlight: Deferred<ResolvedStreamMedia?>? = null
         val flight = streamFlights.compute(flightKey) { _, existing ->
@@ -123,7 +153,7 @@ internal class PluginStreamAndLyricsCoordinator(
                         val resolved = source.resolveStream(
                             song = song,
                             qualityTier = qualityTier,
-                            forceRefresh = forceRefresh,
+                            hints = effectiveHints,
                         )
                         if (resolved != null && resolved.allowUrlCache) {
                             putCachedStream(cacheKey, resolved)

@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginCatalogPage
@@ -43,6 +44,7 @@ import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -63,6 +65,7 @@ class MusicFreePluginAdapter(
     encryptedStorage: PluginEncryptedStorage? = null,
     hostVersionProvider: () -> String = { DEFAULT_HOST_VERSION },
     languageProvider: () -> String = { currentHostLanguageTag() },
+    deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val payloadCodec = PluginPayloadCodec(json)
@@ -78,7 +81,12 @@ class MusicFreePluginAdapter(
         catalogDelegate = catalogDelegate,
         accountLibraryDelegate = accountDelegate,
     )
-    private val mediaDelegate = PluginMediaDelegate(methodInvoker, payloadCodec, clockMs)
+    private val mediaDelegate = PluginMediaDelegate(
+        invoker = methodInvoker,
+        payloadCodec = payloadCodec,
+        clockMs = clockMs,
+        deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
+    )
 
     suspend fun inspectScript(
         sourceCode: String,
@@ -326,6 +334,7 @@ class MusicFreePluginAdapter(
         networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
         forceRefresh: Boolean = false,
         hasAcquireDrmLicenseHook: Boolean? = null,
+        hints: StreamResolutionHints? = null,
     ): ResolvedStreamMedia? = mediaDelegate.getMediaSource(
         pluginId = pluginId,
         scriptCode = scriptCode,
@@ -338,6 +347,7 @@ class MusicFreePluginAdapter(
         networkPolicy = networkPolicy,
         forceRefresh = forceRefresh,
         hasAcquireDrmLicenseHook = hasAcquireDrmLicenseHook,
+        hints = hints,
     )
 
     suspend fun acquireDrmLicense(

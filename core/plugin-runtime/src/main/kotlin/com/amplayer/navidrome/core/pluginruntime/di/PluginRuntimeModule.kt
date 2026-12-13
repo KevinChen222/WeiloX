@@ -10,6 +10,8 @@ import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.http.OkHttpPluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginManager
+import com.amplayer.navidrome.core.pluginruntime.media.AndroidDeviceAudioCapabilitiesProvider
+import com.amplayer.navidrome.core.pluginruntime.media.DeviceAudioCapabilitiesProvider
 import com.amplayer.navidrome.core.pluginruntime.sandbox.IsolatedSandboxPluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
 import com.amplayer.navidrome.core.pluginruntime.security.AndroidKeystorePluginSecretCipher
@@ -100,15 +102,22 @@ internal object PluginRuntimeModule {
 
     @Provides
     @Singleton
+    fun provideDeviceAudioCapabilitiesProvider(): DeviceAudioCapabilitiesProvider =
+        AndroidDeviceAudioCapabilitiesProvider()
+
+    @Provides
+    @Singleton
     fun provideMusicFreePluginAdapter(
         @ApplicationContext context: Context,
         jsEngine: PluginJsEngine,
         encryptedStorage: PluginEncryptedStorage,
+        deviceAudioCapabilitiesProvider: DeviceAudioCapabilitiesProvider,
     ): MusicFreePluginAdapter = MusicFreePluginAdapter(
         jsEngine = jsEngine,
         encryptedStorage = encryptedStorage,
         hostVersionProvider = { resolveHostVersionName(context) },
         languageProvider = { resolveHostLanguageTag(context) },
+        deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider::invoke,
     )
 
     @Provides
@@ -157,6 +166,7 @@ internal object PluginRuntimeModule {
         snapshotCacheStore: PluginSnapshotCacheStore,
         encryptedStorage: PluginEncryptedStorage,
         uninstallCleanupListeners: Set<@JvmSuppressWildcards PluginUninstallCleanupListener>,
+        deviceAudioCapabilitiesProvider: DeviceAudioCapabilitiesProvider,
     ): DefaultPluginManager = DefaultPluginManager(
         fileStore = fileStore,
         jsEngine = jsEngine,
@@ -167,6 +177,7 @@ internal object PluginRuntimeModule {
         snapshotCacheStore = snapshotCacheStore,
         encryptedStorage = encryptedStorage,
         initialUninstallCleanupListeners = uninstallCleanupListeners,
+        deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider::invoke,
     )
 
     private fun resolveHostLanguageTag(context: Context): String {

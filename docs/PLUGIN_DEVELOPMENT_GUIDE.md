@@ -406,9 +406,16 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 - **入参**：
   1. `musicItem: MusicItem` — 含全部 `sourcePayloadJson` 私有字段的曲目对象。
   2. `quality: "low" | "standard" | "high" | "super"` — 兼容传统 MusicFree 的 4 档键。
-  3. `options: { qualityTier, maxTier, forceRefresh }` — **WeiloX 扩展第 3 参数**，精准传递 5 档标准音质上限：`"low"` / `"standard"` / `"high"` / `"lossless"` / `"hires"`；当宿主因地址过期（HTTP 403/410）或用户重试请求强制重新解析时，`options.forceRefresh` 为 `true`（插件应绕过自有短时效缓存重新拉取流地址）。
+  3. `options: { qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio }` — **WeiloX 扩展第 3 参数**，精准传递 5 档标准音质上限：`"low"` / `"standard"` / `"high"` / `"lossless"` / `"hires"`，并附带本机音频解码/DRM 能力探测结果与运行时编解码回退提示：
      - **标准推荐写法**：`const tier = (options && (options.qualityTier || options.maxTier)) || quality || "high";`
      - **上限语义（Ceiling）**：将 `tier` 视为**最高请求上限**；若该曲目无 `hires` 资源则自动顺次向下回落（`hires → lossless → high → standard → low`）。用户在播放页「信号路径」液态菜单或设置页切换音质上限时，宿主会自动清缓存并原位无缝重准备起播。
+     - **`forceRefresh?: boolean`**：当宿主因地址过期（HTTP 403/410）、运行时解码失败回退或用户重试请求强制重新解析时为 `true`，插件应绕过自有短时效缓存重新拉取流地址。
+     - **`deviceAudioCapabilities?: DeviceAudioCapabilities`**：宿主基于 Android 标准 `MediaCodecList` 与 `MediaDrm` 惰性探测并内存缓存的本机音频能力快照，包含 `{ supportedMimeTypes, supportsDolbyAtmos, supportsAc3, supportsEac3, supportsAlac, drmSchemes }`（`supportedMimeTypes` 为去重排序后的小写 `audio/*` MIME 列表；`drmSchemes` 为本机支持的 `"widevine"` / `"clearkey"` 列表）。
+     - **`excludeCodecs?: string[]`**：运行时发生音频解码器不可用或初始化失败后，宿主发起回退解析时传入的小写 MIME 排除列表（例如 `["audio/eac3-joc"]`、`["audio/ac3"]` 或 `["audio/alac"]`）；默认为空数组 `[]`。插件在选流时应避开位于 `excludeCodecs` 中的编码格式。
+     - **`preferCompatibleAudio?: boolean`**：默认为 `false`；当宿主在运行时解码失败后触发兼容性回退时设为 `true`，提示插件优先返回通用立体声编码（如 AAC / FLAC / MP3）而非空间音频或专有编码。
+     - **多编码选流最佳实践**：
+       1. 若上游支持自适应清单，**优先返回包含多音轨（例如立体声 AAC 与空间音频/无损备选轨并存）的 HLS Master Playlist**，交由 Media3 根据本机解码器自动选择可播音轨；
+       2. 若需在插件侧单轨直选编码，请先读取 `options.deviceAudioCapabilities`（例如仅在 `supportsDolbyAtmos === true` 且未在 `excludeCodecs` 中时下发 `audio/eac3-joc`，仅在 `supportsAlac === true` 且未在 `excludeCodecs` 中时下发 `audio/alac`），并在收到 `options.preferCompatibleAudio === true` 或非空 `options.excludeCodecs` 时主动降级至通用兼容流。
 
 | WeiloX 逻辑档位 | UI 展示文案 | 第 2 参 `quality` | 第 3 参 `options.qualityTier` / `maxTier` | 对应 LX `type` |
 | :--- | :--- | :--- | :--- | :--- |

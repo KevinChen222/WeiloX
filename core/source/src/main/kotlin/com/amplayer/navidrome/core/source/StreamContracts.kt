@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.source
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import java.util.Locale
+import kotlinx.serialization.Serializable
 
 /**
  * Logical audio quality tiers used across plugin stream resolution, `amplayer://stream` URIs,
@@ -312,6 +313,39 @@ data class ResolvedArtworkMedia(
 }
 
 /**
+ * Probed local device audio decoder and MediaDrm scheme capabilities forwarded to plugin
+ * stream resolution hooks so plugins can select playable codecs up front.
+ */
+@Serializable
+data class DeviceAudioCapabilities(
+    val supportedMimeTypes: List<String> = emptyList(),
+    val supportsDolbyAtmos: Boolean = false,
+    val supportsAc3: Boolean = false,
+    val supportsEac3: Boolean = false,
+    val supportsAlac: Boolean = false,
+    val drmSchemes: List<String> = emptyList(),
+)
+
+/**
+ * Per-request stream resolution hints passed into [StreamUrlResolver] and [MusicMediaResolveSource].
+ */
+data class StreamResolutionHints(
+    val forceRefresh: Boolean = false,
+    val deviceAudioCapabilities: DeviceAudioCapabilities? = null,
+    val excludeCodecs: List<String> = emptyList(),
+    val preferCompatibleAudio: Boolean = false,
+) {
+    /** Canonicalized lowercase MIME list used for deduplication keys and plugin wire payloads. */
+    fun normalizedExcludeCodecs(): List<String> = excludeCodecs
+        .asSequence()
+        .map { it.trim().lowercase(Locale.ROOT) }
+        .filter { it.isNotEmpty() }
+        .distinct()
+        .sorted()
+        .toList()
+}
+
+/**
  * Lazily resolves playable stream URLs and headers for non-Subsonic (plugin) audio sources.
  */
 interface StreamUrlResolver {
@@ -327,6 +361,21 @@ interface StreamUrlResolver {
         qualityTier: AudioQualityTier = AudioQualityTier.HIGH,
         forceRefresh: Boolean = false,
     ): ResolvedStreamMedia?
+
+    /**
+     * Resolves a playable stream for [song] at [qualityTier] with optional device capability and
+     * codec-fallback [hints]. Delegates to [resolveStream] with [StreamResolutionHints.forceRefresh]
+     * by default so existing implementations remain source- and binary-compatible.
+     */
+    suspend fun resolveStream(
+        song: Song,
+        qualityTier: AudioQualityTier = AudioQualityTier.HIGH,
+        hints: StreamResolutionHints,
+    ): ResolvedStreamMedia? = resolveStream(
+        song = song,
+        qualityTier = qualityTier,
+        forceRefresh = hints.forceRefresh,
+    )
 
     fun invalidateCachedStream(serverId: ServerId, songId: String) {}
 }

@@ -637,13 +637,42 @@ export type SearchSuggestionsResult =
 // 4. Media Stream & Lyrics Contracts
 // ============================================================================
 
+/**
+ * Probed local device audio decoder and MediaDrm capabilities passed in
+ * `getMediaSource(item, quality, options).deviceAudioCapabilities`.
+ *
+ * Plugins delivering spatial/multi-codec audio should either return a multi-track HLS master
+ * playlist (so Media3 picks a supported audio rendition automatically) or consult
+ * `deviceAudioCapabilities` to select a compatible codec up front.
+ */
+export interface DeviceAudioCapabilities {
+  /** Normalized, sorted lowercase `audio/*` decoder MIME types reported by Android `MediaCodecList` (e.g. `"audio/mp4a-latm"`, `"audio/flac"`, `"audio/alac"`, `"audio/eac3-joc"`). */
+  supportedMimeTypes: string[];
+  /** `true` when the device advertises an E-AC-3 / E-AC-3-JOC decoder (`audio/eac3-joc` or `audio/eac3`). */
+  supportsDolbyAtmos: boolean;
+  /** `true` when the device advertises an AC-3 decoder (`audio/ac3`). */
+  supportsAc3: boolean;
+  /** `true` when the device advertises an E-AC-3 decoder (`audio/eac3`). */
+  supportsEac3: boolean;
+  /** `true` when the device advertises an ALAC decoder (`audio/alac`). */
+  supportsAlac: boolean;
+  /** Sorted lowercase Android `MediaDrm` scheme keys supported on this device (e.g. `["clearkey", "widevine"]`). */
+  drmSchemes: PluginDrmScheme[];
+}
+
 export interface MediaSourceOptions {
   /** Requested ceiling tier (`"low"` | `"standard"` | `"high"` | `"lossless"` | `"hires"`). */
   qualityTier: AudioQualityTier;
   /** Alias matching `qualityTier`. */
   maxTier: AudioQualityTier;
-  /** `true` when the host requests a fresh resolution bypassing cached ephemeral URLs (e.g. single-shot automatic refresh after progressive or HLS/DASH HTTP 403/410 expiry, or user retry). */
+  /** `true` when the host requests a fresh resolution bypassing cached ephemeral URLs (e.g. single-shot automatic refresh after progressive or HLS/DASH HTTP 403/410 expiry, codec fallback retry, or user retry). */
   forceRefresh?: boolean;
+  /** Lazily probed local device audio decoder & MediaDrm capabilities so plugins can pick playable codecs up front. */
+  deviceAudioCapabilities?: DeviceAudioCapabilities;
+  /** Normalized lowercase audio MIME types that failed to decode at runtime (e.g. `["audio/eac3-joc"]`). Plugins should avoid returning streams requiring these codecs. */
+  excludeCodecs?: string[];
+  /** `true` during runtime codec-fallback retries when the host prefers broadly compatible stereo audio (e.g. AAC / FLAC / MP3) over specialized codecs. */
+  preferCompatibleAudio?: boolean;
 }
 
 export type StreamMediaFormat = "progressive" | "hls" | "dash";

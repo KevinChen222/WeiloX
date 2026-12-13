@@ -137,7 +137,7 @@ return {
 
 ### 4.1 Quality Ceiling & `getMediaSource(musicItem, quality, options)`
 
-WeiloX passes both the MusicFree 4-tier `quality` (`"low" | "standard" | "high" | "super"`) and a 3rd parameter `options = { qualityTier, maxTier, forceRefresh }` carrying the exact 5-tier ceiling and whether the host requests a forced fresh resolution (`forceRefresh: true` after HTTP 403/410 expiry or user retry):
+WeiloX passes both the MusicFree 4-tier `quality` (`"low" | "standard" | "high" | "super"`) and a 3rd parameter `options = { qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio }` carrying the exact 5-tier ceiling, forced-refresh flag (`forceRefresh: true` after HTTP 403/410 expiry, codec fallback retry, or user retry), probed device audio/DRM capabilities, and runtime codec-fallback hints:
 
 | WeiloX Tier | `quality` (arg 2) | `options.qualityTier` / `maxTier` (arg 3) | LX `type` |
 | :--- | :--- | :--- | :--- |
@@ -148,6 +148,18 @@ WeiloX passes both the MusicFree 4-tier `quality` (`"low" | "standard" | "high" 
 | `LOW` | `"low"` | `"low"` | `"128k"` |
 
 Treat `tier` as a **ceiling**: fall back downward (`hires → lossless → high → standard → low`) if the requested tier is unavailable.
+
+#### Device Audio Capabilities & Runtime Codec Fallback (`options`)
+
+- **`options.deviceAudioCapabilities`**: Lazily probed and cached once per process via standard Android `MediaCodecList` and `MediaDrm`:
+  - `supportedMimeTypes: string[]` — sorted, deduplicated lowercase `audio/*` decoder MIME types (e.g. `["audio/alac", "audio/flac", "audio/mp4a-latm"]`).
+  - `supportsDolbyAtmos`, `supportsAc3`, `supportsEac3`, `supportsAlac` — convenience booleans derived from `supportedMimeTypes` (`supportsDolbyAtmos` is `true` when `audio/eac3-joc` or `audio/eac3` is present).
+  - `drmSchemes: ("widevine" | "clearkey")[]` — sorted lowercase `MediaDrm` schemes supported on the device.
+- **`options.excludeCodecs: string[]`**: Normalized lowercase audio MIME types (e.g. `["audio/eac3-joc"]`, `["audio/ac3"]`, `["audio/alac"]`) that failed to decode at runtime; empty array `[]` on initial resolution. Avoid returning streams that require any excluded codec.
+- **`options.preferCompatibleAudio: boolean`**: `true` during runtime codec-fallback retries when the host requests a broadly compatible stereo rendition (e.g. AAC / FLAC / MP3) instead of spatial or specialized codecs.
+- **Recommended codec selection strategy**:
+  1. When serving HLS, **prefer returning a multi-track HLS master playlist** containing both specialized/spatial tracks and a broadly compatible stereo rendition so Media3 can select a playable track automatically.
+  2. When selecting a single rendition inside `getMediaSource`, consult `options.deviceAudioCapabilities` up front and honor `options.excludeCodecs` and `options.preferCompatibleAudio` during fallback retries.
 
 ### 4.2 Adaptive Streams (HLS / DASH), Android MediaDrm & Caching
 
