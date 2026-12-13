@@ -213,6 +213,28 @@ internal fun unscaleRectAroundPivot(rect: Rect, pivot: Offset, scale: Float): Re
     )
 }
 
+/**
+ * Exact inverse of a [scale] applied around [pivot] to a point, recovering resting root-space
+ * coordinates while Layer 0 is depth-scaled.
+ */
+internal fun unscalePointAroundPivot(point: Offset, pivot: Offset, scale: Float): Offset {
+    if (
+        !scale.isFinite() ||
+        scale <= 0.05f ||
+        abs(scale - 1f) < 1e-4f ||
+        !point.x.isFinite() ||
+        !point.y.isFinite() ||
+        !pivot.x.isFinite() ||
+        !pivot.y.isFinite()
+    ) {
+        return point
+    }
+    return Offset(
+        x = pivot.x + (point.x - pivot.x) / scale,
+        y = pivot.y + (point.y - pivot.y) / scale,
+    )
+}
+
 internal val HERO_EDITORIAL_BLUR_RADIUS_DP = 10.dp
 internal const val HERO_EDITORIAL_BLUR_DOWNSCALE: Float = 0.5f
 internal const val HERO_BOTTOM_BLUR_STRIP_FRACTION: Float = 0.54f

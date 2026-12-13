@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui
 
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,7 @@ import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -50,15 +52,19 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
+import com.amplayer.navidrome.ui.local.LocalFolderBrowserLogic
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTransitionHost
 import com.amplayer.navidrome.ui.navigation.AnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.AnchorCardTransitionSpec
+import com.amplayer.navidrome.ui.navigation.AnchorPredictiveBackState
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
@@ -81,6 +87,7 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -383,6 +390,51 @@ private fun SignedInBrowseHost(
         }
     }
 
+    var browseStageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
+    var browseStageSizePx by remember { mutableStateOf(IntSize.Zero) }
+    val anchorCardRegistry = remember { AnchorCardRegistry() }
+    val reduceMotion = mochiReduceMotion()
+    val density = LocalDensity.current
+    val localFolderLocation by libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle()
+    val predictiveBackState = remember {
+        AnchorPredictiveBackState<Pair<AmTabDestination, NavStackEntry>>()
+    }
+    val predictiveBackScope = rememberCoroutineScope()
+    val currentAnchorKey = anchorCardKeyForBrowseRoute(navState.currentRoute)
+    val isInLocalSubfolder =
+        navState.currentRoute == BrowseRoute.LibrarySub(LibrarySubPage.MUSIC_FOLDERS) &&
+            signedInServer.isLocalFolder &&
+            LocalFolderBrowserLogic.navigateUp(localFolderLocation) != null
+    val canPredictiveAnchorBack = !reduceMotion &&
+        currentAnchorKey != null &&
+        !isInLocalSubfolder &&
+        navState.backStack.size == 2 &&
+        navState.backStack.firstOrNull()?.route == BrowseRoute.TabRoot &&
+        anchorCardRegistry.hasAnchor(currentAnchorKey) &&
+        !navState.isModalOpen &&
+        !contextMenuState.isVisible &&
+        !playerSheetState.isExpanded &&
+        !albumZoomController.isBlockingBackNavigation
+
+    LaunchedEffect(
+        navState.isModalOpen,
+        contextMenuState.isVisible,
+        playerSheetState.isExpanded,
+        albumZoomController.isActive,
+    ) {
+        if (
+            predictiveBackState.isActive &&
+            (
+                navState.isModalOpen ||
+                    contextMenuState.isVisible ||
+                    playerSheetState.isExpanded ||
+                    albumZoomController.isActive
+                )
+        ) {
+            predictiveBackState.clearImmediately()
+        }
+    }
+
     SignedInBrowseBackHandler(
         navState = navState,
         contextMenuState = contextMenuState,
@@ -396,7 +448,82 @@ private fun SignedInBrowseHost(
             }
         },
         onClearSearchQuery = { libraryBrowseViewModel.updateSearchQuery("") },
+        excludePredictiveAnchorBack = canPredictiveAnchorBack,
     )
+
+    PredictiveBackHandler(enabled = canPredictiveAnchorBack) { events ->
+        val underlayEntry = navState.backStack.firstOrNull()
+        val anchorKey = currentAnchorKey
+        if (underlayEntry == null || anchorKey == null) {
+            events.collect { }
+            return@PredictiveBackHandler
+        }
+        val epoch = predictiveBackState.beginGesture(
+            underlayState = navState.selectedTab to underlayEntry,
+            anchorKey = anchorKey,
+        )
+        var startTouchY = Float.NaN
+        var maxProgress = 0f
+        var latestEdge = 0
+        var latestDy = 0f
+        try {
+            events.collect { ev ->
+                if (startTouchY.isNaN()) {
+                    startTouchY = ev.touchY
+                }
+                val p = ev.progress.coerceIn(0f, 1f)
+                maxProgress = maxOf(maxProgress, p)
+                latestEdge = ev.swipeEdge
+                latestDy = ev.touchY - startTouchY
+                predictiveBackState.swipeEdge = latestEdge
+                predictiveBackState.dragOffsetYPx = latestDy
+                predictiveBackState.progressAnim.snapTo(p)
+            }
+
+            if (
+                navState.backStack.size != 2 ||
+                anchorCardKeyForBrowseRoute(navState.currentRoute) != anchorKey
+            ) {
+                predictiveBackState.finishCommit(epoch)
+                return@PredictiveBackHandler
+            }
+
+            if (
+                maxProgress > AnchorCardTransitionSpec.PREDICTIVE_COMMIT_MIN_PROGRESS &&
+                browseStageSizePx.width > 0 &&
+                browseStageSizePx.height > 0
+            ) {
+                val finalP = predictiveBackState.progressAnim.value.coerceIn(0f, 1f)
+                val startRect = AnchorCardTransitionSpec.predictiveFloatingCardRect(
+                    fullWidth = browseStageSizePx.width.toFloat(),
+                    fullHeight = browseStageSizePx.height.toFloat(),
+                    progress = finalP,
+                    swipeEdge = latestEdge,
+                    dragOffsetYPx = latestDy,
+                    densityPxPerDp = density.density,
+                )
+                val startCornerDp =
+                    AnchorCardTransitionSpec.predictiveFloatingCardCornerDp(finalP)
+                val startUnderlayExpand =
+                    AnchorCardTransitionSpec.predictiveUnderlayExpandFraction(finalP)
+                predictiveBackState.latchCommitStart(
+                    AnchorPredictiveBackState.PredictiveCommitStart(
+                        key = anchorKey,
+                        startRect = startRect,
+                        startCornerDp = startCornerDp,
+                        startUnderlayExpand = startUnderlayExpand,
+                    ),
+                )
+            }
+            predictiveBackState.finishCommit(epoch)
+            navigator.popRoute()
+        } catch (e: CancellationException) {
+            predictiveBackScope.launch {
+                predictiveBackState.cancelWithSpring(epoch)
+            }
+            throw e
+        }
+    }
 
     fun discardDailyRoute(validScope: BrowseRoute.DailyRecommendations?) {
         if (navState.discardDailyRecommendations(validScope, onSyncRoute = syncViewModelToRoute)) {
@@ -427,10 +554,6 @@ private fun SignedInBrowseHost(
         null
     }
     val isZoomPushHandoff = albumZoomController.isHandingOffToNavPush
-    var browseStageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-    var browseStageSizePx by remember { mutableStateOf(IntSize.Zero) }
-    val anchorCardRegistry = remember { AnchorCardRegistry() }
-    val reduceMotion = mochiReduceMotion()
 
     CompositionLocalProvider(
         LocalPluginAuthLauncher provides pluginAuthLauncher,
@@ -530,6 +653,7 @@ private fun SignedInBrowseHost(
                                 null
                             }
                         },
+                        predictiveBackState = predictiveBackState,
                     ) { (renderedTab, entry) ->
                         when (val route = entry.route) {
                             BrowseRoute.TabRoot -> {
@@ -761,13 +885,19 @@ private fun SignedInBrowseBackHandler(
     albumZoomController: AlbumZoomController,
     onPopRoute: () -> Unit,
     onClearSearchQuery: () -> Unit,
+    excludePredictiveAnchorBack: Boolean = false,
 ) {
     val isSearchRoot = navState.selectedTab == AmTabDestination.SEARCH && !navState.canPopBrowseRoute
     BackHandler(
         enabled = (albumZoomController.isBlockingBackNavigation || navState.canPopBrowseRoute || isSearchRoot) &&
             !navState.isModalOpen &&
             !contextMenuState.isVisible &&
-            !playerSheetState.isExpanded,
+            !playerSheetState.isExpanded &&
+            !(
+                excludePredictiveAnchorBack &&
+                    navState.canPopBrowseRoute &&
+                    !albumZoomController.isBlockingBackNavigation
+                ),
         onBack = {
             when {
                 albumZoomController.isBlockingBackNavigation -> albumZoomController.dismissWithSpring()

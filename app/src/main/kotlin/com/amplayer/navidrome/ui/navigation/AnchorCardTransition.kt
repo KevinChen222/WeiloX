@@ -1,7 +1,11 @@
 package com.amplayer.navidrome.ui.navigation
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.SpringSpec
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -13,17 +17,25 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.LibrarySubPage
 import kotlin.math.PI
@@ -138,13 +150,24 @@ class AnchorCardRegistry {
     private val painterMap = HashMap<AnchorCardKey, Painter>()
     private val heroBridgeMap = HashMap<AnchorCardKey, AnchorHeroBridgeVisual>()
     private val listRowBridgeMap = HashMap<AnchorCardKey, AnchorListRowBridgeVisual>()
+    private val topChromeBottomMap = HashMap<AlbumZoomTopChromeKey, Float>()
 
     var activeHiddenKey by mutableStateOf<AnchorCardKey?>(null)
     var activeTopChromeKey by mutableStateOf<AlbumZoomTopChromeKey?>(null)
 
+    internal var currentUnderlayScale: Float = 1f
+    internal var underlayPivotInRoot: Offset = Offset.Zero
+    internal var hostOriginInRoot: Offset = Offset.Zero
+    internal var hostViewportSize: Size = Size.Zero
+
     private var activeHasSourceBridge by mutableStateOf(false)
     private var activeIsClosing by mutableStateOf(false)
     private var activeExpandFractionProvider by mutableStateOf<(() -> Float)?>(null)
+    private var activeAnchorHostRect: AnchorCardHostRect? = null
+    private var activeContainerColor: Color = Color.Black
+    private var activeClosingStartRect: Rect? = null
+    private var activeClosingStartCornerDp: Float? = null
+    private val backdropPatchClipPath = Path()
 
     fun beginFlight(
         key: AnchorCardKey?,
@@ -152,12 +175,20 @@ class AnchorCardRegistry {
         isClosing: Boolean,
         readExpandFraction: (() -> Float)?,
         topChromeKey: AlbumZoomTopChromeKey? = null,
+        anchorRect: AnchorCardHostRect? = null,
+        containerColor: Color = Color.Black,
+        closingStartRect: Rect? = null,
+        closingStartCornerDp: Float? = null,
     ) {
         activeHiddenKey = key
         activeTopChromeKey = topChromeKey
         activeHasSourceBridge = hasSourceBridge
         activeIsClosing = isClosing
         activeExpandFractionProvider = readExpandFraction
+        activeAnchorHostRect = anchorRect
+        activeContainerColor = containerColor
+        activeClosingStartRect = closingStartRect
+        activeClosingStartCornerDp = closingStartCornerDp
     }
 
     fun clearFlight() {
@@ -166,6 +197,167 @@ class AnchorCardRegistry {
         activeHasSourceBridge = false
         activeIsClosing = false
         activeExpandFractionProvider = null
+        activeAnchorHostRect = null
+        activeClosingStartRect = null
+        activeClosingStartCornerDp = null
+        currentUnderlayScale = 1f
+    }
+
+    fun hasAnchor(key: AnchorCardKey): Boolean = bounds.containsKey(key)
+
+    fun updateTopChromeBottom(key: AlbumZoomTopChromeKey, bottomInRoot: Float) {
+        if (bottomInRoot.isFinite() && bottomInRoot > 0f) {
+            topChromeBottomMap[key] = bottomInRoot
+        }
+    }
+
+    fun resolveTopChromeBottom(key: AlbumZoomTopChromeKey): Float = topChromeBottomMap[key] ?: 0f
+
+    fun currentTopChromeAlpha(): Float {
+        if (activeTopChromeKey == null) return 0f
+        return AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
+            activeExpandFractionProvider?.invoke() ?: 0f,
+        )
+    }
+
+    fun observeTopChromeMotionFrame(): Float = activeExpandFractionProvider?.invoke() ?: 0f
+
+    fun shouldPatchTopChromeBackdrop(key: AlbumZoomTopChromeKey): Boolean =
+        activeTopChromeKey == key &&
+            activeHiddenKey != null &&
+            currentTopChromeAlpha() > 0.001f
+
+    fun drawPatchedAnchorCardInBackdrop(
+        key: AlbumZoomTopChromeKey,
+        backdropOriginInRoot: Offset,
+        drawScope: DrawScope,
+    ) {
+        if (!shouldPatchTopChromeBackdrop(key)) return
+        val anchorKey = activeHiddenKey ?: return
+        val source = activeAnchorHostRect ?: return
+        val viewportWidth = hostViewportSize.width
+        val viewportHeight = hostViewportSize.height
+        if (!viewportWidth.isFinite() ||
+            !viewportHeight.isFinite() ||
+            viewportWidth <= 0f ||
+            viewportHeight <= 0f
+        ) {
+            return
+        }
+
+        val expand = activeExpandFractionProvider?.invoke() ?: 0f
+        val closingStartRect = activeClosingStartRect
+        val reveal: Rect
+        val cornerDp: Float
+        if (activeIsClosing && closingStartRect != null) {
+            reveal = AnchorCardTransitionSpec.anchorRevealRectFromStart(
+                source = source,
+                startRect = closingStartRect,
+                expandFraction = expand,
+            )
+            cornerDp = AnchorCardTransitionSpec.anchorRevealCornerDpFromStart(
+                sourceCornerDp = source.cornerRadiusDp,
+                startCornerDp = activeClosingStartCornerDp
+                    ?: AnchorCardTransitionSpec.PREDICTIVE_MAX_CORNER_DP,
+                expandFraction = expand,
+            )
+        } else {
+            reveal = AnchorCardTransitionSpec.anchorRevealRect(
+                source = source,
+                fullWidth = viewportWidth,
+                fullHeight = viewportHeight,
+                expandFraction = expand,
+            )
+            cornerDp = AnchorCardTransitionSpec.anchorRevealCornerDp(
+                sourceCornerDp = source.cornerRadiusDp,
+                expandFraction = expand,
+            )
+        }
+
+        val restingBackdropOrigin = unscalePointAroundPivot(
+            point = backdropOriginInRoot,
+            pivot = underlayPivotInRoot,
+            scale = currentUnderlayScale,
+        )
+        val dx = hostOriginInRoot.x - restingBackdropOrigin.x
+        val dy = hostOriginInRoot.y - restingBackdropOrigin.y
+        val left = reveal.left + dx
+        val top = reveal.top + dy
+        val right = reveal.right + dx
+        val bottom = reveal.bottom + dy
+        val dstW = right - left
+        val dstH = bottom - top
+        if (!dstW.isFinite() ||
+            !dstH.isFinite() ||
+            dstW <= 0.5f ||
+            dstH <= 0.5f
+        ) {
+            return
+        }
+        val canvasWidth = drawScope.size.width
+        val canvasHeight = drawScope.size.height
+        if (!canvasWidth.isFinite() ||
+            !canvasHeight.isFinite() ||
+            bottom <= 0f ||
+            top >= canvasHeight ||
+            right <= 0f ||
+            left >= canvasWidth
+        ) {
+            return
+        }
+
+        val cornerPx = with(drawScope) {
+            cornerDp.coerceAtLeast(0f).dp.toPx()
+        }.coerceIn(0f, minOf(dstW, dstH) * 0.5f)
+        backdropPatchClipPath.reset()
+        backdropPatchClipPath.addRoundRect(
+            RoundRect(
+                rect = Rect(left = left, top = top, right = right, bottom = bottom),
+                cornerRadius = CornerRadius(cornerPx, cornerPx),
+            ),
+        )
+
+        drawScope.clipPath(backdropPatchClipPath) {
+            drawRect(color = activeContainerColor)
+            val painter = resolveHeroBridge(anchorKey)?.painter ?: resolvePainter(anchorKey)
+            val bridgeAlpha = AnchorCardTransitionSpec.anchorSourceBridgeAlpha(
+                expandFraction = expand,
+                isClosing = activeIsClosing,
+            )
+            if (painter != null && bridgeAlpha > 0.001f) {
+                val intrinsic = painter.intrinsicSize
+                val bridgeSize = Size(dstW, dstH)
+                val scaleFactor = if (
+                    intrinsic.isSpecified &&
+                    intrinsic.width > 0f &&
+                    intrinsic.height > 0f
+                ) {
+                    ContentScale.Crop.computeScaleFactor(intrinsic, bridgeSize)
+                } else {
+                    ScaleFactor(1f, 1f)
+                }
+                val drawWidth = if (intrinsic.isSpecified && intrinsic.width > 0f) {
+                    intrinsic.width * scaleFactor.scaleX
+                } else {
+                    dstW
+                }
+                val drawHeight = if (intrinsic.isSpecified && intrinsic.height > 0f) {
+                    intrinsic.height * scaleFactor.scaleY
+                } else {
+                    dstH
+                }
+                val drawLeft = left + (dstW - drawWidth) * 0.5f
+                val drawTop = top + (dstH - drawHeight) * 0.5f
+                translate(left = drawLeft, top = drawTop) {
+                    with(painter) {
+                        draw(
+                            size = Size(drawWidth, drawHeight),
+                            alpha = bridgeAlpha,
+                        )
+                    }
+                }
+            }
+        }
     }
 
     fun readSourceAlpha(key: AnchorCardKey): Float {
@@ -352,6 +544,14 @@ object AnchorCardTransitionSpec {
     const val UNDERLAY_MAX_SCRIM_ALPHA: Float = 0.18f
 
     const val PEAK_CORNER_DP: Float = 28f
+    const val PREDICTIVE_MAX_CORNER_DP: Float = 32f
+    const val PREDICTIVE_MIN_SCALE: Float = 0.86f
+    const val PREDICTIVE_MAX_SHIFT_X_DP: Float = 28f
+    const val PREDICTIVE_MAX_SHIFT_Y_DP: Float = 24f
+    const val PREDICTIVE_UNDERLAY_BREATHE_FRACTION: Float = 0.35f
+    const val PREDICTIVE_COMMIT_MIN_PROGRESS: Float = 0.01f
+    const val PREDICTIVE_CANCEL_DAMPING_RATIO: Float = 0.90f
+    const val PREDICTIVE_CANCEL_STIFFNESS: Float = 380f
     const val CORNER_RELAX_START: Float = 0.78f
     private const val CORNER_RISE_END: Float = 0.35f
 
@@ -397,6 +597,92 @@ object AnchorCardTransitionSpec {
             right = lerp(sourceRight, targetWidth, fraction),
             bottom = lerp(sourceBottom, targetHeight, fraction),
         )
+    }
+
+    /**
+     * Interpolates the reveal window from the source card rect to the predictive closing start
+     * rect captured at drag-release, so the backdrop patch lands on the exact handoff geometry.
+     */
+    fun anchorRevealRectFromStart(
+        source: AnchorCardHostRect,
+        startRect: Rect,
+        expandFraction: Float,
+    ): Rect {
+        val fraction = safeExpandFraction(expandFraction)
+        return Rect(
+            left = lerp(finiteOrZero(source.left), finiteOrZero(startRect.left), fraction),
+            top = lerp(finiteOrZero(source.top), finiteOrZero(startRect.top), fraction),
+            right = lerp(finiteOrZero(source.right), finiteOrZero(startRect.right), fraction),
+            bottom = lerp(finiteOrZero(source.bottom), finiteOrZero(startRect.bottom), fraction),
+        )
+    }
+
+    fun anchorRevealCornerDpFromStart(
+        sourceCornerDp: Float,
+        startCornerDp: Float,
+        expandFraction: Float,
+    ): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        val src = if (sourceCornerDp.isFinite()) sourceCornerDp.coerceAtLeast(0f) else 0f
+        val dst = if (startCornerDp.isFinite()) startCornerDp.coerceAtLeast(0f) else 0f
+        return lerp(src, dst, smoothStep(fraction)).coerceAtLeast(0f)
+    }
+
+    /**
+     * Floating-card geometry during the predictive back drag. The page shrinks around its center
+     * toward [PREDICTIVE_MIN_SCALE], drifts slightly toward the opposite edge of the initiating
+     * gesture, and vertically follows the finger through a bounded rubber-band.
+     */
+    fun predictiveFloatingCardRect(
+        fullWidth: Float,
+        fullHeight: Float,
+        progress: Float,
+        swipeEdge: Int,
+        dragOffsetYPx: Float,
+        densityPxPerDp: Float,
+    ): Rect {
+        val p = safeExpandFraction(progress)
+        val safeW = if (fullWidth.isFinite()) fullWidth.coerceAtLeast(0f) else 0f
+        val safeH = if (fullHeight.isFinite()) fullHeight.coerceAtLeast(0f) else 0f
+        val safeDensity = if (densityPxPerDp.isFinite()) densityPxPerDp.coerceAtLeast(0f) else 1f
+        val scale = lerp(1f, PREDICTIVE_MIN_SCALE, p)
+        val w = safeW * scale
+        val h = safeH * scale
+        val edgeSign = if (swipeEdge == 1) -1f else 1f
+        val shiftX = edgeSign * PREDICTIVE_MAX_SHIFT_X_DP * safeDensity * p
+        val maxShiftY = PREDICTIVE_MAX_SHIFT_Y_DP * safeDensity
+        val safeDy = if (dragOffsetYPx.isFinite()) dragOffsetYPx else 0f
+        val rawDy = safeDy * 0.25f
+        val shiftY = if (maxShiftY > 0f) rawDy / (1f + abs(rawDy) / maxShiftY) else 0f
+        val cx = safeW * 0.5f + shiftX
+        val cy = safeH * 0.5f + shiftY
+        return Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
+    }
+
+    fun predictiveFloatingCardCornerDp(progress: Float): Float =
+        PREDICTIVE_MAX_CORNER_DP * smoothStep(safeExpandFraction(progress))
+
+    fun predictiveUnderlayExpandFraction(progress: Float): Float =
+        (1f - PREDICTIVE_UNDERLAY_BREATHE_FRACTION * safeExpandFraction(progress))
+            .coerceIn(0f, 1f)
+
+    /**
+     * Uniform destination-content scale for a predictive commit handoff. It starts at the release
+     * card's scale and lands exactly on the source card's normal start scale at `expand = 0f`.
+     */
+    fun anchorContentScaleFromStart(
+        source: AnchorCardHostRect,
+        fullWidth: Float,
+        startScale: Float,
+        expandFraction: Float,
+    ): Float {
+        val sourceStartScale = anchorContentScale(
+            source = source,
+            fullWidth = fullWidth,
+            expandFraction = 0f,
+        )
+        val safeEnd = if (startScale.isFinite()) startScale.coerceIn(0.5f, 1f) else 1f
+        return lerp(sourceStartScale, safeEnd, safeExpandFraction(expandFraction))
     }
 
     /**
@@ -625,6 +911,92 @@ object AnchorCardTransitionSpec {
     private fun smoothStep(fraction: Float): Float {
         val t = fraction.coerceIn(0f, 1f)
         return t * t * (3f - 2f * t)
+    }
+}
+
+/**
+ * Gesture-scoped state for the ColorOS-style predictive back floating card.
+ *
+ * The card is driven directly by [Animatable] so drag updates never schedule a full recomposition
+ * of the navigation host. Commit-start geometry is latched at release and consumed exactly once by
+ * the incoming [NavTransitionMode.ANCHOR_COLLAPSE] flight, providing C0 continuity.
+ */
+@Stable
+class AnchorPredictiveBackState<T> {
+    data class PredictiveCommitStart(
+        val key: AnchorCardKey,
+        val startRect: Rect,
+        val startCornerDp: Float,
+        val startUnderlayExpand: Float,
+    )
+
+    var isActive: Boolean by mutableStateOf(false)
+    var isDragging: Boolean by mutableStateOf(false)
+    var previewUnderlayState: T? by mutableStateOf(null)
+    var activeAnchorKey: AnchorCardKey? by mutableStateOf(null)
+    val progressAnim = Animatable(0f)
+    var swipeEdge: Int by mutableIntStateOf(0)
+    var dragOffsetYPx: Float by mutableFloatStateOf(0f)
+
+    private var gestureEpoch: Int = 0
+    private var pendingCommitStart: PredictiveCommitStart? = null
+
+    fun latchCommitStart(start: PredictiveCommitStart) {
+        pendingCommitStart = start
+    }
+
+    fun consumeCommitStart(key: AnchorCardKey): PredictiveCommitStart? {
+        val current = pendingCommitStart
+        pendingCommitStart = null
+        return if (current != null && current.key == key) current else null
+    }
+
+    fun beginGesture(underlayState: T, anchorKey: AnchorCardKey): Int {
+        gestureEpoch += 1
+        isActive = true
+        isDragging = true
+        previewUnderlayState = underlayState
+        activeAnchorKey = anchorKey
+        dragOffsetYPx = 0f
+        return gestureEpoch
+    }
+
+    fun finishCommit(epoch: Int) {
+        if (gestureEpoch == epoch) {
+            isDragging = false
+            isActive = false
+            previewUnderlayState = null
+            activeAnchorKey = null
+            dragOffsetYPx = 0f
+        }
+    }
+
+    suspend fun cancelWithSpring(epoch: Int) {
+        isDragging = false
+        progressAnim.animateTo(
+            targetValue = 0f,
+            animationSpec = SpringSpec(
+                dampingRatio = AnchorCardTransitionSpec.PREDICTIVE_CANCEL_DAMPING_RATIO,
+                stiffness = AnchorCardTransitionSpec.PREDICTIVE_CANCEL_STIFFNESS,
+                visibilityThreshold = 0.002f,
+            ),
+        )
+        if (gestureEpoch == epoch) {
+            isActive = false
+            previewUnderlayState = null
+            activeAnchorKey = null
+            dragOffsetYPx = 0f
+        }
+    }
+
+    fun clearImmediately() {
+        gestureEpoch += 1
+        isDragging = false
+        isActive = false
+        previewUnderlayState = null
+        activeAnchorKey = null
+        dragOffsetYPx = 0f
+        pendingCommitStart = null
     }
 }
 

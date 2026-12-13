@@ -187,7 +187,23 @@ fun Modifier.albumZoomSourceTopChrome(
     this
         .onGloballyPositioned { coords ->
             if (coords.isAttached) {
-                val pos = coords.positionInRoot()
+                val rawPos = coords.positionInRoot()
+                val pos = if (
+                    anchorRegistry != null &&
+                    kotlin.math.abs(anchorRegistry.currentUnderlayScale - 1f) > 1e-4f
+                ) {
+                    unscalePointAroundPivot(
+                        point = rawPos,
+                        pivot = anchorRegistry.underlayPivotInRoot,
+                        scale = anchorRegistry.currentUnderlayScale,
+                    )
+                } else {
+                    unscalePointAroundPivot(
+                        point = rawPos,
+                        pivot = zoomController.underlayPivotInRoot,
+                        scale = zoomController.currentUnderlayScale,
+                    )
+                }
                 if (pos.x.isFinite() && pos.y.isFinite() && chromeState.originInRoot != pos) {
                     chromeState.originInRoot = pos
                 }
@@ -198,8 +214,23 @@ fun Modifier.albumZoomSourceTopChrome(
             val heightPx = size.height.roundToInt()
             val currentSize = IntSize(widthPx, heightPx)
             onDrawWithContent {
-                if (anchorRegistry?.activeTopChromeKey == key) {
-                    return@onDrawWithContent
+                val registry = anchorRegistry
+                if (registry != null && registry.activeTopChromeKey == key) {
+                    val proxyAlpha = registry.currentTopChromeAlpha()
+                    if (proxyAlpha <= 0.001f) {
+                        return@onDrawWithContent
+                    }
+                    registry.observeTopChromeMotionFrame()
+                    if (widthPx > 0 && heightPx > 0) {
+                        chromeLayer.record(size = currentSize) {
+                            this@onDrawWithContent.drawContent()
+                        }
+                        chromeState.recordedSize = currentSize
+                        if (!chromeState.hasRecorded) {
+                            chromeState.hasRecorded = true
+                        }
+                        return@onDrawWithContent
+                    }
                 }
                 if (!zoomController.shouldProxySourceTopChrome(key)) {
                     if (widthPx > 0 && heightPx > 0) {
@@ -210,6 +241,10 @@ fun Modifier.albumZoomSourceTopChrome(
                         if (!chromeState.hasRecorded) {
                             chromeState.hasRecorded = true
                         }
+                        anchorRegistry?.updateTopChromeBottom(
+                            key = key,
+                            bottomInRoot = chromeState.originInRoot.y + heightPx.toFloat(),
+                        )
                         drawLayer(chromeLayer)
                     } else {
                         drawContent()

@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.LibrarySubPage
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
@@ -1247,5 +1248,377 @@ class AnchorCardTransitionMathTest {
             Rect.Zero,
             unscaleRectAroundPivot(rect = Rect.Zero, pivot = pivot, scale = scale),
         )
+    }
+
+    @Test
+    fun unscalePointAroundPivotIsExactInverseAndTreatsInvalidInputAsIdentity() {
+        val pivot = Offset(540f, 1180f)
+        val point = Offset(300f, 800f)
+        val scale = ALBUM_ZOOM_UNDERLAY_MIN_SCALE
+        val scaled = Offset(
+            x = pivot.x + (point.x - pivot.x) * scale,
+            y = pivot.y + (point.y - pivot.y) * scale,
+        )
+        val recovered = unscalePointAroundPivot(point = scaled, pivot = pivot, scale = scale)
+        assertEquals(point.x, recovered.x, 1e-3f)
+        assertEquals(point.y, recovered.y, 1e-3f)
+
+        assertEquals(
+            "A 1.0x scale must be an exact no-op",
+            point,
+            unscalePointAroundPivot(point = point, pivot = pivot, scale = 1f),
+        )
+        assertEquals(
+            "NaN scale must fall back to the input point",
+            point,
+            unscalePointAroundPivot(point = point, pivot = pivot, scale = Float.NaN),
+        )
+        assertEquals(
+            "Zero scale must fall back to the input point",
+            point,
+            unscalePointAroundPivot(point = point, pivot = pivot, scale = 0f),
+        )
+        val nanPoint = Offset(Float.NaN, point.y)
+        assertEquals(
+            "Non-finite points must fall back to the input point",
+            nanPoint.x,
+            unscalePointAroundPivot(point = nanPoint, pivot = pivot, scale = scale).x,
+            0f,
+        )
+    }
+
+    @Test
+    fun anchorRegistryReportsHasAnchorOnlyForMeasuredCards() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
+
+        assertFalse(registry.hasAnchor(key))
+        registry.update(key, Rect(0f, 0f, 20f, 20f), cornerRadiusDp = 12f)
+        assertFalse("Tiny cards must not register an anchor", registry.hasAnchor(key))
+        registry.update(key, Rect(100f, 200f, 300f, 400f), cornerRadiusDp = 12f)
+        assertTrue(registry.hasAnchor(key))
+        assertFalse(
+            registry.hasAnchor(AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ARTISTS)),
+        )
+    }
+
+    @Test
+    fun anchorRegistryTracksTopChromeBottomAndBackdropPatchEligibility() {
+        val registry = AnchorCardRegistry()
+        val chromeKey = AlbumZoomTopChromeKey(stableId = "predictive_top_chrome")
+        val otherKey = AlbumZoomTopChromeKey(stableId = "other_top_chrome")
+
+        assertEquals(0f, registry.resolveTopChromeBottom(chromeKey), 1e-4f)
+        registry.updateTopChromeBottom(chromeKey, 220f)
+        assertEquals(220f, registry.resolveTopChromeBottom(chromeKey), 1e-4f)
+        registry.updateTopChromeBottom(chromeKey, 0f)
+        registry.updateTopChromeBottom(chromeKey, Float.NaN)
+        assertEquals(
+            "Non-finite and non-positive bottoms must be ignored",
+            220f,
+            registry.resolveTopChromeBottom(chromeKey),
+            1e-4f,
+        )
+
+        assertEquals(0f, registry.currentTopChromeAlpha(), 1e-4f)
+        assertFalse(registry.shouldPatchTopChromeBackdrop(chromeKey))
+        registry.beginFlight(
+            key = AnchorCardKey.DailyRecommendations,
+            hasSourceBridge = false,
+            isClosing = false,
+            readExpandFraction = { 0f },
+            topChromeKey = chromeKey,
+        )
+        assertEquals(1f, registry.currentTopChromeAlpha(), 1e-4f)
+        assertTrue(registry.shouldPatchTopChromeBackdrop(chromeKey))
+        assertFalse(
+            "A different top-chrome key must not patch this backdrop",
+            registry.shouldPatchTopChromeBackdrop(otherKey),
+        )
+
+        registry.beginFlight(
+            key = AnchorCardKey.DailyRecommendations,
+            hasSourceBridge = false,
+            isClosing = false,
+            readExpandFraction = { 1f },
+            topChromeKey = chromeKey,
+        )
+        assertEquals(0f, registry.currentTopChromeAlpha(), 1e-4f)
+        assertFalse(registry.shouldPatchTopChromeBackdrop(chromeKey))
+
+        registry.clearFlight()
+        assertEquals(0f, registry.currentTopChromeAlpha(), 1e-4f)
+        assertFalse(registry.shouldPatchTopChromeBackdrop(chromeKey))
+    }
+
+    @Test
+    fun predictiveFloatingCardRectStartsFullBleedAndShrinksTowardSwipeSide() {
+        val atRest = AnchorCardTransitionSpec.predictiveFloatingCardRect(
+            fullWidth = 1080f,
+            fullHeight = 2400f,
+            progress = 0f,
+            swipeEdge = 0,
+            dragOffsetYPx = 0f,
+            densityPxPerDp = 2.75f,
+        )
+        assertRectEquals(Rect(0f, 0f, 1080f, 2400f), atRest)
+
+        val leftEdge = AnchorCardTransitionSpec.predictiveFloatingCardRect(
+            fullWidth = 1000f,
+            fullHeight = 2000f,
+            progress = 1f,
+            swipeEdge = 0,
+            dragOffsetYPx = 0f,
+            densityPxPerDp = 2f,
+        )
+        assertRectEquals(Rect(126f, 140f, 986f, 1860f), leftEdge)
+
+        val rightEdge = AnchorCardTransitionSpec.predictiveFloatingCardRect(
+            fullWidth = 1000f,
+            fullHeight = 2000f,
+            progress = 1f,
+            swipeEdge = 1,
+            dragOffsetYPx = 0f,
+            densityPxPerDp = 2f,
+        )
+        assertRectEquals(Rect(14f, 140f, 874f, 1860f), rightEdge)
+        assertTrue(
+            "Left-edge drags must drift right while right-edge drags drift left",
+            leftEdge.left > rightEdge.left,
+        )
+    }
+
+    @Test
+    fun predictiveFloatingCardRectRubberBandsVerticalDragAndGuardsNaN() {
+        fun rect(dragY: Float) = AnchorCardTransitionSpec.predictiveFloatingCardRect(
+            fullWidth = 1000f,
+            fullHeight = 2000f,
+            progress = 1f,
+            swipeEdge = 0,
+            dragOffsetYPx = dragY,
+            densityPxPerDp = 1f,
+        )
+
+        val base = rect(0f)
+        val dragged = rect(1000f)
+        val shift = dragged.top - base.top
+        assertTrue("Vertical drift must be positive for a positive drag", shift > 0f)
+        assertTrue(
+            "Vertical drift must stay inside the 24dp rubber-band ceiling",
+            shift < AnchorCardTransitionSpec.PREDICTIVE_MAX_SHIFT_Y_DP,
+        )
+        assertEquals(
+            "Vertical rubber-band must be symmetric",
+            -shift,
+            rect(-1000f).top - base.top,
+            1e-3f,
+        )
+        assertTrue(
+            "An extreme drag must asymptotically approach, never exceed, the ceiling",
+            rect(100_000f).top - base.top <
+                AnchorCardTransitionSpec.PREDICTIVE_MAX_SHIFT_Y_DP,
+        )
+
+        assertEquals(
+            Rect.Zero,
+            AnchorCardTransitionSpec.predictiveFloatingCardRect(
+                fullWidth = Float.NaN,
+                fullHeight = Float.NEGATIVE_INFINITY,
+                progress = Float.NaN,
+                swipeEdge = 0,
+                dragOffsetYPx = Float.NaN,
+                densityPxPerDp = Float.NaN,
+            ),
+        )
+        assertEquals(
+            "NaN density must fall back to 1px/dp",
+            rect(0f),
+            AnchorCardTransitionSpec.predictiveFloatingCardRect(
+                fullWidth = 1000f,
+                fullHeight = 2000f,
+                progress = 1f,
+                swipeEdge = 0,
+                dragOffsetYPx = 0f,
+                densityPxPerDp = Float.NaN,
+            ),
+        )
+    }
+
+    @Test
+    fun predictiveCornerAndUnderlayBreatheAreMonotonic() {
+        assertEquals(0f, AnchorCardTransitionSpec.predictiveFloatingCardCornerDp(0f), 1e-4f)
+        assertEquals(32f, AnchorCardTransitionSpec.predictiveFloatingCardCornerDp(1f), 1e-4f)
+        assertEquals(16f, AnchorCardTransitionSpec.predictiveFloatingCardCornerDp(0.5f), 1e-4f)
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.predictiveFloatingCardCornerDp(Float.NaN),
+            1e-4f,
+        )
+        var previousCorner = 0f
+        for (i in 1..100) {
+            val current = AnchorCardTransitionSpec.predictiveFloatingCardCornerDp(i / 100f)
+            assertTrue("Predictive corner must be monotonic at ${i / 100f}", current >= previousCorner)
+            previousCorner = current
+        }
+
+        assertEquals(1f, AnchorCardTransitionSpec.predictiveUnderlayExpandFraction(0f), 1e-4f)
+        assertEquals(0.65f, AnchorCardTransitionSpec.predictiveUnderlayExpandFraction(1f), 1e-4f)
+        assertEquals(1f, AnchorCardTransitionSpec.predictiveUnderlayExpandFraction(Float.NaN), 1e-4f)
+    }
+
+    @Test
+    fun predictiveCommitStartMathIsC0ContinuousWithFloatingCardGeometry() {
+        val fullWidth = 1080f
+        val fullHeight = 2400f
+        val density = 2.75f
+        val startRect = AnchorCardTransitionSpec.predictiveFloatingCardRect(
+            fullWidth = fullWidth,
+            fullHeight = fullHeight,
+            progress = 1f,
+            swipeEdge = 1,
+            dragOffsetYPx = 0f,
+            densityPxPerDp = density,
+        )
+        val startCorner = AnchorCardTransitionSpec.predictiveFloatingCardCornerDp(1f)
+        val startUnderlay = AnchorCardTransitionSpec.predictiveUnderlayExpandFraction(1f)
+        val source = AnchorCardHostRect(
+            left = 90f,
+            top = 300f,
+            right = 390f,
+            bottom = 600f,
+            cornerRadiusDp = 18f,
+        )
+
+        assertRectEquals(
+            startRect,
+            AnchorCardTransitionSpec.anchorRevealRectFromStart(
+                source = source,
+                startRect = startRect,
+                expandFraction = 1f,
+            ),
+        )
+        assertRectEquals(
+            Rect(source.left, source.top, source.right, source.bottom),
+            AnchorCardTransitionSpec.anchorRevealRectFromStart(
+                source = source,
+                startRect = startRect,
+                expandFraction = 0f,
+            ),
+        )
+        assertEquals(
+            startCorner,
+            AnchorCardTransitionSpec.anchorRevealCornerDpFromStart(
+                sourceCornerDp = source.cornerRadiusDp,
+                startCornerDp = startCorner,
+                expandFraction = 1f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            source.cornerRadiusDp,
+            AnchorCardTransitionSpec.anchorRevealCornerDpFromStart(
+                sourceCornerDp = source.cornerRadiusDp,
+                startCornerDp = startCorner,
+                expandFraction = 0f,
+            ),
+            1e-4f,
+        )
+
+        val startScale = startRect.width / fullWidth
+        assertEquals(
+            startScale,
+            AnchorCardTransitionSpec.anchorContentScaleFromStart(
+                source = source,
+                fullWidth = fullWidth,
+                startScale = startScale,
+                expandFraction = 1f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            AnchorCardTransitionSpec.anchorContentScale(
+                source = source,
+                fullWidth = fullWidth,
+                expandFraction = 0f,
+            ),
+            AnchorCardTransitionSpec.anchorContentScaleFromStart(
+                source = source,
+                fullWidth = fullWidth,
+                startScale = startScale,
+                expandFraction = 0f,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            "A non-finite start scale must land at the full-page scale",
+            1f,
+            AnchorCardTransitionSpec.anchorContentScaleFromStart(
+                source = source,
+                fullWidth = fullWidth,
+                startScale = Float.NaN,
+                expandFraction = 1f,
+            ),
+            1e-4f,
+        )
+        assertEquals(0.65f, startUnderlay, 1e-4f)
+    }
+
+    @Test
+    fun predictiveBackStateLatchesConsumesAndClearsCommitStart() {
+        val state = AnchorPredictiveBackState<String>()
+        val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
+        val otherKey = AnchorCardKey.DailyRecommendations
+        val start = AnchorPredictiveBackState.PredictiveCommitStart(
+            key = key,
+            startRect = Rect(10f, 20f, 110f, 220f),
+            startCornerDp = 30f,
+            startUnderlayExpand = 0.72f,
+        )
+
+        assertFalse(state.isActive)
+        assertFalse(state.isDragging)
+        assertNull(state.previewUnderlayState)
+        assertNull(state.activeAnchorKey)
+
+        state.latchCommitStart(start)
+        assertNull(
+            "A mismatched key must consume and discard the pending latch",
+            state.consumeCommitStart(otherKey),
+        )
+        assertNull(state.consumeCommitStart(key))
+
+        state.latchCommitStart(start)
+        assertEquals(start, state.consumeCommitStart(key))
+        assertNull("Commit start must be consumed exactly once", state.consumeCommitStart(key))
+
+        val epoch = state.beginGesture(underlayState = "underlay", anchorKey = key)
+        assertTrue(state.isActive)
+        assertTrue(state.isDragging)
+        assertEquals("underlay", state.previewUnderlayState)
+        assertEquals(key, state.activeAnchorKey)
+        assertEquals(0f, state.dragOffsetYPx, 1e-4f)
+
+        state.finishCommit(epoch - 1)
+        assertTrue("A stale epoch must not finish the active gesture", state.isActive)
+        state.finishCommit(epoch)
+        assertFalse(state.isActive)
+        assertFalse(state.isDragging)
+        assertNull(state.previewUnderlayState)
+        assertNull(state.activeAnchorKey)
+
+        state.latchCommitStart(start)
+        state.clearImmediately()
+        assertFalse(state.isActive)
+        assertNull(state.consumeCommitStart(key))
+
+        val nextEpoch = state.beginGesture(underlayState = "next", anchorKey = key)
+        assertTrue("clearImmediately must invalidate older gesture epochs", nextEpoch > epoch)
+    }
+
+    private fun assertRectEquals(expected: Rect, actual: Rect, delta: Float = 1e-4f) {
+        assertEquals("left", expected.left, actual.left, delta)
+        assertEquals("top", expected.top, actual.top, delta)
+        assertEquals("right", expected.right, actual.right, delta)
+        assertEquals("bottom", expected.bottom, actual.bottom, delta)
     }
 }
