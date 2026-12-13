@@ -17,6 +17,7 @@ import kotlin.math.abs
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
  * Response-parameterized spring descriptor matching MeiloX / UIKit 27 bottom-accessory motion.
@@ -121,7 +122,16 @@ private class ContinuityChannel(initial: Float) {
     val animatable: Animatable<Float, AnimationVector1D> = Animatable(initial)
     private var carriedVelocity: Float = 0f
 
-    suspend fun animateTo(target: Float, spring: AmResponseSpring, slowMotionFactor: Float) {
+    suspend fun animateTo(
+        target: Float,
+        spring: AmResponseSpring,
+        slowMotionFactor: Float,
+        reduceMotion: Boolean = false,
+    ) {
+        if (reduceMotion) {
+            snapTo(target)
+            return
+        }
         animatable.animateTo(
             targetValue = target,
             animationSpec = spring.toSpringSpec(slowMotionFactor),
@@ -160,9 +170,10 @@ class AmMiniPlayerChromeState(initialCompact: Boolean) {
         snapImmediately: Boolean,
         verticalTravelDp: Dp,
         slowMotionFactor: Float = 1.0f,
+        reduceMotion: Boolean = false,
     ) {
         val target = if (compact) 1f else 0f
-        if (snapImmediately) {
+        if (snapImmediately || reduceMotion) {
             model = AmMiniChromeFrame(target, target)
             horizontalChannel.snapTo(target)
             verticalChannel.snapTo(target)
@@ -180,6 +191,7 @@ class AmMiniPlayerChromeState(initialCompact: Boolean) {
                     plan.intermediate.horizontalProgress,
                     plan.intermediateSpring,
                     slowMotionFactor,
+                    reduceMotion,
                 )
             }
             launch {
@@ -187,12 +199,27 @@ class AmMiniPlayerChromeState(initialCompact: Boolean) {
                     plan.intermediate.verticalProgress,
                     plan.intermediateSpring,
                     slowMotionFactor,
+                    reduceMotion,
                 )
             }
             if (plan.finalDelayMillis > 0L) {
                 delay((plan.finalDelayMillis / slowMotionFactor.coerceIn(0.25f, 2f)).toLong())
-                launch { horizontalChannel.animateTo(target, plan.finalSpring, slowMotionFactor) }
-                launch { verticalChannel.animateTo(target, plan.finalSpring, slowMotionFactor) }
+                launch {
+                    horizontalChannel.animateTo(
+                        target,
+                        plan.finalSpring,
+                        slowMotionFactor,
+                        reduceMotion,
+                    )
+                }
+                launch {
+                    verticalChannel.animateTo(
+                        target,
+                        plan.finalSpring,
+                        slowMotionFactor,
+                        reduceMotion,
+                    )
+                }
             }
         }
     }
@@ -204,14 +231,24 @@ fun rememberAmMiniPlayerChromeState(
     snapImmediately: Boolean = false,
     verticalTravelDp: Dp = 64.dp,
     slowMotionFactor: Float = 1.0f,
+    reduceMotion: Boolean = false,
 ): AmMiniPlayerChromeState {
     val state = remember { AmMiniPlayerChromeState(initialCompact = compact) }
-    LaunchedEffect(compact, snapImmediately, verticalTravelDp, slowMotionFactor) {
+    val systemReduceMotion = mochiReduceMotion()
+    val effectiveReduceMotion = reduceMotion || systemReduceMotion
+    LaunchedEffect(
+        compact,
+        snapImmediately,
+        verticalTravelDp,
+        slowMotionFactor,
+        effectiveReduceMotion,
+    ) {
         state.update(
             compact = compact,
             snapImmediately = snapImmediately,
             verticalTravelDp = verticalTravelDp,
             slowMotionFactor = slowMotionFactor,
+            reduceMotion = effectiveReduceMotion,
         )
     }
     return state

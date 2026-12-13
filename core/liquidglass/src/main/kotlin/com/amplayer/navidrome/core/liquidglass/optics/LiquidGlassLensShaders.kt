@@ -1,9 +1,5 @@
 package com.amplayer.navidrome.core.liquidglass.optics
 
-import kotlin.math.abs
-import kotlin.math.max
-import kotlin.math.min
-
 internal const val LIQUID_GLASS_PLANAR_FACE_AGSL: String = """
 uniform shader content;
 uniform float4 uFaceParams;
@@ -11,18 +7,21 @@ uniform float4 uFaceFill;
 
 half4 main(float2 coord) {
     half4 sampled = content.eval(coord);
-    float a = max(float(sampled.a), 0.0001);
-    float3 c = float3(sampled.rgb) / a;
-    float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
-    if (uFaceParams.w > 0.0001) {
-        float gain = clamp(1.0 - Y * uFaceParams.w, 0.0, 1.0);
-        c = mix(float3(Y * gain), c * gain, 1.0 + 0.3 * (1.0 - gain));
-        Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    half a = max(sampled.a, half(0.001));
+    half3 c = sampled.rgb / a;
+    half3 lumaW = half3(0.2126, 0.7152, 0.0722);
+    half Y = dot(c, lumaW);
+    half4 fp = half4(uFaceParams);
+    half4 ff = half4(uFaceFill);
+    if (fp.w > half(0.0001)) {
+        half gain = clamp(half(1.0) - Y * fp.w, half(0.0), half(1.0));
+        c = mix(half3(Y * gain), c * gain, half(1.0) + half(0.3) * (half(1.0) - gain));
+        Y = dot(c, lumaW);
     }
-    c = (Y * (uFaceParams.z - uFaceParams.y) + uFaceParams.y) + (c - float3(Y)) * uFaceParams.x;
-    c = mix(c, uFaceFill.rgb, uFaceFill.a);
-    c = clamp(c, float3(0.0), float3(1.0));
-    return half4(half3(c * float(sampled.a)), sampled.a);
+    c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
+    c = mix(c, ff.rgb, ff.a);
+    c = clamp(c, half3(0.0), half3(1.0));
+    return half4(c * a, sampled.a);
 }
 """
 
@@ -40,8 +39,8 @@ uniform float4 uFaceParams;
 uniform float4 uFaceFill;
 
 float sdRoundedRect(float2 p, float2 b, float r) {
-    float2 q = abs(p) - b + r;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+    float2 q = abs(p) - max(b - float2(r), float2(0.0));
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
 float2 gradSdRoundedRect(float2 p, float2 b, float r) {
@@ -56,18 +55,21 @@ float2 gradSdRoundedRect(float2 p, float2 b, float r) {
 }
 
 half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
-    float a = max(float(sampled.a), 0.0001);
-    float3 c = float3(sampled.rgb) / a;
-    float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
-    if (faceParams.w > 0.0001) {
-        float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0);
-        c = mix(float3(Y * gain), c * gain, 1.0 + 0.3 * (1.0 - gain));
-        Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+    half a = max(sampled.a, half(0.001));
+    half3 c = sampled.rgb / a;
+    half3 lumaW = half3(0.2126, 0.7152, 0.0722);
+    half Y = dot(c, lumaW);
+    half4 fp = half4(faceParams);
+    half4 ff = half4(faceFill);
+    if (fp.w > half(0.0001)) {
+        half gain = clamp(half(1.0) - Y * fp.w, half(0.0), half(1.0));
+        c = mix(half3(Y * gain), c * gain, half(1.0) + half(0.3) * (half(1.0) - gain));
+        Y = dot(c, lumaW);
     }
-    c = (Y * (faceParams.z - faceParams.y) + faceParams.y) + (c - float3(Y)) * faceParams.x;
-    c = mix(c, faceFill.rgb, faceFill.a);
-    c = clamp(c, float3(0.0), float3(1.0));
-    return half4(half3(c * float(sampled.a)), sampled.a);
+    c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
+    c = mix(c, ff.rgb, ff.a);
+    c = clamp(c, half3(0.0), half3(1.0));
+    return half4(c * a, sampled.a);
 }
 
 half4 main(float2 coord) {

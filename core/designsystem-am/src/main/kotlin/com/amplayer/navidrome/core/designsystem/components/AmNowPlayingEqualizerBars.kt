@@ -25,19 +25,140 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import kotlin.math.abs
-import kotlin.math.sin
 import kotlinx.coroutines.delay
 
+/** Normalized duration of Apple Music's iOS 26 `BouncyBars.caar.json` loop. */
+internal const val BOUNCY_BARS_DURATION_SEC: Float = 2.66f
+
+/** Normalized CA keyframe times for `BouncyBars` `VariantA`. */
+internal val BOUNCY_BARS_KEY_TIMES: FloatArray = floatArrayOf(
+    0f,
+    0.091f,
+    0.1818f,
+    0.2727f,
+    0.3636f,
+    0.4545f,
+    0.5454f,
+    0.6363f,
+    0.7272f,
+    0.8181f,
+    0.909f,
+    1.0f,
+)
+
 /**
- * Apple Music "Now Playing" animated 3-bar audio equalizer icon (`APPLE_MUSIC_UI_SPEC.md` §2.7 & §4.3).
+ * Exact iOS 26 `BouncyBars.caar.json` `VariantA` normalized heights for the five closed-loop bars.
+ * Every bar's final frame matches its first frame for a seamless periodic loop.
+ */
+internal val BOUNCY_BARS_BAR_HEIGHTS: Array<FloatArray> = arrayOf(
+    floatArrayOf(0.490f, 0.510f, 0.429f, 0.789f, 0.655f, 0.310f, 0.473f, 0.510f, 0.532f, 0.688f, 0.709f, 0.490f),
+    floatArrayOf(0.770f, 0.480f, 0.770f, 0.552f, 0.451f, 0.461f, 0.881f, 0.700f, 0.907f, 0.534f, 0.519f, 0.770f),
+    floatArrayOf(0.600f, 0.680f, 0.580f, 0.829f, 0.680f, 0.790f, 0.614f, 0.880f, 0.571f, 0.829f, 0.620f, 0.600f),
+    floatArrayOf(0.330f, 0.589f, 0.680f, 0.469f, 0.937f, 0.599f, 0.717f, 0.520f, 0.688f, 0.440f, 0.730f, 0.330f),
+    floatArrayOf(0.400f, 0.240f, 0.489f, 0.570f, 0.421f, 0.339f, 0.250f, 0.720f, 0.290f, 0.588f, 0.501f, 0.400f),
+)
+
+private const val BOUNCY_BARS_BAR_COUNT: Int = 5
+private const val BOUNCY_BARS_UNIQUE_FRAME_COUNT: Int = 11
+
+/**
+ * Samples one bar of the iOS 26 `BouncyBars` sequence at [phaseSeconds] using periodic
+ * Catmull-Rom/cubic Hermite interpolation, matching Core Animation's `calculationMode = "cubic"`.
+ *
+ * The 2.66-second loop wraps cleanly, so `sample(0f) == sample(2.66f)`, and every result is
+ * clamped to the drawable height range `[RESTING_BAR_HEIGHT, 1f]`.
+ */
+internal fun sampleBouncyBarHeight(barIndex: Int, phaseSeconds: Float): Float {
+    val safeBarIndex = barIndex.coerceIn(0, BOUNCY_BARS_BAR_COUNT - 1)
+    val heights = BOUNCY_BARS_BAR_HEIGHTS[safeBarIndex]
+    if (!phaseSeconds.isFinite()) return heights[0].coerceIn(RESTING_BAR_HEIGHT, 1f)
+
+    var wrapped = phaseSeconds % BOUNCY_BARS_DURATION_SEC
+    if (wrapped < 0f) wrapped += BOUNCY_BARS_DURATION_SEC
+    var normalized = wrapped / BOUNCY_BARS_DURATION_SEC
+    if (normalized >= 1f) normalized = 0f
+
+    // Preserve exact CA keyframe values even when the caller's seconds -> normalized conversion
+    // lands a few float ULPs before a key time.
+    BOUNCY_BARS_KEY_TIMES.forEachIndexed { index, keyTime ->
+        if (abs(normalized - keyTime) <= 1e-5f) {
+            return heights[index.coerceAtMost(heights.lastIndex)]
+                .coerceIn(RESTING_BAR_HEIGHT, 1f)
+        }
+    }
+
+    val lastUniqueIndex = BOUNCY_BARS_UNIQUE_FRAME_COUNT - 1
+    var segment = 0
+    while (segment < lastUniqueIndex && normalized >= BOUNCY_BARS_KEY_TIMES[segment + 1]) {
+        segment++
+    }
+
+    fun valueAt(index: Int): Float =
+        heights[((index % BOUNCY_BARS_UNIQUE_FRAME_COUNT) + BOUNCY_BARS_UNIQUE_FRAME_COUNT) %
+            BOUNCY_BARS_UNIQUE_FRAME_COUNT]
+
+    fun keyTimeAt(index: Int): Float =
+        BOUNCY_BARS_KEY_TIMES[
+            ((index % BOUNCY_BARS_UNIQUE_FRAME_COUNT) + BOUNCY_BARS_UNIQUE_FRAME_COUNT) %
+                BOUNCY_BARS_UNIQUE_FRAME_COUNT
+        ]
+
+    val t0 = BOUNCY_BARS_KEY_TIMES[segment]
+    val t1 = if (segment == lastUniqueIndex) {
+        1f
+    } else {
+        BOUNCY_BARS_KEY_TIMES[segment + 1]
+    }
+    val dt = (t1 - t0).coerceAtLeast(1e-6f)
+    val u = ((normalized - t0) / dt).coerceIn(0f, 1f)
+
+    val v0 = valueAt(segment - 1)
+    val v1 = valueAt(segment)
+    val v2 = valueAt(segment + 1)
+    val v3 = valueAt(segment + 2)
+
+    val tPrev = if (segment == 0) {
+        keyTimeAt(lastUniqueIndex) - 1f
+    } else {
+        BOUNCY_BARS_KEY_TIMES[segment - 1]
+    }
+    val tNext = if (segment + 2 >= BOUNCY_BARS_UNIQUE_FRAME_COUNT) {
+        keyTimeAt(segment + 2) + 1f
+    } else {
+        BOUNCY_BARS_KEY_TIMES[segment + 2]
+    }
+
+    val m0 = (v2 - v0) / (t1 - tPrev).coerceAtLeast(1e-6f)
+    val m1 = (v3 - v1) / (tNext - t0).coerceAtLeast(1e-6f)
+
+    val u2 = u * u
+    val u3 = u2 * u
+    val h00 = 2f * u3 - 3f * u2 + 1f
+    val h10 = u3 - 2f * u2 + u
+    val h01 = -2f * u3 + 3f * u2
+    val h11 = u3 - u2
+    val sampled = h00 * v1 + h10 * dt * m0 + h01 * v2 + h11 * dt * m1
+
+    return if (sampled.isFinite()) {
+        sampled.coerceIn(RESTING_BAR_HEIGHT, 1f)
+    } else {
+        v1.coerceIn(RESTING_BAR_HEIGHT, 1f)
+    }
+}
+
+/**
+ * Apple Music "Now Playing" animated equalizer icon (`APPLE_MUSIC_UI_SPEC.md` §2.7 & §4.3).
+ *
+ * Defaults to the five-bar iOS 26 `BouncyBars.caar.json` animation; pass [barCount] `3` for the
+ * compact legacy three-bar meter. Other values are coerced to the nearest supported count.
  *
  * Performance guarantees:
- * - Pure `Modifier.drawBehind` drawing 3 rounded vertical bars inside `14dp x 14dp`.
+ * - Pure `Modifier.drawBehind` drawing rounded vertical bars inside `14dp x 14dp`.
  * - Frame-paced **20fps** (`delay(42ms)` + `withFrameNanos`) so 120Hz panels incur **0** intermediate
  *   VSYNC coroutine wakeups between 50ms steps.
  * - Automatically gated by [Lifecycle.State.RESUMED] and [LocalAmBrowseBackdropAllowed] so occluded
  *   browse rows render **0** frames behind settled Now Playing or full-screen modal sheets.
- * - Smoothly settles to three resting horizontal dashes at the bottom when paused.
+ * - Smoothly settles to resting horizontal dashes at the bottom when paused.
  * - Bar heights are read strictly inside `drawBehind`, causing **0 parent recompositions**.
  */
 @Composable
@@ -46,7 +167,13 @@ fun AmNowPlayingEqualizerBars(
     modifier: Modifier = Modifier,
     barColor: Color = AmTheme.colors.brandPrimary,
     size: Dp = 14.dp,
+    barCount: Int = 5,
 ) {
+    val resolvedBarCount = when (barCount) {
+        3 -> 3
+        5 -> 5
+        else -> if (barCount < 4) 3 else 5
+    }
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
@@ -57,17 +184,15 @@ fun AmNowPlayingEqualizerBars(
     }
     val canAnimateVisible = isResumed && isBackdropAllowed
 
-    val bar0 = remember { mutableFloatStateOf(RESTING_BAR_HEIGHT) }
-    val bar1 = remember { mutableFloatStateOf(RESTING_BAR_HEIGHT) }
-    val bar2 = remember { mutableFloatStateOf(RESTING_BAR_HEIGHT) }
+    val barHeights = remember {
+        List(BOUNCY_BARS_BAR_COUNT) { mutableFloatStateOf(RESTING_BAR_HEIGHT) }
+    }
     val phaseState = remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(isPlaying, canAnimateVisible) {
+    LaunchedEffect(isPlaying, canAnimateVisible, resolvedBarCount) {
         if (!canAnimateVisible) {
             if (!isPlaying) {
-                bar0.floatValue = RESTING_BAR_HEIGHT
-                bar1.floatValue = RESTING_BAR_HEIGHT
-                bar2.floatValue = RESTING_BAR_HEIGHT
+                barHeights.forEach { it.floatValue = RESTING_BAR_HEIGHT }
             }
             return@LaunchedEffect
         }
@@ -84,13 +209,11 @@ fun AmNowPlayingEqualizerBars(
 
         if (animationsDisabled) {
             if (isPlaying) {
-                bar0.floatValue = STATIC_PLAYING_BAR_0
-                bar1.floatValue = STATIC_PLAYING_BAR_1
-                bar2.floatValue = STATIC_PLAYING_BAR_2
+                for (index in 0 until resolvedBarCount) {
+                    barHeights[index].floatValue = STATIC_PLAYING_BAR_HEIGHTS[index]
+                }
             } else {
-                bar0.floatValue = RESTING_BAR_HEIGHT
-                bar1.floatValue = RESTING_BAR_HEIGHT
-                bar2.floatValue = RESTING_BAR_HEIGHT
+                barHeights.forEach { it.floatValue = RESTING_BAR_HEIGHT }
             }
             return@LaunchedEffect
         }
@@ -100,9 +223,9 @@ fun AmNowPlayingEqualizerBars(
             while (true) {
                 val liveScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
                 if (liveScale <= 0f) {
-                    bar0.floatValue = STATIC_PLAYING_BAR_0
-                    bar1.floatValue = STATIC_PLAYING_BAR_1
-                    bar2.floatValue = STATIC_PLAYING_BAR_2
+                    for (index in 0 until resolvedBarCount) {
+                        barHeights[index].floatValue = STATIC_PLAYING_BAR_HEIGHTS[index]
+                    }
                     return@LaunchedEffect
                 }
                 withFrameNanos { frameNanos ->
@@ -112,48 +235,38 @@ fun AmNowPlayingEqualizerBars(
                         (frameNanos - lastStepNanos).coerceAtLeast(1L)
                     }
                     lastStepNanos = frameNanos
-                    val nextPhase = (phaseState.floatValue + (deltaNanos / 1_000_000_000f).coerceAtMost(0.1f)) % 3600f
+                    val deltaSeconds = (deltaNanos / 1_000_000_000f).coerceAtMost(0.1f)
+                    val nextPhase = (phaseState.floatValue + deltaSeconds) % BOUNCY_BARS_DURATION_SEC
                     phaseState.floatValue = nextPhase
 
-                    val t0 = 0.24f + 0.72f * (0.5f + 0.5f * sin(nextPhase * 7.3f + 0.2f))
-                    val t1 = 0.30f + 0.68f * (0.5f + 0.5f * sin(nextPhase * 9.1f + 2.1f))
-                    val t2 = 0.22f + 0.74f * (0.5f + 0.5f * sin(nextPhase * 6.2f + 4.3f))
-
-                    bar0.floatValue += (t0 - bar0.floatValue) * 0.45f
-                    bar1.floatValue += (t1 - bar1.floatValue) * 0.45f
-                    bar2.floatValue += (t2 - bar2.floatValue) * 0.45f
+                    for (index in 0 until resolvedBarCount) {
+                        barHeights[index].floatValue = sampleBouncyBarHeight(index, nextPhase)
+                    }
                 }
                 delay(FRAME_SLEEP_20FPS_MS)
             }
         } else {
-            val initialDelta = maxOf(
-                abs(bar0.floatValue - RESTING_BAR_HEIGHT),
-                abs(bar1.floatValue - RESTING_BAR_HEIGHT),
-                abs(bar2.floatValue - RESTING_BAR_HEIGHT),
-            )
+            val initialDelta = (0 until resolvedBarCount).maxOf { index ->
+                abs(barHeights[index].floatValue - RESTING_BAR_HEIGHT)
+            }
             if (initialDelta < 0.01f) {
-                bar0.floatValue = RESTING_BAR_HEIGHT
-                bar1.floatValue = RESTING_BAR_HEIGHT
-                bar2.floatValue = RESTING_BAR_HEIGHT
+                barHeights.forEach { it.floatValue = RESTING_BAR_HEIGHT }
                 return@LaunchedEffect
             }
 
             var settled = false
             while (!settled) {
                 withFrameNanos {
-                    bar0.floatValue += (RESTING_BAR_HEIGHT - bar0.floatValue) * 0.42f
-                    bar1.floatValue += (RESTING_BAR_HEIGHT - bar1.floatValue) * 0.42f
-                    bar2.floatValue += (RESTING_BAR_HEIGHT - bar2.floatValue) * 0.42f
+                    for (index in 0 until resolvedBarCount) {
+                        barHeights[index].floatValue +=
+                            (RESTING_BAR_HEIGHT - barHeights[index].floatValue) * 0.42f
+                    }
 
-                    val maxDelta = maxOf(
-                        abs(bar0.floatValue - RESTING_BAR_HEIGHT),
-                        abs(bar1.floatValue - RESTING_BAR_HEIGHT),
-                        abs(bar2.floatValue - RESTING_BAR_HEIGHT),
-                    )
+                    val maxDelta = (0 until resolvedBarCount).maxOf { index ->
+                        abs(barHeights[index].floatValue - RESTING_BAR_HEIGHT)
+                    }
                     if (maxDelta < 0.01f) {
-                        bar0.floatValue = RESTING_BAR_HEIGHT
-                        bar1.floatValue = RESTING_BAR_HEIGHT
-                        bar2.floatValue = RESTING_BAR_HEIGHT
+                        barHeights.forEach { it.floatValue = RESTING_BAR_HEIGHT }
                         settled = true
                     }
                 }
@@ -170,32 +283,30 @@ fun AmNowPlayingEqualizerBars(
             .drawBehind {
                 val widthPx = this.size.width
                 val heightPx = this.size.height
-                val gapPx = widthPx * 0.14f
-                val barWidthPx = (widthPx - gapPx * 2f) / 3f
+                val barWidthPx: Float
+                val gapPx: Float
+                if (resolvedBarCount == 5) {
+                    barWidthPx = widthPx * 0.125f
+                    gapPx = (widthPx - barWidthPx * 5f) / 4f
+                } else {
+                    gapPx = widthPx * 0.14f
+                    barWidthPx = (widthPx - gapPx * 2f) / 3f
+                }
                 val cornerRadius = CornerRadius(barWidthPx * 0.45f, barWidthPx * 0.45f)
 
-                val h0 = (heightPx * bar0.floatValue).coerceAtLeast(barWidthPx * 0.65f)
-                val h1 = (heightPx * bar1.floatValue).coerceAtLeast(barWidthPx * 0.65f)
-                val h2 = (heightPx * bar2.floatValue).coerceAtLeast(barWidthPx * 0.65f)
-
-                drawRoundRect(
-                    color = barColor,
-                    topLeft = Offset(0f, heightPx - h0),
-                    size = Size(barWidthPx, h0),
-                    cornerRadius = cornerRadius,
-                )
-                drawRoundRect(
-                    color = barColor,
-                    topLeft = Offset(barWidthPx + gapPx, heightPx - h1),
-                    size = Size(barWidthPx, h1),
-                    cornerRadius = cornerRadius,
-                )
-                drawRoundRect(
-                    color = barColor,
-                    topLeft = Offset((barWidthPx + gapPx) * 2f, heightPx - h2),
-                    size = Size(barWidthPx, h2),
-                    cornerRadius = cornerRadius,
-                )
+                for (index in 0 until resolvedBarCount) {
+                    val barHeightPx = (heightPx * barHeights[index].floatValue)
+                        .coerceAtLeast(barWidthPx * 0.65f)
+                    drawRoundRect(
+                        color = barColor,
+                        topLeft = Offset(
+                            x = index * (barWidthPx + gapPx),
+                            y = heightPx - barHeightPx,
+                        ),
+                        size = Size(barWidthPx, barHeightPx),
+                        cornerRadius = cornerRadius,
+                    )
+                }
             },
     )
 }
@@ -203,6 +314,10 @@ fun AmNowPlayingEqualizerBars(
 internal const val FRAME_INTERVAL_20FPS_NANOS: Long = 50_000_000L
 internal const val FRAME_SLEEP_20FPS_MS: Long = 42L
 private const val RESTING_BAR_HEIGHT: Float = 0.17f
-private const val STATIC_PLAYING_BAR_0: Float = 0.62f
-private const val STATIC_PLAYING_BAR_1: Float = 0.94f
-private const val STATIC_PLAYING_BAR_2: Float = 0.44f
+private val STATIC_PLAYING_BAR_HEIGHTS: FloatArray = floatArrayOf(
+    0.49f,
+    0.77f,
+    0.60f,
+    0.33f,
+    0.40f,
+)

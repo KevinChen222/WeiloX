@@ -232,7 +232,88 @@ class FluidArtworkBackgroundTest {
         assertEquals(0.40f, atMid.fluidWeights[0], 1e-4f)
         assertEquals(0.275f, atMid.fluidWeights[1], 1e-4f)
         assertEquals(1.0f, atMid.fluidWeights.sum(), 1e-4f)
-        assertEquals((from.fluidAnchors[0].red + to.fluidAnchors[0].red) * 0.5f, atMid.fluidAnchors[0].red, 1e-3f)
+
+        // Complementary hues must blend through a bright, chromatic Oklab midpoint instead of
+        // collapsing to muddy linear-sRGB grey (0.5, 0.5, 0.5).
+        val blueYellowFrom = ArtworkPalette.DefaultStandard.copy(
+            fluidAnchors = persistentListOf(
+                Color(0xFF0000FF),
+                Color(0xFF0000FF),
+                Color(0xFF0000FF),
+                Color(0xFF0000FF),
+            ),
+        )
+        val blueYellowTo = ArtworkPalette.DefaultStandard.copy(
+            fluidAnchors = persistentListOf(
+                Color(0xFFFFFF00),
+                Color(0xFFFFFF00),
+                Color(0xFFFFFF00),
+                Color(0xFFFFFF00),
+            ),
+        )
+        val perceptualMid = FluidArtworkProcessor
+            .interpolatePaletteAnchors(blueYellowFrom, blueYellowTo, 0.5f)
+            .fluidAnchors[0]
+        val midLuma = 0.2126f * perceptualMid.red +
+            0.7152f * perceptualMid.green +
+            0.0722f * perceptualMid.blue
+        val midChroma = maxOf(perceptualMid.red, perceptualMid.green, perceptualMid.blue) -
+            minOf(perceptualMid.red, perceptualMid.green, perceptualMid.blue)
+        assertTrue(
+            "Oklab blue/yellow midpoint (luma=$midLuma, $perceptualMid) must stay brighter than muddy sRGB grey",
+            midLuma > 0.55f,
+        )
+        assertTrue(
+            "Oklab blue/yellow midpoint (chroma=$midChroma) must stay chromatic rather than neutral grey",
+            midChroma > 0.20f,
+        )
+    }
+
+    @Test
+    fun `OklabColorMath roundtrips sRGB through perceptual Oklab within 1e-3`() {
+        val samples = listOf(
+            Color.White,
+            Color.Black,
+            Color.Red,
+            Color.Green,
+            Color.Blue,
+            Color(0xFF808080),
+            Color(0xFF336699),
+            Color(0xFFCC8844),
+        )
+        for (c in samples) {
+            val lab = OklabColorMath.srgbToOklab(c.red, c.green, c.blue)
+            val rgb = OklabColorMath.oklabToSrgb(lab[0], lab[1], lab[2])
+            assertTrue(
+                "Oklab roundtrip for $c must stay within 1e-3 (r=${rgb[0]}, g=${rgb[1]}, b=${rgb[2]})",
+                kotlin.math.abs(c.red - rgb[0]) < 1e-3f &&
+                    kotlin.math.abs(c.green - rgb[1]) < 1e-3f &&
+                    kotlin.math.abs(c.blue - rgb[2]) < 1e-3f,
+            )
+        }
+
+        // Linear-sRGB transfer functions invert each other exactly at reference points
+        assertEquals(0f, OklabColorMath.srgbToLinear(0f), 1e-6f)
+        assertEquals(1f, OklabColorMath.srgbToLinear(1f), 1e-6f)
+        assertEquals(0f, OklabColorMath.linearToSrgb(0f), 1e-6f)
+        assertEquals(1f, OklabColorMath.linearToSrgb(1f), 1e-6f)
+        assertEquals(0.5f, OklabColorMath.linearToSrgb(OklabColorMath.srgbToLinear(0.5f)), 1e-5f)
+    }
+
+    @Test
+    fun `Oklab lerp keeps exact endpoints and interpolates alpha linearly`() {
+        val a = Color(0xFF102030)
+        val b = Color(0xFF504030)
+        assertEquals(a, OklabColorMath.lerpSrgbViaOklab(a, b, 0f))
+        assertEquals(a, OklabColorMath.lerpSrgbViaOklab(a, b, -0.25f))
+        assertEquals(b, OklabColorMath.lerpSrgbViaOklab(a, b, 1f))
+        assertEquals(b, OklabColorMath.lerpSrgbViaOklab(a, b, 1.5f))
+        assertEquals(b, OklabColorMath.lerpSrgbViaOklab(a, b, Float.NaN))
+
+        val translucentA = a.copy(alpha = 0.2f)
+        val translucentB = b.copy(alpha = 0.8f)
+        val mid = OklabColorMath.lerpSrgbViaOklab(translucentA, translucentB, 0.5f)
+        assertEquals(0.5f, mid.alpha, 0.005f)
     }
 
     @Test
@@ -260,6 +341,12 @@ class FluidArtworkBackgroundTest {
         assertTrue(src.contains("uniform float2 uVignetteParams;"))
         assertTrue(src.contains("uniform shader uOldTex;"))
         assertTrue(src.contains("uniform shader uNewTex;"))
+        assertTrue("Shader must define fast perceptual Oklab forward conversion", src.contains("half3 srgbToOklab("))
+        assertTrue("Shader must define fast perceptual Oklab inverse conversion", src.contains("half3 oklabToSrgb("))
+        assertTrue("Shader must mix crossfade/composite colors in Oklab", src.contains("half3 mixOklab("))
+        assertTrue(src.contains("mixOklab(lobeColor, coverFluid, half(0.62))"))
+        assertTrue(src.contains("mixOklab(half3(uOldTex.eval(coordA).rgb)"))
+        assertTrue("Clean chroma lift must use half(1.18) to avoid Oklab clipping", src.contains("half(1.18)"))
         assertTrue(src.contains("half fastLobe("))
         assertTrue(src.contains("exp2("))
         assertTrue(src.contains("half2 w1 ="))

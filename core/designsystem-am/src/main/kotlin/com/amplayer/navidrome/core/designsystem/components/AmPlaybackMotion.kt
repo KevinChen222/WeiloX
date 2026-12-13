@@ -25,9 +25,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import kotlin.math.roundToInt
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
  * Pose of a single triangle glyph during the MeiloX-style 3-triangle skip ribbon exchange.
@@ -182,8 +185,9 @@ private class PlayPauseLayer(val isPlaying: Boolean, initialAlpha: Float) {
 }
 
 /**
- * MeiloX-style reversible play/pause icon morph: rapidly contracts to `0.30f` (60ms) while
- * cross-fading the incoming glyph, then springs smoothly back to `1.0f` (220ms).
+ * MeiloX-style reversible play/pause icon morph: rapidly contracts to `0.38f` while cross-fading
+ * the incoming glyph, then springs smoothly back to `1.0f` with the calibrated Music.app snap-in
+ * spring. Reduce Motion swaps the glyph immediately with no scale bounce.
  */
 @Composable
 fun AmPlayPauseMorphIcon(
@@ -198,28 +202,52 @@ fun AmPlayPauseMorphIcon(
 ) {
     var layers by remember { mutableStateOf(listOf(PlayPauseLayer(isPlaying, 1f))) }
     val scale = remember { Animatable(1f) }
+    val reduceMotion = mochiReduceMotion()
+    val motion = LocalAmMotionConfig.current
 
-    LaunchedEffect(isPlaying) {
+    LaunchedEffect(isPlaying, reduceMotion, motion) {
         if (layers.size == 1 && layers.single().isPlaying == isPlaying && scale.value == 1f) {
             return@LaunchedEffect
         }
         val incoming = layers.find { it.isPlaying == isPlaying }
             ?: PlayPauseLayer(isPlaying, 0f).also { layers = layers + it }
+        if (reduceMotion) {
+            scale.snapTo(1f)
+            layers.forEach { layer ->
+                layer.alpha.snapTo(if (layer === incoming) 1f else 0f)
+            }
+            layers = listOf(incoming)
+            return@LaunchedEffect
+        }
+        val dipDurationMs = JellyTimeScale.scaleDurationMs(60, motion.slowMotionFactor)
+        val fadeInDelayMs = JellyTimeScale.scaleDurationMs(20, motion.slowMotionFactor)
+        val fadeInDurationMs = JellyTimeScale.scaleDurationMs(220, motion.slowMotionFactor)
+        val fadeOutDurationMs = JellyTimeScale.scaleDurationMs(80, motion.slowMotionFactor)
         coroutineScope {
             launch {
-                scale.animateTo(0.30f, tween(durationMillis = 60, easing = EaseOutQuad))
-                scale.animateTo(1.00f, tween(durationMillis = 220, easing = EaseOutQuad))
+                scale.animateTo(0.38f, tween(durationMillis = dipDurationMs, easing = EaseOutQuad))
+                scale.animateTo(1.00f, motion.appleSnapInSpring())
             }
             layers.forEach { layer ->
                 launch {
                     if (layer === incoming) {
                         layer.alpha.animateTo(
                             targetValue = maxOf(0.5f, layer.alpha.value),
-                            animationSpec = tween(durationMillis = 60, delayMillis = 20, easing = LinearEasing),
+                            animationSpec = tween(
+                                durationMillis = dipDurationMs,
+                                delayMillis = fadeInDelayMs,
+                                easing = LinearEasing,
+                            ),
                         )
-                        layer.alpha.animateTo(1f, tween(durationMillis = 220, easing = LinearEasing))
+                        layer.alpha.animateTo(
+                            1f,
+                            tween(durationMillis = fadeInDurationMs, easing = LinearEasing),
+                        )
                     } else {
-                        layer.alpha.animateTo(0f, tween(durationMillis = 80, easing = LinearEasing))
+                        layer.alpha.animateTo(
+                            0f,
+                            tween(durationMillis = fadeOutDurationMs, easing = LinearEasing),
+                        )
                     }
                 }
             }
@@ -275,15 +303,24 @@ fun AmSkipRibbonIcon(
 ) {
     val travel = remember { Animatable(triggerCount.toFloat()) }
     val frame = remember { derivedStateOf { AmSkipRibbonMath.sample(travel.value % 1f) } }
+    val reduceMotion = mochiReduceMotion()
+    val motion = LocalAmMotionConfig.current
 
-    LaunchedEffect(triggerCount) {
+    LaunchedEffect(triggerCount, reduceMotion, motion) {
         val remaining = triggerCount.toFloat() - travel.value
         if (remaining > 0f) {
-            val duration = (remaining * AmSkipRibbonMath.DURATION_MILLIS).roundToInt().coerceAtLeast(1)
-            travel.animateTo(
-                targetValue = triggerCount.toFloat(),
-                animationSpec = tween(durationMillis = duration, easing = LinearEasing),
-            )
+            if (reduceMotion) {
+                travel.snapTo(triggerCount.toFloat())
+            } else {
+                val baseDuration = (remaining * AmSkipRibbonMath.DURATION_MILLIS)
+                    .roundToInt()
+                    .coerceAtLeast(1)
+                val duration = JellyTimeScale.scaleDurationMs(baseDuration, motion.slowMotionFactor)
+                travel.animateTo(
+                    targetValue = triggerCount.toFloat(),
+                    animationSpec = tween(durationMillis = duration, easing = LinearEasing),
+                )
+            }
         } else if (remaining < 0f) {
             travel.snapTo(triggerCount.toFloat())
         }
@@ -333,12 +370,23 @@ fun rememberFavoritePopScale(
 ): () -> Float {
     val scale = remember(trackKey) { Animatable(1f) }
     var previous by remember(trackKey) { mutableStateOf(isFavorite) }
+    val reduceMotion = mochiReduceMotion()
+    val motion = LocalAmMotionConfig.current
 
-    LaunchedEffect(isFavorite, trackKey) {
+    LaunchedEffect(isFavorite, trackKey, reduceMotion, motion) {
         if (isFavorite && !previous) {
             scale.snapTo(1f)
-            scale.animateTo(1.30f, tween(durationMillis = 180))
-            scale.animateTo(1.00f, spring(dampingRatio = 0.60f, stiffness = 300f))
+            if (!reduceMotion) {
+                val expandDurationMs = JellyTimeScale.scaleDurationMs(180, motion.slowMotionFactor)
+                scale.animateTo(1.30f, tween(durationMillis = expandDurationMs))
+                scale.animateTo(
+                    1.00f,
+                    spring(
+                        dampingRatio = 0.60f,
+                        stiffness = motion.effectiveStiffness(300f),
+                    ),
+                )
+            }
         } else if (!isFavorite) {
             scale.snapTo(1f)
         }
