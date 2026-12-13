@@ -64,6 +64,7 @@ internal class QuickJsHostBindings(
     fun bind(
         qjs: QuickJs,
         pluginId: String,
+        evalId: String = "",
         envInitJson: String,
         runnerConfigJson: String,
         httpBridge: SandboxHttpBridge,
@@ -81,7 +82,7 @@ internal class QuickJsHostBindings(
             if (isCancelled()) throw CancellationException("Sandbox evaluation cancelled")
             val rawReqJson = args.getOrNull(0)?.toString().orEmpty()
             val parsedReq = json.decodeFromString(PluginHttpRequest.serializer(), rawReqJson)
-                .copy(pluginId = pluginId)
+                .copy(pluginId = pluginId, evalId = evalId)
             val reqId = parsedReq.requestId
             if (reqId.isNotEmpty()) activeRequestIds.add(reqId)
             activeHostIo.incrementAndGet()

@@ -40,8 +40,14 @@ internal class PluginRedirectAndSsrfGuard(
         return networkPolicies[key] ?: PluginNetworkPolicy.UNRESTRICTED
     }
 
-    fun createGuardedDns(policy: PluginNetworkPolicy): Dns = Dns { hostname ->
+    fun createGuardedDns(
+        policy: PluginNetworkPolicy,
+        isSelectedProxyHost: (String) -> Boolean = { false },
+    ): Dns = Dns { hostname ->
         val addresses = baseDns.lookup(hostname)
+        if (isSelectedProxyHost(hostname)) {
+            return@Dns addresses
+        }
         validateResolvedAddresses(hostname, addresses, policy)?.let { err ->
             throw IOException(err)
         }

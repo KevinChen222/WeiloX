@@ -406,7 +406,7 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 - **入参**：
   1. `musicItem: MusicItem` — 含全部 `sourcePayloadJson` 私有字段的曲目对象。
   2. `quality: "low" | "standard" | "high" | "super"` — 兼容传统 MusicFree 的 4 档键。
-  3. `options: { qualityTier, maxTier }` — **WeiloX 扩展第 3 参数**，精准传递 5 档标准音质上限：`"low"` / `"standard"` / `"high"` / `"lossless"` / `"hires"`。
+  3. `options: { qualityTier, maxTier, forceRefresh }` — **WeiloX 扩展第 3 参数**，精准传递 5 档标准音质上限：`"low"` / `"standard"` / `"high"` / `"lossless"` / `"hires"`；当宿主因地址过期（HTTP 403/410）或用户重试请求强制重新解析时，`options.forceRefresh` 为 `true`（插件应绕过自有短时效缓存重新拉取流地址）。
      - **标准推荐写法**：`const tier = (options && (options.qualityTier || options.maxTier)) || quality || "high";`
      - **上限语义（Ceiling）**：将 `tier` 视为**最高请求上限**；若该曲目无 `hires` 资源则自动顺次向下回落（`hires → lossless → high → standard → low`）。用户在播放页「信号路径」液态菜单或设置页切换音质上限时，宿主会自动清缓存并原位无缝重准备起播。
 
@@ -439,7 +439,8 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 | `allowPreload` | `boolean` | 否 | 无 | 下一曲预加载开关（默认 `true`；DRM 流由宿主强制禁用预加载） |
 
 - **可选 DRM 许可证交换钩子 `acquireDrmLicense(request)`（v2.0.38+）**：
-  - 当 `getMediaSource` 返回 `drm: { scheme: "widevine" | "clearkey", usePluginLicenseHook: true, context?: ... }` 时，Media3 会将 Android MediaDrm 密钥请求挑战路由至 `acquireDrmLicense({ scheme, keyRequestBase64, defaultUrl, requestType, context })`。
+  - 当 `getMediaSource` 返回 `drm: { scheme: "widevine" | "clearkey", usePluginLicenseHook: true, context?: ... }` 时，插件必须同时导出 `acquireDrmLicense`（否则宿主在解析阶段即快速返回 `UNSUPPORTED`）；Media3 会将 Android MediaDrm 密钥请求挑战路由至 `acquireDrmLicense(request)`。
+  - `request` 包含基础字段 `{ scheme, keyRequestBase64, defaultUrl, requestType, context }`，并在可捕获时附带可选关联字段：`licenseUrl`（流级许可证端点）、`keyServerUrl`（单次密钥请求原始 `licenseServerUrl`）、`initDataBase64`（本次密钥会话对应的 Base64 PSSH/initData）与 `keyIds`（从 PSSH 解析的小写十六进制 KID 数组），方便多会话 / 多密钥流做精准授权关联。
   - 插件返回 Base64 字符串或 `{ licenseBase64 }`（别名 `{ license }`）；许可证挑战、请求头与返回载荷永不写入日志。
 
 > **HTTP `403` / `410` 自动续播与播客单集分流**：

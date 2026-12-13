@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCryptoBridge
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -42,18 +43,20 @@ class InProcessQuickJsEngine(
                 errorCode = PluginJsEvalResult.ERROR_BUNDLE_CACHE_MISS,
             )
 
-        val jobs = activeJobsByPlugin.computeIfAbsent(hydrated.pluginId) {
+        val evalId = hydrated.evalId.ifBlank { UUID.randomUUID().toString() }
+        val evalRequest = if (hydrated.evalId == evalId) hydrated else hydrated.copy(evalId = evalId)
+        val jobs = activeJobsByPlugin.computeIfAbsent(evalRequest.pluginId) {
             java.util.Collections.synchronizedSet(HashSet())
         }
         val currentJob = coroutineContext[Job]
         if (currentJob != null) jobs.add(currentJob)
         try {
             executor.execute(
-                request = hydrated,
+                request = evalRequest,
                 httpBridge = httpBridge,
             )
         } catch (t: CancellationException) {
-            httpProxy.cancelPlugin(hydrated.pluginId)
+            httpProxy.cancelEval(evalId)
             throw t
         } finally {
             if (currentJob != null) jobs.remove(currentJob)

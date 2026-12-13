@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginManager
 import com.amplayer.navidrome.core.pluginruntime.sandbox.InProcessQuickJsEngine
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
@@ -27,6 +28,7 @@ import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
 import java.io.File
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
@@ -34,13 +36,23 @@ import java.net.ServerSocket
 import java.net.SocketAddress
 import java.net.URI
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import okhttp3.Dns
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Rule
@@ -59,18 +71,25 @@ class Stage4DrmAndLoopbackRuntimeTest {
 
     private fun createRuntime(
         allowLoopbackForTests: Boolean = false,
+        limits: PluginWatchdogLimits = PluginWatchdogLimits(),
+        dns: Dns? = null,
+        proxySelectorProvider: () -> ProxySelector? = ProxySelector::getDefault,
     ): Triple<DefaultPluginManager, OkHttpPluginHttpProxy, InProcessQuickJsEngine> {
         val fileStore = PluginEncryptedFileStore(File(tempFolder.root, "plugins"), passthroughCipher)
         val cookieRegistry = PluginCookieJarRegistry(fileStore)
+        val baseClient = OkHttpPluginHttpProxy.createDefaultPluginOkHttpClient()
         val httpProxy = OkHttpPluginHttpProxy(
             cookieJarRegistry = cookieRegistry,
+            baseClient = baseClient,
             allowLoopbackForTests = allowLoopbackForTests,
+            dns = dns ?: baseClient.dns,
+            proxySelectorProvider = proxySelectorProvider,
         )
         val jsEngine = InProcessQuickJsEngine(httpProxy = httpProxy)
         val storage = PluginEncryptedStorage(fileStore)
         val userVarsStore = PluginUserVariablesStore(fileStore)
-        val mfAdapter = MusicFreePluginAdapter(jsEngine = jsEngine, encryptedStorage = storage)
-        val lxAdapter = LxEnhancerAdapter(jsEngine = jsEngine, encryptedStorage = storage)
+        val mfAdapter = MusicFreePluginAdapter(jsEngine = jsEngine, limits = limits, encryptedStorage = storage)
+        val lxAdapter = LxEnhancerAdapter(jsEngine = jsEngine, limits = limits, encryptedStorage = storage)
         val authCoordinator = PluginAuthCoordinator(
             adapter = mfAdapter,
             fileStore = fileStore,
@@ -319,5 +338,390 @@ class Stage4DrmAndLoopbackRuntimeTest {
         val second = manager.resolveStream(song, AudioQualityTier.LOSSLESS)!!
         assertFalse(second.isPreview)
         assertEquals("https://full.example.com/lossless.m4a", second.uri)
+    }
+
+    @Test
+    fun acquireDrmLicenseForwardsOptionalPerKeyFieldsAndValidatesMissingHookEagerly() = runBlocking {
+        val licenseServer = MockWebServer()
+        val expectedLicense = "per-key-license-payload".toByteArray()
+        val expectedLicenseB64 = Base64.getEncoder().encodeToString(expectedLicense)
+        licenseServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/json")
+                .setBody("""{"licenseBase64":"$expectedLicenseB64"}"""),
+        )
+        licenseServer.start()
+        try {
+            val (manager, _, _) = createRuntime()
+            val port = licenseServer.port
+            val validScript = """
+                const axios = require('axios');
+                module.exports = {
+                  platform: 'DrmPerKeyFieldsDemo',
+                  version: '1.0.0',
+                  networkPolicy: { allowedHosts: ['127.0.0.1', 'cdn.example.com'], allowPrivateNetwork: true },
+                  async getMediaSource(item, quality, options) {
+                    return {
+                      url: options.forceRefresh
+                        ? 'https://cdn.example.com/refreshed/master.m3u8'
+                        : 'https://cdn.example.com/initial/master.m3u8',
+                      streamFormat: 'hls',
+                      drm: {
+                        scheme: 'widevine',
+                        multiSession: true,
+                        usePluginLicenseHook: true,
+                        context: { trackId: item.id }
+                      }
+                    };
+                  },
+                  async acquireDrmLicense(req) {
+                    const res = await axios.post('http://127.0.0.1:$port/lic', {
+                      scheme: req.scheme,
+                      keyRequestBase64: req.keyRequestBase64,
+                      defaultUrl: req.defaultUrl,
+                      requestType: req.requestType,
+                      context: req.context,
+                      licenseUrl: req.licenseUrl,
+                      keyServerUrl: req.keyServerUrl,
+                      initDataBase64: req.initDataBase64,
+                      keyIds: req.keyIds
+                    });
+                    return res.data;
+                  }
+                };
+            """.trimIndent()
+            val installed = manager.confirmInstallPlugin(manager.previewPluginFromSource(validScript).getOrThrow()).getOrThrow().plugin
+            val song = Song(id = "s-per-key", serverId = installed.serverId, title = "Track", displayArtist = "Artist")
+
+            // Verify options.forceRefresh propagation
+            val initial = manager.resolveStream(song, AudioQualityTier.HIGH, forceRefresh = false)!!
+            assertEquals("https://cdn.example.com/initial/master.m3u8", initial.uri)
+            val refreshed = manager.resolveStream(song, AudioQualityTier.HIGH, forceRefresh = true)!!
+            assertEquals("https://cdn.example.com/refreshed/master.m3u8", refreshed.uri)
+
+            // Verify all per-key fields reach JS acquireDrmLicense
+            val licResult = manager.acquireDrmLicense(
+                serverId = installed.serverId,
+                request = PluginDrmLicenseRequest(
+                    scheme = PluginDrmScheme.WIDEVINE,
+                    keyRequestBase64 = "Y2hhbGxlbmdl",
+                    defaultUrl = "https://key.example.com/k1",
+                    requestType = "initial",
+                    contextJson = """{"trackId":"s-per-key"}""",
+                    licenseUrl = "https://stream.example.com/wv",
+                    keyServerUrl = "https://key.example.com/k1",
+                    initDataBase64 = "cHNzaA==",
+                    keyIds = listOf("00112233445566778899aabbccddeeff"),
+                ),
+            )
+            assertTrue("Expected success, got ${licResult.exceptionOrNull()}", licResult.isSuccess)
+            assertArrayEquals(expectedLicense, licResult.getOrThrow())
+            val body = licenseServer.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()
+            assertTrue(body.contains("\"licenseUrl\":\"https://stream.example.com/wv\""))
+            assertTrue(body.contains("\"keyServerUrl\":\"https://key.example.com/k1\""))
+            assertTrue(body.contains("\"initDataBase64\":\"cHNzaA==\""))
+            assertTrue(body.contains("\"keyIds\":[\"00112233445566778899aabbccddeeff\"]"))
+
+            // Eager validation: usePluginLicenseHook=true without exported acquireDrmLicense throws UNSUPPORTED
+            val missingHookScript = """
+                module.exports = {
+                  platform: 'DrmMissingHookDemo',
+                  version: '1.0.0',
+                  async getMediaSource() {
+                    return {
+                      url: 'https://cdn.example.com/master.m3u8',
+                      streamFormat: 'hls',
+                      drm: { scheme: 'widevine', usePluginLicenseHook: true }
+                    };
+                  }
+                };
+            """.trimIndent()
+            val missingHookPlugin = manager.confirmInstallPlugin(
+                manager.previewPluginFromSource(missingHookScript).getOrThrow(),
+            ).getOrThrow().plugin
+            try {
+                manager.resolveStream(
+                    Song(id = "s-missing", serverId = missingHookPlugin.serverId, title = "Track", displayArtist = "Artist"),
+                    AudioQualityTier.HIGH,
+                )
+                fail("Expected PluginSourceException(UNSUPPORTED) when acquireDrmLicense hook is missing")
+            } catch (ex: PluginSourceException) {
+                assertEquals(PluginErrorCode.UNSUPPORTED, ex.code)
+            }
+        } finally {
+            licenseServer.shutdown()
+        }
+    }
+
+    @Test
+    fun resolveStreamMapsWatchdogTimeoutToTimeoutExceptionAndPropagatesCancellation() = runBlocking {
+        val slowServer = MockWebServer()
+        val cancelStreamEntered = CountDownLatch(1)
+        val cancelLicEntered = CountDownLatch(1)
+        val releaseServer = CountDownLatch(1)
+        slowServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                when (request.path) {
+                    "/slow-cancel-stream" -> cancelStreamEntered.countDown()
+                    "/slow-cancel-lic" -> cancelLicEntered.countDown()
+                }
+                releaseServer.await(5, TimeUnit.SECONDS)
+                return MockResponse().setResponseCode(200).setBody("""{"url":"https://cdn.example.com/a.m4a"}""")
+            }
+        }
+        slowServer.start()
+        try {
+            val port = slowServer.port
+            val tightLimits = PluginWatchdogLimits(singleCallTimeoutMs = 400L, totalTimeoutMs = 500L)
+            val (timeoutManager, _, _) = createRuntime(limits = tightLimits)
+            val script = """
+                const axios = require('axios');
+                module.exports = {
+                  platform: 'TimeoutAndCancelDemo',
+                  version: '1.0.0',
+                  networkPolicy: { allowedHosts: ['127.0.0.1'], allowPrivateNetwork: true },
+                  async getMediaSource(item) {
+                    const path = item.id === 's-cancel' ? '/slow-cancel-stream' : '/slow-timeout';
+                    const res = await axios.get('http://127.0.0.1:$port' + path, { timeout: 5000 });
+                    return res.data;
+                  },
+                  async acquireDrmLicense() {
+                    const res = await axios.get('http://127.0.0.1:$port/slow-cancel-lic', { timeout: 5000 });
+                    return { licenseBase64: 'bGlj' };
+                  }
+                };
+            """.trimIndent()
+            val installed = timeoutManager.confirmInstallPlugin(
+                timeoutManager.previewPluginFromSource(script).getOrThrow(),
+            ).getOrThrow().plugin
+            val song = Song(id = "s-timeout", serverId = installed.serverId, title = "Slow", displayArtist = "Artist")
+
+            // 1. Watchdog timeout maps to PluginSourceException(TIMEOUT), NOT null
+            try {
+                timeoutManager.resolveStream(song, AudioQualityTier.HIGH)
+                fail("Expected PluginSourceException(TIMEOUT)")
+            } catch (ex: PluginSourceException) {
+                assertEquals(PluginErrorCode.TIMEOUT, ex.code)
+            }
+
+            // 2. Coroutine cancellation propagates cleanly from both resolveStream and acquireDrmLicense
+            val (cancelManager, _, _) = createRuntime()
+            val installedCancel = cancelManager.confirmInstallPlugin(
+                cancelManager.previewPluginFromSource(script).getOrThrow(),
+            ).getOrThrow().plugin
+            val cancelSong = song.copy(id = "s-cancel", serverId = installedCancel.serverId)
+
+            var streamCancelled = false
+            val streamJob = launch(Dispatchers.IO) {
+                try {
+                    cancelManager.resolveStream(cancelSong, AudioQualityTier.HIGH)
+                } catch (c: CancellationException) {
+                    streamCancelled = true
+                    throw c
+                }
+            }
+            assertTrue(cancelStreamEntered.await(3, TimeUnit.SECONDS))
+            streamJob.cancel()
+            streamJob.join()
+            assertTrue("resolveStream must rethrow CancellationException", streamCancelled)
+
+            var licCancelled = false
+            val licJob = launch(Dispatchers.IO) {
+                try {
+                    cancelManager.acquireDrmLicense(
+                        serverId = installedCancel.serverId,
+                        request = PluginDrmLicenseRequest(
+                            scheme = PluginDrmScheme.WIDEVINE,
+                            keyRequestBase64 = "Y2hhbGxlbmdl",
+                        ),
+                    )
+                } catch (c: CancellationException) {
+                    licCancelled = true
+                    throw c
+                }
+            }
+            assertTrue(cancelLicEntered.await(3, TimeUnit.SECONDS))
+            licJob.cancel()
+            licJob.join()
+            assertTrue("acquireDrmLicense must rethrow CancellationException", licCancelled)
+        } finally {
+            releaseServer.countDown()
+            slowServer.shutdown()
+        }
+    }
+
+    @Test
+    fun okHttpProxyExemptsProxyHostnameTreatsManifestMimesAsTextAndIsolatesEvalCancellation() = runBlocking {
+        // 1. HLS/DASH manifest MIME types are decoded as text (not binary base64)
+        assertFalse(OkHttpPluginHttpProxy.isBinaryContentType("application/vnd.apple.mpegurl"))
+        assertFalse(OkHttpPluginHttpProxy.isBinaryContentType("application/x-mpegurl; charset=utf-8"))
+        assertFalse(OkHttpPluginHttpProxy.isBinaryContentType("audio/mpegurl"))
+        assertFalse(OkHttpPluginHttpProxy.isBinaryContentType("audio/x-mpegurl"))
+        assertFalse(OkHttpPluginHttpProxy.isBinaryContentType("application/dash+xml"))
+        assertTrue(OkHttpPluginHttpProxy.isBinaryContentType("application/octet-stream"))
+
+        // 2. Proxy hostname exemption in OkHttpPluginHttpProxy while target DNS rebinding remains blocked
+        val proxyServer = MockWebServer()
+        proxyServer.enqueue(
+            MockResponse()
+                .setResponseCode(200)
+                .addHeader("Content-Type", "application/vnd.apple.mpegurl")
+                .setBody("#EXTM3U\n#EXT-X-VERSION:7\n"),
+        )
+        proxyServer.start()
+        try {
+            val hostnameProxy = Proxy(
+                Proxy.Type.HTTP,
+                InetSocketAddress.createUnresolved("proxy.corp.local", proxyServer.port),
+            )
+            var useProxy = true
+            val fakeSelector = object : ProxySelector() {
+                override fun select(uri: URI?): List<Proxy> =
+                    if (useProxy) listOf(hostnameProxy) else listOf(Proxy.NO_PROXY)
+
+                override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) = Unit
+            }
+            val fakeDns = Dns { hostname ->
+                when (hostname.lowercase()) {
+                    "proxy.corp.local", "rebind.example.com" ->
+                        listOf(InetAddress.getByAddress(hostname, byteArrayOf(127, 0, 0, 1)))
+                    else -> Dns.SYSTEM.lookup(hostname)
+                }
+            }
+            val (_, httpProxy, _) = createRuntime(
+                dns = fakeDns,
+                proxySelectorProvider = { fakeSelector },
+            )
+            httpProxy.updatePluginNetworkPolicy(
+                pluginId = "proxy_test_plugin",
+                policy = PluginNetworkPolicy(
+                    allowedHosts = listOf("cdn.example.com", "rebind.example.com"),
+                    allowPrivateNetwork = false,
+                ),
+            )
+
+            val manifestResp = httpProxy.execute(
+                PluginHttpRequest(
+                    pluginId = "proxy_test_plugin",
+                    requestId = "r-manifest",
+                    url = "http://cdn.example.com/master.m3u8",
+                    responseType = "auto",
+                ),
+            )
+            assertEquals(200, manifestResp.status)
+            assertEquals("#EXTM3U\n#EXT-X-VERSION:7\n", manifestResp.bodyText)
+            assertNull("HLS manifest MIME should not base64-encode response", manifestResp.bodyBase64)
+
+            // Direct target DNS rebinding to 127.0.0.1 must remain blocked
+            useProxy = false
+            val rebindResp = httpProxy.execute(
+                PluginHttpRequest(
+                    pluginId = "proxy_test_plugin",
+                    requestId = "r-rebind",
+                    url = "http://rebind.example.com:${proxyServer.port}/secret",
+                ),
+            )
+            assertEquals(0, rebindResp.status)
+            assertTrue("Expected SSRF block error, got: ${rebindResp.error}", rebindResp.error.orEmpty().contains("SSRF"))
+        } finally {
+            proxyServer.shutdown()
+        }
+
+        // 3. Per-eval cancellation (cancelEval) does NOT abort sibling concurrent eval HTTP for same plugin
+        val concurrentServer = MockWebServer()
+        val evalAEntered = CountDownLatch(1)
+        val evalBEntered = CountDownLatch(1)
+        val releaseEvalB = CountDownLatch(1)
+        val releaseEvalA = CountDownLatch(1)
+        concurrentServer.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/eval-a" -> {
+                    evalAEntered.countDown()
+                    releaseEvalA.await(5, TimeUnit.SECONDS)
+                    MockResponse().setResponseCode(200).setBody("a-done")
+                }
+                "/eval-b" -> {
+                    evalBEntered.countDown()
+                    releaseEvalB.await(5, TimeUnit.SECONDS)
+                    MockResponse().setResponseCode(200).setBody("b-ok")
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+        concurrentServer.start()
+        try {
+            val (_, httpProxy, jsEngine) = createRuntime()
+            httpProxy.updatePluginNetworkPolicy(
+                pluginId = "concurrent_plugin",
+                policy = PluginNetworkPolicy(allowedHosts = listOf("127.0.0.1"), allowPrivateNetwork = true),
+            )
+            val port = concurrentServer.port
+            val evalAJob = launch(Dispatchers.IO) {
+                jsEngine.evaluate(
+                    PluginJsEvalRequest(
+                        pluginId = "concurrent_plugin",
+                        evalId = "eval-a",
+                        mode = PluginEvalMode.EVAL_RAW,
+                        scriptCode = "const axios = require('axios'); return axios.get('http://127.0.0.1:$port/eval-a', { timeout: 5000 }).then(r => r.data);",
+                    ),
+                )
+            }
+            val evalBDeferred = async(Dispatchers.IO) {
+                jsEngine.evaluate(
+                    PluginJsEvalRequest(
+                        pluginId = "concurrent_plugin",
+                        evalId = "eval-b",
+                        mode = PluginEvalMode.EVAL_RAW,
+                        scriptCode = "const axios = require('axios'); return axios.get('http://127.0.0.1:$port/eval-b', { timeout: 5000 }).then(r => r.data);",
+                    ),
+                )
+            }
+
+            assertTrue(evalAEntered.await(3, TimeUnit.SECONDS))
+            assertTrue(evalBEntered.await(3, TimeUnit.SECONDS))
+
+            // Cancel ONLY eval A while eval B is still in flight on the same plugin!
+            evalAJob.cancel()
+            evalAJob.join()
+
+            releaseEvalB.countDown()
+            val evalBResult = evalBDeferred.await()
+            assertTrue("Cancelling eval A must not abort eval B: ${evalBResult.errorMessage}", evalBResult.ok)
+            assertEquals("\"b-ok\"", evalBResult.resultJson)
+        } finally {
+            releaseEvalA.countDown()
+            releaseEvalB.countDown()
+            concurrentServer.shutdown()
+        }
+    }
+
+    @Test
+    fun urlShimLowercasesHostnamePerWhatwgSpec() = runBlocking {
+        val (_, _, jsEngine) = createRuntime()
+        val eval = jsEngine.evaluate(
+            PluginJsEvalRequest(
+                pluginId = "url_case_check",
+                mode = PluginEvalMode.EVAL_RAW,
+                scriptCode = """
+                    const u = new URL('HTTPS://CDN.EXAMPLE.COM:8443/Track/CaseSensitive?Key=Val#Frag');
+                    return {
+                      protocol: u.protocol,
+                      hostname: u.hostname,
+                      host: u.host,
+                      origin: u.origin,
+                      pathname: u.pathname,
+                      href: u.href
+                    };
+                """.trimIndent(),
+            ),
+        )
+        assertTrue("Eval failed: ${eval.errorMessage}", eval.ok)
+        val out = eval.resultJson.orEmpty()
+        assertTrue(out.contains("\"protocol\":\"https:\""))
+        assertTrue(out.contains("\"hostname\":\"cdn.example.com\""))
+        assertTrue(out.contains("\"host\":\"cdn.example.com:8443\""))
+        assertTrue(out.contains("\"origin\":\"https://cdn.example.com:8443\""))
+        assertTrue(out.contains("\"pathname\":\"/Track/CaseSensitive\""))
     }
 }

@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogTimeoutException
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.InstalledPlugin
@@ -39,6 +40,7 @@ import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginSourceException
@@ -52,6 +54,7 @@ import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.toImmutableList
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -393,7 +396,7 @@ internal class ManagedPluginMusicSource(
                     } else {
                         StreamCachePolicy.ALLOW
                     }
-                    val enhanced = runCatching {
+                    val enhanced = try {
                         lxEnhancerAdapter.resolveStream(
                             enhancerInfo = enhancerInfo,
                             scriptCode = enhancerBundle.entryCode,
@@ -403,7 +406,11 @@ internal class ManagedPluginMusicSource(
                             codeBundle = enhancerBundle,
                             userVariables = authCoordinator.getUserVariables(enhancerInfo.pluginId),
                         )
-                    }.getOrNull()
+                    } catch (cancel: CancellationException) {
+                        throw cancel
+                    } catch (_: Throwable) {
+                        null
+                    }
                     if (enhanced != null) {
                         return mergeEnhancedStreamRequestHeaders(
                             stream = enhanced,
@@ -427,6 +434,15 @@ internal class ManagedPluginMusicSource(
                 audioByteCachePolicyDefault = primaryBytePolicy,
                 codeBundle = bundle,
                 networkPolicy = pluginSnapshot.networkPolicy,
+                forceRefresh = forceRefresh,
+            )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (timeout: PluginWatchdogTimeoutException) {
+            throw PluginSourceException(
+                code = PluginErrorCode.TIMEOUT,
+                message = timeout.message ?: "Plugin stream resolution timed out",
+                cause = timeout,
             )
         } catch (structured: PluginSourceException) {
             throw structured
@@ -436,15 +452,21 @@ internal class ManagedPluginMusicSource(
         return primaryStream?.let { mergeStreamRequestHeaders(it, pluginSnapshot.requestHeaders) }
     }
 
-    internal suspend fun acquireDrmLicense(request: PluginDrmLicenseRequest): Result<ByteArray> = runCatching {
+    internal suspend fun acquireDrmLicense(request: PluginDrmLicenseRequest): Result<ByteArray> = try {
         val bundle = bundleProvider()
-        musicFreeAdapter.acquireDrmLicense(
-            pluginId = pluginSnapshot.pluginId,
-            scriptCode = bundle.entryCode,
-            userVariables = vars(),
-            request = request,
-            codeBundle = bundle,
+        Result.success(
+            musicFreeAdapter.acquireDrmLicense(
+                pluginId = pluginSnapshot.pluginId,
+                scriptCode = bundle.entryCode,
+                userVariables = vars(),
+                request = request,
+                codeBundle = bundle,
+            ),
         )
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (t: Throwable) {
+        Result.failure(t)
     }
 
     override suspend fun resolveArtwork(

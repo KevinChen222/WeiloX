@@ -410,7 +410,7 @@
       this.protocol = m[1].toLowerCase();
       this.username = m[2] || '';
       this.password = m[3] || '';
-      this.hostname = m[4] || '';
+      this.hostname = (m[4] || '').toLowerCase();
       this.port = m[5] || '';
       this.host = this.port ? this.hostname + ':' + this.port : this.hostname;
       this.origin = this.protocol + '//' + this.host;

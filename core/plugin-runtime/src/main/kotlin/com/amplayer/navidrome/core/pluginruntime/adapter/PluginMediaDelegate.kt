@@ -53,6 +53,8 @@ internal class PluginMediaDelegate(
         audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW,
         codeBundle: PluginCodeBundle? = null,
         networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
+        forceRefresh: Boolean = false,
+        hasAcquireDrmLicenseHook: Boolean? = null,
     ): ResolvedStreamMedia? {
         val itemJson = payloadCodec.restoreSongPayload(song)
         val raw = invoker.callMethod(
@@ -67,6 +69,7 @@ internal class PluginMediaDelegate(
                     buildJsonObject {
                         put("qualityTier", JsonPrimitive(qualityTier.wireKey))
                         put("maxTier", JsonPrimitive(qualityTier.wireKey))
+                        put("forceRefresh", JsonPrimitive(forceRefresh))
                     },
                 )
             },
@@ -94,7 +97,11 @@ internal class PluginMediaDelegate(
         val streamFormat = StreamMediaFormat.fromWireKey(
             obj.str("streamFormat") ?: obj.str("formatType"),
         ) ?: StreamMediaFormat.PROGRESSIVE
-        val drm = parseDrmConfig(obj["drm"], networkPolicy)
+        val drm = parseDrmConfig(
+            element = obj["drm"],
+            networkPolicy = networkPolicy,
+            hasAcquireDrmLicenseHook = hasAcquireDrmLicenseHook,
+        )
 
         val parsedUrlPolicy = StreamCachePolicy.fromWireKey(
             obj.str("cacheControl") ?: obj.str("urlCachePolicy"),
@@ -150,6 +157,18 @@ internal class PluginMediaDelegate(
                 val parsedCtx = runCatching { CONTEXT_JSON.parseToJsonElement(rawCtx) }.getOrNull()
                 put("context", parsedCtx ?: JsonPrimitive(rawCtx))
             }
+            request.licenseUrl?.takeIf { it.isNotBlank() }?.let { put("licenseUrl", JsonPrimitive(it)) }
+            request.keyServerUrl?.takeIf { it.isNotBlank() }?.let { put("keyServerUrl", JsonPrimitive(it)) }
+            request.initDataBase64?.takeIf { it.isNotBlank() }?.let { put("initDataBase64", JsonPrimitive(it)) }
+            val normalizedKeyIds = request.keyIds.map { it.trim() }.filter { it.isNotEmpty() }
+            if (normalizedKeyIds.isNotEmpty()) {
+                put(
+                    "keyIds",
+                    buildJsonArray {
+                        normalizedKeyIds.forEach { kid -> add(JsonPrimitive(kid)) }
+                    },
+                )
+            }
         }
         val raw = invoker.callMethod(
             pluginId = pluginId,
@@ -178,6 +197,7 @@ internal class PluginMediaDelegate(
     private fun parseDrmConfig(
         element: JsonElement?,
         networkPolicy: PluginNetworkPolicy,
+        hasAcquireDrmLicenseHook: Boolean? = null,
     ): PluginDrmConfig? {
         if (element == null || element is JsonNull) return null
         val drmObj = element as? JsonObject ?: return null
@@ -217,6 +237,12 @@ internal class PluginMediaDelegate(
             ?.takeIf { it.isNotEmpty() }
         val multiSession = drmObj.bool("multiSession") ?: false
         val usePluginLicenseHook = drmObj.bool("usePluginLicenseHook") ?: false
+        if (usePluginLicenseHook && hasAcquireDrmLicenseHook == false) {
+            throw PluginSourceException(
+                code = PluginErrorCode.UNSUPPORTED,
+                message = "Plugin enabled drm.usePluginLicenseHook but does not export acquireDrmLicense",
+            )
+        }
         val keyRequestContextJson = drmObj["context"]
             ?.takeUnless { it is JsonNull }
             ?.let { elem -> if (elem is JsonPrimitive && elem.isString) elem.content else elem.toString() }

@@ -315,7 +315,21 @@
           if (typeof target !== 'function') {
             throw new Error('Plugin method not found: ' + methodPath);
           }
-          return await target.apply(owner, Array.isArray(args) ? args : []);
+          var methodResult = await target.apply(owner, Array.isArray(args) ? args : []);
+          if (
+            methodPath === 'getMediaSource' &&
+            methodResult &&
+            typeof methodResult === 'object' &&
+            methodResult.drm &&
+            typeof methodResult.drm === 'object' &&
+            methodResult.drm.usePluginLicenseHook === true &&
+            typeof plugin.acquireDrmLicense !== 'function'
+          ) {
+            var missingHookErr = new Error('Plugin enabled drm.usePluginLicenseHook but does not export acquireDrmLicense');
+            missingHookErr.code = 'UNSUPPORTED';
+            throw missingHookErr;
+          }
+          return methodResult;
         })
         .then(function (res) {
           __hostResolveResult(

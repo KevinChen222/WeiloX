@@ -134,4 +134,35 @@ class Stage4StreamAndDrmContractsTest {
         assertTrue(defaultResolver.supports(ServerId.forPlugin("demo")))
         assertFalse(defaultResolver.supports(ServerId("subsonic-1")))
     }
+
+    @Test
+    fun drmLicenseRequestPreservesDefaultsAndOptionalPerKeyFields() {
+        val minimal = PluginDrmLicenseRequest(
+            scheme = PluginDrmScheme.WIDEVINE,
+            keyRequestBase64 = "Y2hhbGxlbmdl",
+        )
+        assertNull(minimal.defaultUrl)
+        assertEquals("initial", minimal.requestType)
+        assertNull(minimal.contextJson)
+        assertNull(minimal.licenseUrl)
+        assertNull(minimal.keyServerUrl)
+        assertNull(minimal.initDataBase64)
+        assertTrue(minimal.keyIds.isEmpty())
+
+        val detailed = PluginDrmLicenseRequest(
+            scheme = PluginDrmScheme.WIDEVINE,
+            keyRequestBase64 = "Y2hhbGxlbmdl",
+            defaultUrl = "https://key.example.com/license",
+            requestType = "renewal",
+            contextJson = """{"track":"t1"}""",
+            licenseUrl = "https://stream-license.example.com/wv",
+            keyServerUrl = "https://key.example.com/license",
+            initDataBase64 = "cHNzaC1ieXRlcw==",
+            keyIds = listOf("00112233445566778899aabbccddeeff"),
+        )
+        assertEquals("https://stream-license.example.com/wv", detailed.licenseUrl)
+        assertEquals("https://key.example.com/license", detailed.keyServerUrl)
+        assertEquals("cHNzaC1ieXRlcw==", detailed.initDataBase64)
+        assertEquals(listOf("00112233445566778899aabbccddeeff"), detailed.keyIds)
+    }
 }

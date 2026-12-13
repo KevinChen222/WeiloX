@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import java.io.IOException
 import java.net.ConnectException
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
@@ -22,6 +23,7 @@ import javax.inject.Qualifier
 import okhttp3.ConnectionPool
 import okhttp3.Dispatcher
 import okhttp3.Dns
+import okhttp3.EventListener
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
@@ -63,22 +65,39 @@ class PluginOutboundBlockedException(
  */
 internal class LoopbackBypassProxySelector(
     private val delegateProvider: () -> ProxySelector? = ProxySelector::getDefault,
+    private val onProxiesSelected: (Set<String>) -> Unit = ActivePluginCallScope::setSelectedProxyHosts,
 ) : ProxySelector() {
     override fun select(uri: URI?): List<Proxy> {
         val host = uri?.host
         if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) {
+            onProxiesSelected(emptySet())
             return listOf(Proxy.NO_PROXY)
         }
-        return runCatching { delegateProvider()?.select(uri) }
+        val selected = runCatching { delegateProvider()?.select(uri) }
             .getOrNull()
             ?.takeIf { it.isNotEmpty() }
             ?: listOf(Proxy.NO_PROXY)
+        val proxyHosts = extractProxyHosts(selected)
+        onProxiesSelected(proxyHosts)
+        return selected
     }
 
     override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
         val host = uri?.host
         if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) return
         runCatching { delegateProvider()?.connectFailed(uri, sa, ioe) }
+    }
+
+    private fun extractProxyHosts(proxies: List<Proxy>): Set<String> {
+        var hosts: MutableSet<String>? = null
+        for (proxy in proxies) {
+            if (proxy.type() == Proxy.Type.DIRECT) continue
+            val addr = proxy.address() as? InetSocketAddress ?: continue
+            val normalized = HostAllowlistMatcher.normalizeHost(addr.hostString) ?: continue
+            if (hosts == null) hosts = HashSet(2)
+            hosts.add(normalized)
+        }
+        return hosts ?: emptySet()
     }
 }
 
@@ -99,6 +118,7 @@ object PluginOkHttpClientFactory {
         writeTimeoutSeconds: Long = DEFAULT_WRITE_TIMEOUT_SECONDS,
         outboundUrlGuard: PluginOutboundUrlGuard? = null,
         dns: Dns = Dns.SYSTEM,
+        delegateProxySelectorProvider: () -> ProxySelector? = ProxySelector::getDefault,
     ): OkHttpClient {
         val dispatcher = Dispatcher().apply {
             maxRequests = MAX_REQUESTS
@@ -113,7 +133,7 @@ object PluginOkHttpClientFactory {
             .dispatcher(dispatcher)
             .connectionPool(ConnectionPool(8, 5, TimeUnit.MINUTES))
             .dns(effectiveDns)
-            .proxySelector(LoopbackBypassProxySelector())
+            .proxySelector(LoopbackBypassProxySelector(delegateProvider = delegateProxySelectorProvider))
             .connectTimeout(connectTimeoutSeconds, TimeUnit.SECONDS)
             .readTimeout(readTimeoutSeconds, TimeUnit.SECONDS)
             .writeTimeout(writeTimeoutSeconds, TimeUnit.SECONDS)
@@ -128,21 +148,56 @@ object PluginOkHttpClientFactory {
             .addNetworkInterceptor(CrossHostRedirectHeaderStripInterceptor())
             .build()
     }
+
+    /**
+     * Derives a bounded [OkHttpClient] for DRM provisioning / license calls via
+     * [OkHttpClient.newBuilder], preserving all outbound guards, DNS checks, proxy selector,
+     * standard system TLS, connection pool, and dispatcher.
+     */
+    fun createDrmClient(
+        baseClient: OkHttpClient,
+        connectTimeoutMs: Long,
+        readTimeoutMs: Long,
+        writeTimeoutMs: Long,
+        callTimeoutMs: Long,
+        retryOnConnectionFailure: Boolean = true,
+        eventListenerFactory: EventListener.Factory? = null,
+    ): OkHttpClient {
+        require(connectTimeoutMs > 0L) { "connectTimeoutMs must be > 0" }
+        require(readTimeoutMs > 0L) { "readTimeoutMs must be > 0" }
+        require(writeTimeoutMs > 0L) { "writeTimeoutMs must be > 0" }
+        require(callTimeoutMs > 0L) { "callTimeoutMs must be > 0" }
+        return baseClient.newBuilder()
+            .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(retryOnConnectionFailure)
+            .apply {
+                if (eventListenerFactory != null) {
+                    eventListenerFactory(eventListenerFactory)
+                }
+            }
+            .build()
+    }
 }
 
 /**
  * Thread-local call scope stack allowing [GuardedPluginDns] to associate every synchronous
  * `Dns.lookup(hostname)` inside `ConnectInterceptor` (initial + redirect hops) with the current
- * call's originating plugin [ServerId].
+ * call's originating plugin [ServerId] and OS-selected proxy hostnames.
  */
 private object ActivePluginCallScope {
-    private val stackThreadLocal = ThreadLocal<ArrayDeque<OptionalServerId>>()
+    private val stackThreadLocal = ThreadLocal<ArrayDeque<CallScopeEntry>>()
 
-    data class OptionalServerId(val serverId: ServerId?)
+    class CallScopeEntry(
+        val serverId: ServerId?,
+        var selectedProxyHosts: Set<String> = emptySet(),
+    )
 
     inline fun <T> withServerId(serverId: ServerId?, block: () -> T): T {
-        val stack = stackThreadLocal.get() ?: ArrayDeque<OptionalServerId>().also(stackThreadLocal::set)
-        stack.push(OptionalServerId(serverId))
+        val stack = stackThreadLocal.get() ?: ArrayDeque<CallScopeEntry>().also(stackThreadLocal::set)
+        stack.push(CallScopeEntry(serverId))
         return try {
             block()
         } finally {
@@ -154,6 +209,17 @@ private object ActivePluginCallScope {
     }
 
     fun currentServerId(): ServerId? = stackThreadLocal.get()?.peekFirst()?.serverId
+
+    fun setSelectedProxyHosts(hosts: Set<String>) {
+        stackThreadLocal.get()?.peekFirst()?.selectedProxyHosts = hosts
+    }
+
+    fun isSelectedProxyHost(rawHost: String): Boolean {
+        val hosts = stackThreadLocal.get()?.peekFirst()?.selectedProxyHosts ?: return false
+        if (hosts.isEmpty()) return false
+        val normalized = HostAllowlistMatcher.normalizeHost(rawHost) ?: return false
+        return normalized in hosts
+    }
 }
 
 /**
@@ -231,6 +297,9 @@ private class GuardedPluginDns(
     private val guard: PluginOutboundUrlGuard,
 ) : Dns {
     override fun lookup(hostname: String): List<InetAddress> {
+        if (ActivePluginCallScope.isSelectedProxyHost(hostname)) {
+            return delegate.lookup(hostname)
+        }
         val serverId = ActivePluginCallScope.currentServerId()
         val preLookupDecision = guard.checkUrlAccess(
             serverId = serverId,
@@ -287,20 +356,24 @@ private class OutboundGuardNetworkInterceptor(
         val serverId = request.tag(ServerId::class.java) ?: ActivePluginCallScope.currentServerId()
         enforceUrlAccess(guard, serverId, request.url)
 
-        val peerAddress = chain.connection()?.route()?.socketAddress?.address
-            ?: chain.connection()?.socket()?.inetAddress
-        if (peerAddress != null) {
-            val peerDecision = guard.checkResolvedAddresses(
-                serverId = serverId,
-                host = request.url.host,
-                addresses = listOf(peerAddress),
-            )
-            if (peerDecision != HostAccessDecision.ALLOWED) {
-                throw PluginOutboundBlockedException(
+        val route = chain.connection()?.route()
+        val isDirectRoute = route == null || route.proxy.type() == Proxy.Type.DIRECT
+        if (isDirectRoute) {
+            val peerAddress = route?.socketAddress?.address
+                ?: chain.connection()?.socket()?.inetAddress
+            if (peerAddress != null) {
+                val peerDecision = guard.checkResolvedAddresses(
                     serverId = serverId,
-                    decision = peerDecision,
-                    message = "Outbound peer address blocked for '${request.url.host}' ($peerDecision)",
+                    host = request.url.host,
+                    addresses = listOf(peerAddress),
                 )
+                if (peerDecision != HostAccessDecision.ALLOWED) {
+                    throw PluginOutboundBlockedException(
+                        serverId = serverId,
+                        decision = peerDecision,
+                        message = "Outbound peer address blocked for '${request.url.host}' ($peerDecision)",
+                    )
+                }
             }
         }
 

@@ -85,7 +85,7 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
                     val httpReq = json.decodeFromString(
                         PluginHttpRequest.serializer(),
                         rawReq.toString(Charsets.UTF_8),
-                    ).copy(pluginId = request.pluginId)
+                    ).copy(pluginId = request.pluginId, evalId = request.evalId)
                     val httpResp = runBlocking(Dispatchers.IO) {
                         httpProxy.execute(httpReq)
                     }
@@ -283,7 +283,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                             session.timedOutEvalIds.add(evalId)
                             session.peerResetTriggered.set(true)
                             rpcTransport.cancelEval(session.sandbox, evalId)
-                            httpProxy.cancelPlugin(request.pluginId)
+                            httpProxy.cancelEval(evalId)
                             invalidateSession(session)
                             throw PluginWatchdogTimeoutException(
                                 message = "Isolated sandbox host watchdog exceeded (${request.limits.totalTimeoutMs}ms)",
@@ -292,7 +292,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                             )
                         } catch (cancel: CancellationException) {
                             rpcTransport.cancelEval(session.sandbox, evalId)
-                            httpProxy.cancelPlugin(request.pluginId)
+                            httpProxy.cancelEval(evalId)
                             throw cancel
                         } catch (dead: DeadObjectException) {
                             val causedByPeer = session.peerResetTriggered.get() ||
@@ -337,7 +337,7 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                             -> {
                                 session.timedOutEvalIds.add(evalId)
                                 session.peerResetTriggered.set(true)
-                                httpProxy.cancelPlugin(request.pluginId)
+                                httpProxy.cancelEval(evalId)
                                 invalidateSession(session)
                                 throw PluginWatchdogTimeoutException(
                                     message = result.errorMessage ?: "Isolated sandbox watchdog exceeded",

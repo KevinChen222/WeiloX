@@ -208,6 +208,10 @@ data class PluginDrmLicenseRequest(
     val defaultUrl: String? = null,
     val requestType: String = "initial",
     val contextJson: String? = null,
+    val licenseUrl: String? = null,
+    val keyServerUrl: String? = null,
+    val initDataBase64: String? = null,
+    val keyIds: List<String> = emptyList(),
 )
 
 /**

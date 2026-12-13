@@ -324,8 +324,20 @@ class MusicFreePluginAdapter(
         cachePolicyDefault: StreamCachePolicy = StreamCachePolicy.NO_STORE,
         audioByteCachePolicyDefault: StreamCachePolicy = StreamCachePolicy.ALLOW, codeBundle: PluginCodeBundle? = null,
         networkPolicy: PluginNetworkPolicy = PluginNetworkPolicy.UNRESTRICTED,
+        forceRefresh: Boolean = false,
+        hasAcquireDrmLicenseHook: Boolean? = null,
     ): ResolvedStreamMedia? = mediaDelegate.getMediaSource(
-        pluginId, scriptCode, userVariables, song, qualityTier, cachePolicyDefault, audioByteCachePolicyDefault, codeBundle, networkPolicy,
+        pluginId = pluginId,
+        scriptCode = scriptCode,
+        userVariables = userVariables,
+        song = song,
+        qualityTier = qualityTier,
+        cachePolicyDefault = cachePolicyDefault,
+        audioByteCachePolicyDefault = audioByteCachePolicyDefault,
+        codeBundle = codeBundle,
+        networkPolicy = networkPolicy,
+        forceRefresh = forceRefresh,
+        hasAcquireDrmLicenseHook = hasAcquireDrmLicenseHook,
     )
 
     suspend fun acquireDrmLicense(

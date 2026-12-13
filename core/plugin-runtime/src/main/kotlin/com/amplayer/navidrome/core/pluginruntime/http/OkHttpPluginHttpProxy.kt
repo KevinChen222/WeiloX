@@ -8,6 +8,7 @@ import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import java.io.IOException
 import java.net.ConnectException
+import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
@@ -15,6 +16,7 @@ import java.net.URI
 import java.util.Base64
 import java.util.Locale
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.CancellationException
@@ -52,6 +54,7 @@ class OkHttpPluginHttpProxy(
     maxRetryAfterMs: Long = PluginRequestPolicy.DEFAULT_MAX_RETRY_AFTER_MS,
     allowLoopbackForTests: Boolean = false,
     dns: Dns = baseClient.dns,
+    private val proxySelectorProvider: () -> ProxySelector? = ProxySelector::getDefault,
 ) : PluginHttpProxy {
 
     private val trafficController = PluginTrafficController(
@@ -150,9 +153,20 @@ class OkHttpPluginHttpProxy(
         )
 
         val isInitialLoopback = HostAllowlistMatcher.isLoopbackHost(parsedUrl.host)
+        val selectedProxyHosts = AtomicReference<Set<String>>(emptySet())
         val initialClient = baseClient.newBuilder()
-            .dns(redirectAndSsrfGuard.createGuardedDns(networkPolicy))
-            .proxySelector(createLoopbackBypassProxySelector())
+            .dns(
+                redirectAndSsrfGuard.createGuardedDns(networkPolicy) { hostname ->
+                    val normalized = HostAllowlistMatcher.normalizeHost(hostname) ?: return@createGuardedDns false
+                    normalized in selectedProxyHosts.get()
+                },
+            )
+            .proxySelector(
+                createLoopbackBypassProxySelector(
+                    delegateProvider = proxySelectorProvider,
+                    onProxiesSelected = selectedProxyHosts::set,
+                ),
+            )
             .retryOnConnectionFailure(!isInitialLoopback)
             .followRedirects(false)
             .followSslRedirects(false)
@@ -328,6 +342,11 @@ class OkHttpPluginHttpProxy(
         cancelMatching { tag -> tag.requestId == requestId }
     }
 
+    override fun cancelEval(evalId: String) {
+        if (evalId.isBlank()) return
+        cancelMatching { tag -> tag.evalId == evalId }
+    }
+
     override fun cancelPlugin(pluginId: String) {
         if (pluginId.isBlank()) return
         cancelMatching { tag -> tag.pluginId == pluginId }
@@ -359,7 +378,10 @@ class OkHttpPluginHttpProxy(
     ): Request {
         val builder = Request.Builder()
             .url(parsedUrl)
-            .tag(PluginHttpCallTag::class.java, PluginHttpCallTag(request.pluginId, request.requestId))
+            .tag(
+                PluginHttpCallTag::class.java,
+                PluginHttpCallTag(request.pluginId, request.requestId, request.evalId),
+            )
 
         var explicitContentType: String? = null
         var explicitUserAgent = false
@@ -476,8 +498,15 @@ class OkHttpPluginHttpProxy(
         private const val DEFAULT_USER_AGENT: String =
             "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
         private val METHODS_REQUIRING_BODY = setOf("POST", "PUT", "PATCH")
+        private val TEXT_MANIFEST_CONTENT_TYPES = setOf(
+            "application/vnd.apple.mpegurl",
+            "application/x-mpegurl",
+            "audio/mpegurl",
+            "audio/x-mpegurl",
+            "application/dash+xml",
+        )
 
-        private fun isBinaryContentType(rawContentType: String?): Boolean {
+        internal fun isBinaryContentType(rawContentType: String?): Boolean {
             val ct = rawContentType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
                 ?.takeIf { it.isNotEmpty() } ?: return false
             if (ct.startsWith("text/")) return false
@@ -485,6 +514,7 @@ class OkHttpPluginHttpProxy(
             if (ct == "application/xml" || ct.endsWith("+xml")) return false
             if (ct == "application/javascript" || ct == "application/x-javascript") return false
             if (ct == "application/x-www-form-urlencoded") return false
+            if (ct in TEXT_MANIFEST_CONTENT_TYPES) return false
             return true
         }
 
@@ -504,16 +534,35 @@ class OkHttpPluginHttpProxy(
 
         internal fun createLoopbackBypassProxySelector(
             delegateProvider: () -> ProxySelector? = ProxySelector::getDefault,
+        ): ProxySelector = createLoopbackBypassProxySelector(
+            delegateProvider = delegateProvider,
+            onProxiesSelected = {},
+        )
+
+        internal fun createLoopbackBypassProxySelector(
+            delegateProvider: () -> ProxySelector?,
+            onProxiesSelected: (Set<String>) -> Unit,
         ): ProxySelector = object : ProxySelector() {
             override fun select(uri: URI?): List<Proxy> {
                 val host = uri?.host
                 if (host != null && HostAllowlistMatcher.isLoopbackHost(host)) {
+                    onProxiesSelected(emptySet())
                     return listOf(Proxy.NO_PROXY)
                 }
-                return runCatching { delegateProvider()?.select(uri) }
+                val selected = runCatching { delegateProvider()?.select(uri) }
                     .getOrNull()
                     ?.takeIf { it.isNotEmpty() }
                     ?: listOf(Proxy.NO_PROXY)
+                var proxyHosts: MutableSet<String>? = null
+                for (proxy in selected) {
+                    if (proxy.type() == Proxy.Type.DIRECT) continue
+                    val addr = proxy.address() as? InetSocketAddress ?: continue
+                    val normalized = HostAllowlistMatcher.normalizeHost(addr.hostString) ?: continue
+                    if (proxyHosts == null) proxyHosts = HashSet(2)
+                    proxyHosts.add(normalized)
+                }
+                onProxiesSelected(proxyHosts ?: emptySet())
+                return selected
             }
 
             override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {

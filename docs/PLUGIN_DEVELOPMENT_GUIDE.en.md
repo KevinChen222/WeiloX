@@ -137,7 +137,7 @@ return {
 
 ### 4.1 Quality Ceiling & `getMediaSource(musicItem, quality, options)`
 
-WeiloX passes both the MusicFree 4-tier `quality` (`"low" | "standard" | "high" | "super"`) and a 3rd parameter `options = { qualityTier, maxTier }` carrying the exact 5-tier ceiling:
+WeiloX passes both the MusicFree 4-tier `quality` (`"low" | "standard" | "high" | "super"`) and a 3rd parameter `options = { qualityTier, maxTier, forceRefresh }` carrying the exact 5-tier ceiling and whether the host requests a forced fresh resolution (`forceRefresh: true` after HTTP 403/410 expiry or user retry):
 
 | WeiloX Tier | `quality` (arg 2) | `options.qualityTier` / `maxTier` (arg 3) | LX `type` |
 | :--- | :--- | :--- | :--- |
@@ -166,22 +166,26 @@ Treat `tier` as a **ceiling**: fall back downward (`hires → lossless → high 
 
 #### Custom DRM License Exchange Hook: `acquireDrmLicense(request)`
 
-When `MediaSourceResult.drm.usePluginLicenseHook === true`, Media3 routes Android MediaDrm key challenges into your plugin's `acquireDrmLicense(request)` hook:
+When `MediaSourceResult.drm.usePluginLicenseHook === true`, the plugin must also export `acquireDrmLicense` (otherwise the host fails fast with `UNSUPPORTED` during stream resolution). Media3 routes Android MediaDrm key challenges into your plugin's `acquireDrmLicense(request)` hook:
 
 ```js
 async function acquireDrmLicense(request) {
-  // request = { scheme, keyRequestBase64, defaultUrl, requestType, context }
+  // request = {
+  //   scheme, keyRequestBase64, defaultUrl, requestType, context,
+  //   licenseUrl?, keyServerUrl?, initDataBase64?, keyIds?
+  // }
   const res = await axios.post(
     "https://license.example.com/widevine",
-    { challenge: request.keyRequestBase64, trackCtx: request.context },
+    { challenge: request.keyRequestBase64, trackCtx: request.context, keyIds: request.keyIds },
     { headers: { Authorization: "Bearer " + env.getUserVariables().apiToken } }
   );
   return { licenseBase64: res.data.licenseBase64 };
 }
 ```
 
+- Optional per-key fields (`licenseUrl`, `keyServerUrl`, `initDataBase64`, `keyIds`) are populated whenever available to help correlate multi-session / multi-key license requests.
 - License challenges, headers, and returned payloads are **never logged** by the host.
-- HTTP `403` / `410` on CDN streams triggers a single automatic URL cache invalidation and retry of `getMediaSource`.
+- HTTP `403` / `410` on CDN streams triggers a single automatic URL cache invalidation and retry of `getMediaSource` with `options.forceRefresh = true`.
 
 ### 4.3 Core Hook Groups (42 Total)
 

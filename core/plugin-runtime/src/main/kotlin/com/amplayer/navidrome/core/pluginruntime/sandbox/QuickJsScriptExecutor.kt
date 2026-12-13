@@ -174,6 +174,7 @@ class QuickJsScriptExecutor(
                 hostBindings.bind(
                     qjs = qjs,
                     pluginId = request.pluginId,
+                    evalId = request.evalId,
                     envInitJson = envInitJson,
                     runnerConfigJson = runnerConfigJson,
                     httpBridge = httpBridge,

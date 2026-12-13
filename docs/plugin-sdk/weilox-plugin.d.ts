@@ -642,6 +642,8 @@ export interface MediaSourceOptions {
   qualityTier: AudioQualityTier;
   /** Alias matching `qualityTier`. */
   maxTier: AudioQualityTier;
+  /** `true` when the host requests a fresh resolution bypassing cached ephemeral URLs (e.g. after HTTP 403/410 or user retry). */
+  forceRefresh?: boolean;
 }
 
 export type StreamMediaFormat = "progressive" | "hls" | "dash";
@@ -678,12 +680,20 @@ export interface PluginDrmLicenseRequest {
   scheme: PluginDrmScheme;
   /** Base64-encoded MediaDrm key request challenge bytes. */
   keyRequestBase64: string;
-  /** Default license URL from PSSH / manifest, if any. */
+  /** Default license URL from PSSH / manifest or fallback `drm.licenseUrl`, if any. */
   defaultUrl?: string;
   /** Media3 key request type (`"initial"` | `"renewal"` | `"release"` | `"update"`). */
   requestType: string;
   /** Context payload supplied in `MediaSourceResult.drm.context`. */
   context?: JsonValue;
+  /** Stream-level license server URL declared in `MediaSourceResult.drm.licenseUrl`, if any. */
+  licenseUrl?: string;
+  /** Raw per-key `KeyRequest.licenseServerUrl` extracted from PSSH / manifest, if any. */
+  keyServerUrl?: string;
+  /** Base64-encoded PSSH / initData associated with this key session, if captured. */
+  initDataBase64?: string;
+  /** Lowercase hex key IDs (KIDs) parsed from this key session's PSSH, if captured. */
+  keyIds?: string[];
 }
 
 export type PluginDrmLicenseResult =

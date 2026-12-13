@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 data class PluginHttpRequest(
     val pluginId: String = "",
     val requestId: String = "",
+    val evalId: String = "",
     val method: String = "GET",
     val url: String,
     val headers: Map<String, String> = emptyMap(),
@@ -52,6 +53,7 @@ interface PluginHttpProxy {
     fun updatePluginNetworkPolicy(pluginId: String, policy: PluginNetworkPolicy) {}
     fun removePluginNetworkPolicy(pluginId: String) {}
     fun cancelRequest(requestId: String)
+    fun cancelEval(evalId: String) {}
     fun cancelPlugin(pluginId: String)
     fun cancelAll()
 }
@@ -59,4 +61,5 @@ interface PluginHttpProxy {
 internal data class PluginHttpCallTag(
     val pluginId: String,
     val requestId: String,
+    val evalId: String = "",
 )
