@@ -150,13 +150,15 @@ fun LyricsLineRow(
         targetValue = targetScale,
         animationSpec = when {
             animationsDisabled -> snap()
-            effectiveFocused -> tween(
-                durationMillis = LyricsPhysicsMath.FOCUS_IN_SCALE_DURATION_MS,
-                easing = LinearOutSlowInEasing,
+            effectiveFocused -> spring(
+                dampingRatio = LyricsPhysicsMath.FOCUS_IN_SCALE_DAMPING_RATIO,
+                stiffness = LyricsPhysicsMath.FOCUS_IN_SCALE_STIFFNESS,
+                visibilityThreshold = 0.0005f,
             )
-            else -> tween(
-                durationMillis = LyricsPhysicsMath.FOCUS_OUT_SCALE_DURATION_MS,
-                easing = EaseInOut,
+            else -> spring(
+                dampingRatio = LyricsPhysicsMath.FOCUS_OUT_SCALE_DAMPING_RATIO,
+                stiffness = LyricsPhysicsMath.FOCUS_OUT_SCALE_STIFFNESS,
+                visibilityThreshold = 0.0005f,
             )
         },
         label = "lyricsRowScale",

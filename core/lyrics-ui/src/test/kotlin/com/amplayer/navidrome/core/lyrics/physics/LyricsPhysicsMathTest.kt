@@ -123,6 +123,13 @@ class LyricsPhysicsMathTest {
 
         assertEquals(1.0f, LyricsPhysicsMath.targetLineScale(isFocused = true), 0.0001f)
         assertEquals(0.975f, LyricsPhysicsMath.targetLineScale(isFocused = false), 0.0001f)
+        // Focus scale transitions are physics springs (slightly underdamped in, critically damped out)
+        assertEquals(0.86f, LyricsPhysicsMath.FOCUS_IN_SCALE_DAMPING_RATIO, 0.0001f)
+        assertEquals(340f, LyricsPhysicsMath.FOCUS_IN_SCALE_STIFFNESS, 0.0001f)
+        assertEquals(1.0f, LyricsPhysicsMath.FOCUS_OUT_SCALE_DAMPING_RATIO, 0.0001f)
+        assertTrue(
+            LyricsPhysicsMath.FOCUS_OUT_SCALE_STIFFNESS > LyricsPhysicsMath.FOCUS_IN_SCALE_STIFFNESS,
+        )
         assertEquals(5_000L, LyricsPhysicsMath.MANUAL_SCROLL_RESUME_DELAY_MS)
         assertEquals(500L, LyricsPhysicsMath.LYRICS_BLUR_POOL_CLEANUP_DELAY_MS)
     }

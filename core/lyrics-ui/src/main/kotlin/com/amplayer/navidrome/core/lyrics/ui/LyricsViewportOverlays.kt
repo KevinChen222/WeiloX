@@ -14,6 +14,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -48,6 +49,7 @@ internal fun LyricsEmptyPlaceholder(
             color = Color.White.copy(alpha = 0.85f),
             fontSize = 20.sp,
             fontWeight = FontWeight.SemiBold,
+            textAlign = TextAlign.Center,
         )
         if (!subtitle.isNullOrBlank()) {
             Spacer(modifier = Modifier.height(6.dp))
@@ -55,6 +57,7 @@ internal fun LyricsEmptyPlaceholder(
                 text = subtitle,
                 color = Color.White.copy(alpha = 0.54f),
                 fontSize = 14.sp,
+                textAlign = TextAlign.Center,
             )
         }
         if (actionLabel != null && onAction != null) {

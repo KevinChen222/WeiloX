@@ -122,6 +122,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import ui.feice.mochi.anim.LocalMochiReduceMotion
+import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.content.MochiBlurCrossfade
 import ui.feice.mochi.effect.content.MochiBlurTransitions
 
@@ -165,6 +166,7 @@ fun MiniPlayerBar(
     val haptics = rememberAmHaptics()
     val hapticFeedback = LocalHapticFeedback.current
     val motion = LocalAmMotionConfig.current
+    val reduceMotion = mochiReduceMotion()
     val scope = rememberCoroutineScope()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
@@ -232,7 +234,7 @@ fun MiniPlayerBar(
             }
     }
 
-    val gestureModifier = Modifier.pointerInput(hasInteractiveDrag, hasLegacySwipe, hasLongPressMenu) {
+    val gestureModifier = Modifier.pointerInput(hasInteractiveDrag, hasLegacySwipe, hasLongPressMenu, reduceMotion) {
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             suppressNextClick[0] = false
@@ -358,11 +360,16 @@ fun MiniPlayerBar(
                                     currentOnPrev?.invoke()
                                 }
                                 scope.launch {
-                                    horizontalSwipeOffset.animateTo(
-                                        targetValue = -dir * width * 0.45f,
-                                        animationSpec = tween(durationMillis = 120),
-                                    )
-                                    horizontalSwipeOffset.snapTo(0f)
+                                    if (reduceMotion) {
+                                        horizontalSwipeOffset.snapTo(0f)
+                                    } else {
+                                        horizontalSwipeOffset.animateTo(
+                                            targetValue = -dir * width * 0.45f,
+                                            animationSpec = motion.appleSnapInSpring(),
+                                            initialVelocity = vx,
+                                        )
+                                        horizontalSwipeOffset.snapTo(0f)
+                                    }
                                 }
                             } else {
                                 scope.launch {

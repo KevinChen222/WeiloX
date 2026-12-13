@@ -74,6 +74,10 @@ object LyricsPhysicsMath {
     const val ACTIVE_LINE_SCALE: Float = 1.0f
     const val FOCUS_IN_SCALE_DURATION_MS: Int = 350
     const val FOCUS_OUT_SCALE_DURATION_MS: Int = 220
+    const val FOCUS_IN_SCALE_DAMPING_RATIO: Float = 0.86f
+    const val FOCUS_IN_SCALE_STIFFNESS: Float = 340f
+    const val FOCUS_OUT_SCALE_DAMPING_RATIO: Float = 1.0f
+    const val FOCUS_OUT_SCALE_STIFFNESS: Float = 500f
 
     // --- Row internal margins keeping optical bloom & depth blur clear of RenderNode bounds ---
     const val LYRICS_ROW_HORIZONTAL_PADDING_DP: Float = 28f
