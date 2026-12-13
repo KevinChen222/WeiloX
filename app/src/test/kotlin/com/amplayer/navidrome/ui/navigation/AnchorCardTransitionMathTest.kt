@@ -2,11 +2,15 @@ package com.amplayer.navidrome.ui.navigation
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.LibrarySubPage
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -361,6 +365,155 @@ class AnchorCardTransitionMathTest {
     }
 
     @Test
+    fun anchorSourceTopChromeAlphaFadesOutByFortyFourPercent() {
+        assertEquals(1f, AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(0f), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(0.44f), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(1f), 1e-4f)
+        assertEquals(
+            "NaN must read as a fully visible source chrome",
+            1f,
+            AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(Float.NaN),
+            1e-4f,
+        )
+
+        var previous = AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(0f)
+        for (i in 1..44) {
+            val fraction = i / 100f
+            val current = AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(fraction)
+            assertTrue(
+                "Top chrome fade must be monotonic at $fraction",
+                current <= previous + 1e-4f,
+            )
+            previous = current
+        }
+    }
+
+    @Test
+    fun anchorListRowBridgeAlphaOpensAndClosesWithoutGaps() {
+        // Opening: fully visible on the source row, gone by 28%.
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(0f, isClosing = false),
+            1e-4f,
+        )
+        assertEquals(
+            0.5f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(0.14f, isClosing = false),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(0.28f, isClosing = false),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(1f, isClosing = false),
+            1e-4f,
+        )
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(Float.NaN, isClosing = false),
+            1e-4f,
+        )
+
+        // Closing: held through 4%, fully faded out by 45%.
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(0f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(0.04f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            0.5f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(0.245f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(0.45f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorListRowBridgeAlpha(1f, isClosing = true),
+            1e-4f,
+        )
+
+        var previousOpen = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
+            0f,
+            isClosing = false,
+        )
+        for (i in 1..28) {
+            val fraction = i / 100f
+            val current = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
+                fraction,
+                isClosing = false,
+            )
+            assertTrue(
+                "Opening row bridge must be monotonic at $fraction",
+                current <= previousOpen + 1e-4f,
+            )
+            previousOpen = current
+        }
+
+        var previousClose = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
+            0f,
+            isClosing = true,
+        )
+        for (i in 1..45) {
+            val fraction = i / 100f
+            val current = AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
+                fraction,
+                isClosing = true,
+            )
+            assertTrue(
+                "Closing row bridge must be monotonic at $fraction",
+                current <= previousClose + 1e-4f,
+            )
+            previousClose = current
+        }
+    }
+
+    @Test
+    fun bridgedShellStaysFullyOpaqueForEveryExpandFraction() {
+        for (i in 0..100) {
+            val fraction = i / 100f
+            assertEquals(
+                "Bridged shell must stay 100% opaque at $fraction",
+                1f,
+                AnchorCardTransitionSpec.anchorCardShellAlpha(
+                    expandFraction = fraction,
+                    hasSourceBridge = true,
+                ),
+                1e-4f,
+            )
+            assertEquals(
+                0f,
+                AnchorCardTransitionSpec.anchorSourceCardAlpha(
+                    expandFraction = fraction,
+                    hasSourceBridge = true,
+                    isClosing = false,
+                ),
+                1e-4f,
+            )
+            assertEquals(
+                0f,
+                AnchorCardTransitionSpec.anchorSourceCardAlpha(
+                    expandFraction = fraction,
+                    hasSourceBridge = true,
+                    isClosing = true,
+                ),
+                1e-4f,
+            )
+        }
+    }
+
+    @Test
     fun anchorContentTranslationLandsAtRestAndCompensatesStatusBarMidFlight() {
         assertEquals(
             0f,
@@ -641,6 +794,61 @@ class AnchorCardTransitionMathTest {
             registry.resolveHeroBridge(AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)),
         )
         assertNull(registry.resolvePainter(key))
+    }
+
+    @Test
+    fun anchorRegistryLatchesAndResolvesListRowBridgeVisuals() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
+        assertNull(registry.resolveListRowBridge(key))
+
+        val icon = ImageVector.Builder(
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f,
+        ).build()
+        val visual = AnchorListRowBridgeVisual(
+            icon = icon,
+            chevronIcon = icon,
+            label = "Albums",
+            countLabel = "42",
+            containerColor = Color(0xFF202024),
+        )
+        registry.updateListRowBridge(key, visual)
+        assertEquals(visual, registry.resolveListRowBridge(key))
+        assertNull(
+            "Unknown anchor keys must not leak another card's row bridge",
+            registry.resolveListRowBridge(AnchorCardKey.DailyRecommendations),
+        )
+    }
+
+    @Test
+    fun anchorRegistryPropagatesTopChromeKeyIntoHostRect() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
+        val chromeKey = AlbumZoomTopChromeKey()
+        registry.update(
+            key,
+            Rect(100f, 200f, 300f, 400f),
+            cornerRadiusDp = 18f,
+            topChromeKey = chromeKey,
+        )
+
+        val resolved = registry.resolveInHost(
+            key = key,
+            hostOriginInRoot = Offset.Zero,
+            hostWidthPx = 1080f,
+            hostHeightPx = 2400f,
+        )
+        assertNotNull(resolved)
+        assertSame(chromeKey, resolved!!.topChromeKey)
+
+        val plainKey = AnchorCardKey.DailyRecommendations
+        registry.update(plainKey, Rect(100f, 200f, 300f, 400f), cornerRadiusDp = 18f)
+        assertNull(
+            registry.resolveInHost(plainKey, Offset.Zero, 1080f, 2400f)!!.topChromeKey,
+        )
     }
 
     @Test

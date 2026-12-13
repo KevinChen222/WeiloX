@@ -4,12 +4,16 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -34,29 +38,40 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.ScaleFactor
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
 import kotlin.math.roundToInt
 import ui.feice.mochi.anim.mochiReduceMotion
+import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.mochiBlur
 
 /**
@@ -347,6 +362,8 @@ fun <T> IosParallaxNavHost(
     val density = LocalDensity.current
     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
     val anchorRegistry = LocalAnchorCardRegistry.current
+    val albumZoomController = LocalAlbumZoomController.current
+    var hostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     val elevatedColor = AmTheme.colors.surfaceElevated
     val resolvedKey = contentKey(targetState)
     val currentOnSuppressedTransitionEnded by rememberUpdatedState(onSuppressedTransitionEnded)
@@ -411,7 +428,8 @@ fun <T> IosParallaxNavHost(
             flightKey != null
         ) {
             val hasBridge = anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null ||
-                anchorRegistry?.resolvePainter(flightKey) != null
+                anchorRegistry?.resolvePainter(flightKey) != null ||
+                anchorRegistry?.resolveListRowBridge(flightKey) != null
             anchorRegistry?.beginFlight(
                 key = flightKey,
                 hasSourceBridge = hasBridge,
@@ -538,6 +556,10 @@ fun <T> IosParallaxNavHost(
     val bridgePainter = heroBridge?.painter ?: remember(anchorRegistry, activeAnchor?.anchorKey) {
         activeAnchor?.anchorKey?.let { anchorRegistry?.resolvePainter(it) }
     }
+    val listRowBridge = remember(anchorRegistry, activeAnchor?.anchorKey) {
+        activeAnchor?.anchorKey?.let { key -> anchorRegistry?.resolveListRowBridge(key) }
+    }
+    val hasAnySourceBridge = bridgePainter != null || listRowBridge != null
     DisposableEffect(anchorRegistry) {
         onDispose { anchorRegistry?.clearFlight() }
     }
@@ -574,7 +596,15 @@ fun <T> IosParallaxNavHost(
             modifier = modifier
                 .fillMaxSize()
                 .then(if (showContainerBackground) Modifier.background(containerColor) else Modifier)
-                .clipToBounds(),
+                .clipToBounds()
+                .onGloballyPositioned { coords ->
+                    if (coords.isAttached) {
+                        val pos = coords.positionInRoot()
+                        if (pos.x.isFinite() && pos.y.isFinite() && hostOriginInRoot != pos) {
+                            hostOriginInRoot = pos
+                        }
+                    }
+                },
         ) {
             // Unified keyed sibling loop preserves composition slots (e.g. LazyListState) across
             // mid-flight Push <-> Pop reversals and when the exiting layer finishes and disposes.
@@ -659,7 +689,7 @@ fun <T> IosParallaxNavHost(
                                             .toPx()
                                     alpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
                                         expandFraction = expand,
-                                        hasSourceBridge = bridgePainter != null,
+                                        hasSourceBridge = hasAnySourceBridge,
                                         isClosing =
                                             mode == NavTransitionMode.ANCHOR_COLLAPSE,
                                     )
@@ -669,8 +699,10 @@ fun <T> IosParallaxNavHost(
                                     val surfaceColor = if (anchor.isHeroCard) {
                                         containerColor
                                     } else {
+                                        val startSurfaceColor =
+                                            listRowBridge?.containerColor ?: elevatedColor
                                         lerp(
-                                            elevatedColor,
+                                            startSurfaceColor,
                                             containerColor,
                                             AnchorCardTransitionSpec.anchorSurfaceBlendFraction(
                                                 expand,
@@ -942,6 +974,104 @@ fun <T> IosParallaxNavHost(
                                     }
                                 }
                             }
+
+                            val rowBridge = listRowBridge
+                            if (!anchor.isHeroCard && rowBridge != null) {
+                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                                    val viewportWidthPx = constraints.maxWidth.toFloat()
+                                    val viewportHeightPx = constraints.maxHeight.toFloat()
+                                    Box(
+                                        modifier = Modifier
+                                            .size(
+                                                with(density) { anchor.width.toDp() },
+                                                with(density) { anchor.height.toDp() },
+                                            )
+                                            .graphicsLayer {
+                                                val expand = readExpandFraction()
+                                                val rowAlpha =
+                                                    AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
+                                                        expandFraction = expand,
+                                                        isClosing =
+                                                            mode == NavTransitionMode.ANCHOR_COLLAPSE,
+                                                    )
+                                                alpha = rowAlpha
+                                                if (rowAlpha > 0.001f) {
+                                                    val reveal =
+                                                        AnchorCardTransitionSpec.anchorRevealRect(
+                                                            source = anchor,
+                                                            fullWidth = viewportWidthPx,
+                                                            fullHeight = viewportHeightPx,
+                                                            expandFraction = expand,
+                                                        )
+                                                    val scale = (
+                                                        reveal.width /
+                                                            anchor.width.coerceAtLeast(1f)
+                                                        ).coerceIn(0.95f, 1.08f)
+                                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                                    translationX =
+                                                        reveal.center.x - anchor.width * 0.5f
+                                                    translationY =
+                                                        reveal.center.y - anchor.height * 0.5f
+                                                    scaleX = scale
+                                                    scaleY = scale
+                                                }
+                                            },
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 16.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                        ) {
+                                            Box(
+                                                modifier = Modifier.size(28.dp),
+                                                contentAlignment = Alignment.Center,
+                                            ) {
+                                                Image(
+                                                    painter = rememberVectorPainter(rowBridge.icon),
+                                                    contentDescription = null,
+                                                    colorFilter = ColorFilter.tint(
+                                                        AmTheme.colors.brandPrimary,
+                                                    ),
+                                                    modifier = Modifier.size(22.dp),
+                                                )
+                                            }
+                                            Spacer(modifier = Modifier.width(12.dp))
+                                            Text(
+                                                text = rowBridge.label,
+                                                style = AmTheme.typography.title3.copy(
+                                                    fontSize = 19.sp,
+                                                    fontWeight = FontWeight.Normal,
+                                                ),
+                                                color = AmTheme.colors.labelPrimary,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f),
+                                            )
+                                            if (rowBridge.countLabel.isNotEmpty() &&
+                                                rowBridge.countLabel != "0"
+                                            ) {
+                                                Text(
+                                                    text = rowBridge.countLabel,
+                                                    style = AmTheme.typography.subhead.tabularNumbers,
+                                                    color = AmTheme.colors.labelSecondary,
+                                                )
+                                                Spacer(modifier = Modifier.width(6.dp))
+                                            }
+                                            Image(
+                                                painter = rememberVectorPainter(
+                                                    rowBridge.chevronIcon,
+                                                ),
+                                                contentDescription = null,
+                                                colorFilter = ColorFilter.tint(
+                                                    AmTheme.colors.labelTertiary,
+                                                ),
+                                                modifier = Modifier.size(16.dp),
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         } else {
                             content(layer.state)
                         }
@@ -984,6 +1114,47 @@ fun <T> IosParallaxNavHost(
                         }
                     }
                 }
+            }
+
+            // Layer D: replay the frozen source top chrome above the flying card (zIndex = 2f,
+            // zero pointerInput) while an anchor flight is in progress so the chrome fades in
+            // lock-step with the source card instead of popping at the landing frame.
+            val topChromeKey = activeAnchor?.topChromeKey
+            if (isAnchorMode &&
+                isTransitioning &&
+                !reduceMotion &&
+                topChromeKey != null &&
+                albumZoomController != null
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(2f)
+                        .graphicsLayer {
+                            alpha = AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
+                                readExpandFraction(),
+                            )
+                        }
+                        .drawBehind {
+                            val chromeState =
+                                albumZoomController.resolveSourceTopChrome(topChromeKey)
+                                    ?: return@drawBehind
+                            if (!chromeState.hasRecorded) return@drawBehind
+                            if (
+                                AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
+                                    readExpandFraction(),
+                                ) <= 0.001f
+                            ) {
+                                return@drawBehind
+                            }
+                            translate(
+                                left = chromeState.originInRoot.x - hostOriginInRoot.x,
+                                top = chromeState.originInRoot.y - hostOriginInRoot.y,
+                            ) {
+                                drawLayer(chromeState.layer)
+                            }
+                        },
+                )
             }
         }
     }

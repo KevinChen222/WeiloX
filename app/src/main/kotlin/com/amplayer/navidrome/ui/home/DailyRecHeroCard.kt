@@ -92,6 +92,7 @@ import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FR
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
@@ -666,6 +667,8 @@ internal fun HomeDailyRecommendationsHeroCard(
         )
     }
     val cardInteractionSource = remember { MutableInteractionSource() }
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val showPlayButtonVisual = onPlayClick != null && leadSong != null
     val effectivePlayClick = onPlayClick.takeIf { enabled && leadSong != null }
     val resolvedBridgePainter = if (leadSong != null) {
         loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
@@ -678,7 +681,10 @@ internal fun HomeDailyRecommendationsHeroCard(
         editorialOverlay,
         bottomBlurEffect,
         effectivePlayClick,
+        showPlayButtonVisual,
+        isNavTransitioning,
     ) {
+        if (isNavTransitioning) return@LaunchedEffect
         if (resolvedBridgePainter != null) {
             anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, resolvedBridgePainter)
         }
@@ -688,7 +694,7 @@ internal fun HomeDailyRecommendationsHeroCard(
                 painter = resolvedBridgePainter,
                 editorialOverlay = editorialOverlay,
                 bottomBlurEffect = bottomBlurEffect,
-                showPlayButton = effectivePlayClick != null,
+                showPlayButton = showPlayButtonVisual,
             ),
         )
     }
@@ -756,7 +762,7 @@ internal fun HomeDailyRecommendationsHeroCard(
             overlay = editorialOverlay,
             onPlayClick = effectivePlayClick,
             hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
-            showPlayButton = effectivePlayClick != null,
+            showPlayButton = showPlayButtonVisual,
             playContentDescription = playContentDescription,
             modifier = Modifier.align(Alignment.BottomCenter),
         )

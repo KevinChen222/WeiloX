@@ -13,12 +13,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
@@ -83,6 +84,7 @@ data class AnchorCardBounds(
     val rectInRoot: Rect,
     val cornerRadiusDp: Float,
     val isHeroCard: Boolean = false,
+    val topChromeKey: AlbumZoomTopChromeKey? = null,
 )
 
 /** Source-card geometry translated into the transition host's local coordinate space. */
@@ -94,6 +96,7 @@ data class AnchorCardHostRect(
     val cornerRadiusDp: Float,
     val anchorKey: AnchorCardKey? = null,
     val isHeroCard: Boolean = false,
+    val topChromeKey: AlbumZoomTopChromeKey? = null,
 ) {
     val width: Float get() = (right - left).coerceAtLeast(0f)
     val height: Float get() = (bottom - top).coerceAtLeast(0f)
@@ -111,6 +114,18 @@ data class AnchorHeroBridgeVisual(
 )
 
 /**
+ * Latched visual payload for a non-hero library list row so the navigation host can rebuild the
+ * exact row surface (icon + label + count + chevron) on top of the expanding destination card.
+ */
+data class AnchorListRowBridgeVisual(
+    val icon: ImageVector,
+    val chevronIcon: ImageVector,
+    val label: String,
+    val countLabel: String,
+    val containerColor: Color,
+)
+
+/**
  * Shared registry of anchor card bounds.
  *
  * Deliberately backed by a plain [HashMap] instead of `mutableStateMapOf`: layout passes update
@@ -122,6 +137,7 @@ class AnchorCardRegistry {
     private val bounds = HashMap<AnchorCardKey, AnchorCardBounds>()
     private val painterMap = HashMap<AnchorCardKey, Painter>()
     private val heroBridgeMap = HashMap<AnchorCardKey, AnchorHeroBridgeVisual>()
+    private val listRowBridgeMap = HashMap<AnchorCardKey, AnchorListRowBridgeVisual>()
 
     var activeHiddenKey by mutableStateOf<AnchorCardKey?>(null)
 
@@ -163,6 +179,7 @@ class AnchorCardRegistry {
         rectInRoot: Rect,
         cornerRadiusDp: Float,
         isHeroCard: Boolean = false,
+        topChromeKey: AlbumZoomTopChromeKey? = null,
     ) {
         if (!rectInRoot.left.isFinite() ||
             !rectInRoot.top.isFinite() ||
@@ -182,7 +199,8 @@ class AnchorCardRegistry {
             abs(previous.rectInRoot.right - rectInRoot.right) <= BOUNDS_EPSILON_PX &&
             abs(previous.rectInRoot.bottom - rectInRoot.bottom) <= BOUNDS_EPSILON_PX &&
             abs(previous.cornerRadiusDp - safeCorner) <= CORNER_EPSILON_DP &&
-            previous.isHeroCard == isHeroCard
+            previous.isHeroCard == isHeroCard &&
+            previous.topChromeKey === topChromeKey
         ) {
             return
         }
@@ -190,6 +208,7 @@ class AnchorCardRegistry {
             rectInRoot = rectInRoot,
             cornerRadiusDp = safeCorner,
             isHeroCard = isHeroCard,
+            topChromeKey = topChromeKey,
         )
     }
 
@@ -208,6 +227,12 @@ class AnchorCardRegistry {
     }
 
     fun resolveHeroBridge(key: AnchorCardKey): AnchorHeroBridgeVisual? = heroBridgeMap[key]
+
+    fun updateListRowBridge(key: AnchorCardKey, visual: AnchorListRowBridgeVisual) {
+        listRowBridgeMap[key] = visual
+    }
+
+    fun resolveListRowBridge(key: AnchorCardKey): AnchorListRowBridgeVisual? = listRowBridgeMap[key]
 
     fun resolveInHost(
         key: AnchorCardKey,
@@ -252,6 +277,7 @@ class AnchorCardRegistry {
             cornerRadiusDp = stored.cornerRadiusDp,
             anchorKey = key,
             isHeroCard = stored.isHeroCard,
+            topChromeKey = stored.topChromeKey,
         )
     }
 
@@ -280,6 +306,7 @@ fun Modifier.anchorCardSource(
         if (registry == null) {
             this
         } else {
+            val topChromeKey = LocalAlbumZoomTopChromeKey.current
             val isNavTransitioning by rememberUpdatedState(LocalIsNavTransitioning.current)
             this.onGloballyPositioned { coordinates ->
                 // A mid-flight press-scale / underlay scale must never pollute the latched
@@ -290,9 +317,10 @@ fun Modifier.anchorCardSource(
                 ) {
                     registry.update(
                         key = resolvedKey,
-                        rectInRoot = coordinates.boundsInRoot(),
+                        rectInRoot = coordinates.unclippedBoundsInRoot(),
                         cornerRadiusDp = cornerRadiusDp.value,
                         isHeroCard = isHeroCard,
+                        topChromeKey = topChromeKey,
                     )
                 }
             }
@@ -327,11 +355,15 @@ object AnchorCardTransitionSpec {
 
     const val CARD_MAX_ELEVATION_DP: Float = 18f
     const val SOURCE_BRIDGE_FADE_END: Float = 0.44f
+    const val SOURCE_TOP_CHROME_FADE_END: Float = 0.44f
     const val SURFACE_BLEND_END: Float = 0.55f
 
     const val LIST_ROW_MIN_CONTENT_SCALE: Float = 0.90f
     const val LIST_ROW_HANDOFF_OPEN_END: Float = 0.14f
     const val LIST_ROW_HANDOFF_CLOSE_END: Float = 0.22f
+    const val LIST_ROW_BRIDGE_OPEN_END: Float = 0.28f
+    const val LIST_ROW_BRIDGE_CLOSE_START: Float = 0.45f
+    const val LIST_ROW_BRIDGE_CLOSE_END: Float = 0.04f
     const val HERO_CARD_MIN_CONTENT_SCALE: Float = 0.68f
     const val HERO_CARD_MAX_START_SCALE: Float = 0.92f
 
@@ -445,6 +477,32 @@ object AnchorCardTransitionSpec {
         } else {
             1f - smoothStep((fraction / 0.55f).coerceIn(0f, 1f))
         }
+    }
+
+    /**
+     * Replayed source top-chrome opacity: fully opaque on Open Frame 0 and gone by 44% of the
+     * flight so the recorded chrome layer never lingers over the expanding page.
+     */
+    fun anchorSourceTopChromeAlpha(expandFraction: Float): Float =
+        1f - smoothStep(
+            (safeExpandFraction(expandFraction) / SOURCE_TOP_CHROME_FADE_END).coerceIn(0f, 1f),
+        )
+
+    /**
+     * Opacity of the pixel-matched list-row bridge. Opening fades it out over `0.00 -> 0.28`;
+     * closing holds it fully visible through `0.04` then fades out by `0.45`, so the collapse
+     * lands on the exact source row without a cross-dissolve gap.
+     */
+    fun anchorListRowBridgeAlpha(expandFraction: Float, isClosing: Boolean): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        if (!isClosing) {
+            return 1f - smoothStep((fraction / LIST_ROW_BRIDGE_OPEN_END).coerceIn(0f, 1f))
+        }
+        val closeProgress = (
+            (fraction - LIST_ROW_BRIDGE_CLOSE_END) /
+                (LIST_ROW_BRIDGE_CLOSE_START - LIST_ROW_BRIDGE_CLOSE_END)
+            ).coerceIn(0f, 1f)
+        return 1f - smoothStep(closeProgress)
     }
 
     /**
