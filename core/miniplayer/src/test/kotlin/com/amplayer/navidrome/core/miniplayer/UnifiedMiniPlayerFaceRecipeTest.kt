@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.core.miniplayer
 
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
+import androidx.compose.ui.graphics.Color
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -19,7 +21,8 @@ class UnifiedMiniPlayerFaceRecipeTest {
         )
         assertEquals(LiquidGlassFaceRecipe.DarkSmall, lightOnDarkStart)
 
-        // Dark mode + Light album (backdropDarkness = 0f): p = 0 uses LightRegular, p = 1 uses DarkSmall
+        // Dark/OLED themes enforce DARK_THEME_MIN_DARK_FRACTION = 1f even over bright albums,
+        // so both p = 0 and p = 1 stay on DarkSmall / OledDarkSmall (matching light foreground ink).
         val darkOnLightStart = resolveMorphVesselFaceRecipe(
             isDarkSurface = true,
             isOled = false,
@@ -32,10 +35,9 @@ class UnifiedMiniPlayerFaceRecipeTest {
             backdropDarkness = 0f,
             expandProgress = 1f,
         )
-        assertEquals(LiquidGlassFaceRecipe.LightRegular, darkOnLightStart)
+        assertEquals(LiquidGlassFaceRecipe.DarkSmall, darkOnLightStart)
         assertEquals(LiquidGlassFaceRecipe.DarkSmall, darkOnLightEnd)
 
-        // OLED mode + Light album: p = 0 uses LightRegular, p = 1 uses OledDarkSmall
         val oledOnLightStart = resolveMorphVesselFaceRecipe(
             isDarkSurface = true,
             isOled = true,
@@ -48,15 +50,31 @@ class UnifiedMiniPlayerFaceRecipeTest {
             backdropDarkness = 0f,
             expandProgress = 1f,
         )
-        assertEquals(LiquidGlassFaceRecipe.LightRegular, oledOnLightStart)
+        assertEquals(LiquidGlassFaceRecipe.OledDarkSmall, oledOnLightStart)
         assertEquals(LiquidGlassFaceRecipe.OledDarkSmall, oledOnLightEnd)
 
-        // Smooth monotonic progression from p = 0 -> 1 with zero midpoint discontinuity
-        var prev = darkOnLightStart
+        // Light mode + Bright album (backdropDarkness = 0f): p = 0 uses LightRegular, p = 1 uses DarkSmall
+        val lightOnBrightStart = resolveMorphVesselFaceRecipe(
+            isDarkSurface = false,
+            isOled = false,
+            backdropDarkness = 0f,
+            expandProgress = 0f,
+        )
+        val lightOnBrightEnd = resolveMorphVesselFaceRecipe(
+            isDarkSurface = false,
+            isOled = false,
+            backdropDarkness = 0f,
+            expandProgress = 1f,
+        )
+        assertEquals(LiquidGlassFaceRecipe.LightRegular, lightOnBrightStart)
+        assertEquals(LiquidGlassFaceRecipe.DarkSmall, lightOnBrightEnd)
+
+        // Smooth monotonic progression from p = 0 -> 1 in light mode with zero midpoint discontinuity
+        var prev = lightOnBrightStart
         for (i in 1..50) {
             val p = i / 50f
             val cur = resolveMorphVesselFaceRecipe(
-                isDarkSurface = true,
+                isDarkSurface = false,
                 isOled = false,
                 backdropDarkness = 0f,
                 expandProgress = p,
@@ -75,5 +93,26 @@ class UnifiedMiniPlayerFaceRecipeTest {
             expandProgress = Float.NaN,
         )
         assertEquals(LiquidGlassFaceRecipe.LightRegular, safeNaN)
+    }
+
+    @Test
+    fun `resolveRestingGlassTokens clamps dark theme bright backdrop to dark floor`() {
+        val brightTokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = true,
+            glassTintBar = Color(0xCC1C1C1E),
+            glassBorderHighlight = Color.White,
+            defaultSurfaceTint = Color(0xCC1C1C1E),
+            backdropDarkness = 0f,
+        )
+        val darkTokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = true,
+            glassTintBar = Color(0xCC1C1C1E),
+            glassBorderHighlight = Color.White,
+            defaultSurfaceTint = Color(0xCC1C1C1E),
+            backdropDarkness = 1f,
+        )
+        assertEquals(darkTokens, brightTokens)
     }
 }

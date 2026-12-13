@@ -378,8 +378,10 @@ internal fun resolveDetailCornerFaceRecipe(
 ): LiquidGlassFaceRecipe {
     val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
     val darkFraction = (1f - safeLight).coerceIn(0f, 1f)
+    // Surface polarity (not app theme) drives this face across 0..1: keep `isDark = false` so
+    // `DARK_THEME_MIN_DARK_FRACTION` does not snap to the dark preset when weight crosses 0.5.
     return LiquidGlassFaceRecipe.resolve(
-        isDark = darkFraction >= 0.5f,
+        isDark = false,
         isOled = isOled,
         isLarge = false,
         darkFraction = darkFraction,

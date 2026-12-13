@@ -146,13 +146,12 @@ class AdaptiveDockLumaTest {
         assertTrue("Light-tone mask over dark art has clear translucent lift", lightOnDark.liveFillAlpha in 0.20f..0.30f)
         assertTrue("Light-tone mask adds subtle white hairline over dark art", lightOnDark.restingBorderColor.alpha > lightOnBright.restingBorderColor.alpha)
 
-        // Dark theme over dark canvas -> refined light silver-charcoal lift mask
+        // Dark theme enforces DARK_THEME_MIN_DARK_FRACTION = 1f so bright covers never flip
+        // dark/OLED chrome into a light-mode mask.
         val darkOnDark = resolveTabLensSurfaceTokens(isDark = true, liquidIntensity = 0f, backdropDarkness = 1f)
-        // Dark theme over bright white cover -> deeper dark-tone mask for contrast
         val darkOnBright = resolveTabLensSurfaceTokens(isDark = true, liquidIntensity = 0f, backdropDarkness = 0f)
         assertTrue("Dark theme over dark content uses lifted light mask", darkOnDark.fillColor.luminance() > 0.70f)
-        assertTrue("Dark theme over bright cover switches to dark-tone mask", darkOnBright.fillColor.luminance() < 0.05f)
-        assertTrue(darkOnBright.liveFillAlpha in 0.18f..0.30f)
+        assertEquals("Dark theme clamps bright-backdrop lens mask to dark polarity", darkOnDark, darkOnBright)
 
         // Smooth interpolation midpoint stays valid and finite
         val mid = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 0.5f)
@@ -195,9 +194,10 @@ class AdaptiveDockLumaTest {
             palette = null,
             backdropDarkness = 0f,
         )
-        assertTrue(
-            "Dark dock deepens slightly over bright covers to protect white foreground legibility",
-            darkOverBrightCover.alpha > darkOverDark.alpha,
+        assertEquals(
+            "Dark dock tint clamps bright backdrop to dark floor so it matches dark-clamped glass",
+            darkOverDark,
+            darkOverBrightCover,
         )
     }
 
@@ -382,6 +382,23 @@ class AdaptiveDockLumaTest {
             assertEquals("Unselected tab ink must match MiniPlayer/Search ink at darkness=$d", fg.primaryInk, unselectedTabInk)
             assertEquals("Selected tab ink must stay brand red at darkness=$d", brandRed, selectedTabInk)
         }
+
+        // Dark/OLED theme over bright backdrop (0f) must clamp foreground ink to bright white
+        // to match the dark-clamped glass face (never near-black #0A0A0C on dark gray OLED glass).
+        val darkThemeOverBright = resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = true,
+            defaultPrimary = Color(0xFFF7F7FA),
+            defaultSecondary = Color(0xFFEBEBF5),
+            backdropDarkness = 0f,
+        )
+        val darkThemeOverDark = resolveDockAdaptiveForegroundTokens(
+            isDarkTheme = true,
+            defaultPrimary = Color(0xFFF7F7FA),
+            defaultSecondary = Color(0xFFEBEBF5),
+            backdropDarkness = 1f,
+        )
+        assertEquals(darkThemeOverDark, darkThemeOverBright)
+        assertTrue("Dark theme over bright backdrop keeps bright white ink", darkThemeOverBright.primaryInk.luminance() > 0.85f)
     }
 
     @Test

@@ -9,6 +9,7 @@ import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropSampleRegion
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropSurfaceVeil
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 
 /**
  * Content- and theme-aware vertical gradient stops for the soft bottom-edge shadow/veil rendered
@@ -162,7 +163,10 @@ internal fun resolveDockAdaptiveForegroundTokens(
             placeholderInk = if (isDarkTheme) defaultSecondary.copy(alpha = 0.72f) else Color(0xFF7A7A84),
         )
     }
-    val darkness = backdropDarkness.coerceIn(0f, 1f)
+    val darkness = LiquidGlassFaceRecipe.clampDarkThemeDarkFraction(
+        isDarkTheme = isDarkTheme,
+        darkFraction = backdropDarkness,
+    )
     val overBrightPrimary = Color(0xFF0A0A0C)
     val overDarkPrimary = Color(0xFFF7F7FA)
     val overBrightSecondary = Color(0xFF3C3C43).copy(alpha = 0.74f)
