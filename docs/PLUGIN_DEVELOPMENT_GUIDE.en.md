@@ -1,11 +1,11 @@
-# WeiloX Audio Source Plugin Development Guide (v2.0.38)
+# WeiloX Audio Source Plugin Development Guide (v2.0.42)
 
 > **Language / 语言**: English (Current) · [简体中文完整规范 (`PLUGIN_DEVELOPMENT_GUIDE.md`)](./PLUGIN_DEVELOPMENT_GUIDE.md)
 
 > [!IMPORTANT]
 > **Scope & Clean-Room Notice**
 > - **Open-Source Host Only**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users.
-> - **Self-Contained Specification (v2.0.38)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **42 runtime hooks** (MusicFree catalog, account & mutations, first-class Podcasts & Episodes, custom Library/Search/Home extensions, HLS/DASH adaptive streams, Android MediaDrm + `acquireDrmLicense`), 3-mode native authentication, LX Music v2.0+ stream enhancers, sandbox security policies, and CLI verification.
+> - **Self-Contained Specification (v2.0.42)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **42 runtime hooks** (MusicFree catalog, account & mutations, first-class Podcasts & Episodes, custom Library/Search/Home extensions, HLS/DASH adaptive streams, Android MediaDrm + `acquireDrmLicense`), 3-mode native authentication, LX Music v2.0+ stream enhancers, sandbox security policies, and CLI verification.
 > - **Official Clean-Room SDK Artifacts**:
 >   - Manifest JSON Schema (Draft-07): [`docs/plugin-sdk/plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json)
 >   - TypeScript / JSDoc Definitions: [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)
@@ -114,7 +114,7 @@ return {
 
 ## 3. Security Sandbox, `networkPolicy`, `requestHeaders` & Encrypted Storage
 
-- **Isolated Process & Watchdog**: Plugins execute inside an isolated `:source_sandbox` Android service running QuickJS (`32 MiB` heap limit, `1 MiB` JS call-stack limit, `3s` single-turn JS watchdog, `20s` total execution watchdog, fresh VM per invocation).
+- **Isolated Process, Watchdog & Per-Eval Cancellation**: Plugins execute inside an isolated `:source_sandbox` Android service running QuickJS (`32 MiB` heap limit, `1 MiB` JS call-stack limit, `3s` single-turn JS watchdog, `20s` total execution watchdog, fresh VM per invocation). In-flight HTTP requests are isolated per sandbox invocation, so cancelling or timing out one eval never aborts unrelated concurrent plugin invocations (switching away from a source still cancels all in-flight work for the previous source).
 - **Mandatory `networkPolicy`**:
   ```json
   "networkPolicy": {
@@ -149,7 +149,7 @@ WeiloX passes both the MusicFree 4-tier `quality` (`"low" | "standard" | "high" 
 
 Treat `tier` as a **ceiling**: fall back downward (`hires → lossless → high → standard → low`) if the requested tier is unavailable.
 
-### 4.2 Adaptive Streams (HLS / DASH) & Android MediaDrm (`v2.0.38+`)
+### 4.2 Adaptive Streams (HLS / DASH), Android MediaDrm & Caching
 
 `getMediaSource` returns `MediaSourceResult`:
 
@@ -158,15 +158,16 @@ Treat `tier` as a **ceiling**: fall back downward (`hires → lossless → high 
 | `url` | `string` (required) | Stream URL (`http://`, `https://`, or `//`). |
 | `headers` | `Record<string, string>` | Per-stream headers (override declarative `requestHeaders`). |
 | `streamFormat` | `"progressive" \| "hls" \| "dash"` | Alias: `formatType`. Auto-inferred from `.m3u8` / `.mpd` or `mimeType` (`application/x-mpegURL`, `application/vnd.apple.mpegurl`, `application/dash+xml`) when omitted. |
-| `drm` | `PluginDrmConfig` | Optional Widevine (`"widevine"`) or ClearKey (`"clearkey"`) MediaDrm config: `{ scheme, licenseUrl, licenseHeaders, serverCertificateBase64, multiSession, usePluginLicenseHook, context }`. `licenseUrl` is strictly validated against `networkPolicy`. |
-| `isPreview` | `boolean` | Set `true` for trial/preview clips; forces `SimpleCache` bypass and disables offline download. |
-| `allowDownload` / `allowPreload` | `boolean` | Per-track overrides. Host always forces `false` for DRM streams (and `allowDownload = false` for previews and HLS/DASH). |
-| `cacheControl` / `audioByteCachePolicy` | `"allow" \| "no-store"` | URL cache and `SimpleCache` byte-cache policies (both forced `"no-store"` for previews & DRM). |
+| `drm` | `PluginDrmConfig` | Optional Widevine (`"widevine"`) or ClearKey (`"clearkey"`) MediaDrm config: `{ scheme, licenseUrl, licenseHeaders, serverCertificateBase64, multiSession, usePluginLicenseHook, context }`. `licenseUrl` is strictly validated against `networkPolicy`. Enabling DRM forces `cacheControl = "no-store"`, disk `audioByteCachePolicy = "no-store"`, and `allowDownload = false` (non-preview adaptive/DRM streams still support bounded RAM-only next-track pre-warming unless `allowPreload = false`). |
+| `isPreview` | `boolean` | Set `true` for trial/preview clips; forces disk `SimpleCache` bypass, disables offline download, and skips next-track pre-warming. |
+| `allowDownload` / `allowPreload` | `boolean` | Per-track overrides. Host always forces `allowDownload = false` for previews, HLS/DASH, and DRM streams; `allowPreload` controls next-track preloading / RAM-only pre-warming (`isPreview: true` always skips pre-warming). |
+| `cacheControl` / `audioByteCachePolicy` | `"allow" \| "no-store"` | URL cache and disk `SimpleCache` byte-cache policies. Disk `SimpleCache` is strictly disabled (zero disk writes) for `drm != null`, `hls`/`dash`, and `isPreview: true`. |
 | `mimeType`, `bitrateBps`, `sampleRateHz`, `bitDepth`, `quality`, `expiresInSec` | telemetry | Surfaced in Signal Path & audio quality badges. |
 
-#### Custom DRM License Exchange Hook: `acquireDrmLicense(request)`
+#### System DRM Provisioning vs. Song License (`acquireDrmLicense`)
 
-When `MediaSourceResult.drm.usePluginLicenseHook === true`, the plugin must also export `acquireDrmLicense` (otherwise the host fails fast with `UNSUPPORTED` during stream resolution). Media3 routes Android MediaDrm key challenges into your plugin's `acquireDrmLicense(request)` hook:
+- **Host-Native Provisioning**: Widevine device provisioning (`executeProvisionRequest`) is always executed natively by the host (bounded ~21s total budget with 1 short-backoff retry, redacted stage telemetry, respecting system proxy/DNS without bypassing TLS/SSRF checks) and **never** invokes `acquireDrmLicense`; plugins only handle song-level license requests.
+- **Mandatory Hook When Enabled**: When `MediaSourceResult.drm.usePluginLicenseHook === true`, the plugin **must** export `acquireDrmLicense` (otherwise the host fails fast with `UNSUPPORTED` during stream resolution). Media3 routes Android MediaDrm song key challenges into `acquireDrmLicense(request)`:
 
 ```js
 async function acquireDrmLicense(request) {
@@ -175,7 +176,7 @@ async function acquireDrmLicense(request) {
   //   licenseUrl?, keyServerUrl?, initDataBase64?, keyIds?
   // }
   const res = await axios.post(
-    "https://license.example.com/widevine",
+    "https://drm.example.com/widevine",
     { challenge: request.keyRequestBase64, trackCtx: request.context, keyIds: request.keyIds },
     { headers: { Authorization: "Bearer " + env.getUserVariables().apiToken } }
   );
@@ -183,9 +184,15 @@ async function acquireDrmLicense(request) {
 }
 ```
 
-- Optional per-key fields (`licenseUrl`, `keyServerUrl`, `initDataBase64`, `keyIds`) are populated whenever available to help correlate multi-session / multi-key license requests.
+- Optional per-key fields (`licenseUrl`, `keyServerUrl`, `initDataBase64`, `keyIds`) are populated whenever available to correlate multi-session / multi-key license requests.
 - License challenges, headers, and returned payloads are **never logged** by the host.
-- HTTP `403` / `410` on CDN streams triggers a single automatic URL cache invalidation and retry of `getMediaSource` with `options.forceRefresh = true`.
+- **Container Zero-`default_KID` Fallback**: For DRM `cbcs` HLS/DASH/fMP4 streams whose container `tenc.default_KID` is all zeros (`00000000...`), the host automatically substitutes the unique non-zero 16-byte `KID` from the active DRM scheme's PSSH (`#EXT-X-KEY` / `moov/pssh`) at demux time (supporting key rotation across segments).
+
+#### Disk `SimpleCache` vs. Memory-Only Next-Track Pre-Warming
+
+- **Disk `SimpleCache`**: Strictly disabled for `drm != null` and `HLS`/`DASH` streams (zero disk writes); used only for full non-preview, non-DRM progressive streams.
+- **Memory-Only Next-Track Pre-Warming**: When the next queued item is a non-preview (`isPreview !== true`) adaptive or DRM stream and `allowPreload` is not `false`, the host silently pre-resolves `getMediaSource` and pre-fetches the front-end HLS/DASH manifest, `EXT-X-MAP` init segment, and initial audio segments in RAM for fast manual track switching. Pre-warming is strictly bounded to **1 next track** and **`<= 4 MiB` in RAM**, performs **zero disk writes**, and is auto-evicted on pause, track change, auth change, or system memory trim (`isPreview: true` streams skip pre-warming).
+- **Single-Shot HTTP `403` / `410` Refresh**: HTTP `403` / `410` on progressive or HLS/DASH CDN manifests/segments triggers a single automatic URL cache invalidation and retry of `getMediaSource` with `options.forceRefresh = true`.
 
 ### 4.3 Core Hook Groups (42 Total)
 
@@ -222,13 +229,15 @@ Throw an `Error` with `err.code` set to one of: `AUTH_REQUIRED`, `SETUP_REQUIRED
 
 - **Built-in `require(...)` modules**: `axios`, `crypto-js` (plus 19 subpaths), `cheerio`, `qs`, `querystring`, `he`, `dayjs`, `big-integer`, `buffer`, `url`.
 - **Globals**: `env` (`os`, `language`, `getUserVariables`, `storage`, `t`), `fetch`, `Headers`, `Response`, `AbortController`, `AbortSignal`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `Buffer`, `setTimeout`, `clearTimeout`, `console`, `__filename`, `__dirname`.
+  - `fetch()` treats HLS/DASH playlist MIME types (`application/vnd.apple.mpegurl`, `application/x-mpegurl`, `audio/mpegurl`, `audio/x-mpegurl`, `application/dash+xml`) as UTF-8 text responses, and isolates HTTP cancellation per sandbox invocation.
+  - `URL.hostname` is normalized to lowercase in accordance with the WHATWG URL standard.
 - **Local Verification & Packing CLI**:
   ```bash
   # Verify a modular plugin directory, .zip/.wlxplugin archive, or single .js file offline in QuickJS
-  ./gradlew :core:plugin-runtime:verifyPlugin --args="/path/to/my-plugin-dir"
+  ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=/path/to/my-plugin-dir
 
   # Deterministically pack a validated directory into a clean .zip archive
-  ./gradlew :core:plugin-runtime:packPlugin --args="/path/to/my-plugin-dir /path/to/my-plugin.zip"
+  ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=/path/to/my-plugin-dir -PoutputZip=/path/to/my-plugin.zip
   ```
 
 ---
@@ -239,4 +248,4 @@ Throw an `Error` with `err.code` set to one of: `AUTH_REQUIRED`, `SETUP_REQUIRED
 - [ ] Both `locales/en.json` and `locales/zh-CN.json` (or inline `i18n.en` + `i18n["zh-CN"]`) cover every manifest string, section title, auth hint, and runtime error message via `env.t(...)`.
 - [ ] `networkPolicy.allowedHosts` lists every API, CDN, artwork, and DRM license domain (no wildcard `"*"`, `allowPrivateNetwork: false` unless required).
 - [ ] `getMediaSource` honors `options.qualityTier` ceiling fallback, marks trial clips with `isPreview: true`, and sets `streamFormat` / `drm` cleanly when using HLS, DASH, or MediaDrm.
-- [ ] Offline CLI verification (`verifyPlugin`) passes with zero errors and zero outbound network attempts during inspection.
+- [ ] Offline CLI verification (`verifyPluginScript`) passes with zero errors and zero outbound network attempts during inspection.

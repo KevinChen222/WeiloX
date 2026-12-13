@@ -1,10 +1,10 @@
 /**
- * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.36)
+ * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.42)
  *
- * Clean-room type definitions matching WeiloX `:core:model`, `:core:source`, and `:core:plugin-runtime` v2.0.36
+ * Clean-room type definitions matching WeiloX `:core:model`, `:core:source`, and `:core:plugin-runtime` v2.0.42
  * (`isolatedProcess` QuickJS ES2020+ sandbox, supporting both multi-file `.zip`/`.wlxplugin`
  * modular plugin packages with `plugin.json` + relative `require('./...')` and classic single-file `.js` scripts,
- * including First-Class Podcasts and Declarative Library/Search/Home Extensions).
+ * including First-Class Podcasts, Declarative Library/Search/Home Extensions, HLS/DASH adaptive streams, and MediaDrm).
  *
  * Zero-build IDE autocomplete in plain JavaScript plugins:
  * ```js
@@ -142,7 +142,7 @@ export interface PluginRequestPolicy {
   minRequestIntervalMs?: number;
   /** Honors HTTP 429 `Retry-After` up to `10,000 ms` (default `true`). */
   respectRetryAfter?: boolean;
-  /** Explicitly overrides `SourceCapabilities.supportsPreload` (next-track stream preloading). */
+  /** Explicitly overrides `SourceCapabilities.supportsPreload` (next-track progressive preload and adaptive/DRM RAM-only pre-warming). */
   allowPreload?: boolean | null;
   /** Explicitly overrides `SourceCapabilities.supportsDownload` (offline downloads). */
   allowDownload?: boolean | null;
@@ -642,7 +642,7 @@ export interface MediaSourceOptions {
   qualityTier: AudioQualityTier;
   /** Alias matching `qualityTier`. */
   maxTier: AudioQualityTier;
-  /** `true` when the host requests a fresh resolution bypassing cached ephemeral URLs (e.g. after HTTP 403/410 or user retry). */
+  /** `true` when the host requests a fresh resolution bypassing cached ephemeral URLs (e.g. single-shot automatic refresh after progressive or HLS/DASH HTTP 403/410 expiry, or user retry). */
   forceRefresh?: boolean;
 }
 
@@ -653,8 +653,17 @@ export type PluginDrmScheme = "widevine" | "clearkey";
 /**
  * Declarative per-stream Android MediaDrm configuration returned by `getMediaSource()`.
  * - `licenseUrl` is strictly enforced against the plugin's `networkPolicy` & SSRF guard.
- * - DRM streams always force `cacheControl = "no-store"`, `audioByteCachePolicy = "no-store"`,
- *   `allowDownload = false`, and `allowPreload = false`.
+ * - DRM streams always force `cacheControl = "no-store"`, disk `audioByteCachePolicy = "no-store"`
+ *   (zero `SimpleCache` disk writes), and `allowDownload = false`. Non-preview adaptive/DRM streams
+ *   still support bounded RAM-only next-track pre-warming (`<= 4 MiB`, 1 track) unless `allowPreload = false`.
+ * - Widevine device provisioning (`executeProvisionRequest`) is always executed natively by the host
+ *   (bounded ~21s budget with 1 short-backoff retry, respecting system proxy/DNS without bypassing TLS/SSRF)
+ *   and never invokes `acquireDrmLicense`; plugins only handle song license requests.
+ * - When `usePluginLicenseHook === true`, the plugin MUST export `acquireDrmLicense` (otherwise the host
+ *   fails fast with `UNSUPPORTED`).
+ * - For `cbcs` HLS/DASH/fMP4 streams whose container `tenc.default_KID` is all zeros, the host automatically
+ *   substitutes the unique non-zero 16-byte `KID` from the active DRM scheme's PSSH (`#EXT-X-KEY` / `moov/pssh`)
+ *   at demux time (supporting key rotation across segments).
  */
 export interface PluginDrmConfig {
   scheme: PluginDrmScheme;
@@ -676,6 +685,11 @@ export interface PluginDrmConfig {
   keyRequestContextJson?: string;
 }
 
+/**
+ * Song-level MediaDrm key request passed to `acquireDrmLicense(request)` when
+ * `MediaSourceResult.drm.usePluginLicenseHook === true`.
+ * Widevine device provisioning (`executeProvisionRequest`) is handled natively by the host and never calls this hook.
+ */
 export interface PluginDrmLicenseRequest {
   scheme: PluginDrmScheme;
   /** Base64-encoded MediaDrm key request challenge bytes. */
@@ -708,12 +722,12 @@ export interface MediaSourceResult {
   url: string;
   /** Explicit stream headers override declarative `requestHeaders` (`kinds: ["audio"]`). */
   headers?: Record<string, string>;
-  /** Preview clips (`true`) always bypass Media3 `SimpleCache` and offline downloads. */
+  /** Preview clips (`true`) always bypass Media3 `SimpleCache`, disable offline downloads, and skip next-track pre-warming. */
   isPreview?: boolean;
   /** Controls ephemeral URL cache reuse; decoupled from `audioByteCachePolicy`. */
   cacheControl?: UrlCachePolicy;
   urlCachePolicy?: UrlCachePolicy;
-  /** Controls disk `SimpleCache` persistence for full non-preview, non-DRM progressive audio bytes (default `"allow"`). */
+  /** Controls disk `SimpleCache` persistence for full non-preview, non-DRM progressive audio bytes (default `"allow"`). Strictly disabled (zero disk writes) for `drm != null` and `hls`/`dash` streams. */
   audioByteCachePolicy?: AudioByteCachePolicy;
   /** Stream transport format (`"progressive"` | `"hls"` | `"dash"`; alias: `formatType`). Auto-inferred from `.m3u8`/`.mpd` or MIME when omitted. */
   streamFormat?: StreamMediaFormat;
@@ -722,7 +736,7 @@ export interface MediaSourceResult {
   drm?: PluginDrmConfig;
   /** Per-track offline download opt-out (forced `false` for previews, HLS/DASH, and DRM streams). */
   allowDownload?: boolean;
-  /** Per-track next-track preload opt-out (forced `false` for DRM streams). */
+  /** Per-track next-track preload / RAM-only pre-warming opt-out (default `true`; `isPreview: true` always skips pre-warming). */
   allowPreload?: boolean;
   expiresInSec?: number;
   expires?: number;
@@ -918,8 +932,10 @@ export interface WeiloXPlugin {
     options?: MediaSourceOptions
   ): Promise<MediaSourceResult | null | undefined> | MediaSourceResult | null | undefined;
   /**
-   * Optional MediaDrm custom license exchange hook invoked when `getMediaSource()` returns
-   * `drm.usePluginLicenseHook = true`. Must return Base64-encoded raw license response bytes.
+   * Song-level MediaDrm custom license exchange hook. MUST be exported whenever `getMediaSource()`
+   * returns `drm.usePluginLicenseHook = true` (otherwise the host fails fast with `UNSUPPORTED`).
+   * Widevine device provisioning is always executed natively by the host and never calls this hook.
+   * Must return Base64-encoded raw license response bytes.
    */
   acquireDrmLicense?(
     request: PluginDrmLicenseRequest
@@ -1413,6 +1429,11 @@ declare global {
   /** Current module's POSIX directory inside a multi-file `.zip` package (e.g. `"src"`). */
   const __dirname: string;
 
+  /**
+   * Web Fetch shim backed by the host proxy (`networkPolicy` & per-eval cancellation isolated).
+   * Treats HLS/DASH playlist MIME types (`application/vnd.apple.mpegurl`, `application/x-mpegurl`,
+   * `audio/mpegurl`, `audio/x-mpegurl`, `application/dash+xml`) as UTF-8 text responses.
+   */
   function fetch(
     input: string | URL | { url: string; [key: string]: unknown },
     init?: WeiloXFetchInit

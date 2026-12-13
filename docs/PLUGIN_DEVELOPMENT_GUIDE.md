@@ -1,11 +1,11 @@
-# WeiloX 音源插件开发指南（独立完整规范 · v2.0.38）
+# WeiloX 音源插件开发指南（独立完整规范 · v2.0.42）
 
 > **Language / 语言**：简体中文（当前文档） · [English Guide (`PLUGIN_DEVELOPMENT_GUIDE.en.md`)](./PLUGIN_DEVELOPMENT_GUIDE.en.md)
 
 > [!IMPORTANT]
 > **项目定位、净室免责声明与文档独立性说明**
 > - **纯开源播放器宿主定位**：**WeiloX 仅作为纯开源播放器宿主与隔离脚本运行时，不内置、不提供、不托管任何第三方平台脚本或音源接口；所有插件均由社区或用户自主开发并按需导入。**
-> - **100% 独立自包含规范（AI-Ready）**：本文档完整定义了 WeiloX **`v2.0.38`** 插件系统的全部打包格式、清单 Schema、**42 项运行时钩子**（含一级**播客 / 单集声音**契约、**灵活插件扩展框架**、**HLS/DASH 自适应流与 MediaDrm**、以及**零重装实时双语切换 `zh-CN` / `en`**）、实体字段与单位、沙箱内置 API 与安全限制。**开发者或 AI 仅凭本单篇文档（无需访问 WeiloX 宿主源码）即可独立编写、校验并打包完全符合规范的插件。**
+> - **100% 独立自包含规范（AI-Ready）**：本文档完整定义了 WeiloX **`v2.0.42`** 插件系统的全部打包格式、清单 Schema、**42 项运行时钩子**（含一级**播客 / 单集声音**契约、**灵活插件扩展框架**、**HLS/DASH 自适应流与 MediaDrm**、以及**零重装实时双语切换 `zh-CN` / `en`**）、实体字段与单位、沙箱内置 API 与安全限制。**开发者或 AI 仅凭本单篇文档（无需访问 WeiloX 宿主源码）即可独立编写、校验并打包完全符合规范的插件。**
 > - **官方净室配套文件（仓库内可选参考）**：`plugin.json` Draft-07 JSON Schema 见 [`docs/plugin-sdk/plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json)，TypeScript/JSDoc 类型定义见 [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)，零网络模块化 `.zip` 示例工程见 [`docs/plugin-sdk/demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json)，单文件零网络示例见 [`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 > - 文档中所有域名、接口与示例均使用虚构占位地址（如 `https://api.example.com`），不指向任何真实在线音乐或播客平台。开发者与用户应自行确保所编写或导入的插件符合适用法律法规与相关服务条款。
 
@@ -15,11 +15,11 @@
 
 1. [快速选型与模块化 `.zip` 插件包开发模式（推荐）](#1-快速选型与模块化-zip-插件包开发模式推荐)
 2. [安全沙箱边界、网络策略与存储隔离](#2-安全沙箱边界网络策略与存储隔离)
-3. [一级独立音源插件契约（41 项钩子、播客与灵活扩展规范）](#3-一级独立音源插件契约41-项钩子播客与灵活扩展规范)
+3. [一级独立音源插件契约（42 项钩子、播客与灵活扩展规范）](#3-一级独立音源插件契约42-项钩子播客与灵活扩展规范)
    - [3.7 播客完整契约（Podcast & Episode · v2.0.36+）](#37-播客完整契约podcast--episode--v2036)
    - [3.8 灵活插件扩展框架（自定义资料库 / 搜索 / 主页 · v2.0.36+）](#38-灵活插件扩展框架自定义资料库--搜索--主页--v2036)
    - [3.9 标准结构化错误码（`PluginErrorCode`）](#39-标准结构化错误码pluginerrorcode)
-   - [3.10 全量 41 项运行时钩子与能力映射总表](#310-全量-41-项运行时钩子与能力映射总表)
+   - [3.10 全量 42 项运行时钩子与能力映射总表](#310-全量-42-项运行时钩子与能力映射总表)
 4. [三态认证契约（原生 Mochi 登录 UI）](#4-三态认证契约原生-mochi-登录-ui)
 5. [高音质流解析增强器规范（LX Music v2.0+ `globalThis.lx`）](#5-高音质流解析增强器规范lx-music-v20-globalthislx)
 6. [并发控制与防风控最佳实践（`requestPolicy`、单飞去重与 429 退避）](#6-并发控制与防风控最佳实践requestpolicy单飞去重与-429-退避)
@@ -39,7 +39,7 @@
 | 形态 | 文件后缀 | 适用场景 | 特色能力 |
 | :--- | :--- | :--- | :--- |
 | **模块化插件包（推荐）** | `.zip` / `.wlxplugin` | 中大型插件、多人协作、需要自定义图标、播客与灵活界面扩展 | `plugin.json` 声明式清单（含 JSON Schema 自动补全）、`icon.png` 自定义图标、`locales/*.json` 外置双语、**零构建原生相对 `require('./...')`**（支持 `.js`/`.cjs`/`.json`）、支持 `primary` 与 `lx_enhancer` |
-| **单文件一级音源** | `.js` | 轻量插件、兼容既有 MusicFree 社区脚本 | 单文件 `module.exports = { platform, ... }` 即可运行，支持全部 41 项钩子、播客、声明式扩展与三态登录 |
+| **单文件一级音源** | `.js` | 轻量插件、兼容既有 MusicFree 社区脚本 | 单文件 `module.exports = { platform, ... }` 即可运行，支持全部 42 项钩子、播客、声明式扩展与三态登录 |
 | **高音质流解析增强器** | `.js` 或 `.zip`（`kind: "lx_enhancer"`） | 挂载至任意主音源补充高音质流或歌词解析 | 兼容 LX Music v2.0+ `globalThis.lx` API，失败自动无感回退主音源 |
 
 > [!TIP]
@@ -109,7 +109,7 @@ example-music-pkg/
 #### `plugin.json` 与入口 JS（`main`）的合并优先级规则
 
 1. **静态声明归 `plugin.json`（高优先级）**：`name`、`version`、`author`、`description`、`minHostVersion`、`srcUrl`、`cacheControl`、`audioByteCachePolicy`、`supportedSearchType`、`networkPolicy`、`requestPolicy`、`requestHeaders`、`userVariables`、`webAuth`、`qrAuth`（静态元数据）、`librarySections`、`hiddenLibraryCategories`、`customSearchTypes` 在 `plugin.json` 中存在时，**以 `plugin.json` 为准**。
-2. **运行时函数归 `main` JS**：全部 **41 项**业务方法以及 `qrAuth.createQr` / `qrAuth.pollQr` 由 `main` 指向的 CommonJS 模块导出。在模块化插件包中，`main` JS **可以完全省略** `platform`、`version`、`networkPolicy`、`userVariables`、`librarySections` 等已在 `plugin.json` 中声明的静态字段，保持代码零重复。
+2. **运行时函数归 `main` JS**：全部 **42 项**业务方法以及 `qrAuth.createQr` / `qrAuth.pollQr` 由 `main` 指向的 CommonJS 模块导出。在模块化插件包中，`main` JS **可以完全省略** `platform`、`version`、`networkPolicy`、`userVariables`、`librarySections` 等已在 `plugin.json` 中声明的静态字段，保持代码零重复。
 3. **回退兼容**：若某项可选静态字段在 `plugin.json` 中未填（`null`/省略），而 `main` JS 的 `module.exports` 中有提供，宿主会自动回退采用 JS 导出的值。
 
 ### 1.4 外部多语言文件 `locales/<lang>.json` 与零重装实时双语切换（v2.0.38+）
@@ -231,7 +231,7 @@ WeiloX 按确定性公式推导插件唯一标识 `pluginId`（用于隔离加�
 | **单次 HTTP 请求超时** | 钳位至 **`500 ms – 15,000 ms`**（默认 `10,000 ms`） | 超时抛出网络错误 |
 | **单次 HTTP 响应体上限** | **`8 MiB`** | 拒绝读取超限响应 |
 | **单文件 `.js` 导入体积** | **`2 MiB`**（`.zip` 解压后总计 **`4 MiB`**） | 导入预检前直接拒绝 |
-| **切源即时取消** | 切换至其他音乐源时，宿主立即取消旧插件全部在途 JS 任务与 HTTP 请求 | 无需插件额外处理 |
+| **按调用隔离的 HTTP 取消** | 每次沙箱调用的在途 HTTP 请求按调用独立追踪；单次调用超时、中止或取消仅取消该次调用自身发起的请求，不会误伤其他并发插件调用（切源时仍会取消旧插件全部在途任务） | 并发调用互不干扰，无需插件额外处理 |
 
 ### 2.2 强制网络白名单（`networkPolicy`）、逐跳重定向与 SSRF 防护
 
@@ -309,9 +309,9 @@ WeiloX 按确定性公式推导插件唯一标识 `pluginId`（用于隔离加�
 
 ---
 
-## 3. 一级独立音源插件契约（41 项钩子、播客与灵活扩展规范）
+## 3. 一级独立音源插件契约（42 项钩子、播客与灵活扩展规范）
 
-WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.default = { ... }`）。导入检查时宿主会自动扫描最多 **41 项**导出方法、三态认证配置与声明式扩展（`librarySections` / `hiddenLibraryCategories` / `customSearchTypes`）并派生原生界面能力。
+WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.default = { ... }`）。导入检查时宿主会自动扫描最多 **42 项**导出方法、三态认证配置与声明式扩展（`librarySections` / `hiddenLibraryCategories` / `customSearchTypes`）并派生原生界面能力。
 
 ### 3.1 单文件 `.js` 顶层元数据字段（模块化包请改写到 `plugin.json`）
 
@@ -424,8 +424,8 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 | :--- | :--- | :---: | :--- | :--- |
 | `url` | `string` | **是** | 无 | 音频流直链（仅支持 `http://`、`https://` 或 `//`） |
 | `headers` | `Record<string, string>` | 否 | 无 | 透传至 Media3 与离线下载器；同名键优先级高于声明式 `requestHeaders` |
-| `isPreview` | `boolean` | 否 | 无 | 默认 `false`。若上游仅下发试听片段（如 30s VIP 试听），**务必设为 `true`**，宿主将强制绕过 `SimpleCache` 防止试听污染正式曲目缓存 |
-| `audioByteCachePolicy` | `"allow" \| "no-store"` | 否 | `"no_store"` | 覆盖插件顶层默认策略（默认 `"allow"`）。完整非试听曲目在 `"allow"` 下写入 `SimpleCache`，跨音源切回 0 网络直击复用 |
+| `isPreview` | `boolean` | 否 | 无 | 默认 `false`。若上游仅下发试听片段（如 30s VIP 试听），**务必设为 `true`**，宿主将强制绕过磁盘 `SimpleCache`、禁用离线下载并跳过下一曲内存预热 |
+| `audioByteCachePolicy` | `"allow" \| "no-store"` | 否 | `"no_store"` | 覆盖插件顶层默认策略（默认 `"allow"`）。磁盘 `SimpleCache` 仅适用于完整非试听、非 DRM 的 `progressive` 音频流；对于 `drm != null` 与 `hls` / `dash` 流，宿主严格禁用磁盘 `SimpleCache`（零磁盘写入） |
 | `cacheControl` | `"allow" \| "no-store"` | 否 | `urlCachePolicy` | 覆盖短时效流 URL 内存复用策略（与音频字节缓存解耦） |
 | `expiresInSec` | `integer` | 否 | `expires` | 流链接有效秒数；缺省默认 `600` 秒（宿主内存缓存钳位上限 15 分钟并预留 10 秒提前过期窗） |
 | `quality` | `string` | 否 | 无 | 实际下发音质键（`low`/`standard`/`high`/`super`/`lossless`/`hires`/`128k`/`320k`/`flac`/`flac24bit`），用于信号路径展示 |
@@ -434,17 +434,23 @@ WeiloX 支持 CommonJS 导出（`module.exports = { ... }` 或 `module.exports.d
 | `sampleRateHz` | `integer` | 否 | `sampleRate`, `sr` | 采样率（单位 Hz，正整数，如 `96000`） |
 | `bitDepth` | `integer` | 否 | `bitsPerSample` | 位深（正整数，如 `24`、`16`） |
 | `streamFormat` | `"progressive" \| "hls" \| "dash"` | 否 | `formatType` | 流封装传输格式；缺省时宿主会依据 `.m3u8` / `.mpd` 或 `mimeType` 自动识别 HLS / DASH，否则按 `progressive` 处理 |
-| `drm` | `PluginDrmConfig` | 否 | 无 | 可选 Android MediaDrm 配置（`scheme: "widevine" \| "clearkey"`、`licenseUrl`、`licenseHeaders`、`serverCertificateBase64`、`multiSession`、`usePluginLicenseHook`、`context`）；`licenseUrl` 严格受 `networkPolicy` 校验；启用 DRM 时强制 `cacheControl = "no-store"`、`audioByteCachePolicy = "no-store"`、`allowDownload = false`、`allowPreload = false` |
+| `drm` | `PluginDrmConfig` | 否 | 无 | 可选 Android MediaDrm 配置（`scheme: "widevine" \| "clearkey"`、`licenseUrl`、`licenseHeaders`、`serverCertificateBase64`、`multiSession`、`usePluginLicenseHook`、`context`）；`licenseUrl` 严格受 `networkPolicy` 校验；启用 DRM 时强制 `cacheControl = "no-store"`、磁盘 `audioByteCachePolicy = "no-store"` 与 `allowDownload = false`（非试听自适应/DRM 流仍支持受限的纯内存下一曲预热，除非显式设置 `allowPreload: false`） |
 | `allowDownload` | `boolean` | 否 | 无 | 单曲离线下载开关（默认 `true`；试听、HLS/DASH 分段流及 DRM 流由宿主强制禁用离线下载） |
-| `allowPreload` | `boolean` | 否 | 无 | 下一曲预加载开关（默认 `true`；DRM 流由宿主强制禁用预加载） |
+| `allowPreload` | `boolean` | 否 | 无 | 下一曲预加载 / 纯内存预热开关（默认 `true`；`isPreview: true` 试听流自动跳过预热） |
 
-- **可选 DRM 许可证交换钩子 `acquireDrmLicense(request)`（v2.0.38+）**：
-  - 当 `getMediaSource` 返回 `drm: { scheme: "widevine" | "clearkey", usePluginLicenseHook: true, context?: ... }` 时，插件必须同时导出 `acquireDrmLicense`（否则宿主在解析阶段即快速返回 `UNSUPPORTED`）；Media3 会将 Android MediaDrm 密钥请求挑战路由至 `acquireDrmLicense(request)`。
-  - `request` 包含基础字段 `{ scheme, keyRequestBase64, defaultUrl, requestType, context }`，并在可捕获时附带可选关联字段：`licenseUrl`（流级许可证端点）、`keyServerUrl`（单次密钥请求原始 `licenseServerUrl`）、`initDataBase64`（本次密钥会话对应的 Base64 PSSH/initData）与 `keyIds`（从 PSSH 解析的小写十六进制 KID 数组），方便多会话 / 多密钥流做精准授权关联。
-  - 插件返回 Base64 字符串或 `{ licenseBase64 }`（别名 `{ license }`）；许可证挑战、请求头与返回载荷永不写入日志。
+- **系统 DRM 设备激活（Provisioning）与歌曲许可证钩子 `acquireDrmLicense(request)`**：
+  - **Provisioning 与歌曲许可证分离**：Widevine 设备激活（`executeProvisionRequest`）始终由宿主原生执行（总预算约 `21s`、含 1 次短退避重试、仅记录脱敏阶段遥测，遵循系统代理/DNS 且不绕过 TLS/SSRF 校验），**绝不会调用** `acquireDrmLicense`；插件只需处理歌曲级许可证请求。
+  - **强制导出约束**：当 `getMediaSource` 返回 `drm.usePluginLicenseHook === true` 时，插件**必须**导出 `acquireDrmLicense`（否则宿主在流解析阶段即以 `UNSUPPORTED` 快速失败）；Media3 会将 Android MediaDrm 歌曲密钥请求挑战路由至 `acquireDrmLicense(request)`。
+  - **`request` 入参字段**：固定包含 `{ scheme, keyRequestBase64, defaultUrl, requestType, context }`，并在可捕获时附带 `{ licenseUrl, keyServerUrl, initDataBase64, keyIds }`（分别为流级 `drm.licenseUrl`、单次密钥请求原始 `licenseServerUrl`、当前密钥会话的 Base64 PSSH/initData、以及从 PSSH 解析的小写十六进制 KID 数组），便于多会话 / 多密钥流精准关联。
+  - **返回值与隐私**：返回 Base64 字符串或 `{ licenseBase64 }`（别名 `{ license }`）；许可证挑战、请求头与返回载荷永不写入日志。
+  - **容器全零 `default_KID` 自动回退**：对于 `cbcs` 加密的 HLS / DASH / fMP4 流，若容器 `tenc.default_KID` 为全零（`00000000...`），宿主在解封装阶段会自动从当前 DRM 方案的 PSSH（`#EXT-X-KEY` / `moov/pssh`）中提取唯一的非零 16 字节 `KID` 进行替换，并支持跨分片密钥轮换。
 
-> **HTTP `403` / `410` 自动续播与播客单集分流**：
-> - 播放、拖动进度或离线下载时若 CDN 返回 HTTP `403` 或 `410`，宿主会自动清空该曲短时效 URL 缓存并自动重调一次 `getMediaSource` 无缝续播。
+- **磁盘 `SimpleCache` 与自适应 / DRM 纯内存下一曲预热的区别**：
+  - **磁盘 `SimpleCache`**：严格禁用 `drm != null` 与 `HLS` / `DASH` 流（零磁盘写入），仅用于非试听、非 DRM 的 `progressive` 音频流。
+  - **纯内存下一曲预热（Memory-Only Pre-Warming）**：当队列下一曲为非试听（`isPreview !== true`）的自适应或 DRM 流且未禁用 `allowPreload` 时，宿主在后台静默预解析 `getMediaSource`，并仅在 RAM 中预取前端 HLS/DASH 清单、`EXT-X-MAP` 初始化分片与前几个音频分片，以加速手动切歌起播。预热严格限制为 **最多 1 首下一曲且总内存 `<= 4 MiB`**、**零磁盘写入**，并在暂停、切歌、登录态变更或系统内存回收时自动驱逐释放；`isPreview: true` 的试听流自动跳过预热。
+
+> **HTTP `403` / `410` 单次强制刷新与播客单集分流**：
+> - 渐进式流、HLS/DASH 清单或分片在播放、拖动进度或离线下载时若 CDN 返回 HTTP `403` 或 `410`，宿主会执行**单次**自动失效短时效 URL 缓存，并以 `options.forceRefresh = true` 重调 `getMediaSource` 无缝续播。
 > - 当传入项为播客单集（`musicItem.mediaType === "podcast_episode"` 或 `musicItem.__weiloxMediaType === "podcast_episode"`）时，宿主**自动跳过已挂载的 LX 增强器**，始终直调主音源自身的 `getMediaSource`。关于付费/锁集占位语音拦截规则，请务必阅读 **3.7.4 节**。
 
 ### 3.4 歌词契约 `getLyric(musicItem)`
@@ -957,16 +963,16 @@ function createPluginError(code, message) {
 | `"INVALID_RESPONSE"` | 上游返回异常格式或解包失败 |
 | `"SCRIPT_ERROR"` | 插件脚本内部逻辑异常 |
 
-### 3.10 全量 41 项运行时钩子与能力映射总表
+### 3.10 全量 42 项运行时钩子与能力映射总表
 
-下表列出 WeiloX `v2.0.36` 导入检查阶段扫描的全部 **41 项**导出方法（另含 `qrAuth.{createQr, pollQr}`），便于开发者与 AI 快速核对：
+下表列出 WeiloX 导入检查阶段扫描的全部 **42 项**导出方法（另含 `qrAuth.{createQr, pollQr}`），便于开发者与 AI 快速核对：
 
-| 分类 | 钩子名称（共 41 项） | 宿主派生能力 / 界面效果 |
+| 分类 | 钩子名称（共 42 项） | 宿主派生能力 / 界面效果 |
 | :--- | :--- | :--- |
 | **搜索与联想（2）** | `search`、`getSearchSuggestions` | 启用搜索页（内置标签 + `customSearchTypes`）与输入防抖联想 |
 | **发现与榜单（4）** | `getRecommendSheetTags`、`getRecommendSheetsByTag`、`getTopLists`、`getTopListDetail` | 启用主页推荐歌单与排行榜货架 |
 | **详情与导入（5）** | `getAlbumInfo`、`getMusicSheetInfo`、`getArtistWorks`、`importMusicSheet`、`importMusicItem` | 启用多页详情分页、艺人全量专辑/单曲分页与链接导入 |
-| **音频与歌词（3）** | `getMediaSource`、`getAvailableQualities`、`getLyric` | 启用播放/预加载/下载、音质目录与插件歌词（播客单集自动回退 Show Notes） |
+| **音频、DRM 与歌词（4）** | `getMediaSource`、`acquireDrmLicense`、`getAvailableQualities`、`getLyric` | 启用播放/预加载/下载、歌曲级 MediaDrm 许可证交换、音质目录与插件歌词（播客单集自动回退 Show Notes） |
 | **认证状态（2）** | `getAuthStatus`、`logout`（另配 `qrAuth`/`webAuth`/`userVariables`） | 启用原生 Mochi 三态登录底板与退出清理 |
 | **账号曲库与日推（9）** | `getUserPlaylists`、`getUserLikedSongs`、`getUserLikedSongIds`、`getUserSavedAlbums`、`getUserFollowedArtists`、`getUserRecentSongs`、`getDailyRecommendSongs`、`getDailyRecommendPlaylists`、`getPersonalFm` | 启用纯内存 + SWR 磁盘快照账号资料库、全应用红心叠加与主页首卡官方每日推荐 |
 | **双向收藏与歌单编辑（9）** | `setSongLiked`、`checkCollectionSaved`、`setCollectionSaved`、`createPlaylist`、`deletePlaylist`、`addSongsToPlaylist`、`removeSongsFromPlaylist`、`renamePlaylist`、`reorderPlaylistTracks` | 按能力门控喜欢、专辑/艺人/歌单/播客双向收藏或订阅、建单/删单/增删改排曲目 |
@@ -1221,13 +1227,13 @@ WeiloX 支持将 LX Music v2.0+ 脚本（单文件 `.js` 或 `plugin.json` 中 `
 
 | 全局对象 | 精确签名与约束 |
 | :--- | :--- |
-| `fetch(input, init?)` | 轻量 Web Fetch API，复用宿主代理、流控与 `networkPolicy`。<br/>`init` 支持：`method`、`headers`（`Headers` / 数组 / 对象）、`body`（`string` / `URLSearchParams` / `ArrayBuffer` / `TypedArray`）、`credentials`（`'omit'` 禁发禁存 Cookie \| `'include'` 允许发送并保存 \| `'same-origin'`）、`redirect`（`'follow'` \| `'manual'`）、`signal`（`AbortSignal`）、`timeout`（钳位 `500..15000` ms）。 |
+| `fetch(input, init?)` | 轻量 Web Fetch API，复用宿主代理、流控、`networkPolicy` 与按调用隔离的 HTTP 取消。<br/>`init` 支持：`method`、`headers`（`Headers` / 数组 / 对象）、`body`（`string` / `URLSearchParams` / `ArrayBuffer` / `TypedArray`）、`credentials`（`'omit'` 禁发禁存 Cookie \| `'include'` 允许发送并保存 \| `'same-origin'`）、`redirect`（`'follow'` \| `'manual'`）、`signal`（`AbortSignal`）、`timeout`（钳位 `500..15000` ms）。<br/>HLS / DASH 清单 MIME 类型（`application/vnd.apple.mpegurl`、`application/x-mpegurl`、`audio/mpegurl`、`audio/x-mpegurl`、`application/dash+xml`）按 UTF-8 文本响应解码。 |
 | `Headers` | `append`、`set`、`get`、**`getSetCookie()`**（返回 `string[]`）、`has`、`delete`、`forEach`、`entries`、`keys`、`values`、`[Symbol.iterator]` |
 | `Response` | 只读属性 `status`、`statusText`、`ok`、`url`、`redirected`、`type`、`headers`、`bodyUsed`；方法 `text()`、`json()`、`arrayBuffer()`、`bytes()`、`clone()` |
 | `AbortController` / `AbortSignal` | `new AbortController()`、`controller.abort(reason?)`、`signal.aborted`/`reason`/`onabort`/`addEventListener`/`removeEventListener`/`throwIfAborted()`、`AbortSignal.abort(reason?)`、`AbortSignal.timeout(ms)` |
 | `env` | `env.os`（`'android'`）、`env.language`（规范化语言标签如 `'zh-CN'`/`'zh-TW'`/`'en'`）、`env.getUserVariables()`（返回 `Record<string, string>` 浅拷贝）、`env.t(text, params?)`（查 `locales/*.json`/`i18n` 并插值 `{param}`）、**`env.storage`**：<br/>• `get(key)`：返回深拷贝 JSON 值，缺失返回 `null`<br/>• `set(key, jsonValue)`：仅接受 JSON 可序列化值，传 `undefined` 等价于 `remove(key)`<br/>• `remove(key)`：删除指定键<br/>• `keys()`：返回全部键名数组<br/>• 硬限额：最多 `128` 键、键名 `<= 256` 字符、单键值 `<= 64 KiB`、总计 `<= 256 KiB` |
 | `Buffer` | 继承自 `Uint8Array`；静态：`isBuffer`、`from`（支持 `utf8`/`hex`/`base64`/`base64url`/`latin1`/`binary`/`ascii`/`ArrayBuffer`/`TypedArray`/`Array`）、`alloc`、`allocUnsafe`、`concat`、`byteLength`；实例：`toString(enc?, start?, end?)`、`slice`、`write`、`copy`、`equals`、`readUInt16BE/LE`、`readUInt32BE/LE`、`readInt32BE/LE`、`writeUInt32BE/LE` |
-| `URL` / `URLSearchParams` | `URL(input, base?)` 含 `protocol`/`username`/`password`/`hostname`/`port`/`host`/`origin`/`pathname`/`search`/`searchParams`/`hash`/`href`/`toString`/`toJSON`；`URLSearchParams` 含 `append`/`delete`/`get`/`getAll`/`has`/`set`/`forEach`/`entries`/`keys`/`values`/`toString` |
+| `URL` / `URLSearchParams` | `URL(input, base?)` 含 `protocol`/`username`/`password`/`hostname`（遵循 WHATWG 规范自动转小写）/`port`/`host`/`origin`/`pathname`/`search`/`searchParams`/`hash`/`href`/`toString`/`toJSON`；`URLSearchParams` 含 `append`/`delete`/`get`/`getAll`/`has`/`set`/`forEach`/`entries`/`keys`/`values`/`toString` |
 | `TextEncoder` / `TextDecoder` | `TextEncoder`（UTF-8 `encode(str)`）；`TextDecoder(label?)`（支持 `utf-8`、`latin1`、`iso-8859-1`、`windows-1252`） |
 | `atob` / `btoa` | 标准 Latin-1 Base64 编解码 |
 | `setTimeout` / `clearTimeout` | 宿主异步延迟；单次延迟钳位 **`0 – 5,000 ms`**，单次调用最多 **`64`** 个并发定时器 |
