@@ -3,6 +3,8 @@ package com.amplayer.navidrome.core.playback.stream
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.Timeline
@@ -24,9 +26,11 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import androidx.media3.extractor.ExtractorsFactory
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
+import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
@@ -75,6 +79,7 @@ internal class PluginAdaptiveMediaSource(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val resolveTimeoutMs: Long = StreamResolvingDataSourceFactory.DEFAULT_RESOLVE_TIMEOUT_MS,
     private val playbackThreadPoster: ((() -> Unit) -> Unit)? = null,
+    private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
 ) : CompositeMediaSource<Unit>() {
 
     private var resolveScope: CoroutineScope? = null
@@ -337,6 +342,9 @@ internal class PluginAdaptiveMediaSource(
                 manifestOrigin = manifestOrigin,
                 resolvedHeaders = resolved.headers,
                 streamFormat = streamFormat,
+                songId = request.songId,
+                qualityTier = request.effectiveQualityTier,
+                prefetchCache = adaptivePrefetchCache,
             )
         }
     }
@@ -398,13 +406,54 @@ internal class PluginDirectSegmentDataSource(
     private val manifestOrigin: String?,
     private val resolvedHeaders: Map<String, String>,
     private val streamFormat: StreamMediaFormat = StreamMediaFormat.HLS,
+    private val songId: String? = null,
+    private val qualityTier: AudioQualityTier? = null,
+    private val prefetchCache: InMemoryAdaptivePrefetchCache? = null,
+    private val diagnosticsLogger: (String) -> Unit = { message ->
+        runCatching { Log.i(TAG, message) }
+    },
 ) : DataSource {
 
+    private val transferListeners = ArrayList<TransferListener>(2)
+    private var memoryHit: InMemoryAdaptivePrefetchCache.PrefetchReadResult? = null
+    private var memoryReadOffset: Int = 0
+    private var memoryBytesRemaining: Int = 0
+    private var memoryUri: Uri? = null
+    private var memoryOpenedSpec: DataSpec? = null
+
     override fun addTransferListener(transferListener: TransferListener) {
+        transferListeners.add(transferListener)
         delegate.addTransferListener(transferListener)
     }
 
     override fun open(dataSpec: DataSpec): Long {
+        clearMemoryState()
+        val cache = prefetchCache
+        val activeSongId = songId
+        if (cache != null && !activeSongId.isNullOrBlank()) {
+            val hit = cache.read(
+                serverId = serverId,
+                songId = activeSongId,
+                uri = dataSpec.uri.toString(),
+                position = dataSpec.position,
+                length = dataSpec.length,
+                qualityTier = qualityTier,
+            )
+            if (hit != null) {
+                memoryHit = hit
+                memoryReadOffset = hit.offset
+                memoryBytesRemaining = hit.length
+                memoryUri = dataSpec.uri
+                memoryOpenedSpec = dataSpec
+                transferListeners.forEach { listener ->
+                    listener.onTransferInitializing(this, dataSpec, /* isNetwork = */ false)
+                    listener.onTransferStart(this, dataSpec, /* isNetwork = */ false)
+                }
+                diagnosticsLogger("prefetch_hit bytes=${hit.length}")
+                return hit.length.toLong()
+            }
+        }
+
         val targetOrigin = parseUriOrigin(dataSpec.uri)
         val sameOrigin = manifestOrigin == null || targetOrigin == manifestOrigin
         val merged = LinkedHashMap<String, String>(dataSpec.httpRequestHeaders.size + resolvedHeaders.size + 1)
@@ -439,19 +488,61 @@ internal class PluginDirectSegmentDataSource(
         }
     }
 
-    override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
-        delegate.read(buffer, offset, length)
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val activeHit = memoryHit
+        if (activeHit != null) {
+            if (length == 0) return 0
+            if (memoryBytesRemaining <= 0) return C.RESULT_END_OF_INPUT
+            val bytesToCopy = minOf(length, memoryBytesRemaining)
+            System.arraycopy(activeHit.bytes, memoryReadOffset, buffer, offset, bytesToCopy)
+            memoryReadOffset += bytesToCopy
+            memoryBytesRemaining -= bytesToCopy
+            val spec = memoryOpenedSpec
+            if (spec != null && bytesToCopy > 0) {
+                transferListeners.forEach { listener ->
+                    listener.onBytesTransferred(this, spec, /* isNetwork = */ false, bytesToCopy)
+                }
+            }
+            return bytesToCopy
+        }
+        return delegate.read(buffer, offset, length)
+    }
 
-    override fun getUri(): Uri? = delegate.uri
+    override fun getUri(): Uri? = memoryUri ?: delegate.uri
 
-    override fun getResponseHeaders(): Map<String, List<String>> = delegate.responseHeaders
+    override fun getResponseHeaders(): Map<String, List<String>> =
+        if (memoryHit != null) emptyMap() else delegate.responseHeaders
 
-    override fun close() = delegate.close()
+    override fun close() {
+        if (memoryHit != null) {
+            val spec = memoryOpenedSpec
+            clearMemoryState()
+            if (spec != null) {
+                transferListeners.forEach { listener ->
+                    listener.onTransferEnd(this, spec, /* isNetwork = */ false)
+                }
+            }
+            return
+        }
+        delegate.close()
+    }
+
+    private fun clearMemoryState() {
+        memoryHit = null
+        memoryReadOffset = 0
+        memoryBytesRemaining = 0
+        memoryUri = null
+        memoryOpenedSpec = null
+    }
 
     private fun parseUriOrigin(uri: Uri): String? {
         val scheme = uri.scheme?.lowercase() ?: return null
         val host = uri.host?.lowercase() ?: return null
         val port = if (uri.port > 0) uri.port else if (scheme == "https") 443 else 80
         return "$scheme://$host:$port"
+    }
+
+    private companion object {
+        private const val TAG: String = "PluginAdaptiveSource"
     }
 }

@@ -356,7 +356,7 @@ internal class PlaybackEngine(
     fun currentInterpolatedPositionMs(): Long = crossfadeAndTicker.currentInterpolatedPositionMs()
 
     internal fun releaseForTesting() {
-        autoplayQueueFeeder.cancelNextTrackPreload()
+        autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
         mainScope.cancel()
         ioScope.cancel()
     }
@@ -652,7 +652,7 @@ internal class PlaybackEngine(
         scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
         queueRestoreCoordinator.flushPositionAsync()
         queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
-        autoplayQueueFeeder.cancelNextTrackPreload()
+        autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
         crossfadeAndTicker.stop()
         seekController.cancelPendingSeek()
         lyricsMetadataPublisher.resetAll()
@@ -863,7 +863,7 @@ internal class PlaybackEngine(
     private fun stopAndClearQueueOnMain() {
         queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = true)
         scrobbleRecommendationSync.onQueueCleared(player)
-        autoplayQueueFeeder.cancelNextTrackPreload()
+        autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
         effects.onPlaybackInterrupted()
         crossfadeAndTicker.stop()
         lyricsMetadataPublisher.resetAll()
@@ -1066,12 +1066,12 @@ internal class PlaybackEngine(
     fun getOfflineDownloadsUsedBytes(): Long = streamCacheController.getOfflineDownloadsUsedBytes()
 
     fun clearStreamCache() {
-        autoplayQueueFeeder.cancelNextTrackPreload()
+        autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
         ioCoordinator.clearStreamCache()
     }
 
     suspend fun clearStreamCacheForServer(serverId: ServerId): Long {
-        autoplayQueueFeeder.cancelNextTrackPreload()
+        autoplayQueueFeeder.cancelNextTrackPreload(clearServerId = serverId)
         return streamCacheController.clearStreamCacheForServer(serverId)
     }
 

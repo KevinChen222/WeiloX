@@ -5,6 +5,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.QueueSourceType
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
@@ -39,8 +40,16 @@ internal class AutoplayQueueFeeder(
         autoplaySeedItemId = null
     }
 
-    fun cancelNextTrackPreload() {
+    fun cancelNextTrackPreload(
+        clearPrefetch: Boolean = false,
+        clearServerId: ServerId? = null,
+    ) {
         nextTrackPreloader?.cancel()
+        if (clearPrefetch) {
+            nextTrackPreloader?.clearPrefetchCache(null)
+        } else if (clearServerId != null) {
+            nextTrackPreloader?.clearPrefetchCache(clearServerId)
+        }
     }
 
     fun recordPlayedSongIfEligible(song: Song) {

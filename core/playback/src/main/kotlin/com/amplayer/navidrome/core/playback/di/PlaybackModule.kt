@@ -31,7 +31,9 @@ import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.PlaybackTransportController
 import com.amplayer.navidrome.core.playback.auto.AndroidAutoMediaTree
 import com.amplayer.navidrome.core.playback.autoplay.AutoplayRadioController
+import com.amplayer.navidrome.core.playback.cache.AdaptiveNextTrackPrewarmer
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
+import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.NextTrackStreamPreloader
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.cache.SubsonicResolvingDataSourceFactory
@@ -228,12 +230,28 @@ internal object PlaybackModule {
 
     @Provides
     @Singleton
+    fun provideInMemoryAdaptivePrefetchCache(): InMemoryAdaptivePrefetchCache =
+        InMemoryAdaptivePrefetchCache()
+
+    @Provides
+    @Singleton
+    internal fun provideAdaptiveNextTrackPrewarmer(
+        @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
+        adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
+    ): AdaptiveNextTrackPrewarmer = AdaptiveNextTrackPrewarmer(
+        pluginOkHttpClient = pluginOkHttpClient,
+        prefetchCache = adaptivePrefetchCache,
+    )
+
+    @Provides
+    @Singleton
     fun provideStreamResolvingDataSourceFactory(
         subsonicResolvingDataSourceFactory: SubsonicResolvingDataSourceFactory,
         @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         streamUrlResolver: Optional<StreamUrlResolver>,
         sourceRegistry: Optional<SourceRegistry>,
         downloadStore: OfflineDownloadStore,
+        adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
     ): StreamResolvingDataSourceFactory {
         val registry = sourceRegistry.orElse(null)
         return StreamResolvingDataSourceFactory(
@@ -242,6 +260,7 @@ internal object PlaybackModule {
             streamUrlResolver = streamUrlResolver.orElse(null),
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             songLookup = downloadStore::getSong,
+            adaptivePrefetchCache = adaptivePrefetchCache,
         )
     }
 
@@ -280,7 +299,11 @@ internal object PlaybackModule {
     @IntoSet
     fun provideOfflineDownloadPluginUninstallCleanupListener(
         offlineDownloadManager: dagger.Lazy<OfflineDownloadManager>,
+        streamResolvingFactory: dagger.Lazy<StreamResolvingDataSourceFactory>,
+        adaptivePrefetchCache: dagger.Lazy<InMemoryAdaptivePrefetchCache>,
     ): PluginUninstallCleanupListener = PluginUninstallCleanupListener { pluginId, serverId ->
+        streamResolvingFactory.get().invalidateCachedStreams(serverId)
+        adaptivePrefetchCache.get().invalidateServer(serverId)
         offlineDownloadManager.get().onPluginUninstalled(pluginId, serverId)
     }
 
@@ -337,6 +360,7 @@ internal object PlaybackModule {
         offlineDownloadManager: OfflineDownloadManager,
         streamCacheController: StreamCacheController,
         sourceRegistry: Optional<SourceRegistry>,
+        adaptiveNextTrackPrewarmer: AdaptiveNextTrackPrewarmer,
     ): NextTrackStreamPreloader {
         val registry = sourceRegistry.orElse(null)
         return NextTrackStreamPreloader(
@@ -349,9 +373,9 @@ internal object PlaybackModule {
             isStreamCacheEnabled = { streamCacheController.isStreamCacheEnabled },
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             onPluginSongPrepared = upstreamFactory::registerSong,
-            pluginPreloadPolicyChecker = { request ->
-                upstreamFactory.resolvePluginStream(request)?.effectiveAllowPreload == true
-            },
+            pluginStreamResolver = upstreamFactory::resolvePluginStream,
+            onAdaptiveStreamPrewarmed = upstreamFactory::retainPrewarmedAdaptiveStream,
+            adaptivePrewarmer = adaptiveNextTrackPrewarmer,
         )
     }
 
@@ -362,12 +386,14 @@ internal object PlaybackModule {
         streamResolvingFactory: StreamResolvingDataSourceFactory,
         @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         drmLicenseResolver: Optional<PluginDrmLicenseResolver>,
+        adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
     ): SubsonicMediaSourceFactory = SubsonicMediaSourceFactory(
         unifiedDataSourceFactory = unifiedDataSourceFactory,
         loadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
         streamResolvingFactory = streamResolvingFactory,
         pluginOkHttpClient = pluginOkHttpClient,
         drmLicenseResolver = drmLicenseResolver.orElse(null),
+        adaptivePrefetchCache = adaptivePrefetchCache,
     )
 
     @Provides

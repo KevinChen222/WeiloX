@@ -50,6 +50,7 @@ class StreamResolvingDataSourceFactory internal constructor(
     noStoreUrlHandoffTtlMs: Long = DEFAULT_NO_STORE_URL_HANDOFF_TTL_MS,
     private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS,
     private val uriParser: (String) -> Uri = Uri::parse,
+    private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
 ) : DataSource.Factory, Closeable {
 
     constructor(
@@ -58,6 +59,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         streamUrlResolver: StreamUrlResolver? = null,
         sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
         songLookup: suspend (ServerId, String) -> Song? = { _, _ -> null },
+        adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
     ) : this(
         subsonicFactory = subsonicFactory,
         pluginUpstreamFactory = OkHttpDataSource.Factory(
@@ -66,6 +68,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         streamUrlResolver = streamUrlResolver,
         sourceCapabilitiesLookup = sourceCapabilitiesLookup,
         songLookup = songLookup,
+        adaptivePrefetchCache = adaptivePrefetchCache,
     )
 
     private val resolutionCache = PluginStreamResolutionCache(
@@ -90,6 +93,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         } else {
             pendingForceRefreshKeys.removeIf { it.first == serverId }
         }
+        adaptivePrefetchCache?.invalidateServer(serverId)
         val invalidatedPairs = resolutionCache.invalidateServer(serverId)
         val resolver = streamUrlResolver ?: return
         invalidatedPairs.forEach { (sid, songId) ->
@@ -99,6 +103,7 @@ class StreamResolvingDataSourceFactory internal constructor(
 
     fun invalidateCachedStream(serverId: ServerId, songId: String) {
         pendingForceRefreshKeys.remove(serverId to songId)
+        adaptivePrefetchCache?.invalidateSong(serverId, songId)
         resolutionCache.invalidateSong(serverId, songId)
         streamUrlResolver?.invalidateCachedStream(serverId, songId)
     }
@@ -110,9 +115,25 @@ class StreamResolvingDataSourceFactory internal constructor(
      */
     fun requestForceRefreshNext(serverId: ServerId, songId: String) {
         if (!serverId.isPluginId || songId.isBlank()) return
+        adaptivePrefetchCache?.invalidateSong(serverId, songId)
         resolutionCache.invalidateSong(serverId, songId)
         streamUrlResolver?.invalidateCachedStream(serverId, songId)
         pendingForceRefreshKeys.add(serverId to songId)
+    }
+
+    /**
+     * Retains a pre-warmed adaptive/DRM [ResolvedStreamMedia] strictly in RAM for up to 180s
+     * (bounded by [ResolvedStreamMedia.expiresAtMs]) so switching to the pre-warmed track avoids
+     * re-invoking stream resolution.
+     */
+    fun retainPrewarmedAdaptiveStream(request: PlaybackStreamRequest, media: ResolvedStreamMedia) {
+        if (!request.serverId.isPluginId || request.songId.isBlank()) return
+        resolutionCache.recordPrewarmedAdaptiveResolution(request, media)
+    }
+
+    internal fun peekFreshPluginStream(request: PlaybackStreamRequest): ResolvedStreamMedia? {
+        if (!request.serverId.isPluginId || request.songId.isBlank()) return null
+        return resolutionCache.peekFreshStream(request)
     }
 
     /** Returns non-sensitive audio telemetry from the last plugin resolution for [request]. */
@@ -124,6 +145,7 @@ class StreamResolvingDataSourceFactory internal constructor(
     override fun close() {
         subsonicFactory.close()
         pendingForceRefreshKeys.clear()
+        adaptivePrefetchCache?.clear()
         resolutionCache.clear()
     }
 

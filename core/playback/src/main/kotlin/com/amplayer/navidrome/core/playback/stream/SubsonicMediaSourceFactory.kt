@@ -17,6 +17,7 @@ import androidx.media3.extractor.ogg.OggExtractor
 import androidx.media3.extractor.text.SubtitleParser
 import com.amplayer.navidrome.core.playback.PlaybackAudioSourceObservation
 import com.amplayer.navidrome.core.playback.PlaybackOutputRoutes
+import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamUri
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.playback.download.AudioRouteTarget
@@ -50,6 +51,7 @@ class SubsonicMediaSourceFactory(
     private val streamResolvingFactory: StreamResolvingDataSourceFactory? = null,
     private val pluginOkHttpClient: OkHttpClient? = null,
     private val drmLicenseResolver: PluginDrmLicenseResolver? = null,
+    private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
 ) : MediaSource.Factory {
 
     private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
@@ -131,6 +133,7 @@ class SubsonicMediaSourceFactory(
                     loadErrorHandlingPolicy = loadErrorHandlingPolicy,
                     extractorsFactory = extractorsFactory,
                     sourceObservation = sourceObservation,
+                    adaptivePrefetchCache = adaptivePrefetchCache,
                 )
             }
         }

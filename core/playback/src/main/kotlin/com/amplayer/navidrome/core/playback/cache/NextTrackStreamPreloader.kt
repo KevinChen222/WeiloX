@@ -18,7 +18,9 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.StreamMediaFormat
 import java.io.Closeable
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
@@ -138,6 +140,9 @@ internal class NextTrackStreamPreloader internal constructor(
     private val sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
     private val onPluginSongPrepared: ((Song) -> Unit)? = null,
     private val pluginPreloadPolicyChecker: (suspend (PlaybackStreamRequest) -> Boolean)? = null,
+    private val pluginStreamResolver: (suspend (PlaybackStreamRequest) -> ResolvedStreamMedia?)? = null,
+    private val onAdaptiveStreamPrewarmed: ((PlaybackStreamRequest, ResolvedStreamMedia) -> Unit)? = null,
+    private val adaptivePrewarmer: AdaptiveNextTrackPrewarmer? = null,
 ) : Closeable {
 
     constructor(
@@ -152,6 +157,9 @@ internal class NextTrackStreamPreloader internal constructor(
         sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
         onPluginSongPrepared: ((Song) -> Unit)? = null,
         pluginPreloadPolicyChecker: (suspend (PlaybackStreamRequest) -> Boolean)? = null,
+        pluginStreamResolver: (suspend (PlaybackStreamRequest) -> ResolvedStreamMedia?)? = null,
+        onAdaptiveStreamPrewarmed: ((PlaybackStreamRequest, ResolvedStreamMedia) -> Unit)? = null,
+        adaptivePrewarmer: AdaptiveNextTrackPrewarmer? = null,
     ) : this(
         cache = cache,
         executor = Media3CacheWriterExecutor(
@@ -170,6 +178,9 @@ internal class NextTrackStreamPreloader internal constructor(
         sourceCapabilitiesLookup = sourceCapabilitiesLookup,
         onPluginSongPrepared = onPluginSongPrepared,
         pluginPreloadPolicyChecker = pluginPreloadPolicyChecker,
+        pluginStreamResolver = pluginStreamResolver,
+        onAdaptiveStreamPrewarmed = onAdaptiveStreamPrewarmed,
+        adaptivePrewarmer = adaptivePrewarmer,
     )
 
     private data class PreloadTargetKey(
@@ -203,14 +214,16 @@ internal class NextTrackStreamPreloader internal constructor(
         } else {
             context.qualityTier
         }
+        val diskEligible = context.isStreamCacheEnabled &&
+            isStreamCacheEnabled() &&
+            sourceAllowsDiskPreload(nextSong.serverId)
+        val memoryEligible = sourceAllowsMemoryPrewarm(nextSong.serverId)
         val eligible = context.isReadyAndPlaying &&
             !context.isOfflineMode &&
             context.hasNetwork &&
-            context.isStreamCacheEnabled &&
-            isStreamCacheEnabled() &&
             !isSameTrack(currentSong, nextSong) &&
             !isLocalSong(nextSong) &&
-            sourceAllowsPreload(nextSong.serverId)
+            (diskEligible || memoryEligible)
 
         if (!eligible) {
             cancel()
@@ -292,19 +305,32 @@ internal class NextTrackStreamPreloader internal constructor(
         jobToCancel?.cancel()
     }
 
+    /** Clears strictly in-memory adaptive/DRM prefetch entries for [serverId] (or all if `null`). */
+    fun clearPrefetchCache(serverId: ServerId? = null) {
+        adaptivePrewarmer?.clearPrefetchCache(serverId)
+    }
+
     override fun close() {
         cancel()
+        adaptivePrewarmer?.clearPrefetchCache(null)
         if (ownsScope) {
             scope.cancel()
         }
     }
 
-    private fun sourceAllowsPreload(serverId: ServerId): Boolean {
+    private fun sourceAllowsDiskPreload(serverId: ServerId): Boolean {
         if (!serverId.isPluginId) return true
         val capabilities = sourceCapabilitiesLookup(serverId) ?: return false
         return capabilities.supportsPreload &&
             capabilities.supportsStreamCache &&
             !capabilities.isDelegatedDrm
+    }
+
+    private fun sourceAllowsMemoryPrewarm(serverId: ServerId): Boolean {
+        if (!serverId.isPluginId) return false
+        if (adaptivePrewarmer == null || pluginStreamResolver == null) return false
+        val capabilities = sourceCapabilitiesLookup(serverId) ?: return false
+        return capabilities.supportsPreload || capabilities.isDelegatedDrm
     }
 
     private suspend fun runPreload(
@@ -321,22 +347,17 @@ internal class NextTrackStreamPreloader internal constructor(
             }
             currentCoroutineContext().ensureActive()
 
-            if (!isStreamCacheEnabled()) return
             if (isLocalSong(nextSong)) return
-            if (!sourceAllowsPreload(nextSong.serverId)) return
+            val diskAllowed = isStreamCacheEnabled() && sourceAllowsDiskPreload(nextSong.serverId)
+            val memoryAllowed = sourceAllowsMemoryPrewarm(nextSong.serverId)
+            if (!diskAllowed && !memoryAllowed) return
+
             val offlineFile = offlineFileLookup(nextSong.serverId, nextSong.id)
             if (offlineFile != null && offlineFile.exists() && offlineFile.isFile && offlineFile.length() > 0L) {
                 return
             }
 
             val effectiveProfile = if (nextSong.serverId.isPluginId) TranscodeProfile.WiFiDefault else transcodeProfile
-            val targetBytes = estimatePreloadBytesForDuration(
-                song = nextSong,
-                durationSeconds = preloadDurationSeconds,
-                transcodeProfile = effectiveProfile,
-            )
-            if (targetBytes <= 0L) return
-
             val request = PlaybackStreamRequest(
                 serverId = nextSong.serverId,
                 songId = nextSong.id,
@@ -346,28 +367,99 @@ internal class NextTrackStreamPreloader internal constructor(
                 durationMs = nextSong.durationMs,
                 qualityTier = qualityTier,
             )
-            if (isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) {
+
+            val registerCancelHandle: (() -> Unit) -> Unit = { cancelAction ->
+                cancelRef.set(cancelAction)
+                if (canceledFlag.get()) {
+                    runCatching { cancelAction() }
+                }
+            }
+
+            if (!nextSong.serverId.isPluginId) {
+                if (!diskAllowed) return
+                val targetBytes = estimatePreloadBytesForDuration(
+                    song = nextSong,
+                    durationSeconds = preloadDurationSeconds,
+                    transcodeProfile = effectiveProfile,
+                )
+                if (targetBytes <= 0L) return
+                if (isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) return
+
+                currentCoroutineContext().ensureActive()
+                executor.preload(
+                    request = request,
+                    targetBytes = targetBytes,
+                    onCancelHandle = registerCancelHandle,
+                )
                 return
             }
 
-            if (nextSong.serverId.isPluginId) {
-                onPluginSongPrepared?.invoke(nextSong)
-                val policyChecker = pluginPreloadPolicyChecker
-                if (policyChecker != null && !policyChecker(request)) {
+            val targetBytes = if (diskAllowed) {
+                estimatePreloadBytesForDuration(
+                    song = nextSong,
+                    durationSeconds = preloadDurationSeconds,
+                    transcodeProfile = effectiveProfile,
+                )
+            } else {
+                0L
+            }
+
+            if (diskAllowed && targetBytes > 0L && isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) {
+                return
+            }
+            if (memoryAllowed && adaptivePrewarmer?.isAlreadyPrewarmed(request) == true) {
+                return
+            }
+
+            onPluginSongPrepared?.invoke(nextSong)
+
+            val streamResolver = pluginStreamResolver
+            if (streamResolver != null) {
+                val resolved = streamResolver(request) ?: return
+                if (resolved.isPreview) return
+
+                val isAdaptiveOrDrm = resolved.effectiveStreamFormat != StreamMediaFormat.PROGRESSIVE ||
+                    resolved.drm != null
+                if (isAdaptiveOrDrm) {
+                    if (!memoryAllowed) return
+                    val prewarmer = adaptivePrewarmer ?: return
+                    onAdaptiveStreamPrewarmed?.invoke(request, resolved)
+                    currentCoroutineContext().ensureActive()
+                    prewarmer.prewarm(
+                        request = request,
+                        resolved = resolved,
+                        onCancelHandle = registerCancelHandle,
+                    )
                     return
                 }
+
+                // Progressive non-DRM plugin track -> preserve existing SimpleCache preload path.
+                if (!diskAllowed || !isStreamCacheEnabled()) return
+                if (!resolved.effectiveAllowPreload) return
+                if (targetBytes <= 0L || isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) return
+
+                currentCoroutineContext().ensureActive()
+                executor.preload(
+                    request = request,
+                    targetBytes = targetBytes,
+                    onCancelHandle = registerCancelHandle,
+                )
+                return
+            }
+
+            // Legacy policy-checker path (disk SimpleCache only).
+            if (!diskAllowed || !isStreamCacheEnabled()) return
+            if (targetBytes <= 0L || isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) return
+            val policyChecker = pluginPreloadPolicyChecker
+            if (policyChecker != null && !policyChecker(request)) {
+                return
             }
 
             currentCoroutineContext().ensureActive()
             executor.preload(
                 request = request,
                 targetBytes = targetBytes,
-                onCancelHandle = { cancelAction ->
-                    cancelRef.set(cancelAction)
-                    if (canceledFlag.get()) {
-                        runCatching { cancelAction() }
-                    }
-                },
+                onCancelHandle = registerCancelHandle,
             )
         } catch (cancelled: CancellationException) {
             throw cancelled

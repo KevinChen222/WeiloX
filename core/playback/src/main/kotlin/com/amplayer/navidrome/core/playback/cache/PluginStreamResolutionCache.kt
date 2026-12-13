@@ -30,6 +30,7 @@ internal class PluginStreamResolutionCache(
     private val defaultShortTtlMs: Long,
     private val maxShortTtlMs: Long,
     private val noStoreUrlHandoffTtlMs: Long,
+    private val prewarmAdaptiveMaxTtlMs: Long = DEFAULT_PREWARM_ADAPTIVE_MAX_TTL_MS,
     private val maxKnownSongs: Int = DEFAULT_MAX_KNOWN_SONGS,
     private val maxCachedStreams: Int = DEFAULT_MAX_CACHED_STREAMS,
 ) {
@@ -146,6 +147,35 @@ internal class PluginStreamResolutionCache(
         cacheResolvedStream(key, media)
     }
 
+    /**
+     * Retains a pre-warmed adaptive (`HLS` / `DASH`) or DRM stream descriptor strictly in RAM
+     * for up to `min(media.expiresAtMs ?: (now + 180s), now + 180s)` so transitioning to the
+     * pre-warmed next track skips redundant stream resolution while still obeying all invalidation
+     * hooks (auth change, logout, uninstall, force refresh, clear).
+     */
+    fun recordPrewarmedAdaptiveResolution(request: PlaybackStreamRequest, media: ResolvedStreamMedia) {
+        if (media.isPreview) return
+        val isAdaptiveOrDrm = media.effectiveStreamFormat != StreamMediaFormat.PROGRESSIVE || media.drm != null
+        if (!isAdaptiveOrDrm) return
+        val key = request.toCacheKey()
+        recordResolvedTelemetry(key, media)
+        val now = nowMs()
+        val ceiling = prewarmAdaptiveMaxTtlMs.coerceAtLeast(1_000L)
+        val maxExpiry = now + ceiling
+        val rawExpiry = media.expiresAtMs ?: maxExpiry
+        val effectiveExpiry = minOf(rawExpiry, maxExpiry)
+        if (effectiveExpiry <= now || media.isExpiredAt(now)) return
+        synchronized(streamCacheLock) {
+            resolvedStreams[key] = CachedPluginStream(
+                media = media,
+                effectiveExpiresAtMs = effectiveExpiry,
+            )
+            while (resolvedStreams.size > maxCachedStreams) {
+                resolvedStreams.remove(resolvedStreams.keys.first())
+            }
+        }
+    }
+
     fun clear() {
         synchronized(streamCacheLock) {
             resolvedStreams.clear()
@@ -205,5 +235,6 @@ internal class PluginStreamResolutionCache(
     companion object {
         const val DEFAULT_MAX_KNOWN_SONGS: Int = 512
         const val DEFAULT_MAX_CACHED_STREAMS: Int = 128
+        const val DEFAULT_PREWARM_ADAPTIVE_MAX_TTL_MS: Long = InMemoryAdaptivePrefetchCache.DEFAULT_MAX_TTL_MS
     }
 }
