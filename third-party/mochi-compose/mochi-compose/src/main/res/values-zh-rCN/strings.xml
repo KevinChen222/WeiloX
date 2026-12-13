@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="mochi_text_field_show_password">显示密码</string>
+    <string name="mochi_text_field_hide_password">隐藏密码</string>
+    <string name="mochi_text_field_clear">清除</string>
+</resources>

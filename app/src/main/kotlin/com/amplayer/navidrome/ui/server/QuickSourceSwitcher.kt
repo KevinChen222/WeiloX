@@ -142,7 +142,7 @@ internal fun SourceSwitcherTriggerPill(
             .border(0.6.dp, rimBrush, ContinuousCapsule)
             .clickable(
                 role = Role.Button,
-                onClickLabel = "$switchLabel: ${activeServer.name}",
+                onClickLabel = "$switchLabel: ${activeServer.displayName()}",
                 onClick = {
                     val anchor = triggerBoundsInWindow
                     if (MochiReopenSuppression.isSuppressed(anchor)) return@clickable
@@ -165,7 +165,7 @@ internal fun SourceSwitcherTriggerPill(
                 .background(dotColor, CircleShape),
         )
         Text(
-            text = activeServer.name,
+            text = activeServer.displayName(),
             style = (if (isCompact) AmTheme.typography.caption1 else AmTheme.typography.subhead).copy(
                 fontWeight = FontWeight.SemiBold,
             ),
@@ -279,7 +279,7 @@ internal fun QuickSourceSwitcherOverlay(
                             }
                         }
                         toastController.showServerSwitch(
-                            serverName = server.name,
+                            serverName = server.displayName(context.resources),
                             routeLabel = routeLabel,
                         )
                     }
@@ -398,7 +398,7 @@ internal fun QuickSourceSwitcherOverlay(
                     QuickSwitcherRow(
                         target = "$TargetServerPrefix${server.id.value}",
                         testTag = "quick_switcher_item_${server.id.value}",
-                        title = server.name,
+                        title = server.displayName(),
                         subtitle = subtitle,
                         dotColor = healthToneColor(resolveServerHealthTone(server, runtime)),
                         isActive = server.id == activeServerId,

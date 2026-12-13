@@ -246,8 +246,9 @@ class Stage2RuntimeSplitAndPerfTest {
                 assertTrue(engine.isBoundForTesting())
 
                 // Wait past the 120ms idle auto-unbind window: sandbox must unbind cleanly.
+                // The session is cleared before unbindServiceAction runs, so wait for both signals.
                 var waitedMs = 0L
-                while (engine.isBoundForTesting() && waitedMs < 1_500L) {
+                while ((engine.isBoundForTesting() || harness.unbindCount.get() == 0) && waitedMs < 1_500L) {
                     delay(30L)
                     waitedMs += 30L
                 }

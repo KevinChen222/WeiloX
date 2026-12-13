@@ -94,6 +94,7 @@ import com.amplayer.navidrome.ui.plugin.PluginLibrarySignInCard
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.server.QuickSourceSwitcherOverlay
 import com.amplayer.navidrome.ui.server.SourceSwitcherTriggerPill
+import com.amplayer.navidrome.ui.server.avatarInitial
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
@@ -457,7 +458,7 @@ fun LibraryRootScreen(
                                     )
                                     if (activeServer != null && onOpenSettings != null) {
                                         UserAvatarButton(
-                                            initial = activeServer.username.take(1).uppercase().ifBlank { "A" },
+                                            initial = activeServer.avatarInitial(),
                                             onClick = onOpenSettings,
                                             isCompact = true,
                                         )
@@ -597,7 +598,7 @@ fun LibraryRootScreen(
                             )
                             if (onOpenSettings != null) {
                                 UserAvatarButton(
-                                    initial = activeServer.username.take(1).uppercase().ifBlank { "A" },
+                                    initial = activeServer.avatarInitial(),
                                     onClick = onOpenSettings,
                                     isCompact = true,
                                 )

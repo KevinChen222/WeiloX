@@ -63,6 +63,7 @@ import com.amplayer.navidrome.ui.server.ServerManagementOverviewPane
 import com.amplayer.navidrome.ui.server.ServerPluginDetailRouteHost
 import com.amplayer.navidrome.ui.server.ServerPluginManagementDialogs
 import com.amplayer.navidrome.ui.server.ServerRemovalImpact
+import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.collections.immutable.ImmutableList
@@ -400,7 +401,7 @@ fun ServerManagementScreen(
             }
         }
         toastController.showServerSwitch(
-            serverName = targetServer.name,
+            serverName = targetServer.displayName(context.resources),
             routeLabel = routeLabel,
         )
     }

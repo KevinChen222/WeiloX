@@ -181,7 +181,7 @@ class DangerousConfirmationFlowUiTest {
         val folder = LocalFolderStats(
             uri = folderUri,
             displayName = "无损曲库",
-            subtitlePath = "内部存储/Music/FLAC",
+            subtitlePath = "Music/FLAC",
             enabled = true,
             songCount = 42,
             status = LocalFolderScanStatus.READY,

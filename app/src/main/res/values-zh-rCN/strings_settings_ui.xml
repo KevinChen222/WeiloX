@@ -36,7 +36,10 @@
     <!-- Music sources & catalog sync -->
     <string name="settings_sources_manage_title">管理音乐来源与线路</string>
     <string name="settings_sources_none_selected">尚未选择音乐来源</string>
-    <string name="settings_sources_local_summary">本机音乐 · %1$s · 共 %2$d 个目录</string>
+    <plurals name="settings_sources_local_summary">
+        <item quantity="other">本机音乐 · %1$s · 共 %2$d 个目录</item>
+    </plurals>
+    <string name="settings_menu_row_value_description">%1$s：%2$s</string>
     <string name="settings_sources_count_suffix"> · 共 %1$d 个来源</string>
     <string name="settings_sources_plugin_summary">音源插件 · %1$s%2$s</string>
     <string name="settings_sources_remote_summary">%1$s · %2$s%3$s</string>

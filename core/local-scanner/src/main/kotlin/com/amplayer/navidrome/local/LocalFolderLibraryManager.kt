@@ -506,11 +506,5 @@ class LocalFolderLibraryManager @Inject constructor(
          */
         fun extractFriendlyFolderName(folderUri: String): String =
             LocalFolderManifestCodec.extractFriendlyFolderName(folderUri)
-
-        /**
-         * Formats a folder URI or multi-folder manifest for compact display in Server Switcher / Settings rows.
-         */
-        fun formatFolderSubtitle(folderUri: String): String =
-            LocalFolderManifestCodec.formatManifestSubtitle(folderUri)
     }
 }

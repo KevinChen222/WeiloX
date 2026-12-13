@@ -52,6 +52,7 @@ import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
+import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.SourceCacheUsageItem
 import com.amplayer.navidrome.util.runCatchingCancellable
@@ -759,6 +760,9 @@ class UiSettingsViewModel internal constructor(
         }
         val localFallbackLabel = appContext?.getString(R.string.settings_storage_local_library)
             ?: "Local Music Library"
+        val serverLabel: (ServerConfig) -> String = { server ->
+            appContext?.resources?.let { server.displayName(it) } ?: server.name
+        }
         return PerSourceStorageUiState(
             streamUsageBySource = buildSourceCacheUsageItems(
                 bytesByServer = streamByServer,
@@ -767,6 +771,7 @@ class UiSettingsViewModel internal constructor(
                 activeServerId = activeId,
                 unknownPluginName = unknownPluginLabel,
                 localFallbackName = localFallbackLabel,
+                serverName = serverLabel,
             ),
             otherUsageBySource = buildSourceCacheUsageItems(
                 bytesByServer = mergedOtherByServer,
@@ -775,11 +780,12 @@ class UiSettingsViewModel internal constructor(
                 activeServerId = activeId,
                 unknownPluginName = unknownPluginLabel,
                 localFallbackName = localFallbackLabel,
+                serverName = serverLabel,
             ),
             totalStreamCacheBytes = maxOf(totalStreamBytes, streamByServer.values.sum().coerceAtLeast(0L)),
             totalPluginSnapshotBytes = snapshotByServer.values.sum().coerceAtLeast(0L),
             activeSourceId = activeId,
-            activeSourceName = activeServer?.name,
+            activeSourceName = activeServer?.let(serverLabel),
             totalConfiguredSourceCount = servers.size,
         )
     }
@@ -874,13 +880,15 @@ internal fun buildSourceCacheUsageItems(
     activeServerId: ServerId?,
     unknownPluginName: (pluginId: String) -> String = { id -> "Plugin Source ($id)" },
     localFallbackName: String = "Local Music Library",
+    serverName: (ServerConfig) -> String = { it.name },
 ): ImmutableList<SourceCacheUsageItem> {
     val nameByServerId = HashMap<ServerId, String>(servers.size + plugins.size)
     plugins.forEach { plugin ->
         if (plugin.name.isNotBlank()) nameByServerId[plugin.serverId] = plugin.name
     }
     servers.forEach { server ->
-        if (server.name.isNotBlank()) nameByServerId[server.id] = server.name
+        val label = serverName(server)
+        if (label.isNotBlank()) nameByServerId[server.id] = label
     }
     return bytesByServer.entries
         .asSequence()

@@ -40,8 +40,8 @@ class ServerSwitchIsolationTest {
             com.amplayer.navidrome.local.LocalFolderLibraryManager.extractFriendlyFolderName(safUri),
         )
         assertEquals(
-            "内部存储/Music/播放曲库",
-            com.amplayer.navidrome.local.LocalFolderLibraryManager.formatFolderSubtitle(safUri),
+            "Music/播放曲库",
+            com.amplayer.navidrome.local.LocalFolderManifestCodec.formatSingleFolderPath(safUri),
         )
         assertEquals(
             "播放曲库",

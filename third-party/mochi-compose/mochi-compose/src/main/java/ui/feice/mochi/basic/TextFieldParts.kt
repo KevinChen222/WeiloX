@@ -62,6 +62,7 @@ import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextRange
@@ -74,6 +75,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import ui.feice.mochi.R
 import ui.feice.mochi.anim.MochiMotionTokens
 import ui.feice.mochi.effect.content.mochiBlur
 import ui.feice.mochi.effect.content.mochiBlurAlpha
@@ -227,12 +229,13 @@ internal fun ClearSlot(visible: Boolean, onClear: () -> Unit, color: Color, hole
     val vState = animateFloatAsState(if (visible) 1f else 0f, MochiMotionTokens.Settle, label = "clear")
     val showBadge by remember { derivedStateOf { visible || vState.value > 0.001f } }
     val settled by remember { derivedStateOf { visible && vState.value >= 0.999f } }
+    val clearDescription = stringResource(R.string.mochi_text_field_clear)
     Box(
         modifier.then(
             if (visible) {
                 Modifier
                     .clickable(remember { MutableInteractionSource() }, indication = null) { onClear() }
-                    .semantics { contentDescription = "清除" }
+                    .semantics { contentDescription = clearDescription }
             } else {
                 Modifier
             },

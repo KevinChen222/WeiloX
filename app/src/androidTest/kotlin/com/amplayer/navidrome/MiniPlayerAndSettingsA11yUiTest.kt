@@ -375,7 +375,7 @@ class MiniPlayerAndSettingsA11yUiTest {
                         folder = LocalFolderStats(
                             uri = "content://com.android.externalstorage.documents/tree/primary%3AMusic",
                             displayName = "无损曲库",
-                            subtitlePath = "内部存储/Music/FLAC",
+                            subtitlePath = "Music/FLAC",
                             enabled = folderEnabled,
                             songCount = 128,
                             status = LocalFolderScanStatus.READY,

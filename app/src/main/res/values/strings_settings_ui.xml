@@ -36,7 +36,11 @@
     <!-- Music sources & catalog sync -->
     <string name="settings_sources_manage_title">Manage Sources &amp; Routes</string>
     <string name="settings_sources_none_selected">No music source selected</string>
-    <string name="settings_sources_local_summary">Local Music · %1$s · %2$d folders</string>
+    <plurals name="settings_sources_local_summary">
+        <item quantity="one">Local Music · %1$s · %2$d folder</item>
+        <item quantity="other">Local Music · %1$s · %2$d folders</item>
+    </plurals>
+    <string name="settings_menu_row_value_description">%1$s: %2$s</string>
     <string name="settings_sources_count_suffix"> · %1$d sources</string>
     <string name="settings_sources_plugin_summary">Plugin Source · %1$s%2$s</string>
     <string name="settings_sources_remote_summary">%1$s · %2$s%3$s</string>

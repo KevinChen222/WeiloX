@@ -52,7 +52,6 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.source.InstalledPlugin
-import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
 import com.amplayer.navidrome.ui.ServerFormCard
@@ -332,7 +331,7 @@ internal fun ServerOverviewCard(
         server.isLocalFolder -> {
             val entries = remember(server.primaryUrl) { LocalFolderManifestCodec.decode(server.primaryUrl) }
             val enabledCount = entries.count { it.enabled }
-            val pathSummary = LocalFolderLibraryManager.formatFolderSubtitle(server.primaryUrl)
+            val pathSummary = localFolderSummary(server.primaryUrl)
             if (entries.isEmpty()) {
                 stringResource(R.string.server_settings_local_unconfigured_hint)
             } else {
@@ -426,7 +425,7 @@ internal fun ServerOverviewCard(
                             .background(dotColor, CircleShape),
                     )
                     Text(
-                        text = server.name,
+                        text = server.displayName(),
                         style = AmTheme.typography.headline,
                         color = colors.labelPrimary,
                         maxLines = 1,

@@ -123,6 +123,7 @@ import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorBanner
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
+import com.amplayer.navidrome.ui.server.displayName
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
@@ -299,7 +300,7 @@ internal fun PluginDailyRecommendationsRouteHost(
                         alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
                     },
                 )
-                DailyCaption(activeServer.name)
+                DailyCaption(activeServer.displayName())
                 DailyCaption(subtitle)
                 if (pluginLibrary.isLoadingDailySongs && songs.isNotEmpty()) {
                     DailyCaption(stringResource(R.string.daily_recommendations_updating))
@@ -543,7 +544,7 @@ internal fun DailyRecommendationsRouteHost(
                         alpha = collapseState.largeTitleAlpha().coerceIn(0f, 1f)
                     },
                 )
-                if (state.isFor(route)) DailyCaption(activeServer.name)
+                if (state.isFor(route)) DailyCaption(activeServer.displayName())
                 status?.let { DailyCaption(it) }
                 if (state.refreshing && state.songs.isNotEmpty()) {
                     DailyCaption(stringResource(R.string.daily_recommendations_updating))

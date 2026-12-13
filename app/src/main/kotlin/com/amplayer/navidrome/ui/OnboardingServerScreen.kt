@@ -66,7 +66,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.debug.DebugEventRecorder
-import com.amplayer.navidrome.local.LocalFolderLibraryManager
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PLUGIN_SCRIPT_MIME_TYPES
@@ -79,6 +78,8 @@ import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
 import com.amplayer.navidrome.ui.server.ServerEndpointDraft
 import com.amplayer.navidrome.ui.server.ServerEndpointDraftLogic
 import com.amplayer.navidrome.ui.server.ServerEndpointsEditorSection
+import com.amplayer.navidrome.ui.server.displayName
+import com.amplayer.navidrome.ui.server.localFolderSummary
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
@@ -596,7 +597,7 @@ private fun OnboardingWelcomeHubPage(
                         val localSubtitle = if (server.isLocalFolder) {
                             stringResource(
                                 R.string.server_onboarding_local_folder_subtitle,
-                                LocalFolderLibraryManager.formatFolderSubtitle(server.primaryUrl),
+                                localFolderSummary(server.primaryUrl),
                             )
                         } else {
                             ""
@@ -617,7 +618,7 @@ private fun OnboardingWelcomeHubPage(
                             else -> colors.brandPrimary
                         }
                         WeiloMochiListRow(
-                            title = server.name,
+                            title = server.displayName(),
                             subtitle = subtitle,
                             value = stringResource(R.string.server_onboarding_connect_action),
                             leading = {

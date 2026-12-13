@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -39,6 +40,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
@@ -165,7 +167,11 @@ internal fun SettingsLiquidActionMenuRow(
     val view = LocalView.current
     val reduceMotion = mochiReduceMotion()
     val resolvedAnchorId = anchorId ?: triggerTestTag ?: rowTestTag ?: title
-    val triggerContentDescription = if (currentValue.isNullOrBlank()) title else "$title：$currentValue"
+    val triggerContentDescription = if (currentValue.isNullOrBlank()) {
+        title
+    } else {
+        stringResource(R.string.settings_menu_row_value_description, title, currentValue)
+    }
     val interactive = enabled && actions.isNotEmpty() && contextMenu != null
     val glowState = rememberMochiGlowState()
     val valueScaleSpring = rememberScaledMochiSpring(AmMotion.Settle)

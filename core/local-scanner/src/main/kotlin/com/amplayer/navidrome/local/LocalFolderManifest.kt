@@ -262,48 +262,35 @@ object LocalFolderManifestCodec {
             return when {
                 entries.isEmpty() -> DEFAULT_LOCAL_LIBRARY_NAME
                 entries.size == 1 -> entries.first().displayName
-                else -> "${entries.first().displayName} 等 ${entries.size} 个目录"
+                else -> "${entries.first().displayName} +${entries.size - 1}"
             }
         }
         return extractFriendlySingleFolderName(trimmed)
     }
 
     /**
-     * Formats a single SAF tree URI or file path into a clean display path.
+     * Formats a single SAF tree URI or file path into a language-neutral display path. Folders on the
+     * primary shared storage volume are shown relative to its root (`Music/FLAC`); other volumes keep
+     * their SAF document id (`1234-5678:Music`).
      */
     fun formatSingleFolderPath(folderUri: String): String {
         val decoded = runCatching { URLDecoder.decode(folderUri, "UTF-8") }.getOrDefault(folderUri)
         if (decoded.startsWith("content://")) {
             val treePart = decoded.substringAfter("/tree/", missingDelimiterValue = decoded)
-            return treePart.replace("primary:", "内部存储/")
+            return if (treePart.startsWith("primary:")) {
+                treePart.removePrefix("primary:").ifEmpty { "/" }
+            } else {
+                treePart
+            }
         }
         return decoded.removePrefix("file://")
     }
 
     /**
-     * Formats either a legacy single URI or a multi-folder manifest for Server Switcher & Settings.
-     */
-    fun formatManifestSubtitle(rawPrimaryUrl: String): String {
-        val entries = decode(rawPrimaryUrl)
-        if (entries.isEmpty()) return "未添加音乐文件夹"
-        if (entries.size == 1) {
-            val only = entries.first()
-            val path = formatSingleFolderPath(only.uri)
-            return if (only.enabled) path else "$path（已停用）"
-        }
-        val enabledEntries = entries.filter { it.enabled }
-        val previewNames = (enabledEntries.ifEmpty { entries })
-            .take(2)
-            .joinToString("、") { it.displayName }
-        return if (enabledEntries.size == entries.size) {
-            "${entries.size} 个文件夹 · $previewNames"
-        } else {
-            "已启用 ${enabledEntries.size}/${entries.size} 个文件夹 · $previewNames"
-        }
-    }
-
-    /**
-     * Derives a clean library display name for a local folder server entry.
+     * Derives the auto-generated name persisted for a local folder library. The value is stored with
+     * the server entry and recognized by [isAutoDerivedServerName], so the UI can render it in the
+     * current app language; changing its format would make existing libraries display their raw
+     * stored name.
      */
     fun deriveServerName(rawPrimaryUrl: String): String {
         val entries = decode(rawPrimaryUrl)
@@ -313,6 +300,10 @@ object LocalFolderManifestCodec {
             else -> "本地音乐（${entries.size} 个目录）"
         }
     }
+
+    /** Whether [name] is the auto-generated name of the library described by [rawPrimaryUrl]. */
+    fun isAutoDerivedServerName(name: String, rawPrimaryUrl: String): Boolean =
+        name.trim() == deriveServerName(rawPrimaryUrl)
 
     private fun extractFriendlySingleFolderName(folderUri: String): String {
         val decoded = runCatching { URLDecoder.decode(folderUri, "UTF-8") }.getOrDefault(folderUri)

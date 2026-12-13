@@ -73,6 +73,8 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
+import com.amplayer.navidrome.ui.server.avatarInitial
+import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.showAlbumMenu
 import com.amplayer.navidrome.ui.showSongMenu
 import kotlinx.collections.immutable.ImmutableList
@@ -132,8 +134,7 @@ internal fun SearchBrowseContent(
                     trailingContent = if (activeServer != null && onOpenSettings != null) {
                         {
                             UserAvatarButton(
-                                initial = activeServer.username.take(1).uppercase()
-                                    .ifBlank { activeServer.name.take(1).uppercase().ifBlank { "A" } },
+                                initial = activeServer.avatarInitial(),
                                 onClick = onOpenSettings,
                             )
                         }
@@ -240,7 +241,7 @@ internal fun LazyListScope.catalogActiveSearchItems(
         }
         val statusLabel = if (searchState.isLoading) stringResource(R.string.bm_search_searching) else sourceLabel
         SearchSourceMetaRow(
-            sourceName = activeServer.name,
+            sourceName = activeServer.displayName(),
             statusLabel = statusLabel,
         )
     }

@@ -144,7 +144,7 @@ internal fun LocalSourceDetailScreen(
                     )
                     Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
-                            text = server.name,
+                            text = server.displayName(),
                             style = AmTheme.typography.title3,
                             color = colors.labelPrimary,
                             maxLines = 1,

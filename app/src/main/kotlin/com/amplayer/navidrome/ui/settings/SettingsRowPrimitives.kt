@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -53,6 +54,7 @@ import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
+import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.server.extractReadableHost
 import com.amplayer.navidrome.ui.server.resolveActiveEndpoint
 import com.amplayer.navidrome.ui.settings.AppLauncherIconSelector
@@ -97,10 +99,10 @@ internal fun SettingsMusicSources(
         activeServer == null -> stringResource(R.string.settings_sources_none_selected)
         activeServer.isLocalFolder -> {
             val count = LocalFolderManifestCodec.decode(activeServer.primaryUrl).size
-            stringResource(R.string.settings_sources_local_summary, activeServer.name, count)
+            pluralStringResource(R.plurals.settings_sources_local_summary, count, activeServer.displayName(), count)
         }
         activeServer.isPlugin -> {
-            stringResource(R.string.settings_sources_plugin_summary, activeServer.name, countSuffix)
+            stringResource(R.string.settings_sources_plugin_summary, activeServer.displayName(), countSuffix)
         }
         else -> {
             val activeEp = resolveActiveEndpoint(activeServer, activeRouteRuntime)
@@ -110,7 +112,7 @@ internal fun SettingsMusicSources(
                 ?.takeIf { it.status == EndpointProbeStatus.REACHABLE }
                 ?.latencyMs
             val routeSuffix = if (latency != null) "$epLabel (${latency}ms)" else epLabel
-            stringResource(R.string.settings_sources_remote_summary, activeServer.name, routeSuffix, countSuffix)
+            stringResource(R.string.settings_sources_remote_summary, activeServer.displayName(), routeSuffix, countSuffix)
         }
     }
 
@@ -331,7 +333,7 @@ internal fun SettingsStorageAndCacheSection(
 ) {
     val colors = AmTheme.colors
     val effectiveSourceCount = maxOf(serverCount, perSourceStats.totalConfiguredSourceCount)
-    val activeSourceName = activeServer?.name?.takeIf { it.isNotBlank() } ?: perSourceStats.activeSourceName
+    val activeSourceName = activeServer?.displayName()?.takeIf { it.isNotBlank() } ?: perSourceStats.activeSourceName
     val activeSourceId = activeServer?.id ?: perSourceStats.activeSourceId
     val displayStreamBytes = if (perSourceStats.generation > 0L) {
         perSourceStats.totalStreamCacheBytes

@@ -173,4 +173,19 @@
     <string name="quick_route_picker_prefer_hint">Prefer</string>
     <string name="server_management_source_local">Local Music Library</string>
     <string name="server_management_source_plugin">Plugin Source</string>
+    <!-- Local folder library names and folder summaries -->
+    <string name="local_library_default_name">Local Music</string>
+    <string name="local_library_single_folder_name">Local · %1$s</string>
+    <plurals name="local_library_multi_folder_name">
+        <item quantity="one">Local Music (%1$d folder)</item>
+        <item quantity="other">Local Music (%1$d folders)</item>
+    </plurals>
+    <string name="local_folders_none">No music folders added</string>
+    <string name="local_folder_path_disabled">%1$s (Disabled)</string>
+    <string name="local_folder_name_separator">", "</string>
+    <plurals name="local_folders_summary">
+        <item quantity="one">%1$d folder · %2$s</item>
+        <item quantity="other">%1$d folders · %2$s</item>
+    </plurals>
+    <string name="local_folders_partial_summary">%1$d/%2$d folders enabled · %3$s</string>
 </resources>

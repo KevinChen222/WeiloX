@@ -154,7 +154,7 @@ class LocalFolderManifestCodecTest {
             LocalFolderStats(
                 uri = legacySafUri,
                 displayName = "Music",
-                subtitlePath = "内部存储/Music",
+                subtitlePath = "Music",
                 enabled = true,
                 songCount = 42,
                 status = LocalFolderScanStatus.READY,
@@ -163,7 +163,7 @@ class LocalFolderManifestCodecTest {
             LocalFolderStats(
                 uri = secondSafUri,
                 displayName = "Lossless",
-                subtitlePath = "内部存储/Download/Lossless",
+                subtitlePath = "Download/Lossless",
                 enabled = true,
                 songCount = 15,
                 status = LocalFolderScanStatus.READY,
@@ -179,19 +179,30 @@ class LocalFolderManifestCodecTest {
     }
 
     @Test
-    fun `formats subtitles and server names cleanly for single and multi-folder manifests`() {
-        assertEquals("内部存储/Music", LocalFolderManifestCodec.formatManifestSubtitle(legacySafUri))
-        assertEquals("本地 · Music", LocalFolderManifestCodec.deriveServerName(legacySafUri))
+    fun `formats language-neutral folder paths and recognizes auto-derived server names`() {
+        assertEquals("Music", LocalFolderManifestCodec.formatSingleFolderPath(legacySafUri))
+        assertEquals(
+            "1234-5678:Music",
+            LocalFolderManifestCodec.formatSingleFolderPath(
+                "content://com.android.externalstorage.documents/tree/1234-5678%3AMusic",
+            ),
+        )
+        assertEquals("/sdcard/Music", LocalFolderManifestCodec.formatSingleFolderPath("file:///sdcard/Music"))
+
+        val singleName = LocalFolderManifestCodec.deriveServerName(legacySafUri)
+        assertEquals("本地 · Music", singleName)
+        assertTrue(LocalFolderManifestCodec.isAutoDerivedServerName(singleName, legacySafUri))
+        assertTrue(LocalFolderManifestCodec.isAutoDerivedServerName(" $singleName ", legacySafUri))
+        assertFalse(LocalFolderManifestCodec.isAutoDerivedServerName("My Lossless Shelf", legacySafUri))
 
         val two = LocalFolderManifestCodec.addFolder(legacySafUri, secondSafUri)
-        assertEquals("2 个文件夹 · Music、Lossless", LocalFolderManifestCodec.formatManifestSubtitle(two))
         assertEquals("本地音乐（2 个目录）", LocalFolderManifestCodec.deriveServerName(two))
-
-        val oneDisabled = LocalFolderManifestCodec.setFolderEnabled(two, secondSafUri, enabled = false)
-        assertEquals("已启用 1/2 个文件夹 · Music", LocalFolderManifestCodec.formatManifestSubtitle(oneDisabled))
+        assertTrue(LocalFolderManifestCodec.isAutoDerivedServerName("本地音乐（2 个目录）", two))
+        assertFalse(LocalFolderManifestCodec.isAutoDerivedServerName(singleName, two))
+        assertEquals("Music +1", LocalFolderManifestCodec.extractFriendlyFolderName(two))
 
         val empty = LocalFolderManifestCodec.encode(emptyList())
-        assertEquals("未添加音乐文件夹", LocalFolderManifestCodec.formatManifestSubtitle(empty))
         assertEquals("本地音乐", LocalFolderManifestCodec.deriveServerName(empty))
+        assertTrue(LocalFolderManifestCodec.isAutoDerivedServerName("本地音乐", empty))
     }
 }
