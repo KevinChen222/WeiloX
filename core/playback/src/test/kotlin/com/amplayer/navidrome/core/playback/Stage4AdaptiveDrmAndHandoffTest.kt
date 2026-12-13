@@ -742,18 +742,27 @@ class Stage4AdaptiveDrmAndHandoffTest {
             assertFalse(allLogs.contains("denied-secret-body"))
 
             // Malformed non-HTTP URLs must throw MediaDrmCallbackException (not raw IllegalArgumentException)
+            // and MUST NOT leak raw URL, query tokens, or signedRequest payload anywhere in the exception chain.
+            val secretProvPayload = "signed-device-payload-secret-777"
+            val secretProvUrl = "not-a-valid-url://prov.example/cert?token=secret-prov-token-888"
             try {
                 callback.executeProvisionRequest(
                     C.WIDEVINE_UUID,
-                    ExoMediaDrm.ProvisionRequest("p".toByteArray(), "not-a-valid-url"),
+                    ExoMediaDrm.ProvisionRequest(secretProvPayload.toByteArray(), secretProvUrl),
                 )
                 fail("Expected MediaDrmCallbackException for malformed provision URL")
-            } catch (_: MediaDrmCallbackException) {
-                // expected
+            } catch (ex: MediaDrmCallbackException) {
+                val allMessages = generateSequence<Throwable>(ex) { it.cause }
+                    .mapNotNull { it.message }
+                    .joinToString("\n")
+                assertFalse("Malformed provision exception leaked signedRequest payload: $allMessages", allMessages.contains(secretProvPayload))
+                assertFalse("Malformed provision exception leaked query token: $allMessages", allMessages.contains("secret-prov-token-888"))
+                assertFalse("Malformed provision exception leaked raw URL host: $allMessages", allMessages.contains("prov.example"))
             }
+            val secretLicUrl = "ftp://invalid.example/lic?apiKey=secret-lic-key-999"
             val badLicCallback = PluginMediaDrmCallback(
                 serverId = pluginServerId,
-                drmConfig = PluginDrmConfig(scheme = PluginDrmScheme.WIDEVINE, licenseUrl = "ftp://invalid.example/lic"),
+                drmConfig = PluginDrmConfig(scheme = PluginDrmScheme.WIDEVINE, licenseUrl = secretLicUrl),
                 pluginOkHttpClient = guardedClient,
                 uriParser = ::TestStringUri,
             )
@@ -763,8 +772,12 @@ class Stage4AdaptiveDrmAndHandoffTest {
                     ExoMediaDrm.KeyRequest("c".toByteArray(), "", ExoMediaDrm.KeyRequest.REQUEST_TYPE_INITIAL),
                 )
                 fail("Expected MediaDrmCallbackException for malformed license URL")
-            } catch (_: MediaDrmCallbackException) {
-                // expected
+            } catch (ex: MediaDrmCallbackException) {
+                val allMessages = generateSequence<Throwable>(ex) { it.cause }
+                    .mapNotNull { it.message }
+                    .joinToString("\n")
+                assertFalse("Malformed license exception leaked query token: $allMessages", allMessages.contains("secret-lic-key-999"))
+                assertFalse("Malformed license exception leaked raw URL host: $allMessages", allMessages.contains("invalid.example"))
             }
         } finally {
             server.shutdown()
@@ -1006,7 +1019,93 @@ class Stage4AdaptiveDrmAndHandoffTest {
         assertEquals("https://lic.example.com/key1", capturedRequests[1].keyServerUrl)
         assertEquals(meta1.initDataBase64, capturedRequests[1].initDataBase64)
         assertEquals(listOf(expectedKidHex), capturedRequests[1].keyIds)
-        assertNull("consume() should pop entry once", store.consume(challenge1))
+        assertNull("Successful executeKeyRequest should consume entry once complete", store.peek(challenge1))
+
+        // Transient license failure on attempt 1 MUST retain metadata for Media3 retry attempt 2
+        val retryChallenge = "challenge-retry-1".toByteArray()
+        store.record(retryChallenge, meta1)
+        val retryCaptured = mutableListOf<PluginDrmLicenseRequest>()
+        val retryAttempt = AtomicInteger(0)
+        val retryCallback = PluginMediaDrmCallback(
+            serverId = pluginServerId,
+            drmConfig = PluginDrmConfig(
+                scheme = PluginDrmScheme.WIDEVINE,
+                licenseUrl = "https://lic.example.com/stream-default",
+                multiSession = true,
+                usePluginLicenseHook = true,
+            ),
+            pluginOkHttpClient = OkHttpClient(),
+            drmLicenseResolver = object : PluginDrmLicenseResolver {
+                override suspend fun acquireDrmLicense(
+                    serverId: ServerId,
+                    request: PluginDrmLicenseRequest,
+                ): Result<ByteArray> {
+                    retryCaptured += request
+                    return if (retryAttempt.incrementAndGet() == 1) {
+                        Result.failure(java.net.SocketTimeoutException("transient license timeout"))
+                    } else {
+                        Result.success("license-retry-ok".toByteArray())
+                    }
+                }
+            },
+            uriParser = ::TestStringUri,
+            metadataStore = store,
+        )
+        val retryKeyReq = ExoMediaDrm.KeyRequest(retryChallenge, "", ExoMediaDrm.KeyRequest.REQUEST_TYPE_INITIAL)
+        try {
+            retryCallback.executeKeyRequest(C.WIDEVINE_UUID, retryKeyReq)
+            fail("Expected transient failure on attempt 1")
+        } catch (_: MediaDrmCallbackException) {
+            // expected
+        }
+        assertNotNull("Metadata must survive failed attempt 1 for retry attempt 2", store.peek(retryChallenge))
+        val retryResp = retryCallback.executeKeyRequest(C.WIDEVINE_UUID, retryKeyReq)
+        assertArrayEquals("license-retry-ok".toByteArray(), retryResp.data)
+        assertEquals(2, retryCaptured.size)
+        assertEquals(meta1.initDataBase64, retryCaptured[1].initDataBase64)
+        assertEquals(listOf(expectedKidHex), retryCaptured[1].keyIds)
+        assertEquals("https://lic.example.com/key1", retryCaptured[1].keyServerUrl)
+        assertNull("Metadata should be consumed after retry succeeds", store.peek(retryChallenge))
+
+        // Unsupported DRM UUID must yield DummyExoMediaDrm without throwing out of ExoMediaDrm.Provider
+        val unsupportedUuid = java.util.UUID(0x1111111111111111L, 0x2222222222222222L)
+        val provider = PluginDrmSessionManagerFactory.createExoMediaDrmProvider(
+            uuid = C.WIDEVINE_UUID,
+            serverCertificateBytes = "cert".toByteArray(),
+            metadataStore = store,
+            baseProvider = androidx.media3.exoplayer.drm.ExoMediaDrm.Provider {
+                androidx.media3.exoplayer.drm.DummyExoMediaDrm()
+            },
+        )
+        val acquiredDummy = provider.acquireExoMediaDrm(unsupportedUuid)
+        assertTrue(
+            "Unsupported DRM scheme must safely yield DummyExoMediaDrm",
+            acquiredDummy is androidx.media3.exoplayer.drm.DummyExoMediaDrm,
+        )
+
+        val throwingProvider = PluginDrmSessionManagerFactory.createExoMediaDrmProvider(
+            uuid = C.WIDEVINE_UUID,
+            serverCertificateBytes = "cert".toByteArray(),
+            metadataStore = store,
+            baseProvider = androidx.media3.exoplayer.drm.ExoMediaDrm.Provider {
+                throw androidx.media3.exoplayer.drm.UnsupportedDrmException(
+                    androidx.media3.exoplayer.drm.UnsupportedDrmException.REASON_UNSUPPORTED_SCHEME,
+                )
+            },
+        )
+        val acquiredAfterUnsupported = throwingProvider.acquireExoMediaDrm(unsupportedUuid)
+        assertTrue(
+            "Provider throwing UnsupportedDrmException must yield DummyExoMediaDrm instead of crashing",
+            acquiredAfterUnsupported is androidx.media3.exoplayer.drm.DummyExoMediaDrm,
+        )
+
+        val defaultProvider = PluginDrmSessionManagerFactory.createExoMediaDrmProvider(
+            uuid = C.WIDEVINE_UUID,
+            serverCertificateBytes = "cert".toByteArray(),
+            metadataStore = store,
+        )
+        val acquiredFromDefault = defaultProvider.acquireExoMediaDrm(unsupportedUuid)
+        assertNotNull("Default provider acquisition must never throw out of ExoMediaDrm.Provider", acquiredFromDefault)
     }
 
     @Test

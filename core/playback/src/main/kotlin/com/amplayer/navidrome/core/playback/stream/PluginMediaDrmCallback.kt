@@ -8,6 +8,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.exoplayer.drm.DefaultDrmSessionManager
 import androidx.media3.exoplayer.drm.DrmSessionManager
+import androidx.media3.exoplayer.drm.DummyExoMediaDrm
 import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.FrameworkMediaDrm
 import androidx.media3.exoplayer.drm.MediaDrmCallback
@@ -511,7 +512,7 @@ internal class PluginMediaDrmCallback(
                     attempt = attempt,
                     elapsedMs = elapsedMs,
                     rootCauseName = t.javaClass.simpleName,
-                    cause = t,
+                    cause = IllegalArgumentException("Invalid DRM provisioning URL"),
                 ),
             )
         }
@@ -535,17 +536,17 @@ internal class PluginMediaDrmCallback(
         if (canceled.get()) {
             throw buildCanceledException(DrmRequestPhase.LICENSE, attempt, 0L)
         }
-        val capturedMetadata = metadataStore?.consume(request.data)
+        val capturedMetadata = metadataStore?.peek(request.data)
         if (drmConfig.usePluginLicenseHook) {
-            return MediaDrmCallback.Response(
-                executePluginHookKeyRequest(
-                    uuid = uuid,
-                    request = request,
-                    capturedMetadata = capturedMetadata,
-                    attempt = attempt,
-                    startMs = startMs,
-                ),
+            val responseBytes = executePluginHookKeyRequest(
+                uuid = uuid,
+                request = request,
+                capturedMetadata = capturedMetadata,
+                attempt = attempt,
+                startMs = startMs,
             )
+            metadataStore?.consume(request.data)
+            return MediaDrmCallback.Response(responseBytes)
         }
         val targetUrl = drmConfig.licenseUrl?.trim()?.takeIf { it.isNotEmpty() }
             ?: request.licenseServerUrl.trim().takeIf { it.isNotEmpty() }
@@ -613,19 +614,19 @@ internal class PluginMediaDrmCallback(
                     attempt = attempt,
                     elapsedMs = elapsedMs,
                     rootCauseName = t.javaClass.simpleName,
-                    cause = t,
+                    cause = IllegalArgumentException("Invalid DRM license URL"),
                 ),
             )
         }
-        return MediaDrmCallback.Response(
-            executeHttpPost(
-                httpRequest = httpRequest,
-                phase = DrmRequestPhase.LICENSE,
-                timeouts = licenseHttpTimeouts,
-                attempt = attempt,
-                startMs = startMs,
-            ),
+        val responseBytes = executeHttpPost(
+            httpRequest = httpRequest,
+            phase = DrmRequestPhase.LICENSE,
+            timeouts = licenseHttpTimeouts,
+            attempt = attempt,
+            startMs = startMs,
         )
+        metadataStore?.consume(request.data)
+        return MediaDrmCallback.Response(responseBytes)
     }
 
     private fun executePluginHookKeyRequest(
@@ -1037,6 +1038,40 @@ internal object PluginDrmSessionManagerFactory {
             ?.takeIf { it.isNotEmpty() }
     }
 
+    internal fun createExoMediaDrmProvider(
+        uuid: UUID,
+        serverCertificateBytes: ByteArray?,
+        metadataStore: DrmKeySessionMetadataStore?,
+        baseProvider: ExoMediaDrm.Provider = FrameworkMediaDrm.DEFAULT_PROVIDER,
+    ): ExoMediaDrm.Provider {
+        if ((serverCertificateBytes == null || uuid != C.WIDEVINE_UUID) && metadataStore == null) {
+            return baseProvider
+        }
+        return ExoMediaDrm.Provider { requestedUuid ->
+            val baseDrm = try {
+                baseProvider.acquireExoMediaDrm(requestedUuid)
+            } catch (_: Throwable) {
+                DummyExoMediaDrm()
+            }
+            if (baseDrm is DummyExoMediaDrm) {
+                return@Provider baseDrm
+            }
+            if (serverCertificateBytes != null &&
+                requestedUuid == C.WIDEVINE_UUID &&
+                baseDrm is FrameworkMediaDrm
+            ) {
+                runCatching {
+                    baseDrm.setPropertyByteArray("serviceCertificate", serverCertificateBytes)
+                }
+            }
+            if (metadataStore != null) {
+                MetadataCapturingExoMediaDrm(baseDrm, metadataStore)
+            } else {
+                baseDrm
+            }
+        }
+    }
+
     fun create(
         drmConfig: PluginDrmConfig,
         callback: MediaDrmCallback,
@@ -1045,23 +1080,11 @@ internal object PluginDrmSessionManagerFactory {
     ): DrmSessionManager {
         val uuid = uuidFor(drmConfig.scheme)
         val serverCertificateBytes = decodeServerCertificate(drmConfig.serverCertificateBase64)
-        val provider = if ((serverCertificateBytes != null && uuid == C.WIDEVINE_UUID) || metadataStore != null) {
-            ExoMediaDrm.Provider { requestedUuid ->
-                val baseDrm = FrameworkMediaDrm.newInstance(requestedUuid)
-                if (serverCertificateBytes != null && requestedUuid == C.WIDEVINE_UUID) {
-                    runCatching {
-                        baseDrm.setPropertyByteArray("serviceCertificate", serverCertificateBytes)
-                    }
-                }
-                if (metadataStore != null) {
-                    MetadataCapturingExoMediaDrm(baseDrm, metadataStore)
-                } else {
-                    baseDrm
-                }
-            }
-        } else {
-            FrameworkMediaDrm.DEFAULT_PROVIDER
-        }
+        val provider = createExoMediaDrmProvider(
+            uuid = uuid,
+            serverCertificateBytes = serverCertificateBytes,
+            metadataStore = metadataStore,
+        )
         return DefaultDrmSessionManager.Builder()
             .setUuidAndExoMediaDrmProvider(uuid, provider)
             .setMultiSession(drmConfig.multiSession)
