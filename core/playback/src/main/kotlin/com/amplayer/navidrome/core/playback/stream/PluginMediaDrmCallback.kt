@@ -163,12 +163,21 @@ internal class DrmKeySessionMetadataStore(
         }
 
         /**
-         * Extracts lowercase 32-hex key IDs from ISO BMFF `pssh` boxes (version 1 explicit KID
-         * table and Widevine PSSH protobuf field 2 key_id entries).
+         * Extracts unique 16-byte key IDs in encounter order from ISO BMFF `pssh` boxes
+         * (version 1 explicit KID table and Widevine PSSH protobuf field 2 key_id entries).
+         *
+         * When [requireWidevineSystemIdForProtobuf] is true, Widevine protobuf parsing inside
+         * `pssh` boxes only runs when the box `systemId` equals [C.WIDEVINE_UUID], preventing
+         * false matches on non-Widevine payloads while still reading v1 explicit KIDs from any
+         * parsed `pssh` box.
          */
-        internal fun extractKeyIdsFromPssh(initData: ByteArray): List<String> {
+        internal fun extractKeyIdBytesFromPssh(
+            initData: ByteArray,
+            allowRawWidevineProtobuf: Boolean = true,
+            requireWidevineSystemIdForProtobuf: Boolean = false,
+        ): List<ByteArray> {
             if (initData.isEmpty()) return emptyList()
-            val found = LinkedHashSet<String>()
+            val found = LinkedHashMap<String, ByteArray>()
             val buf = ByteBuffer.wrap(initData)
             var parsedPsshBox = false
             while (buf.remaining() >= 8) {
@@ -183,12 +192,11 @@ internal class DrmKeySessionMetadataStore(
                 }
                 val boxEnd = (boxStart + boxSize).coerceAtMost(initData.size.toLong()).toInt()
                 if (boxEnd <= boxStart) break
-                if (type == PSSH_BOX_TYPE && buf.remaining() >= 24) {
+                if (type == PSSH_BOX_TYPE && buf.position() + 20 <= boxEnd) {
                     parsedPsshBox = true
                     val versionAndFlags = buf.int
                     val version = (versionAndFlags ushr 24) and 0xFF
-                    // Skip 16-byte systemId
-                    buf.position((buf.position() + 16).coerceAtMost(boxEnd))
+                    val systemId = UUID(buf.long, buf.long)
                     if (version >= 1 && buf.position() + 4 <= boxEnd) {
                         val kidCount = buf.int
                         if (kidCount in 1..64) {
@@ -196,7 +204,7 @@ internal class DrmKeySessionMetadataStore(
                                 if (buf.position() + 16 <= boxEnd) {
                                     val kid = ByteArray(16)
                                     buf.get(kid)
-                                    found += toHex(kid)
+                                    found.putIfAbsent(toHex(kid), kid)
                                 }
                             }
                         }
@@ -204,21 +212,39 @@ internal class DrmKeySessionMetadataStore(
                     if (buf.position() + 4 <= boxEnd) {
                         val dataSize = buf.int
                         if (dataSize > 0 && buf.position() + dataSize <= boxEnd) {
-                            val dataBytes = ByteArray(dataSize)
-                            buf.get(dataBytes)
-                            parseWidevineProtobufKeyIds(dataBytes, found)
+                            val shouldParseWidevineProto =
+                                !requireWidevineSystemIdForProtobuf || systemId == C.WIDEVINE_UUID
+                            if (shouldParseWidevineProto) {
+                                val dataBytes = ByteArray(dataSize)
+                                buf.get(dataBytes)
+                                parseWidevineProtobufKeyIdBytes(dataBytes, found)
+                            }
                         }
                     }
                 }
                 buf.position(boxEnd)
             }
-            if (!parsedPsshBox) {
-                parseWidevineProtobufKeyIds(initData, found)
+            if (!parsedPsshBox && allowRawWidevineProtobuf) {
+                parseWidevineProtobufKeyIdBytes(initData, found)
             }
-            return found.toList()
+            return found.values.toList()
         }
 
-        private fun parseWidevineProtobufKeyIds(payload: ByteArray, out: MutableSet<String>) {
+        /**
+         * Extracts lowercase 32-hex key IDs from ISO BMFF `pssh` boxes (version 1 explicit KID
+         * table and Widevine PSSH protobuf field 2 key_id entries).
+         */
+        internal fun extractKeyIdsFromPssh(initData: ByteArray): List<String> =
+            extractKeyIdBytesFromPssh(
+                initData = initData,
+                allowRawWidevineProtobuf = true,
+                requireWidevineSystemIdForProtobuf = false,
+            ).map(::toHex)
+
+        private fun parseWidevineProtobufKeyIdBytes(
+            payload: ByteArray,
+            out: MutableMap<String, ByteArray>,
+        ) {
             var pos = 0
             while (pos < payload.size) {
                 val tagInfo = readVarint(payload, pos) ?: return
@@ -241,7 +267,8 @@ internal class DrmKeySessionMetadataStore(
                         pos = lenInfo.second
                         if (len < 0 || pos + len > payload.size) return
                         if (fieldNumber == 2 && len == 16) {
-                            out += toHex(payload.copyOfRange(pos, pos + len))
+                            val kid = payload.copyOfRange(pos, pos + len)
+                            out.putIfAbsent(toHex(kid), kid)
                         }
                         pos += len
                     }

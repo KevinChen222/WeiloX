@@ -13,6 +13,7 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.dash.DashMediaSource
+import androidx.media3.exoplayer.dash.DefaultDashChunkSource
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.CompositeMediaSource
 import androidx.media3.exoplayer.source.MediaPeriod
@@ -215,11 +216,13 @@ internal class PluginAdaptiveMediaSource(
             pluginTelemetry = telemetry,
         )
 
-        val drmSessionManager = resolved.drm?.let { drmConfig ->
+        val drmConfig = resolved.drm
+        val drmSchemeUuid = drmConfig?.let { PluginDrmSessionManagerFactory.uuidFor(it.scheme) }
+        val drmSessionManager = drmConfig?.let { config ->
             val metadataStore = DrmKeySessionMetadataStore()
             val callback = PluginMediaDrmCallback(
                 serverId = request.serverId,
-                drmConfig = drmConfig,
+                drmConfig = config,
                 pluginOkHttpClient = pluginOkHttpClient,
                 drmLicenseResolver = drmLicenseResolver,
                 metadataStore = metadataStore,
@@ -227,7 +230,7 @@ internal class PluginAdaptiveMediaSource(
             activeDrmCallback = callback
             activeDrmMetadataStore = metadataStore
             PluginDrmSessionManagerFactory.create(
-                drmConfig = drmConfig,
+                drmConfig = config,
                 callback = callback,
                 metadataStore = metadataStore,
             )
@@ -239,7 +242,10 @@ internal class PluginAdaptiveMediaSource(
                 val segmentFactory = createDirectSegmentDataSourceFactory(resolved, StreamMediaFormat.HLS)
                 val hlsFactory = HlsMediaSource.Factory(segmentFactory)
                     .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
-                if (drmSessionManager != null) {
+                if (drmSessionManager != null && drmSchemeUuid != null) {
+                    hlsFactory.setExtractorFactory(
+                        ZeroKeyIdFallbackHlsExtractorFactory(schemeUuid = drmSchemeUuid),
+                    )
                     hlsFactory.setDrmSessionManagerProvider { drmSessionManager }
                 }
                 val hlsItem = mediaItem.buildUpon()
@@ -252,10 +258,18 @@ internal class PluginAdaptiveMediaSource(
 
             StreamMediaFormat.DASH -> {
                 val segmentFactory = createDirectSegmentDataSourceFactory(resolved, StreamMediaFormat.DASH)
-                val dashFactory = DashMediaSource.Factory(segmentFactory)
-                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
-                if (drmSessionManager != null) {
-                    dashFactory.setDrmSessionManagerProvider { drmSessionManager }
+                val dashFactory = if (drmSessionManager != null && drmSchemeUuid != null) {
+                    val chunkSourceFactory = DefaultDashChunkSource.Factory(
+                        ZeroKeyIdFallbackChunkExtractorFactory(schemeUuid = drmSchemeUuid),
+                        segmentFactory,
+                        /* maxSegmentsPerLoad = */ 1,
+                    )
+                    DashMediaSource.Factory(chunkSourceFactory, segmentFactory)
+                        .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                        .setDrmSessionManagerProvider { drmSessionManager }
+                } else {
+                    DashMediaSource.Factory(segmentFactory)
+                        .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 }
                 val dashItem = mediaItem.buildUpon()
                     .setUri(Uri.parse(resolved.uri))
@@ -272,8 +286,18 @@ internal class PluginAdaptiveMediaSource(
                 } else {
                     cacheableProgressiveDataSourceFactory
                 }
-                val progressiveFactory = ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                    .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
+                val effectiveExtractorsFactory = if (drmSessionManager != null && drmSchemeUuid != null) {
+                    ZeroKeyIdFallbackExtractorsFactory(
+                        delegate = extractorsFactory,
+                        schemeUuid = drmSchemeUuid,
+                    )
+                } else {
+                    extractorsFactory
+                }
+                val progressiveFactory = ProgressiveMediaSource.Factory(
+                    dataSourceFactory,
+                    effectiveExtractorsFactory,
+                ).setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
                 if (drmSessionManager != null) {
                     progressiveFactory.setDrmSessionManagerProvider { drmSessionManager }
                 }
