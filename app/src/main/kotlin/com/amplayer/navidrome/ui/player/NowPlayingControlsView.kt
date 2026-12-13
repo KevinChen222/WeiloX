@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui.player
 
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -25,12 +24,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp as colorLerp
 import androidx.compose.ui.graphics.luminance
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
@@ -51,6 +48,8 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmElasticSlider
 import com.amplayer.navidrome.core.designsystem.components.AmFadingMarqueeText
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingArtwork
+import com.amplayer.navidrome.core.designsystem.components.AmVolumeHighIcon
+import com.amplayer.navidrome.core.designsystem.components.AmVolumeLowIcon
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
@@ -711,11 +710,11 @@ internal fun NowPlayingVolumeRow(
             .height(28.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(
-            painter = rememberVectorPainter(NowPlayingIcons.VolumeLow),
+        AmVolumeLowIcon(
+            volumeProvider = { volumeLevel },
+            tint = vibrantColors.volumeLow,
             contentDescription = stringResource(R.string.player_a11y_volume_down),
-            colorFilter = ColorFilter.tint(vibrantColors.volumeLow),
-            modifier = Modifier.size(width = 11.dp, height = 15.dp),
+            modifier = Modifier.size(width = 13.dp, height = 15.dp),
         )
         Spacer(modifier = Modifier.width(13.dp))
         AmElasticSlider(
@@ -729,10 +728,10 @@ internal fun NowPlayingVolumeRow(
                 .testTag(testTag),
         )
         Spacer(modifier = Modifier.width(12.dp))
-        Image(
-            painter = rememberVectorPainter(NowPlayingIcons.VolumeHigh),
+        AmVolumeHighIcon(
+            volumeProvider = { volumeLevel },
+            tint = vibrantColors.volumeHigh,
             contentDescription = stringResource(R.string.player_a11y_volume_up),
-            colorFilter = ColorFilter.tint(vibrantColors.volumeHigh),
             modifier = Modifier.size(width = 21.dp, height = 15.dp),
         )
     }

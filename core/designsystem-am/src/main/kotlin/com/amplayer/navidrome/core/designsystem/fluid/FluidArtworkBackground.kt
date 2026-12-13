@@ -414,10 +414,10 @@ private fun AgslFluidCanvas(
 
         val cf = crossfadeProvider().coerceIn(0f, 1f)
         val t = timeProvider()
-        val c0 = lerp(prevC0, currC0, cf)
-        val c1 = lerp(prevC1, currC1, cf)
-        val c2 = lerp(prevC2, currC2, cf)
-        val c3 = lerp(prevC3, currC3, cf)
+        val c0 = OklabColorMath.lerpSrgbViaOklab(prevC0, currC0, cf)
+        val c1 = OklabColorMath.lerpSrgbViaOklab(prevC1, currC1, cf)
+        val c2 = OklabColorMath.lerpSrgbViaOklab(prevC2, currC2, cf)
+        val c3 = OklabColorMath.lerpSrgbViaOklab(prevC3, currC3, cf)
 
         val rawW0 = max(lerpFloat(prevW0, currW0, cf), 0.08f)
         val rawW1 = max(lerpFloat(prevW1, currW1, cf), 0.08f)
@@ -443,13 +443,13 @@ private fun AgslFluidCanvas(
         val aspectMix = lerpFloat(1f, aspect, 0.28f)
 
         val breath = 1f + 0.08f * sin(t * 0.46f + 0.7f)
-        val hiBase = lerp(c0, c1, 0.32f)
+        val hiBase = OklabColorMath.lerpSrgbViaOklab(c0, c1, 0.32f)
         val hiLuma = 0.2126f * hiBase.red + 0.7152f * hiBase.green + 0.0722f * hiBase.blue
         val hiScale = 1.38f * breath
         val colorHiR = (lerpFloat(hiLuma, hiBase.red, 1.28f) * hiScale).coerceIn(0f, 1f)
         val colorHiG = (lerpFloat(hiLuma, hiBase.green, 1.28f) * hiScale).coerceIn(0f, 1f)
         val colorHiB = (lerpFloat(hiLuma, hiBase.blue, 1.28f) * hiScale).coerceIn(0f, 1f)
-        val colorLo = lerp(c3, c0, 0.22f)
+        val colorLo = OklabColorMath.lerpSrgbViaOklab(c3, c0, 0.22f)
 
         shader.setFloatUniform("uInvResolution", 1f / size.width, 1f / size.height)
         shader.setFloatUniform("uCrossfade", cf)
@@ -698,22 +698,22 @@ private fun RadialGradientFluidCanvas(
         val t = timeProvider()
         val fallback = if (currPalette.isDarkTheme || currPalette.isOledMode) Color(0xFF1A1A22) else Color(0xFF5D6570)
 
-        val c0 = lerp(
+        val c0 = OklabColorMath.lerpSrgbViaOklab(
             prevPalette.fluidAnchors.getOrElse(0) { fallback },
             currPalette.fluidAnchors.getOrElse(0) { fallback },
             cf,
         )
-        val c1 = lerp(
+        val c1 = OklabColorMath.lerpSrgbViaOklab(
             prevPalette.fluidAnchors.getOrElse(1) { c0 },
             currPalette.fluidAnchors.getOrElse(1) { c0 },
             cf,
         )
-        val c2 = lerp(
+        val c2 = OklabColorMath.lerpSrgbViaOklab(
             prevPalette.fluidAnchors.getOrElse(2) { c0 },
             currPalette.fluidAnchors.getOrElse(2) { c0 },
             cf,
         )
-        val c3 = lerp(
+        val c3 = OklabColorMath.lerpSrgbViaOklab(
             prevPalette.fluidAnchors.getOrElse(3) { c1 },
             currPalette.fluidAnchors.getOrElse(3) { c1 },
             cf,
@@ -792,7 +792,7 @@ private fun RadialGradientFluidCanvas(
                 radius = maxDim * (0.40f + (w3 + w0 * 0.15f) * 0.34f),
             ),
         )
-        val hiColor = lerp(c0, c1, 0.35f)
+        val hiColor = OklabColorMath.lerpSrgbViaOklab(c0, c1, 0.35f)
         val liftedHi = Color(
             red = (hiColor.red * 1.24f).coerceIn(0f, 1f),
             green = (hiColor.green * 1.24f).coerceIn(0f, 1f),
@@ -858,6 +858,40 @@ uniform float2 uVignetteParams;
 uniform shader uOldTex;
 uniform shader uNewTex;
 
+// Fast perceptual sRGB <-> Oklab helpers: gamma-2.0 linearization paired with sqrt re-encoding
+// keeps both directions consistent while avoiding expensive piecewise transfer-function branches.
+half3 srgbToOklab(half3 srgb) {
+    half3 rgb = clamp(srgb, half3(0.0), half3(1.0));
+    half3 lin = rgb * rgb;
+    half l = half(0.412166) * lin.r + half(0.536275) * lin.g + half(0.051458) * lin.b;
+    half m = half(0.211859) * lin.r + half(0.680719) * lin.g + half(0.107407) * lin.b;
+    half s = half(0.088310) * lin.r + half(0.281847) * lin.g + half(0.630261) * lin.b;
+    half3 lms = pow(max(half3(l, m, s), half3(0.0)), half3(0.33333334));
+    return half3(
+        half(0.2104542553) * lms.x + half(0.7936177850) * lms.y - half(0.0040720468) * lms.z,
+        half(1.9779984951) * lms.x - half(2.4285922050) * lms.y + half(0.4505937099) * lms.z,
+        half(0.0259040371) * lms.x + half(0.7827717662) * lms.y - half(0.8086757660) * lms.z
+    );
+}
+
+half3 oklabToSrgb(half3 lab) {
+    half l_ = lab.x + half(0.3963377774) * lab.y + half(0.2158037573) * lab.z;
+    half m_ = lab.x - half(0.1055613458) * lab.y - half(0.0638541728) * lab.z;
+    half s_ = lab.x - half(0.0894841775) * lab.y - half(1.2914855480) * lab.z;
+    half3 lms = half3(l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    half3 lin = half3(
+        half(4.076725) * lms.x - half(3.307217) * lms.y + half(0.230759) * lms.z,
+        half(-1.268144) * lms.x + half(2.609332) * lms.y - half(0.341134) * lms.z,
+        half(-0.004112) * lms.x - half(0.703476) * lms.y + half(1.706863) * lms.z
+    );
+    return clamp(sqrt(max(lin, half3(0.0))), half3(0.0), half3(1.0));
+}
+
+half3 mixOklab(half3 a, half3 b, half t) {
+    half w = clamp(t, half(0.0), half(1.0));
+    return oklabToSrgb(mix(srgbToOklab(a), srgbToOklab(b), w));
+}
+
 half fastLobe(half2 d, half decayLog2, half weight) {
     half dist2 = dot(d, d);
     return weight * exp2(clamp(-dist2 * decayLog2, half(-14.0), half(0.0)));
@@ -890,7 +924,7 @@ half4 main(float2 fragCoord) {
 
     half3 layerA = half3(uNewTex.eval(coordA).rgb);
     if (uCrossfade < 0.999) {
-        layerA = mix(half3(uOldTex.eval(coordA).rgb), layerA, half(uCrossfade));
+        layerA = mixOklab(half3(uOldTex.eval(coordA).rgb), layerA, half(uCrossfade));
     }
 
     // Flowing luminous warped accent ribbon sculpted from the single warped cover layer
@@ -922,8 +956,8 @@ half4 main(float2 fragCoord) {
         half3(uColorLo) * kLo
     ) * invKSum;
 
-    // Blend warped cover mesh (62%) with vivid orbital palette pools (38%) + luminous peak sculpture
-    half3 color = mix(lobeColor, coverFluid, half(0.62));
+    // Blend warped cover mesh (62%) with vivid orbital palette pools (38%) in perceptual Oklab
+    half3 color = mixOklab(lobeColor, coverFluid, half(0.62));
     half hiShare = kHi * invKSum;
     half loShare = kLo * invKSum;
     half sculptureGain = clamp(half(1.0) + hiShare * half(0.42) - loShare * half(0.48), half(0.72), half(1.24));
@@ -931,7 +965,7 @@ half4 main(float2 fragCoord) {
 
     // Vibrant chroma lift around luma eliminates muddy mid-greys while leaving true neutrals clean
     half luma = dot(color, half3(0.2126, 0.7152, 0.0722));
-    color = clamp(mix(half3(luma), color, half(1.26)), half3(0.0), half3(1.0));
+    color = clamp(mix(half3(luma), color, half(1.18)), half3(0.0), half3(1.0));
 
     // Theme-aware luminous balance + readability ceiling
     color *= half(uToneParams.x);

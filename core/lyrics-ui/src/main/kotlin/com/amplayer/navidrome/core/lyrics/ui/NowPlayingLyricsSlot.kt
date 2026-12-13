@@ -36,6 +36,7 @@ fun NowPlayingLyricsSlot(
     floatingActionBottomPadding: Dp = LyricsFloatingActionMath.FLOATING_DEFAULT_BOTTOM_PADDING_DP.dp,
     floatingActionHorizontalPadding: Dp = LyricsFloatingActionMath.FLOATING_HORIZONTAL_PADDING_DP.dp,
     floatingControlsAlphaProvider: () -> Float = { 1f },
+    emptyPlaceholderBottomPadding: Dp = 0.dp,
 ) {
     AppleMusicLyricsView(
         track = lyricsState.track,
@@ -66,6 +67,7 @@ fun NowPlayingLyricsSlot(
         floatingActionBottomPadding = floatingActionBottomPadding,
         floatingActionHorizontalPadding = floatingActionHorizontalPadding,
         floatingControlsAlphaProvider = floatingControlsAlphaProvider,
+        emptyPlaceholderBottomPadding = emptyPlaceholderBottomPadding,
         modifier = modifier,
     )
 }

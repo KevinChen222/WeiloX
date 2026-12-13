@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.designsystem.R
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.max
@@ -79,13 +80,10 @@ internal fun resolveTabLensSurfaceTokens(
     backdropDarkness: Float = if (isDark) 1f else 0f,
 ): AmTabLensSurfaceTokens {
     val liquid = if (liquidIntensity.isFinite()) liquidIntensity.coerceIn(0f, 1f) else 0f
-    val darkness = if (backdropDarkness.isFinite()) {
-        backdropDarkness.coerceIn(0f, 1f)
-    } else if (isDark) {
-        1f
-    } else {
-        0f
-    }
+    val darkness = LiquidGlassFaceRecipe.clampDarkThemeDarkFraction(
+        isDarkTheme = isDark,
+        darkFraction = if (backdropDarkness.isFinite()) backdropDarkness else if (isDark) 1f else 0f,
+    )
     return if (isDark) {
         // Dark theme over dark content (darkness = 1f) vs bright/white artwork (darkness = 0f).
         // Resting mask is pure neutral translucent lift; active lens clears to crystal glass.

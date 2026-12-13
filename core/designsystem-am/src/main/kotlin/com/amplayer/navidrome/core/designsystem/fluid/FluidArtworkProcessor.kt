@@ -284,8 +284,9 @@ object FluidArtworkProcessor {
     }
 
     /**
-     * Linearly interpolates [ArtworkPalette.fluidAnchors] and [ArtworkPalette.fluidWeights]
-     * at [fraction] in `[0f, 1f]` for stutter-free 900ms crossfade and mid-transition track skips.
+     * Interpolates [ArtworkPalette.fluidAnchors] in perceptual Oklab space and
+     * [ArtworkPalette.fluidWeights] linearly at [fraction] in `[0f, 1f]` for a stutter-free
+     * 900ms crossfade and mid-transition track skips without muddy complementary-hue midpoints.
      */
     fun interpolatePaletteAnchors(
         from: ArtworkPalette,
@@ -296,13 +297,15 @@ object FluidArtworkProcessor {
         val blendedAnchors = List(4) { i ->
             val a = from.fluidAnchors.getOrElse(i) { from.fluidAnchors.firstOrNull() ?: Color(0xFF1A1A22) }
             val b = to.fluidAnchors.getOrElse(i) { to.fluidAnchors.firstOrNull() ?: Color(0xFF1A1A22) }
-            lerp(a, b, t)
+            OklabColorMath.lerpSrgbViaOklab(a, b, t)
         }
-        val blendedWeights = List(4) { i ->
+        val rawWeights = List(4) { i ->
             val a = from.fluidWeights.getOrElse(i) { ArtworkPalette.DEFAULT_FLUID_WEIGHTS[i] }
             val b = to.fluidWeights.getOrElse(i) { ArtworkPalette.DEFAULT_FLUID_WEIGHTS[i] }
             lerpFloat(a, b, t)
         }
+        val weightSum = rawWeights.sum().coerceAtLeast(1e-4f)
+        val blendedWeights = rawWeights.map { it / weightSum }
         return to.copy(
             fluidAnchors = blendedAnchors.toImmutableList(),
             fluidWeights = blendedWeights.toImmutableList(),

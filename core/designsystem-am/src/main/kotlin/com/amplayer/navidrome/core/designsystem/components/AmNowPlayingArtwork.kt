@@ -2,7 +2,6 @@ package com.amplayer.navidrome.core.designsystem.components
 
 import android.content.Context
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -58,6 +57,7 @@ import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
+import ui.feice.mochi.anim.mochiReduceMotion
 
 /**
  * Full-screen WeiloX Now Playing hero artwork:
@@ -66,8 +66,9 @@ import kotlinx.coroutines.delay
  *   inside the available bounding box without stretching or forced cropping.
  * - **Playing**: expands to `scale = 1.0f` via a resonant spring (`ζ = 0.65, k = 150` by default,
  *   or live Motion Lab overrides) with a soft colored diffuse ambient shadow offset `+12dp` below.
- * - **Paused**: retracts gracefully to `scale = 0.78f` via a `560ms` cubic-out curve while the
- *   ambient shadow softens and recedes.
+ * - **Paused**: retracts gracefully to `scale = 0.78f` via a critically damped physics spring
+ *   (velocity continuity from the play spring) while the ambient shadow softens and recedes.
+ * - **Reduce motion**: snaps directly between `1.0f` and `0.78f` with no animation.
  * - **Track switch**: keeps the previous cover underneath until an incoming cached preview or
  *   decoded image is ready, then crossfades over `420ms` with a `0.95f -> 1.0f` scale bloom.
  */
@@ -91,12 +92,15 @@ fun AmNowPlayingArtwork(
     val motion = LocalAmMotionConfig.current
     val placeholderColor = AmTheme.colors.artworkPlaceholder
     val breathScale = remember { Animatable(if (isPlaying) PLAYING_SCALE else PAUSED_SCALE) }
+    val reduceMotion = mochiReduceMotion()
 
-    LaunchedEffect(isPlaying, motion) {
+    LaunchedEffect(isPlaying, motion, reduceMotion) {
+        if (reduceMotion) {
+            breathScale.snapTo(if (isPlaying) PLAYING_SCALE else PAUSED_SCALE)
+            return@LaunchedEffect
+        }
         val usingCustomLabPlay = motion.artworkBreathPlayStiffness != AmMotionConfig.Default.artworkBreathPlayStiffness ||
             motion.artworkBreathPlayDamping != AmMotionConfig.Default.artworkBreathPlayDamping
-        val usingCustomLabPause = motion.artworkBreathPauseStiffness != AmMotionConfig.Default.artworkBreathPauseStiffness ||
-            motion.artworkBreathPauseDamping != AmMotionConfig.Default.artworkBreathPauseDamping
 
         if (isPlaying) {
             val playSpec = if (usingCustomLabPlay) {
@@ -110,20 +114,10 @@ fun AmNowPlayingArtwork(
             }
             breathScale.animateTo(targetValue = PLAYING_SCALE, animationSpec = playSpec)
         } else {
-            if (usingCustomLabPause) {
-                breathScale.animateTo(
-                    targetValue = PAUSED_SCALE,
-                    animationSpec = motion.artworkBreathPauseSpring(),
-                )
-            } else {
-                val scaledDuration = (MEILOX_PAUSE_DURATION_MS / motion.slowMotionFactor.coerceIn(0.2f, 2f))
-                    .roundToInt()
-                    .coerceAtLeast(120)
-                breathScale.animateTo(
-                    targetValue = PAUSED_SCALE,
-                    animationSpec = tween(durationMillis = scaledDuration, easing = PauseEaseOutCubic),
-                )
-            }
+            breathScale.animateTo(
+                targetValue = PAUSED_SCALE,
+                animationSpec = motion.artworkBreathPauseSpring(),
+            )
         }
     }
 
@@ -729,8 +723,6 @@ private const val DROP_SHADOW_PAUSED_SPREAD_DP: Float = 14f
 private const val DROP_SHADOW_PLAYING_SPREAD_DP: Float = 22f
 private const val MEILOX_PLAY_DAMPING: Float = 0.65f
 private const val MEILOX_PLAY_STIFFNESS: Float = 150f
-private const val MEILOX_PAUSE_DURATION_MS: Int = 560
 private const val COVER_CROSSFADE_DURATION_MS: Int = 420
 private const val COVER_INCOMING_INITIAL_SCALE: Float = 0.95f
 private const val MAX_COVER_RETRY_ATTEMPTS: Int = 2
-private val PauseEaseOutCubic = CubicBezierEasing(0.25f, 1f, 0.5f, 1f)

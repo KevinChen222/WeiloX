@@ -251,8 +251,37 @@ data class LiquidGlassFaceRecipe(
         }
 
         /**
+         * Minimum `darkFraction` enforced when the app theme itself is dark (`isDark = true`).
+         * Clamped to `1f` so a bright backdrop behind dark/OLED chrome never flips dark-theme
+         * glass toward `LightRegular`, keeping dark/OLED glass and light foreground ink aligned.
+         */
+        const val DARK_THEME_MIN_DARK_FRACTION: Float = 1f
+
+        fun clampDarkThemeBackdropDarkness(
+            isDarkTheme: Boolean,
+            backdropDarkness: Float?,
+        ): Float? {
+            if (backdropDarkness == null || !backdropDarkness.isFinite()) return null
+            val coerced = backdropDarkness.coerceIn(0f, 1f)
+            return if (isDarkTheme) maxOf(coerced, DARK_THEME_MIN_DARK_FRACTION) else coerced
+        }
+
+        fun clampDarkThemeDarkFraction(
+            isDarkTheme: Boolean,
+            darkFraction: Float,
+        ): Float {
+            val safe = if (darkFraction.isFinite()) darkFraction.coerceIn(0f, 1f) else if (isDarkTheme) 1f else 0f
+            return if (isDarkTheme) maxOf(safe, DARK_THEME_MIN_DARK_FRACTION) else safe
+        }
+
+        /**
          * Resolves the calibrated [LiquidGlassFaceRecipe] for polarity, OLED mode, surface size,
          * Clear style, and optional continuous [darkFraction] override.
+         *
+         * Theme polarity sets the floor for [darkFraction]: on a dark theme the adaptive fraction
+         * is clamped up to [DARK_THEME_MIN_DARK_FRACTION], so a bright backdrop can never flip a
+         * dark surface to [LightRegular]. On a light theme the fraction keeps its full `0..1`
+         * range.
          */
         fun resolve(
             isDark: Boolean,
@@ -269,7 +298,8 @@ data class LiquidGlassFaceRecipe(
                 else -> DarkSmall
             }
             if (darkFraction != null && darkFraction.isFinite()) {
-                return lerp(LightRegular, darkPreset, darkFraction)
+                val clamped = clampDarkThemeDarkFraction(isDarkTheme = isDark, darkFraction = darkFraction)
+                return lerp(LightRegular, darkPreset, clamped)
             }
             return if (isDark) darkPreset else LightRegular
         }

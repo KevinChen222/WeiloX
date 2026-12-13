@@ -238,6 +238,12 @@ data class LiquidSlidingLensStyle(
     val restThreshold: Float = DEFAULT_SLIDING_LENS_REST_THRESHOLD,
     val restingFillColor: Color = Color.Unspecified,
     val restingBorderColor: Color = Color.Transparent,
+    /**
+     * Per-style RGB dispersion switch. Deliberately **not** read from the global optics tuning:
+     * the Dock lens and the Context-Menu sliding pill share this modifier, and a dock-only effect
+     * must never leak into the menu (or vice versa).
+     */
+    val chromaticAberration: Boolean = false,
 ) {
     companion object {
         /** Calibrated sliding glass lens recipe for the floating Bottom Dock TabBar indicator. */
@@ -451,7 +457,7 @@ fun Modifier.liquidSlidingLens(
                         liquid,
                     ) * refractionScale,
                     depthEffect = opticsTuning.dockCapsule.depthEffect,
-                    chromaticAberration = opticsTuning.dockCapsule.chromaticAberration,
+                    chromaticAberration = style.chromaticAberration,
                     applyVibrancy = opticsTuning.dockCapsule.vibrancy,
                     faceRecipe = faceRecipe,
                 )

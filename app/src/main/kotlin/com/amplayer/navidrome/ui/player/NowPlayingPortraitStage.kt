@@ -367,6 +367,7 @@ internal fun NowPlayingPortraitStage(
                                     showFloatingActionButtons = true,
                                     floatingActionBottomPadding = consoleMetrics.reservedHeight + 18.dp,
                                     floatingActionHorizontalPadding = NOW_PLAYING_HORIZONTAL_PADDING,
+                                    emptyPlaceholderBottomPadding = consoleMetrics.reservedHeight,
                                     floatingControlsAlphaProvider = {
                                         LyricsControlsAutoHideMath.resolveFloatingControlsAlpha(
                                             controlsFadeShiftProvider(),

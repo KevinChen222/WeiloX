@@ -327,7 +327,7 @@ fun resolveLiquidGlassElevationShadow(
     elevationScale: Float = 1f,
     isLargeSurface: Boolean = false,
 ): LiquidBackdropShadow {
-    val darkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+    val darkness = LiquidGlassFaceRecipe.clampDarkThemeBackdropDarkness(isDarkSurface, backdropDarkness)
         ?: if (isDarkSurface) 1f else 0f
     val scale = if (elevationScale.isFinite()) elevationScale.coerceIn(0f, 2f) else 1f
     if (isLargeSurface) {
@@ -357,7 +357,7 @@ fun resolveLiquidGlassOuterContactStrokeColor(
     isDarkSurface: Boolean,
     backdropDarkness: Float? = null,
 ): Color {
-    val darkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+    val darkness = LiquidGlassFaceRecipe.clampDarkThemeBackdropDarkness(isDarkSurface, backdropDarkness)
         ?: if (isDarkSurface) 1f else 0f
     val alpha = (0.08f * (1f - darkness)).coerceIn(0f, 0.08f)
     return if (alpha <= 0.001f) Color.Transparent else Color.Black.copy(alpha = alpha)

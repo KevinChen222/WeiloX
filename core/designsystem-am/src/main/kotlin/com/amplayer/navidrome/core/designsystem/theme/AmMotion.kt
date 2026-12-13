@@ -16,7 +16,45 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
+import kotlin.math.sqrt
 import ui.feice.mochi.anim.mochiReduceMotion
+
+/**
+ * Compose-ready spring parameters converted from Core Animation's mass/stiffness/damping triple.
+ */
+@Immutable
+data class CaSpringParams(
+    val dampingRatio: Float,
+    val stiffness: Float,
+)
+
+/**
+ * Converts Core Animation spring parameters into Compose `spring()` parameters:
+ * `stiffness = k / m` and `dampingRatio = c / (2 * sqrt(k * m))`.
+ *
+ * Non-finite or non-positive masses/stiffnesses are safely replaced, while out-of-range damping
+ * ratios are kept finite and non-negative so callers can pass the result straight to `spring()`.
+ */
+fun convertCaSpring(mass: Float, stiffness: Float, damping: Float): CaSpringParams {
+    val safeMass = mass.takeIf { it.isFinite() && it > 0f } ?: 1f
+    val safeStiffness = stiffness.takeIf { it.isFinite() && it > 0f } ?: safeMass
+    val safeDamping = damping.takeIf { it.isFinite() && it >= 0f } ?: 0f
+    val convertedStiffness = safeStiffness / safeMass
+    val denominator = 2f * sqrt(safeStiffness * safeMass)
+    val convertedDamping = if (denominator.isFinite() && denominator > 0f) {
+        safeDamping / denominator
+    } else {
+        1f
+    }
+    return CaSpringParams(
+        dampingRatio = if (convertedDamping.isFinite()) convertedDamping.coerceAtLeast(0f) else 1f,
+        stiffness = if (convertedStiffness.isFinite() && convertedStiffness > 0f) {
+            convertedStiffness
+        } else {
+            1f
+        },
+    )
+}
 
 /**
  * Centralized iOS 26 / Mochi motion physics tokens for Apple Music surfaces, sheets, navigation
@@ -105,6 +143,41 @@ object AmMotion {
     val FadeOut: FiniteAnimationSpec<Float> = tween(
         durationMillis = FadeOutDurationMs,
         easing = FastOutLinearInEasing,
+    )
+
+    // --- iOS 26 Music.app CA-spring calibrated presets ---
+
+    /** Standard slide damping (`m=2.0, k=300.0, c=30.0` -> `0.6124f / 150f`). */
+    const val AppleStandardSlideDamping: Float = 0.6124f
+    const val AppleStandardSlideStiffness: Float = 150f
+
+    /** Critically damped snap-in (`m=1.0, k=845.74, c=58.1632` -> `1.0f / 845.74f`). */
+    const val AppleSnapInDamping: Float = 1.0f
+    const val AppleSnapInStiffness: Float = 845.74f
+
+    /** Soft breathe (`m=1.4, k=111.0, c=11.0` -> `0.441f / 79.29f`). */
+    const val AppleSoftBreatheDamping: Float = 0.441f
+    const val AppleSoftBreatheStiffness: Float = 79.29f
+
+    /** Music.app standard horizontal slide spring. */
+    val AppleStandardSlideSpring: SpringSpec<Float> = spring(
+        dampingRatio = AppleStandardSlideDamping,
+        stiffness = AppleStandardSlideStiffness,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Music.app crisp play/pause snap-in spring. */
+    val AppleSnapInSpring: SpringSpec<Float> = spring(
+        dampingRatio = AppleSnapInDamping,
+        stiffness = AppleSnapInStiffness,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
+    )
+
+    /** Music.app soft artwork breathe spring. */
+    val AppleSoftBreatheSpring: SpringSpec<Float> = spring(
+        dampingRatio = AppleSoftBreatheDamping,
+        stiffness = AppleSoftBreatheStiffness,
+        visibilityThreshold = DEFAULT_VISIBILITY_THRESHOLD,
     )
 
     // --- Calibrated WeiloX Domain & Control Springs ---
@@ -404,6 +477,26 @@ data class AmMotionConfig(
             )
         }
     }
+
+    /**
+     * Returns the calibrated Music.app snap-in spring (`1.0f / 845.74f`), honoring
+     * [slowMotionFactor] while preserving its critical damping and visibility threshold.
+     */
+    fun appleSnapInSpring(): SpringSpec<Float> = spring(
+        dampingRatio = safeDamping(AmMotion.AppleSnapInDamping),
+        stiffness = effectiveStiffness(AmMotion.AppleSnapInStiffness),
+        visibilityThreshold = AmMotion.AppleSnapInSpring.visibilityThreshold ?: 0.0005f,
+    )
+
+    /**
+     * Returns the calibrated Music.app standard slide spring (`0.6124f / 150f`), honoring
+     * [slowMotionFactor] while preserving its damping and visibility threshold.
+     */
+    fun appleStandardSlideSpring(): SpringSpec<Float> = spring(
+        dampingRatio = safeDamping(AmMotion.AppleStandardSlideDamping),
+        stiffness = effectiveStiffness(AmMotion.AppleStandardSlideStiffness),
+        visibilityThreshold = AmMotion.AppleStandardSlideSpring.visibilityThreshold ?: 0.0005f,
+    )
 
     fun pagePushSpring(): SpringSpec<Float> = spring(
         dampingRatio = safeDamping(pagePushDamping),

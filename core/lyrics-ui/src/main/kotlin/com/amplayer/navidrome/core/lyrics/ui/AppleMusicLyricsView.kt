@@ -129,6 +129,7 @@ fun AppleMusicLyricsView(
     floatingActionBottomPadding: Dp = LyricsFloatingActionMath.FLOATING_DEFAULT_BOTTOM_PADDING_DP.dp,
     floatingActionHorizontalPadding: Dp = LyricsFloatingActionMath.FLOATING_HORIZONTAL_PADDING_DP.dp,
     floatingControlsAlphaProvider: () -> Float = { 1f },
+    emptyPlaceholderBottomPadding: Dp = 0.dp,
 ) {
     val density = LocalDensity.current
     val blurPool = rememberLyricsDepthBlurPool()
@@ -198,7 +199,9 @@ fun AppleMusicLyricsView(
                 subtitle = null,
                 actionLabel = null,
                 onAction = null,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(bottom = emptyPlaceholderBottomPadding),
             )
             return@Column
         }
@@ -209,7 +212,9 @@ fun AppleMusicLyricsView(
                 subtitle = androidx.compose.ui.res.stringResource(R.string.lyrics_empty_subtitle),
                 actionLabel = if (onRetryFetch != null) androidx.compose.ui.res.stringResource(R.string.lyrics_retry_fetch) else null,
                 onAction = onRetryFetch,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(bottom = emptyPlaceholderBottomPadding),
             )
             return@Column
         }

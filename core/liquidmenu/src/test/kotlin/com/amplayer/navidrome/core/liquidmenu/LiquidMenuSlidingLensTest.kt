@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidSlidingLensStyle
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -207,6 +208,10 @@ class LiquidMenuSlidingLensTest {
         // Menu pill uses Dock-style gliding lens WITHOUT Dock resting mask
         assertEquals(false, menuStyle.gateRestingLens)
         assertEquals(false, menuStyle.externalRestingMask)
+        // Dispersion switch lives on LiquidSlidingLensStyle so dock and menu stay decoupled
+        assertFalse("dock lens style keeps RGB dispersion disabled by default", dockStyle.chromaticAberration)
+        assertFalse("menu lens style keeps RGB dispersion disabled", menuStyle.chromaticAberration)
+        assertTrue("style-level chromaticAberration toggle is independent", dockStyle.copy(chromaticAberration = true).chromaticAberration)
     }
 
     @Test

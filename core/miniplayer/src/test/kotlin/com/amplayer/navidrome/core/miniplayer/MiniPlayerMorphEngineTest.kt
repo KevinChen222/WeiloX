@@ -1330,9 +1330,10 @@ class MiniPlayerMorphEngineTest {
             defaultSurfaceTint = AmDarkColors.glassTintBar,
             backdropDarkness = 1f,
         )
-        assertTrue(
-            "Dark MiniPlayer deepens over bright covers (${darkBright.backdropFill.alpha} > ${darkDark.backdropFill.alpha})",
-            darkBright.backdropFill.alpha > darkDark.backdropFill.alpha,
+        assertEquals(
+            "Dark MiniPlayer clamps bright backdrop to dark floor to match dark-clamped glass",
+            darkDark,
+            darkBright,
         )
         assertEquals(
             resolveDockGlassTint(

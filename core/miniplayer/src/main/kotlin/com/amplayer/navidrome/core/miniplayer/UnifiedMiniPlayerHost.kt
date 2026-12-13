@@ -1015,10 +1015,10 @@ fun UnifiedMiniPlayerHost(
                     )
                     val contactAlpha = (contactStroke.alpha * contourWeight).coerceIn(0f, 1f)
                     if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val liveDarkness = currentBackdropDarknessProvider()
-                            ?.takeIf { it.isFinite() }
-                            ?.coerceIn(0f, 1f)
-                            ?: if (colors.isDark) 1f else 0f
+                        val liveDarkness = LiquidGlassFaceRecipe.clampDarkThemeBackdropDarkness(
+                            isDarkTheme = colors.isDark,
+                            backdropDarkness = currentBackdropDarknessProvider(),
+                        ) ?: if (colors.isDark) 1f else 0f
                         val liveLightWeight = (1f - liveDarkness).coerceIn(0f, 1f)
                         drawDualContrastGlassContourInRect(
                             rect = rect,

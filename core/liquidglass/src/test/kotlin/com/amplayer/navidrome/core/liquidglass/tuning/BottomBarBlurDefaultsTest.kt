@@ -1,6 +1,9 @@
 package com.amplayer.navidrome.core.liquidglass.tuning
 
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
 import com.amplayer.navidrome.core.liquidglass.optics.computeSafeLiquidGlassEffects
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -170,5 +173,31 @@ class BottomBarBlurDefaultsTest {
         assertEquals(darkSmall, LiquidGlassFaceRecipe.lerp(light, darkSmall, 1f))
         assertEquals(oledLarge, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, isLarge = true))
         assertEquals(clear, LiquidGlassFaceRecipe.resolve(isDark = true, isClear = true))
+
+        // Dark/OLED themes enforce DARK_THEME_MIN_DARK_FRACTION = 1f even over bright backdrops,
+        // while light theme continues interpolating across the full 0f..1f range.
+        assertEquals(1f, LiquidGlassFaceRecipe.DARK_THEME_MIN_DARK_FRACTION, 1e-5f)
+        assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = false, darkFraction = 0f))
+        assertEquals(oledSmall, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, darkFraction = 0f))
+        assertEquals(
+            LiquidGlassFaceRecipe.lerp(light, darkSmall, 0.5f),
+            LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 0.5f),
+        )
+        assertEquals(light, LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 0f))
+    }
+
+    @Test
+    fun `dark theme clamps outer contact stroke and elevation shadow over bright backdrops`() {
+        assertEquals(
+            Color.Transparent,
+            resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = true, backdropDarkness = 0f),
+        )
+        assertTrue(
+            resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = false, backdropDarkness = 0f).alpha > 0.05f,
+        )
+        assertEquals(
+            resolveLiquidGlassElevationShadow(isDarkSurface = true, backdropDarkness = 1f),
+            resolveLiquidGlassElevationShadow(isDarkSurface = true, backdropDarkness = 0f),
+        )
     }
 }

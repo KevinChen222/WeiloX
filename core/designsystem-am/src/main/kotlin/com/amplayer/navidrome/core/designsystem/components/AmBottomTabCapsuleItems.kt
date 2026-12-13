@@ -57,6 +57,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import ui.feice.mochi.effect.content.mochiBounce
 
@@ -100,7 +101,10 @@ fun resolveDockGlassTint(
     if (backdropDarkness == null || !backdropDarkness.isFinite()) {
         return baseFill
     }
-    val darkness = backdropDarkness.coerceIn(0f, 1f)
+    val darkness = LiquidGlassFaceRecipe.clampDarkThemeDarkFraction(
+        isDarkTheme = isDarkSurface,
+        darkFraction = backdropDarkness,
+    )
     if (palette == null) {
         return if (isDarkSurface) {
             val overBright = Color(0xFF141418).copy(alpha = if (isMiniPlayer) 0.06f else 0.05f)
