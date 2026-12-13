@@ -492,6 +492,16 @@ object AnchorCardTransitionSpec {
             (safeExpandFraction(expandFraction) / SOURCE_TOP_CHROME_FADE_END).coerceIn(0f, 1f),
         )
 
+    fun shouldProxyAnchorTopChrome(
+        anchorTopInRoot: Float,
+        topChromeBottomInRoot: Float,
+    ): Boolean {
+        if (!anchorTopInRoot.isFinite() || !topChromeBottomInRoot.isFinite() || topChromeBottomInRoot <= 0f) {
+            return false
+        }
+        return anchorTopInRoot < topChromeBottomInRoot + 4f
+    }
+
     /**
      * Opacity of the pixel-matched list-row bridge. Opening fades it out over `0.00 -> 0.28`;
      * closing holds it fully visible through `0.04` then fades out by `0.45`, so the collapse

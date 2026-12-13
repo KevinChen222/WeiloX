@@ -1037,4 +1037,215 @@ class AnchorCardTransitionMathTest {
         assertEquals(LibrarySubPage.MUSIC_FOLDERS, libraryCategoryKeyToSubPage(LibraryCategoryKey.MUSIC_FOLDERS))
         assertNull(libraryCategoryKeyToSubPage(LibraryCategoryKey.DOWNLOADS))
     }
+
+    @Test
+    fun albumZoomTopChromeKeyUsesStableIdValueEquality() {
+        val first = AlbumZoomTopChromeKey(stableId = "home_top_chrome")
+        val second = AlbumZoomTopChromeKey(stableId = "home_top_chrome")
+        assertEquals("Matching stable ids must compare equal", first, second)
+        assertEquals("Matching stable ids must hash equally", first.hashCode(), second.hashCode())
+        assertTrue(first != AlbumZoomTopChromeKey(stableId = "library_top_chrome"))
+
+        val identityFirst = AlbumZoomTopChromeKey()
+        val identitySecond = AlbumZoomTopChromeKey()
+        assertTrue("Null stable ids must stay reference-distinct", identityFirst != identitySecond)
+        assertTrue("A key must equal itself", identityFirst == identityFirst)
+        assertTrue(
+            "Null stable ids must hash by reference identity",
+            identityFirst.hashCode() == System.identityHashCode(identityFirst),
+        )
+    }
+
+    @Test
+    fun shouldProxyAnchorTopChromeOnlyWhenOccludedByTheTopBar() {
+        assertTrue(
+            "An anchor overlapping the top bar must be proxied",
+            AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                anchorTopInRoot = 100f,
+                topChromeBottomInRoot = 120f,
+            ),
+        )
+        assertTrue(
+            "An anchor just inside the 4px handoff fuzz must be proxied",
+            AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                anchorTopInRoot = 123f,
+                topChromeBottomInRoot = 120f,
+            ),
+        )
+        assertTrue(
+            "An anchor below the top bar must not be proxied",
+            !AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                anchorTopInRoot = 200f,
+                topChromeBottomInRoot = 120f,
+            ),
+        )
+        assertTrue(
+            "A non-positive top-chrome bottom must never proxy",
+            !AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                anchorTopInRoot = 10f,
+                topChromeBottomInRoot = 0f,
+            ),
+        )
+        assertTrue(
+            "Non-finite inputs must never proxy",
+            !AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                anchorTopInRoot = Float.NaN,
+                topChromeBottomInRoot = 120f,
+            ),
+        )
+        assertTrue(
+            !AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                anchorTopInRoot = 10f,
+                topChromeBottomInRoot = Float.NaN,
+            ),
+        )
+    }
+
+    @Test
+    fun albumZoomUnderlayScalePressesDownOnlyDuringActiveFlights() {
+        assertEquals(0.955f, ALBUM_ZOOM_UNDERLAY_MIN_SCALE, 1e-4f)
+
+        val activePhases = listOf(
+            JellyZoomPhase.OPENING,
+            JellyZoomPhase.DRAGGING,
+            JellyZoomPhase.CANCELING,
+            JellyZoomPhase.CLOSING,
+        )
+        for (phase in activePhases) {
+            assertEquals(
+                "Frame 0 of $phase must stay at 1.0x",
+                1f,
+                computeAlbumZoomUnderlayScale(
+                    isActive = true,
+                    phase = phase,
+                    isHandingOffToNavPush = false,
+                    progress = 0f,
+                    dissolveAlpha = 1f,
+                    reduceMotion = false,
+                ),
+                1e-4f,
+            )
+            assertEquals(
+                "Fully open $phase must press down to 0.955x",
+                ALBUM_ZOOM_UNDERLAY_MIN_SCALE,
+                computeAlbumZoomUnderlayScale(
+                    isActive = true,
+                    phase = phase,
+                    isHandingOffToNavPush = false,
+                    progress = 1f,
+                    dissolveAlpha = 1f,
+                    reduceMotion = false,
+                ),
+                1e-4f,
+            )
+            assertEquals(
+                "Dissolved $phase must return to 1.0x",
+                1f,
+                computeAlbumZoomUnderlayScale(
+                    isActive = true,
+                    phase = phase,
+                    isHandingOffToNavPush = false,
+                    progress = 1f,
+                    dissolveAlpha = 0f,
+                    reduceMotion = false,
+                ),
+                1e-4f,
+            )
+        }
+
+        assertEquals(
+            "Inactive zoom must not press Layer 0 down",
+            1f,
+            computeAlbumZoomUnderlayScale(
+                isActive = false,
+                phase = JellyZoomPhase.OPENING,
+                isHandingOffToNavPush = false,
+                progress = 1f,
+                dissolveAlpha = 1f,
+                reduceMotion = false,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            "SETTLED must rest at 1.0x",
+            1f,
+            computeAlbumZoomUnderlayScale(
+                isActive = true,
+                phase = JellyZoomPhase.SETTLED,
+                isHandingOffToNavPush = false,
+                progress = 1f,
+                dissolveAlpha = 1f,
+                reduceMotion = false,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            "Nav-push handoff must rest at 1.0x",
+            1f,
+            computeAlbumZoomUnderlayScale(
+                isActive = true,
+                phase = JellyZoomPhase.OPENING,
+                isHandingOffToNavPush = true,
+                progress = 1f,
+                dissolveAlpha = 1f,
+                reduceMotion = false,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            "Reduce motion must rest at 1.0x",
+            1f,
+            computeAlbumZoomUnderlayScale(
+                isActive = true,
+                phase = JellyZoomPhase.OPENING,
+                isHandingOffToNavPush = false,
+                progress = 1f,
+                dissolveAlpha = 1f,
+                reduceMotion = true,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            "NaN progress must read as 1.0x",
+            1f,
+            computeAlbumZoomUnderlayScale(
+                isActive = true,
+                phase = JellyZoomPhase.OPENING,
+                isHandingOffToNavPush = false,
+                progress = Float.NaN,
+                dissolveAlpha = 1f,
+                reduceMotion = false,
+            ),
+            1e-4f,
+        )
+    }
+
+    @Test
+    fun unscaleRectAroundPivotRecoversTheRestingRect() {
+        val pivot = Offset(540f, 1180f)
+        val original = Rect(100f, 260f, 460f, 620f)
+        val scale = ALBUM_ZOOM_UNDERLAY_MIN_SCALE
+        val scaled = Rect(
+            left = pivot.x + (original.left - pivot.x) * scale,
+            top = pivot.y + (original.top - pivot.y) * scale,
+            right = pivot.x + (original.right - pivot.x) * scale,
+            bottom = pivot.y + (original.bottom - pivot.y) * scale,
+        )
+        val recovered = unscaleRectAroundPivot(rect = scaled, pivot = pivot, scale = scale)
+        assertEquals(original.left, recovered.left, 1e-3f)
+        assertEquals(original.top, recovered.top, 1e-3f)
+        assertEquals(original.right, recovered.right, 1e-3f)
+        assertEquals(original.bottom, recovered.bottom, 1e-3f)
+
+        assertEquals(
+            "A 1.0x scale must be an exact no-op",
+            original,
+            unscaleRectAroundPivot(rect = original, pivot = pivot, scale = 1f),
+        )
+        assertEquals(
+            "Empty rects must pass through untouched",
+            Rect.Zero,
+            unscaleRectAroundPivot(rect = Rect.Zero, pivot = pivot, scale = scale),
+        )
+    }
 }

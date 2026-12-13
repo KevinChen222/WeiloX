@@ -61,6 +61,7 @@ import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
+import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
@@ -440,10 +441,17 @@ private fun SignedInBrowseHost(
                 .fillMaxSize()
                 .onGloballyPositioned { coords ->
                     if (coords.isAttached) {
-                        browseStageOriginInRoot = coords.positionInRoot()
+                        val pos = coords.positionInRoot()
+                        browseStageOriginInRoot = pos
                         browseStageSizePx = coords.size
+                        albumZoomController.underlayPivotInRoot = Offset(
+                            x = pos.x + coords.size.width * 0.5f,
+                            y = pos.y + coords.size.height * 0.5f,
+                        )
                     }
-                },
+                }
+                // Opaque canvas backing so the depth-scaled Layer 0 never reveals black edges.
+                .background(AmTheme.colors.bgCanvas),
         ) {
             // Layer 0 navigation host:
             // - Normally at zIndex = 0f (above closing AlbumDetail parked at -1f and its -0.5f sibling
@@ -454,6 +462,19 @@ private fun SignedInBrowseHost(
                 modifier = Modifier
                     .fillMaxSize()
                     .zIndex(if (isZoomPushHandoff) 2f else 0f)
+                    .graphicsLayer {
+                        val s = computeAlbumZoomUnderlayScale(
+                            isActive = albumZoomController.isActive,
+                            phase = albumZoomController.phase,
+                            isHandingOffToNavPush = albumZoomController.isHandingOffToNavPush,
+                            progress = albumZoomController.progress,
+                            dissolveAlpha = albumZoomController.dissolveAlpha,
+                            reduceMotion = reduceMotion,
+                        )
+                        albumZoomController.currentUnderlayScale = s
+                        scaleX = s
+                        scaleY = s
+                    }
                     .mochiBlur(continuous = false, overflow = 16.dp) {
                         computeAlbumZoomUnderlayBlurDp(
                             isActive = albumZoomController.isActive,

@@ -118,17 +118,23 @@ private class AlbumZoomSourceArtworkNode(
         val unclipped = coords.unclippedBoundsInRoot()
         val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
         if (!unclipped.isEmpty) {
+            // Layer 0 is depth-scaled during the zoom, so live coordinates arrive scaled around the
+            // stage pivot: undo it exactly before storing/forwarding the resting source geometry.
+            val scale = controller.currentUnderlayScale
+            val pivot = controller.underlayPivotInRoot
+            val restingUnclipped = unscaleRectAroundPivot(unclipped, pivot, scale)
+            val restingRawVisible = rawVisible?.let { unscaleRectAroundPivot(it, pivot, scale) }
             val effectiveVisible = applyTopOcclusionToVisibleRect(
-                unclippedBoundsInRoot = unclipped,
-                visibleBoundsInRoot = rawVisible,
+                unclippedBoundsInRoot = restingUnclipped,
+                visibleBoundsInRoot = restingRawVisible,
                 topOcclusionBottomPx = boundsRef.topOcclusionPxProvider?.invoke() ?: 0f,
             )
-            boundsRef.boundsInRoot = unclipped
-            boundsRef.rawVisibleBoundsInRoot = rawVisible
+            boundsRef.boundsInRoot = restingUnclipped
+            boundsRef.rawVisibleBoundsInRoot = restingRawVisible
             boundsRef.visibleBoundsInRoot = effectiveVisible
             controller.updateLiveSourceBounds(
                 sourceKey = sourceKey,
-                boundsInRoot = unclipped,
+                boundsInRoot = restingUnclipped,
                 visibleBoundsInRoot = effectiveVisible,
             )
         }

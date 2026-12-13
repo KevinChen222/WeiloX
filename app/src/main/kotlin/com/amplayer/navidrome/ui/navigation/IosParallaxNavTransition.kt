@@ -370,6 +370,8 @@ fun <T> IosParallaxNavHost(
     var topChromeSnapshotOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var topChromeSnapshotValid by remember { mutableStateOf(false) }
     var topChromeSnapshotCapturedVersion by remember { mutableIntStateOf(-1) }
+    var topChromePostSettleKey by remember { mutableStateOf<AlbumZoomTopChromeKey?>(null) }
+    var topChromePostSettleVersion by remember { mutableIntStateOf(-1) }
     val elevatedColor = AmTheme.colors.surfaceElevated
     val resolvedKey = contentKey(targetState)
     val currentOnSuppressedTransitionEnded by rememberUpdatedState(onSuppressedTransitionEnded)
@@ -433,6 +435,43 @@ fun <T> IosParallaxNavHost(
                 navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
             flightKey != null
         ) {
+            topChromePostSettleKey = null
+            val candidateKey = navState.activeAnchorRect?.topChromeKey
+            val effectiveTopChromeKey = when {
+                navState.mode == NavTransitionMode.ANCHOR_EXPAND && candidateKey != null -> {
+                    val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
+                    val topChromeBottomInRoot =
+                        if (liveChrome != null &&
+                            liveChrome.hasRecorded &&
+                            liveChrome.recordedSize.height > 0
+                        ) {
+                            liveChrome.originInRoot.y + liveChrome.recordedSize.height
+                        } else {
+                            0f
+                        }
+                    val anchorTopInRoot =
+                        hostOriginInRoot.y +
+                            (navState.activeAnchorRect?.top ?: Float.POSITIVE_INFINITY)
+                    if (
+                        AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                            anchorTopInRoot = anchorTopInRoot,
+                            topChromeBottomInRoot = topChromeBottomInRoot,
+                        )
+                    ) {
+                        candidateKey
+                    } else {
+                        null
+                    }
+                }
+                navState.mode == NavTransitionMode.ANCHOR_COLLAPSE && candidateKey != null -> {
+                    if (topChromeSnapshotValid && topChromeSnapshotKey == candidateKey) {
+                        candidateKey
+                    } else {
+                        null
+                    }
+                }
+                else -> null
+            }
             val hasBridge = anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null ||
                 anchorRegistry?.resolvePainter(flightKey) != null ||
                 anchorRegistry?.resolveListRowBridge(flightKey) != null
@@ -441,7 +480,7 @@ fun <T> IosParallaxNavHost(
                 hasSourceBridge = hasBridge,
                 isClosing = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE,
                 readExpandFraction = readExpandFraction,
-                topChromeKey = navState.activeAnchorRect?.topChromeKey,
+                topChromeKey = effectiveTopChromeKey,
             )
         } else {
             anchorRegistry?.clearFlight()
@@ -513,9 +552,24 @@ fun <T> IosParallaxNavHost(
             }
             progress.animateTo(targetValue = 1f, animationSpec = spec)
         }
+        val finishedTopChromeKey = anchorRegistry?.activeTopChromeKey
+        val wasAnchorCollapse = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE
         navState.onTransitionFinished(currentVersion)
         if (!navState.isTransitioning) {
             anchorRegistry?.clearFlight()
+            if (wasAnchorCollapse &&
+                finishedTopChromeKey != null &&
+                topChromeSnapshotValid &&
+                topChromeSnapshotKey == finishedTopChromeKey
+            ) {
+                topChromePostSettleKey = finishedTopChromeKey
+                topChromePostSettleVersion = currentVersion
+                withFrameNanos { }
+                withFrameNanos { }
+                if (topChromePostSettleVersion == currentVersion) {
+                    topChromePostSettleKey = null
+                }
+            }
         }
         if (wasSuppressingThisVersion) {
             currentOnSuppressedTransitionEnded?.invoke()
@@ -1132,28 +1186,39 @@ fun <T> IosParallaxNavHost(
             // Layer D: replay the frozen source top chrome above the flying card (zIndex = 2f,
             // zero pointerInput) while an anchor flight is in progress so the chrome fades in
             // lock-step with the source card instead of popping at the landing frame.
-            val topChromeKey = activeAnchor?.topChromeKey
-            if (isAnchorMode &&
+            val activeFlightChromeKey =
+                if (isAnchorMode && isTransitioning) anchorRegistry?.activeTopChromeKey else null
+            val effectiveLayerDKey = activeFlightChromeKey ?: topChromePostSettleKey
+            val showActiveFlightChrome = isAnchorMode &&
                 isTransitioning &&
                 !reduceMotion &&
-                topChromeKey != null &&
+                anchorRegistry?.activeTopChromeKey != null &&
                 albumZoomController != null
-            ) {
+            val showPostSettleChrome = !reduceMotion &&
+                topChromePostSettleKey != null &&
+                topChromeSnapshotValid &&
+                topChromeSnapshotKey == topChromePostSettleKey
+            if ((showActiveFlightChrome || showPostSettleChrome) && effectiveLayerDKey != null) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(2f)
                         .graphicsLayer {
-                            alpha = AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
-                                readExpandFraction(),
-                            )
-                        }
-                        .drawBehind {
-                            val topChromeAlpha =
+                            alpha = if (activeFlightChromeKey != null) {
                                 AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
                                     readExpandFraction(),
                                 )
-                            if (topChromeAlpha <= 0.001f) {
+                            } else {
+                                1f
+                            }
+                        }
+                        .drawBehind {
+                            val layerDKey = effectiveLayerDKey ?: return@drawBehind
+                            if (activeFlightChromeKey != null &&
+                                AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
+                                    readExpandFraction(),
+                                ) <= 0.001f
+                            ) {
                                 return@drawBehind
                             }
                             if (
@@ -1161,7 +1226,7 @@ fun <T> IosParallaxNavHost(
                                 topChromeSnapshotCapturedVersion != navState.transitionVersion
                             ) {
                                 val liveChrome =
-                                    albumZoomController.resolveSourceTopChrome(topChromeKey)
+                                    albumZoomController?.resolveSourceTopChrome(layerDKey)
                                 if (liveChrome != null &&
                                     liveChrome.hasRecorded &&
                                     liveChrome.recordedSize.width > 0 &&
@@ -1172,14 +1237,14 @@ fun <T> IosParallaxNavHost(
                                     ) {
                                         drawLayer(liveChrome.layer)
                                     }
-                                    topChromeSnapshotKey = topChromeKey
+                                    topChromeSnapshotKey = layerDKey
                                     topChromeSnapshotOriginInRoot = liveChrome.originInRoot
                                     topChromeSnapshotValid = true
                                     topChromeSnapshotCapturedVersion =
                                         navState.transitionVersion
                                 }
                             }
-                            if (topChromeSnapshotValid && topChromeSnapshotKey == topChromeKey) {
+                            if (topChromeSnapshotValid && topChromeSnapshotKey == layerDKey) {
                                 translate(
                                     left = topChromeSnapshotOriginInRoot.x - hostOriginInRoot.x,
                                     top = topChromeSnapshotOriginInRoot.y - hostOriginInRoot.y,
@@ -1188,7 +1253,7 @@ fun <T> IosParallaxNavHost(
                                 }
                             } else {
                                 val chromeState =
-                                    albumZoomController.resolveSourceTopChrome(topChromeKey)
+                                    albumZoomController?.resolveSourceTopChrome(layerDKey)
                                         ?: return@drawBehind
                                 if (!chromeState.hasRecorded) return@drawBehind
                                 translate(

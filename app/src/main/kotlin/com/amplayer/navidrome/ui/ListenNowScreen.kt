@@ -638,7 +638,7 @@ fun ListenNowScreen(
     val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
-    val homeTopChromeKey = remember { AlbumZoomTopChromeKey() }
+    val homeTopChromeKey = remember { AlbumZoomTopChromeKey(stableId = "listen_now_root") }
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()
     val hoistedMusicalNotes = WeiloMochiIcons.musicalNotes(selected = false)
 

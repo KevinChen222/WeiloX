@@ -163,6 +163,13 @@ class AlbumZoomController(
     internal var heroVisibleTopBoundaryPx: Float = 0f
     internal var densityPxPerDp: Float = 1f
     internal var defaultHeroBoundsInHost: Rect = Rect.Zero
+
+    /**
+     * Latest non-snapshot (0-recomposition) depth scale applied to the Layer-0 browse stage and the
+     * root-space pivot it scales around, so live source bounds can be un-scaled back to rest.
+     */
+    internal var currentUnderlayScale: Float = 1f
+    internal var underlayPivotInRoot: Offset = Offset.Zero
     private val frameMemo = AlbumZoomFrameMemo()
 
     /** True while [AlbumZoomTransitionHost] is mounted in the tree and able to replay Layer D. */
@@ -235,12 +242,27 @@ class AlbumZoomController(
      * suppressed on Layer 0 and proxied into [AlbumZoomTransitionHost] Layer D (`zIndex = 1.8f`).
      * Short-circuits on [isActive] while idle so resting/scrolling Layer 0 never observes [progress].
      */
-    internal fun shouldProxySourceTopChrome(key: AlbumZoomTopChromeKey): Boolean =
-        isHostComposed &&
-            isActive &&
-            !isHandingOffToNavPush &&
-            !isOpeningFromFloatingPreview &&
-            activeAnchor?.topChromeKey === key
+    internal fun shouldProxySourceTopChrome(key: AlbumZoomTopChromeKey): Boolean {
+        if (
+            !isHostComposed ||
+            !isActive ||
+            isHandingOffToNavPush ||
+            isOpeningFromFloatingPreview ||
+            activeAnchor?.topChromeKey != key
+        ) {
+            return false
+        }
+        val chromeState = sourceTopChromes[key]
+        if (chromeState != null && chromeState.hasRecorded && chromeState.recordedSize.height > 0) {
+            val anchor = activeAnchor ?: return false
+            val topChromeBottomInRoot = chromeState.originInRoot.y + chromeState.recordedSize.height
+            val liveBounds = resolvedAnchorBoundsInRoot(anchor)
+            if (liveBounds.top >= topChromeBottomInRoot + 4f) {
+                return false
+            }
+        }
+        return true
+    }
 
     /** Draw-phase Snapshot-backed opacity for the proxied source top chrome in Layer D. */
     internal fun currentSourceTopChromeAlpha(): Float =
