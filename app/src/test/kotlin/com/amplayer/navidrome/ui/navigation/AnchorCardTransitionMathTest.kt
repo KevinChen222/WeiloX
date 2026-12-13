@@ -122,10 +122,25 @@ class AnchorCardTransitionMathTest {
     @Test
     fun anchorCardShellAlphaAndSourceBridgeFadeCleanly() {
         assertEquals(0f, AnchorCardTransitionSpec.anchorCardShellAlpha(0f), 1e-4f)
-        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardShellAlpha(0.03f), 1e-4f)
+        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardShellAlpha(0.07f), 1e-4f)
         assertEquals(
             1f,
-            AnchorCardTransitionSpec.anchorCardShellAlpha(0.06f),
+            AnchorCardTransitionSpec.anchorCardShellAlpha(
+                AnchorCardTransitionSpec.LIST_ROW_HANDOFF_OPEN_END,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0.5f,
+            AnchorCardTransitionSpec.anchorCardShellAlpha(0.11f, isClosing = true),
+            1e-4f,
+        )
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorCardShellAlpha(
+                AnchorCardTransitionSpec.LIST_ROW_HANDOFF_CLOSE_END,
+                isClosing = true,
+            ),
             1e-4f,
         )
         assertEquals(1f, AnchorCardTransitionSpec.anchorCardShellAlpha(1f), 1e-4f)
@@ -165,6 +180,119 @@ class AnchorCardTransitionMathTest {
             AnchorCardTransitionSpec.anchorSourceBridgeAlpha(Float.NaN, isClosing = true),
             1e-4f,
         )
+    }
+
+    @Test
+    fun listRowShellAndSourceCardAlphaHandoffIsContinuousAndComplementary() {
+        // Opening: the shell grows exactly as fast as the hidden source card fades out.
+        for (i in 0..28) {
+            val fraction = i / 200f // 0f -> 0.14f in 0.005 steps
+            val shell = AnchorCardTransitionSpec.anchorCardShellAlpha(
+                expandFraction = fraction,
+                hasSourceBridge = false,
+                isClosing = false,
+            )
+            val sourceAlpha = AnchorCardTransitionSpec.anchorSourceCardAlpha(
+                expandFraction = fraction,
+                hasSourceBridge = false,
+                isClosing = false,
+            )
+            assertEquals(
+                "Opening handoff must stay complementary at $fraction",
+                1f,
+                shell + sourceAlpha,
+                1e-4f,
+            )
+        }
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorSourceCardAlpha(0f, false, false),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorSourceCardAlpha(
+                AnchorCardTransitionSpec.LIST_ROW_HANDOFF_OPEN_END,
+                false,
+                false,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorSourceCardAlpha(1f, false, false),
+            1e-4f,
+        )
+        assertEquals(
+            "NaN must read as a fully collapsed (visible source) card",
+            1f,
+            AnchorCardTransitionSpec.anchorSourceCardAlpha(Float.NaN, false, false),
+            1e-4f,
+        )
+
+        // Closing: complementary over the wider 0.22f collapse handoff window.
+        for (i in 0..44) {
+            val fraction = i / 200f // 0f -> 0.22f in 0.005 steps
+            val shell = AnchorCardTransitionSpec.anchorCardShellAlpha(
+                expandFraction = fraction,
+                hasSourceBridge = false,
+                isClosing = true,
+            )
+            val sourceAlpha = AnchorCardTransitionSpec.anchorSourceCardAlpha(
+                expandFraction = fraction,
+                hasSourceBridge = false,
+                isClosing = true,
+            )
+            assertEquals(
+                "Closing handoff must stay complementary at $fraction",
+                1f,
+                shell + sourceAlpha,
+                1e-4f,
+            )
+        }
+        assertEquals(
+            1f,
+            AnchorCardTransitionSpec.anchorSourceCardAlpha(0f, false, true),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorSourceCardAlpha(
+                AnchorCardTransitionSpec.LIST_ROW_HANDOFF_CLOSE_END,
+                false,
+                true,
+            ),
+            1e-4f,
+        )
+        assertEquals(
+            0f,
+            AnchorCardTransitionSpec.anchorSourceCardAlpha(1f, false, true),
+            1e-4f,
+        )
+    }
+
+    @Test
+    fun heroCardWithSourceBridgeKeepsShellOpaqueAndHidesSourceCard() {
+        for (i in 0..100) {
+            val fraction = i / 100f
+            assertEquals(
+                "Bridged hero source card must stay hidden at $fraction",
+                0f,
+                AnchorCardTransitionSpec.anchorSourceCardAlpha(fraction, true, false),
+                1e-4f,
+            )
+            assertEquals(
+                0f,
+                AnchorCardTransitionSpec.anchorSourceCardAlpha(fraction, true, true),
+                1e-4f,
+            )
+            assertEquals(
+                "Bridged hero shell must stay opaque at $fraction",
+                1f,
+                AnchorCardTransitionSpec.anchorCardShellAlpha(fraction, true),
+                1e-4f,
+            )
+        }
     }
 
     @Test
@@ -416,9 +544,11 @@ class AnchorCardTransitionMathTest {
     fun anchorSpringSpecsUsePolishedDampingAndVisibilityThresholds() {
         assertEquals(0.88f, AnchorCardTransitionSpec.OPEN_DAMPING_RATIO, 1e-4f)
         assertEquals(215f, AnchorCardTransitionSpec.OPEN_STIFFNESS, 1e-4f)
-        assertEquals(0.92f, AnchorCardTransitionSpec.EXIT_DAMPING_RATIO, 1e-4f)
+        assertEquals(1.0f, AnchorCardTransitionSpec.EXIT_DAMPING_RATIO, 1e-4f)
         assertEquals(235f, AnchorCardTransitionSpec.EXIT_STIFFNESS, 1e-4f)
-        assertEquals(0.0005f, AnchorCardTransitionSpec.VISIBILITY_THRESHOLD, 1e-6f)
+        assertEquals(0.004f, AnchorCardTransitionSpec.VISIBILITY_THRESHOLD, 1e-6f)
+        assertEquals(0.14f, AnchorCardTransitionSpec.LIST_ROW_HANDOFF_OPEN_END, 1e-6f)
+        assertEquals(0.22f, AnchorCardTransitionSpec.LIST_ROW_HANDOFF_CLOSE_END, 1e-6f)
     }
 
     @Test
@@ -511,6 +641,60 @@ class AnchorCardTransitionMathTest {
             registry.resolveHeroBridge(AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)),
         )
         assertNull(registry.resolvePainter(key))
+    }
+
+    @Test
+    fun anchorRegistryFlightLifecycleDrivesSourceAlpha() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
+        val otherKey = AnchorCardKey.DailyRecommendations
+        var expandFraction = 0f
+
+        // No flight latched: every card is fully visible.
+        assertNull(registry.activeHiddenKey)
+        assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
+
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = false,
+            isClosing = false,
+            readExpandFraction = { expandFraction },
+        )
+        assertEquals(key, registry.activeHiddenKey)
+        assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
+
+        expandFraction = 0.07f
+        assertEquals(0.5f, registry.readSourceAlpha(key), 1e-4f)
+        expandFraction = 0.14f
+        assertEquals(0f, registry.readSourceAlpha(key), 1e-4f)
+        assertEquals(
+            "A card that is not the latched flight must stay visible",
+            1f,
+            registry.readSourceAlpha(otherKey),
+            1e-4f,
+        )
+
+        // Bridged hero flights hide the source card for the whole flight.
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = true,
+            isClosing = false,
+            readExpandFraction = { 0.5f },
+        )
+        assertEquals(0f, registry.readSourceAlpha(key), 1e-4f)
+
+        // A missing expand provider keeps the source hidden rather than flashing it back in.
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = false,
+            isClosing = false,
+            readExpandFraction = null,
+        )
+        assertEquals(0f, registry.readSourceAlpha(key), 1e-4f)
+
+        registry.clearFlight()
+        assertNull(registry.activeHiddenKey)
+        assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
     }
 
     @Test

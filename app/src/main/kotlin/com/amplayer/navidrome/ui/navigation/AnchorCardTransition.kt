@@ -3,6 +3,7 @@ package com.amplayer.navidrome.ui.navigation
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
@@ -123,6 +124,39 @@ class AnchorCardRegistry {
     private val heroBridgeMap = HashMap<AnchorCardKey, AnchorHeroBridgeVisual>()
 
     var activeHiddenKey by mutableStateOf<AnchorCardKey?>(null)
+
+    private var activeHasSourceBridge by mutableStateOf(false)
+    private var activeIsClosing by mutableStateOf(false)
+    private var activeExpandFractionProvider by mutableStateOf<(() -> Float)?>(null)
+
+    fun beginFlight(
+        key: AnchorCardKey?,
+        hasSourceBridge: Boolean,
+        isClosing: Boolean,
+        readExpandFraction: (() -> Float)?,
+    ) {
+        activeHiddenKey = key
+        activeHasSourceBridge = hasSourceBridge
+        activeIsClosing = isClosing
+        activeExpandFractionProvider = readExpandFraction
+    }
+
+    fun clearFlight() {
+        activeHiddenKey = null
+        activeHasSourceBridge = false
+        activeIsClosing = false
+        activeExpandFractionProvider = null
+    }
+
+    fun readSourceAlpha(key: AnchorCardKey): Float {
+        if (activeHiddenKey != key) return 1f
+        val readExpand = activeExpandFractionProvider ?: return 0f
+        return AnchorCardTransitionSpec.anchorSourceCardAlpha(
+            expandFraction = readExpand(),
+            hasSourceBridge = activeHasSourceBridge,
+            isClosing = activeIsClosing,
+        )
+    }
 
     fun update(
         key: AnchorCardKey,
@@ -246,8 +280,14 @@ fun Modifier.anchorCardSource(
         if (registry == null) {
             this
         } else {
+            val isNavTransitioning by rememberUpdatedState(LocalIsNavTransitioning.current)
             this.onGloballyPositioned { coordinates ->
-                if (coordinates.isAttached) {
+                // A mid-flight press-scale / underlay scale must never pollute the latched
+                // source rect (re-measuring the scaled card would shrink the next flight).
+                if (coordinates.isAttached &&
+                    !isNavTransitioning &&
+                    registry.activeHiddenKey == null
+                ) {
                     registry.update(
                         key = resolvedKey,
                         rectInRoot = coordinates.boundsInRoot(),
@@ -257,7 +297,7 @@ fun Modifier.anchorCardSource(
                 }
             }
                 .graphicsLayer {
-                    alpha = if (registry.activeHiddenKey == resolvedKey) 0f else 1f
+                    alpha = registry.readSourceAlpha(resolvedKey)
                 }
         }
     }
@@ -270,9 +310,9 @@ fun Modifier.anchorCardSource(
 object AnchorCardTransitionSpec {
     const val OPEN_DAMPING_RATIO: Float = 0.88f
     const val OPEN_STIFFNESS: Float = 215f
-    const val VISIBILITY_THRESHOLD: Float = 0.0005f
+    const val VISIBILITY_THRESHOLD: Float = 0.004f
 
-    const val EXIT_DAMPING_RATIO: Float = 0.92f
+    const val EXIT_DAMPING_RATIO: Float = 1.0f
     const val EXIT_STIFFNESS: Float = 235f
 
     const val UNDERLAY_MAX_BLUR_DP: Float = 7f
@@ -290,6 +330,8 @@ object AnchorCardTransitionSpec {
     const val SURFACE_BLEND_END: Float = 0.55f
 
     const val LIST_ROW_MIN_CONTENT_SCALE: Float = 0.90f
+    const val LIST_ROW_HANDOFF_OPEN_END: Float = 0.14f
+    const val LIST_ROW_HANDOFF_CLOSE_END: Float = 0.22f
     const val HERO_CARD_MIN_CONTENT_SCALE: Float = 0.68f
     const val HERO_CARD_MAX_START_SCALE: Float = 0.92f
 
@@ -429,11 +471,29 @@ object AnchorCardTransitionSpec {
         return (safeTop - safeInset * (1f - f)).coerceAtLeast(-safeInset)
     }
 
-    /** The clipped shell fades in almost instantly unless a source bridge already covers it. */
-    fun anchorCardShellAlpha(expandFraction: Float, hasSourceBridge: Boolean = false): Float {
+    /**
+     * The clipped shell fades in over the same short handoff window as the source card fades out,
+     * so the two layers always sum to `1f` and no half-transparent frame can pop the row content.
+     */
+    fun anchorCardShellAlpha(
+        expandFraction: Float,
+        hasSourceBridge: Boolean = false,
+        isClosing: Boolean = false,
+    ): Float {
         if (hasSourceBridge) return 1f
-        val fraction = safeExpandFraction(expandFraction)
-        return smoothStep((fraction / 0.06f).coerceIn(0f, 1f))
+        val span = if (isClosing) LIST_ROW_HANDOFF_CLOSE_END else LIST_ROW_HANDOFF_OPEN_END
+        return smoothStep((safeExpandFraction(expandFraction) / span).coerceIn(0f, 1f))
+    }
+
+    /** Continuous complementary partner of [anchorCardShellAlpha] for the hidden source card. */
+    fun anchorSourceCardAlpha(
+        expandFraction: Float,
+        hasSourceBridge: Boolean,
+        isClosing: Boolean,
+    ): Float {
+        if (hasSourceBridge) return 0f
+        val span = if (isClosing) LIST_ROW_HANDOFF_CLOSE_END else LIST_ROW_HANDOFF_OPEN_END
+        return 1f - smoothStep((safeExpandFraction(expandFraction) / span).coerceIn(0f, 1f))
     }
 
     /** Elevation peaks mid-flight and settles back to the flat detail surface on landing. */

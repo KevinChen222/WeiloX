@@ -360,6 +360,23 @@ fun <T> IosParallaxNavHost(
     val progress = remember { Animatable(1f) }
     var animatedVersion by remember { mutableIntStateOf(0) }
 
+    val readProgress: () -> Float = remember(navState, progress) {
+        {
+            if (animatedVersion == navState.transitionVersion) {
+                progress.value.coerceIn(0f, 1f)
+            } else {
+                navState.pendingStartProgress.coerceIn(0f, 1f)
+            }
+        }
+    }
+    // 0f = source card, 1f = fully expanded page (collapsed page during ANCHOR_COLLAPSE).
+    val readExpandFraction: () -> Float = remember(navState, readProgress) {
+        {
+            val p = readProgress().coerceIn(0f, 1f)
+            if (navState.mode == NavTransitionMode.ANCHOR_EXPAND) p else (1f - p)
+        }
+    }
+
     // Read progress.value ONLY when target route changes and outside Snapshot observation so the
     // 120Hz spring animation NEVER triggers per-frame recomposition of IosParallaxNavHost.
     if (resolvedKey != navState.activeKey || navState.activeState != targetState) {
@@ -387,6 +404,23 @@ fun <T> IosParallaxNavHost(
             suppressOutgoing = suppressOutgoingForOverride,
             anchorRect = anchorRect,
         )
+        val flightKey = navState.activeAnchorRect?.anchorKey
+        if (!reduceMotion &&
+            (navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
+                navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
+            flightKey != null
+        ) {
+            val hasBridge = anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null ||
+                anchorRegistry?.resolvePainter(flightKey) != null
+            anchorRegistry?.beginFlight(
+                key = flightKey,
+                hasSourceBridge = hasBridge,
+                isClosing = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE,
+                readExpandFraction = readExpandFraction,
+            )
+        } else {
+            anchorRegistry?.clearFlight()
+        }
     }
 
     val currentVersion = navState.transitionVersion
@@ -455,18 +489,11 @@ fun <T> IosParallaxNavHost(
             progress.animateTo(targetValue = 1f, animationSpec = spec)
         }
         navState.onTransitionFinished(currentVersion)
+        if (!navState.isTransitioning) {
+            anchorRegistry?.clearFlight()
+        }
         if (wasSuppressingThisVersion) {
             currentOnSuppressedTransitionEnded?.invoke()
-        }
-    }
-
-    val readProgress: () -> Float = remember(navState, progress) {
-        {
-            if (animatedVersion == navState.transitionVersion) {
-                progress.value.coerceIn(0f, 1f)
-            } else {
-                navState.pendingStartProgress.coerceIn(0f, 1f)
-            }
         }
     }
 
@@ -511,30 +538,13 @@ fun <T> IosParallaxNavHost(
     val bridgePainter = heroBridge?.painter ?: remember(anchorRegistry, activeAnchor?.anchorKey) {
         activeAnchor?.anchorKey?.let { anchorRegistry?.resolvePainter(it) }
     }
-    val hiddenAnchorKey = if (isAnchorMode && isTransitioning && !reduceMotion) {
-        activeAnchor?.anchorKey
-    } else {
-        null
-    }
-    DisposableEffect(anchorRegistry, hiddenAnchorKey) {
-        anchorRegistry?.activeHiddenKey = hiddenAnchorKey
-        onDispose {
-            if (anchorRegistry?.activeHiddenKey == hiddenAnchorKey) {
-                anchorRegistry?.activeHiddenKey = null
-            }
-        }
+    DisposableEffect(anchorRegistry) {
+        onDispose { anchorRegistry?.clearFlight() }
     }
     val anchorFallbackMode = when (mode) {
         NavTransitionMode.ANCHOR_COLLAPSE -> NavTransitionMode.POP
         NavTransitionMode.ANCHOR_EXPAND -> NavTransitionMode.PUSH
         else -> mode
-    }
-    // 0f = source card, 1f = fully expanded page (collapsed page during ANCHOR_COLLAPSE).
-    val readExpandFraction: () -> Float = remember(navState, readProgress) {
-        {
-            val p = readProgress().coerceIn(0f, 1f)
-            if (navState.mode == NavTransitionMode.ANCHOR_EXPAND) p else (1f - p)
-        }
     }
 
     val layers = if (outgoing != null && outgoingKey != null && !isSuppressingOutgoing) {
@@ -650,6 +660,8 @@ fun <T> IosParallaxNavHost(
                                     alpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
                                         expandFraction = expand,
                                         hasSourceBridge = bridgePainter != null,
+                                        isClosing =
+                                            mode == NavTransitionMode.ANCHOR_COLLAPSE,
                                     )
                                 }
                                 .drawWithContent {

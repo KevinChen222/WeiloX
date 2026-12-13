@@ -698,12 +698,12 @@ internal fun HomeDailyRecommendationsHeroCard(
             .width(272.dp)
             .height(320.dp)
             .testTag("daily_recommendations_home_card")
-            .weiloCardPressFeedback(shape = HomeHeroCardShape, enabled = enabled)
             .anchorCardSource(
                 key = AnchorCardKey.DailyRecommendations,
                 cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,
                 isHeroCard = true,
             )
+            .weiloCardPressFeedback(shape = HomeHeroCardShape, enabled = enabled)
             .clip(HomeHeroCardShape)
             .background(editorialPlaceholderBrush, HomeHeroCardShape)
             .clickable(
