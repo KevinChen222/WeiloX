@@ -1,6 +1,9 @@
 package com.amplayer.navidrome.ui.navigation
 
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
@@ -10,7 +13,9 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.unit.Density
@@ -54,7 +59,6 @@ fun anchorCardKeyForBrowseRoute(route: BrowseRoute): AnchorCardKey? = when (rout
         is LibrarySubPage.CUSTOM_SECTION -> AnchorCardKey.LibraryCategory(page)
         // Genre drill-down is opened from a genre row, not from a fixed library category card.
         LibrarySubPage.GENRE_ALBUMS -> null
-        else -> null
     }
     else -> null
 }
@@ -76,6 +80,7 @@ fun libraryCategoryKeyToSubPage(key: LibraryCategoryKey): LibrarySubPage? = when
 data class AnchorCardBounds(
     val rectInRoot: Rect,
     val cornerRadiusDp: Float,
+    val isHeroCard: Boolean = false,
 )
 
 /** Source-card geometry translated into the transition host's local coordinate space. */
@@ -85,7 +90,12 @@ data class AnchorCardHostRect(
     val right: Float,
     val bottom: Float,
     val cornerRadiusDp: Float,
-)
+    val anchorKey: AnchorCardKey? = null,
+    val isHeroCard: Boolean = false,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+}
 
 /**
  * Shared registry of anchor card bounds.
@@ -97,8 +107,16 @@ data class AnchorCardHostRect(
 @Stable
 class AnchorCardRegistry {
     private val bounds = HashMap<AnchorCardKey, AnchorCardBounds>()
+    private val painterMap = HashMap<AnchorCardKey, Painter>()
 
-    fun update(key: AnchorCardKey, rectInRoot: Rect, cornerRadiusDp: Float) {
+    var activeHiddenKey by mutableStateOf<AnchorCardKey?>(null)
+
+    fun update(
+        key: AnchorCardKey,
+        rectInRoot: Rect,
+        cornerRadiusDp: Float,
+        isHeroCard: Boolean = false,
+    ) {
         if (!rectInRoot.left.isFinite() ||
             !rectInRoot.top.isFinite() ||
             !rectInRoot.right.isFinite() ||
@@ -116,12 +134,27 @@ class AnchorCardRegistry {
             abs(previous.rectInRoot.top - rectInRoot.top) <= BOUNDS_EPSILON_PX &&
             abs(previous.rectInRoot.right - rectInRoot.right) <= BOUNDS_EPSILON_PX &&
             abs(previous.rectInRoot.bottom - rectInRoot.bottom) <= BOUNDS_EPSILON_PX &&
-            abs(previous.cornerRadiusDp - safeCorner) <= CORNER_EPSILON_DP
+            abs(previous.cornerRadiusDp - safeCorner) <= CORNER_EPSILON_DP &&
+            previous.isHeroCard == isHeroCard
         ) {
             return
         }
-        bounds[key] = AnchorCardBounds(rectInRoot = rectInRoot, cornerRadiusDp = safeCorner)
+        bounds[key] = AnchorCardBounds(
+            rectInRoot = rectInRoot,
+            cornerRadiusDp = safeCorner,
+            isHeroCard = isHeroCard,
+        )
     }
+
+    fun updatePainter(key: AnchorCardKey, painter: Painter?) {
+        if (painter != null) {
+            painterMap[key] = painter
+        } else {
+            painterMap.remove(key)
+        }
+    }
+
+    fun resolvePainter(key: AnchorCardKey): Painter? = painterMap[key]
 
     fun resolveInHost(
         key: AnchorCardKey,
@@ -164,6 +197,8 @@ class AnchorCardRegistry {
             right = right,
             bottom = bottom,
             cornerRadiusDp = stored.cornerRadiusDp,
+            anchorKey = key,
+            isHeroCard = stored.isHeroCard,
         )
     }
 
@@ -181,7 +216,11 @@ val LocalAnchorCardRegistry = staticCompositionLocalOf<AnchorCardRegistry?> { nu
  * Registers this composable's latest root bounds for [key] on every layout pass.
  * Writes go straight into [AnchorCardRegistry] and therefore never trigger recomposition.
  */
-fun Modifier.anchorCardSource(key: AnchorCardKey?, cornerRadiusDp: Dp): Modifier {
+fun Modifier.anchorCardSource(
+    key: AnchorCardKey?,
+    cornerRadiusDp: Dp,
+    isHeroCard: Boolean = false,
+): Modifier {
     val resolvedKey = key ?: return this
     return composed {
         val registry = LocalAnchorCardRegistry.current
@@ -194,9 +233,13 @@ fun Modifier.anchorCardSource(key: AnchorCardKey?, cornerRadiusDp: Dp): Modifier
                         key = resolvedKey,
                         rectInRoot = coordinates.boundsInRoot(),
                         cornerRadiusDp = cornerRadiusDp.value,
+                        isHeroCard = isHeroCard,
                     )
                 }
             }
+                .graphicsLayer {
+                    alpha = if (registry.activeHiddenKey == resolvedKey) 0f else 1f
+                }
         }
     }
 }
@@ -206,26 +249,35 @@ fun Modifier.anchorCardSource(key: AnchorCardKey?, cornerRadiusDp: Dp): Modifier
  * Kept stateless and allocation-free so 120Hz transitions never allocate `Path` objects.
  */
 object AnchorCardTransitionSpec {
-    const val OPEN_DAMPING_RATIO: Float = 0.92f
-    const val OPEN_STIFFNESS: Float = 420f
-    const val EXIT_DAMPING_RATIO: Float = 0.94f
-    const val EXIT_STIFFNESS: Float = 400f
+    const val OPEN_DAMPING_RATIO: Float = 0.86f
+    const val OPEN_STIFFNESS: Float = 310f
+    const val VISIBILITY_THRESHOLD: Float = 0.0005f
 
-    const val UNDERLAY_MAX_BLUR_DP: Float = 14f
-    const val UNDERLAY_MIN_SCALE: Float = 0.97f
-    const val UNDERLAY_MAX_SCRIM_ALPHA: Float = 0.10f
+    const val EXIT_DAMPING_RATIO: Float = 0.90f
+    const val EXIT_STIFFNESS: Float = 340f
+
+    const val UNDERLAY_MAX_BLUR_DP: Float = 7f
+    const val UNDERLAY_MIN_SCALE: Float = 0.955f
+    const val UNDERLAY_MAX_SCRIM_ALPHA: Float = 0.18f
 
     const val PEAK_CORNER_DP: Float = 28f
     const val CORNER_RELAX_START: Float = 0.78f
     private const val CORNER_RISE_END: Float = 0.35f
-    private const val BORDER_PEAK_ALPHA: Float = 0.14f
 
-    const val CONTENT_FADE_END: Float = 0.35f
-    const val SHELL_FADE_END: Float = 0.08f
     const val CONTENT_FOLLOW_MAX_PX: Float = 36f
 
+    const val CARD_MAX_ELEVATION_DP: Float = 18f
+    const val SOURCE_BRIDGE_FADE_END: Float = 0.44f
+    const val SURFACE_BLEND_END: Float = 0.55f
+
+    const val LIST_ROW_MIN_CONTENT_SCALE: Float = 0.90f
+    const val HERO_CARD_MIN_CONTENT_SCALE: Float = 0.68f
+    const val HERO_CARD_MAX_START_SCALE: Float = 0.92f
+
     /**
-     * Interpolates the reveal window from the source card rect to the full host viewport.
+     * Interpolates the reveal window from the source card rect to the full host viewport
+     * asymmetrically: the horizontal window opens through a fast custom cubic while the vertical
+     * window follows a smootherstep, avoiding the static keyhole look of uniform interpolation.
      * `NaN` is treated as `0f` (fully collapsed) so a bad read can never produce an invisible
      * zero-size clip that flashes the screen.
      */
@@ -238,12 +290,50 @@ object AnchorCardTransitionSpec {
         val fraction = safeExpandFraction(expandFraction)
         val targetWidth = if (fullWidth.isFinite()) fullWidth.coerceAtLeast(0f) else 0f
         val targetHeight = if (fullHeight.isFinite()) fullHeight.coerceAtLeast(0f) else 0f
+        val sourceLeft = finiteOrZero(source.left)
+        val sourceTop = finiteOrZero(source.top)
+        val sourceRight = finiteOrZero(source.right)
+        val sourceBottom = finiteOrZero(source.bottom)
+        val widthT = cubicBezier1D(fraction, 0.38f, 0.95f)
+        val heightT = smootherstep(fraction)
         return Rect(
-            left = lerp(source.left, 0f, fraction),
-            top = lerp(source.top, 0f, fraction),
-            right = lerp(source.right, targetWidth, fraction),
-            bottom = lerp(source.bottom, targetHeight, fraction),
+            left = lerp(sourceLeft, 0f, widthT),
+            top = lerp(sourceTop, 0f, heightT),
+            right = lerp(sourceRight, targetWidth, widthT),
+            bottom = lerp(sourceBottom, targetHeight, heightT),
         )
+    }
+
+    /**
+     * Uniform destination-content scale. Hero cards start from their measured cover width while
+     * list rows start near full size so text is never rendered microscopic.
+     */
+    fun anchorContentScale(
+        source: AnchorCardHostRect,
+        fullWidth: Float,
+        expandFraction: Float,
+    ): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        val sourceWidth = source.right - source.left
+        val heroStartScale = if (
+            source.isHeroCard &&
+            fullWidth.isFinite() &&
+            fullWidth > 1f &&
+            sourceWidth.isFinite()
+        ) {
+            (sourceWidth / fullWidth).coerceIn(
+                HERO_CARD_MIN_CONTENT_SCALE,
+                HERO_CARD_MAX_START_SCALE,
+            )
+        } else {
+            LIST_ROW_MIN_CONTENT_SCALE
+        }
+        val startScale = if (heroStartScale.isFinite()) {
+            heroStartScale
+        } else {
+            LIST_ROW_MIN_CONTENT_SCALE
+        }
+        return lerp(startScale, 1f, smootherstep(fraction))
     }
 
     /**
@@ -272,13 +362,42 @@ object AnchorCardTransitionSpec {
         }
     }
 
-    /** Incoming page content fades in over the first 35% of the flight. */
-    fun anchorCardContentAlpha(expandFraction: Float): Float =
-        (safeExpandFraction(expandFraction) / CONTENT_FADE_END).coerceIn(0f, 1f)
+    /** Incoming page content fades in after the source shell has begun expanding. */
+    fun anchorCardContentAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return if (isClosing) {
+            smoothStep(((fraction - 0.38f) / 0.52f).coerceIn(0f, 1f))
+        } else {
+            smoothStep(((fraction - 0.10f) / 0.36f).coerceIn(0f, 1f))
+        }
+    }
 
-    /** The clipped shell itself fades in almost instantly to hide the source-card swap. */
-    fun anchorCardShellAlpha(expandFraction: Float): Float =
-        (safeExpandFraction(expandFraction) / SHELL_FADE_END).coerceIn(0f, 1f)
+    /** Source-cover bridge fades out early so destination content can take over cleanly. */
+    fun anchorSourceBridgeAlpha(expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return 1f - smoothStep((fraction / SOURCE_BRIDGE_FADE_END).coerceIn(0f, 1f))
+    }
+
+    /** The clipped shell fades in almost instantly unless a source bridge already covers it. */
+    fun anchorCardShellAlpha(expandFraction: Float, hasSourceBridge: Boolean = false): Float {
+        if (hasSourceBridge) return 1f
+        val fraction = safeExpandFraction(expandFraction)
+        return smoothStep((fraction / 0.06f).coerceIn(0f, 1f))
+    }
+
+    /** Elevation peaks mid-flight and settles back to the flat detail surface on landing. */
+    fun anchorCardElevationDp(expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return (CARD_MAX_ELEVATION_DP * sin(PI * fraction.toDouble()))
+            .toFloat()
+            .coerceAtLeast(0f)
+    }
+
+    /** Blends the browse surface colour into the destination colour during the opening arc. */
+    fun anchorSurfaceBlendFraction(expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return smoothStep((fraction / SURFACE_BLEND_END).coerceIn(0f, 1f))
+    }
 
     /**
      * Tiny vertical counter-drift so content starts visually centered on the source card and
@@ -311,18 +430,27 @@ object AnchorCardTransitionSpec {
     fun anchorUnderlayScrimAlpha(expandFraction: Float): Float =
         UNDERLAY_MAX_SCRIM_ALPHA * safeExpandFraction(expandFraction)
 
-    /** Hairline highlight that peaks mid-flight and disappears at both ends. */
-    fun anchorCardBorderAlpha(expandFraction: Float): Float {
-        val fraction = safeExpandFraction(expandFraction)
-        val hump = sin(PI * fraction.toDouble()).toFloat()
-        return (BORDER_PEAK_ALPHA * hump).coerceIn(0f, BORDER_PEAK_ALPHA)
-    }
-
     private fun safeExpandFraction(raw: Float): Float =
         if (raw.isNaN()) 0f else raw.coerceIn(0f, 1f)
 
+    private fun finiteOrZero(value: Float): Float =
+        if (value.isFinite()) value else 0f
+
     private fun lerp(start: Float, stop: Float, fraction: Float): Float =
         start + (stop - start) * fraction
+
+    /** Cubic bezier with implicit endpoints `(0,0)` and `(1,1)`. */
+    private fun cubicBezier1D(u: Float, c1: Float, c2: Float): Float {
+        val inverse = 1f - u
+        return 3f * inverse * inverse * u * c1 +
+            3f * inverse * u * u * c2 +
+            u * u * u
+    }
+
+    private fun smootherstep(fraction: Float): Float {
+        val t = fraction.coerceIn(0f, 1f)
+        return t * t * t * (t * (t * 6f - 15f) + 10f)
+    }
 
     private fun smoothStep(fraction: Float): Float {
         val t = fraction.coerceIn(0f, 1f)
@@ -335,7 +463,7 @@ object AnchorCardTransitionSpec {
  * Zero `Path()` allocations, keeping the container transform cheap at 120Hz.
  */
 class AnchorRevealClipShape(
-    private val readRect: () -> Rect,
+    private val readSizeRect: (Size) -> Rect,
     private val readCornerPx: () -> Float,
 ) : Shape {
     override fun createOutline(
@@ -343,7 +471,7 @@ class AnchorRevealClipShape(
         layoutDirection: LayoutDirection,
         density: Density,
     ): Outline {
-        val rect = readRect()
+        val rect = readSizeRect(size)
         val width = rect.width.coerceAtLeast(1f)
         val height = rect.height.coerceAtLeast(1f)
         val rawCorner = readCornerPx()

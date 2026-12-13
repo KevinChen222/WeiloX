@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -89,6 +90,7 @@ import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
@@ -645,6 +647,14 @@ internal fun HomeDailyRecommendationsHeroCard(
             loadedCoverPainter = null
         },
     )
+    val anchorRegistry = LocalAnchorCardRegistry.current
+    LaunchedEffect(anchorRegistry, loadedCoverPainter, isCoverLoaded) {
+        if (isCoverLoaded) {
+            loadedCoverPainter?.let { painter ->
+                anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, painter)
+            }
+        }
+    }
     val editorialOverlay = remember(eyebrow, title, subtitle) {
         AlbumZoomEditorialOverlay(
             genreLabel = eyebrow,
@@ -673,6 +683,7 @@ internal fun HomeDailyRecommendationsHeroCard(
             .anchorCardSource(
                 key = AnchorCardKey.DailyRecommendations,
                 cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,
+                isHeroCard = true,
             )
             .clip(HomeHeroCardShape)
             .background(editorialPlaceholderBrush, HomeHeroCardShape)
