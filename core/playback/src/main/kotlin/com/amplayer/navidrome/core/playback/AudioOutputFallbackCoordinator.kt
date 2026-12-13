@@ -1,16 +1,20 @@
 package com.amplayer.navidrome.core.playback
 
 import android.media.AudioManager
+import android.media.DeniedByServerException
+import android.util.Log
 import androidx.annotation.MainThread
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
+import androidx.media3.exoplayer.drm.UnsupportedDrmException
 import androidx.media3.exoplayer.source.LoadEventInfo
 import androidx.media3.exoplayer.source.MediaLoadData
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
@@ -19,6 +23,7 @@ import com.amplayer.navidrome.core.model.AudioQualityBadge
 import com.amplayer.navidrome.core.model.AudioStreamSpec
 import com.amplayer.navidrome.core.model.DolbyAtmosCodecMatcher
 import com.amplayer.navidrome.core.model.DsdDeliveryMode
+import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -32,7 +37,9 @@ import com.amplayer.navidrome.core.playback.stream.DrmCallbackStageException
 import com.amplayer.navidrome.core.playback.stream.PlaybackStringResolver
 import com.amplayer.navidrome.core.playback.stream.TranscodeSeekPlan
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
+import com.amplayer.navidrome.core.source.AudioQualityTier
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
@@ -59,11 +66,26 @@ internal class AudioOutputFallbackCoordinator(
     private val applyPlayerErrorUiState: (retrying: Boolean, errorMessage: String?) -> Unit,
     private val resolveString: PlaybackStringResolver? = null,
     private val onPluginRetryCurrentTrack: ((serverId: ServerId, songId: String) -> Unit)? = null,
+    private val onPluginCompatibleFallback: (
+        (serverId: ServerId, songId: String, excludeCodecs: List<String>, qualityOverride: AudioQualityTier?) -> Unit
+    )? = null,
 ) {
+    private enum class CompatibleFallbackOutcome {
+        SCHEDULED,
+        IN_FLIGHT,
+        EXHAUSTED,
+        NOT_ELIGIBLE,
+    }
+
     var onOutputBackendConfigChanged: (() -> Unit)? = null
 
     private val dopReprepareQueued = AtomicBoolean(false)
     private var adaptiveUrlRefreshAttemptedQueueItemId: String? = null
+    private var compatibleAudioFallbackQueueItemId: String? = null
+    private var compatibleAudioFallbackStep: Int = 0
+    private val compatibleAudioExcludedCodecs = LinkedHashSet<String>()
+    private var compatibleAudioFallbackInFlight: Boolean = false
+    private var compatibleAudioFallbackGeneration: Long = 0L
 
     @Volatile
     var lastObservedDeviceCategory: AudioDeviceCategory? = null
@@ -125,6 +147,7 @@ internal class AudioOutputFallbackCoordinator(
         val subsonicProfileChanged =
             networkStreamPolicy.currentProfile(previous) != networkStreamPolicy.currentProfile(updated)
         if (pluginQualityChanged && (hasAppliedInitialSettings || activeSong != null)) {
+            resetCompatibleAudioFallbackState()
             val pluginServerId = activeSong?.serverId?.takeIf { it.isPluginId }
                 ?: host.activeServerId?.takeIf { it.isPluginId }
             nextTrackPreloader?.cancel()
@@ -252,6 +275,7 @@ internal class AudioOutputFallbackCoordinator(
      */
     @MainThread
     fun invalidatePluginPlaybackAfterAuthChange() {
+        resetCompatibleAudioFallbackState()
         onPluginAuthRevisionChanged?.invoke()
         nextTrackPreloader?.cancel()
         val snapshot = host.queueManager.currentSnapshot
@@ -291,11 +315,62 @@ internal class AudioOutputFallbackCoordinator(
         if (adaptiveUrlRefreshAttemptedQueueItemId != queueItemId) {
             adaptiveUrlRefreshAttemptedQueueItemId = null
         }
+        if (queueItemId == null || compatibleAudioFallbackQueueItemId != queueItemId) {
+            resetCompatibleAudioFallbackState()
+        }
+    }
+
+    @MainThread
+    fun onServicePlayerDetached() {
+        resetCompatibleAudioFallbackState()
     }
 
     @MainThread
     fun onNetworkSwitched() {
         adaptiveUrlRefreshAttemptedQueueItemId = null
+    }
+
+    @MainThread
+    private fun resetCompatibleAudioFallbackState() {
+        compatibleAudioFallbackQueueItemId = null
+        compatibleAudioFallbackStep = 0
+        compatibleAudioExcludedCodecs.clear()
+        compatibleAudioFallbackInFlight = false
+        compatibleAudioFallbackGeneration++
+    }
+
+    /**
+     * Detects when Media3 prepares a plugin track whose audio track groups are completely
+     * unselected (e.g. unsupported encrypted audio codec) while audio is not explicitly disabled,
+     * and executes bounded compatible-audio fallback instead of silently advancing at 0 audio.
+     */
+    @MainThread
+    fun onTracksChanged(tracks: Tracks) {
+        val exo = host.player ?: return
+        if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) return
+        val queueItem = host.queueManager.currentSnapshot.currentItem ?: return
+        val currentMediaId = exo.currentMediaItem?.mediaId ?: return
+        if (currentMediaId != queueItem.queueItemId || !queueItem.song.serverId.isPluginId) return
+
+        val audioGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_AUDIO && it.length > 0 }
+        if (audioGroups.isEmpty()) return
+        if (audioGroups.any { it.isSelected }) return
+
+        val audioExplicitlyDisabled = runCatching {
+            exo.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_AUDIO)
+        }.getOrDefault(false)
+        if (audioExplicitlyDisabled) return
+
+        val unsupportedMimes = buildList {
+            for (group in audioGroups) {
+                for (trackIndex in 0 until group.length) {
+                    if (!group.isTrackSelected(trackIndex)) {
+                        group.getTrackFormat(trackIndex).sampleMimeType?.let(::add)
+                    }
+                }
+            }
+        }
+        handleUnsupportedAudioTracks(queueItem, exo, unsupportedMimes)
     }
 
     /**
@@ -316,6 +391,7 @@ internal class AudioOutputFallbackCoordinator(
         host.effects.resetCrossfadeAttempt()
         host.decoderRetry?.onCurrentItem(null)
         adaptiveUrlRefreshAttemptedQueueItemId = null
+        resetCompatibleAudioFallbackState()
         if (song.serverId.isPluginId) {
             onPluginRetryCurrentTrack?.invoke(song.serverId, song.id)
         }
@@ -372,13 +448,41 @@ internal class AudioOutputFallbackCoordinator(
         stopProgressTicker()
         host.effects.onPlaybackInterrupted()
         host.audioAnalytics?.clear()
-        val retrying = scheduleFfmpegRetry(error) || scheduleAdaptiveUrlRefreshRetry(error)
+        val ffmpegRetrying = scheduleFfmpegRetry(error)
+        val compatibleOutcome = if (ffmpegRetrying) {
+            CompatibleFallbackOutcome.NOT_ELIGIBLE
+        } else {
+            handleCompatibleAudioFallbackForPlayerError(error)
+        }
+        val adaptiveRetrying = if (ffmpegRetrying ||
+            compatibleOutcome == CompatibleFallbackOutcome.SCHEDULED ||
+            compatibleOutcome == CompatibleFallbackOutcome.IN_FLIGHT
+        ) {
+            false
+        } else {
+            scheduleAdaptiveUrlRefreshRetry(error)
+        }
+        val retrying = ffmpegRetrying ||
+            compatibleOutcome == CompatibleFallbackOutcome.SCHEDULED ||
+            compatibleOutcome == CompatibleFallbackOutcome.IN_FLIGHT ||
+            adaptiveRetrying
         val snapshot = host.queueManager.currentSnapshot
         updateInterpolatorOnError(snapshot, retrying)
-        applyPlayerErrorUiState(
-            retrying,
-            if (retrying) null else error.safePlaybackMessage(resolveString = resolveString),
-        )
+        val errorMessage = when {
+            retrying -> null
+            compatibleOutcome == CompatibleFallbackOutcome.EXHAUSTED -> {
+                runCatching {
+                    Log.w(
+                        "PlaybackEngine",
+                        "compatibleAudioFallback exhausted on playerError code=${error.errorCode} " +
+                            "step=$compatibleAudioFallbackStep codecs=${compatibleAudioExcludedCodecs.joinToString(",")}",
+                    )
+                }
+                resolveUnsupportedCodecErrorMessage()
+            }
+            else -> error.safePlaybackMessage(resolveString = resolveString)
+        }
+        applyPlayerErrorUiState(retrying, errorMessage)
     }
 
     fun seekBy(deltaMs: Long) {
@@ -691,6 +795,195 @@ internal class AudioOutputFallbackCoordinator(
         return true
     }
 
+    @MainThread
+    private fun handleUnsupportedAudioTracks(
+        queueItem: PlaybackQueueItem,
+        exo: ExoPlayer,
+        unsupportedMimes: List<String>,
+    ) {
+        when (
+            scheduleCompatibleAudioFallbackRetry(
+                queueItem = queueItem,
+                exo = exo,
+                unsupportedMimes = unsupportedMimes,
+                triggeringError = null,
+            )
+        ) {
+            CompatibleFallbackOutcome.SCHEDULED -> {
+                nextTrackPreloader?.cancel()
+                stopProgressTicker()
+                host.effects.onPlaybackInterrupted()
+                host.audioAnalytics?.clear()
+                val snapshot = host.queueManager.currentSnapshot
+                updateInterpolatorOnError(snapshot, true)
+                applyPlayerErrorUiState(true, null)
+            }
+            CompatibleFallbackOutcome.IN_FLIGHT,
+            CompatibleFallbackOutcome.NOT_ELIGIBLE -> Unit
+            CompatibleFallbackOutcome.EXHAUSTED -> {
+                val redactedCodecs = expandExcludedAudioCodecs(
+                    compatibleAudioExcludedCodecs + unsupportedMimes,
+                ).joinToString(",")
+                runCatching {
+                    Log.w(
+                        "PlaybackEngine",
+                        "compatibleAudioFallback exhausted server=${queueItem.song.serverId.value} " +
+                            "step=$compatibleAudioFallbackStep codecs=$redactedCodecs",
+                    )
+                }
+                nextTrackPreloader?.cancel()
+                stopProgressTicker()
+                host.effects.onPlaybackInterrupted()
+                host.audioAnalytics?.clear()
+                host.withInternalMutation {
+                    exo.playWhenReady = false
+                    exo.stop()
+                }
+                val snapshot = host.queueManager.currentSnapshot
+                updateInterpolatorOnError(snapshot, false)
+                applyPlayerErrorUiState(false, resolveUnsupportedCodecErrorMessage())
+            }
+        }
+    }
+
+    @MainThread
+    private fun handleCompatibleAudioFallbackForPlayerError(error: PlaybackException): CompatibleFallbackOutcome {
+        if (!isCompatibleAudioDecoderFailureEligible(error)) return CompatibleFallbackOutcome.NOT_ELIGIBLE
+        val exo = host.player ?: return CompatibleFallbackOutcome.NOT_ELIGIBLE
+        val item = exo.currentMediaItem ?: return CompatibleFallbackOutcome.NOT_ELIGIBLE
+        val queueItem = host.queueManager.currentSnapshot.currentItem ?: return CompatibleFallbackOutcome.NOT_ELIGIBLE
+        if (item.mediaId != queueItem.queueItemId || !queueItem.song.serverId.isPluginId) {
+            return CompatibleFallbackOutcome.NOT_ELIGIBLE
+        }
+        val failedMime = (error as? ExoPlaybackException)?.rendererFormat?.sampleMimeType
+        return scheduleCompatibleAudioFallbackRetry(
+            queueItem = queueItem,
+            exo = exo,
+            unsupportedMimes = listOfNotNull(failedMime),
+            triggeringError = error,
+        )
+    }
+
+    /**
+     * Bounded 2-step compatible-audio fallback for plugin items:
+     * - Step 1: excludes the failed codec family at the same quality tier so smart plugins can
+     *   pick another playable codec without unnecessary quality downgrade.
+     * - Step 2: if Step 1 still fails and current quality ceiling > [AudioQualityTier.HIGH],
+     *   retries with `qualityOverride = AudioQualityTier.HIGH` so plugins ignoring `excludeCodecs`
+     *   fall back to a widely playable codec.
+     */
+    @MainThread
+    private fun scheduleCompatibleAudioFallbackRetry(
+        queueItem: PlaybackQueueItem,
+        exo: ExoPlayer,
+        unsupportedMimes: Iterable<String>,
+        triggeringError: PlaybackException?,
+    ): CompatibleFallbackOutcome {
+        if (!queueItem.song.serverId.isPluginId) return CompatibleFallbackOutcome.NOT_ELIGIBLE
+        if (compatibleAudioFallbackQueueItemId != queueItem.queueItemId) {
+            compatibleAudioFallbackQueueItemId = queueItem.queueItemId
+            compatibleAudioFallbackStep = 0
+            compatibleAudioExcludedCodecs.clear()
+            compatibleAudioFallbackInFlight = false
+        }
+        if (compatibleAudioFallbackInFlight) return CompatibleFallbackOutcome.IN_FLIGHT
+
+        compatibleAudioExcludedCodecs.addAll(expandExcludedAudioCodecs(unsupportedMimes))
+
+        val nextStep: Int
+        val qualityOverride: AudioQualityTier?
+        when (compatibleAudioFallbackStep) {
+            0 -> {
+                nextStep = 1
+                qualityOverride = null
+            }
+            1 -> {
+                if (host.currentSettings.streamingQualityCeiling > AudioQualityTier.HIGH) {
+                    nextStep = 2
+                    qualityOverride = AudioQualityTier.HIGH
+                } else {
+                    return CompatibleFallbackOutcome.EXHAUSTED
+                }
+            }
+            else -> return CompatibleFallbackOutcome.EXHAUSTED
+        }
+
+        val preservedPlayWhenReady = exo.playWhenReady
+        val preservedPositionMs = resolveRetryPositionMs(
+            exo = exo,
+            queueItemId = queueItem.queueItemId,
+            song = queueItem.song,
+            fallbackPositionMs = host.queueManager.currentSnapshot.positionMs,
+        )
+        val excludeCodecsSnapshot = compatibleAudioExcludedCodecs.toList()
+        compatibleAudioFallbackStep = nextStep
+        compatibleAudioFallbackInFlight = true
+        val scheduledGeneration = ++compatibleAudioFallbackGeneration
+
+        runCatching {
+            Log.w(
+                "PlaybackEngine",
+                "compatibleAudioFallback step=$nextStep server=${queueItem.song.serverId.value} " +
+                    "excludeCodecs=${excludeCodecsSnapshot.joinToString(",")} " +
+                    "qualityOverride=${qualityOverride?.wireKey ?: "same"}",
+            )
+        }
+
+        host.mainScope.launch {
+            try {
+                yield()
+                if (host.player !== exo ||
+                    (triggeringError != null && exo.playerError !== triggeringError) ||
+                    exo.currentMediaItem?.mediaId != queueItem.queueItemId ||
+                    host.queueManager.currentSnapshot.currentItem?.queueItemId != queueItem.queueItemId ||
+                    compatibleAudioFallbackGeneration != scheduledGeneration
+                ) {
+                    return@launch
+                }
+                val currentIndex = exo.indexOfMediaId(queueItem.queueItemId)
+                if (currentIndex < 0) return@launch
+                compatibleAudioFallbackInFlight = false
+                onPluginCompatibleFallback?.invoke(
+                    queueItem.song.serverId,
+                    queueItem.song.id,
+                    excludeCodecsSnapshot,
+                    qualityOverride,
+                )
+                val profile = host.activeTranscodeProfile()
+                val rebuiltItem = queueRestoreProvider().buildMediaItemForQueueItem(
+                    item = queueItem,
+                    profile = profile,
+                    timeOffsetSec = null,
+                    qualityTierOverride = qualityOverride,
+                )
+                host.queueManager.updatePositionMs(preservedPositionMs)
+                host.withInternalMutation {
+                    host.audioAnalytics?.clear()
+                    exo.replaceMediaItem(currentIndex, rebuiltItem)
+                    exo.seekTo(currentIndex, preservedPositionMs)
+                    exo.playWhenReady = preservedPlayWhenReady
+                    exo.prepare()
+                    if (preservedPlayWhenReady) {
+                        exo.play()
+                    }
+                }
+                host.refreshUiState()
+            } finally {
+                if (compatibleAudioFallbackGeneration == scheduledGeneration) {
+                    compatibleAudioFallbackInFlight = false
+                }
+            }
+        }
+        return CompatibleFallbackOutcome.SCHEDULED
+    }
+
+    private fun resolveUnsupportedCodecErrorMessage(): String =
+        resolveString?.let { resolver ->
+            runCatching { resolver(R.string.playback_error_audio_codec_unsupported, emptyArray()) }
+                .getOrNull()
+                ?.takeIf { it.isNotBlank() }
+        } ?: FALLBACK_AUDIO_CODEC_UNSUPPORTED_MESSAGE
+
     /**
      * Performs at most one forced stream re-resolution and MediaSource rebuild for the current
      * plugin item when an HLS/DASH manifest or segment URL expires with HTTP 403/410.
@@ -767,6 +1060,61 @@ internal class AudioOutputFallbackCoordinator(
     }
 
     companion object {
+        private val DOLBY_FAMILY_MIMES = setOf(
+            "audio/eac3-joc",
+            "audio/eac3",
+            "audio/ec-3",
+            "audio/ac3",
+            "audio/ac-3",
+        )
+        private val DOLBY_EXPANDED_MIMES = listOf(
+            "audio/eac3-joc",
+            "audio/eac3",
+            "audio/ac3",
+        )
+        internal const val FALLBACK_AUDIO_CODEC_UNSUPPORTED_MESSAGE =
+            "This device does not support the encrypted audio codec for this track."
+
+        internal fun expandExcludedAudioCodecs(mimes: Iterable<String>): List<String> {
+            val result = LinkedHashSet<String>()
+            for (raw in mimes) {
+                val normalized = raw.trim().lowercase(Locale.ROOT)
+                if (!normalized.startsWith("audio/") || normalized.length <= "audio/".length) continue
+                if (normalized in DOLBY_FAMILY_MIMES) {
+                    result.addAll(DOLBY_EXPANDED_MIMES)
+                    result.add(normalized)
+                } else {
+                    result.add(normalized)
+                }
+            }
+            return result.toList()
+        }
+
+        internal fun isCompatibleAudioDecoderFailureEligible(error: PlaybackException): Boolean {
+            val code = error.errorCode
+            if (code in PlaybackException.ERROR_CODE_DRM_UNSPECIFIED..PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED) {
+                return false
+            }
+            val isDecoderOrAudioInitError = when (code) {
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
+                PlaybackException.ERROR_CODE_DECODER_QUERY_FAILED,
+                PlaybackException.ERROR_CODE_DECODING_FAILED,
+                PlaybackException.ERROR_CODE_AUDIO_TRACK_INIT_FAILED -> true
+                else -> false
+            }
+            if (!isDecoderOrAudioInitError) return false
+            val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+            if (chain.any {
+                    it is DrmCallbackStageException ||
+                        it is UnsupportedDrmException ||
+                        it is DeniedByServerException
+                }
+            ) {
+                return false
+            }
+            return true
+        }
+
         internal fun isAdaptiveUrlExpiryEligible(error: PlaybackException): Boolean {
             val code = error.errorCode
             if (code in PlaybackException.ERROR_CODE_DRM_UNSPECIFIED..PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED) {

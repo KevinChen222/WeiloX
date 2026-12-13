@@ -19,6 +19,7 @@ import androidx.media3.extractor.mp4.FragmentedMp4Extractor
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
@@ -57,6 +58,7 @@ import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
+import com.amplayer.navidrome.core.source.StreamResolutionHints
 import com.amplayer.navidrome.core.source.StreamUrlResolver
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
@@ -1309,6 +1311,158 @@ class Stage4AdaptiveDrmAndHandoffTest {
         assertEquals(listOf(false, true), seenForceRefresh)
     }
 
+    @Test
+    fun requestCompatibleFallbackNext_passesHintsInvalidatesCachesIsOneShotAndClearsOnManualRetry() = runBlocking {
+        data class ResolveCall(
+            val qualityTier: AudioQualityTier,
+            val forceRefresh: Boolean,
+            val hints: StreamResolutionHints?,
+        )
+        val calls = mutableListOf<ResolveCall>()
+        val invalidatedSongs = mutableListOf<Pair<ServerId, String>>()
+        val resolver = object : StreamUrlResolver {
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                forceRefresh: Boolean,
+            ): ResolvedStreamMedia {
+                calls += ResolveCall(qualityTier = qualityTier, forceRefresh = forceRefresh, hints = null)
+                return ResolvedStreamMedia(
+                    uri = "https://cdn.example.com/plain_${calls.size}.m3u8",
+                    streamFormat = StreamMediaFormat.HLS,
+                    actualQuality = qualityTier,
+                    cachePolicy = StreamCachePolicy.ALLOW,
+                )
+            }
+
+            override suspend fun resolveStream(
+                song: Song,
+                qualityTier: AudioQualityTier,
+                hints: StreamResolutionHints,
+            ): ResolvedStreamMedia {
+                calls += ResolveCall(qualityTier = qualityTier, forceRefresh = hints.forceRefresh, hints = hints)
+                return ResolvedStreamMedia(
+                    uri = "https://cdn.example.com/compat_${calls.size}.m3u8",
+                    streamFormat = StreamMediaFormat.HLS,
+                    actualQuality = qualityTier,
+                    cachePolicy = StreamCachePolicy.ALLOW,
+                )
+            }
+
+            override fun invalidateCachedStream(serverId: ServerId, songId: String) {
+                invalidatedSongs += serverId to songId
+            }
+        }
+
+        val prefetchCache = InMemoryAdaptivePrefetchCache(nowMs = { 10_000L })
+        val trackKey = InMemoryAdaptivePrefetchCache.TrackKey(
+            serverId = pluginServerId,
+            songId = "compat-song-1",
+            qualityTier = AudioQualityTier.LOSSLESS,
+        )
+        assertTrue(
+            prefetchCache.put(
+                trackKey = trackKey,
+                url = "https://cdn.example.com/master.m3u8",
+                entry = InMemoryAdaptivePrefetchCache.CachedSegmentEntry(
+                    bytes = "#EXTM3U".toByteArray(),
+                    expiresAtMs = 60_000L,
+                ),
+            ),
+        )
+        assertTrue(prefetchCache.hasEntriesFor(pluginServerId, "compat-song-1", AudioQualityTier.LOSSLESS))
+
+        val factory = createStreamResolvingFactory(
+            resolver = resolver,
+            capabilities = SourceCapabilities.DELEGATED_DRM_DEFAULT,
+            adaptivePrefetchCache = prefetchCache,
+        )
+        val req = PlaybackStreamRequest(
+            serverId = pluginServerId,
+            songId = "compat-song-1",
+            transcodeProfile = TranscodeProfile.WiFiDefault,
+            qualityTier = AudioQualityTier.LOSSLESS,
+        )
+
+        // 1. Initial resolution caches stream.
+        factory.resolvePluginStream(req)
+        assertNotNull(factory.peekFreshPluginStream(req))
+        assertEquals(1, calls.size)
+        assertNull(calls[0].hints)
+        assertEquals(AudioQualityTier.LOSSLESS, calls[0].qualityTier)
+
+        // 2. Request compatible fallback -> immediately invalidates cached stream + in-memory prefetch cache.
+        factory.requestCompatibleFallbackNext(
+            serverId = pluginServerId,
+            songId = "compat-song-1",
+            excludeCodecs = listOf(" AUDIO/EAC3-JOC ", "audio/eac3", "audio/ac3"),
+            qualityOverride = AudioQualityTier.HIGH,
+        )
+        assertNull("Cached stream must be invalidated immediately", factory.peekFreshPluginStream(req))
+        assertFalse(
+            "InMemoryAdaptivePrefetchCache must be invalidated immediately",
+            prefetchCache.hasEntriesFor(pluginServerId, "compat-song-1", AudioQualityTier.LOSSLESS),
+        )
+        assertTrue(invalidatedSongs.contains(pluginServerId to "compat-song-1"))
+
+        // 3. Next resolve consumes the one-shot override and passes StreamResolutionHints + qualityOverride.
+        val fallbackResolved = factory.resolvePluginStream(req)
+        assertNotNull(fallbackResolved)
+        assertEquals(2, calls.size)
+        assertEquals(AudioQualityTier.HIGH, calls[1].qualityTier)
+        assertTrue(calls[1].forceRefresh)
+        assertNotNull(calls[1].hints)
+        assertEquals(true, calls[1].hints!!.forceRefresh)
+        assertEquals(true, calls[1].hints!!.preferCompatibleAudio)
+        assertEquals(listOf("audio/eac3-joc", "audio/eac3", "audio/ac3"), calls[1].hints!!.excludeCodecs)
+
+        // 4. Strictly one-shot: after invalidation, subsequent resolve does NOT reuse fallback hints or qualityOverride.
+        factory.invalidateCachedStream(pluginServerId, "compat-song-1")
+        factory.resolvePluginStream(req)
+        assertEquals(3, calls.size)
+        assertEquals(AudioQualityTier.LOSSLESS, calls[2].qualityTier)
+        assertFalse(calls[2].forceRefresh)
+        assertNull(calls[2].hints)
+
+        // 5. Manual retry (requestForceRefreshNext) clears any pending compatible fallback override.
+        factory.requestCompatibleFallbackNext(
+            serverId = pluginServerId,
+            songId = "compat-song-1",
+            excludeCodecs = listOf("audio/alac"),
+            qualityOverride = AudioQualityTier.HIGH,
+        )
+        factory.requestForceRefreshNext(pluginServerId, "compat-song-1")
+        factory.resolvePluginStream(req)
+        assertEquals(4, calls.size)
+        assertEquals(AudioQualityTier.LOSSLESS, calls[3].qualityTier)
+        assertTrue(calls[3].forceRefresh)
+        assertNull("requestForceRefreshNext must clear pending compatible fallback", calls[3].hints)
+
+        // 6. Server-wide invalidation clears pending compatible fallback override.
+        factory.requestCompatibleFallbackNext(
+            serverId = pluginServerId,
+            songId = "compat-song-1",
+            excludeCodecs = listOf("audio/eac3-joc"),
+            qualityOverride = AudioQualityTier.HIGH,
+        )
+        factory.invalidateCachedStreams(pluginServerId)
+        factory.resolvePluginStream(req)
+        assertEquals(5, calls.size)
+        assertEquals(AudioQualityTier.LOSSLESS, calls[4].qualityTier)
+        assertFalse(calls[4].forceRefresh)
+        assertNull(calls[4].hints)
+
+        // 7. Helper expands all Dolby family MIME aliases consistently.
+        assertEquals(
+            listOf("audio/eac3-joc", "audio/eac3", "audio/ac3"),
+            AudioOutputFallbackCoordinator.expandExcludedAudioCodecs(listOf(" AUDIO/EAC3-JOC ", "video/avc", "")),
+        )
+        assertEquals(
+            listOf("audio/eac3-joc", "audio/eac3", "audio/ac3", "audio/ec-3", "audio/alac"),
+            AudioOutputFallbackCoordinator.expandExcludedAudioCodecs(listOf("audio/ec-3", "audio/alac")),
+        )
+    }
+
     private fun box(type: String, payload: ByteArray): ByteArray {
         val total = 8 + payload.size
         val buf = ByteBuffer.allocate(total)
@@ -1321,6 +1475,7 @@ class Stage4AdaptiveDrmAndHandoffTest {
     private fun createStreamResolvingFactory(
         resolver: StreamUrlResolver,
         capabilities: SourceCapabilities,
+        adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
     ): StreamResolvingDataSourceFactory {
         val emptyRepo = object : ServerRepository {
             override val servers: StateFlow<ImmutableList<com.amplayer.navidrome.core.model.ServerConfig>> =
@@ -1358,6 +1513,7 @@ class Stage4AdaptiveDrmAndHandoffTest {
             streamUrlResolver = resolver,
             sourceCapabilitiesLookup = { capabilities },
             uriParser = ::TestStringUri,
+            adaptivePrefetchCache = adaptivePrefetchCache,
         )
     }
 }

@@ -449,10 +449,11 @@ internal class QueueRestoreCoordinator(
         item: PlaybackQueueItem,
         profile: TranscodeProfile,
         timeOffsetSec: Int?,
+        qualityTierOverride: AudioQualityTier? = null,
     ): MediaItem {
         val song = item.song
         val pluginQualityTier = if (song.serverId.isPluginId) {
-            host.currentSettings.streamingQualityCeiling
+            qualityTierOverride ?: host.currentSettings.streamingQualityCeiling
         } else {
             null
         }

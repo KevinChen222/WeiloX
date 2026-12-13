@@ -605,6 +605,7 @@ internal object PlaybackModule {
         onPluginRetryCurrentTrack = { serverId, songId ->
             streamResolvingFactory.requestForceRefreshNext(serverId, songId)
         },
+        onPluginCompatibleFallback = streamResolvingFactory::requestCompatibleFallbackNext,
         onNetworkSwitched = {
             pluginOkHttpClient.connectionPool.evictAll()
         },

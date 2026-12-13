@@ -10,6 +10,7 @@ import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.amplayer.navidrome.core.database.OfflineDownloadRecord
@@ -128,6 +129,9 @@ internal class PlaybackEngine(
     private val onPluginAuthRevisionChanged: (() -> Unit)? = null,
     private val resolveString: PlaybackStringResolver? = null,
     private val onPluginRetryCurrentTrack: ((serverId: ServerId, songId: String) -> Unit)? = null,
+    private val onPluginCompatibleFallback: (
+        (serverId: ServerId, songId: String, excludeCodecs: List<String>, qualityOverride: AudioQualityTier?) -> Unit
+    )? = null,
     private val onNetworkSwitched: (() -> Unit)? = null,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -278,6 +282,7 @@ internal class PlaybackEngine(
         },
         resolveString = resolveString,
         onPluginRetryCurrentTrack = onPluginRetryCurrentTrack,
+        onPluginCompatibleFallback = onPluginCompatibleFallback,
     )
 
     var onOutputBackendConfigChanged: (() -> Unit)?
@@ -479,6 +484,8 @@ internal class PlaybackEngine(
             }
         }
 
+        override fun onTracksChanged(tracks: Tracks) = audioOutputFallbackCoordinator.onTracksChanged(tracks)
+
         override fun onPlayerError(error: PlaybackException) = audioOutputFallbackCoordinator.handlePlayerError(error)
     }
 
@@ -665,6 +672,7 @@ internal class PlaybackEngine(
         audioAnalytics?.onTelemetryChanged = null
         audioAnalytics = null
         decoderRetry = null
+        audioOutputFallbackCoordinator.onServicePlayerDetached()
         primaryChain = null
         player = null
         onPrimaryPlayerPromotedCallback = null
