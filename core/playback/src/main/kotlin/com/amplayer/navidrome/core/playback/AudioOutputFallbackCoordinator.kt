@@ -340,14 +340,18 @@ internal class AudioOutputFallbackCoordinator(
     }
 
     /**
-     * Detects when Media3 prepares a plugin track whose audio track groups are completely
-     * unselected (e.g. unsupported encrypted audio codec) while audio is not explicitly disabled,
-     * and executes bounded compatible-audio fallback instead of silently advancing at 0 audio.
+     * Detects when Media3 reaches [Player.STATE_READY] on a plugin track whose audio track groups
+     * are completely unselected and unsupported by all local renderers (e.g. unsupported encrypted
+     * audio codec) while audio is not explicitly disabled, and executes bounded compatible-audio
+     * fallback instead of silently advancing at 0 audio.
      */
     @MainThread
-    fun onTracksChanged(tracks: Tracks) {
+    fun onTracksChanged(tracks: Tracks) = evaluateUnsupportedAudioTracks(tracks)
+
+    @MainThread
+    fun evaluateUnsupportedAudioTracks(tracks: Tracks) {
         val exo = host.player ?: return
-        if (exo.playbackState == Player.STATE_IDLE || exo.playbackState == Player.STATE_ENDED) return
+        if (exo.playbackState != Player.STATE_READY || exo.playerError != null) return
         val queueItem = host.queueManager.currentSnapshot.currentItem ?: return
         val currentMediaId = exo.currentMediaItem?.mediaId ?: return
         if (currentMediaId != queueItem.queueItemId || !queueItem.song.serverId.isPluginId) return
@@ -361,15 +365,22 @@ internal class AudioOutputFallbackCoordinator(
         }.getOrDefault(false)
         if (audioExplicitlyDisabled) return
 
+        val hasAnySupportedAudioTrack = audioGroups.any { group ->
+            (0 until group.length).any { idx -> group.isTrackSupported(idx) }
+        }
+        if (hasAnySupportedAudioTrack) return
+
         val unsupportedMimes = buildList {
             for (group in audioGroups) {
                 for (trackIndex in 0 until group.length) {
-                    if (!group.isTrackSelected(trackIndex)) {
+                    val support = group.getTrackSupport(trackIndex)
+                    if (support != C.FORMAT_HANDLED && support != C.FORMAT_UNSUPPORTED_DRM) {
                         group.getTrackFormat(trackIndex).sampleMimeType?.let(::add)
                     }
                 }
             }
         }
+        if (unsupportedMimes.isEmpty()) return
         handleUnsupportedAudioTracks(queueItem, exo, unsupportedMimes)
     }
 

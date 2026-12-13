@@ -4,7 +4,10 @@ import android.net.TestStringUri
 import androidx.media3.common.C
 import androidx.media3.common.Format
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
+import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
@@ -13,6 +16,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.exoplayer.ExoPlaybackException
 import androidx.media3.exoplayer.drm.ExoMediaDrm
 import androidx.media3.exoplayer.drm.MediaDrmCallbackException
+import androidx.media3.exoplayer.source.SinglePeriodTimeline
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException
 import androidx.media3.extractor.DefaultExtractorInput
 import androidx.media3.extractor.mp4.FragmentedMp4Extractor
@@ -1461,6 +1465,102 @@ class Stage4AdaptiveDrmAndHandoffTest {
             listOf("audio/eac3-joc", "audio/eac3", "audio/ac3", "audio/ec-3", "audio/alac"),
             AudioOutputFallbackCoordinator.expandExcludedAudioCodecs(listOf("audio/ec-3", "audio/alac")),
         )
+    }
+
+    @Test
+    fun pluginAdaptiveMediaSourceSupportsInPlaceMetadataUpdateAndPreservesOuterStreamUriOnChildTimeline() {
+        val streamFactory = createStreamResolvingFactory(
+            resolver = object : StreamUrlResolver {
+                override suspend fun resolveStream(
+                    song: Song,
+                    qualityTier: AudioQualityTier,
+                    forceRefresh: Boolean,
+                ): ResolvedStreamMedia = ResolvedStreamMedia(uri = "https://cdn.example.com/master.m3u8")
+            },
+            capabilities = SourceCapabilities.DELEGATED_DRM_DEFAULT,
+        )
+        val req = PlaybackStreamRequest(
+            serverId = pluginServerId,
+            songId = "song-in-place",
+            transcodeProfile = TranscodeProfile.WiFiDefault,
+            qualityTier = AudioQualityTier.HI_RES,
+        )
+        val initialObservation = PlaybackAudioSourceObservation()
+        val outerUri = TestStringUri("amplayer://stream?serverId=${pluginServerId.value}&songId=song-in-place")
+        val initialItem = MediaItem.Builder()
+            .setMediaId("queue-item-1")
+            .setUri(outerUri)
+            .setCustomCacheKey("cache-key-1")
+            .setTag(initialObservation)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle("Track 2").build())
+            .build()
+        val source = PluginAdaptiveMediaSource(
+            mediaItem = initialItem,
+            request = req,
+            injectedDurationMs = 220_000L,
+            streamResolvingFactory = streamFactory,
+            cacheableProgressiveDataSourceFactory = DataSource.Factory { error("unused") },
+            directProgressiveDataSourceFactory = DataSource.Factory { error("unused") },
+            pluginOkHttpClient = OkHttpClient(),
+            drmLicenseResolver = null,
+            loadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
+            extractorsFactory = AudioExtractorsFactory(),
+        )
+
+        // 1. Metadata-only overlay update (as performed by LyricsMetadataPublisher) updates in place
+        //    without replacing the MediaSource or tearing down an active HLS/DRM session.
+        val metadataUpdatedItem = initialItem.buildUpon()
+            .setMediaMetadata(
+                MediaMetadata.Builder()
+                    .setTitle("Track 2")
+                    .setArtist("Artist Overlay")
+                    .build(),
+            )
+            .build()
+        assertTrue(source.canUpdateMediaItem(metadataUpdatedItem))
+        source.updateMediaItem(metadataUpdatedItem)
+        assertEquals("Artist Overlay", source.mediaItem.mediaMetadata.artist)
+        assertEquals(outerUri, source.mediaItem.localConfiguration?.uri)
+
+        // 2. Retry / compatible-audio fallback allocates a new PlaybackAudioSourceObservation tag
+        //    and MUST force a full MediaSource rebuild so the stream re-resolves.
+        val retryRebuiltItem = initialItem.buildUpon()
+            .setTag(PlaybackAudioSourceObservation())
+            .build()
+        assertFalse(source.canUpdateMediaItem(retryRebuiltItem))
+
+        // Changing stream URI or cache key also forces a full rebuild.
+        val uriChangedItem = initialItem.buildUpon()
+            .setUri(TestStringUri("amplayer://stream?serverId=${pluginServerId.value}&songId=song-in-place&q=lossless"))
+            .build()
+        assertFalse(source.canUpdateMediaItem(uriChangedItem))
+
+        // 3. When the child HlsMediaSource refreshes a Timeline whose Window.mediaItem points to
+        //    the resolved CDN manifest URL (lacking amplayer://stream and outer DRM wiring),
+        //    wrapping with withOuterMediaItem keeps the outer MediaItem & tag intact.
+        val resolvedChildItem = initialItem.buildUpon()
+            .setUri(TestStringUri("https://cdn.example.com/track2/master.m3u8"))
+            .setMimeType(MimeTypes.APPLICATION_M3U8)
+            .setCustomCacheKey(null)
+            .build()
+        val childTimeline = SinglePeriodTimeline(
+            /* durationUs = */ 220_000_000L,
+            /* isSeekable = */ true,
+            /* isDynamic = */ false,
+            /* useLiveConfiguration = */ false,
+            /* manifest = */ null,
+            /* mediaItem = */ resolvedChildItem,
+        )
+        val wrappedTimeline = with(PluginAdaptiveMediaSource) {
+            childTimeline.withOuterMediaItem(source.mediaItem)
+        }
+        val window = wrappedTimeline.getWindow(0, Timeline.Window())
+        assertEquals(outerUri, window.mediaItem.localConfiguration?.uri)
+        assertEquals("Artist Overlay", window.mediaItem.mediaMetadata.artist)
+        assertTrue(window.mediaItem.localConfiguration?.tag === initialObservation)
+        @Suppress("DEPRECATION")
+        assertTrue(window.tag === initialObservation)
+        assertTrue(source.canUpdateMediaItem(window.mediaItem.buildUpon().setMediaMetadata(MediaMetadata.Builder().setArtist("Lyric Line").build()).build()))
     }
 
     private fun box(type: String, payload: ByteArray): ByteArray {

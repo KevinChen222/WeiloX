@@ -404,6 +404,9 @@ internal class PlaybackEngine(
             } else if (playbackState == Player.STATE_IDLE && !isInternalMutation) {
                 queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
             }
+            if (playbackState == Player.STATE_READY) {
+                player?.currentTracks?.let(audioOutputFallbackCoordinator::evaluateUnsupportedAudioTracks)
+            }
             refreshUiState()
         }
 

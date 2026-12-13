@@ -1252,9 +1252,15 @@ class PlaybackEngineTest {
             listener?.onPlayerError(error)
         }
 
+        var currentTracks: Tracks = Tracks.EMPTY
+            private set
+
         fun reportTracks(tracks: Tracks) {
+            currentTracks = tracks
             listener?.onTracksChanged(tracks)
         }
+
+        fun setPlaybackStateForTest(state: Int) = changePlayback(state = state)
         private val timeline = object : Timeline() {
             override fun getWindowCount() = items.size
             override fun getPeriodCount() = items.size
@@ -1463,13 +1469,16 @@ class PlaybackEngineTest {
                 "isCurrentMediaItemSeekable" -> playbackState != Player.STATE_IDLE && isSeekableWhenReady
                 "prepare" -> {
                     activePlayerError = null
+                    currentTracks = Tracks.EMPTY
                     prepareCalls++
                     changePlayback(state = Player.STATE_READY)
                 }
                 "stop" -> {
+                    currentTracks = Tracks.EMPTY
                     stopCalls++
                     changePlayback(state = Player.STATE_IDLE)
                 }
+                "getCurrentTracks" -> currentTracks
                 "getTrackSelectionParameters" -> trackSelectionParameters
                 "pause" -> changePlayback(wantsPlayback = false)
                 "play" -> changePlayback(wantsPlayback = true)
@@ -3052,6 +3061,73 @@ class PlaybackEngineTest {
             testScheduler.runCurrent()
             assertTrue(fallbackCalls.isEmpty())
             assertNull(harness.engine.uiState.value.errorMessage)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun compatibleAudioFallback_ignoresTransientBufferingAndSupportedUnselectedAudioThenCatchesUnsupportedOnReady() = runTest {
+        val pluginServerId = ServerId.forPlugin("compat_transient_guard_plugin")
+        val fallbackCalls = mutableListOf<Pair<String, List<String>>>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(streamingQualityCeiling = AudioQualityTier.LOSSLESS),
+            onPluginCompatibleFallback = { _, songId, excludeCodecs, _ ->
+                fallbackCalls += songId to excludeCodecs
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            harness.engine.playSongs(listOf(song(pluginServerId, "s-transient")), startIndex = 0)
+            testScheduler.runCurrent()
+
+            // 1. Transient unselected AAC whose renderer reports FORMAT_HANDLED (isTrackSupported == true)
+            //    must NEVER trigger compatible fallback or exclude audio/mp4a-latm even in STATE_READY.
+            val transientSupportedAac = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/mp4a-latm").build()),
+                        false,
+                        intArrayOf(C.FORMAT_HANDLED),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+            harness.player.reportTracks(transientSupportedAac)
+            testScheduler.runCurrent()
+            assertTrue("Supported unselected AAC must never trigger fallback", fallbackCalls.isEmpty())
+            assertNull(harness.engine.uiState.value.errorMessage)
+
+            // 2. Unsupported audio reported during STATE_BUFFERING must NOT fire prematurely
+            //    while HLS/DRM prepare is still settling.
+            val unsupportedDolby = Tracks(
+                listOf(
+                    Tracks.Group(
+                        TrackGroup(Format.Builder().setSampleMimeType("audio/eac3-joc").build()),
+                        false,
+                        intArrayOf(C.FORMAT_UNSUPPORTED_SUBTYPE),
+                        booleanArrayOf(false),
+                    ),
+                ),
+            )
+            harness.player.setPlaybackStateForTest(Player.STATE_BUFFERING)
+            harness.player.reportTracks(unsupportedDolby)
+            testScheduler.runCurrent()
+            assertTrue("Must not trigger fallback during STATE_BUFFERING", fallbackCalls.isEmpty())
+
+            // 3. The instant STATE_READY arrives with all audio tracks unsupported, fallback fires!
+            harness.player.setPlaybackStateForTest(Player.STATE_READY)
+            testScheduler.runCurrent()
+            assertEquals(1, fallbackCalls.size)
+            assertEquals(
+                "s-transient" to listOf("audio/eac3-joc", "audio/eac3", "audio/ac3"),
+                fallbackCalls[0],
+            )
         } finally {
             harness.close()
         }
