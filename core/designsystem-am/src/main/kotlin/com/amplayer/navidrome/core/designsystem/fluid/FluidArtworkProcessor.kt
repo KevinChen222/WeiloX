@@ -716,6 +716,7 @@ object FluidArtworkProcessor {
             palette.isDarkTheme -> 0.54f
             else -> 0.60f
         }
+        val darkEps = max(toneMin / 2.2f, 0.03f)
 
         val out = FloatArray(count * 4)
         for (i in 0 until count) {
@@ -731,30 +732,27 @@ object FluidArtworkProcessor {
             var g = (rawLuma + (rawG - rawLuma) * chromaGain).coerceIn(0f, 1f)
             var b = (rawLuma + (rawB - rawLuma) * chromaGain).coerceIn(0f, 1f)
 
-            val smoothS = rawLuma * rawLuma * (3f - 2f * rawLuma)
-            val shapedLuma = rawLuma * 0.65f + smoothS * 0.35f
-            val targetLuma = toneMin + (toneMax - toneMin) * shapedLuma
-            val boostedLuma = 0.2126f * r + 0.7152f * g + 0.0722f * b
-            if (boostedLuma > 0.015f) {
-                val scale = (targetLuma / boostedLuma).coerceIn(0.25f, 2.2f)
-                r = (r * scale).coerceIn(0f, 1f)
-                g = (g * scale).coerceIn(0f, 1f)
-                b = (b * scale).coerceIn(0f, 1f)
-            } else {
-                r = fbR * 0.55f
-                g = fbG * 0.55f
-                b = fbB * 0.55f
-            }
-
             val base = i * 4
             val palR = proportionalFloats[base]
             val palG = proportionalFloats[base + 1]
             val palB = proportionalFloats[base + 2]
-            val palMix = when {
-                rawLuma > 0.85f && rawSat < 0.14f -> 0.30f
-                rawLuma < 0.05f -> 0.26f
-                else -> 0.12f
-            }
+
+            val smoothS = rawLuma * rawLuma * (3f - 2f * rawLuma)
+            val shapedLuma = rawLuma * 0.65f + smoothS * 0.35f
+            val targetLuma = toneMin + (toneMax - toneMin) * shapedLuma
+            val boostedLuma = 0.2126f * r + 0.7152f * g + 0.0722f * b
+
+            // C-infinity dark-regularized tone transfer anchored to local proportional palette chromaticity.
+            val palLuma = max(0.2126f * palR + 0.7152f * palG + 0.0722f * palB, 1e-4f)
+            val invPalLuma = darkEps / palLuma
+            val scale = (targetLuma / (boostedLuma + darkEps)).coerceIn(0.25f, 2.2f)
+            r = ((r + palR * invPalLuma) * scale).coerceIn(0f, 1f)
+            g = ((g + palG * invPalLuma) * scale).coerceIn(0f, 1f)
+            b = ((b + palB * invPalLuma) * scale).coerceIn(0f, 1f)
+
+            val darkMix = 1f - smoothstepFloat(0f, 0.14f, rawLuma)
+            val washoutMix = smoothstepFloat(0.75f, 0.92f, rawLuma) * (1f - smoothstepFloat(0.08f, 0.22f, rawSat))
+            val palMix = (0.12f + 0.10f * darkMix + 0.18f * washoutMix).coerceIn(0.12f, 0.34f)
             out[base] = lerpFloat(r, palR, palMix).coerceIn(0f, 1f)
             out[base + 1] = lerpFloat(g, palG, palMix).coerceIn(0f, 1f)
             out[base + 2] = lerpFloat(b, palB, palMix).coerceIn(0f, 1f)
@@ -915,3 +913,8 @@ object FluidArtworkProcessor {
 
 private fun lerpFloat(start: Float, end: Float, fraction: Float): Float =
     start + (end - start) * fraction
+
+private fun smoothstepFloat(edge0: Float, edge1: Float, x: Float): Float {
+    val t = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+    return t * t * (3f - 2f * t)
+}

@@ -49,6 +49,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
+import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.sin
@@ -462,19 +463,19 @@ private fun AgslFluidCanvas(
         )
         shader.setFloatUniform(
             "uWarp1Phases",
-            t * 0.42f,
-            -t * 0.34f,
-            t * 0.38f,
-            t * 0.31f,
+            wrapPhaseRadians(t * 0.42f),
+            wrapPhaseRadians(-t * 0.34f),
+            wrapPhaseRadians(t * 0.38f),
+            wrapPhaseRadians(t * 0.31f),
         )
         shader.setFloatUniform(
             "uWarp2Phases",
-            -t * 0.48f + 1.25f,
-            t * 0.36f,
-            t * 0.44f + 2.35f,
-            -t * 0.33f,
+            wrapPhaseRadians(-t * 0.48f + 1.25f),
+            wrapPhaseRadians(t * 0.36f),
+            wrapPhaseRadians(t * 0.44f + 2.35f),
+            wrapPhaseRadians(-t * 0.33f),
         )
-        shader.setFloatUniform("uRibbonPhase", t * 0.44f, aspectMix)
+        shader.setFloatUniform("uRibbonPhase", wrapPhaseRadians(t * 0.44f), aspectMix)
         shader.setFloatUniform(
             "uPos01",
             0.24f + 0.25f * sin(t * 0.36f + 0.4f),
@@ -812,6 +813,20 @@ private fun RadialGradientFluidCanvas(
 private const val LOG2_E: Float = 1.442695f
 private const val LOBE_DECAY_HI: Float = LOG2_E / (2f * 0.20f * 0.20f)
 private const val LOBE_DECAY_LO: Float = LOG2_E / (2f * 0.24f * 0.24f)
+private const val PI_DOUBLE: Double = PI
+private const val TWO_PI_DOUBLE: Double = 2.0 * PI
+private const val PI_FLOAT: Float = PI.toFloat()
+
+/**
+ * Wraps a radian angle into `[-π, π]` using double-precision range reduction so fp16 GPU
+ * trig (`sin`/`cos`) maintains angular resolution across long playback durations.
+ */
+internal fun wrapPhaseRadians(angle: Float): Float {
+    if (!angle.isFinite()) return 0f
+    var wrapped = (angle.toDouble() + PI_DOUBLE) % TWO_PI_DOUBLE
+    if (wrapped < 0.0) wrapped += TWO_PI_DOUBLE
+    return (wrapped - PI_DOUBLE).toFloat().coerceIn(-PI_FLOAT, PI_FLOAT)
+}
 
 private fun lerpFloat(start: Float, end: Float, fraction: Float): Float =
     start + (end - start) * fraction
@@ -831,8 +846,9 @@ private fun isPowerSaveEnabled(context: Context): Boolean = runCatching {
 
 // Strict Android 13-16 AGSL (SkSL) syntax:
 // - All frame-constant uTime / weight / palette / tone values are hoisted to CPU uniforms
-// - Uses half/half3 (fp16) for domain warp, single-eval 48x48 RGBA_F16 cover fluid, exp2 orbital
-//   lobes (zero divisions per lobe), and full-res float2-hashed uncorrelated dual-axis TPDF IGN
+// - Uses half/half2 (fp16) for domain warp and exp2 orbital lobes (zero divisions per lobe),
+//   float3 (fp32) for Oklab color conversion/mixing and tone/vignette shading, and integer-lattice
+//   dual-axis 1-LSB TPDF IGN dither to prevent dark/OLED banding
 // - Uses half(...) constructors only (zero illegal 'h' suffixes) and ordered smoothstep edges
 internal const val AGSL_FLUID_SHADER_SRC: String = """
 uniform float2 uInvResolution;
@@ -858,37 +874,37 @@ uniform float2 uVignetteParams;
 uniform shader uOldTex;
 uniform shader uNewTex;
 
-// Fast perceptual sRGB <-> Oklab helpers: gamma-2.0 linearization paired with sqrt re-encoding
-// keeps both directions consistent while avoiding expensive piecewise transfer-function branches.
-half3 srgbToOklab(half3 srgb) {
-    half3 rgb = clamp(srgb, half3(0.0), half3(1.0));
-    half3 lin = rgb * rgb;
-    half l = half(0.412166) * lin.r + half(0.536275) * lin.g + half(0.051458) * lin.b;
-    half m = half(0.211859) * lin.r + half(0.680719) * lin.g + half(0.107407) * lin.b;
-    half s = half(0.088310) * lin.r + half(0.281847) * lin.g + half(0.630261) * lin.b;
-    half3 lms = pow(max(half3(l, m, s), half3(0.0001)), half3(0.33333334));
-    return half3(
-        half(0.2104542553) * lms.x + half(0.7936177850) * lms.y - half(0.0040720468) * lms.z,
-        half(1.9779984951) * lms.x - half(2.4285922050) * lms.y + half(0.4505937099) * lms.z,
-        half(0.0259040371) * lms.x + half(0.7827717662) * lms.y - half(0.8086757660) * lms.z
+// Fast perceptual sRGB <-> Oklab helpers in fp32: gamma-2.0 linearization paired with sqrt
+// re-encoding keeps both directions consistent without piecewise branches or fp16 dark banding.
+float3 srgbToOklab(float3 srgb) {
+    float3 rgb = clamp(srgb, float3(0.0), float3(1.0));
+    float3 lin = rgb * rgb;
+    float l = 0.412166 * lin.r + 0.536275 * lin.g + 0.051458 * lin.b;
+    float m = 0.211859 * lin.r + 0.680719 * lin.g + 0.107407 * lin.b;
+    float s = 0.088310 * lin.r + 0.281847 * lin.g + 0.630261 * lin.b;
+    float3 lms = pow(max(float3(l, m, s), float3(1e-7)), float3(0.33333334));
+    return float3(
+        0.2104542553 * lms.x + 0.7936177850 * lms.y - 0.0040720468 * lms.z,
+        1.9779984951 * lms.x - 2.4285922050 * lms.y + 0.4505937099 * lms.z,
+        0.0259040371 * lms.x + 0.7827717662 * lms.y - 0.8086757660 * lms.z
     );
 }
 
-half3 oklabToSrgb(half3 lab) {
-    half l_ = lab.x + half(0.3963377774) * lab.y + half(0.2158037573) * lab.z;
-    half m_ = lab.x - half(0.1055613458) * lab.y - half(0.0638541728) * lab.z;
-    half s_ = lab.x - half(0.0894841775) * lab.y - half(1.2914855480) * lab.z;
-    half3 lms = half3(l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
-    half3 lin = half3(
-        half(4.076725) * lms.x - half(3.307217) * lms.y + half(0.230759) * lms.z,
-        half(-1.268144) * lms.x + half(2.609332) * lms.y - half(0.341134) * lms.z,
-        half(-0.004112) * lms.x - half(0.703476) * lms.y + half(1.706863) * lms.z
+float3 oklabToSrgb(float3 lab) {
+    float l_ = lab.x + 0.3963377774 * lab.y + 0.2158037573 * lab.z;
+    float m_ = lab.x - 0.1055613458 * lab.y - 0.0638541728 * lab.z;
+    float s_ = lab.x - 0.0894841775 * lab.y - 1.2914855480 * lab.z;
+    float3 lms = float3(l_ * l_ * l_, m_ * m_ * m_, s_ * s_ * s_);
+    float3 lin = float3(
+        4.076725 * lms.x - 3.307217 * lms.y + 0.230759 * lms.z,
+        -1.268144 * lms.x + 2.609332 * lms.y - 0.341134 * lms.z,
+        -0.004112 * lms.x - 0.703476 * lms.y + 1.706863 * lms.z
     );
-    return clamp(sqrt(max(lin, half3(0.0))), half3(0.0), half3(1.0));
+    return clamp(sqrt(max(lin, float3(0.0))), float3(0.0), float3(1.0));
 }
 
-half3 mixOklab(half3 a, half3 b, half t) {
-    half w = clamp(t, half(0.0), half(1.0));
+float3 mixOklab(float3 a, float3 b, float t) {
+    float w = clamp(t, 0.0, 1.0);
     return oklabToSrgb(mix(srgbToOklab(a), srgbToOklab(b), w));
 }
 
@@ -922,19 +938,19 @@ half4 main(float2 fragCoord) {
     ) + half2(uCoverXform.z, uCoverXform.w) + half2(0.5, 0.5);
     float2 coordA = float2(uvA) * 48.0;
 
-    half3 layerA = half3(uNewTex.eval(coordA).rgb);
+    float3 layerA = float3(uNewTex.eval(coordA).rgb);
     if (uCrossfade < 0.999) {
-        layerA = mixOklab(half3(uOldTex.eval(coordA).rgb), layerA, half(uCrossfade));
+        layerA = mixOklab(float3(uOldTex.eval(coordA).rgb), layerA, uCrossfade);
     }
 
     // Flowing luminous warped accent ribbon sculpted from the single warped cover layer
-    half cLuma = dot(layerA, half3(0.2126, 0.7152, 0.0722));
+    float cLuma = dot(layerA, float3(0.2126, 0.7152, 0.0722));
     half ribbonMask = smoothstep(half(-0.25), half(0.45), cos(wp.x * half(2.40) - wp.y * half(3.20) - half(uRibbonPhase.x) + half(0.90)));
-    half3 ribbonGlow = clamp(layerA * (half(0.90) + half(0.50) * cLuma), half3(0.0), half3(1.0));
-    half3 coverFluid = mix(
+    float3 ribbonGlow = clamp(layerA * (0.90 + 0.50 * cLuma), float3(0.0), float3(1.0));
+    float3 coverFluid = mix(
         layerA,
-        half3(1.0) - (half3(1.0) - layerA) * (half3(1.0) - ribbonGlow * half(0.54)),
-        ribbonMask * half(0.56)
+        float3(1.0) - (float3(1.0) - layerA) * (float3(1.0) - ribbonGlow * 0.54),
+        float(ribbonMask) * 0.56
     );
 
     // 4 primary orbital color pools + 2 sculptural depth lobes via fast exp2 (0 divisions per lobe)
@@ -947,34 +963,34 @@ half4 main(float2 fragCoord) {
 
     half kSum = max(k0 + k1 + k2 + k3 + kHi + kLo, half(0.001));
     half invKSum = half(1.0) / kSum;
-    half3 lobeColor = (
-        half3(uColor0) * k0 +
-        half3(uColor1) * k1 +
-        half3(uColor2) * k2 +
-        half3(uColor3) * k3 +
-        half3(uColorHi) * kHi +
-        half3(uColorLo) * kLo
-    ) * invKSum;
+    float3 lobeColor = (
+        uColor0 * float(k0) +
+        uColor1 * float(k1) +
+        uColor2 * float(k2) +
+        uColor3 * float(k3) +
+        uColorHi * float(kHi) +
+        uColorLo * float(kLo)
+    ) * float(invKSum);
 
     // Blend warped cover mesh (62%) with vivid orbital palette pools (38%) in perceptual Oklab
-    half3 color = mixOklab(lobeColor, coverFluid, half(0.62));
-    half hiShare = kHi * invKSum;
-    half loShare = kLo * invKSum;
-    half sculptureGain = clamp(half(1.0) + hiShare * half(0.42) - loShare * half(0.48), half(0.72), half(1.24));
-    color = clamp(color * sculptureGain, half3(0.0), half3(1.0));
+    float3 color = mixOklab(lobeColor, coverFluid, 0.62);
+    float hiShare = float(kHi * invKSum);
+    float loShare = float(kLo * invKSum);
+    float sculptureGain = clamp(1.0 + hiShare * 0.42 - loShare * 0.48, 0.72, 1.24);
+    color = clamp(color * sculptureGain, float3(0.0), float3(1.0));
 
     // Vibrant chroma lift around luma eliminates muddy mid-greys while leaving true neutrals clean
-    half luma = dot(color, half3(0.2126, 0.7152, 0.0722));
-    color = clamp(mix(half3(luma), color, half(1.18)), half3(0.0), half3(1.0));
+    float luma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    color = clamp(mix(float3(luma), color, 1.18), float3(0.0), float3(1.0));
 
     // Theme-aware luminous balance + readability ceiling
-    color *= half(uToneParams.x);
-    half postLuma = dot(color, half3(0.2126, 0.7152, 0.0722));
-    half kneeStart = half(uToneParams.z);
+    color *= uToneParams.x;
+    float postLuma = dot(color, float3(0.2126, 0.7152, 0.0722));
+    float kneeStart = uToneParams.z;
     if (postLuma > kneeStart) {
-        half excess = postLuma - kneeStart;
-        half softLuma = kneeStart + excess / (excess * half(uToneParams.w) + half(1.0));
-        color *= softLuma / max(postLuma, half(0.0001));
+        float excess = postLuma - kneeStart;
+        float softLuma = kneeStart + excess / (excess * uToneParams.w + 1.0);
+        color *= softLuma / max(postLuma, 0.0001);
     }
 
     // Soft radial vignette + monotonic vertical bottom darkening
@@ -983,17 +999,17 @@ half4 main(float2 fragCoord) {
     half radialAtten = half(1.0) - (half(1.0) - radialVignette) * half(uVignetteParams.x);
     half bottomRamp = smoothstep(half(0.48), half(0.98), half(uv.y));
     half verticalAtten = half(1.0) - bottomRamp * half(uVignetteParams.y);
-    color *= clamp(radialAtten * verticalAtten, half(0.38), half(1.0));
+    color *= float(clamp(radialAtten * verticalAtten, half(0.38), half(1.0)));
 
-    // Full-res float2-hashed uncorrelated dual-axis TPDF IGN dither (peak > 1.0 LSB) eradicating dark/OLED banding
+    // Full-res float2-hashed integer-lattice dual-axis 1-LSB TPDF IGN dither in sRGB output space
     float ignA = fract(52.9829189 * fract(dot(fragCoord, float2(0.06711056, 0.00583715))));
-    float ignB = fract(52.9829189 * fract(dot(float2(fragCoord.y, fragCoord.x) * 1.13 + float2(37.0, 91.0), float2(0.06711056, 0.00583715))));
-    half3 triDither = half3(
-        half(ignA) + half(ignB) - half(1.0),
-        half(fract(ignA + 0.3333333)) + half(fract(ignB + 0.6666667)) - half(1.0),
-        half(fract(ignA + 0.6666667)) + half(fract(ignB + 0.3333333)) - half(1.0)
-    ) * half(1.15 / 255.0);
-    color = clamp(color + triDither, half3(0.0), half3(1.0));
-    return half4(color, half(1.0));
+    float ignB = fract(52.9829189 * fract(dot(float2(fragCoord.y, fragCoord.x) + float2(37.0, 91.0), float2(0.06711056, 0.00583715))));
+    float3 triDither = float3(
+        ignA + ignB - 1.0,
+        fract(ignA + 0.3333333) + fract(ignB + 0.6666667) - 1.0,
+        fract(ignA + 0.6666667) + fract(ignB + 0.3333333) - 1.0
+    ) * (1.0 / 255.0);
+    color = clamp(color + triDither, float3(0.0), float3(1.0));
+    return half4(half3(color), half(1.0));
 }
 """
