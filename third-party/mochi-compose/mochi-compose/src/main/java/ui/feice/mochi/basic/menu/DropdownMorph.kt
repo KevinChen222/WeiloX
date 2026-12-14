@@ -218,6 +218,7 @@ internal fun morphClose(
     cardRadius: Float,
     density: Float,
     detach: Boolean = false,
+    liftScale: Float = 1f,
 ): MorphFrame {
     val o = startT?.let { opening(it, anchor, card, cardRadius, density) }
     val from = o?.platter ?: card
@@ -234,7 +235,7 @@ internal fun morphClose(
     val away = sign(toCard)
     val dist = abs(toCard) / density.coerceAtLeast(1e-3f)
     val dip = min(0.21f * dist, 22f) * density * riseAndFall(t, 0.072f, 2.4f)
-    val lift = min(0.25f * dist, 19f) * density * riseAndFall(t, 0.176f, 4.9f)
+    val lift = min(0.25f * dist, 19f) * density * riseAndFall(t, 0.176f, 4.9f) * liftScale.coerceAtLeast(0f)
     val maxFrom = max(from.width, from.height).coerceAtLeast(1f)
     val scale = lerp(1f, PlatterInControl * min(anchor.width, anchor.height) / maxFrom, progress)
     val beyond = beyondRound(anchor)
@@ -245,13 +246,14 @@ internal fun morphClose(
         max(0f, lerp(from.height, from.width, progress) * scale + beyond.height * pc),
     )
     val radius = max(0f, lerp(fromRadius, from.width / 2f, progress) * scale)
+    val dropletProgress = if (liftScale <= 0f) pc else progress
     val droplet = rectAt(
         Offset(
-            lerp(fromDroplet.center.x, anchor.center.x, progress),
-            lerp(fromDroplet.center.y, anchor.center.y, progress) - away * lift * ringing,
+            lerp(fromDroplet.center.x, anchor.center.x, dropletProgress),
+            lerp(fromDroplet.center.y, anchor.center.y, dropletProgress) - away * lift * ringing,
         ),
-        lerp(fromDroplet.width, anchor.width, progress),
-        lerp(fromDroplet.height, anchor.height, progress),
+        lerp(fromDroplet.width, anchor.width, dropletProgress),
+        lerp(fromDroplet.height, anchor.height, dropletProgress),
     )
     val absorbed = EaseInOut.transform(((t / MorphCloseSeconds - 0.6f) / 0.3f).coerceIn(0f, 1f))
     val blend = containedBlend(MorphBlendDp * density * min(1f, t / 0.05f) * (1f - absorbed), platter, radius, droplet)

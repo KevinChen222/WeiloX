@@ -7,6 +7,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -16,6 +17,7 @@ import org.junit.Test
 import ui.feice.mochi.basic.computeCoverTriggerSourceAlpha
 import ui.feice.mochi.basic.computeDropletMetaballPanelAlpha
 import ui.feice.mochi.basic.computeEffectiveMetaballSmoothPx
+import ui.feice.mochi.basic.menu.morphClose
 import ui.feice.mochi.effect.glass.engine.GlassDampedSpring
 import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
 import ui.feice.mochi.effect.glass.engine.MOCHI_EXTERIOR_SHADOW_AGSL
@@ -314,25 +316,55 @@ class CleanRoomGlassEngineTest {
     fun dropletMetaballPanelAlphaDissolvesOnClose() {
         assertEquals(
             1f,
-            computeDropletMetaballPanelAlpha(settled = 0.28f, absorbed = 0f, isClosing = true),
+            computeDropletMetaballPanelAlpha(
+                settled = 0f,
+                absorbed = 0f,
+                isClosing = true,
+                closeFraction = 0.60f,
+            ),
+            1e-5f,
+        )
+        val mid = computeDropletMetaballPanelAlpha(
+            settled = 0f,
+            absorbed = 0f,
+            isClosing = true,
+            closeFraction = 0.67f,
+        )
+        assertTrue("Close midpoint must be partially transparent", mid > 0f && mid < 1f)
+        var previous = computeDropletMetaballPanelAlpha(0f, 0f, true, closeFraction = 0.64f)
+        for (closeFraction in listOf(0.66f, 0.68f, 0.70f)) {
+            val alpha = computeDropletMetaballPanelAlpha(0f, 0f, true, closeFraction = closeFraction)
+            assertTrue(
+                "Panel alpha must decrease monotonically from closeFraction 0.64 to 0.70",
+                alpha < previous,
+            )
+            previous = alpha
+        }
+        assertEquals(
+            0f,
+            computeDropletMetaballPanelAlpha(
+                settled = 0f,
+                absorbed = 0f,
+                isClosing = true,
+                closeFraction = 0.74f,
+            ),
             1e-5f,
         )
         assertEquals(
             0f,
-            computeDropletMetaballPanelAlpha(settled = 0.05f, absorbed = 0f, isClosing = true),
+            computeDropletMetaballPanelAlpha(settled = 0f, absorbed = 0f, isClosing = false),
             1e-5f,
-        )
-        val mid = computeDropletMetaballPanelAlpha(settled = 0.165f, absorbed = 0f, isClosing = true)
-        assertTrue("Close midpoint must be partially transparent", mid > 0f && mid < 1f)
-        assertTrue(
-            "Panel alpha must decrease monotonically as settled drops during close",
-            computeDropletMetaballPanelAlpha(0.20f, 0f, true) >
-                computeDropletMetaballPanelAlpha(0.10f, 0f, true),
         )
         assertEquals(
-            0.5f,
-            computeDropletMetaballPanelAlpha(settled = 0.28f, absorbed = 0.5f, isClosing = true),
+            1f,
+            computeDropletMetaballPanelAlpha(settled = 0.10f, absorbed = 0f, isClosing = false),
             1e-5f,
+        )
+        val openPanel = computeDropletMetaballPanelAlpha(settled = 0.09f, absorbed = 0f, isClosing = false)
+        val openSource = computeCoverTriggerSourceAlpha(settled = 0.09f, isClosing = false, overlapsAnchor = true)
+        assertTrue(
+            "Open handoff must not dip below full opacity",
+            openPanel + openSource >= 1.0f,
         )
     }
 
@@ -340,19 +372,39 @@ class CleanRoomGlassEngineTest {
     fun coverTriggerSourceAlphaHidesOverlappingAnchorOnClose() {
         assertEquals(
             0f,
-            computeCoverTriggerSourceAlpha(settled = 0.26f, isClosing = true, overlapsAnchor = true),
+            computeCoverTriggerSourceAlpha(
+                settled = 0f,
+                isClosing = true,
+                overlapsAnchor = true,
+                closeFraction = 0.56f,
+            ),
             1e-5f,
         )
-        assertEquals(
-            1f,
-            computeCoverTriggerSourceAlpha(settled = 0.04f, isClosing = true, overlapsAnchor = true),
-            1e-5f,
+        val mid = computeCoverTriggerSourceAlpha(
+            settled = 0f,
+            isClosing = true,
+            overlapsAnchor = true,
+            closeFraction = 0.62f,
         )
-        val mid = computeCoverTriggerSourceAlpha(settled = 0.15f, isClosing = true, overlapsAnchor = true)
         assertTrue("Close midpoint must be partially visible", mid > 0f && mid < 1f)
         assertEquals(
             1f,
-            computeCoverTriggerSourceAlpha(settled = 0.9f, isClosing = true, overlapsAnchor = false),
+            computeCoverTriggerSourceAlpha(
+                settled = 0f,
+                isClosing = true,
+                overlapsAnchor = true,
+                closeFraction = 0.68f,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            1f,
+            computeCoverTriggerSourceAlpha(
+                settled = 0f,
+                isClosing = true,
+                overlapsAnchor = false,
+                closeFraction = 0.62f,
+            ),
             1e-5f,
         )
     }
@@ -361,16 +413,26 @@ class CleanRoomGlassEngineTest {
     fun effectiveMetaballSmoothTapersToZeroOnClose() {
         assertEquals(
             18f,
-            computeEffectiveMetaballSmoothPx(rawFusePx = 18f, settled = 0.38f, isClosing = true),
+            computeEffectiveMetaballSmoothPx(
+                rawFusePx = 18f,
+                settled = 0f,
+                isClosing = true,
+                closeFraction = 0.36f,
+            ),
             1e-5f,
         )
+        val mid = computeEffectiveMetaballSmoothPx(18f, 0f, true, closeFraction = 0.46f)
+        assertTrue("Close midpoint must be partially fused", mid > 0f && mid < 18f)
         assertEquals(
             0f,
-            computeEffectiveMetaballSmoothPx(rawFusePx = 18f, settled = 0.05f, isClosing = true),
+            computeEffectiveMetaballSmoothPx(
+                rawFusePx = 18f,
+                settled = 0f,
+                isClosing = true,
+                closeFraction = 0.56f,
+            ),
             1e-5f,
         )
-        val mid = computeEffectiveMetaballSmoothPx(18f, 0.215f, true)
-        assertTrue("Close midpoint must be partially fused", mid > 0f && mid < 18f)
         assertEquals(
             18f,
             computeEffectiveMetaballSmoothPx(rawFusePx = 18f, settled = 0f, isClosing = false),
@@ -381,5 +443,23 @@ class CleanRoomGlassEngineTest {
             computeEffectiveMetaballSmoothPx(rawFusePx = Float.NaN, settled = 1f, isClosing = false),
             1e-5f,
         )
+    }
+
+    @Test
+    fun morphCloseWithZeroLiftScaleConvergesOntoFixedAnchor() {
+        val frame = morphClose(
+            t = 0.34f,
+            startT = null,
+            anchor = Rect(200f, 40f, 512f, 172f),
+            card = Rect(50f, 190f, 512f, 970f),
+            cardRadius = 72f,
+            density = 3f,
+            detach = false,
+            liftScale = 0f,
+        )
+        assertTrue("Droplet top must not lift above the fixed anchor", frame.droplet.top >= 40f - 0.5f)
+        assertTrue(abs(frame.droplet.width - 312f) < 1f)
+        assertTrue(abs(frame.droplet.height - 132f) < 1f)
+        assertTrue("Platter must stay at or above the anchor bottom", frame.platter.bottom <= 172f + 0.5f)
     }
 }

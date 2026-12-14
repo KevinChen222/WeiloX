@@ -834,10 +834,11 @@ internal fun computeDropletMetaballPanelAlpha(
     settled: Float,
     absorbed: Float,
     isClosing: Boolean,
+    closeFraction: Float = 0f,
 ): Float = if (isClosing) {
-    (smoothstep(0.05f, 0.28f, settled) * (1f - absorbed)).coerceIn(0f, 1f)
+    (1f - smoothstep(0.60f, 0.74f, closeFraction.coerceIn(0f, 1f))).coerceIn(0f, 1f)
 } else {
-    smoothstep(0.02f, 0.22f, settled).coerceIn(0f, 1f)
+    smoothstep(0.00f, 0.10f, settled).coerceIn(0f, 1f)
 }
 
 /**
@@ -848,12 +849,13 @@ internal fun computeCoverTriggerSourceAlpha(
     settled: Float,
     isClosing: Boolean,
     overlapsAnchor: Boolean,
+    closeFraction: Float = 0f,
 ): Float {
     if (!overlapsAnchor) return 1f
     return if (isClosing) {
-        (1f - smoothstep(0.04f, 0.26f, settled)).coerceIn(0f, 1f)
+        smoothstep(0.56f, 0.68f, closeFraction.coerceIn(0f, 1f)).coerceIn(0f, 1f)
     } else {
-        (1f - smoothstep(0.00f, 0.14f, settled)).coerceIn(0f, 1f)
+        (1f - smoothstep(0.04f, 0.14f, settled)).coerceIn(0f, 1f)
     }
 }
 
@@ -864,10 +866,11 @@ internal fun computeEffectiveMetaballSmoothPx(
     rawFusePx: Float,
     settled: Float,
     isClosing: Boolean,
+    closeFraction: Float = 0f,
 ): Float {
     val safeFuse = if (rawFusePx.isFinite()) rawFusePx.coerceAtLeast(0f) else 0f
     return if (isClosing) {
-        (safeFuse * smoothstep(0.05f, 0.38f, settled)).coerceAtLeast(0f)
+        (safeFuse * (1f - smoothstep(0.36f, 0.56f, closeFraction.coerceIn(0f, 1f)))).coerceAtLeast(0f)
     } else {
         safeFuse
     }
@@ -1958,6 +1961,7 @@ private fun AnchoredMenuOverlaySurface(
                         cardRadius = cornerPx,
                         density = dens,
                         detach = detach,
+                        liftScale = if (useDropletMetaball) 0f else 1f,
                     )
                 }
             }
@@ -1998,6 +2002,11 @@ private fun AnchoredMenuOverlaySurface(
                 val mounted = controller.isOverlayMounted
                 val settled = morphState.value.settled
                 val closingFrom = closeFromProvider()
+                val closeFrac = if (closingFrom != null) {
+                    (1f - progress.value / closingFrom.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 val sourceAlpha = if (!mounted) {
                     1f
                 } else if (currentHasFloatingPreview) {
@@ -2023,6 +2032,7 @@ private fun AnchoredMenuOverlaySurface(
                                 settled = settled,
                                 isClosing = closingFrom != null,
                                 overlapsAnchor = true,
+                                closeFraction = closeFrac,
                             )
                         } else {
                             if (settled > AnchoredMenuTriggerHandoffProgress) 0f else 1f
@@ -2098,10 +2108,17 @@ private fun AnchoredMenuOverlaySurface(
         val panelGlassAlpha: () -> Float = {
             if (useDropletMetaball) {
                 val m = morphState.value
+                val from = closeFromProvider()
+                val closeFrac = if (from != null) {
+                    (1f - progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 computeDropletMetaballPanelAlpha(
                     settled = m.settled,
                     absorbed = m.absorbed,
                     isClosing = closeFromProvider() != null,
+                    closeFraction = closeFrac,
                 )
             } else {
                 val exitMode = previewExitModeProvider()
@@ -2135,7 +2152,13 @@ private fun AnchoredMenuOverlaySurface(
                 smooth = {
                     val f = frame()
                     val m = morphState.value
-                    computeEffectiveMetaballSmoothPx(f.fuse, m.settled, closeFromProvider() != null)
+                    val from = closeFromProvider()
+                    val closeFrac = if (from != null) {
+                        (1f - progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    computeEffectiveMetaballSmoothPx(f.fuse, m.settled, from != null, closeFraction = closeFrac)
                 },
                 sweep = { sweep },
                 recipeSide = { min(target.width, target.height) },
@@ -2152,7 +2175,7 @@ private fun AnchoredMenuOverlaySurface(
                         if (closing) {
                             if (m.settled < 0.99f) f.button else null
                         } else {
-                            if (f.fuse > 0.5f) f.button else null
+                            if (m.settled < 0.35f || f.fuse > 0.5f) f.button else null
                         }
                     }
                 } else {
