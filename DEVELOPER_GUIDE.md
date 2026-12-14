@@ -7,7 +7,7 @@
 ## 0. 新会话开工速查（硬性工作节奏，必读）
 
 > - 若仓库根目录存在本地未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时请**一并读取并遵守**其中的本机交付、设备调试与子代理协作约定；切勿将本机路径、端口、密钥或私有工作流写回本公开文档。
-> - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，以单次读取零截断、要求表达清晰完整为准（建议控制在 **500 行以内**），避免文档无限膨胀。
+> - **文档保鲜与防截断纪律（硬性）**：**每次功能/架构/配置更新都必须同步更新本文档**；**凡涉及插件相关的任何更新（契约、运行时、网络/DRM/自适应流、预热或插件 UI/导航行为）均必须同步更新中英双语插件开发指南（[docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md) / [docs/PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md)）及对应 SDK 类型/Schema**；更新时必须顺手排查并**删去已过时、被替代或重复的旧条目**，用现行架构与结论替换历史过程，以单次读取零截断、要求表达清晰完整为准（建议控制在 **500 行以内**），避免文档无限膨胀。
 
 1. **当前版本与自动递增**：当前版本 **`2.0.44`**（`versionCode = 109`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。后续日常代码/功能/动效更新交付时，自动递增 `versionName` 末位并同步 `versionCode` **`+1`**，且必须同步更新并精简本文档。
 2. **标准构建与发布顺序**：
@@ -323,7 +323,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 | 页面组装 / 路由 / ViewModel / 系统入口 | `:app`（薄壳） | 单文件目标 300–500 行，新状态域建独立 State Holder / ViewModel，不往大文件堆砌 |
 
 ### 7.2 高频扩展要点
-- **扩展插件运行时垫片或宿主契约**：先在纯 JVM `:core:source` 声明契约，再于 `:core:plugin-runtime`（`pkg/` / `sandbox_bootstrap.js` / `bridge/` / `adapter/`）净室实现并补齐 `InProcessQuickJsEngine` + `MockWebServer` JVM 单测，同时同步更新 [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)、[docs/plugin-sdk/plugin.manifest.schema.json](docs/plugin-sdk/plugin.manifest.schema.json)、[docs/plugin-sdk/weilox-plugin.d.ts](docs/plugin-sdk/weilox-plugin.d.ts) 与 [docs/plugin-sdk/demo-plugin-pkg/](docs/plugin-sdk/demo-plugin-pkg/plugin.json) 并运行 `verifyPluginScript` / `packPluginZip`（严禁引入任何真实第三方平台名称、域名或脚本）。
+- **插件相关更新必同步插件开发指南（硬性）**：凡涉及插件契约、运行时垫片、网络/代理策略、DRM/自适应流播放、预热或插件 UI/导航行为的任何改动，先在纯 JVM `:core:source` 声明契约（如涉及）、于对应模块净室实现并补齐 `InProcessQuickJsEngine` + `MockWebServer` 等 JVM 单测，**均必须同步更新** [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)、[docs/PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md)，并按需更新 [docs/plugin-sdk/plugin.manifest.schema.json](docs/plugin-sdk/plugin.manifest.schema.json)、[docs/plugin-sdk/weilox-plugin.d.ts](docs/plugin-sdk/weilox-plugin.d.ts) 与 [docs/plugin-sdk/demo-plugin-pkg/](docs/plugin-sdk/demo-plugin-pkg/plugin.json)，运行 `verifyPluginScript` / `packPluginZip`（严禁引入任何真实第三方平台名称、域名或脚本）。
 - **新增 OpenSubsonic 接口**：`dto/SubsonicDtos.kt`（字段全给默认值）→ `SubsonicMappers.kt` → `SubsonicApiClient.kt` → `DefaultSubsonicApiClient.kt`（走 `httpExecutor.execute` 自动继承动态盐与容灾）→ `MockWebServer` JVM 单测。
 - **新增 Room Schema 迁移**：Entity/DAO 必须含 `serverId` → 升版本号 → `DatabaseMigrations.kt` 写显式 SQL 迁移（禁破坏性迁移）→ `clearServerData()` 同步清理 → 导出并核对 `schemas/*.json`。
 - **新增 `@IntoSet` 歌词源**：在 `:core:lyrics/provider/` 实现 `LyricsProvider` 并在 `LyricsModule.kt` 用 `@IntoSet` 绑定，外部在线源须受用户开关门控。
