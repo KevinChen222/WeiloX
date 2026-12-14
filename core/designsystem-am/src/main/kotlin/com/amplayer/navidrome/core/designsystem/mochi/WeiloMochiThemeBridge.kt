@@ -31,6 +31,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.asRawBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.backdropEpoch
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import ui.feice.mochi.effect.content.MochiThemeRevealHost
@@ -266,29 +267,42 @@ fun buildWeiloMochiMotionScheme(timeScale: Float): MochiMotionScheme {
 /**
  * Bridges WeiloX's [LiquidGlassTuning] onto Mochi's clean-room Apache-2.0 [MochiGlassTuning].
  *
- * Calibrates Glasmio Regular/Thick blur (`5.dp` / `6.dp`), thick-panel refraction floors
- * (`15.dp` height / `30.dp` amount), de-fogged API 33+ translucent veil alphas
- * (`0.04/0.02` Regular, `0.16/0.10` Thick), Glasmio face-matrix transfer (`Light`, `Dark`,
- * and deeper `OLED_BLACK` black point/roll-off), and `Y +8.dp` elevation shadow while explicitly
- * keeping `allowAdaptiveLumaSampling = false` so WeiloX's event-driven zero-scroll-polling
- * `BackdropLuminanceSampler` remains the single polarity pipeline.
+ * Passes Glasmio Regular/Thick/Frosted blur and refraction straight through from
+ * [LiquidGlassTuning.optics] (no artificial floors), drives Clear vs Tinted veil alphas from
+ * `isTinted`, sources the Glasmio face-matrix transfer (`Light`/`Dark Regular`/`Dark Thick`, plus
+ * deeper `OLED_BLACK` black point/roll-off) from [LiquidGlassFaceRecipe], and keeps the `Y +8.dp`
+ * elevation shadow while explicitly setting `allowAdaptiveLumaSampling = false` so WeiloX's
+ * event-driven zero-scroll-polling `BackdropLuminanceSampler` remains the single polarity pipeline.
  */
 fun buildWeiloMochiGlassTuning(
     liquidTuning: LiquidGlassTuning,
     isOled: Boolean = false,
+    isTinted: Boolean = true,
 ): MochiGlassTuning {
     val surfaceOptics = liquidTuning.optics.surfaceDefault
     val menuOptics = liquidTuning.optics.contextMenuPanel
     val press = liquidTuning.pressHighlight
-    val calibratedThickBlur = maxOf(menuOptics.blurRadius, surfaceOptics.blurRadius, 6.dp)
+    val lightFace = if (isTinted) LiquidGlassFaceRecipe.LightRegularTinted else LiquidGlassFaceRecipe.LightRegular
+    val darkRegularFace = LiquidGlassFaceRecipe.resolve(
+        isDark = true,
+        isOled = isOled,
+        isLarge = false,
+        isTinted = isTinted,
+    )
+    val darkThickFace = LiquidGlassFaceRecipe.resolve(
+        isDark = true,
+        isOled = isOled,
+        isLarge = true,
+        isTinted = isTinted,
+    )
     return MochiGlassTuning.Default.copy(
         regularBlurRadius = surfaceOptics.blurRadius,
-        thickBlurRadius = calibratedThickBlur,
-        frostedBlurRadius = (surfaceOptics.blurRadius * 2.4f).coerceAtLeast(12.dp),
+        thickBlurRadius = menuOptics.blurRadius,
+        frostedBlurRadius = (surfaceOptics.blurRadius * 1.8f).coerceAtMost(32.dp),
         refractionHeight = surfaceOptics.refractionHeight,
         refractionAmount = surfaceOptics.refractionAmount,
-        thickRefractionHeight = maxOf(menuOptics.refractionHeight, surfaceOptics.refractionHeight, 15.dp),
-        thickRefractionAmount = maxOf(menuOptics.refractionAmount, surfaceOptics.refractionAmount, 30.dp),
+        thickRefractionHeight = menuOptics.refractionHeight,
+        thickRefractionAmount = menuOptics.refractionAmount,
         depthEffect = surfaceOptics.depthEffect,
         chromaticAberration = surfaceOptics.chromaticAberration,
         vibrancy = surfaceOptics.vibrancy,
@@ -301,21 +315,21 @@ fun buildWeiloMochiGlassTuning(
         shadowAlphaLight = 0.16f,
         shadowAlphaDark = 0.22f,
         pressHighlightScale = press.masterBrightnessScale.coerceIn(0f, 1f),
-        regularTintAlphaLight = 0.04f,
-        regularTintAlphaDark = 0.02f,
-        thickTintAlphaLight = 0.16f,
-        thickTintAlphaDark = 0.10f,
-        frostedTintAlphaLight = 0.64f,
-        frostedTintAlphaDark = 0.54f,
-        faceSaturationLight = 1.20f,
-        faceSaturationDark = if (isOled) 1.28f else 1.30f,
-        faceBlackLight = 0.40f,
-        faceBlackDark = if (isOled) 0.08f else 0.125f,
-        faceWhiteLight = 1.03f,
-        faceWhiteDark = if (isOled) 1.10f else 1.125f,
-        faceWhiteFillLight = 0.20f,
-        faceLumaRollOffDarkRegular = if (isOled) 0.48f else 0.40f,
-        faceLumaRollOffDarkThick = if (isOled) 0.64f else 0.58f,
+        regularTintAlphaLight = if (isTinted) 0.28f else 0.04f,
+        regularTintAlphaDark = if (isTinted) 0.24f else 0.04f,
+        thickTintAlphaLight = if (isTinted) 0.36f else 0.14f,
+        thickTintAlphaDark = if (isTinted) 0.34f else 0.12f,
+        frostedTintAlphaLight = if (isTinted) 0.64f else 0.54f,
+        frostedTintAlphaDark = if (isTinted) 0.56f else 0.44f,
+        faceSaturationLight = lightFace.saturation,
+        faceSaturationDark = darkRegularFace.saturation,
+        faceBlackLight = lightFace.black,
+        faceBlackDark = darkRegularFace.black,
+        faceWhiteLight = lightFace.white,
+        faceWhiteDark = darkRegularFace.white,
+        faceWhiteFillLight = lightFace.faceFillAlpha,
+        faceLumaRollOffDarkRegular = darkRegularFace.lumaRollOff,
+        faceLumaRollOffDarkThick = darkThickFace.lumaRollOff,
         allowAdaptiveLumaSampling = false,
     )
 }
@@ -508,8 +522,12 @@ fun WeiloMochiThemeBridge(
     val motionScheme = remember(motionTimeScale) {
         buildWeiloMochiMotionScheme(timeScale = motionTimeScale)
     }
-    val glassTuning = remember(liquidTuning, amColors.isOled) {
-        buildWeiloMochiGlassTuning(liquidTuning = liquidTuning, isOled = amColors.isOled)
+    val glassTuning = remember(liquidTuning, amColors.isOled, glassTier) {
+        buildWeiloMochiGlassTuning(
+            liquidTuning = liquidTuning,
+            isOled = amColors.isOled,
+            isTinted = glassTier.isTintedStyle(),
+        )
     }
     val materials = remember(graphicsTier) {
         iosMaterials(

@@ -83,6 +83,42 @@ class LiquidGlassSafetyAndLensTest {
     }
 
     @Test
+    fun `resolveLiquidGlassTuning scales dock menu and surface blur while pinning top bar blur`() {
+        listOf(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.BALANCED_HAZE).forEach { tier ->
+            val baseline = resolveLiquidGlassTuning(tier = tier, blurStrength = 1f)
+            val zero = resolveLiquidGlassTuning(tier = tier, blurStrength = 0f)
+            val doubled = resolveLiquidGlassTuning(tier = tier, blurStrength = 2f)
+
+            // Dock / menu / surface blur follow the global blur strength.
+            assertEquals(0.dp, zero.optics.dockCapsule.blurRadius)
+            assertEquals(0.dp, zero.optics.contextMenuPanel.blurRadius)
+            assertEquals(0.dp, zero.optics.surfaceDefault.blurRadius)
+            assertEquals(
+                baseline.optics.dockCapsule.blurRadius * 2f,
+                doubled.optics.dockCapsule.blurRadius,
+            )
+            assertEquals(
+                baseline.optics.contextMenuPanel.blurRadius * 2f,
+                doubled.optics.contextMenuPanel.blurRadius,
+            )
+            assertEquals(
+                baseline.optics.surfaceDefault.blurRadius * 2f,
+                doubled.optics.surfaceDefault.blurRadius,
+            )
+
+            // Pinned top bar blur stays fixed regardless of blur strength.
+            assertEquals(
+                baseline.optics.pinnedTopBar.blurRadius,
+                zero.optics.pinnedTopBar.blurRadius,
+            )
+            assertEquals(
+                baseline.optics.pinnedTopBar.blurRadius,
+                doubled.optics.pinnedTopBar.blurRadius,
+            )
+        }
+    }
+
+    @Test
     fun `computeSafeLiquidGlassEffects dynamically clamps refractionHeight strictly below half minDimension`() {
         val tiny6px = computeSafeLiquidGlassEffects(
             widthPx = 6f,

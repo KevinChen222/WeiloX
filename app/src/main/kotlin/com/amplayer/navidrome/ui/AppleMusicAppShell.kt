@@ -218,6 +218,10 @@ fun AppleMusicAppShell(
         modifier = Modifier.fillMaxSize(),
     ) {
         val themedShellContent: @Composable () -> Unit = {
+            CompositionLocalProvider(
+                LocalLiquidGlassTier provides glassTier,
+                LocalLiquidGlassTuning provides resolvedGlassTuning,
+            ) {
             AppleMusicTheme(
                 themeMode = themeMode,
                 customFontFamily = customFontFamily,
@@ -314,8 +318,6 @@ fun AppleMusicAppShell(
             LocalAmBottomChromePadding provides bottomChromeClearance,
             LocalAmBrowseBackdropAllowed provides isBrowseBackdropAllowed,
             LocalAmDockBackdropScrollSignal provides dockBackdropScrollSignal,
-            LocalLiquidGlassTier provides glassTier,
-            LocalLiquidGlassTuning provides resolvedGlassTuning,
             LocalLiquidBackdrop provides liquidBackdrop,
             LocalAlbumZoomController provides albumZoomController,
             LocalAlbumBackdropPolarityRegistry provides albumBackdropPolarityRegistry,
@@ -471,6 +473,7 @@ fun AppleMusicAppShell(
             }
             }
         }
+            }
             }
         }
 

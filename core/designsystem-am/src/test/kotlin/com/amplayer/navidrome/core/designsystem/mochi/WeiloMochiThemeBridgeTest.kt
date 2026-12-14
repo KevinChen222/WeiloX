@@ -25,10 +25,12 @@ import com.amplayer.navidrome.core.designsystem.theme.toMochiTextStyles
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
 import com.amplayer.navidrome.core.jelly.JellyZoomTransitionMath
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsSpec
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
+import com.amplayer.navidrome.core.liquidglass.tuning.resolveLiquidGlassTuning
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -278,32 +280,62 @@ class WeiloMochiThemeBridgeTest {
     @Test
     fun glassTuningBridge_alignsWithLiquidGlassTuningAndDisablesPollingLuma() {
         val defaultMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
+        // Tinted preset pass-through with zero artificial blur/refraction floors.
         assertEquals(14.dp, defaultMochiTuning.regularBlurRadius)
         assertEquals(16.dp, defaultMochiTuning.thickBlurRadius)
+        assertEquals(25.2f, defaultMochiTuning.frostedBlurRadius.value, 0.01f)
         assertEquals(8.dp, defaultMochiTuning.refractionHeight)
         assertEquals(8.dp, defaultMochiTuning.refractionAmount)
-        assertEquals(15.dp, defaultMochiTuning.thickRefractionHeight)
-        assertEquals(30.dp, defaultMochiTuning.thickRefractionAmount)
-        assertEquals(0.04f, defaultMochiTuning.regularTintAlphaLight, 0.001f)
-        assertEquals(0.02f, defaultMochiTuning.regularTintAlphaDark, 0.001f)
-        assertEquals(0.16f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
-        assertEquals(0.10f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
+        assertEquals(12.dp, defaultMochiTuning.thickRefractionHeight)
+        assertEquals(18.dp, defaultMochiTuning.thickRefractionAmount)
+        // Tinted veil alphas
+        assertEquals(0.28f, defaultMochiTuning.regularTintAlphaLight, 0.001f)
+        assertEquals(0.24f, defaultMochiTuning.regularTintAlphaDark, 0.001f)
+        assertEquals(0.36f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
+        assertEquals(0.34f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
         assertEquals(0.64f, defaultMochiTuning.frostedTintAlphaLight, 0.001f)
-        assertEquals(0.54f, defaultMochiTuning.frostedTintAlphaDark, 0.001f)
+        assertEquals(0.56f, defaultMochiTuning.frostedTintAlphaDark, 0.001f)
         assertEquals(24.dp, defaultMochiTuning.shadowRadius)
         assertEquals(8.dp, defaultMochiTuning.shadowOffsetY)
         assertEquals(0.16f, defaultMochiTuning.shadowAlphaLight, 0.001f)
         assertEquals(0.22f, defaultMochiTuning.shadowAlphaDark, 0.001f)
         assertEquals(0f, defaultMochiTuning.highlightAngle, 0.001f)
-        assertEquals(1.20f, defaultMochiTuning.faceSaturationLight, 0.001f)
-        assertEquals(1.30f, defaultMochiTuning.faceSaturationDark, 0.001f)
-        assertEquals(0.40f, defaultMochiTuning.faceBlackLight, 0.001f)
-        assertEquals(0.125f, defaultMochiTuning.faceBlackDark, 0.001f)
-        assertEquals(1.03f, defaultMochiTuning.faceWhiteLight, 0.001f)
-        assertEquals(1.125f, defaultMochiTuning.faceWhiteDark, 0.001f)
-        assertEquals(0.20f, defaultMochiTuning.faceWhiteFillLight, 0.001f)
-        assertEquals(0.40f, defaultMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
-        assertEquals(0.58f, defaultMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+
+        // Light face mirrors LightRegularTinted (Tinted default).
+        val lightFace = LiquidGlassFaceRecipe.LightRegularTinted
+        assertEquals(lightFace.saturation, defaultMochiTuning.faceSaturationLight, 0.001f)
+        assertEquals(1.08f, defaultMochiTuning.faceSaturationLight, 0.001f)
+        assertEquals(lightFace.black, defaultMochiTuning.faceBlackLight, 0.001f)
+        assertEquals(0.48f, defaultMochiTuning.faceBlackLight, 0.001f)
+        assertEquals(lightFace.white, defaultMochiTuning.faceWhiteLight, 0.001f)
+        assertEquals(1.00f, defaultMochiTuning.faceWhiteLight, 0.001f)
+        assertEquals(lightFace.faceFillAlpha, defaultMochiTuning.faceWhiteFillLight, 0.001f)
+        assertEquals(0.44f, defaultMochiTuning.faceWhiteFillLight, 0.001f)
+
+        // Dark regular/thick faces mirror DarkSmallTinted / DarkLargeTinted.
+        val darkRegularFace = LiquidGlassFaceRecipe.resolve(
+            isDark = true,
+            isOled = false,
+            isLarge = false,
+            isTinted = true,
+        )
+        val darkThickFace = LiquidGlassFaceRecipe.resolve(
+            isDark = true,
+            isOled = false,
+            isLarge = true,
+            isTinted = true,
+        )
+        assertEquals(darkRegularFace.saturation, defaultMochiTuning.faceSaturationDark, 0.001f)
+        assertEquals(1.12f, defaultMochiTuning.faceSaturationDark, 0.001f)
+        assertEquals(darkRegularFace.black, defaultMochiTuning.faceBlackDark, 0.001f)
+        assertEquals(0.05f, defaultMochiTuning.faceBlackDark, 0.001f)
+        assertEquals(darkRegularFace.white, defaultMochiTuning.faceWhiteDark, 0.001f)
+        assertEquals(0.80f, defaultMochiTuning.faceWhiteDark, 0.001f)
+        assertEquals(darkRegularFace.lumaRollOff, defaultMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(0.78f, defaultMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(darkThickFace.lumaRollOff, defaultMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+        assertEquals(0.90f, defaultMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+
         assertTrue(defaultMochiTuning.depthEffect)
         assertFalse(defaultMochiTuning.chromaticAberration)
         assertTrue(defaultMochiTuning.vibrancy)
@@ -314,9 +346,29 @@ class WeiloMochiThemeBridgeTest {
         )
 
         val oledMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default, isOled = true)
-        assertEquals(0.08f, oledMochiTuning.faceBlackDark, 0.001f)
-        assertEquals(0.48f, oledMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
-        assertEquals(0.64f, oledMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+        val oledDarkRegularFace = LiquidGlassFaceRecipe.resolve(
+            isDark = true,
+            isOled = true,
+            isLarge = false,
+            isTinted = true,
+        )
+        val oledDarkThickFace = LiquidGlassFaceRecipe.resolve(
+            isDark = true,
+            isOled = true,
+            isLarge = true,
+            isTinted = true,
+        )
+        assertEquals(oledDarkRegularFace.saturation, oledMochiTuning.faceSaturationDark, 0.001f)
+        assertEquals(1.10f, oledMochiTuning.faceSaturationDark, 0.001f)
+        assertEquals(oledDarkRegularFace.black, oledMochiTuning.faceBlackDark, 0.001f)
+        assertEquals(0.03f, oledMochiTuning.faceBlackDark, 0.001f)
+        assertEquals(oledDarkRegularFace.white, oledMochiTuning.faceWhiteDark, 0.001f)
+        assertEquals(0.76f, oledMochiTuning.faceWhiteDark, 0.001f)
+        assertEquals(oledDarkRegularFace.lumaRollOff, oledMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(0.85f, oledMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(oledDarkThickFace.lumaRollOff, oledMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+        assertEquals(0.95f, oledMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+        assertEquals(lightFace.black, oledMochiTuning.faceBlackLight, 0.001f)
         assertFalse(oledMochiTuning.allowAdaptiveLumaSampling)
 
         val customLiquidTuning = LiquidGlassTuning(
@@ -347,6 +399,7 @@ class WeiloMochiThemeBridgeTest {
         val customMochiTuning = buildWeiloMochiGlassTuning(customLiquidTuning)
         assertEquals(6.dp, customMochiTuning.regularBlurRadius)
         assertEquals(12.dp, customMochiTuning.thickBlurRadius)
+        assertEquals(10.8f, customMochiTuning.frostedBlurRadius.value, 0.01f)
         assertEquals(14.dp, customMochiTuning.refractionHeight)
         assertEquals(26.dp, customMochiTuning.refractionAmount)
         assertEquals(18.dp, customMochiTuning.thickRefractionHeight)
@@ -354,7 +407,50 @@ class WeiloMochiThemeBridgeTest {
         assertEquals(0.62f, customMochiTuning.pressHighlightScale, 0.001f)
         assertEquals(0.50f, customMochiTuning.highlightColorAlphaLight, 0.001f)
         assertEquals(0.40f, customMochiTuning.highlightColorAlphaDark, 0.001f)
+        assertEquals(0.28f, customMochiTuning.regularTintAlphaLight, 0.001f)
+        assertEquals(0.34f, customMochiTuning.thickTintAlphaDark, 0.001f)
         assertFalse(customMochiTuning.allowAdaptiveLumaSampling)
+    }
+
+    @Test
+    fun glassTuningBridge_clearVsTintedSeparatesAlphasAndZeroBlurStrengthHasNoFloor() {
+        // Tinted is the default bridge style; Clear explicitly drops the veil/tint recipes.
+        val tinted = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
+        val clear = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default, isTinted = false)
+
+        assertEquals(0.28f, tinted.regularTintAlphaLight, 0.001f)
+        assertEquals(0.24f, tinted.regularTintAlphaDark, 0.001f)
+        assertEquals(0.36f, tinted.thickTintAlphaLight, 0.001f)
+        assertEquals(0.34f, tinted.thickTintAlphaDark, 0.001f)
+        assertEquals(0.64f, tinted.frostedTintAlphaLight, 0.001f)
+        assertEquals(0.56f, tinted.frostedTintAlphaDark, 0.001f)
+
+        assertEquals(0.04f, clear.regularTintAlphaLight, 0.001f)
+        assertEquals(0.04f, clear.regularTintAlphaDark, 0.001f)
+        assertEquals(0.14f, clear.thickTintAlphaLight, 0.001f)
+        assertEquals(0.12f, clear.thickTintAlphaDark, 0.001f)
+        assertEquals(0.54f, clear.frostedTintAlphaLight, 0.001f)
+        assertEquals(0.44f, clear.frostedTintAlphaDark, 0.001f)
+
+        // Clear drives LightRegular / DarkSmall / DarkLarge face recipes.
+        val clearLightFace = LiquidGlassFaceRecipe.LightRegular
+        assertEquals(clearLightFace.saturation, clear.faceSaturationLight, 0.001f)
+        assertEquals(0.36f, clear.faceBlackLight, 0.001f)
+        assertEquals(0.22f, clear.faceWhiteFillLight, 0.001f)
+        assertEquals(0.55f, clear.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(0.72f, clear.faceLumaRollOffDarkThick, 0.001f)
+
+        // blurStrength = 0f must pass 0.dp straight through every blur role.
+        val zeroBlurTuning = resolveLiquidGlassTuning(
+            tier = LiquidGlassTier.BALANCED_HAZE,
+            blurStrength = 0f,
+        )
+        listOf(true, false).forEach { isTinted ->
+            val zero = buildWeiloMochiGlassTuning(zeroBlurTuning, isTinted = isTinted)
+            assertEquals(0.dp, zero.regularBlurRadius)
+            assertEquals(0.dp, zero.thickBlurRadius)
+            assertEquals(0.dp, zero.frostedBlurRadius)
+        }
     }
 
     @Test

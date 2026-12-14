@@ -613,9 +613,12 @@ data class LiquidOpticsPresets(
 }
 
 /**
- * Resolves the tier-appropriate optical presets and scales every role's blur radius by
+ * Resolves the tier-appropriate optical presets and scales each role's blur radius by
  * [blurStrength] (clamped to `[MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH]` and
  * [MAX_EFFECTIVE_GLASS_BLUR_DP]), preserving [base]'s press-highlight and physics tuning.
+ *
+ * [LiquidOpticsSpec.blurRadius] for `pinnedTopBar` intentionally stays unscaled so the pinned
+ * top bar's blur remains visually fixed for every global blur-strength setting.
  */
 fun resolveLiquidGlassTuning(
     tier: LiquidGlassTier,
@@ -640,7 +643,7 @@ fun resolveLiquidGlassTuning(
             dockCapsule = presets.dockCapsule.scaled(),
             miniPlayerCapsule = presets.miniPlayerCapsule.scaled(),
             contextMenuPanel = presets.contextMenuPanel.scaled(),
-            pinnedTopBar = presets.pinnedTopBar.scaled(),
+            pinnedTopBar = presets.pinnedTopBar,
         ),
     )
 }
