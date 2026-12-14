@@ -174,13 +174,18 @@ fun Modifier.liquidMenuTriggerWithRootHeight(
                 triggerToken = triggerToken,
                 triggerBoundsInRoot = currentCustomAnchorProvider?.invoke() ?: coordsHolder.boundsInRoot,
             ) == true
+            val sourceAlpha = if (hiddenByOverlay) {
+                currentSession?.sourceVisibilityAlpha?.coerceIn(0f, 1f) ?: 0f
+            } else {
+                1f
+            }
             if (hiddenByOverlay) {
                 // Avoid reading bloom Animatables while hidden so this node never invalidates
                 // ancestor LiquidBackdrop sources during the 120Hz menu expansion animation.
                 transformOrigin = TransformOrigin.Center
                 scaleX = 1f
                 scaleY = 1f
-                alpha = 0f
+                alpha = sourceAlpha
             } else {
                 val visuals = LiquidMenuTriggerPressVisualsMath.resolve(
                     pressProgress = resolvedBloomState.pressProgress,

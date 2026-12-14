@@ -126,7 +126,6 @@ import ui.feice.mochi.anim.MochiMotions
 import ui.feice.mochi.anim.awaitFrameSettle
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.anim.rememberFramePeriodNanos
-import ui.feice.mochi.basic.menu.AlwaysFreezeBackdrop
 import ui.feice.mochi.basic.menu.DropdownFrame
 import ui.feice.mochi.basic.menu.LiquidPanelGlass
 import ui.feice.mochi.basic.menu.MochiCoverDismissPolicy
@@ -824,6 +823,54 @@ internal fun computeFloatingPreviewSourceRevealAlpha(
     val f = flightProgress.coerceIn(0f, 1f)
     if (f >= FloatingPreviewSourceRevealThreshold) return 0f
     return 1f - smoothstep(0f, FloatingPreviewSourceRevealThreshold, f)
+}
+
+/**
+ * Panel opacity for the droplet-metaball menu surface.
+ * During close the panel dissolves with the absorbed droplet, while open leaves the source
+ * anchor only after the droplet has visibly detached.
+ */
+internal fun computeDropletMetaballPanelAlpha(
+    settled: Float,
+    absorbed: Float,
+    isClosing: Boolean,
+): Float = if (isClosing) {
+    (smoothstep(0.05f, 0.28f, settled) * (1f - absorbed)).coerceIn(0f, 1f)
+} else {
+    smoothstep(0.02f, 0.22f, settled).coerceIn(0f, 1f)
+}
+
+/**
+ * Source trigger visibility while the Cover-mode panel overlaps its anchor.
+ * Non-overlapping anchors always stay fully visible.
+ */
+internal fun computeCoverTriggerSourceAlpha(
+    settled: Float,
+    isClosing: Boolean,
+    overlapsAnchor: Boolean,
+): Float {
+    if (!overlapsAnchor) return 1f
+    return if (isClosing) {
+        (1f - smoothstep(0.04f, 0.26f, settled)).coerceIn(0f, 1f)
+    } else {
+        (1f - smoothstep(0.00f, 0.14f, settled)).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Effective metaball smooth radius; tapers to zero while the droplet is re-absorbed on close.
+ */
+internal fun computeEffectiveMetaballSmoothPx(
+    rawFusePx: Float,
+    settled: Float,
+    isClosing: Boolean,
+): Float {
+    val safeFuse = if (rawFusePx.isFinite()) rawFusePx.coerceAtLeast(0f) else 0f
+    return if (isClosing) {
+        (safeFuse * smoothstep(0.05f, 0.38f, settled)).coerceAtLeast(0f)
+    } else {
+        safeFuse
+    }
 }
 
 private class TopFeatherMaskBrushCache {
@@ -1970,8 +2017,19 @@ private fun AnchoredMenuOverlaySurface(
                     )
                 } else {
                     val overlapsAnchor = currentPhysicalAnchor?.let { !it.isEmpty && currentTarget.overlaps(it) } == true
-                    val hidden = currentCover && overlapsAnchor && settled > AnchoredMenuTriggerHandoffProgress
-                    if (hidden) 0f else 1f
+                    if (currentCover && overlapsAnchor) {
+                        if (!reduceMotion) {
+                            computeCoverTriggerSourceAlpha(
+                                settled = settled,
+                                isClosing = closingFrom != null,
+                                overlapsAnchor = true,
+                            )
+                        } else {
+                            if (settled > AnchoredMenuTriggerHandoffProgress) 0f else 1f
+                        }
+                    } else {
+                        1f
+                    }
                 }
                 Triple(mounted, settled, sourceAlpha)
             }.collect { (mounted, settled, sourceAlpha) ->
@@ -2040,11 +2098,11 @@ private fun AnchoredMenuOverlaySurface(
         val panelGlassAlpha: () -> Float = {
             if (useDropletMetaball) {
                 val m = morphState.value
-                if (closeFromProvider() != null) {
-                    (1f - m.absorbed).coerceIn(0f, 1f)
-                } else {
-                    smoothstep(0.02f, 0.22f, m.settled)
-                }
+                computeDropletMetaballPanelAlpha(
+                    settled = m.settled,
+                    absorbed = m.absorbed,
+                    isClosing = closeFromProvider() != null,
+                )
             } else {
                 val exitMode = previewExitModeProvider()
                 if (hasFloatingPreview && exitMode != FloatingPreviewExitMode.RETURN_TO_SOURCE) {
@@ -2074,16 +2132,29 @@ private fun AnchoredMenuOverlaySurface(
                 frame = frame,
                 corner = panelCornerRadius,
                 group = null,
-                smooth = { frame().fuse },
+                smooth = {
+                    val f = frame()
+                    val m = morphState.value
+                    computeEffectiveMetaballSmoothPx(f.fuse, m.settled, closeFromProvider() != null)
+                },
                 sweep = { sweep },
                 recipeSide = { min(target.width, target.height) },
                 shadowScale = { morphState.value.settled },
-                freezeBackdrop = AlwaysFreezeBackdrop,
+                freezeBackdrop = { closeFromProvider() != null },
                 target = target,
                 dark = { resolvedDark },
                 alpha = panelGlassAlpha,
                 liveDroplet = if (useDropletMetaball) {
-                    { val f = frame(); if (f.fuse > 0.5f) f.button else null }
+                    {
+                        val f = frame()
+                        val m = morphState.value
+                        val closing = closeFromProvider() != null
+                        if (closing) {
+                            if (m.settled < 0.99f) f.button else null
+                        } else {
+                            if (f.fuse > 0.5f) f.button else null
+                        }
+                    }
                 } else {
                     null
                 },

@@ -13,6 +13,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ui.feice.mochi.basic.computeCoverTriggerSourceAlpha
+import ui.feice.mochi.basic.computeDropletMetaballPanelAlpha
+import ui.feice.mochi.basic.computeEffectiveMetaballSmoothPx
 import ui.feice.mochi.effect.glass.engine.GlassDampedSpring
 import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
 import ui.feice.mochi.effect.glass.engine.MOCHI_EXTERIOR_SHADOW_AGSL
@@ -267,6 +270,116 @@ class CleanRoomGlassEngineTest {
         assertTrue(
             "Live lens shader must clamp UV sampling strictly inside ROI texture bounds",
             MOCHI_LIVE_LENS_AGSL.contains("clamp(sampleCoord, float2(0.5), uTexBounds)"),
+        )
+    }
+
+    @Test
+    fun freezeBackdropSuppressesSettledRebakeButNeverSkipsInitialBake() {
+        assertFalse(
+            "Frozen backdrop must not rebake on advancing epoch once a valid ROI is baked",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = true,
+                backdropEpoch = 9L,
+                lastBakedEpoch = 1L,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+                freezeBackdrop = true,
+            ),
+        )
+        assertTrue(
+            "Frozen backdrop must still perform the initial bake",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = false,
+                backdropEpoch = 9L,
+                lastBakedEpoch = Long.MIN_VALUE,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+                freezeBackdrop = true,
+            ),
+        )
+        assertTrue(
+            "Unfrozen settled glass keeps refreshing when the live epoch advances",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = true,
+                backdropEpoch = 9L,
+                lastBakedEpoch = 1L,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+                freezeBackdrop = false,
+            ),
+        )
+    }
+
+    @Test
+    fun dropletMetaballPanelAlphaDissolvesOnClose() {
+        assertEquals(
+            1f,
+            computeDropletMetaballPanelAlpha(settled = 0.28f, absorbed = 0f, isClosing = true),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            computeDropletMetaballPanelAlpha(settled = 0.05f, absorbed = 0f, isClosing = true),
+            1e-5f,
+        )
+        val mid = computeDropletMetaballPanelAlpha(settled = 0.165f, absorbed = 0f, isClosing = true)
+        assertTrue("Close midpoint must be partially transparent", mid > 0f && mid < 1f)
+        assertTrue(
+            "Panel alpha must decrease monotonically as settled drops during close",
+            computeDropletMetaballPanelAlpha(0.20f, 0f, true) >
+                computeDropletMetaballPanelAlpha(0.10f, 0f, true),
+        )
+        assertEquals(
+            0.5f,
+            computeDropletMetaballPanelAlpha(settled = 0.28f, absorbed = 0.5f, isClosing = true),
+            1e-5f,
+        )
+    }
+
+    @Test
+    fun coverTriggerSourceAlphaHidesOverlappingAnchorOnClose() {
+        assertEquals(
+            0f,
+            computeCoverTriggerSourceAlpha(settled = 0.26f, isClosing = true, overlapsAnchor = true),
+            1e-5f,
+        )
+        assertEquals(
+            1f,
+            computeCoverTriggerSourceAlpha(settled = 0.04f, isClosing = true, overlapsAnchor = true),
+            1e-5f,
+        )
+        val mid = computeCoverTriggerSourceAlpha(settled = 0.15f, isClosing = true, overlapsAnchor = true)
+        assertTrue("Close midpoint must be partially visible", mid > 0f && mid < 1f)
+        assertEquals(
+            1f,
+            computeCoverTriggerSourceAlpha(settled = 0.9f, isClosing = true, overlapsAnchor = false),
+            1e-5f,
+        )
+    }
+
+    @Test
+    fun effectiveMetaballSmoothTapersToZeroOnClose() {
+        assertEquals(
+            18f,
+            computeEffectiveMetaballSmoothPx(rawFusePx = 18f, settled = 0.38f, isClosing = true),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            computeEffectiveMetaballSmoothPx(rawFusePx = 18f, settled = 0.05f, isClosing = true),
+            1e-5f,
+        )
+        val mid = computeEffectiveMetaballSmoothPx(18f, 0.215f, true)
+        assertTrue("Close midpoint must be partially fused", mid > 0f && mid < 18f)
+        assertEquals(
+            18f,
+            computeEffectiveMetaballSmoothPx(rawFusePx = 18f, settled = 0f, isClosing = false),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            computeEffectiveMetaballSmoothPx(rawFusePx = Float.NaN, settled = 1f, isClosing = false),
+            1e-5f,
         )
     }
 }

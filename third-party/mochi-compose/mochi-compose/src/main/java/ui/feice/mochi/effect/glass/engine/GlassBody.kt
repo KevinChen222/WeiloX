@@ -274,6 +274,7 @@ internal fun GlassBody(
             liveDroplet = liveDroplet,
             liveDropletRadiusPx = liveDropletRadiusPx,
             liveSmoothPx = liveSmoothPx,
+            freezeBackdrop = freezeBackdrop,
             hold = hold,
             scaleX = scaleX,
             scaleY = scaleY,
@@ -548,9 +549,11 @@ internal fun shouldRebakeScreenSpaceGlassBackdrop(
     lastBakedEpoch: Long,
     isActivelyMorphing: Boolean,
     geometryOrStyleChanged: Boolean,
+    freezeBackdrop: Boolean = false,
 ): Boolean {
     if (backdropEpoch == 0L) return false
     if (!hasBaked || geometryOrStyleChanged) return true
+    if (freezeBackdrop) return false
     return backdropEpoch > 0L && backdropEpoch != lastBakedEpoch && !isActivelyMorphing
 }
 
@@ -608,6 +611,7 @@ private fun LiveScreenSpaceGlassBody(
     liveDroplet: (() -> Rect?)? = null,
     liveDropletRadiusPx: (() -> Float)? = null,
     liveSmoothPx: (() -> Float)? = null,
+    freezeBackdrop: (() -> Boolean)? = null,
     hold: (() -> Rect?)?,
     scaleX: () -> Float,
     scaleY: () -> Float,
@@ -637,6 +641,7 @@ private fun LiveScreenSpaceGlassBody(
             liveDroplet = liveDroplet,
             liveDropletRadiusPx = liveDropletRadiusPx,
             liveSmoothPx = liveSmoothPx,
+            freezeBackdrop = freezeBackdrop,
             hold = hold,
             scaleX = scaleX,
             scaleY = scaleY,
@@ -689,6 +694,7 @@ private class LiveScreenSpaceGlassElement(
     val liveDroplet: (() -> Rect?)? = null,
     val liveDropletRadiusPx: (() -> Float)? = null,
     val liveSmoothPx: (() -> Float)? = null,
+    val freezeBackdrop: (() -> Boolean)? = null,
     val hold: (() -> Rect?)?,
     val scaleX: () -> Float,
     val scaleY: () -> Float,
@@ -713,6 +719,7 @@ private class LiveScreenSpaceGlassElement(
         liveDroplet = liveDroplet,
         liveDropletRadiusPx = liveDropletRadiusPx,
         liveSmoothPx = liveSmoothPx,
+        freezeBackdrop = freezeBackdrop,
         hold = hold,
         scaleX = scaleX,
         scaleY = scaleY,
@@ -733,7 +740,8 @@ private class LiveScreenSpaceGlassElement(
             node.tuning != tuning
         val dropletInputsChanged = node.liveDroplet !== liveDroplet ||
             node.liveDropletRadiusPx !== liveDropletRadiusPx ||
-            node.liveSmoothPx !== liveSmoothPx
+            node.liveSmoothPx !== liveSmoothPx ||
+            node.freezeBackdrop !== freezeBackdrop
         node.backdrop = backdrop
         node.backdropEpoch = backdropEpoch
         node.glass = glass
@@ -746,6 +754,7 @@ private class LiveScreenSpaceGlassElement(
         node.liveDroplet = liveDroplet
         node.liveDropletRadiusPx = liveDropletRadiusPx
         node.liveSmoothPx = liveSmoothPx
+        node.freezeBackdrop = freezeBackdrop
         node.hold = hold
         node.scaleX = scaleX
         node.scaleY = scaleY
@@ -785,6 +794,7 @@ private class LiveScreenSpaceGlassElement(
             liveDroplet === other.liveDroplet &&
             liveDropletRadiusPx === other.liveDropletRadiusPx &&
             liveSmoothPx === other.liveSmoothPx &&
+            freezeBackdrop === other.freezeBackdrop &&
             hold === other.hold &&
             scaleX === other.scaleX &&
             scaleY === other.scaleY &&
@@ -807,6 +817,7 @@ private class LiveScreenSpaceGlassElement(
         result = 31 * result + System.identityHashCode(liveDroplet)
         result = 31 * result + System.identityHashCode(liveDropletRadiusPx)
         result = 31 * result + System.identityHashCode(liveSmoothPx)
+        result = 31 * result + System.identityHashCode(freezeBackdrop)
         result = 31 * result + tuning.hashCode()
         return result
     }
@@ -845,6 +856,7 @@ private class LiveScreenSpaceGlassNode(
     var liveDroplet: (() -> Rect?)? = null,
     var liveDropletRadiusPx: (() -> Float)? = null,
     var liveSmoothPx: (() -> Float)? = null,
+    var freezeBackdrop: (() -> Boolean)? = null,
     var hold: (() -> Rect?)?,
     var scaleX: () -> Float,
     var scaleY: () -> Float,
@@ -1064,7 +1076,8 @@ private class LiveScreenSpaceGlassNode(
             droplet != null &&
             droplet.width >= 1f &&
             droplet.height >= 1f &&
-            rawSmooth > 0.5f
+            rawSmooth.isFinite() &&
+            rawSmooth >= 0f
         val metaballDroplet = droplet.takeIf { isMetaballActive }
 
         val isActivelyMorphing = hasDrawnFrame && (
@@ -1157,6 +1170,7 @@ private class LiveScreenSpaceGlassNode(
                 lastBakedEpoch = lastBakedEpoch,
                 isActivelyMorphing = isActivelyMorphing,
                 geometryOrStyleChanged = geometryOrStyleChanged,
+                freezeBackdrop = freezeBackdrop?.invoke() == true,
             )
         ) {
             if (hasBaked && layerSize != lastBakedSize) {
@@ -1227,6 +1241,14 @@ private class LiveScreenSpaceGlassNode(
             null
         }
         val bakedScale = lastBakedSamplingScale
+        val contactStrokePx = 0.53.dp.toPx()
+        val rimScale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
+        val highlightWeight = (tuning.highlightAlpha * 2.2f).coerceIn(0f, 1.2f)
+        val highlightColorAlpha = if (isDark) tuning.highlightColorAlphaDark else tuning.highlightColorAlphaLight
+        val matchedTopAlpha = ((if (isDark) 0.26f else 0.44f) *
+            highlightColorAlpha.coerceIn(0.2f, 1f) *
+            highlightWeight *
+            rimScale).coerceIn(0f, 0.55f)
         val lensEffect = if (lensParams != null) {
             obtainLiveLensEffect(
                 sizeX = rect.width * bakedScale,
@@ -1273,13 +1295,12 @@ private class LiveScreenSpaceGlassNode(
                 smoothK = if (metaballDroplet != null) rawSmooth * bakedScale else 0f,
                 veilColor = tintVeilColor,
                 rimWidth = if (metaballDroplet != null) {
-                    tuning.highlightWidth.toPx().coerceAtLeast(1f) * 2.2f * bakedScale
+                    tuning.highlightWidth.toPx().coerceAtLeast(contactStrokePx) * bakedScale
                 } else {
                     0f
                 },
                 rimAlpha = if (metaballDroplet != null) {
-                    ((if (isDark) 0.28f else 0.44f) * tuning.highlightAlpha * 2.2f)
-                        .coerceIn(0f, 0.65f)
+                    matchedTopAlpha
                 } else {
                     0f
                 },
@@ -1725,11 +1746,14 @@ half4 metaballLens(float2 coord) {
     float2 unitGrad = length(grad) > 0.0001 ? normalize(grad) : float2(0.0, -1.0);
     float rimBand = 1.0 - smoothstep(0.0, max(uRimWidth, 0.5), max(-sd, 0.0));
     float2 lightDir = normalize(float2(-0.35, -1.0));
-    float directional = clamp(0.5 + 0.5 * dot(unitGrad, lightDir), 0.0, 1.0);
+    float dirDot = clamp(0.5 + 0.5 * dot(unitGrad, lightDir), 0.0, 1.0);
+    float directional = mix(0.32, 1.0, dirDot * dirDot);
     float rim = clamp(uRimAlpha, 0.0, 0.65) * rimBand * directional;
+    float contactBand = 1.0 - smoothstep(0.0, max(uRimWidth * 0.6, 0.35), max(-sd, 0.0));
+    rgb *= (1.0 - 0.12 * contactBand);
     rgb += float3(rim);
 
-    float mask = 1.0 - smoothstep(-0.75, 0.75, sd);
+    float mask = 1.0 - smoothstep(-0.45, 0.45, sd);
     return half4(half3(rgb * mask), half(outA * mask));
 }
 

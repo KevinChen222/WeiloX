@@ -735,6 +735,9 @@ internal fun DetailCornerActionCapsule(
 ) {
     val moreBloomState = rememberLiquidMenuTriggerBloomState()
     val dragSession = LocalLiquidMenuDragSession.current
+    val sourceAlpha = dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f
+    val isFullyHidden = sourceAlpha <= 0.001f
+    val isHandedOff = sourceAlpha < 0.999f
     val glassEnv = LocalLiquidGlassEnvironment.current
     val tuning = LocalLiquidGlassTuning.current
     val pressHighlightTuning = tuning.pressHighlight
@@ -767,7 +770,7 @@ internal fun DetailCornerActionCapsule(
             .height(DetailCornerChromeMetrics.ControlHeight)
             .previewChromeCapsuleOccluder(
                 zone = PreviewChromeOccluderZone.TOP_CAPSULE,
-                alphaProvider = { if (dragSession?.isAnchorHidden(moreAnchorId) == true) 0f else 1f },
+                alphaProvider = { dragSession?.triggerVisibilityAlpha(moreAnchorId) ?: 1f },
             )
             .onGloballyPositioned { coords ->
                 if (coords.isAttached) {
@@ -775,11 +778,10 @@ internal fun DetailCornerActionCapsule(
                 }
             }
             .graphicsLayer {
-                val isHidden = dragSession?.isAnchorHidden(moreAnchorId) == true
-                if (isHidden) {
+                if (isHandedOff) {
                     scaleX = 1f
                     scaleY = 1f
-                    alpha = 0f
+                    alpha = sourceAlpha
                 } else {
                     val moreLift = lerp(1f, 1.07f, moreBloomState.pressProgress.coerceIn(0f, 1f))
                     val primaryLift = lerp(1f, 1.035f, primaryPressAnim.value.coerceIn(0f, 1f))
@@ -794,8 +796,7 @@ internal fun DetailCornerActionCapsule(
                 shape = { ContinuousCapsule },
                 glassTier = glassTier,
                 effects = { _ ->
-                    val isHidden = dragSession?.isAnchorHidden(moreAnchorId) == true
-                    if (isHidden || currentCanSample?.invoke() == false) {
+                    if (isFullyHidden || currentCanSample?.invoke() == false) {
                         LiquidBackdropEffects.Disabled
                     } else {
                         val liveSpec = animatedGlass.currentSpec()
@@ -814,12 +815,11 @@ internal fun DetailCornerActionCapsule(
                     }
                 },
                 highlight = {
-                    if (!capsuleLensSupported || currentCanSample?.invoke() == false) {
+                    if (isFullyHidden || !capsuleLensSupported || currentCanSample?.invoke() == false) {
                         null
                     } else {
                         val liveSpec = animatedGlass.currentSpec()
-                        val isHidden = dragSession?.isAnchorHidden(moreAnchorId) == true
-                        val boost = if (isHidden) {
+                        val boost = if (isHandedOff) {
                             0f
                         } else {
                             max(
@@ -848,8 +848,7 @@ internal fun DetailCornerActionCapsule(
                 },
                 shadow = {
                     val liveSpec = animatedGlass.currentSpec()
-                    val isHidden = dragSession?.isAnchorHidden(moreAnchorId) == true
-                    val boost = if (isHidden) {
+                    val boost = if (isHandedOff) {
                         0f
                     } else {
                         max(
@@ -870,7 +869,7 @@ internal fun DetailCornerActionCapsule(
                 },
                 canSampleBackdrop = {
                     currentCanSample?.invoke() != false &&
-                        dragSession?.isAnchorHidden(moreAnchorId) != true
+                        !isFullyHidden
                 },
                 onDrawSurface = {
                     val liveSpec = animatedGlass.currentSpec()
@@ -881,8 +880,7 @@ internal fun DetailCornerActionCapsule(
                 },
                 onDrawFront = {
                     val liveSpec = animatedGlass.currentSpec()
-                    val isHidden = dragSession?.isAnchorHidden(moreAnchorId) == true
-                    val edgeBoost = if (isHidden) {
+                    val edgeBoost = if (isHandedOff) {
                         0f
                     } else {
                         max(
@@ -908,8 +906,7 @@ internal fun DetailCornerActionCapsule(
                                 useFallbackFill = true,
                             )
                             drawContent()
-                            val isHidden = dragSession?.isAnchorHidden(moreAnchorId) == true
-                            val edgeBoost = if (isHidden) {
+                            val edgeBoost = if (isHandedOff) {
                                 0f
                             } else {
                                 max(
@@ -929,9 +926,8 @@ internal fun DetailCornerActionCapsule(
             )
             .drawWithContent {
                 drawContent()
-                val isHidden = dragSession?.isAnchorHidden(moreAnchorId) == true
-                val moreGlow = if (isHidden) 0f else moreBloomState.glowProgress
-                val primaryGlow = if (isHidden) 0f else primaryPressAnim.value * 0.55f
+                val moreGlow = if (isHandedOff) 0f else moreBloomState.glowProgress
+                val primaryGlow = if (isHandedOff) 0f else primaryPressAnim.value * 0.55f
                 val activeGlow = max(moreGlow, primaryGlow)
                 if (activeGlow > 0.004f) {
                     val clampedGlow = activeGlow.coerceIn(0f, 1f)
