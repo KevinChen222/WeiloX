@@ -24,15 +24,17 @@ import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
 import ui.feice.mochi.effect.glass.engine.MOCHI_EXTERIOR_SHADOW_AGSL
 import ui.feice.mochi.effect.glass.engine.MOCHI_GLASMIO_FACE_AGSL
 import ui.feice.mochi.effect.glass.engine.MOCHI_LIVE_LENS_AGSL
-import ui.feice.mochi.effect.glass.engine.buildMochiRoundedRectVariableBlurAgsl
+import ui.feice.mochi.effect.glass.engine.MOCHI_PYRAMID_MASK_AGSL
+import ui.feice.mochi.effect.glass.engine.MOCHI_PYRAMID_MID_BLUR_RATIO
 import ui.feice.mochi.effect.glass.engine.computeLiveGlassRectFromTransform
-import ui.feice.mochi.effect.glass.engine.computeMochiVariableBlurSigmaPx
+import ui.feice.mochi.effect.glass.engine.computeMochiPyramidBlurWeights
 import ui.feice.mochi.effect.glass.engine.computeScreenSpaceGlassRoi
 import ui.feice.mochi.effect.glass.engine.outlineReach
 import ui.feice.mochi.effect.glass.engine.resolveLiveGlassSamplingScale
 import ui.feice.mochi.effect.glass.engine.resolveMochiEdgeClearBlurBand
+import ui.feice.mochi.effect.glass.engine.resolveMochiPyramidMidBlurPx
+import ui.feice.mochi.effect.glass.engine.resolveMochiSpecularRimAlphas
 import ui.feice.mochi.effect.glass.engine.shouldRebakeScreenSpaceGlassBackdrop
-import ui.feice.mochi.effect.glass.engine.shouldUseHighTapMochiVariableBlur
 import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceGlass
 import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceVariableBlur
 import ui.feice.mochi.theme.MochiGlass
@@ -589,10 +591,10 @@ class CleanRoomGlassEngineTest {
         assertEquals(44f * 0.045f * 3f, button.clearRimPx, 1e-4f)
         assertEquals(44f * 0.25f * 3f, button.fadeEndPx, 1e-4f)
 
-        // 254dp menu panel at density 3 -> 762px, clamped clear rim (2.5dp) & fade end (18dp)
+        // 254dp menu panel at density 3 -> 762px, clamped clear rim (2.0dp) & fade end (22dp)
         val menu = resolveMochiEdgeClearBlurBand(minDimensionPx = 254f * 3f, density = 3f)
-        assertEquals(2.5f * 3f, menu.clearRimPx, 1e-4f)
-        assertEquals(18f * 3f, menu.fadeEndPx, 1e-4f)
+        assertEquals(2.0f * 3f, menu.clearRimPx, 1e-4f)
+        assertEquals(22f * 3f, menu.fadeEndPx, 1e-4f)
         assertTrue(menu.clearRimPx < menu.fadeEndPx)
 
         // Density 1 keeps the dp clamps visible but smaller in px
@@ -610,45 +612,98 @@ class CleanRoomGlassEngineTest {
     }
 
     @Test
-    fun variableBlurSigmaAndHighTapGateMatchBlurRadius() {
-        assertEquals(12f * 0.57735f, computeMochiVariableBlurSigmaPx(12f), 1e-4f)
-        assertEquals(0f, computeMochiVariableBlurSigmaPx(0.05f), 1e-5f)
-        assertEquals(0f, computeMochiVariableBlurSigmaPx(Float.NaN), 1e-5f)
-        assertEquals(0.5f, computeMochiVariableBlurSigmaPx(0.051f), 1e-5f)
+    fun pyramidBlurWeightsConserveUnitSumWithZeroSharpDeepOverlap() {
+        val sharp = computeMochiPyramidBlurWeights(0f)
+        assertEquals(1f, sharp.w0, 1e-5f)
+        assertEquals(0f, sharp.w1, 1e-5f)
+        assertEquals(0f, sharp.w2, 1e-5f)
 
-        assertFalse(shouldUseHighTapMochiVariableBlur(10f))
-        assertTrue(shouldUseHighTapMochiVariableBlur(10.0001f))
-        assertFalse(shouldUseHighTapMochiVariableBlur(Float.NaN))
-        assertFalse(shouldUseHighTapMochiVariableBlur(Float.POSITIVE_INFINITY))
+        val mid = computeMochiPyramidBlurWeights(0.5f)
+        assertEquals(0f, mid.w0, 1e-5f)
+        assertEquals(1f, mid.w1, 1e-5f)
+        assertEquals(0f, mid.w2, 1e-5f)
+
+        val deep = computeMochiPyramidBlurWeights(1f)
+        assertEquals(0f, deep.w0, 1e-5f)
+        assertEquals(0f, deep.w1, 1e-5f)
+        assertEquals(1f, deep.w2, 1e-5f)
+
+        for (step in 0..100) {
+            val weights = computeMochiPyramidBlurWeights(step / 100f)
+            assertEquals(1f, weights.w0 + weights.w1 + weights.w2, 1e-4f)
+            assertTrue(weights.w0 >= -1e-5f)
+            assertTrue(weights.w1 >= -1e-5f)
+            assertTrue(weights.w2 >= -1e-5f)
+            assertTrue("Sharp and deep levels must not overlap", weights.w0 <= 1e-5f || weights.w2 <= 1e-5f)
+        }
+
+        // Out-of-range and non-finite fades clamp safely.
+        assertEquals(1f, computeMochiPyramidBlurWeights(-1f).w0, 1e-5f)
+        assertEquals(1f, computeMochiPyramidBlurWeights(Float.NaN).w2, 1e-5f)
+
+        assertEquals(12f * MOCHI_PYRAMID_MID_BLUR_RATIO, resolveMochiPyramidMidBlurPx(12f), 1e-4f)
+        assertEquals(0.5f, resolveMochiPyramidMidBlurPx(1f), 1e-5f)
+        assertEquals(0f, resolveMochiPyramidMidBlurPx(0.05f), 1e-5f)
+        assertEquals(0f, resolveMochiPyramidMidBlurPx(Float.NaN), 1e-5f)
     }
 
     @Test
-    fun variableBlurAgsContainsSeparableSdfTapsAndSafeEarlyExit() {
-        val fast = buildMochiRoundedRectVariableBlurAgsl(8)
-        val high = buildMochiRoundedRectVariableBlurAgsl(16)
-        for (shader in listOf(fast, high)) {
-            assertTrue(shader.contains("uniform shader content;"))
-            assertTrue(shader.contains("uniform float2 uSize;"))
-            assertTrue(shader.contains("uniform float2 uOffset;"))
-            assertTrue(shader.contains("uniform float4 uCornerRadii;"))
-            assertTrue(shader.contains("uniform float2 uLayerBounds;"))
-            assertTrue(shader.contains("uniform float uMaxSigma;"))
-            assertTrue(shader.contains("uniform float uEdgeClearPx;"))
-            assertTrue(shader.contains("uniform float uEdgeFadeEndPx;"))
-            assertTrue(shader.contains("uniform float2 uDir;"))
-            assertTrue(shader.contains("half4 main(float2 coord)"))
-            assertTrue(shader.contains("float sd = sdRoundedRect(centered, halfSize, r);"))
-            assertTrue(shader.contains("float d = max(0.0, -sd);"))
-            assertTrue(shader.contains("smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d)"))
-            assertTrue(shader.contains("float sigma = uMaxSigma * fade;"))
-            assertTrue(shader.contains("if (sigma <= 0.25) {"))
-            assertTrue(shader.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds));"))
-            assertTrue(shader.contains("float2 stepVec = uDir * (sigma *"))
-            assertFalse(Regex("""\bvec[234]\b""").containsMatchIn(shader))
-            assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(shader))
-        }
-        assertEquals(4, Regex("""acc \+= tapPair""").findAll(fast).count())
-        assertEquals(8, Regex("""acc \+= tapPair""").findAll(high).count())
+    fun pyramidMaskAgslContainsSingleTapLevelSelectionAndSafeEarlyExit() {
+        val shader = MOCHI_PYRAMID_MASK_AGSL
+        assertTrue(shader.contains("uniform shader content;"))
+        assertTrue(shader.contains("uniform float2 uSize;"))
+        assertTrue(shader.contains("uniform float2 uOffset;"))
+        assertTrue(shader.contains("uniform float4 uCornerRadii;"))
+        assertTrue(shader.contains("uniform float2 uLayerBounds;"))
+        assertTrue(shader.contains("uniform float uEdgeClearPx;"))
+        assertTrue(shader.contains("uniform float uEdgeFadeEndPx;"))
+        assertTrue(shader.contains("uniform float uLevel;"))
+        assertTrue(shader.contains("half4 main(float2 coord)"))
+        assertTrue(shader.contains("float sd = sdRoundedRect(centered, halfSize, r);"))
+        assertTrue(shader.contains("float d = max(0.0, -sd);"))
+        assertTrue(
+            shader.contains(
+                "float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);",
+            ),
+        )
+        assertTrue(shader.contains("float u01 = smoothstep(0.0, 0.5, fade);"))
+        assertTrue(shader.contains("float u12 = smoothstep(0.5, 1.0, fade);"))
+        assertTrue(shader.contains("float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);"))
+        assertTrue(shader.contains("if (w <= 0.0005) {"))
+        assertTrue(shader.contains("return half4(0.0);"))
+        assertTrue(shader.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);"))
+        assertEquals(1, Regex("""content\.eval""").findAll(shader).count())
+        assertFalse(Regex("""\bvec[234]\b""").containsMatchIn(shader))
+        assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(shader))
+        assertFalse(shader.contains("0.0h"))
+    }
+
+    @Test
+    fun liveLensAgslIncludesSdfFadedVeilAndSpecularRimStaysVisibleInDarkMode() {
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("uniform float uVeilFadeEndPx;"))
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("float computeVeilScale(float sd, float fadeEndPx)"))
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("computeVeilScale(sd, uVeilFadeEndPx)"))
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("mix(0.25, 1.0, smoothstep(0.0, fadeEndPx, d))"))
+
+        val darkRim = resolveMochiSpecularRimAlphas(
+            isDark = true,
+            pressBoost = 0f,
+            tuning = MochiGlassTuning.Default,
+        )
+        assertTrue(darkRim.topAlpha in 0.24f..0.32f)
+        assertTrue(darkRim.contactAlpha >= 0.20f)
+        assertTrue(darkRim.midAlpha > 0f)
+        assertTrue(darkRim.bottomAlpha > 0f)
+
+        val pressed = resolveMochiSpecularRimAlphas(
+            isDark = true,
+            pressBoost = 1f,
+            tuning = MochiGlassTuning.Default,
+        )
+        assertTrue(pressed.topAlpha >= darkRim.topAlpha)
+        assertTrue(pressed.bottomAlpha >= darkRim.bottomAlpha)
+        assertTrue(pressed.topAlpha <= 0.60f)
+        assertTrue(pressed.bottomAlpha <= 0.36f)
     }
 
     @Test

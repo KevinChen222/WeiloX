@@ -82,7 +82,7 @@ class BottomBarBlurDefaultsTest {
         assertEquals(5.dp, LiquidOpticsPresets.UNIFIED_BLUR_RADIUS)
         assertTrue("Resting dock lens gating defaults to true for quiet resting mask", optics.gateDockRestingLens)
 
-        // Tinted default presets unify Regular/dock to 14dp blur (16dp menu); Clear onArtworkButton uses 6dp blur with zero outer ray
+        // Tinted default presets unify Regular/dock to 14dp blur (32dp menu); Clear onArtworkButton uses 6dp blur with zero outer ray
         assertEquals(14.dp, optics.surfaceDefault.blurRadius)
         assertEquals(14.dp, optics.buttonDefault.blurRadius)
         assertEquals(14.dp, optics.circleButtonDefault.blurRadius)
@@ -90,7 +90,7 @@ class BottomBarBlurDefaultsTest {
         assertEquals(0f, optics.onArtworkButton.outerRefractionOpacity, 1e-5f)
         assertEquals(14.dp, optics.dockCapsule.blurRadius)
         assertEquals(14.dp, optics.miniPlayerCapsule.blurRadius)
-        assertEquals(16.dp, optics.contextMenuPanel.blurRadius)
+        assertEquals(32.dp, optics.contextMenuPanel.blurRadius)
         assertEquals(14.dp, optics.pinnedTopBar.blurRadius)
 
         // Calibrated Tinted dock & mini-player dual-ray refraction presets
@@ -103,8 +103,8 @@ class BottomBarBlurDefaultsTest {
         assertEquals(8.dp, optics.miniPlayerCapsule.refractionAmount)
 
         // Context menu optical depth & vibrancy (chromatic aberration globally disabled)
-        assertEquals(12.dp, optics.contextMenuPanel.refractionHeight)
-        assertEquals(18.dp, optics.contextMenuPanel.refractionAmount)
+        assertEquals(18.dp, optics.contextMenuPanel.refractionHeight)
+        assertEquals(34.dp, optics.contextMenuPanel.refractionAmount)
         assertTrue(optics.contextMenuPanel.vibrancy)
         assertFalse(optics.contextMenuPanel.chromaticAberration)
         assertFalse(optics.surfaceDefault.chromaticAberration)
@@ -155,8 +155,16 @@ class BottomBarBlurDefaultsTest {
         assertEquals(0.72f, darkLarge.lumaRollOff, 1e-5f)
 
         val oledLarge = LiquidGlassFaceRecipe.OledDarkLarge
-        assertEquals(0.04f, oledLarge.black, 1e-5f)
+        assertEquals(0.02f, oledLarge.black, 1e-5f)
         assertEquals(0.80f, oledLarge.lumaRollOff, 1e-5f)
+
+        val darkLargeTinted = LiquidGlassFaceRecipe.DarkLargeTinted
+        assertEquals(0.025f, darkLargeTinted.black, 1e-5f)
+        assertEquals(1.20f, darkLargeTinted.saturation, 1e-5f)
+
+        val oledLargeTinted = LiquidGlassFaceRecipe.OledDarkLargeTinted
+        assertEquals(0.02f, oledLargeTinted.black, 1e-5f)
+        assertEquals(1.18f, oledLargeTinted.saturation, 1e-5f)
 
         val clear = LiquidGlassFaceRecipe.Clear
         assertEquals(1.06f, clear.saturation, 1e-5f)

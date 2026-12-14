@@ -481,10 +481,9 @@ private class SharedBlurredBackdropNode(
     private var cachedBlurKey: Int = -1
     private var cachedBlurEffect: AndroidRenderEffect? = null
     private var multiLensShader: RuntimeShader? = null
-    private var varBlurHFast: RuntimeShader? = null
-    private var varBlurVFast: RuntimeShader? = null
-    private var varBlurHHigh: RuntimeShader? = null
-    private var varBlurVHigh: RuntimeShader? = null
+    private var pyramidMask0: RuntimeShader? = null
+    private var pyramidMask1: RuntimeShader? = null
+    private var pyramidMask2: RuntimeShader? = null
     private var cachedComposedEffect: RenderEffect? = null
     private var cachedEffectValid: Boolean = false
     private val slotEffectKeyBuf: IntArray = IntArray(4 + MAX_SHARED_BACKDROP_CAPSULES * 26)
@@ -628,10 +627,9 @@ private class SharedBlurredBackdropNode(
         cachedBlurEffect = null
         cachedBlurKey = -1
         multiLensShader = null
-        varBlurHFast = null
-        varBlurVFast = null
-        varBlurHHigh = null
-        varBlurVHigh = null
+        pyramidMask0 = null
+        pyramidMask1 = null
+        pyramidMask2 = null
         cachedComposedEffect = null
         cachedEffectValid = false
     }
@@ -861,49 +859,42 @@ private class SharedBlurredBackdropNode(
             return cachedComposedEffect
         }
 
-        val sigma = computeVariableBlurSigmaPx(scaledBlur)
-        val highTap = shouldUseHighTapVariableBlur(sigma)
-        val variableBlurEffect = if (activeCount > 0 && scaledBlur > 0.05f) {
+        val pyramidBlurEffect = if (activeCount > 0 && scaledBlur > 0.05f) {
             runCatching {
-                val hShader = if (highTap) {
-                    varBlurHHigh ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_HIGH_AGSL).also { varBlurHHigh = it }
-                } else {
-                    varBlurHFast ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_FAST_AGSL).also { varBlurHFast = it }
-                }
-                val vShader = if (highTap) {
-                    varBlurVHigh ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_HIGH_AGSL).also { varBlurVHigh = it }
-                } else {
-                    varBlurVFast ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_FAST_AGSL).also { varBlurVFast = it }
-                }
-                configureMultiCapsuleVarBlurShader(
-                    shader = hShader,
+                val m0 = pyramidMask0 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask0 = it }
+                val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
+                val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
+                configureMultiCapsulePyramidMaskShader(
+                    shader = m0,
                     activeCount = activeCount,
                     layerW = layerW,
                     layerH = layerH,
-                    sigma = sigma,
-                    dirX = 1f,
-                    dirY = 0f,
                     slots = slots,
+                    level = 0f,
                 )
-                configureMultiCapsuleVarBlurShader(
-                    shader = vShader,
+                configureMultiCapsulePyramidMaskShader(
+                    shader = m1,
                     activeCount = activeCount,
                     layerW = layerW,
                     layerH = layerH,
-                    sigma = sigma,
-                    dirX = 0f,
-                    dirY = 1f,
                     slots = slots,
+                    level = 1f,
                 )
-                val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
-                val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
-                AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+                configureMultiCapsulePyramidMaskShader(
+                    shader = m2,
+                    activeCount = activeCount,
+                    layerW = layerW,
+                    layerH = layerH,
+                    slots = slots,
+                    level = 2f,
+                )
+                buildLiquidPyramidBlurEffect(m0, m1, m2, scaledBlur)
             }.getOrNull()
         } else {
             null
         }
 
-        val blurEffect = variableBlurEffect ?: if (blurKey == cachedBlurKey && cachedBlurEffect != null) {
+        val blurEffect = pyramidBlurEffect ?: if (blurKey == cachedBlurKey && cachedBlurEffect != null) {
             cachedBlurEffect!!
         } else {
             AndroidRenderEffect.createBlurEffect(
@@ -951,35 +942,32 @@ private class SharedBlurredBackdropNode(
         return composed
     }
 
-    private fun configureMultiCapsuleVarBlurShader(
+    private fun configureMultiCapsulePyramidMaskShader(
         shader: RuntimeShader,
         activeCount: Int,
         layerW: Int,
         layerH: Int,
-        sigma: Float,
-        dirX: Float,
-        dirY: Float,
         slots: Array<SharedBackdropCapsuleSlot>,
+        level: Float,
     ) {
         shader.setFloatUniform("uCount", activeCount.toFloat())
         shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
-        shader.setFloatUniform("uMaxSigma", sigma)
-        shader.setFloatUniform("uDir", dirX, dirY)
+        shader.setFloatUniform("uLevel", level)
         var packedIdx = 0
         for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
             val slot = slots[i]
             if (slot.active) {
-                setPackedVarBlurUniforms(shader, packedIdx, slot)
+                setPackedPyramidMaskUniforms(shader, packedIdx, slot)
                 packedIdx++
             }
         }
         while (packedIdx < MAX_SHARED_BACKDROP_CAPSULES) {
-            clearPackedVarBlurUniforms(shader, packedIdx)
+            clearPackedPyramidMaskUniforms(shader, packedIdx)
             packedIdx++
         }
     }
 
-    private fun setPackedVarBlurUniforms(
+    private fun setPackedPyramidMaskUniforms(
         shader: RuntimeShader,
         index: Int,
         slot: SharedBackdropCapsuleSlot,
@@ -1008,7 +996,7 @@ private class SharedBlurredBackdropNode(
         }
     }
 
-    private fun clearPackedVarBlurUniforms(shader: RuntimeShader, index: Int) {
+    private fun clearPackedPyramidMaskUniforms(shader: RuntimeShader, index: Int) {
         when (index) {
             0 -> {
                 shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f)

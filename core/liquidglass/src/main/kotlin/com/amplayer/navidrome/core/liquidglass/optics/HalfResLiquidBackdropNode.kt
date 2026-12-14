@@ -157,10 +157,9 @@ internal class HalfResLiquidBackdropNode(
 
     private var lensShader: RuntimeShader? = null
     private var planarFaceShader: RuntimeShader? = null
-    private var varBlurHFast: RuntimeShader? = null
-    private var varBlurVFast: RuntimeShader? = null
-    private var varBlurHHigh: RuntimeShader? = null
-    private var varBlurVHigh: RuntimeShader? = null
+    private var pyramidMask0: RuntimeShader? = null
+    private var pyramidMask1: RuntimeShader? = null
+    private var pyramidMask2: RuntimeShader? = null
     private var cachedEffect: RenderEffect? = null
     private var cachedEffectValid: Boolean = false
     private var cachedEffectScale: Float = Float.NaN
@@ -172,7 +171,6 @@ internal class HalfResLiquidBackdropNode(
     private var cachedEffectBlurKey: Int = -1
     private var cachedEffectEdgeClearKey: Int = -1
     private var cachedEffectEdgeFadeKey: Int = -1
-    private var cachedEffectHighTap: Boolean = false
     private var cachedEffectRefrHKey: Int = -1
     private var cachedEffectRefrAmtKey: Int = -1
     private var cachedEffectOuterHKey: Int = -1
@@ -203,10 +201,9 @@ internal class HalfResLiquidBackdropNode(
         cachedEffectValid = false
         lensShader = null
         planarFaceShader = null
-        varBlurHFast = null
-        varBlurVFast = null
-        varBlurHHigh = null
-        varBlurVHigh = null
+        pyramidMask0 = null
+        pyramidMask1 = null
+        pyramidMask2 = null
     }
 
     private fun obtainOrCreateBackdropLayer(): GraphicsLayer? {
@@ -607,8 +604,6 @@ internal class HalfResLiquidBackdropNode(
         val c1Key = (c1 * 4f).roundToInt()
         val c2Key = (c2 * 4f).roundToInt()
         val c3Key = (c3 * 4f).roundToInt()
-        val sigma = computeVariableBlurSigmaPx(scaledBlur)
-        val highTap = shouldUseHighTapVariableBlur(sigma)
         val edgeBand = resolveEdgeClearBlurBand(min(scaledW.toFloat(), scaledH.toFloat()), density)
         val edgeClearKey = (edgeBand.clearRimPx * 4f).roundToInt()
         val edgeFadeKey = (edgeBand.fadeEndPx * 4f).roundToInt()
@@ -624,7 +619,6 @@ internal class HalfResLiquidBackdropNode(
             cachedEffectBlurKey == blurKey &&
             cachedEffectEdgeClearKey == edgeClearKey &&
             cachedEffectEdgeFadeKey == edgeFadeKey &&
-            cachedEffectHighTap == highTap &&
             cachedEffectRefrHKey == refrHKey &&
             cachedEffectRefrAmtKey == refrAmtKey &&
             cachedEffectOuterHKey == outerHKey &&
@@ -656,48 +650,46 @@ internal class HalfResLiquidBackdropNode(
 
         var current: AndroidRenderEffect? = null
         if (scaledBlur > 0.05f) {
-            val variableBlur = runCatching {
-                val hShader = if (highTap) {
-                    varBlurHHigh ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_HIGH_AGSL).also { varBlurHHigh = it }
-                } else {
-                    varBlurHFast ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_FAST_AGSL).also { varBlurHFast = it }
-                }
-                val vShader = if (highTap) {
-                    varBlurVHigh ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_HIGH_AGSL).also { varBlurVHigh = it }
-                } else {
-                    varBlurVFast ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_FAST_AGSL).also { varBlurVFast = it }
-                }
-                configureVariableBlurShader(
-                    shader = hShader,
+            val pyramidBlur = runCatching {
+                val m0 = pyramidMask0 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask0 = it }
+                val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
+                val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
+                configurePyramidMaskShader(
+                    shader = m0,
                     scaledW = scaledW,
                     scaledH = scaledH,
                     scaledPad = scaledPad,
                     radii = floatArrayOf(c0, c1, c2, c3),
                     layerW = layerW,
                     layerH = layerH,
-                    sigma = sigma,
                     edgeBand = edgeBand,
-                    dirX = 1f,
-                    dirY = 0f,
+                    level = 0f,
                 )
-                configureVariableBlurShader(
-                    shader = vShader,
+                configurePyramidMaskShader(
+                    shader = m1,
                     scaledW = scaledW,
                     scaledH = scaledH,
                     scaledPad = scaledPad,
                     radii = floatArrayOf(c0, c1, c2, c3),
                     layerW = layerW,
                     layerH = layerH,
-                    sigma = sigma,
                     edgeBand = edgeBand,
-                    dirX = 0f,
-                    dirY = 1f,
+                    level = 1f,
                 )
-                val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
-                val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
-                AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+                configurePyramidMaskShader(
+                    shader = m2,
+                    scaledW = scaledW,
+                    scaledH = scaledH,
+                    scaledPad = scaledPad,
+                    radii = floatArrayOf(c0, c1, c2, c3),
+                    layerW = layerW,
+                    layerH = layerH,
+                    edgeBand = edgeBand,
+                    level = 2f,
+                )
+                buildLiquidPyramidBlurEffect(m0, m1, m2, scaledBlur)
             }.getOrNull()
-            current = variableBlur ?: AndroidRenderEffect.createBlurEffect(
+            current = pyramidBlur ?: AndroidRenderEffect.createBlurEffect(
                 scaledBlur,
                 scaledBlur,
                 Shader.TileMode.CLAMP,
@@ -772,7 +764,6 @@ internal class HalfResLiquidBackdropNode(
         cachedEffectBlurKey = blurKey
         cachedEffectEdgeClearKey = edgeClearKey
         cachedEffectEdgeFadeKey = edgeFadeKey
-        cachedEffectHighTap = highTap
         cachedEffectRefrHKey = refrHKey
         cachedEffectRefrAmtKey = refrAmtKey
         cachedEffectOuterHKey = outerHKey
@@ -790,7 +781,7 @@ internal class HalfResLiquidBackdropNode(
         return composed
     }
 
-    private fun configureVariableBlurShader(
+    private fun configurePyramidMaskShader(
         shader: RuntimeShader,
         scaledW: Int,
         scaledH: Int,
@@ -798,18 +789,15 @@ internal class HalfResLiquidBackdropNode(
         radii: FloatArray,
         layerW: Int,
         layerH: Int,
-        sigma: Float,
         edgeBand: EdgeClearBlurBand,
-        dirX: Float,
-        dirY: Float,
+        level: Float,
     ) {
         shader.setFloatUniform("uSize", scaledW.toFloat(), scaledH.toFloat())
         shader.setFloatUniform("uOffset", -scaledPad.toFloat(), -scaledPad.toFloat())
         shader.setFloatUniform("uCornerRadii", radii[0], radii[1], radii[2], radii[3])
         shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
-        shader.setFloatUniform("uMaxSigma", sigma)
         shader.setFloatUniform("uEdgeClearPx", edgeBand.clearRimPx)
         shader.setFloatUniform("uEdgeFadeEndPx", edgeBand.fadeEndPx)
-        shader.setFloatUniform("uDir", dirX, dirY)
+        shader.setFloatUniform("uLevel", level)
     }
 }

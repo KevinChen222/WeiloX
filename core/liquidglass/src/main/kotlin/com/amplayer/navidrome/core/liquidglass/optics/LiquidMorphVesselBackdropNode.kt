@@ -148,10 +148,9 @@ internal class LiquidMorphVesselBackdropNode(
     private var cachedPlanarFaceValid: Boolean = false
 
     private var lensShader: RuntimeShader? = null
-    private var varBlurHFast: RuntimeShader? = null
-    private var varBlurVFast: RuntimeShader? = null
-    private var varBlurHHigh: RuntimeShader? = null
-    private var varBlurVHigh: RuntimeShader? = null
+    private var pyramidMask0: RuntimeShader? = null
+    private var pyramidMask1: RuntimeShader? = null
+    private var pyramidMask2: RuntimeShader? = null
     private var cachedLensEffect: RenderEffect? = null
     private var cachedLensEffectValid: Boolean = false
     private var cachedLensVarBlur: Boolean = false
@@ -160,7 +159,6 @@ internal class LiquidMorphVesselBackdropNode(
     private var cachedLensLayerH: Int = -1
     private var cachedLensEdgeClearKey: Int = -1
     private var cachedLensEdgeFadeKey: Int = -1
-    private var cachedLensHighTap: Boolean = false
     private var cachedLensSizeXKey: Int = -1
     private var cachedLensSizeYKey: Int = -1
     private var cachedLensOffsetXKey: Int = -1
@@ -216,10 +214,9 @@ internal class LiquidMorphVesselBackdropNode(
         cachedPlanarFaceKey = -1
         cachedPlanarFaceValid = false
         lensShader = null
-        varBlurHFast = null
-        varBlurVFast = null
-        varBlurHHigh = null
-        varBlurVHigh = null
+        pyramidMask0 = null
+        pyramidMask1 = null
+        pyramidMask2 = null
         cachedLensEffect = null
         cachedLensEffectValid = false
         cachedLensFaceActive = false
@@ -559,8 +556,6 @@ internal class LiquidMorphVesselBackdropNode(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         val scaledBlur = safeBlurPx * samplingScale
         val blurKey = (scaledBlur * 4f).roundToInt()
-        val sigma = computeVariableBlurSigmaPx(scaledBlur)
-        val highTap = shouldUseHighTapVariableBlur(sigma)
         val edgeBand = resolveEdgeClearBlurBand(min(uniforms.uSizeX, uniforms.uSizeY), density)
         val edgeClearKey = (edgeBand.clearRimPx * 4f).roundToInt()
         val edgeFadeKey = (edgeBand.fadeEndPx * 4f).roundToInt()
@@ -581,7 +576,6 @@ internal class LiquidMorphVesselBackdropNode(
             cachedLensLayerH == layerH &&
             cachedLensEdgeClearKey == edgeClearKey &&
             cachedLensEdgeFadeKey == edgeFadeKey &&
-            cachedLensHighTap == highTap &&
             cachedLensSizeXKey == sizeXKey &&
             cachedLensSizeYKey == sizeYKey &&
             cachedLensOffsetXKey == offsetXKey &&
@@ -602,39 +596,34 @@ internal class LiquidMorphVesselBackdropNode(
 
         val variableBlurEffect = if (useVariableBlur) {
             runCatching {
-                val hShader = if (highTap) {
-                    varBlurHHigh ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_HIGH_AGSL).also { varBlurHHigh = it }
-                } else {
-                    varBlurHFast ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_FAST_AGSL).also { varBlurHFast = it }
-                }
-                val vShader = if (highTap) {
-                    varBlurVHigh ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_HIGH_AGSL).also { varBlurVHigh = it }
-                } else {
-                    varBlurVFast ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_FAST_AGSL).also { varBlurVFast = it }
-                }
-                configureVariableBlurShader(
-                    shader = hShader,
+                val m0 = pyramidMask0 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask0 = it }
+                val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
+                val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
+                configurePyramidMaskShader(
+                    shader = m0,
                     uniforms = uniforms,
                     layerW = layerW,
                     layerH = layerH,
-                    sigma = sigma,
                     edgeBand = edgeBand,
-                    dirX = 1f,
-                    dirY = 0f,
+                    level = 0f,
                 )
-                configureVariableBlurShader(
-                    shader = vShader,
+                configurePyramidMaskShader(
+                    shader = m1,
                     uniforms = uniforms,
                     layerW = layerW,
                     layerH = layerH,
-                    sigma = sigma,
                     edgeBand = edgeBand,
-                    dirX = 0f,
-                    dirY = 1f,
+                    level = 1f,
                 )
-                val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
-                val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
-                AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+                configurePyramidMaskShader(
+                    shader = m2,
+                    uniforms = uniforms,
+                    layerW = layerW,
+                    layerH = layerH,
+                    edgeBand = edgeBand,
+                    level = 2f,
+                )
+                buildLiquidPyramidBlurEffect(m0, m1, m2, scaledBlur)
             }.getOrNull()
         } else {
             null
@@ -690,7 +679,6 @@ internal class LiquidMorphVesselBackdropNode(
         cachedLensLayerH = layerH
         cachedLensEdgeClearKey = edgeClearKey
         cachedLensEdgeFadeKey = edgeFadeKey
-        cachedLensHighTap = highTap
         cachedLensSizeXKey = sizeXKey
         cachedLensSizeYKey = sizeYKey
         cachedLensOffsetXKey = offsetXKey
@@ -704,24 +692,21 @@ internal class LiquidMorphVesselBackdropNode(
         return effect
     }
 
-    private fun configureVariableBlurShader(
+    private fun configurePyramidMaskShader(
         shader: RuntimeShader,
         uniforms: MorphVesselLensUniforms,
         layerW: Int,
         layerH: Int,
-        sigma: Float,
         edgeBand: EdgeClearBlurBand,
-        dirX: Float,
-        dirY: Float,
+        level: Float,
     ) {
         shader.setFloatUniform("uSize", uniforms.uSizeX, uniforms.uSizeY)
         shader.setFloatUniform("uOffset", uniforms.uOffsetX, uniforms.uOffsetY)
         val r = uniforms.cornerRadiusScaled
         shader.setFloatUniform("uCornerRadii", r, r, r, r)
         shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
-        shader.setFloatUniform("uMaxSigma", sigma)
         shader.setFloatUniform("uEdgeClearPx", edgeBand.clearRimPx)
         shader.setFloatUniform("uEdgeFadeEndPx", edgeBand.fadeEndPx)
-        shader.setFloatUniform("uDir", dirX, dirY)
+        shader.setFloatUniform("uLevel", level)
     }
 }

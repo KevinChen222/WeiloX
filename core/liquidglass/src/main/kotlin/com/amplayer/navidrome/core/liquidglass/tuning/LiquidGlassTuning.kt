@@ -167,9 +167,9 @@ data class LiquidGlassFaceRecipe(
             saturation = 1.18f,
             black = 0.06f,
             white = 0.92f,
-            faceFillRed = 0.06f,
-            faceFillGreen = 0.06f,
-            faceFillBlue = 0.08f,
+            faceFillRed = 0.043f,
+            faceFillGreen = 0.043f,
+            faceFillBlue = 0.063f,
             faceFillAlpha = 0.16f,
             lumaRollOff = 0.55f,
         )
@@ -179,9 +179,9 @@ data class LiquidGlassFaceRecipe(
             saturation = 1.12f,
             black = 0.05f,
             white = 0.80f,
-            faceFillRed = 0.07f,
-            faceFillGreen = 0.07f,
-            faceFillBlue = 0.09f,
+            faceFillRed = 0.043f,
+            faceFillGreen = 0.043f,
+            faceFillBlue = 0.063f,
             faceFillAlpha = 0.36f,
             lumaRollOff = 0.78f,
         )
@@ -191,9 +191,9 @@ data class LiquidGlassFaceRecipe(
             saturation = 1.16f,
             black = 0.04f,
             white = 0.88f,
-            faceFillRed = 0.04f,
-            faceFillGreen = 0.04f,
-            faceFillBlue = 0.06f,
+            faceFillRed = 0.035f,
+            faceFillGreen = 0.035f,
+            faceFillBlue = 0.055f,
             faceFillAlpha = 0.20f,
             lumaRollOff = 0.62f,
         )
@@ -203,57 +203,57 @@ data class LiquidGlassFaceRecipe(
             saturation = 1.10f,
             black = 0.03f,
             white = 0.76f,
-            faceFillRed = 0.04f,
-            faceFillGreen = 0.04f,
-            faceFillBlue = 0.06f,
+            faceFillRed = 0.035f,
+            faceFillGreen = 0.035f,
+            faceFillBlue = 0.055f,
             faceFillAlpha = 0.42f,
             lumaRollOff = 0.85f,
         )
 
         /** Dark-mode Medium/Large clear panel face (`minDim > 128dp` menus/sheets). */
         val DarkLarge: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.18f,
-            black = 0.06f,
+            saturation = 1.22f,
+            black = 0.03f,
             white = 0.88f,
-            faceFillRed = 0.06f,
-            faceFillGreen = 0.06f,
-            faceFillBlue = 0.08f,
+            faceFillRed = 0.043f,
+            faceFillGreen = 0.043f,
+            faceFillBlue = 0.063f,
             faceFillAlpha = 0.22f,
             lumaRollOff = 0.72f,
         )
 
         /** Dark-mode Medium/Large tinted panel face. */
         val DarkLargeTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.12f,
-            black = 0.05f,
+            saturation = 1.20f,
+            black = 0.025f,
             white = 0.78f,
-            faceFillRed = 0.07f,
-            faceFillGreen = 0.07f,
-            faceFillBlue = 0.09f,
+            faceFillRed = 0.043f,
+            faceFillGreen = 0.043f,
+            faceFillBlue = 0.063f,
             faceFillAlpha = 0.42f,
             lumaRollOff = 0.90f,
         )
 
         /** OLED Dark Large clear panel face. */
         val OledDarkLarge: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.16f,
-            black = 0.04f,
+            saturation = 1.20f,
+            black = 0.02f,
             white = 0.84f,
-            faceFillRed = 0.04f,
-            faceFillGreen = 0.04f,
-            faceFillBlue = 0.06f,
+            faceFillRed = 0.035f,
+            faceFillGreen = 0.035f,
+            faceFillBlue = 0.055f,
             faceFillAlpha = 0.26f,
             lumaRollOff = 0.80f,
         )
 
         /** OLED Dark Large tinted panel face. */
         val OledDarkLargeTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.10f,
-            black = 0.03f,
+            saturation = 1.18f,
+            black = 0.02f,
             white = 0.74f,
-            faceFillRed = 0.04f,
-            faceFillGreen = 0.04f,
-            faceFillBlue = 0.06f,
+            faceFillRed = 0.035f,
+            faceFillGreen = 0.035f,
+            faceFillBlue = 0.055f,
             faceFillAlpha = 0.48f,
             lumaRollOff = 0.95f,
         )
@@ -396,7 +396,7 @@ const val MIN_GLASS_BLUR_STRENGTH: Float = 0.0f
 const val MAX_GLASS_BLUR_STRENGTH: Float = 2.0f
 
 /** Hard ceiling for any resolved glass blur radius, keeping GPU blur cost bounded. */
-val MAX_EFFECTIVE_GLASS_BLUR_DP: Dp = 32.dp
+val MAX_EFFECTIVE_GLASS_BLUR_DP: Dp = 64.dp
 
 /**
  * Optical blur and dual-ray edge refraction parameters for a Liquid Glass surface role.
@@ -516,12 +516,12 @@ data class LiquidOpticsPresets(
         )
 
         private val ClearContextMenuSpec: LiquidOpticsSpec = LiquidOpticsSpec(
-            blurRadius = 6.dp,
-            refractionHeight = 16.dp,
-            refractionAmount = 32.dp,
-            outerRefractionHeight = 12.dp,
-            outerRefractionAmount = 10.dp,
-            outerRefractionOpacity = 0.48f,
+            blurRadius = 16.dp,
+            refractionHeight = 20.dp,
+            refractionAmount = 42.dp,
+            outerRefractionHeight = 14.dp,
+            outerRefractionAmount = 12.dp,
+            outerRefractionOpacity = 0.50f,
         )
 
         private val ClearOnArtworkSpec: LiquidOpticsSpec = LiquidOpticsSpec(
@@ -555,12 +555,12 @@ data class LiquidOpticsPresets(
         )
 
         private val TintedContextMenuSpec: LiquidOpticsSpec = LiquidOpticsSpec(
-            blurRadius = 16.dp,
-            refractionHeight = 12.dp,
-            refractionAmount = 18.dp,
-            outerRefractionHeight = 8.dp,
-            outerRefractionAmount = 6.dp,
-            outerRefractionOpacity = 0.35f,
+            blurRadius = 32.dp,
+            refractionHeight = 18.dp,
+            refractionAmount = 34.dp,
+            outerRefractionHeight = 12.dp,
+            outerRefractionAmount = 10.dp,
+            outerRefractionOpacity = 0.42f,
         )
 
         private val TintedOnArtworkSpec: LiquidOpticsSpec = LiquidOpticsSpec(

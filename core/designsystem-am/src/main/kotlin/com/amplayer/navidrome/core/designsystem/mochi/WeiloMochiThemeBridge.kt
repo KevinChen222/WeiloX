@@ -34,6 +34,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import com.amplayer.navidrome.core.liquidglass.tuning.MAX_EFFECTIVE_GLASS_BLUR_DP
 import ui.feice.mochi.effect.content.MochiThemeRevealHost
 import ui.feice.mochi.effect.content.MochiThemeRevealState
 import ui.feice.mochi.effect.content.rememberMochiThemeRevealState
@@ -298,7 +299,7 @@ fun buildWeiloMochiGlassTuning(
     return MochiGlassTuning.Default.copy(
         regularBlurRadius = surfaceOptics.blurRadius,
         thickBlurRadius = menuOptics.blurRadius,
-        frostedBlurRadius = (surfaceOptics.blurRadius * 1.8f).coerceAtMost(32.dp),
+        frostedBlurRadius = (surfaceOptics.blurRadius * 1.8f).coerceAtMost(MAX_EFFECTIVE_GLASS_BLUR_DP),
         refractionHeight = surfaceOptics.refractionHeight,
         refractionAmount = surfaceOptics.refractionAmount,
         thickRefractionHeight = menuOptics.refractionHeight,
@@ -327,6 +328,9 @@ fun buildWeiloMochiGlassTuning(
         faceBlackDark = darkRegularFace.black,
         faceWhiteLight = lightFace.white,
         faceWhiteDark = darkRegularFace.white,
+        faceSaturationDarkThick = darkThickFace.saturation,
+        faceBlackDarkThick = darkThickFace.black,
+        faceWhiteDarkThick = darkThickFace.white,
         faceWhiteFillLight = lightFace.faceFillAlpha,
         faceLumaRollOffDarkRegular = darkRegularFace.lumaRollOff,
         faceLumaRollOffDarkThick = darkThickFace.lumaRollOff,

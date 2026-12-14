@@ -5,6 +5,7 @@
 
 package ui.feice.mochi.effect.glass.engine
 
+import android.graphics.BlendMode as AndroidBlendMode
 import android.graphics.BlurMaskFilter
 import android.graphics.Color as AndroidColor
 import android.graphics.Paint as AndroidPaint
@@ -51,6 +52,7 @@ import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositin
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.node.DrawModifierNode
@@ -73,10 +75,8 @@ import com.kyant.backdrop.effects.blur
 import com.kyant.backdrop.effects.effect
 import com.kyant.backdrop.effects.lens
 import com.kyant.backdrop.shadow.Shadow
-import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
@@ -97,6 +97,7 @@ import ui.feice.mochi.theme.MochiGlassStyle
 import ui.feice.mochi.theme.MochiGraphics
 import ui.feice.mochi.theme.MochiGraphicsLevel
 import ui.feice.mochi.theme.MochiTheme
+import ui.feice.mochi.utils.smoothstep
 
 /** Maximum number of partner shapes merged with a primary glass shape. */
 internal const val GlassMergeMax: Int = 11
@@ -334,7 +335,6 @@ internal fun GlassBody(
                     !hasMerge &&
                     varBlurShaderCache != null
                 if (useVariableBlur && varBlurShaderCache != null) {
-                    val sigmaPx = computeMochiVariableBlurSigmaPx(blurPx)
                     val radiusPx = cornerRadiusPx?.invoke()
                         ?: cornerRadius?.toPx()
                         ?: (minDim * 0.5f)
@@ -343,7 +343,7 @@ internal fun GlassBody(
                     } else {
                         minDim * 0.5f
                     }
-                    val varBlurEffect = if (sigmaPx > 0f) {
+                    val varBlurEffect = if (blurPx > 0.05f) {
                         runCatching {
                             buildMochiVariableBlurEffect(
                                 cache = requireNotNull(varBlurShaderCache),
@@ -354,7 +354,7 @@ internal fun GlassBody(
                                 cornerRadiusPx = clampedRadiusPx,
                                 layerW = size.width.roundToInt().coerceAtLeast(1),
                                 layerH = size.height.roundToInt().coerceAtLeast(1),
-                                sigmaPx = sigmaPx,
+                                fullBlurPx = blurPx,
                                 band = resolveMochiEdgeClearBlurBand(minDim, density),
                             )
                         }.getOrNull()
@@ -370,11 +370,21 @@ internal fun GlassBody(
                     blur(blurPx)
                 }
                 if (isApi33Plus && glass.style != MochiGlassStyle.Frosted && !hasMerge) {
+                    val refrHeightDp = if (glass.style == MochiGlassStyle.Thick) {
+                        tuning.thickRefractionHeight
+                    } else {
+                        tuning.refractionHeight
+                    }
+                    val refrAmountDp = if (glass.style == MochiGlassStyle.Thick) {
+                        tuning.thickRefractionAmount
+                    } else {
+                        tuning.refractionAmount
+                    }
                     computeClampedLensParams(
                         widthPx = size.width,
                         heightPx = size.height,
-                        desiredRefractionHeightPx = tuning.refractionHeight.toPx(),
-                        desiredRefractionAmountPx = tuning.refractionAmount.toPx(),
+                        desiredRefractionHeightPx = refrHeightDp.toPx(),
+                        desiredRefractionAmountPx = refrAmountDp.toPx(),
                     )?.let { clamped ->
                         lens(
                             refractionHeight = clamped.refractionHeightPx,
@@ -514,7 +524,7 @@ internal data class MochiEdgeClearBlurBand(val clearRimPx: Float, val fadeEndPx:
 
 /**
  * Resolves the edge-clear SDF variable-blur band for a glass silhouette: a hairline optically clear
- * rim (1.25–2.5dp) that ramps up to the full Gaussian sigma by 8–18dp inward.
+ * rim (1.25–2.0dp) that ramps up to the full Gaussian sigma by 8–22dp inward.
  */
 internal fun resolveMochiEdgeClearBlurBand(
     minDimensionPx: Float,
@@ -526,73 +536,57 @@ internal fun resolveMochiEdgeClearBlurBand(
     } else {
         0f
     }
-    val clearRimDp = (minDimDp * 0.045f).coerceIn(1.25f, 2.5f)
-    val fadeEndDp = (minDimDp * 0.25f).coerceIn(8.0f, 18.0f)
+    val clearRimDp = (minDimDp * 0.045f).coerceIn(1.25f, 2.0f)
+    val fadeEndDp = (minDimDp * 0.25f).coerceIn(8.0f, 22.0f)
     val clearRimPx = (clearRimDp * safeDensity).coerceAtLeast(1f)
     val fadeEndPx = maxOf(fadeEndDp * safeDensity, clearRimPx + 2f)
     return MochiEdgeClearBlurBand(clearRimPx = clearRimPx, fadeEndPx = fadeEndPx)
 }
 
-/** Maps a requested blur radius in px to the equivalent Gaussian sigma in px. */
-internal fun computeMochiVariableBlurSigmaPx(blurRadiusPx: Float): Float =
-    if (blurRadiusPx.isFinite() && blurRadiusPx > 0.05f) {
-        (blurRadiusPx * 0.57735f).coerceAtLeast(0.5f)
+/** Fraction of the full blur radius reserved for the mid pyramid level. */
+internal const val MOCHI_PYRAMID_MID_BLUR_RATIO: Float = 0.28f
+
+/** Unit-sum blend weights for the 3-level hardware mipmap blur pyramid. */
+internal data class MochiPyramidBlurWeights(val w0: Float, val w1: Float, val w2: Float)
+
+/**
+ * Resolves the sharp/mid/deep pyramid blend weights for a `0..1` edge fade: the sharp level fades
+ * out across `0..0.5`, the mid level peaks at `0.5`, and the deep level fades in across `0.5..1`.
+ * Weights always sum to `1`, and the sharp and deep levels never overlap.
+ */
+internal fun computeMochiPyramidBlurWeights(fade: Float): MochiPyramidBlurWeights {
+    val t = if (fade.isFinite()) fade.coerceIn(0f, 1f) else 1f
+    val u01 = smoothstep(0f, 0.5f, t)
+    val u12 = smoothstep(0.5f, 1f, t)
+    return MochiPyramidBlurWeights(w0 = 1f - u01, w1 = u01 - u12, w2 = u12)
+}
+
+/** Mid pyramid blur radius for a requested full blur radius in px. */
+internal fun resolveMochiPyramidMidBlurPx(fullBlurPx: Float): Float =
+    if (fullBlurPx.isFinite() && fullBlurPx > 0.05f) {
+        (fullBlurPx * MOCHI_PYRAMID_MID_BLUR_RATIO).coerceAtLeast(0.5f)
     } else {
         0f
     }
 
-/** High-tap (16) separable blur is only worth it for wide sigma values. */
-internal fun shouldUseHighTapMochiVariableBlur(sigmaPx: Float): Boolean =
-    sigmaPx.isFinite() && sigmaPx > 10f
-
 /**
- * Generates a separable, hardware-bilinear-paired variable-radius Gaussian blur AGSL shader for a
- * single rounded rectangle. Blur is fully clear across [uEdgeClearPx] from the rim, then ramps to
- * the full [uMaxSigma] by [uEdgeFadeEndPx], keeping the glass edge optically sharp.
+ * Single-tap SDF-faded level mask AGSL shader for the 3-level hardware mipmap pyramid. [uLevel]
+ * selects the sharp (`0`), mid (`1`), or deep (`2`) weight, returning transparent black whenever
+ * the selected weight is negligible so idle levels cost zero blend work.
  */
-internal fun buildMochiRoundedRectVariableBlurAgsl(halfTaps: Int): String {
-    require(halfTaps > 0 && halfTaps % 2 == 0) { "halfTaps must be a positive even integer" }
-    val stepFactor = 3.0 / halfTaps
-    val raw = DoubleArray(halfTaps + 1) { i ->
-        val x = i * stepFactor
-        exp(-0.5 * x * x)
-    }
-    var sum = raw[0]
-    for (i in 1..halfTaps) {
-        sum += 2.0 * raw[i]
-    }
-    val w0 = String.format(Locale.US, "%.8f", raw[0] / sum)
-    val stepStr = String.format(Locale.US, "%.6f", stepFactor)
-    val pairs = halfTaps / 2
-    val unrolledTaps = (0 until pairs).joinToString("\n    ") { pair ->
-        val i1 = pair * 2 + 1
-        val i2 = i1 + 1
-        val w1 = raw[i1]
-        val w2 = raw[i2]
-        val wPair = (w1 + w2) / sum
-        val offset = (i1 * w1 + i2 * w2) / (w1 + w2)
-        val wStr = String.format(Locale.US, "%.8f", wPair)
-        val oStr = String.format(Locale.US, "%.6f", offset)
-        "acc += tapPair(coord, stepVec * $oStr, lo, hi) * half($wStr);"
-    }
-    return """
+internal const val MOCHI_PYRAMID_MASK_AGSL: String = """
 uniform shader content;
 uniform float2 uSize;
 uniform float2 uOffset;
 uniform float4 uCornerRadii;
 uniform float2 uLayerBounds;
-uniform float uMaxSigma;
 uniform float uEdgeClearPx;
 uniform float uEdgeFadeEndPx;
-uniform float2 uDir;
+uniform float uLevel;
 
 float sdRoundedRect(float2 p, float2 b, float r) {
     float2 q = abs(p) - max(b - float2(r), float2(0.0));
     return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
-half4 tapPair(float2 p, float2 d, float2 lo, float2 hi) {
-    return content.eval(clamp(p + d, lo, hi)) + content.eval(clamp(p - d, lo, hi));
 }
 
 half4 main(float2 coord) {
@@ -606,56 +600,44 @@ half4 main(float2 coord) {
     float sd = sdRoundedRect(centered, halfSize, r);
     float d = max(0.0, -sd);
     float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);
-    float sigma = uMaxSigma * fade;
-    if (sigma <= 0.25) {
-        return content.eval(clamp(coord, float2(0.0), uLayerBounds));
+    float u01 = smoothstep(0.0, 0.5, fade);
+    float u12 = smoothstep(0.5, 1.0, fade);
+    float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);
+    if (w <= 0.0005) {
+        return half4(0.0);
     }
-    float2 lo = float2(0.0);
-    float2 hi = uLayerBounds;
-    float2 stepVec = uDir * (sigma * $stepStr);
-    half4 acc = content.eval(clamp(coord, lo, hi)) * half($w0);
-    $unrolledTaps
-    return acc;
+    return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);
 }
-""".trimIndent()
-}
-
-private val MOCHI_VAR_BLUR_FAST_AGSL: String = buildMochiRoundedRectVariableBlurAgsl(8)
-private val MOCHI_VAR_BLUR_HIGH_AGSL: String = buildMochiRoundedRectVariableBlurAgsl(16)
+"""
 
 /**
- * Per-composition lazy holder for the two-pass separable SDF variable blur. Holds distinct H and V
- * [RuntimeShader] instances for both tap counts so a single shader is never bound to two passes.
+ * Per-composition lazy holder for the 3-level pyramid masks. Each level owns a distinct
+ * [RuntimeShader] so a single shader is never bound to two pyramid passes at once.
  */
 private class MochiVarBlurShaderCache {
-    private var hFast: RuntimeShader? = null
-    private var vFast: RuntimeShader? = null
-    private var hHigh: RuntimeShader? = null
-    private var vHigh: RuntimeShader? = null
+    private var maskL0: RuntimeShader? = null
+    private var maskL1: RuntimeShader? = null
+    private var maskL2: RuntimeShader? = null
 
-    fun obtain(highTap: Boolean, horizontal: Boolean): RuntimeShader? {
+    fun obtain(level: Int): RuntimeShader? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        val cached = when {
-            highTap && horizontal -> hHigh
-            highTap -> vHigh
-            horizontal -> hFast
-            else -> vFast
+        val cached = when (level) {
+            0 -> maskL0
+            1 -> maskL1
+            else -> maskL2
         }
         if (cached != null) return cached
-        val created = runCatching {
-            RuntimeShader(if (highTap) MOCHI_VAR_BLUR_HIGH_AGSL else MOCHI_VAR_BLUR_FAST_AGSL)
-        }.getOrNull() ?: return null
-        when {
-            highTap && horizontal -> hHigh = created
-            highTap -> vHigh = created
-            horizontal -> hFast = created
-            else -> vFast = created
+        val created = runCatching { RuntimeShader(MOCHI_PYRAMID_MASK_AGSL) }.getOrNull() ?: return null
+        when (level) {
+            0 -> maskL0 = created
+            1 -> maskL1 = created
+            else -> maskL2 = created
         }
         return created
     }
 }
 
-private fun configureMochiVariableBlurShader(
+private fun configureMochiPyramidMaskShader(
     shader: RuntimeShader,
     panelWidthPx: Float,
     panelHeightPx: Float,
@@ -664,23 +646,24 @@ private fun configureMochiVariableBlurShader(
     cornerRadiusPx: Float,
     layerW: Int,
     layerH: Int,
-    sigmaPx: Float,
     band: MochiEdgeClearBlurBand,
-    dirX: Float,
-    dirY: Float,
+    level: Int,
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
     shader.setFloatUniform("uSize", panelWidthPx, panelHeightPx)
     shader.setFloatUniform("uOffset", -panelOffsetXPx, -panelOffsetYPx)
     shader.setFloatUniform("uCornerRadii", cornerRadiusPx, cornerRadiusPx, cornerRadiusPx, cornerRadiusPx)
     shader.setFloatUniform("uLayerBounds", (layerW - 1).toFloat(), (layerH - 1).toFloat())
-    shader.setFloatUniform("uMaxSigma", sigmaPx)
     shader.setFloatUniform("uEdgeClearPx", band.clearRimPx)
     shader.setFloatUniform("uEdgeFadeEndPx", band.fadeEndPx)
-    shader.setFloatUniform("uDir", dirX, dirY)
+    shader.setFloatUniform("uLevel", level.toFloat())
 }
 
-/** Builds the H→V two-pass SDF variable blur chain for a menu rounded rect. */
+/**
+ * Builds the 3-level Skia hardware mipmap blur pyramid for a menu rounded rect: sharp `L0`, mid
+ * `L1` clamped blur, and full `L2` clamped blur, each weighted by an SDF-faded mask and accumulated
+ * with `BlendMode.PLUS`.
+ */
 private fun buildMochiVariableBlurEffect(
     cache: MochiVarBlurShaderCache,
     panelWidthPx: Float,
@@ -690,45 +673,46 @@ private fun buildMochiVariableBlurEffect(
     cornerRadiusPx: Float,
     layerW: Int,
     layerH: Int,
-    sigmaPx: Float,
+    fullBlurPx: Float,
     band: MochiEdgeClearBlurBand,
 ): AndroidRenderEffect? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-    if (panelWidthPx <= 2f || panelHeightPx <= 2f || sigmaPx <= 0f) return null
-    val highTap = shouldUseHighTapMochiVariableBlur(sigmaPx)
-    val hShader = cache.obtain(highTap = highTap, horizontal = true) ?: return null
-    val vShader = cache.obtain(highTap = highTap, horizontal = false) ?: return null
-    configureMochiVariableBlurShader(
-        shader = hShader,
-        panelWidthPx = panelWidthPx,
-        panelHeightPx = panelHeightPx,
-        panelOffsetXPx = panelOffsetXPx,
-        panelOffsetYPx = panelOffsetYPx,
-        cornerRadiusPx = cornerRadiusPx,
-        layerW = layerW,
-        layerH = layerH,
-        sigmaPx = sigmaPx,
-        band = band,
-        dirX = 1f,
-        dirY = 0f,
+    if (panelWidthPx <= 2f || panelHeightPx <= 2f || fullBlurPx <= 0.05f) return null
+    val midBlurPx = resolveMochiPyramidMidBlurPx(fullBlurPx)
+    if (midBlurPx <= 0f) return null
+    val maskL0 = cache.obtain(level = 0) ?: return null
+    val maskL1 = cache.obtain(level = 1) ?: return null
+    val maskL2 = cache.obtain(level = 2) ?: return null
+    listOf(0 to maskL0, 1 to maskL1, 2 to maskL2).forEach { (level, shader) ->
+        configureMochiPyramidMaskShader(
+            shader = shader,
+            panelWidthPx = panelWidthPx,
+            panelHeightPx = panelHeightPx,
+            panelOffsetXPx = panelOffsetXPx,
+            panelOffsetYPx = panelOffsetYPx,
+            cornerRadiusPx = cornerRadiusPx,
+            layerW = layerW,
+            layerH = layerH,
+            band = band,
+            level = level,
+        )
+    }
+    val sharp = AndroidRenderEffect.createRuntimeShaderEffect(maskL0, "content")
+    val midBlur = AndroidRenderEffect.createBlurEffect(midBlurPx, midBlurPx, Shader.TileMode.CLAMP)
+    val mid = AndroidRenderEffect.createChainEffect(
+        AndroidRenderEffect.createRuntimeShaderEffect(maskL1, "content"),
+        midBlur,
     )
-    configureMochiVariableBlurShader(
-        shader = vShader,
-        panelWidthPx = panelWidthPx,
-        panelHeightPx = panelHeightPx,
-        panelOffsetXPx = panelOffsetXPx,
-        panelOffsetYPx = panelOffsetYPx,
-        cornerRadiusPx = cornerRadiusPx,
-        layerW = layerW,
-        layerH = layerH,
-        sigmaPx = sigmaPx,
-        band = band,
-        dirX = 0f,
-        dirY = 1f,
+    val deepBlur = AndroidRenderEffect.createBlurEffect(fullBlurPx, fullBlurPx, Shader.TileMode.CLAMP)
+    val deep = AndroidRenderEffect.createChainEffect(
+        AndroidRenderEffect.createRuntimeShaderEffect(maskL2, "content"),
+        deepBlur,
     )
-    val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
-    val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
-    return AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+    return AndroidRenderEffect.createBlendModeEffect(
+        AndroidRenderEffect.createBlendModeEffect(sharp, mid, AndroidBlendMode.PLUS),
+        deep,
+        AndroidBlendMode.PLUS,
+    )
 }
 
 /**
@@ -1184,10 +1168,9 @@ private class LiveScreenSpaceGlassNode(
     private var hasDrawnFrame: Boolean = false
 
     private var faceShader: RuntimeShader? = null
-    private var varBlurHFast: RuntimeShader? = null
-    private var varBlurVFast: RuntimeShader? = null
-    private var varBlurHHigh: RuntimeShader? = null
-    private var varBlurVHigh: RuntimeShader? = null
+    private var maskL0: RuntimeShader? = null
+    private var maskL1: RuntimeShader? = null
+    private var maskL2: RuntimeShader? = null
     private var cachedBlurEffect: RenderEffect? = null
     private var cachedBlurEffectKey: Int = -1
     private var cachedBlurEffectFaceHash: Int = -1
@@ -1215,7 +1198,8 @@ private class LiveScreenSpaceGlassNode(
     private var cachedLensLayerH: Int = -1
     private var cachedLensEdgeClearKey: Int = -1
     private var cachedLensEdgeFadeKey: Int = -1
-    private var cachedLensHighTap: Boolean = false
+    private var cachedLensVeilColorArgb: Int = 0
+    private var cachedLensVeilFadeKey: Int = -1
 
     private var shadowShader: RuntimeShader? = null
     private val shadowPaint: AndroidPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -1253,10 +1237,9 @@ private class LiveScreenSpaceGlassNode(
         lastBakedForLiveVarBlur = false
         hasDrawnFrame = false
         faceShader = null
-        varBlurHFast = null
-        varBlurVFast = null
-        varBlurHHigh = null
-        varBlurVHigh = null
+        maskL0 = null
+        maskL1 = null
+        maskL2 = null
         cachedBlurEffect = null
         cachedBlurEffectValid = false
         lensShader = null
@@ -1271,7 +1254,8 @@ private class LiveScreenSpaceGlassNode(
         cachedLensLayerH = -1
         cachedLensEdgeClearKey = -1
         cachedLensEdgeFadeKey = -1
-        cachedLensHighTap = false
+        cachedLensVeilColorArgb = 0
+        cachedLensVeilFadeKey = -1
         shadowShader = null
         cachedBlurMaskFilter = null
         cachedBlurMaskKey = -1
@@ -1332,11 +1316,24 @@ private class LiveScreenSpaceGlassNode(
 
     private fun computeFaceHash(isFrosted: Boolean): Int {
         if (!isApi33Plus || !tuning.vibrancy || isFrosted) return 0
-        val sat = if (isDark) tuning.faceSaturationDark else tuning.faceSaturationLight
-        val black = if (isDark) tuning.faceBlackDark else tuning.faceBlackLight
-        val white = if (isDark) tuning.faceWhiteDark else tuning.faceWhiteLight
+        val isThick = glass.style == MochiGlassStyle.Thick
+        val sat = if (isDark) {
+            if (isThick) tuning.faceSaturationDarkThick else tuning.faceSaturationDark
+        } else {
+            tuning.faceSaturationLight
+        }
+        val black = if (isDark) {
+            if (isThick) tuning.faceBlackDarkThick else tuning.faceBlackDark
+        } else {
+            tuning.faceBlackLight
+        }
+        val white = if (isDark) {
+            if (isThick) tuning.faceWhiteDarkThick else tuning.faceWhiteDark
+        } else {
+            tuning.faceWhiteLight
+        }
         val rollOff = if (isDark) {
-            if (glass.style == MochiGlassStyle.Thick) {
+            if (isThick) {
                 tuning.faceLumaRollOffDarkThick
             } else {
                 tuning.faceLumaRollOffDarkRegular
@@ -1578,13 +1575,12 @@ private class LiveScreenSpaceGlassNode(
 
         val bakedScale = lastBakedSamplingScale
         val contactStrokePx = 0.53.dp.toPx()
-        val rimScale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
-        val highlightWeight = (tuning.highlightAlpha * 2.2f).coerceIn(0f, 1.2f)
-        val highlightColorAlpha = if (isDark) tuning.highlightColorAlphaDark else tuning.highlightColorAlphaLight
-        val matchedTopAlpha = ((if (isDark) 0.26f else 0.44f) *
-            highlightColorAlpha.coerceIn(0.2f, 1f) *
-            highlightWeight *
-            rimScale).coerceIn(0f, 0.55f)
+        val veilFadeEndPx = if (!isFrosted) 16.dp.toPx() * bakedScale else 0f
+        val matchedTopAlpha = resolveMochiSpecularRimAlphas(
+            isDark = isDark,
+            pressBoost = 0f,
+            tuning = tuning,
+        ).topAlpha
         val lensEffect = if (lensParams != null) {
             obtainLiveLensEffect(
                 sizeX = rect.width * bakedScale,
@@ -1638,6 +1634,7 @@ private class LiveScreenSpaceGlassNode(
                 },
                 smoothK = if (metaballDroplet != null) rawSmooth * bakedScale else 0f,
                 veilColor = tintVeilColor,
+                veilFadeEndPx = veilFadeEndPx,
                 rimWidth = if (metaballDroplet != null) {
                     tuning.highlightWidth.toPx().coerceAtLeast(contactStrokePx) * bakedScale
                 } else {
@@ -1697,7 +1694,11 @@ private class LiveScreenSpaceGlassNode(
             clipPath(clipPathBuf) {
                 drawLensLayer()
 
-                if (tintVeilColor.alpha > 0.001f) {
+                val liveLensLayerDrawn = lensEffect != null &&
+                    hasBaked &&
+                    lensLayer?.isReleased == false &&
+                    GlassDrawSuppression.depth == 0
+                if (!liveLensLayerDrawn && tintVeilColor.alpha > 0.001f) {
                     drawRect(
                         color = tintVeilColor.copy(alpha = tintVeilColor.alpha * currentAlpha),
                         topLeft = rect.topLeft,
@@ -1788,9 +1789,13 @@ private class LiveScreenSpaceGlassNode(
     ) {
         if (alphaMultiplier <= 0.002f || rect.width < 1f || rect.height < 1f) return
         val corner = CornerRadius(cornerRadiusPx, cornerRadiusPx)
-        val scale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
+        val alphas = resolveMochiSpecularRimAlphas(
+            isDark = isDark,
+            pressBoost = 0f,
+            tuning = tuning,
+        )
         val contactStrokePx = 0.53.dp.toPx()
-        val contactAlpha = ((if (isDark) 0.16f else 0.08f) * scale).coerceIn(0f, 0.22f) * alphaMultiplier
+        val contactAlpha = alphas.contactAlpha * alphaMultiplier
         if (contactAlpha > 0.002f) {
             drawRoundRect(
                 color = Color.Black.copy(alpha = contactAlpha),
@@ -1800,14 +1805,9 @@ private class LiveScreenSpaceGlassNode(
                 style = rimCache.contactStrokeFor(contactStrokePx),
             )
         }
-        val highlightWeight = (tuning.highlightAlpha * 2.2f).coerceIn(0f, 1.2f)
-        val colorAlpha = if (isDark) tuning.highlightColorAlphaDark else tuning.highlightColorAlphaLight
-        val topBase = (if (isDark) 0.26f else 0.44f) * colorAlpha.coerceIn(0.2f, 1f) * highlightWeight
-        val midBase = topBase * 0.28f
-        val bottomBase = (if (isDark) 0.10f else 0.18f) * colorAlpha.coerceIn(0.2f, 1f) * highlightWeight
-        val topAlpha = (topBase * scale).coerceIn(0f, 0.55f) * alphaMultiplier
-        val midAlpha = (midBase * scale).coerceIn(0f, 0.18f) * alphaMultiplier
-        val bottomAlpha = (bottomBase * scale).coerceIn(0f, 0.32f) * alphaMultiplier
+        val topAlpha = alphas.topAlpha * alphaMultiplier
+        val midAlpha = alphas.midAlpha * alphaMultiplier
+        val bottomAlpha = alphas.bottomAlpha * alphaMultiplier
         if (topAlpha > 0.002f) {
             val rimStrokePx = tuning.highlightWidth.toPx().coerceAtLeast(contactStrokePx)
             translate(left = rect.left, top = rect.top) {
@@ -1828,23 +1828,19 @@ private class LiveScreenSpaceGlassNode(
         }
     }
 
-    private fun obtainVarBlurShader(highTap: Boolean, horizontal: Boolean): RuntimeShader? {
+    private fun obtainPyramidMaskShader(level: Int): RuntimeShader? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        val existing = when {
-            highTap && horizontal -> varBlurHHigh
-            highTap -> varBlurVHigh
-            horizontal -> varBlurHFast
-            else -> varBlurVFast
+        val existing = when (level) {
+            0 -> maskL0
+            1 -> maskL1
+            else -> maskL2
         }
         if (existing != null) return existing
-        val created = runCatching {
-            RuntimeShader(if (highTap) MOCHI_VAR_BLUR_HIGH_AGSL else MOCHI_VAR_BLUR_FAST_AGSL)
-        }.getOrNull() ?: return null
-        when {
-            highTap && horizontal -> varBlurHHigh = created
-            highTap -> varBlurVHigh = created
-            horizontal -> varBlurHFast = created
-            else -> varBlurVFast = created
+        val created = runCatching { RuntimeShader(MOCHI_PYRAMID_MASK_AGSL) }.getOrNull() ?: return null
+        when (level) {
+            0 -> maskL0 = created
+            1 -> maskL1 = created
+            else -> maskL2 = created
         }
         return created
     }
@@ -1895,11 +1891,24 @@ private class LiveScreenSpaceGlassNode(
         val shader = faceShader ?: runCatching {
             RuntimeShader(MOCHI_GLASMIO_FACE_AGSL)
         }.getOrNull()?.also { faceShader = it } ?: return null
-        val sat = if (isDark) tuning.faceSaturationDark else tuning.faceSaturationLight
-        val black = if (isDark) tuning.faceBlackDark else tuning.faceBlackLight
-        val white = if (isDark) tuning.faceWhiteDark else tuning.faceWhiteLight
+        val isThick = glass.style == MochiGlassStyle.Thick
+        val sat = if (isDark) {
+            if (isThick) tuning.faceSaturationDarkThick else tuning.faceSaturationDark
+        } else {
+            tuning.faceSaturationLight
+        }
+        val black = if (isDark) {
+            if (isThick) tuning.faceBlackDarkThick else tuning.faceBlackDark
+        } else {
+            tuning.faceBlackLight
+        }
+        val white = if (isDark) {
+            if (isThick) tuning.faceWhiteDarkThick else tuning.faceWhiteDark
+        } else {
+            tuning.faceWhiteLight
+        }
         val rollOff = if (isDark) {
-            if (glass.style == MochiGlassStyle.Thick) {
+            if (isThick) {
                 tuning.faceLumaRollOffDarkThick
             } else {
                 tuning.faceLumaRollOffDarkRegular
@@ -1945,6 +1954,7 @@ private class LiveScreenSpaceGlassNode(
         dropRadius: Float = 0f,
         smoothK: Float = 0f,
         veilColor: Color = Color.Transparent,
+        veilFadeEndPx: Float = 0f,
         rimWidth: Float = 0f,
         rimAlpha: Float = 0f,
     ): RenderEffect? {
@@ -1961,11 +1971,12 @@ private class LiveScreenSpaceGlassNode(
         val rhKey = (refrHeightScaled * 4f).roundToInt()
         val raKey = (refrAmountSignedScaled * 4f).roundToInt()
         val useVarBlur = useVariableBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-        val sigmaPx = if (useVarBlur) computeMochiVariableBlurSigmaPx(scaledBlur) else 0f
-        val highTap = shouldUseHighTapMochiVariableBlur(sigmaPx)
+        val midBlurPx = if (useVarBlur) resolveMochiPyramidMidBlurPx(scaledBlur) else 0f
         val band = if (useVarBlur) resolveMochiEdgeClearBlurBand(min(sizeX, sizeY), density) else null
         val edgeClearKey = band?.let { (it.clearRimPx * 4f).roundToInt() } ?: -1
         val edgeFadeKey = band?.let { (it.fadeEndPx * 4f).roundToInt() } ?: -1
+        val veilColorArgb = veilColor.toArgb()
+        val veilFadeEndKey = (veilFadeEndPx * 4f).roundToInt()
         val metaballKey = if (isMetaballActive) {
             LiveLensMetaballKey(
                 panelCx = (panelCenterX * 4f).roundToInt(),
@@ -2009,7 +2020,8 @@ private class LiveScreenSpaceGlassNode(
             cachedLensLayerH == layerH &&
             cachedLensEdgeClearKey == edgeClearKey &&
             cachedLensEdgeFadeKey == edgeFadeKey &&
-            cachedLensHighTap == highTap
+            cachedLensVeilColorArgb == veilColorArgb &&
+            cachedLensVeilFadeKey == veilFadeEndKey
         ) {
             return cachedLensEffect
         }
@@ -2034,6 +2046,7 @@ private class LiveScreenSpaceGlassNode(
         shader.setFloatUniform("uDropRadius", dropRadius)
         shader.setFloatUniform("uSmoothK", smoothK)
         shader.setFloatUniform("uVeilColor", veilColor.red, veilColor.green, veilColor.blue, veilColor.alpha)
+        shader.setFloatUniform("uVeilFadeEndPx", veilFadeEndPx)
         shader.setFloatUniform("uRimWidth", rimWidth)
         shader.setFloatUniform("uRimAlpha", rimAlpha)
 
@@ -2041,42 +2054,50 @@ private class LiveScreenSpaceGlassNode(
         // lens refraction on top so zero-blur interiors and frame-0 bakes never freeze a static blur.
         val varBlurEffect: AndroidRenderEffect? = if (useVarBlur) {
             val varBlur = runCatching {
-                val hShader = obtainVarBlurShader(highTap = highTap, horizontal = true)
-                val vShader = obtainVarBlurShader(highTap = highTap, horizontal = false)
-                if (hShader == null || vShader == null || band == null) {
+                val maskL0 = obtainPyramidMaskShader(level = 0)
+                val maskL1 = obtainPyramidMaskShader(level = 1)
+                val maskL2 = obtainPyramidMaskShader(level = 2)
+                if (maskL0 == null || maskL1 == null || maskL2 == null || band == null || midBlurPx <= 0f) {
                     null
                 } else {
-                    configureMochiVariableBlurShader(
-                        shader = hShader,
-                        panelWidthPx = sizeX,
-                        panelHeightPx = sizeY,
-                        panelOffsetXPx = -offsetX,
-                        panelOffsetYPx = -offsetY,
-                        cornerRadiusPx = cornerRadiusScaled,
-                        layerW = layerW,
-                        layerH = layerH,
-                        sigmaPx = sigmaPx,
-                        band = band,
-                        dirX = 1f,
-                        dirY = 0f,
+                    listOf(0 to maskL0, 1 to maskL1, 2 to maskL2).forEach { (level, mask) ->
+                        configureMochiPyramidMaskShader(
+                            shader = mask,
+                            panelWidthPx = sizeX,
+                            panelHeightPx = sizeY,
+                            panelOffsetXPx = -offsetX,
+                            panelOffsetYPx = -offsetY,
+                            cornerRadiusPx = cornerRadiusScaled,
+                            layerW = layerW,
+                            layerH = layerH,
+                            band = band,
+                            level = level,
+                        )
+                    }
+                    val sharp = AndroidRenderEffect.createRuntimeShaderEffect(maskL0, "content")
+                    val midBlur = AndroidRenderEffect.createBlurEffect(
+                        midBlurPx,
+                        midBlurPx,
+                        Shader.TileMode.CLAMP,
                     )
-                    configureMochiVariableBlurShader(
-                        shader = vShader,
-                        panelWidthPx = sizeX,
-                        panelHeightPx = sizeY,
-                        panelOffsetXPx = -offsetX,
-                        panelOffsetYPx = -offsetY,
-                        cornerRadiusPx = cornerRadiusScaled,
-                        layerW = layerW,
-                        layerH = layerH,
-                        sigmaPx = sigmaPx,
-                        band = band,
-                        dirX = 0f,
-                        dirY = 1f,
+                    val mid = AndroidRenderEffect.createChainEffect(
+                        AndroidRenderEffect.createRuntimeShaderEffect(maskL1, "content"),
+                        midBlur,
                     )
-                    val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
-                    val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
-                    AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+                    val deepBlur = AndroidRenderEffect.createBlurEffect(
+                        scaledBlur,
+                        scaledBlur,
+                        Shader.TileMode.CLAMP,
+                    )
+                    val deep = AndroidRenderEffect.createChainEffect(
+                        AndroidRenderEffect.createRuntimeShaderEffect(maskL2, "content"),
+                        deepBlur,
+                    )
+                    AndroidRenderEffect.createBlendModeEffect(
+                        AndroidRenderEffect.createBlendModeEffect(sharp, mid, AndroidBlendMode.PLUS),
+                        deep,
+                        AndroidBlendMode.PLUS,
+                    )
                 }
             }.getOrNull()
             varBlur ?: AndroidRenderEffect.createBlurEffect(scaledBlur, scaledBlur, Shader.TileMode.CLAMP)
@@ -2117,7 +2138,8 @@ private class LiveScreenSpaceGlassNode(
         cachedLensLayerH = layerH
         cachedLensEdgeClearKey = edgeClearKey
         cachedLensEdgeFadeKey = edgeFadeKey
-        cachedLensHighTap = highTap
+        cachedLensVeilColorArgb = veilColorArgb
+        cachedLensVeilFadeKey = veilFadeEndKey
         return composed
     }
 }
@@ -2140,6 +2162,7 @@ uniform float2 uDropHalf;
 uniform float uDropRadius;
 uniform float uSmoothK;
 uniform float4 uVeilColor;
+uniform float uVeilFadeEndPx;
 uniform float uRimWidth;
 uniform float uRimAlpha;
 
@@ -2157,6 +2180,14 @@ float2 gradSdRoundedRect(float2 p, float2 b, float r) {
         return s * (l > 0.0001 ? mq / l : float2(0.0));
     }
     return q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y);
+}
+
+float computeVeilScale(float sd, float fadeEndPx) {
+    if (fadeEndPx <= 0.5) {
+        return 1.0;
+    }
+    float d = max(-sd, 0.0);
+    return mix(0.25, 1.0, smoothstep(0.0, fadeEndPx, d));
 }
 
 half4 metaballLens(float2 coord) {
@@ -2192,7 +2223,7 @@ half4 metaballLens(float2 coord) {
 
     half4 bg = content.eval(clamp(sampleCoord, float2(0.5), uTexBounds));
     float bgA = clamp(float(bg.a), 0.0, 1.0);
-    float veilA = clamp(uVeilColor.a, 0.0, 1.0);
+    float veilA = clamp(uVeilColor.a * computeVeilScale(sd, uVeilFadeEndPx), 0.0, 1.0);
     float outA = veilA + bgA * (1.0 - veilA);
     float3 rgb = uVeilColor.rgb * veilA + float3(bg.rgb) * (1.0 - veilA);
 
@@ -2233,7 +2264,14 @@ half4 main(float2 coord) {
         sampleCoord = coord + d * unitDir;
     }
     float2 clamped = clamp(sampleCoord, float2(0.5), uTexBounds);
-    return content.eval(clamped);
+    half4 outColor = content.eval(clamped);
+    if (uVeilColor.a > 0.001) {
+        float veilA = clamp(uVeilColor.a * computeVeilScale(sd, uVeilFadeEndPx), 0.0, 1.0);
+        float3 rgb = uVeilColor.rgb * veilA + float3(outColor.rgb) * (1.0 - veilA);
+        float outA = veilA + clamp(float(outColor.a), 0.0, 1.0) * (1.0 - veilA);
+        return half4(half3(rgb), half(outA));
+    }
+    return outColor;
 }
 """
 
@@ -2502,7 +2540,7 @@ private fun resolveGlassSurfaceVeil(
         MochiGlassStyle.Thick -> if (isDark) tuning.thickTintAlphaDark else tuning.thickTintAlphaLight
         MochiGlassStyle.Frosted -> if (isDark) tuning.frostedTintAlphaDark else tuning.frostedTintAlphaLight
     }
-    val baseColor = if (isDark) Color(0xFF1C1C1E) else Color(0xFFF7F7FA)
+    val baseColor = if (isDark) Color(0xFF0B0B10) else Color(0xFFF7F7FA)
     return baseColor.copy(alpha = veilAlpha.coerceIn(0f, 0.92f))
 }
 
@@ -2512,7 +2550,7 @@ private fun resolveStaticFrostedColor(glass: MochiGlass, isDark: Boolean): Color
         return explicitTint.copy(alpha = explicitTint.alpha.coerceIn(0.28f, 0.90f))
     }
     return if (isDark) {
-        Color(0xFF1C1C1E).copy(alpha = 0.54f)
+        Color(0xFF0B0B10).copy(alpha = 0.60f)
     } else {
         Color(0xFFF8F8FA).copy(alpha = 0.64f)
     }
@@ -2524,9 +2562,21 @@ private fun BackdropEffectScope.applyGlasmioFaceTransfer(
     tuning: MochiGlassTuning,
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
-    val sat = if (isDark) tuning.faceSaturationDark else tuning.faceSaturationLight
-    val black = if (isDark) tuning.faceBlackDark else tuning.faceBlackLight
-    val white = if (isDark) tuning.faceWhiteDark else tuning.faceWhiteLight
+    val sat = if (isDark) {
+        if (isThick) tuning.faceSaturationDarkThick else tuning.faceSaturationDark
+    } else {
+        tuning.faceSaturationLight
+    }
+    val black = if (isDark) {
+        if (isThick) tuning.faceBlackDarkThick else tuning.faceBlackDark
+    } else {
+        tuning.faceBlackLight
+    }
+    val white = if (isDark) {
+        if (isThick) tuning.faceWhiteDarkThick else tuning.faceWhiteDark
+    } else {
+        tuning.faceWhiteLight
+    }
     val rollOff = if (isDark) {
         if (isThick) tuning.faceLumaRollOffDarkThick else tuning.faceLumaRollOffDarkRegular
     } else {
@@ -2610,6 +2660,42 @@ private fun DrawScope.drawGlassPressBloom(
     }
 }
 
+/** Resolved per-band alpha weights for the crisp continuous glass specular rim. */
+internal data class MochiSpecularRimAlphas(
+    val contactAlpha: Float,
+    val topAlpha: Float,
+    val midAlpha: Float,
+    val bottomAlpha: Float,
+)
+
+/**
+ * Pure specular rim resolver shared by the live lens, live rect, and outline rim paths so every
+ * surface keeps one crisp contact hairline and a consistent top-lit bevel across polarities.
+ */
+internal fun resolveMochiSpecularRimAlphas(
+    isDark: Boolean,
+    pressBoost: Float,
+    tuning: MochiGlassTuning,
+): MochiSpecularRimAlphas {
+    val highlightWeight = (tuning.highlightAlpha / 0.30f).coerceIn(0f, 1.5f)
+    val pressScale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
+    val boost = if (pressBoost.isFinite()) pressBoost.coerceIn(0f, 1f) else 0f
+    val contactAlpha = if (isDark) 0.24f else 0.10f
+    val topBase = (if (isDark) 0.28f else 0.42f) * highlightWeight
+    val topPeak = (if (isDark) 0.40f else 0.56f) * highlightWeight
+    val topAlpha = (topBase + (topPeak - topBase) * boost * pressScale).coerceIn(0f, 0.60f)
+    val midAlpha = (topAlpha * 0.30f).coerceIn(0f, 0.22f)
+    val bottomBase = (if (isDark) 0.14f else 0.20f) * highlightWeight
+    val bottomPeak = (if (isDark) 0.22f else 0.30f) * highlightWeight
+    val bottomAlpha = (bottomBase + (bottomPeak - bottomBase) * boost * pressScale).coerceIn(0f, 0.36f)
+    return MochiSpecularRimAlphas(
+        contactAlpha = contactAlpha,
+        topAlpha = topAlpha,
+        midAlpha = midAlpha,
+        bottomAlpha = bottomAlpha,
+    )
+}
+
 private fun DrawScope.drawGlassSpecularRim(
     shape: Shape,
     isDark: Boolean,
@@ -2638,10 +2724,14 @@ private fun DrawScope.drawGlassSpecularRimOutline(
     if (!size.width.isFinite() || !size.height.isFinite() || size.width < 1f || size.height < 1f) return
     val a = if (alphaMultiplier.isFinite()) alphaMultiplier.coerceIn(0f, 1f) else 1f
     if (a <= 0.002f) return
-    val scale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
     val contactStrokePx = 0.53.dp.toPx()
     // Subtle 0.53dp outer contact hairline for crisp separation on light and OLED backgrounds.
-    val contactAlpha = ((if (isDark) 0.16f else 0.08f) * scale).coerceIn(0f, 0.22f) * a
+    val alphas = resolveMochiSpecularRimAlphas(
+        isDark = isDark,
+        pressBoost = pressBoost,
+        tuning = tuning,
+    )
+    val contactAlpha = alphas.contactAlpha * a
     if (contactAlpha > 0.002f) {
         drawOutline(
             outline = outline,
@@ -2650,17 +2740,9 @@ private fun DrawScope.drawGlassSpecularRimOutline(
         )
     }
     // Continuous diagonal/top-lit white specular bevel (no offscreen HighlightNode or BlendMode.Plus flash).
-    val highlightWeight = (tuning.highlightAlpha * 2.2f).coerceIn(0f, 1.2f)
-    val colorAlpha = if (isDark) tuning.highlightColorAlphaDark else tuning.highlightColorAlphaLight
-    val topBase = (if (isDark) 0.26f else 0.44f) * colorAlpha.coerceIn(0.2f, 1f) * highlightWeight
-    val topPeak = (if (isDark) 0.42f else 0.62f) * colorAlpha.coerceIn(0.2f, 1f) * highlightWeight
-    val midBase = topBase * 0.28f
-    val bottomBase = (if (isDark) 0.10f else 0.18f) * colorAlpha.coerceIn(0.2f, 1f) * highlightWeight
-    val bottomPeak = (if (isDark) 0.20f else 0.30f) * colorAlpha.coerceIn(0.2f, 1f) * highlightWeight
-    val clampedBoost = pressBoost.coerceIn(0f, 1f)
-    val topAlpha = ((topBase + (topPeak - topBase) * clampedBoost) * scale).coerceIn(0f, 0.55f) * a
-    val midAlpha = (midBase * scale).coerceIn(0f, 0.18f) * a
-    val bottomAlpha = ((bottomBase + (bottomPeak - bottomBase) * clampedBoost) * scale).coerceIn(0f, 0.32f) * a
+    val topAlpha = alphas.topAlpha * a
+    val midAlpha = alphas.midAlpha * a
+    val bottomAlpha = alphas.bottomAlpha * a
     if (topAlpha > 0.002f) {
         val rimStrokePx = tuning.highlightWidth.toPx().coerceAtLeast(contactStrokePx)
         drawOutline(

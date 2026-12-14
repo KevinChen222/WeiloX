@@ -58,6 +58,9 @@ public data class MochiGlassTuning(
     val allowAdaptiveLumaSampling: Boolean = false,
     val thickRefractionHeight: Dp = refractionHeight,
     val thickRefractionAmount: Dp = refractionAmount,
+    val faceSaturationDarkThick: Float = faceSaturationDark,
+    val faceBlackDarkThick: Float = faceBlackDark,
+    val faceWhiteDarkThick: Float = faceWhiteDark,
 ) {
     public companion object {
         public val Default: MochiGlassTuning = MochiGlassTuning()

@@ -1,7 +1,10 @@
 package com.amplayer.navidrome.core.liquidglass.optics
 
-import java.util.Locale
-import kotlin.math.exp
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
+import androidx.annotation.RequiresApi
 
 internal data class EdgeClearBlurBand(
     val clearRimPx: Float,
@@ -11,18 +14,38 @@ internal data class EdgeClearBlurBand(
 internal fun resolveEdgeClearBlurBand(minDimensionPx: Float, density: Float): EdgeClearBlurBand {
     val safeDensity = if (density.isFinite() && density > 0f) density else 1f
     val minDimDp = if (minDimensionPx.isFinite() && minDimensionPx > 0f) (minDimensionPx / safeDensity) else 0f
-    val clearRimDp = (minDimDp * 0.045f).coerceIn(1.25f, 2.5f)
-    val fadeEndDp = (minDimDp * 0.25f).coerceIn(8.0f, 18.0f)
+    val clearRimDp = (minDimDp * 0.045f).coerceIn(1.25f, 2.0f)
+    val fadeEndDp = (minDimDp * 0.25f).coerceIn(8.0f, 22.0f)
     val clearRimPx = (clearRimDp * safeDensity).coerceAtLeast(1f)
     val fadeEndPx = maxOf(fadeEndDp * safeDensity, clearRimPx + 2f)
     return EdgeClearBlurBand(clearRimPx = clearRimPx, fadeEndPx = fadeEndPx)
 }
 
-internal fun computeVariableBlurSigmaPx(blurRadiusPx: Float): Float =
-    if (blurRadiusPx.isFinite() && blurRadiusPx > 0.05f) (blurRadiusPx * 0.57735f).coerceAtLeast(0.5f) else 0f
+internal const val PYRAMID_MID_BLUR_RATIO: Float = 0.28f
 
-internal fun shouldUseHighTapVariableBlur(sigmaPx: Float): Boolean =
-    sigmaPx.isFinite() && sigmaPx > 10f
+internal data class PyramidBlurWeights(val w0: Float, val w1: Float, val w2: Float)
+
+/**
+ * Splits the full edge-fade range into three overlapping pyramid weights so level 0 covers the
+ * clear rim (sharp), level 1 the mid-radius transition, and level 2 the fully blurred interior.
+ */
+internal fun computePyramidBlurWeights(fade: Float): PyramidBlurWeights {
+    val t = if (fade.isFinite()) fade.coerceIn(0f, 1f) else 0f
+    fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val s = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return s * s * (3f - 2f * s)
+    }
+    val u01 = smoothstep(0f, 0.5f, t)
+    val u12 = smoothstep(0.5f, 1f, t)
+    return PyramidBlurWeights(w0 = 1f - u01, w1 = u01 - u12, w2 = u12)
+}
+
+internal fun resolvePyramidMidBlurPx(fullBlurPx: Float): Float =
+    if (fullBlurPx.isFinite() && fullBlurPx > 0.05f) {
+        (fullBlurPx * PYRAMID_MID_BLUR_RATIO).coerceAtLeast(0.5f)
+    } else {
+        0f
+    }
 
 internal const val LIQUID_GLASS_PLANAR_FACE_AGSL: String = """
 uniform shader content;
@@ -212,53 +235,23 @@ half4 main(float2 coord) {
 """
 
 /**
- * Generates a separable, hardware-bilinear-paired variable-radius Gaussian blur AGSL shader for a
- * single rounded rectangle. Blur is fully clear across [uEdgeClearPx] from the rim, then ramps to
- * the full [uMaxSigma] by [uEdgeFadeEndPx], keeping the glass edge optically sharp.
+ * Masks layer N of the 3-level Skia mipmap pyramid: the output is the backdrop evaluated at
+ * [uLayerBounds] multiplied by this level's smooth-fade weight, keeping the glass rim sharp while
+ * letting HWUI blur only the interior band at the matching pyramid radius.
  */
-internal fun buildRoundedRectVariableBlurAgsl(halfTaps: Int): String {
-    require(halfTaps > 0 && halfTaps % 2 == 0) { "halfTaps must be a positive even integer" }
-    val stepFactor = 3.0 / halfTaps
-    val raw = DoubleArray(halfTaps + 1) { i ->
-        val x = i * stepFactor
-        exp(-0.5 * x * x)
-    }
-    var sum = raw[0]
-    for (i in 1..halfTaps) {
-        sum += 2.0 * raw[i]
-    }
-    val w0 = String.format(Locale.US, "%.8f", raw[0] / sum)
-    val stepStr = String.format(Locale.US, "%.6f", stepFactor)
-    val pairs = halfTaps / 2
-    val unrolledTaps = (0 until pairs).joinToString("\n    ") { pair ->
-        val i1 = pair * 2 + 1
-        val i2 = i1 + 1
-        val w1 = raw[i1]
-        val w2 = raw[i2]
-        val wPair = (w1 + w2) / sum
-        val offset = (i1 * w1 + i2 * w2) / (w1 + w2)
-        val wStr = String.format(Locale.US, "%.8f", wPair)
-        val oStr = String.format(Locale.US, "%.6f", offset)
-        "acc += tapPair(coord, stepVec * $oStr, lo, hi) * half($wStr);"
-    }
-    return """
+internal const val LIQUID_GLASS_PYRAMID_MASK_AGSL: String = """
 uniform shader content;
 uniform float2 uSize;
 uniform float2 uOffset;
 uniform float4 uCornerRadii;
 uniform float2 uLayerBounds;
-uniform float uMaxSigma;
 uniform float uEdgeClearPx;
 uniform float uEdgeFadeEndPx;
-uniform float2 uDir;
+uniform float uLevel;
 
 float sdRoundedRect(float2 p, float2 b, float r) {
     float2 q = abs(p) - max(b - float2(r), float2(0.0));
     return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
-half4 tapPair(float2 p, float2 d, float2 lo, float2 hi) {
-    return content.eval(clamp(p + d, lo, hi)) + content.eval(clamp(p - d, lo, hi));
 }
 
 half4 main(float2 coord) {
@@ -272,50 +265,21 @@ half4 main(float2 coord) {
     float sd = sdRoundedRect(centered, halfSize, r);
     float d = max(0.0, -sd);
     float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);
-    float sigma = uMaxSigma * fade;
-    if (sigma <= 0.25) {
-        return content.eval(clamp(coord, float2(0.0), uLayerBounds));
+    float u01 = smoothstep(0.0, 0.5, fade);
+    float u12 = smoothstep(0.5, 1.0, fade);
+    float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);
+    if (w <= 0.0005) {
+        return half4(0.0);
     }
-    float2 lo = float2(0.0);
-    float2 hi = uLayerBounds;
-    float2 stepVec = uDir * (sigma * $stepStr);
-    half4 acc = content.eval(clamp(coord, lo, hi)) * half($w0);
-    $unrolledTaps
-    return acc;
+    return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);
 }
-""".trimIndent()
-}
+"""
 
 /**
- * Generates the multi-capsule variant used by the shared dock strip. The constant four-iteration
- * loop keeps the shader AGSL ES2 compliant while the uniform [uCount] bounds active capsules.
+ * Multi-capsule variant of the pyramid mask used by the shared dock strip. The constant
+ * four-iteration loop keeps the shader AGSL ES2 compliant while [uCount] bounds active capsules.
  */
-internal fun buildMultiCapsuleVariableBlurAgsl(halfTaps: Int): String {
-    require(halfTaps > 0 && halfTaps % 2 == 0) { "halfTaps must be a positive even integer" }
-    val stepFactor = 3.0 / halfTaps
-    val raw = DoubleArray(halfTaps + 1) { i ->
-        val x = i * stepFactor
-        exp(-0.5 * x * x)
-    }
-    var sum = raw[0]
-    for (i in 1..halfTaps) {
-        sum += 2.0 * raw[i]
-    }
-    val w0 = String.format(Locale.US, "%.8f", raw[0] / sum)
-    val stepStr = String.format(Locale.US, "%.6f", stepFactor)
-    val pairs = halfTaps / 2
-    val unrolledTaps = (0 until pairs).joinToString("\n    ") { pair ->
-        val i1 = pair * 2 + 1
-        val i2 = i1 + 1
-        val w1 = raw[i1]
-        val w2 = raw[i2]
-        val wPair = (w1 + w2) / sum
-        val offset = (i1 * w1 + i2 * w2) / (w1 + w2)
-        val wStr = String.format(Locale.US, "%.8f", wPair)
-        val oStr = String.format(Locale.US, "%.6f", offset)
-        "acc += tapPair(coord, stepVec * $oStr, lo, hi) * half($wStr);"
-    }
-    return """
+internal const val LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL: String = """
 uniform shader content;
 uniform float uCount;
 uniform float4 uRect0;
@@ -331,16 +295,11 @@ uniform float2 uEdge1;
 uniform float2 uEdge2;
 uniform float2 uEdge3;
 uniform float2 uLayerBounds;
-uniform float uMaxSigma;
-uniform float2 uDir;
+uniform float uLevel;
 
 float sdRoundedRect(float2 p, float2 b, float r) {
     float2 q = abs(p) - max(b - float2(r), float2(0.0));
     return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
-}
-
-half4 tapPair(float2 p, float2 d, float2 lo, float2 hi) {
-    return content.eval(clamp(p + d, lo, hi)) + content.eval(clamp(p - d, lo, hi));
 }
 
 half4 main(float2 coord) {
@@ -374,21 +333,30 @@ half4 main(float2 coord) {
             maxFade = max(maxFade, smoothstep(edge.x, max(edge.y, edge.x + 1.0), d));
         }
     }
-    float sigma = uMaxSigma * maxFade;
-    if (sigma <= 0.25) {
-        return content.eval(clamp(coord, float2(0.0), uLayerBounds));
+    float u01 = smoothstep(0.0, 0.5, maxFade);
+    float u12 = smoothstep(0.5, 1.0, maxFade);
+    float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);
+    if (w <= 0.0005) {
+        return half4(0.0);
     }
-    float2 lo = float2(0.0);
-    float2 hi = uLayerBounds;
-    float2 stepVec = uDir * (sigma * $stepStr);
-    half4 acc = content.eval(clamp(coord, lo, hi)) * half($w0);
-    $unrolledTaps
-    return acc;
+    return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);
 }
-""".trimIndent()
-}
+"""
 
-internal val LIQUID_GLASS_VAR_BLUR_FAST_AGSL: String = buildRoundedRectVariableBlurAgsl(8)
-internal val LIQUID_GLASS_VAR_BLUR_HIGH_AGSL: String = buildRoundedRectVariableBlurAgsl(16)
-internal val LIQUID_GLASS_MULTI_VAR_BLUR_FAST_AGSL: String = buildMultiCapsuleVariableBlurAgsl(8)
-internal val LIQUID_GLASS_MULTI_VAR_BLUR_HIGH_AGSL: String = buildMultiCapsuleVariableBlurAgsl(16)
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal fun buildLiquidPyramidBlurEffect(
+    mask0: RuntimeShader,
+    mask1: RuntimeShader,
+    mask2: RuntimeShader,
+    fullBlurPx: Float,
+): RenderEffect {
+    val clampedFull = fullBlurPx.coerceAtLeast(0.5f)
+    val midBlur = resolvePyramidMidBlurPx(clampedFull)
+    val m0 = RenderEffect.createRuntimeShaderEffect(mask0, "content")
+    val l1 = RenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP)
+    val m1 = RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(mask1, "content"), l1)
+    val l2 = RenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
+    val m2 = RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(mask2, "content"), l2)
+    val blend01 = RenderEffect.createBlendModeEffect(m0, m1, android.graphics.BlendMode.PLUS)
+    return RenderEffect.createBlendModeEffect(blend01, m2, android.graphics.BlendMode.PLUS)
+}

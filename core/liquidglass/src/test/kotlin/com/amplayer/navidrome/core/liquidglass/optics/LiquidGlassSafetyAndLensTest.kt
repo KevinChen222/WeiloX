@@ -1726,12 +1726,12 @@ class LiquidGlassSafetyAndLensTest {
         assertEquals(11f * density, mini.fadeEndPx, 1e-3f)
 
         val tab = resolveEdgeClearBlurBand(minDimensionPx = 56f * density, density = density)
-        assertEquals(2.5f * density, tab.clearRimPx, 1e-3f)
+        assertEquals(2.0f * density, tab.clearRimPx, 1e-3f)
         assertEquals(14f * density, tab.fadeEndPx, 1e-3f)
 
         val panel = resolveEdgeClearBlurBand(minDimensionPx = 254f * density, density = density)
-        assertEquals(2.5f * density, panel.clearRimPx, 1e-3f)
-        assertEquals(18f * density, panel.fadeEndPx, 1e-3f)
+        assertEquals(2.0f * density, panel.clearRimPx, 1e-3f)
+        assertEquals(22f * density, panel.fadeEndPx, 1e-3f)
 
         // Invalid or tiny dimensions collapse to the calibrated dp floor without NaN propagation.
         val floor = resolveEdgeClearBlurBand(minDimensionPx = 0f, density = Float.NaN)
@@ -1745,65 +1745,135 @@ class LiquidGlassSafetyAndLensTest {
     }
 
     @Test
-    fun `computeVariableBlurSigmaPx and shouldUseHighTapVariableBlur preserve Gaussian thresholds`() {
-        assertEquals(0f, computeVariableBlurSigmaPx(0.05f), 0f)
-        assertEquals(0f, computeVariableBlurSigmaPx(Float.NaN), 0f)
-        assertEquals(0f, computeVariableBlurSigmaPx(-12f), 0f)
-        assertEquals(0.5f, computeVariableBlurSigmaPx(0.06f), 1e-5f)
-        assertEquals(24f * 0.57735f, computeVariableBlurSigmaPx(24f), 1e-4f)
+    fun `computePyramidBlurWeights partitions fade range into non-overlapping unit-sum levels`() {
+        assertEquals(0.28f, PYRAMID_MID_BLUR_RATIO, 1e-6f)
 
-        assertFalse(shouldUseHighTapVariableBlur(0f))
-        assertFalse(shouldUseHighTapVariableBlur(10f))
-        assertTrue(shouldUseHighTapVariableBlur(10.0001f))
-        assertFalse(shouldUseHighTapVariableBlur(Float.NaN))
-        assertFalse(shouldUseHighTapVariableBlur(Float.POSITIVE_INFINITY))
+        val samples = 200
+        for (i in 0 until samples) {
+            val fade = i / (samples - 1).toFloat()
+            val weights = computePyramidBlurWeights(fade)
+            assertTrue("w0 must stay non-negative", weights.w0 >= 0f)
+            assertTrue("w1 must stay non-negative", weights.w1 >= 0f)
+            assertTrue("w2 must stay non-negative", weights.w2 >= 0f)
+            assertEquals("Pyramid weights must sum to 1 at fade=$fade", 1f, weights.w0 + weights.w1 + weights.w2, 1e-5f)
+            assertEquals(
+                "Level 0 and level 2 weights must never overlap at fade=$fade",
+                0f,
+                weights.w0 * weights.w2,
+                0f,
+            )
+        }
+
+        val clear = computePyramidBlurWeights(0f)
+        assertEquals(1f, clear.w0, 1e-6f)
+        assertEquals(0f, clear.w1, 1e-6f)
+        assertEquals(0f, clear.w2, 1e-6f)
+
+        val quarter = computePyramidBlurWeights(0.25f)
+        assertEquals(0.5f, quarter.w0, 1e-6f)
+        assertEquals(0.5f, quarter.w1, 1e-6f)
+        assertEquals(0f, quarter.w2, 1e-6f)
+
+        val middle = computePyramidBlurWeights(0.5f)
+        assertEquals(0f, middle.w0, 1e-6f)
+        assertEquals(1f, middle.w1, 1e-6f)
+        assertEquals(0f, middle.w2, 1e-6f)
+
+        val threeQuarter = computePyramidBlurWeights(0.75f)
+        assertEquals(0f, threeQuarter.w0, 1e-6f)
+        assertEquals(0.5f, threeQuarter.w1, 1e-6f)
+        assertEquals(0.5f, threeQuarter.w2, 1e-6f)
+
+        val blurred = computePyramidBlurWeights(1f)
+        assertEquals(0f, blurred.w0, 1e-6f)
+        assertEquals(0f, blurred.w1, 1e-6f)
+        assertEquals(1f, blurred.w2, 1e-6f)
+
+        // Out-of-range and non-finite fades collapse to the clear level without NaN propagation.
+        assertEquals(clear, computePyramidBlurWeights(-1f))
+        assertEquals(clear, computePyramidBlurWeights(Float.NaN))
+        assertEquals(clear, computePyramidBlurWeights(Float.NEGATIVE_INFINITY))
+        assertEquals(blurred, computePyramidBlurWeights(2f))
+        assertEquals(clear, computePyramidBlurWeights(Float.POSITIVE_INFINITY))
     }
 
     @Test
-    fun `buildRoundedRectVariableBlurAgsl emits full uniform set and paired tap counts`() {
-        val fast = buildRoundedRectVariableBlurAgsl(8)
-        val high = buildRoundedRectVariableBlurAgsl(16)
-        listOf(fast to 4, high to 8).forEach { (src, expectedPairs) ->
-            assertTrue(src.contains("half4 main(float2 coord)"))
-            assertTrue(src.contains("uniform float2 uSize;"))
-            assertTrue(src.contains("uniform float2 uOffset;"))
-            assertTrue(src.contains("uniform float4 uCornerRadii;"))
-            assertTrue(src.contains("uniform float2 uLayerBounds;"))
-            assertTrue(src.contains("uniform float uMaxSigma;"))
-            assertTrue(src.contains("uniform float uEdgeClearPx;"))
-            assertTrue(src.contains("uniform float uEdgeFadeEndPx;"))
-            assertTrue(src.contains("uniform float2 uDir;"))
-            assertTrue(src.contains("float sdRoundedRect(float2 p, float2 b, float r)"))
-            assertTrue(src.contains("smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d)"))
-            assertTrue(src.contains("if (sigma <= 0.25)"))
-            assertEquals(expectedPairs, Regex("""acc \+= tapPair""").findAll(src).count())
-            assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src))
-            assertFalse(Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
-        }
-        assertFalse(fast == high)
+    fun `resolvePyramidMidBlurPx keeps a floor above zero and scales the full blur`() {
+        assertEquals(0f, resolvePyramidMidBlurPx(0f), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(0.05f), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(-4f), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(Float.NaN), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(Float.NEGATIVE_INFINITY), 0f)
+        assertEquals(0.5f, resolvePyramidMidBlurPx(0.06f), 1e-5f)
+        assertEquals(24f * PYRAMID_MID_BLUR_RATIO, resolvePyramidMidBlurPx(24f), 1e-4f)
+        assertEquals(100f * PYRAMID_MID_BLUR_RATIO, resolvePyramidMidBlurPx(100f), 1e-4f)
+        assertEquals(0.5f, resolvePyramidMidBlurPx(0.5f), 1e-5f)
     }
 
     @Test
-    fun `buildMultiCapsuleVariableBlurAgsl keeps constant ES2 loop and four capsule uniforms`() {
-        val fast = buildMultiCapsuleVariableBlurAgsl(8)
-        val high = buildMultiCapsuleVariableBlurAgsl(16)
-        listOf(fast to 4, high to 8).forEach { (src, expectedPairs) ->
-            assertTrue(src.contains("half4 main(float2 coord)"))
-            assertTrue(src.contains("uniform float uCount;"))
-            (0..3).forEach { i ->
-                assertTrue(src.contains("uniform float4 uRect$i;"))
-                assertTrue(src.contains("uniform float4 uRadii$i;"))
-                assertTrue(src.contains("uniform float2 uEdge$i;"))
-            }
-            assertTrue(src.contains("for (int i = 0; i < 4; i++)"))
-            assertFalse(src.contains("i < uCount"))
-            assertTrue(src.contains("if (float(i) < uCount)"))
-            assertTrue(src.contains("maxFade = max(maxFade, smoothstep"))
-            assertEquals(expectedPairs, Regex("""acc \+= tapPair""").findAll(src).count())
-            assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src))
-            assertFalse(Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
+    fun `pyramid mask AGSL exposes edge fade uniforms and strict ES2 output`() {
+        val src = LIQUID_GLASS_PYRAMID_MASK_AGSL
+        listOf(
+            "uniform shader content;",
+            "uniform float2 uSize;",
+            "uniform float2 uOffset;",
+            "uniform float4 uCornerRadii;",
+            "uniform float2 uLayerBounds;",
+            "uniform float uEdgeClearPx;",
+            "uniform float uEdgeFadeEndPx;",
+            "uniform float uLevel;",
+        ).forEach { uniform ->
+            assertTrue("Pyramid mask AGSL must declare $uniform", src.contains(uniform))
         }
-        assertFalse(fast == high)
+        assertTrue(src.contains("half4 main(float2 coord)"))
+        assertTrue(src.contains("float sdRoundedRect(float2 p, float2 b, float r)"))
+        assertTrue(src.contains("float d = max(0.0, -sd);"))
+        assertTrue(src.contains("float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);"))
+        assertTrue(src.contains("float u01 = smoothstep(0.0, 0.5, fade);"))
+        assertTrue(src.contains("float u12 = smoothstep(0.5, 1.0, fade);"))
+        assertTrue(src.contains("if (w <= 0.0005)"))
+        assertTrue(src.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);"))
+        assertFalse("Pyramid mask AGSL must not use vec2/3/4", Regex("""\bvec[234]\b""").containsMatchIn(src))
+        assertFalse(
+            "Pyramid mask AGSL must not declare helper functions with shader parameters",
+            Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src),
+        )
+        assertFalse("Pyramid mask AGSL must not use illegal half literal suffixes", Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
+        assertFalse(src.contains("0.0h"))
+    }
+
+    @Test
+    fun `multi-capsule pyramid mask AGSL keeps constant ES2 loop and four capsule uniforms`() {
+        val src = LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL
+        listOf(
+            "uniform shader content;",
+            "uniform float uCount;",
+            "uniform float2 uLayerBounds;",
+            "uniform float uLevel;",
+        ).forEach { uniform ->
+            assertTrue("Multi pyramid mask AGSL must declare $uniform", src.contains(uniform))
+        }
+        (0..3).forEach { i ->
+            assertTrue(src.contains("uniform float4 uRect$i;"))
+            assertTrue(src.contains("uniform float4 uRadii$i;"))
+            assertTrue(src.contains("uniform float2 uEdge$i;"))
+        }
+        assertTrue(src.contains("half4 main(float2 coord)"))
+        assertTrue(src.contains("for (int i = 0; i < 4; i++)"))
+        assertFalse(src.contains("i < uCount"))
+        assertTrue(src.contains("if (float(i) < uCount)"))
+        assertTrue(src.contains("maxFade = max(maxFade, smoothstep"))
+        assertTrue(src.contains("float u01 = smoothstep(0.0, 0.5, maxFade);"))
+        assertTrue(src.contains("float u12 = smoothstep(0.5, 1.0, maxFade);"))
+        assertTrue(src.contains("if (w <= 0.0005)"))
+        assertTrue(src.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);"))
+        assertFalse("Multi pyramid mask AGSL must not use vec2/3/4", Regex("""\bvec[234]\b""").containsMatchIn(src))
+        assertFalse(
+            "Multi pyramid mask AGSL must not declare helper functions with shader parameters",
+            Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src),
+        )
+        assertFalse("Multi pyramid mask AGSL must not use illegal half literal suffixes", Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
+        assertFalse(src.contains("0.0h"))
     }
 
     @Test
