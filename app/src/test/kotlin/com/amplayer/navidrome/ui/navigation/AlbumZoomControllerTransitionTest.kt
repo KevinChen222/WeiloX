@@ -1890,4 +1890,32 @@ class AlbumZoomControllerTransitionTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `shouldProxySourceTopChrome gates host composition, matching key, preview opening, and nav push handoff`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val otherKey = AlbumZoomTopChromeKey()
+            val anchor = testAnchor("grid_alb_A", top = 800f).copy(topChromeKey = libraryKey)
+
+            zoom.isHostComposed = false
+            zoom.open(testAlbum("alb-A"), anchor)
+            assertFalse("Uncomposed host must not proxy top chrome", zoom.shouldProxySourceTopChrome(libraryKey))
+
+            zoom.isHostComposed = true
+            assertTrue("Active composed host must proxy matching topChromeKey", zoom.shouldProxySourceTopChrome(libraryKey))
+            assertFalse("Mismatched topChromeKey must never proxy", zoom.shouldProxySourceTopChrome(otherKey))
+
+            zoom.beginNavPushHandoff(targetEntryId = 99L)
+            assertFalse("Nav push handoff must disable Layer D proxy", zoom.shouldProxySourceTopChrome(libraryKey))
+
+            val previewAnchor = anchor.copy(openingBoundsInRoot = Rect(120f, 300f, 480f, 660f))
+            zoom.open(testAlbum("alb-B"), previewAnchor)
+            assertFalse("Opening from floating preview must not proxy Layer D", zoom.shouldProxySourceTopChrome(libraryKey))
+        } finally {
+            scope.cancel()
+        }
+    }
 }

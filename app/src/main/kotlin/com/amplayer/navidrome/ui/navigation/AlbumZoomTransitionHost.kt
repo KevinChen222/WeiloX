@@ -248,10 +248,10 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 }
             }
             .graphicsLayer {
+                val topChromeKey = controller.activeAnchor?.topChromeKey
                 if (
-                    !controller.isActive ||
-                    controller.isHandingOffToNavPush ||
-                    controller.activeAnchor?.topChromeKey == null
+                    topChromeKey == null ||
+                    !controller.shouldProxySourceTopChrome(topChromeKey)
                 ) {
                     alpha = 0f
                     return@graphicsLayer
@@ -259,10 +259,10 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 alpha = controller.currentSourceTopChromeAlpha()
             }
             .drawBehind {
-                if (!controller.isActive || controller.isHandingOffToNavPush) {
+                val topChromeKey = controller.activeAnchor?.topChromeKey ?: return@drawBehind
+                if (!controller.shouldProxySourceTopChrome(topChromeKey)) {
                     return@drawBehind
                 }
-                val topChromeKey = controller.activeAnchor?.topChromeKey ?: return@drawBehind
                 if (controller.currentSourceTopChromeAlpha() <= 0.001f) {
                     return@drawBehind
                 }
