@@ -34,6 +34,7 @@ import ui.feice.mochi.effect.glass.engine.resolveMochiEdgeClearBlurBand
 import ui.feice.mochi.effect.glass.engine.shouldRebakeScreenSpaceGlassBackdrop
 import ui.feice.mochi.effect.glass.engine.shouldUseHighTapMochiVariableBlur
 import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceGlass
+import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceVariableBlur
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
 
@@ -158,6 +159,109 @@ class CleanRoomGlassEngineTest {
         assertFalse(
             "Static non-animated glass without liveRect does not need screen-space ROI cache",
             shouldUseLiveScreenSpaceGlass(false, true, false, false, false, false),
+        )
+    }
+
+    @Test
+    fun liveScreenSpaceVariableBlurGateRoutesApi33PlusLiveBlurredGlassOnly() {
+        assertTrue(
+            "API 33+ live (non-frosted) glass with lens params must use live SDF variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Frosted glass keeps its static frosted bake",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = true,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Zero blur must stay a clear interior with no variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 0f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Sub-threshold blur (<= 0.5px) must not build a variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 0.5f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Non-finite blur radius must not build a variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = Float.NaN,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Glass without clamped lens params must stay on the static bake layer",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = false,
+            ),
+        )
+        assertFalse(
+            "Disabled global blur must stay on the static bake layer",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = false,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "API 31-32 lacks AGSL variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 31,
+                isApi33Plus = false,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "API 31-32 lacks AGSL variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 32,
+                isApi33Plus = false,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
         )
     }
 

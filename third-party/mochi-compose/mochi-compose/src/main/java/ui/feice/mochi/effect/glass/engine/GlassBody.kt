@@ -826,6 +826,29 @@ internal fun shouldRebakeScreenSpaceGlassBackdrop(
 }
 
 /**
+ * Pure gate for moving the SDF variable blur + face transfer off the frame-0 static bake layer and
+ * onto the live [LiveScreenSpaceGlassNode] lens layer:
+ * - Requires API 33+ AGSL variable blur and an actively live (non-frosted) lens surface.
+ * - Requires a finite, sub-threshold-free blur radius (zero blur must stay a clear interior).
+ * - Requires clamped lens params so the live lens shader is actually active.
+ */
+internal fun shouldUseLiveScreenSpaceVariableBlur(
+    sdkInt: Int,
+    isApi33Plus: Boolean,
+    blurEnabled: Boolean,
+    scaledBlurPx: Float,
+    isFrosted: Boolean,
+    hasLensParams: Boolean,
+): Boolean =
+    sdkInt >= Build.VERSION_CODES.TIRAMISU &&
+        isApi33Plus &&
+        blurEnabled &&
+        scaledBlurPx.isFinite() &&
+        scaledBlurPx > 0.5f &&
+        !isFrosted &&
+        hasLensParams
+
+/**
  * Derives the live screen-space rounded-rect bounds inside an untransformed container of size
  * `[containerW] x [containerH]` for callers that animate via centered `scaleX/Y` + `translationX/Y`
  * (such as `MochiRadialMenu`).
@@ -1111,18 +1134,6 @@ private data class LiveLensMetaballKey(
     val rimAlpha: Int,
 )
 
-/** Quantized SDF variable-blur geometry key for [LiveScreenSpaceGlassNode] effect caching. */
-private data class LiveVarBlurKey(
-    val panelWidth: Int,
-    val panelHeight: Int,
-    val panelOffsetX: Int,
-    val panelOffsetY: Int,
-    val panelRadius: Int,
-    val layerW: Int,
-    val layerH: Int,
-    val highTap: Boolean,
-)
-
 private class LiveScreenSpaceGlassNode(
     var backdrop: Backdrop,
     var backdropEpoch: (() -> Long)?,
@@ -1166,6 +1177,7 @@ private class LiveScreenSpaceGlassNode(
     private var lastBakedStyleOrdinal: Int = -1
     private var lastBakedFaceHash: Int = -1
     private var lastBakedEpoch: Long = Long.MIN_VALUE
+    private var lastBakedForLiveVarBlur: Boolean = false
 
     private var lastDrawnLiveRect: Rect = Rect.Zero
     private var lastDrawnLiveRadius: Float = -1f
@@ -1179,7 +1191,6 @@ private class LiveScreenSpaceGlassNode(
     private var cachedBlurEffect: RenderEffect? = null
     private var cachedBlurEffectKey: Int = -1
     private var cachedBlurEffectFaceHash: Int = -1
-    private var cachedBlurEffectVarKey: LiveVarBlurKey? = null
     private var cachedBlurEffectValid: Boolean = false
 
     private var lensShader: RuntimeShader? = null
@@ -1197,6 +1208,14 @@ private class LiveScreenSpaceGlassNode(
     private var cachedLensDepth: Boolean = false
     private var cachedLensMetaball: Boolean = false
     private var cachedLensMetaballParams: LiveLensMetaballKey? = null
+    private var cachedLensVarBlur: Boolean = false
+    private var cachedLensBlurKey: Int = -1
+    private var cachedLensFaceHash: Int = -1
+    private var cachedLensLayerW: Int = -1
+    private var cachedLensLayerH: Int = -1
+    private var cachedLensEdgeClearKey: Int = -1
+    private var cachedLensEdgeFadeKey: Int = -1
+    private var cachedLensHighTap: Boolean = false
 
     private var shadowShader: RuntimeShader? = null
     private val shadowPaint: AndroidPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -1219,6 +1238,7 @@ private class LiveScreenSpaceGlassNode(
         hasDrawnFrame = false
         cachedBlurEffectValid = false
         cachedLensValid = false
+        lastBakedForLiveVarBlur = false
     }
 
     override fun onDetach() {
@@ -1230,6 +1250,7 @@ private class LiveScreenSpaceGlassNode(
         lastBakedSize = IntSize.Zero
         lastBakedHostPos = Offset.Unspecified
         lastBakedEpoch = Long.MIN_VALUE
+        lastBakedForLiveVarBlur = false
         hasDrawnFrame = false
         faceShader = null
         varBlurHFast = null
@@ -1238,12 +1259,19 @@ private class LiveScreenSpaceGlassNode(
         varBlurVHigh = null
         cachedBlurEffect = null
         cachedBlurEffectValid = false
-        cachedBlurEffectVarKey = null
         lensShader = null
         cachedLensEffect = null
         cachedLensValid = false
         cachedLensMetaball = false
         cachedLensMetaballParams = null
+        cachedLensVarBlur = false
+        cachedLensBlurKey = -1
+        cachedLensFaceHash = -1
+        cachedLensLayerW = -1
+        cachedLensLayerH = -1
+        cachedLensEdgeClearKey = -1
+        cachedLensEdgeFadeKey = -1
+        cachedLensHighTap = false
         shadowShader = null
         cachedBlurMaskFilter = null
         cachedBlurMaskKey = -1
@@ -1407,6 +1435,16 @@ private class LiveScreenSpaceGlassNode(
         } else {
             tuning.refractionAmount.toPx()
         }
+        val lensParams = if (isApi33Plus && !isFrosted) {
+            computeClampedLensParams(
+                widthPx = rect.width,
+                heightPx = rect.height,
+                desiredRefractionHeightPx = refrHeightPx,
+                desiredRefractionAmountPx = refrAmountPx,
+            )
+        } else {
+            null
+        }
         val refrPadPx = if (isApi33Plus && !isFrosted) refrAmountPx.coerceAtLeast(0f) else 0f
         val effectPadPx = ceil(blurPx + refrPadPx + 4f)
         val roiSource = if (metaballDroplet != null) {
@@ -1438,6 +1476,14 @@ private class LiveScreenSpaceGlassNode(
         val scaledH = ceil(roi.height * samplingScale).toInt().coerceAtLeast(1)
         val layerSize = IntSize(scaledW, scaledH)
         val scaledBlur = blurPx * samplingScale
+        val useLiveVariableBlur = shouldUseLiveScreenSpaceVariableBlur(
+            sdkInt = Build.VERSION.SDK_INT,
+            isApi33Plus = isApi33Plus,
+            blurEnabled = MochiGraphics.blur,
+            scaledBlurPx = scaledBlur,
+            isFrosted = isFrosted,
+            hasLensParams = lensParams != null,
+        )
         val blurKey = (scaledBlur * 4f).roundToInt()
         val faceHash = computeFaceHash(isFrosted)
         val styleOrdinal = glass.style.ordinal
@@ -1448,7 +1494,8 @@ private class LiveScreenSpaceGlassNode(
             blurKey != lastBakedBlurKey ||
             isDark != lastBakedIsDark ||
             styleOrdinal != lastBakedStyleOrdinal ||
-            faceHash != lastBakedFaceHash
+            faceHash != lastBakedFaceHash ||
+            lastBakedForLiveVarBlur != useLiveVariableBlur
 
         val canBake = GlassDrawSuppression.depth == 0 &&
             coords != null &&
@@ -1474,20 +1521,19 @@ private class LiveScreenSpaceGlassNode(
                 cachedBlurred != null && !cachedBlurred.isReleased &&
                 lens != null && !lens.isReleased
             ) {
-                val blurEffect = obtainBlurFaceEffect(
-                    scaledBlur = scaledBlur,
-                    blurKey = blurKey,
-                    faceHash = faceHash,
-                    isFrosted = isFrosted,
-                    panelWidthPx = rect.width * samplingScale,
-                    panelHeightPx = rect.height * samplingScale,
-                    panelOffsetXPx = (rect.left - roi.left) * samplingScale,
-                    panelOffsetYPx = (rect.top - roi.top) * samplingScale,
-                    panelCornerRadiusPx = liveRadius * samplingScale,
-                    layerW = layerSize.width,
-                    layerH = layerSize.height,
-                    density = density,
-                )
+                // Live SDF variable blur bakes a pristine raw backdrop ROI and defers both the blur
+                // and the vibrancy face transfer to the live lens layer, so zero-blur interiors,
+                // morphing live rects, and epoch refreshes never replay a frame-0 static blur bake.
+                val blurEffect = if (useLiveVariableBlur) {
+                    null
+                } else {
+                    obtainBlurFaceEffect(
+                        scaledBlur = scaledBlur,
+                        blurKey = blurKey,
+                        faceHash = faceHash,
+                        isFrosted = isFrosted,
+                    )
+                }
                 if (blurSrc.renderEffect !== blurEffect) {
                     blurSrc.renderEffect = blurEffect
                 }
@@ -1526,19 +1572,10 @@ private class LiveScreenSpaceGlassNode(
                 lastBakedStyleOrdinal = styleOrdinal
                 lastBakedFaceHash = faceHash
                 lastBakedEpoch = currentEpoch
+                lastBakedForLiveVarBlur = useLiveVariableBlur
             }
         }
 
-        val lensParams = if (isApi33Plus && !isFrosted) {
-            computeClampedLensParams(
-                widthPx = rect.width,
-                heightPx = rect.height,
-                desiredRefractionHeightPx = refrHeightPx,
-                desiredRefractionAmountPx = refrAmountPx,
-            )
-        } else {
-            null
-        }
         val bakedScale = lastBakedSamplingScale
         val contactStrokePx = 0.53.dp.toPx()
         val rimScale = tuning.pressHighlightScale.coerceIn(0f, 1.5f)
@@ -1557,6 +1594,14 @@ private class LiveScreenSpaceGlassNode(
                 texMaxX = max(lastBakedSize.width - 0.5f, 0.5f),
                 texMaxY = max(lastBakedSize.height - 0.5f, 0.5f),
                 cornerRadiusScaled = liveRadius * bakedScale,
+                useVariableBlur = lastBakedForLiveVarBlur && useLiveVariableBlur,
+                scaledBlur = blurPx * bakedScale,
+                blurKey = ((blurPx * bakedScale) * 4f).roundToInt(),
+                faceHash = faceHash,
+                isFrosted = isFrosted,
+                layerW = lastBakedSize.width,
+                layerH = lastBakedSize.height,
+                density = density,
                 refrHeightScaled = lensParams.refractionHeightPx * bakedScale,
                 refrAmountSignedScaled = -lensParams.refractionAmountPx * bakedScale,
                 depthEffect = tuning.depthEffect,
@@ -1809,127 +1854,20 @@ private class LiveScreenSpaceGlassNode(
         blurKey: Int,
         faceHash: Int,
         isFrosted: Boolean,
-        panelWidthPx: Float,
-        panelHeightPx: Float,
-        panelOffsetXPx: Float,
-        panelOffsetYPx: Float,
-        panelCornerRadiusPx: Float,
-        layerW: Int,
-        layerH: Int,
-        density: Float,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        val useVariableBlur = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            isApi33Plus &&
-            MochiGraphics.blur &&
-            scaledBlur > 0.5f &&
-            !isFrosted &&
-            panelWidthPx > 2f &&
-            panelHeightPx > 2f
-        val sigmaPx = computeMochiVariableBlurSigmaPx(scaledBlur)
-        val varKey = if (useVariableBlur) {
-            LiveVarBlurKey(
-                panelWidth = (panelWidthPx * 4f).roundToInt(),
-                panelHeight = (panelHeightPx * 4f).roundToInt(),
-                panelOffsetX = (panelOffsetXPx * 4f).roundToInt(),
-                panelOffsetY = (panelOffsetYPx * 4f).roundToInt(),
-                panelRadius = (panelCornerRadiusPx * 4f).roundToInt(),
-                layerW = layerW,
-                layerH = layerH,
-                highTap = shouldUseHighTapMochiVariableBlur(sigmaPx),
-            )
-        } else {
-            null
-        }
         if (cachedBlurEffectValid &&
             cachedBlurEffectKey == blurKey &&
-            cachedBlurEffectFaceHash == faceHash &&
-            cachedBlurEffectVarKey == varKey
+            cachedBlurEffectFaceHash == faceHash
         ) {
             return cachedBlurEffect
         }
-        val uniformBlurEffect = if (MochiGraphics.blur && scaledBlur > 0.5f) {
+        val blurEffect = if (MochiGraphics.blur && scaledBlur > 0.5f) {
             AndroidRenderEffect.createBlurEffect(scaledBlur, scaledBlur, Shader.TileMode.CLAMP)
         } else {
             null
         }
-        val blurEffect = if (useVariableBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            val varBlur: AndroidRenderEffect? = runCatching {
-                val highTap = varKey?.highTap == true
-                val hShader = obtainVarBlurShader(highTap = highTap, horizontal = true)
-                val vShader = obtainVarBlurShader(highTap = highTap, horizontal = false)
-                if (hShader == null || vShader == null) {
-                    null
-                } else {
-                    val band = resolveMochiEdgeClearBlurBand(min(panelWidthPx, panelHeightPx), density)
-                    configureMochiVariableBlurShader(
-                        shader = hShader,
-                        panelWidthPx = panelWidthPx,
-                        panelHeightPx = panelHeightPx,
-                        panelOffsetXPx = panelOffsetXPx,
-                        panelOffsetYPx = panelOffsetYPx,
-                        cornerRadiusPx = panelCornerRadiusPx,
-                        layerW = layerW,
-                        layerH = layerH,
-                        sigmaPx = sigmaPx,
-                        band = band,
-                        dirX = 1f,
-                        dirY = 0f,
-                    )
-                    configureMochiVariableBlurShader(
-                        shader = vShader,
-                        panelWidthPx = panelWidthPx,
-                        panelHeightPx = panelHeightPx,
-                        panelOffsetXPx = panelOffsetXPx,
-                        panelOffsetYPx = panelOffsetYPx,
-                        cornerRadiusPx = panelCornerRadiusPx,
-                        layerW = layerW,
-                        layerH = layerH,
-                        sigmaPx = sigmaPx,
-                        band = band,
-                        dirX = 0f,
-                        dirY = 1f,
-                    )
-                    val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
-                    val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
-                    AndroidRenderEffect.createChainEffect(vEffect, hEffect)
-                }
-            }.getOrNull()
-            varBlur ?: uniformBlurEffect
-        } else {
-            uniformBlurEffect
-        }
-        val faceEffect = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            isApi33Plus &&
-            tuning.vibrancy &&
-            !isFrosted
-        ) {
-            val shader = faceShader ?: runCatching {
-                RuntimeShader(MOCHI_GLASMIO_FACE_AGSL)
-            }.getOrNull()?.also { faceShader = it }
-            if (shader != null) {
-                val sat = if (isDark) tuning.faceSaturationDark else tuning.faceSaturationLight
-                val black = if (isDark) tuning.faceBlackDark else tuning.faceBlackLight
-                val white = if (isDark) tuning.faceWhiteDark else tuning.faceWhiteLight
-                val rollOff = if (isDark) {
-                    if (glass.style == MochiGlassStyle.Thick) {
-                        tuning.faceLumaRollOffDarkThick
-                    } else {
-                        tuning.faceLumaRollOffDarkRegular
-                    }
-                } else {
-                    0f
-                }
-                val fillAlpha = if (isDark) 0f else tuning.faceWhiteFillLight.coerceIn(0f, 1f)
-                shader.setFloatUniform("uFaceParams", sat, black, white, rollOff)
-                shader.setFloatUniform("uFaceFill", 1f, 1f, 1f, fillAlpha)
-                AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
-            } else {
-                null
-            }
-        } else {
-            null
-        }
+        val faceEffect = obtainFaceTransferEffect(isFrosted)
         val chained = when {
             blurEffect != null && faceEffect != null ->
                 AndroidRenderEffect.createChainEffect(faceEffect, blurEffect)
@@ -1941,9 +1879,38 @@ private class LiveScreenSpaceGlassNode(
         cachedBlurEffect = composed
         cachedBlurEffectKey = blurKey
         cachedBlurEffectFaceHash = faceHash
-        cachedBlurEffectVarKey = varKey
         cachedBlurEffectValid = true
         return composed
+    }
+
+    /** Shared glasmio vibrancy face transfer: saturation, luma roll-off, and white fill. */
+    private fun obtainFaceTransferEffect(isFrosted: Boolean): AndroidRenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+            !isApi33Plus ||
+            !tuning.vibrancy ||
+            isFrosted
+        ) {
+            return null
+        }
+        val shader = faceShader ?: runCatching {
+            RuntimeShader(MOCHI_GLASMIO_FACE_AGSL)
+        }.getOrNull()?.also { faceShader = it } ?: return null
+        val sat = if (isDark) tuning.faceSaturationDark else tuning.faceSaturationLight
+        val black = if (isDark) tuning.faceBlackDark else tuning.faceBlackLight
+        val white = if (isDark) tuning.faceWhiteDark else tuning.faceWhiteLight
+        val rollOff = if (isDark) {
+            if (glass.style == MochiGlassStyle.Thick) {
+                tuning.faceLumaRollOffDarkThick
+            } else {
+                tuning.faceLumaRollOffDarkRegular
+            }
+        } else {
+            0f
+        }
+        val fillAlpha = if (isDark) 0f else tuning.faceWhiteFillLight.coerceIn(0f, 1f)
+        shader.setFloatUniform("uFaceParams", sat, black, white, rollOff)
+        shader.setFloatUniform("uFaceFill", 1f, 1f, 1f, fillAlpha)
+        return AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
     }
 
     private fun obtainLiveLensEffect(
@@ -1954,6 +1921,14 @@ private class LiveScreenSpaceGlassNode(
         texMaxX: Float,
         texMaxY: Float,
         cornerRadiusScaled: Float,
+        useVariableBlur: Boolean,
+        scaledBlur: Float,
+        blurKey: Int,
+        faceHash: Int,
+        isFrosted: Boolean,
+        layerW: Int,
+        layerH: Int,
+        density: Float,
         refrHeightScaled: Float,
         refrAmountSignedScaled: Float,
         depthEffect: Boolean,
@@ -1985,6 +1960,12 @@ private class LiveScreenSpaceGlassNode(
         val rKey = (cornerRadiusScaled * 4f).roundToInt()
         val rhKey = (refrHeightScaled * 4f).roundToInt()
         val raKey = (refrAmountSignedScaled * 4f).roundToInt()
+        val useVarBlur = useVariableBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+        val sigmaPx = if (useVarBlur) computeMochiVariableBlurSigmaPx(scaledBlur) else 0f
+        val highTap = shouldUseHighTapMochiVariableBlur(sigmaPx)
+        val band = if (useVarBlur) resolveMochiEdgeClearBlurBand(min(sizeX, sizeY), density) else null
+        val edgeClearKey = band?.let { (it.clearRimPx * 4f).roundToInt() } ?: -1
+        val edgeFadeKey = band?.let { (it.fadeEndPx * 4f).roundToInt() } ?: -1
         val metaballKey = if (isMetaballActive) {
             LiveLensMetaballKey(
                 panelCx = (panelCenterX * 4f).roundToInt(),
@@ -2020,7 +2001,15 @@ private class LiveScreenSpaceGlassNode(
             cachedLensRefrAmtKey == raKey &&
             cachedLensDepth == depthEffect &&
             cachedLensMetaball == isMetaballActive &&
-            cachedLensMetaballParams == metaballKey
+            cachedLensMetaballParams == metaballKey &&
+            cachedLensVarBlur == useVarBlur &&
+            cachedLensBlurKey == blurKey &&
+            cachedLensFaceHash == faceHash &&
+            cachedLensLayerW == layerW &&
+            cachedLensLayerH == layerH &&
+            cachedLensEdgeClearKey == edgeClearKey &&
+            cachedLensEdgeFadeKey == edgeFadeKey &&
+            cachedLensHighTap == highTap
         ) {
             return cachedLensEffect
         }
@@ -2048,7 +2037,65 @@ private class LiveScreenSpaceGlassNode(
         shader.setFloatUniform("uRimWidth", rimWidth)
         shader.setFloatUniform("uRimAlpha", rimAlpha)
 
-        val composed = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+        // Live SDF variable blur + face transfer over the pristine raw backdrop ROI, then the live
+        // lens refraction on top so zero-blur interiors and frame-0 bakes never freeze a static blur.
+        val varBlurEffect: AndroidRenderEffect? = if (useVarBlur) {
+            val varBlur = runCatching {
+                val hShader = obtainVarBlurShader(highTap = highTap, horizontal = true)
+                val vShader = obtainVarBlurShader(highTap = highTap, horizontal = false)
+                if (hShader == null || vShader == null || band == null) {
+                    null
+                } else {
+                    configureMochiVariableBlurShader(
+                        shader = hShader,
+                        panelWidthPx = sizeX,
+                        panelHeightPx = sizeY,
+                        panelOffsetXPx = -offsetX,
+                        panelOffsetYPx = -offsetY,
+                        cornerRadiusPx = cornerRadiusScaled,
+                        layerW = layerW,
+                        layerH = layerH,
+                        sigmaPx = sigmaPx,
+                        band = band,
+                        dirX = 1f,
+                        dirY = 0f,
+                    )
+                    configureMochiVariableBlurShader(
+                        shader = vShader,
+                        panelWidthPx = sizeX,
+                        panelHeightPx = sizeY,
+                        panelOffsetXPx = -offsetX,
+                        panelOffsetYPx = -offsetY,
+                        cornerRadiusPx = cornerRadiusScaled,
+                        layerW = layerW,
+                        layerH = layerH,
+                        sigmaPx = sigmaPx,
+                        band = band,
+                        dirX = 0f,
+                        dirY = 1f,
+                    )
+                    val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
+                    val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
+                    AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+                }
+            }.getOrNull()
+            varBlur ?: AndroidRenderEffect.createBlurEffect(scaledBlur, scaledBlur, Shader.TileMode.CLAMP)
+        } else {
+            null
+        }
+        val faceEffect = if (useVarBlur) obtainFaceTransferEffect(isFrosted) else null
+        val baseEffect = when {
+            varBlurEffect != null && faceEffect != null ->
+                AndroidRenderEffect.createChainEffect(faceEffect, varBlurEffect)
+            else -> varBlurEffect ?: faceEffect
+        }
+        val lensEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+        val composedEffect = if (baseEffect != null) {
+            AndroidRenderEffect.createChainEffect(lensEffect, baseEffect)
+        } else {
+            lensEffect
+        }
+        val composed = composedEffect.asComposeRenderEffect()
         cachedLensEffect = composed
         cachedLensValid = true
         cachedLensSizeXKey = sxKey
@@ -2063,6 +2110,14 @@ private class LiveScreenSpaceGlassNode(
         cachedLensDepth = depthEffect
         cachedLensMetaball = isMetaballActive
         cachedLensMetaballParams = metaballKey
+        cachedLensVarBlur = useVarBlur
+        cachedLensBlurKey = blurKey
+        cachedLensFaceHash = faceHash
+        cachedLensLayerW = layerW
+        cachedLensLayerH = layerH
+        cachedLensEdgeClearKey = edgeClearKey
+        cachedLensEdgeFadeKey = edgeFadeKey
+        cachedLensHighTap = highTap
         return composed
     }
 }
