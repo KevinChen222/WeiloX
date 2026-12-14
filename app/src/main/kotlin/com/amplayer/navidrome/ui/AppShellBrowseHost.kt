@@ -593,6 +593,7 @@ private fun SignedInBrowseHost(
                             progress = albumZoomController.progress,
                             dissolveAlpha = albumZoomController.dissolveAlpha,
                             reduceMotion = reduceMotion,
+                            retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
                         )
                         albumZoomController.currentUnderlayScale = s
                         scaleX = s
@@ -606,6 +607,7 @@ private fun SignedInBrowseHost(
                             progress = albumZoomController.progress,
                             dissolveAlpha = albumZoomController.dissolveAlpha,
                             reduceMotion = reduceMotion,
+                            retiringUnderlayFactor = albumZoomController.maxRetiringUnderlayFactor,
                         ).dp
                     },
             ) {

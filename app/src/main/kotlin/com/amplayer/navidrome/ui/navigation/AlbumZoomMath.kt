@@ -157,13 +157,22 @@ internal fun computeAlbumZoomUnderlayBlurDp(
     progress: Float,
     dissolveAlpha: Float,
     reduceMotion: Boolean,
+    retiringUnderlayFactor: Float = 0f,
 ): Float {
-    if (!isActive || isHandingOffToNavPush || reduceMotion || phase == JellyZoomPhase.SETTLED) {
-        return 0f
+    val activeFactor = if (!isActive || isHandingOffToNavPush || reduceMotion || phase == JellyZoomPhase.SETTLED) {
+        0f
+    } else {
+        val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 0f
+        (safeProgress * safeDissolve).coerceIn(0f, 1f)
     }
-    val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
-    val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 0f
-    return (ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP * safeProgress * safeDissolve)
+    val retiringFactor = if (isHandingOffToNavPush || reduceMotion || !retiringUnderlayFactor.isFinite()) {
+        0f
+    } else {
+        retiringUnderlayFactor.coerceIn(0f, 1f)
+    }
+    val effectiveFactor = maxOf(activeFactor, retiringFactor)
+    return (ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP * effectiveFactor)
         .coerceIn(0f, ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP)
 }
 
@@ -180,13 +189,22 @@ internal fun computeAlbumZoomUnderlayScale(
     progress: Float,
     dissolveAlpha: Float,
     reduceMotion: Boolean,
+    retiringUnderlayFactor: Float = 0f,
 ): Float {
-    if (!isActive || isHandingOffToNavPush || reduceMotion || phase == JellyZoomPhase.SETTLED) {
-        return 1f
+    val activeFactor = if (!isActive || isHandingOffToNavPush || reduceMotion || phase == JellyZoomPhase.SETTLED) {
+        0f
+    } else {
+        val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 0f
+        (safeProgress * safeDissolve).coerceIn(0f, 1f)
     }
-    val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
-    val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 0f
-    return lerp(1f, ALBUM_ZOOM_UNDERLAY_MIN_SCALE, safeProgress * safeDissolve)
+    val retiringFactor = if (isHandingOffToNavPush || reduceMotion || !retiringUnderlayFactor.isFinite()) {
+        0f
+    } else {
+        retiringUnderlayFactor.coerceIn(0f, 1f)
+    }
+    val effectiveFactor = maxOf(activeFactor, retiringFactor)
+    return lerp(1f, ALBUM_ZOOM_UNDERLAY_MIN_SCALE, effectiveFactor)
 }
 
 /**

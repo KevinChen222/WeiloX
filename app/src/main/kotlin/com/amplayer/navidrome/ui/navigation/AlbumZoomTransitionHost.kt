@@ -281,11 +281,6 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
             },
     )
 
-    val album = controller.activeAlbum
-    val anchor = controller.activeAnchor
-    if (album == null || anchor == null) return
-
-    val sessionId = controller.openSessionId
     val context = LocalContext.current
     val density = LocalDensity.current
     val view = LocalView.current
@@ -336,6 +331,285 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         controller.densityPxPerDp = density.density
         controller.defaultHeroBoundsInHost = defaultHeroRect
     }
+
+    // Layer R (zIndex = 0.25f, 0 pointerInput): parallel retiring CLOSING flights keep shrinking
+    // into their source cards independently while a newly opened album owns Layers A/B/C.
+    controller.retiringFlights.forEach { flight ->
+        key(flight.id) {
+            fun currentRetiringFrame(): JellyZoomFrame =
+                controller.resolveRetiringFrame(flight)
+                    ?: JellyZoomTransitionMath.computeFrame(
+                        rawProgress = flight.progress,
+                        offsetPx = flight.offsetPx,
+                        phase = JellyZoomPhase.CLOSING,
+                        sourceArtworkRect = Rect.Zero,
+                        fullViewportRect = fullRect,
+                        targetHeroArtworkRect = flight.heroArtworkBoundsInRoot ?: defaultHeroRect,
+                        sourceCornerDp = flight.anchor.cornerRadiusDp,
+                        screenCornerRadiusPx = screenCornerRadiusPx,
+                        densityPxPerDp = density.density,
+                    )
+
+            val retiringShadowPainter = remember { AmGaussianShadowPainter() }
+            val retiringHeroRect = flight.heroArtworkBoundsInRoot ?: defaultHeroRect
+            val retiringBaseSizeDp = with(density) {
+                retiringHeroRect.width.coerceAtLeast(1f).toDp()
+            }
+            val retiringCoverPainter = flight.coverPainter
+            val retiringCardBackingColor = flight.cardBackingColor
+            val retiringSourceBorderColor = if (flight.anchor.editorialOverlay != null) {
+                Color.Transparent
+            } else {
+                colors.artworkBorder
+            }
+            val retiringHeroBorderColor = if (flight.isLightBackdrop) {
+                Color.Black.copy(alpha = 0.05f)
+            } else {
+                Color.White.copy(alpha = 0.10f)
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0.25f)
+                    .clipToBounds(),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            val clipRect = currentRetiringFrame().viewportClipRect
+                            if (clipRect != null) {
+                                shape = AnalyticViewportClipShape(clipRect)
+                                clip = true
+                            } else {
+                                clip = false
+                            }
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val frame = currentRetiringFrame()
+                                val backingAlpha = if (frame.clipContainer) {
+                                    frame.cardBackgroundAlpha * flight.dissolveAlpha
+                                } else {
+                                    0f
+                                }
+                                if (backingAlpha <= 0.001f) {
+                                    clip = false
+                                    alpha = 0f
+                                } else {
+                                    shape = AnalyticZoomCardShape(
+                                        rect = frame.containerRect,
+                                        cornerRadiusPx = frame.containerCornerRadiusPx,
+                                    )
+                                    clip = true
+                                    alpha = backingAlpha
+                                }
+                            }
+                            .then(
+                                if (retiringCardBackingColor.alpha > 0.001f) {
+                                    Modifier.background(retiringCardBackingColor)
+                                } else {
+                                    Modifier
+                                },
+                            ),
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .drawBehind {
+                            val frame = currentRetiringFrame()
+                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
+                                frame.sharedArtworkAlpha * flight.dissolveAlpha
+                            } else {
+                                0f
+                            }
+                            if (effectiveAlpha <= 0.002f) return@drawBehind
+                            val shadowStrength = computeAlbumHeroShadowStrength(flight.progress)
+                            if (shadowStrength <= 0.002f) return@drawBehind
+                            retiringShadowPainter.draw(
+                                drawScope = this,
+                                rect = frame.artworkRect,
+                                cornerRadiusPx = frame.artworkCornerDp.dp.toPx(),
+                                blurRadiusPx = 22.dp.toPx() * shadowStrength,
+                                offsetYPx = 10.dp.toPx() * shadowStrength,
+                                alpha = (if (flight.isLightBackdrop) 0.34f else 0.42f) *
+                                    shadowStrength * effectiveAlpha,
+                            )
+                        },
+                )
+
+                Box(
+                    modifier = Modifier
+                        .size(retiringBaseSizeDp)
+                        .graphicsLayer {
+                            val frame = currentRetiringFrame()
+                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
+                                frame.sharedArtworkAlpha * flight.dissolveAlpha
+                            } else {
+                                0f
+                            }
+                            if (effectiveAlpha <= 0.001f) {
+                                alpha = 0f
+                            } else {
+                                val a = frame.artworkRect
+                                val baseW = size.width.coerceAtLeast(1f)
+                                val baseH = size.height.coerceAtLeast(1f)
+                                val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 3f)
+                                val clipW = (a.width / uScale).coerceIn(1f, baseW)
+                                val clipH = (a.height / uScale).coerceIn(1f, baseH)
+                                val clipLeft = (baseW - clipW) * 0.5f
+                                val clipTop = (baseH - clipH) * 0.5f
+                                val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale)
+                                    .coerceIn(0f, minOf(clipW, clipH) * 0.5f)
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                translationX = a.center.x - baseW * 0.5f
+                                translationY = a.center.y - baseH * 0.5f
+                                scaleX = uScale
+                                scaleY = uScale
+                                shape = AnalyticZoomCardShape(
+                                    rect = Rect(
+                                        left = clipLeft,
+                                        top = clipTop,
+                                        right = clipLeft + clipW,
+                                        bottom = clipTop + clipH,
+                                    ),
+                                    cornerRadiusPx = preScaleCornerPx,
+                                )
+                                clip = true
+                                alpha = effectiveAlpha
+                            }
+                        }
+                        .then(
+                            if (retiringCoverPainter == null) {
+                                Modifier.background(colors.artworkPlaceholder)
+                            } else {
+                                Modifier
+                            },
+                        )
+                        .drawWithContent {
+                            drawContent()
+                            val frame = currentRetiringFrame()
+                            val effectiveAlpha = if (frame.isSharedArtworkVisible) {
+                                frame.sharedArtworkAlpha * flight.dissolveAlpha
+                            } else {
+                                0f
+                            }
+                            if (effectiveAlpha <= 0.001f) return@drawWithContent
+                            val a = frame.artworkRect
+                            val baseW = size.width.coerceAtLeast(1f)
+                            val baseH = size.height.coerceAtLeast(1f)
+                            val uScale = (maxOf(a.width, a.height) / baseW).coerceIn(0.05f, 3f)
+                            val clipW = (a.width / uScale).coerceIn(1f, baseW)
+                            val clipH = (a.height / uScale).coerceIn(1f, baseH)
+                            val clipLeft = (baseW - clipW) * 0.5f
+                            val clipTop = (baseH - clipH) * 0.5f
+                            val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale)
+                                .coerceIn(0f, minOf(clipW, clipH) * 0.5f)
+                            val borderT = JellyPhysics.smoothstep(flight.progress.coerceIn(0f, 1f))
+                            val resolvedBorder = lerpColor(
+                                retiringSourceBorderColor,
+                                retiringHeroBorderColor,
+                                borderT,
+                            )
+                            val borderAlpha = resolvedBorder.alpha * effectiveAlpha
+                            if (borderAlpha <= 0.001f) return@drawWithContent
+                            drawRoundRect(
+                                color = resolvedBorder.copy(alpha = borderAlpha),
+                                topLeft = Offset(clipLeft, clipTop),
+                                size = Size(clipW, clipH),
+                                cornerRadius = CornerRadius(preScaleCornerPx, preScaleCornerPx),
+                                style = Stroke(width = 0.5.dp.toPx() / uScale),
+                            )
+                        },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (retiringCoverPainter == null) {
+                        Image(
+                            painter = rememberVectorPainter(AmIcons.MusicNote),
+                            contentDescription = null,
+                            colorFilter = ColorFilter.tint(colors.labelTertiary),
+                            modifier = Modifier.size(retiringBaseSizeDp * 0.42f),
+                        )
+                    } else {
+                        Image(
+                            painter = retiringCoverPainter,
+                            contentDescription = flight.album.title,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+
+                val editorialOverlay = flight.anchor.editorialOverlay
+                if (editorialOverlay != null) {
+                    val overlayWidthDp = with(density) {
+                        flight.anchor.boundsInRoot.width.coerceAtLeast(1f).toDp()
+                    }
+                    val overlayHeightDp = with(density) {
+                        flight.anchor.boundsInRoot.height.coerceAtLeast(1f).toDp()
+                    }
+                    Box(
+                        modifier = Modifier
+                            .size(width = overlayWidthDp, height = overlayHeightDp)
+                            .graphicsLayer {
+                                val frame = currentRetiringFrame()
+                                val overlayAlpha = if (frame.isSharedArtworkVisible) {
+                                    frame.sourceOverlayAlpha * flight.dissolveAlpha
+                                } else {
+                                    0f
+                                }
+                                if (overlayAlpha <= 0.001f) {
+                                    alpha = 0f
+                                } else {
+                                    val a = frame.artworkRect
+                                    val boxW = size.width.coerceAtLeast(1f)
+                                    val boxH = size.height.coerceAtLeast(1f)
+                                    val uScale = (a.width / boxW).coerceIn(0.05f, 3f)
+                                    val clipH = (a.height / uScale).coerceIn(1f, boxH)
+                                    val clipTop = (boxH - clipH).coerceAtLeast(0f)
+                                    val preScaleCornerPx = (frame.artworkCornerDp.dp.toPx() / uScale)
+                                        .coerceIn(0f, minOf(boxW, clipH) * 0.5f)
+                                    transformOrigin = TransformOrigin(0.5f, 1f)
+                                    translationX = a.center.x - boxW * 0.5f
+                                    translationY = a.bottom - boxH
+                                    scaleX = uScale
+                                    scaleY = uScale
+                                    shape = AnalyticZoomCardShape(
+                                        rect = Rect(
+                                            left = 0f,
+                                            top = clipTop,
+                                            right = boxW,
+                                            bottom = boxH,
+                                        ),
+                                        cornerRadiusPx = preScaleCornerPx,
+                                    )
+                                    clip = true
+                                    alpha = overlayAlpha
+                                }
+                            },
+                    ) {
+                        HeroAlbumCardEditorialOverlay(
+                            overlay = editorialOverlay,
+                            hasBlurBackdrop = false,
+                            modifier = Modifier.align(Alignment.BottomCenter),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    val album = controller.activeAlbum
+    val anchor = controller.activeAnchor
+    if (album == null || anchor == null) return
+
+    val sessionId = controller.openSessionId
 
     key(sessionId) {
         val zoomAmbient = rememberAmbientArtwork(
@@ -402,6 +676,10 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                 controller.activeCoverPainter !== sharedCoverPainter
             ) {
                 controller.activeCoverPainter = sharedCoverPainter
+            }
+            if (controller.isSessionActive(sessionId)) {
+                controller.activeCardBackingColor = zoomAlbumBackdrop.backgroundColor
+                controller.activeCardIsLightBackdrop = zoomAlbumBackdrop.isLightBackdrop
             }
         }
         val sharedShadowPainter = remember { AmGaussianShadowPainter() }

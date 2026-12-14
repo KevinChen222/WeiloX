@@ -112,8 +112,7 @@ private class AlbumZoomSourceArtworkNode(
         controller: AlbumZoomController?,
         coordinates: LayoutCoordinates?,
     ) {
-        if (controller == null || !controller.isActive) return
-        if (controller.activeAnchor?.sourceKey != sourceKey) return
+        if (controller == null || !controller.isTrackingSourceBounds(sourceKey)) return
         val coords = coordinates?.takeIf { it.isAttached } ?: return
         val unclipped = coords.unclippedBoundsInRoot()
         val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
@@ -149,10 +148,10 @@ private class AlbumZoomSourceArtworkNode(
 
     override fun ContentDrawScope.draw() {
         val controller = registeredController ?: currentValueOf(LocalAlbumZoomController)
-        if (controller != null && controller.isActive) {
+        if (controller != null && controller.isTrackingSourceBounds(sourceKey)) {
             updateLiveZoomBoundsIfActive(controller, boundsRef.coordinates)
         }
-        if (controller?.hiddenSourceKey != sourceKey) {
+        if (controller?.isSourceHidden(sourceKey) != true) {
             drawContent()
         }
     }
