@@ -317,7 +317,7 @@ class FluidArtworkBackgroundTest {
     }
 
     @Test
-    fun `AGSL orbital multi-lobe shader uses hoisted uniforms, fp16 math, single-eval cover mesh, exp2 lobes, and dual-axis TPDF dither`() {
+    fun `AGSL orbital multi-lobe shader uses hoisted uniforms, fp32 Oklab, single-eval cover mesh, exp2 lobes, and integer-lattice TPDF dither`() {
         val src = AGSL_FLUID_SHADER_SRC
         assertTrue(src.contains("uniform float2 uInvResolution;"))
         assertTrue(src.contains("uniform float uCrossfade;"))
@@ -341,28 +341,35 @@ class FluidArtworkBackgroundTest {
         assertTrue(src.contains("uniform float2 uVignetteParams;"))
         assertTrue(src.contains("uniform shader uOldTex;"))
         assertTrue(src.contains("uniform shader uNewTex;"))
-        assertTrue("Shader must define fast perceptual Oklab forward conversion", src.contains("half3 srgbToOklab("))
+        assertTrue("Shader must define fp32 perceptual Oklab forward conversion", src.contains("float3 srgbToOklab("))
         assertTrue(
-            "Shader must clamp LMS floor above fp16 min normal before pow() to avoid Adreno/Mali NaN on black pixels",
-            src.contains("pow(max(half3(l, m, s), half3(0.0001)), half3(0.33333334))"),
+            "Shader must clamp fp32 LMS floor at 1e-7 before pow() to avoid NaN without crushing dark ramps",
+            src.contains("pow(max(float3(l, m, s), float3(1e-7)), float3(0.33333334))"),
         )
-        assertTrue("Shader must define fast perceptual Oklab inverse conversion", src.contains("half3 oklabToSrgb("))
-        assertTrue("Shader must mix crossfade/composite colors in Oklab", src.contains("half3 mixOklab("))
-        assertTrue(src.contains("mixOklab(lobeColor, coverFluid, half(0.62))"))
-        assertTrue(src.contains("mixOklab(half3(uOldTex.eval(coordA).rgb)"))
-        assertTrue("Clean chroma lift must use half(1.18) to avoid Oklab clipping", src.contains("half(1.18)"))
+        assertTrue("Shader must define fp32 perceptual Oklab inverse conversion", src.contains("float3 oklabToSrgb("))
+        assertTrue("Shader must mix crossfade/composite colors in fp32 Oklab", src.contains("float3 mixOklab("))
+        assertTrue(src.contains("mixOklab(lobeColor, coverFluid, 0.62)"))
+        assertTrue(src.contains("mixOklab(float3(uOldTex.eval(coordA).rgb)"))
+        assertTrue("Clean chroma lift must use 1.18 in fp32 to avoid Oklab clipping", src.contains("mix(float3(luma), color, 1.18)"))
         assertTrue(src.contains("half fastLobe("))
         assertTrue(src.contains("exp2("))
         assertTrue(src.contains("half2 w1 ="))
         assertTrue(src.contains("half2 w2 ="))
-        assertTrue(src.contains("half3 layerA ="))
+        assertTrue(src.contains("float3 layerA ="))
         assertFalse("Steady state must avoid extra cover layer evals", src.contains("layerB ="))
         assertFalse("Steady state must avoid 3rd cover layer eval", src.contains("layerC ="))
         assertTrue(src.contains("ribbonGlow"))
         assertTrue(src.contains("smoothstep(half(0.48), half(0.98), half(uv.y))"))
         assertTrue(src.contains("ignA"))
         assertTrue(src.contains("ignB"))
+        assertTrue(
+            "ignB must preserve integer lattice offsets without non-integer scaling",
+            src.contains("float2(fragCoord.y, fragCoord.x) + float2(37.0, 91.0)"),
+        )
+        assertFalse("ignB must not distort blue-noise lattice with * 1.13", src.contains("* 1.13"))
         assertTrue(src.contains("triDither"))
+        assertTrue("TPDF dither must apply clean 1-LSB sRGB scale", src.contains("(1.0 / 255.0)"))
+        assertTrue("Output must be clamped premul-safe opaque half4", src.contains("return half4(half3(color), half(1.0));"))
         assertFalse("Must not collapse horizontal lobe space via p.x *= aspect", src.contains("p.x *= aspect"))
     }
 
@@ -632,5 +639,222 @@ class FluidArtworkBackgroundTest {
         assertEquals(0L, FluidArtworkProcessor.computePostStepSleepMillis(Float.NaN))
         assertEquals(8L, FluidArtworkProcessor.computePostStepSleepMillis(90f))
         assertEquals(8L, FluidArtworkProcessor.computePostStepSleepMillis(120f))
+    }
+
+    @Test
+    fun `createCoverFluidFloats stays silky smooth on dark-bordered portrait covers across Dark, OLED, and Light`() {
+        val srcW = 64
+        val srcH = 64
+        // ~75% pure black surround framing a warm portrait center (32x32 = 25% area)
+        val portraitPixels = IntArray(srcW * srcH) { idx ->
+            val x = idx % srcW
+            val y = idx / srcW
+            if (x in 16 until 48 && y in 16 until 48) {
+                if (x in 22 until 42 && y in 20 until 44) 0xFFDCA882.toInt() else 0xFFB87A56.toInt()
+            } else {
+                0xFF000000.toInt()
+            }
+        }
+
+        val warmAnchors = persistentListOf(
+            Color(0xFF6B4834),
+            Color(0xFF4F3426),
+            Color(0xFF38241B),
+            Color(0xFF241712),
+        )
+        val tiers = listOf(
+            "Dark" to ArtworkPalette.DefaultStandard.copy(
+                coverArtId = "srv:dark-portrait-dark",
+                isDarkTheme = true,
+                isOledMode = false,
+                fluidAnchors = warmAnchors,
+            ),
+            "OLED" to ArtworkPalette.DefaultStandard.copy(
+                coverArtId = "srv:dark-portrait-oled",
+                isDarkTheme = true,
+                isOledMode = true,
+                fluidAnchors = persistentListOf(
+                    Color(0xFF3A271C),
+                    Color(0xFF2B1C14),
+                    Color(0xFF1F140E),
+                    Color(0xFF150E0A),
+                ),
+            ),
+            "Light" to ArtworkPalette.DefaultStandard.copy(
+                coverArtId = "srv:dark-portrait-light",
+                isDarkTheme = false,
+                isOledMode = false,
+                fluidAnchors = persistentListOf(
+                    Color(0xFF8C624A),
+                    Color(0xFF724E3A),
+                    Color(0xFF5A3D2D),
+                    Color(0xFF462F23),
+                ),
+            ),
+        )
+
+        fun lumaAt(rgba: FloatArray, x: Int, y: Int, size: Int = 48): Float {
+            val base = (y * size + x) * 4
+            return 0.2126f * rgba[base] + 0.7152f * rgba[base + 1] + 0.0722f * rgba[base + 2]
+        }
+
+        for ((label, palette) in tiers) {
+            val floats = FluidArtworkProcessor.createCoverFluidFloats(
+                sourcePixels = portraitPixels,
+                sourceWidth = srcW,
+                sourceHeight = srcH,
+                palette = palette,
+                size = 48,
+            )
+            assertEquals(48 * 48 * 4, floats.size)
+            for (v in floats) {
+                assertTrue("$label texel value must be finite and in [0,1], got $v", v.isFinite() && v in 0f..1f)
+            }
+
+            var maxAdjacentLumaDelta = 0f
+            for (y in 0 until 48) {
+                for (x in 0 until 48) {
+                    val l = lumaAt(floats, x, y)
+                    if (x + 1 < 48) {
+                        val dx = kotlin.math.abs(lumaAt(floats, x + 1, y) - l)
+                        if (dx > maxAdjacentLumaDelta) maxAdjacentLumaDelta = dx
+                    }
+                    if (y + 1 < 48) {
+                        val dy = kotlin.math.abs(lumaAt(floats, x, y + 1) - l)
+                        if (dy > maxAdjacentLumaDelta) maxAdjacentLumaDelta = dy
+                    }
+                }
+            }
+            assertTrue(
+                "$label dark-bordered portrait max 1-texel luma delta ($maxAdjacentLumaDelta) must stay < 0.025",
+                maxAdjacentLumaDelta < 0.025f,
+            )
+        }
+    }
+
+    @Test
+    fun `createCoverFluidFloats dark-to-bright ramp is monotonic without dark moat inversion`() {
+        val srcW = 64
+        val srcH = 64
+        // Smooth 1D horizontal ramp from #000000 to #DCA882
+        val rampPixels = IntArray(srcW * srcH) { idx ->
+            val x = idx % srcW
+            val t = x / (srcW - 1).toFloat()
+            val r = (0xDC * t).toInt().coerceIn(0, 255)
+            val g = (0xA8 * t).toInt().coerceIn(0, 255)
+            val b = (0x82 * t).toInt().coerceIn(0, 255)
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+
+        val tiers = listOf(
+            "Dark" to ArtworkPalette.DefaultStandard.copy(
+                coverArtId = "srv:ramp-dark",
+                isDarkTheme = true,
+                isOledMode = false,
+                fluidAnchors = persistentListOf(
+                    Color(0xFF6B4834),
+                    Color(0xFF5A3C2B),
+                    Color(0xFF472F22),
+                    Color(0xFF332118),
+                ),
+            ),
+            "OLED" to ArtworkPalette.DefaultStandard.copy(
+                coverArtId = "srv:ramp-oled",
+                isDarkTheme = true,
+                isOledMode = true,
+                fluidAnchors = persistentListOf(
+                    Color(0xFF3A271C),
+                    Color(0xFF302017),
+                    Color(0xFF241811),
+                    Color(0xFF1A110C),
+                ),
+            ),
+            "Light" to ArtworkPalette.DefaultStandard.copy(
+                coverArtId = "srv:ramp-light",
+                isDarkTheme = false,
+                isOledMode = false,
+                fluidAnchors = persistentListOf(
+                    Color(0xFF8C624A),
+                    Color(0xFF7A5540),
+                    Color(0xFF684735),
+                    Color(0xFF563A2B),
+                ),
+            ),
+        )
+
+        for ((label, palette) in tiers) {
+            val floats = FluidArtworkProcessor.createCoverFluidFloats(
+                sourcePixels = rampPixels,
+                sourceWidth = srcW,
+                sourceHeight = srcH,
+                palette = palette,
+                size = 48,
+            )
+            val midRow = 24
+            var minAdjacentDiff = Float.POSITIVE_INFINITY
+            var prevLuma = -1f
+            for (x in 0 until 48) {
+                val base = (midRow * 48 + x) * 4
+                val luma = 0.2126f * floats[base] + 0.7152f * floats[base + 1] + 0.0722f * floats[base + 2]
+                if (x > 0) {
+                    val diff = luma - prevLuma
+                    if (diff < minAdjacentDiff) minAdjacentDiff = diff
+                }
+                prevLuma = luma
+            }
+            assertTrue(
+                "$label dark-to-bright ramp must not exhibit a dark moat inversion (minAdjacentDiff=$minAdjacentDiff >= -0.004)",
+                minAdjacentDiff >= -0.004f,
+            )
+        }
+    }
+
+    @Test
+    fun `wrapPhaseRadians bounds shader phases to negative pi through pi while preserving trig accuracy up to 3600s`() {
+        val piF = kotlin.math.PI.toFloat()
+        assertEquals(0f, wrapPhaseRadians(Float.NaN), 1e-6f)
+        assertEquals(0f, wrapPhaseRadians(Float.POSITIVE_INFINITY), 1e-6f)
+        assertEquals(0f, wrapPhaseRadians(Float.NEGATIVE_INFINITY), 1e-6f)
+        assertEquals(0f, wrapPhaseRadians(0f), 1e-6f)
+
+        val shaderRateOffsets = listOf(
+            0.42f to 0f,
+            -0.34f to 0f,
+            0.38f to 0f,
+            0.31f to 0f,
+            -0.48f to 1.25f,
+            0.36f to 0f,
+            0.44f to 2.35f,
+            -0.33f to 0f,
+            0.44f to 0f,
+        )
+        val timestamps = buildList {
+            var t = 0f
+            while (t <= 3600f) {
+                add(t)
+                t += 13.7f
+            }
+            add(60f)
+            add(300f)
+            add(600f)
+            add(1200f)
+            add(3599.9f)
+            add(3600f)
+        }
+
+        for (t in timestamps) {
+            for ((rate, offset) in shaderRateOffsets) {
+                val raw = t * rate + offset
+                val wrapped = wrapPhaseRadians(raw)
+                assertTrue(
+                    "Wrapped phase ($wrapped) for raw=$raw must stay in [-pi, pi]",
+                    wrapped.isFinite() && wrapped in -piF..piF,
+                )
+                val sinErr = kotlin.math.abs(kotlin.math.sin(wrapped.toDouble()) - kotlin.math.sin(raw.toDouble()))
+                val cosErr = kotlin.math.abs(kotlin.math.cos(wrapped.toDouble()) - kotlin.math.cos(raw.toDouble()))
+                assertTrue("sin error ($sinErr) exceeded 1e-4 at t=$t, raw=$raw", sinErr < 1e-4)
+                assertTrue("cos error ($cosErr) exceeded 1e-4 at t=$t, raw=$raw", cosErr < 1e-4)
+            }
+        }
     }
 }
