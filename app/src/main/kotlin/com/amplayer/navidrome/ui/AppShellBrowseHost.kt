@@ -598,7 +598,7 @@ private fun SignedInBrowseHost(
                         scaleX = s
                         scaleY = s
                     }
-                    .mochiBlur(continuous = false, overflow = 16.dp) {
+                    .mochiBlur(continuous = true, overflow = 16.dp) {
                         computeAlbumZoomUnderlayBlurDp(
                             isActive = albumZoomController.isActive,
                             phase = albumZoomController.phase,

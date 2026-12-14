@@ -845,7 +845,7 @@ fun <T> IosParallaxNavHost(
                                     scaleY = scale
                                     translationX = 0f
                                 }
-                                .mochiBlur(continuous = false, overflow = 16.dp) {
+                                .mochiBlur(continuous = true, overflow = 16.dp) {
                                     AnchorCardTransitionSpec.anchorUnderlayBlurDp(
                                         expandFraction =
                                             AnchorCardTransitionSpec
@@ -952,7 +952,7 @@ fun <T> IosParallaxNavHost(
                                 scaleY = scale
                                 translationX = 0f
                             }
-                            .mochiBlur(continuous = false, overflow = 16.dp) {
+                            .mochiBlur(continuous = true, overflow = 16.dp) {
                                 val expand = readExpandFraction() *
                                     (closingCommitStart?.startUnderlayExpand ?: 1f)
                                 AnchorCardTransitionSpec.anchorUnderlayBlurDp(

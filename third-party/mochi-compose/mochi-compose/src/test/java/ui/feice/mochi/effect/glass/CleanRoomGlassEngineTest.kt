@@ -18,6 +18,7 @@ import ui.feice.mochi.basic.computeCoverTriggerSourceAlpha
 import ui.feice.mochi.basic.computeDropletMetaballPanelAlpha
 import ui.feice.mochi.basic.computeEffectiveMetaballSmoothPx
 import ui.feice.mochi.basic.menu.morphClose
+import ui.feice.mochi.effect.content.continuousBlurDownsample
 import ui.feice.mochi.effect.glass.engine.GlassDampedSpring
 import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
 import ui.feice.mochi.effect.glass.engine.MOCHI_EXTERIOR_SHADOW_AGSL
@@ -461,5 +462,15 @@ class CleanRoomGlassEngineTest {
         assertTrue(abs(frame.droplet.width - 312f) < 1f)
         assertTrue(abs(frame.droplet.height - 132f) < 1f)
         assertTrue("Platter must stay at or above the anchor bottom", frame.platter.bottom <= 172f + 0.5f)
+    }
+
+    @Test
+    fun continuousBlurDownsampleLocksToQuarterResAcrossDragRange() {
+        assertEquals(4, continuousBlurDownsample(10.1f))
+        assertEquals(4, continuousBlurDownsample(16.5f))
+        assertEquals(4, continuousBlurDownsample(21.0f))
+        assertEquals(8, continuousBlurDownsample(28.0f))
+        assertEquals(1, continuousBlurDownsample(2.0f))
+        assertEquals(2, continuousBlurDownsample(5.0f))
     }
 }
