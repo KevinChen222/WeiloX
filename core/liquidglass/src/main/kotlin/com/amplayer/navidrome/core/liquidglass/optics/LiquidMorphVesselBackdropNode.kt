@@ -134,6 +134,7 @@ internal class LiquidMorphVesselBackdropNode(
     private var lastBlurKey: Int = -1
     private var lastApplyVibrancy: Boolean = false
     private var lastFaceRecipeKey: Int = -1
+    private var lastBakedRawForVarBlur: Boolean = false
     private var lastBakedLayer0DrawEpoch: Long = -1L
 
     private var planarFaceShader: RuntimeShader? = null
@@ -147,8 +148,19 @@ internal class LiquidMorphVesselBackdropNode(
     private var cachedPlanarFaceValid: Boolean = false
 
     private var lensShader: RuntimeShader? = null
+    private var varBlurHFast: RuntimeShader? = null
+    private var varBlurVFast: RuntimeShader? = null
+    private var varBlurHHigh: RuntimeShader? = null
+    private var varBlurVHigh: RuntimeShader? = null
     private var cachedLensEffect: RenderEffect? = null
     private var cachedLensEffectValid: Boolean = false
+    private var cachedLensVarBlur: Boolean = false
+    private var cachedLensBlurKey: Int = -1
+    private var cachedLensLayerW: Int = -1
+    private var cachedLensLayerH: Int = -1
+    private var cachedLensEdgeClearKey: Int = -1
+    private var cachedLensEdgeFadeKey: Int = -1
+    private var cachedLensHighTap: Boolean = false
     private var cachedLensSizeXKey: Int = -1
     private var cachedLensSizeYKey: Int = -1
     private var cachedLensOffsetXKey: Int = -1
@@ -195,6 +207,7 @@ internal class LiquidMorphVesselBackdropNode(
         lastLayerHeight = -1
         lastBlurKey = -1
         lastFaceRecipeKey = -1
+        lastBakedRawForVarBlur = false
         lastBakedLayer0DrawEpoch = -1L
         planarFaceShader = null
         cachedBlurEffect = null
@@ -203,6 +216,10 @@ internal class LiquidMorphVesselBackdropNode(
         cachedPlanarFaceKey = -1
         cachedPlanarFaceValid = false
         lensShader = null
+        varBlurHFast = null
+        varBlurVFast = null
+        varBlurHHigh = null
+        varBlurVHigh = null
         cachedLensEffect = null
         cachedLensEffectValid = false
         cachedLensFaceActive = false
@@ -260,12 +277,33 @@ internal class LiquidMorphVesselBackdropNode(
             val samplingScale = resolveBackdropSamplingScale(
                 blurRadiusPx = safeBlurPx,
                 chromaticAberration = false,
-                allowHalfRes = true,
+                allowHalfRes = !(
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        safeBlurPx > LIQUID_GLASS_MIN_BLUR_PX
+                    ),
             )
             val scaledW = ceil(width * samplingScale).toInt().coerceAtLeast(1)
             val scaledH = ceil(height * samplingScale).toInt().coerceAtLeast(1)
             val scaledBlur = safeBlurPx * samplingScale
             val blurKey = (scaledBlur * 4f).roundToInt()
+            val lensFrame = lensFrameProvider()
+            val uniforms = if (lensFrame != null) {
+                computeMorphVesselLensUniforms(
+                    rect = lensFrame.rect,
+                    cornerRadiusPx = lensFrame.cornerRadiusPx,
+                    lensWeight = lensFrame.lensWeight,
+                    samplingScale = samplingScale,
+                    blurRadiusPx = safeBlurPx,
+                    refractionHeightPx = refractionHeightPx,
+                    refractionAmountPx = refractionAmountPx,
+                    depthEffect = depthEffect,
+                )
+            } else {
+                MorphVesselLensUniforms(active = false)
+            }
+            val useVariableBlur = uniforms.active &&
+                safeBlurPx > LIQUID_GLASS_MIN_BLUR_PX &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             val dynamicFaceProvider = faceRecipeProvider
             val useDynamicFace = dynamicFaceProvider != null
             val bakeVibrancy = !useDynamicFace && applyVibrancy
@@ -287,15 +325,20 @@ internal class LiquidMorphVesselBackdropNode(
                     lastBakedLayer0DrawEpoch = lastBakedLayer0DrawEpoch,
                     faceRecipeKey = faceKey,
                     lastFaceRecipeKey = lastFaceRecipeKey,
-                )
+                ) ||
+                lastBakedRawForVarBlur != useVariableBlur
             ) {
-                val blurEffect = obtainCachedBlurVibrancyEffect(
-                    scaledBlur = scaledBlur,
-                    blurKey = blurKey,
-                    vibrancy = bakeVibrancy,
-                    recipe = bakeFaceRecipe,
-                    faceKey = faceKey,
-                )
+                val blurEffect = if (useVariableBlur) {
+                    null
+                } else {
+                    obtainCachedBlurVibrancyEffect(
+                        scaledBlur = scaledBlur,
+                        blurKey = blurKey,
+                        vibrancy = bakeVibrancy,
+                        recipe = bakeFaceRecipe,
+                        faceKey = faceKey,
+                    )
+                }
                 if (blurSrc.renderEffect !== blurEffect) {
                     blurSrc.renderEffect = blurEffect
                 }
@@ -342,6 +385,7 @@ internal class LiquidMorphVesselBackdropNode(
                 lastBlurKey = blurKey
                 lastApplyVibrancy = bakeVibrancy
                 lastFaceRecipeKey = faceKey
+                lastBakedRawForVarBlur = useVariableBlur
                 lastBakedLayer0DrawEpoch = rawBackdrop.layer0DrawEpoch
             }
 
@@ -351,22 +395,6 @@ internal class LiquidMorphVesselBackdropNode(
                 LiquidGlassFaceRecipe.Disabled
             }
             val dynamicFaceActive = useDynamicFace && applyVibrancy && liveDynamicFace.enabled
-            val lensFrame = lensFrameProvider()
-            val uniforms = if (lensFrame != null) {
-                computeMorphVesselLensUniforms(
-                    rect = lensFrame.rect,
-                    cornerRadiusPx = lensFrame.cornerRadiusPx,
-                    lensWeight = lensFrame.lensWeight,
-                    samplingScale = samplingScale,
-                    blurRadiusPx = safeBlurPx,
-                    refractionHeightPx = refractionHeightPx,
-                    refractionAmountPx = refractionAmountPx,
-                    depthEffect = depthEffect,
-                )
-            } else {
-                MorphVesselLensUniforms(active = false)
-            }
-
             val layerToDraw = if (uniforms.active) {
                 if (cachedBlurred.renderEffect != null) {
                     cachedBlurred.renderEffect = null
@@ -375,6 +403,12 @@ internal class LiquidMorphVesselBackdropNode(
                     uniforms = uniforms,
                     dynamicFace = liveDynamicFace,
                     dynamicFaceActive = dynamicFaceActive,
+                    safeBlurPx = safeBlurPx,
+                    samplingScale = samplingScale,
+                    density = density,
+                    layerW = scaledW,
+                    layerH = scaledH,
+                    useVariableBlur = useVariableBlur,
                 )
                 if (lensEffect != null) {
                     if (lens.renderEffect !== lensEffect) {
@@ -515,8 +549,21 @@ internal class LiquidMorphVesselBackdropNode(
         uniforms: MorphVesselLensUniforms,
         dynamicFace: LiquidGlassFaceRecipe,
         dynamicFaceActive: Boolean,
+        safeBlurPx: Float,
+        samplingScale: Float,
+        density: Float,
+        layerW: Int,
+        layerH: Int,
+        useVariableBlur: Boolean,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val scaledBlur = safeBlurPx * samplingScale
+        val blurKey = (scaledBlur * 4f).roundToInt()
+        val sigma = computeVariableBlurSigmaPx(scaledBlur)
+        val highTap = shouldUseHighTapVariableBlur(sigma)
+        val edgeBand = resolveEdgeClearBlurBand(min(uniforms.uSizeX, uniforms.uSizeY), density)
+        val edgeClearKey = (edgeBand.clearRimPx * 4f).roundToInt()
+        val edgeFadeKey = (edgeBand.fadeEndPx * 4f).roundToInt()
         val sizeXKey = (uniforms.uSizeX * 4f).roundToInt()
         val sizeYKey = (uniforms.uSizeY * 4f).roundToInt()
         val offsetXKey = (uniforms.uOffsetX * 4f).roundToInt()
@@ -528,6 +575,13 @@ internal class LiquidMorphVesselBackdropNode(
 
         if (
             cachedLensEffectValid &&
+            cachedLensVarBlur == useVariableBlur &&
+            cachedLensBlurKey == blurKey &&
+            cachedLensLayerW == layerW &&
+            cachedLensLayerH == layerH &&
+            cachedLensEdgeClearKey == edgeClearKey &&
+            cachedLensEdgeFadeKey == edgeFadeKey &&
+            cachedLensHighTap == highTap &&
             cachedLensSizeXKey == sizeXKey &&
             cachedLensSizeYKey == sizeYKey &&
             cachedLensOffsetXKey == offsetXKey &&
@@ -545,6 +599,49 @@ internal class LiquidMorphVesselBackdropNode(
         val shader = lensShader ?: runCatching {
             RuntimeShader(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL)
         }.getOrNull()?.also { lensShader = it } ?: return null
+
+        val variableBlurEffect = if (useVariableBlur) {
+            runCatching {
+                val hShader = if (highTap) {
+                    varBlurHHigh ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_HIGH_AGSL).also { varBlurHHigh = it }
+                } else {
+                    varBlurHFast ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_FAST_AGSL).also { varBlurHFast = it }
+                }
+                val vShader = if (highTap) {
+                    varBlurVHigh ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_HIGH_AGSL).also { varBlurVHigh = it }
+                } else {
+                    varBlurVFast ?: RuntimeShader(LIQUID_GLASS_VAR_BLUR_FAST_AGSL).also { varBlurVFast = it }
+                }
+                configureVariableBlurShader(
+                    shader = hShader,
+                    uniforms = uniforms,
+                    layerW = layerW,
+                    layerH = layerH,
+                    sigma = sigma,
+                    edgeBand = edgeBand,
+                    dirX = 1f,
+                    dirY = 0f,
+                )
+                configureVariableBlurShader(
+                    shader = vShader,
+                    uniforms = uniforms,
+                    layerW = layerW,
+                    layerH = layerH,
+                    sigma = sigma,
+                    edgeBand = edgeBand,
+                    dirX = 0f,
+                    dirY = 1f,
+                )
+                val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
+                val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
+                AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+            }.getOrNull()
+        } else {
+            null
+        }
+        if (useVariableBlur && variableBlurEffect == null) {
+            return null
+        }
 
         shader.setFloatUniform("uSize", uniforms.uSizeX, uniforms.uSizeY)
         shader.setFloatUniform("uOffset", uniforms.uOffsetX, uniforms.uOffsetY)
@@ -578,9 +675,22 @@ internal class LiquidMorphVesselBackdropNode(
         }
 
         // Create a fresh RenderEffect wrapper on quantized uniform changes so Android 13-16 HWUI snapshots uniforms.
-        val effect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
+        val lensEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+        val chained = if (variableBlurEffect != null) {
+            AndroidRenderEffect.createChainEffect(lensEffect, variableBlurEffect)
+        } else {
+            lensEffect
+        }
+        val effect = chained.asComposeRenderEffect()
         cachedLensEffect = effect
         cachedLensEffectValid = true
+        cachedLensVarBlur = useVariableBlur
+        cachedLensBlurKey = blurKey
+        cachedLensLayerW = layerW
+        cachedLensLayerH = layerH
+        cachedLensEdgeClearKey = edgeClearKey
+        cachedLensEdgeFadeKey = edgeFadeKey
+        cachedLensHighTap = highTap
         cachedLensSizeXKey = sizeXKey
         cachedLensSizeYKey = sizeYKey
         cachedLensOffsetXKey = offsetXKey
@@ -592,5 +702,26 @@ internal class LiquidMorphVesselBackdropNode(
         cachedLensFaceActive = dynamicFaceActive
         cachedLensFaceKey = faceKey
         return effect
+    }
+
+    private fun configureVariableBlurShader(
+        shader: RuntimeShader,
+        uniforms: MorphVesselLensUniforms,
+        layerW: Int,
+        layerH: Int,
+        sigma: Float,
+        edgeBand: EdgeClearBlurBand,
+        dirX: Float,
+        dirY: Float,
+    ) {
+        shader.setFloatUniform("uSize", uniforms.uSizeX, uniforms.uSizeY)
+        shader.setFloatUniform("uOffset", uniforms.uOffsetX, uniforms.uOffsetY)
+        val r = uniforms.cornerRadiusScaled
+        shader.setFloatUniform("uCornerRadii", r, r, r, r)
+        shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
+        shader.setFloatUniform("uMaxSigma", sigma)
+        shader.setFloatUniform("uEdgeClearPx", edgeBand.clearRimPx)
+        shader.setFloatUniform("uEdgeFadeEndPx", edgeBand.fadeEndPx)
+        shader.setFloatUniform("uDir", dirX, dirY)
     }
 }

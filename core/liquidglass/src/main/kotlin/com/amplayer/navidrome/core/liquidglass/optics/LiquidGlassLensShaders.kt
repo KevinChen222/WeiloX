@@ -1,5 +1,29 @@
 package com.amplayer.navidrome.core.liquidglass.optics
 
+import java.util.Locale
+import kotlin.math.exp
+
+internal data class EdgeClearBlurBand(
+    val clearRimPx: Float,
+    val fadeEndPx: Float,
+)
+
+internal fun resolveEdgeClearBlurBand(minDimensionPx: Float, density: Float): EdgeClearBlurBand {
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    val minDimDp = if (minDimensionPx.isFinite() && minDimensionPx > 0f) (minDimensionPx / safeDensity) else 0f
+    val clearRimDp = (minDimDp * 0.045f).coerceIn(1.25f, 2.5f)
+    val fadeEndDp = (minDimDp * 0.25f).coerceIn(8.0f, 18.0f)
+    val clearRimPx = (clearRimDp * safeDensity).coerceAtLeast(1f)
+    val fadeEndPx = maxOf(fadeEndDp * safeDensity, clearRimPx + 2f)
+    return EdgeClearBlurBand(clearRimPx = clearRimPx, fadeEndPx = fadeEndPx)
+}
+
+internal fun computeVariableBlurSigmaPx(blurRadiusPx: Float): Float =
+    if (blurRadiusPx.isFinite() && blurRadiusPx > 0.05f) (blurRadiusPx * 0.57735f).coerceAtLeast(0.5f) else 0f
+
+internal fun shouldUseHighTapVariableBlur(sigmaPx: Float): Boolean =
+    sigmaPx.isFinite() && sigmaPx > 10f
+
 internal const val LIQUID_GLASS_PLANAR_FACE_AGSL: String = """
 uniform shader content;
 uniform float4 uFaceParams;
@@ -186,3 +210,185 @@ half4 main(float2 coord) {
     return half4(uShadowColor.rgb * a, a);
 }
 """
+
+/**
+ * Generates a separable, hardware-bilinear-paired variable-radius Gaussian blur AGSL shader for a
+ * single rounded rectangle. Blur is fully clear across [uEdgeClearPx] from the rim, then ramps to
+ * the full [uMaxSigma] by [uEdgeFadeEndPx], keeping the glass edge optically sharp.
+ */
+internal fun buildRoundedRectVariableBlurAgsl(halfTaps: Int): String {
+    require(halfTaps > 0 && halfTaps % 2 == 0) { "halfTaps must be a positive even integer" }
+    val stepFactor = 3.0 / halfTaps
+    val raw = DoubleArray(halfTaps + 1) { i ->
+        val x = i * stepFactor
+        exp(-0.5 * x * x)
+    }
+    var sum = raw[0]
+    for (i in 1..halfTaps) {
+        sum += 2.0 * raw[i]
+    }
+    val w0 = String.format(Locale.US, "%.8f", raw[0] / sum)
+    val stepStr = String.format(Locale.US, "%.6f", stepFactor)
+    val pairs = halfTaps / 2
+    val unrolledTaps = (0 until pairs).joinToString("\n    ") { pair ->
+        val i1 = pair * 2 + 1
+        val i2 = i1 + 1
+        val w1 = raw[i1]
+        val w2 = raw[i2]
+        val wPair = (w1 + w2) / sum
+        val offset = (i1 * w1 + i2 * w2) / (w1 + w2)
+        val wStr = String.format(Locale.US, "%.8f", wPair)
+        val oStr = String.format(Locale.US, "%.6f", offset)
+        "acc += tapPair(coord, stepVec * $oStr, lo, hi) * half($wStr);"
+    }
+    return """
+uniform shader content;
+uniform float2 uSize;
+uniform float2 uOffset;
+uniform float4 uCornerRadii;
+uniform float2 uLayerBounds;
+uniform float uMaxSigma;
+uniform float uEdgeClearPx;
+uniform float uEdgeFadeEndPx;
+uniform float2 uDir;
+
+float sdRoundedRect(float2 p, float2 b, float r) {
+    float2 q = abs(p) - max(b - float2(r), float2(0.0));
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+half4 tapPair(float2 p, float2 d, float2 lo, float2 hi) {
+    return content.eval(clamp(p + d, lo, hi)) + content.eval(clamp(p - d, lo, hi));
+}
+
+half4 main(float2 coord) {
+    float2 local = coord + uOffset;
+    float2 halfSize = uSize * 0.5;
+    float2 centered = local - halfSize;
+    float r = centered.x < 0.0
+        ? (centered.y < 0.0 ? uCornerRadii.x : uCornerRadii.w)
+        : (centered.y < 0.0 ? uCornerRadii.y : uCornerRadii.z);
+    r = min(r, min(halfSize.x, halfSize.y));
+    float sd = sdRoundedRect(centered, halfSize, r);
+    float d = max(0.0, -sd);
+    float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);
+    float sigma = uMaxSigma * fade;
+    if (sigma <= 0.25) {
+        return content.eval(clamp(coord, float2(0.0), uLayerBounds));
+    }
+    float2 lo = float2(0.0);
+    float2 hi = uLayerBounds;
+    float2 stepVec = uDir * (sigma * $stepStr);
+    half4 acc = content.eval(clamp(coord, lo, hi)) * half($w0);
+    $unrolledTaps
+    return acc;
+}
+""".trimIndent()
+}
+
+/**
+ * Generates the multi-capsule variant used by the shared dock strip. The constant four-iteration
+ * loop keeps the shader AGSL ES2 compliant while the uniform [uCount] bounds active capsules.
+ */
+internal fun buildMultiCapsuleVariableBlurAgsl(halfTaps: Int): String {
+    require(halfTaps > 0 && halfTaps % 2 == 0) { "halfTaps must be a positive even integer" }
+    val stepFactor = 3.0 / halfTaps
+    val raw = DoubleArray(halfTaps + 1) { i ->
+        val x = i * stepFactor
+        exp(-0.5 * x * x)
+    }
+    var sum = raw[0]
+    for (i in 1..halfTaps) {
+        sum += 2.0 * raw[i]
+    }
+    val w0 = String.format(Locale.US, "%.8f", raw[0] / sum)
+    val stepStr = String.format(Locale.US, "%.6f", stepFactor)
+    val pairs = halfTaps / 2
+    val unrolledTaps = (0 until pairs).joinToString("\n    ") { pair ->
+        val i1 = pair * 2 + 1
+        val i2 = i1 + 1
+        val w1 = raw[i1]
+        val w2 = raw[i2]
+        val wPair = (w1 + w2) / sum
+        val offset = (i1 * w1 + i2 * w2) / (w1 + w2)
+        val wStr = String.format(Locale.US, "%.8f", wPair)
+        val oStr = String.format(Locale.US, "%.6f", offset)
+        "acc += tapPair(coord, stepVec * $oStr, lo, hi) * half($wStr);"
+    }
+    return """
+uniform shader content;
+uniform float uCount;
+uniform float4 uRect0;
+uniform float4 uRect1;
+uniform float4 uRect2;
+uniform float4 uRect3;
+uniform float4 uRadii0;
+uniform float4 uRadii1;
+uniform float4 uRadii2;
+uniform float4 uRadii3;
+uniform float2 uEdge0;
+uniform float2 uEdge1;
+uniform float2 uEdge2;
+uniform float2 uEdge3;
+uniform float2 uLayerBounds;
+uniform float uMaxSigma;
+uniform float2 uDir;
+
+float sdRoundedRect(float2 p, float2 b, float r) {
+    float2 q = abs(p) - max(b - float2(r), float2(0.0));
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+half4 tapPair(float2 p, float2 d, float2 lo, float2 hi) {
+    return content.eval(clamp(p + d, lo, hi)) + content.eval(clamp(p - d, lo, hi));
+}
+
+half4 main(float2 coord) {
+    float maxFade = 0.0;
+    for (int i = 0; i < 4; i++) {
+        if (float(i) < uCount) {
+            float4 rect = uRect0;
+            float4 radii = uRadii0;
+            float2 edge = uEdge0;
+            if (i == 1) {
+                rect = uRect1;
+                radii = uRadii1;
+                edge = uEdge1;
+            } else if (i == 2) {
+                rect = uRect2;
+                radii = uRadii2;
+                edge = uEdge2;
+            } else if (i == 3) {
+                rect = uRect3;
+                radii = uRadii3;
+                edge = uEdge3;
+            }
+            float2 halfSize = rect.zw * 0.5;
+            float2 centered = coord - (rect.xy + halfSize);
+            float r = centered.x < 0.0
+                ? (centered.y < 0.0 ? radii.x : radii.w)
+                : (centered.y < 0.0 ? radii.y : radii.z);
+            r = min(r, min(halfSize.x, halfSize.y));
+            float sd = sdRoundedRect(centered, halfSize, r);
+            float d = max(0.0, -sd);
+            maxFade = max(maxFade, smoothstep(edge.x, max(edge.y, edge.x + 1.0), d));
+        }
+    }
+    float sigma = uMaxSigma * maxFade;
+    if (sigma <= 0.25) {
+        return content.eval(clamp(coord, float2(0.0), uLayerBounds));
+    }
+    float2 lo = float2(0.0);
+    float2 hi = uLayerBounds;
+    float2 stepVec = uDir * (sigma * $stepStr);
+    half4 acc = content.eval(clamp(coord, lo, hi)) * half($w0);
+    $unrolledTaps
+    return acc;
+}
+""".trimIndent()
+}
+
+internal val LIQUID_GLASS_VAR_BLUR_FAST_AGSL: String = buildRoundedRectVariableBlurAgsl(8)
+internal val LIQUID_GLASS_VAR_BLUR_HIGH_AGSL: String = buildRoundedRectVariableBlurAgsl(16)
+internal val LIQUID_GLASS_MULTI_VAR_BLUR_FAST_AGSL: String = buildMultiCapsuleVariableBlurAgsl(8)
+internal val LIQUID_GLASS_MULTI_VAR_BLUR_HIGH_AGSL: String = buildMultiCapsuleVariableBlurAgsl(16)

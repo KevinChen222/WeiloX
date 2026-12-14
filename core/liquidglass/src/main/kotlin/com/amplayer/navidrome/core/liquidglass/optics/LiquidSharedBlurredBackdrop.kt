@@ -67,6 +67,8 @@ internal class SharedBackdropCapsuleSlot {
     var outerRefrAmt: Float = 0f
     var outerOpacity: Float = 0f
     var outerBandPx: Float = 1f
+    var edgeClearPx: Float = 2f
+    var edgeFadeEndPx: Float = 16f
     var faceSat: Float = 1.20f
     var faceBlack: Float = 0.40f
     var faceWhite: Float = 1.03f
@@ -158,6 +160,8 @@ class SharedBlurredBackdrop internal constructor() {
         outerOpacity: Float = 0f,
         outerBandPx: Float = 1f,
         faceRecipe: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe.LightRegular,
+        edgeClearPx: Float = 2f,
+        edgeFadeEndPx: Float = 16f,
     ): Boolean {
         if (
             !multiCapsuleShaderAvailable ||
@@ -221,6 +225,8 @@ class SharedBlurredBackdrop internal constructor() {
             quantizeQuarterPx(slot.outerRefrAmt) != quantizeQuarterPx(outerRefrAmt) ||
             quantizeRecipeUnit(slot.outerOpacity) != quantizeRecipeUnit(outerOpacity) ||
             quantizeQuarterPx(slot.outerBandPx) != quantizeQuarterPx(outerBandPx) ||
+            quantizeQuarterPx(slot.edgeClearPx) != quantizeQuarterPx(edgeClearPx) ||
+            quantizeQuarterPx(slot.edgeFadeEndPx) != quantizeQuarterPx(edgeFadeEndPx) ||
             quantizeRecipeUnit(slot.faceSat) != quantizeRecipeUnit(faceRecipe.saturation) ||
             quantizeRecipeUnit(slot.faceBlack) != quantizeRecipeUnit(faceRecipe.black) ||
             quantizeRecipeUnit(slot.faceWhite) != quantizeRecipeUnit(faceRecipe.white) ||
@@ -248,6 +254,8 @@ class SharedBlurredBackdrop internal constructor() {
         slot.outerRefrAmt = outerRefrAmt
         slot.outerOpacity = outerOpacity
         slot.outerBandPx = outerBandPx.coerceAtLeast(0.5f)
+        slot.edgeClearPx = edgeClearPx.coerceAtLeast(0.5f)
+        slot.edgeFadeEndPx = edgeFadeEndPx.coerceAtLeast(slot.edgeClearPx + 1f)
         slot.faceSat = faceRecipe.saturation
         slot.faceBlack = faceRecipe.black
         slot.faceWhite = faceRecipe.white
@@ -473,10 +481,14 @@ private class SharedBlurredBackdropNode(
     private var cachedBlurKey: Int = -1
     private var cachedBlurEffect: AndroidRenderEffect? = null
     private var multiLensShader: RuntimeShader? = null
+    private var varBlurHFast: RuntimeShader? = null
+    private var varBlurVFast: RuntimeShader? = null
+    private var varBlurHHigh: RuntimeShader? = null
+    private var varBlurVHigh: RuntimeShader? = null
     private var cachedComposedEffect: RenderEffect? = null
     private var cachedEffectValid: Boolean = false
-    private val slotEffectKeyBuf: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 24)
-    private val cachedSlotEffectKey: IntArray = IntArray(2 + MAX_SHARED_BACKDROP_CAPSULES * 24)
+    private val slotEffectKeyBuf: IntArray = IntArray(4 + MAX_SHARED_BACKDROP_CAPSULES * 26)
+    private val cachedSlotEffectKey: IntArray = IntArray(4 + MAX_SHARED_BACKDROP_CAPSULES * 26)
 
     private val slotsChangedCallback: () -> Unit = {
         syncMultiCapsuleEffectAndRebake()
@@ -521,7 +533,11 @@ private class SharedBlurredBackdropNode(
                 )
             ) {
                 if (pendingSlotRebake && lastScaledBlur > 0.05f) {
-                    val composedEffect = obtainComposedStripEffect(lastScaledBlur)
+                    val composedEffect = obtainComposedStripEffect(
+                        scaledBlur = lastScaledBlur,
+                        layerW = lastLayerSize.width,
+                        layerH = lastLayerSize.height,
+                    )
                     if (blurSrc.renderEffect !== composedEffect) {
                         blurSrc.renderEffect = composedEffect
                     }
@@ -612,6 +628,10 @@ private class SharedBlurredBackdropNode(
         cachedBlurEffect = null
         cachedBlurKey = -1
         multiLensShader = null
+        varBlurHFast = null
+        varBlurVFast = null
+        varBlurHHigh = null
+        varBlurVHigh = null
         cachedComposedEffect = null
         cachedEffectValid = false
     }
@@ -646,7 +666,10 @@ private class SharedBlurredBackdropNode(
         val samplingScale = resolveBackdropSamplingScale(
             blurRadiusPx = blurPx,
             chromaticAberration = false,
-            allowHalfRes = true,
+            allowHalfRes = !(
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                    blurPx >= HALF_RES_BACKDROP_MIN_BLUR_PX
+                ),
         )
         val canRecord = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             blurSrc != null &&
@@ -679,7 +702,11 @@ private class SharedBlurredBackdropNode(
             val layerSize = IntSize(layerW, layerH)
 
             lastScaledBlur = scaledBlur
-            val composedEffect = obtainComposedStripEffect(scaledBlur)
+            val composedEffect = obtainComposedStripEffect(
+                scaledBlur = scaledBlur,
+                layerW = layerW,
+                layerH = layerH,
+            )
             if (blurSrc.renderEffect !== composedEffect) {
                 blurSrc.renderEffect = composedEffect
             }
@@ -758,7 +785,11 @@ private class SharedBlurredBackdropNode(
         val baked = bakedBlurredLayer ?: return
         if (blurSrc.isReleased || baked.isReleased) return
 
-        val composedEffect = obtainComposedStripEffect(lastScaledBlur)
+        val composedEffect = obtainComposedStripEffect(
+            scaledBlur = lastScaledBlur,
+            layerW = lastLayerSize.width,
+            layerH = lastLayerSize.height,
+        )
         if (blurSrc.renderEffect !== composedEffect) {
             blurSrc.renderEffect = composedEffect
         }
@@ -775,13 +806,19 @@ private class SharedBlurredBackdropNode(
         invalidateDraw()
     }
 
-    private fun obtainComposedStripEffect(scaledBlur: Float): RenderEffect? {
+    private fun obtainComposedStripEffect(
+        scaledBlur: Float,
+        layerW: Int,
+        layerH: Int,
+    ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         val blurKey = quantizeQuarterPx(scaledBlur)
         val slots = sharedBackdrop.slots
         var activeCount = 0
         var k = 0
         slotEffectKeyBuf[k++] = blurKey
+        slotEffectKeyBuf[k++] = layerW
+        slotEffectKeyBuf[k++] = layerH
         val countSlotIdx = k++
         for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
             val s = slots[i]
@@ -803,6 +840,8 @@ private class SharedBlurredBackdropNode(
                 slotEffectKeyBuf[k++] = quantizeQuarterPx(s.outerRefrAmt)
                 slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.outerOpacity)
                 slotEffectKeyBuf[k++] = quantizeQuarterPx(s.outerBandPx)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.edgeClearPx)
+                slotEffectKeyBuf[k++] = quantizeQuarterPx(s.edgeFadeEndPx)
                 slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceSat)
                 slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceBlack)
                 slotEffectKeyBuf[k++] = quantizeRecipeUnit(s.faceWhite)
@@ -822,7 +861,49 @@ private class SharedBlurredBackdropNode(
             return cachedComposedEffect
         }
 
-        val blurEffect = if (blurKey == cachedBlurKey && cachedBlurEffect != null) {
+        val sigma = computeVariableBlurSigmaPx(scaledBlur)
+        val highTap = shouldUseHighTapVariableBlur(sigma)
+        val variableBlurEffect = if (activeCount > 0 && scaledBlur > 0.05f) {
+            runCatching {
+                val hShader = if (highTap) {
+                    varBlurHHigh ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_HIGH_AGSL).also { varBlurHHigh = it }
+                } else {
+                    varBlurHFast ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_FAST_AGSL).also { varBlurHFast = it }
+                }
+                val vShader = if (highTap) {
+                    varBlurVHigh ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_HIGH_AGSL).also { varBlurVHigh = it }
+                } else {
+                    varBlurVFast ?: RuntimeShader(LIQUID_GLASS_MULTI_VAR_BLUR_FAST_AGSL).also { varBlurVFast = it }
+                }
+                configureMultiCapsuleVarBlurShader(
+                    shader = hShader,
+                    activeCount = activeCount,
+                    layerW = layerW,
+                    layerH = layerH,
+                    sigma = sigma,
+                    dirX = 1f,
+                    dirY = 0f,
+                    slots = slots,
+                )
+                configureMultiCapsuleVarBlurShader(
+                    shader = vShader,
+                    activeCount = activeCount,
+                    layerW = layerW,
+                    layerH = layerH,
+                    sigma = sigma,
+                    dirX = 0f,
+                    dirY = 1f,
+                    slots = slots,
+                )
+                val hEffect = AndroidRenderEffect.createRuntimeShaderEffect(hShader, "content")
+                val vEffect = AndroidRenderEffect.createRuntimeShaderEffect(vShader, "content")
+                AndroidRenderEffect.createChainEffect(vEffect, hEffect)
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        val blurEffect = variableBlurEffect ?: if (blurKey == cachedBlurKey && cachedBlurEffect != null) {
             cachedBlurEffect!!
         } else {
             AndroidRenderEffect.createBlurEffect(
@@ -868,6 +949,88 @@ private class SharedBlurredBackdropNode(
         cachedComposedEffect = composed
         cachedEffectValid = true
         return composed
+    }
+
+    private fun configureMultiCapsuleVarBlurShader(
+        shader: RuntimeShader,
+        activeCount: Int,
+        layerW: Int,
+        layerH: Int,
+        sigma: Float,
+        dirX: Float,
+        dirY: Float,
+        slots: Array<SharedBackdropCapsuleSlot>,
+    ) {
+        shader.setFloatUniform("uCount", activeCount.toFloat())
+        shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
+        shader.setFloatUniform("uMaxSigma", sigma)
+        shader.setFloatUniform("uDir", dirX, dirY)
+        var packedIdx = 0
+        for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
+            val slot = slots[i]
+            if (slot.active) {
+                setPackedVarBlurUniforms(shader, packedIdx, slot)
+                packedIdx++
+            }
+        }
+        while (packedIdx < MAX_SHARED_BACKDROP_CAPSULES) {
+            clearPackedVarBlurUniforms(shader, packedIdx)
+            packedIdx++
+        }
+    }
+
+    private fun setPackedVarBlurUniforms(
+        shader: RuntimeShader,
+        index: Int,
+        slot: SharedBackdropCapsuleSlot,
+    ) {
+        when (index) {
+            0 -> {
+                shader.setFloatUniform("uRect0", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii0", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uEdge0", slot.edgeClearPx, slot.edgeFadeEndPx)
+            }
+            1 -> {
+                shader.setFloatUniform("uRect1", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii1", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uEdge1", slot.edgeClearPx, slot.edgeFadeEndPx)
+            }
+            2 -> {
+                shader.setFloatUniform("uRect2", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii2", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uEdge2", slot.edgeClearPx, slot.edgeFadeEndPx)
+            }
+            3 -> {
+                shader.setFloatUniform("uRect3", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
+                shader.setFloatUniform("uRadii3", slot.c0, slot.c1, slot.c2, slot.c3)
+                shader.setFloatUniform("uEdge3", slot.edgeClearPx, slot.edgeFadeEndPx)
+            }
+        }
+    }
+
+    private fun clearPackedVarBlurUniforms(shader: RuntimeShader, index: Int) {
+        when (index) {
+            0 -> {
+                shader.setFloatUniform("uRect0", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii0", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uEdge0", 0f, 1f)
+            }
+            1 -> {
+                shader.setFloatUniform("uRect1", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii1", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uEdge1", 0f, 1f)
+            }
+            2 -> {
+                shader.setFloatUniform("uRect2", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii2", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uEdge2", 0f, 1f)
+            }
+            3 -> {
+                shader.setFloatUniform("uRect3", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uRadii3", 0f, 0f, 0f, 0f)
+                shader.setFloatUniform("uEdge3", 0f, 1f)
+            }
+        }
     }
 
     private fun setPackedSlotUniforms(
@@ -1007,15 +1170,25 @@ bool inExpandedRect(float2 coord, float4 rect) {
 }
 
 half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
-    float a = max(float(sampled.a), 0.0001);
-    float3 c = float3(sampled.rgb) / a;
+    if (sampled.a <= half(0.004)) {
+        return half4(0.0);
+    }
+    float3 c = clamp(float3(sampled.rgb) / float(sampled.a), float3(0.0), float3(1.0));
     float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
     if (faceParams.w > 0.0001) {
-        float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0);
-        c = mix(float3(Y * gain), c * gain, 1.0 + 0.3 * (1.0 - gain));
-        Y = dot(c, float3(0.2126, 0.7152, 0.0722));
+        float compressedY = Y / (1.0 + Y * faceParams.w * 2.2);
+        float scale = Y > 0.0001 ? (compressedY / Y) : 1.0;
+        c = c * scale;
+        float chromaDamp = clamp(1.0 - Y * faceParams.w * 0.25, 0.70, 1.0);
+        c = mix(float3(compressedY), c, chromaDamp);
+        Y = compressedY;
     }
     c = (Y * (faceParams.z - faceParams.y) + faceParams.y) + (c - float3(Y)) * faceParams.x;
+    float maxC = max(c.r, max(c.g, c.b));
+    if (maxC > 1.0) {
+        c = c / maxC;
+    }
+    c = max(c, float3(0.0));
     c = mix(c, faceFill.rgb, faceFill.a);
     c = clamp(c, float3(0.0), float3(1.0));
     return half4(half3(c * float(sampled.a)), sampled.a);

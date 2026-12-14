@@ -1717,4 +1717,101 @@ class LiquidGlassSafetyAndLensTest {
         val nan = resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE, blurStrength = Float.NaN)
         assertEquals(tinted, nan)
     }
+
+    @Test
+    fun `resolveEdgeClearBlurBand maps 44dp 56dp and 254dp surfaces to calibrated clear rims`() {
+        val density = 3f
+        val mini = resolveEdgeClearBlurBand(minDimensionPx = 44f * density, density = density)
+        assertEquals(1.98f * density, mini.clearRimPx, 1e-3f)
+        assertEquals(11f * density, mini.fadeEndPx, 1e-3f)
+
+        val tab = resolveEdgeClearBlurBand(minDimensionPx = 56f * density, density = density)
+        assertEquals(2.5f * density, tab.clearRimPx, 1e-3f)
+        assertEquals(14f * density, tab.fadeEndPx, 1e-3f)
+
+        val panel = resolveEdgeClearBlurBand(minDimensionPx = 254f * density, density = density)
+        assertEquals(2.5f * density, panel.clearRimPx, 1e-3f)
+        assertEquals(18f * density, panel.fadeEndPx, 1e-3f)
+
+        // Invalid or tiny dimensions collapse to the calibrated dp floor without NaN propagation.
+        val floor = resolveEdgeClearBlurBand(minDimensionPx = 0f, density = Float.NaN)
+        assertEquals(1.25f, floor.clearRimPx, 1e-4f)
+        assertEquals(8f, floor.fadeEndPx, 1e-4f)
+        assertTrue(panel.fadeEndPx >= panel.clearRimPx + 2f)
+
+        val degenerateDensity = resolveEdgeClearBlurBand(minDimensionPx = 44f, density = 0f)
+        assertEquals(1.98f, degenerateDensity.clearRimPx, 1e-4f)
+        assertEquals(11f, degenerateDensity.fadeEndPx, 1e-4f)
+    }
+
+    @Test
+    fun `computeVariableBlurSigmaPx and shouldUseHighTapVariableBlur preserve Gaussian thresholds`() {
+        assertEquals(0f, computeVariableBlurSigmaPx(0.05f), 0f)
+        assertEquals(0f, computeVariableBlurSigmaPx(Float.NaN), 0f)
+        assertEquals(0f, computeVariableBlurSigmaPx(-12f), 0f)
+        assertEquals(0.5f, computeVariableBlurSigmaPx(0.06f), 1e-5f)
+        assertEquals(24f * 0.57735f, computeVariableBlurSigmaPx(24f), 1e-4f)
+
+        assertFalse(shouldUseHighTapVariableBlur(0f))
+        assertFalse(shouldUseHighTapVariableBlur(10f))
+        assertTrue(shouldUseHighTapVariableBlur(10.0001f))
+        assertFalse(shouldUseHighTapVariableBlur(Float.NaN))
+        assertFalse(shouldUseHighTapVariableBlur(Float.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun `buildRoundedRectVariableBlurAgsl emits full uniform set and paired tap counts`() {
+        val fast = buildRoundedRectVariableBlurAgsl(8)
+        val high = buildRoundedRectVariableBlurAgsl(16)
+        listOf(fast to 4, high to 8).forEach { (src, expectedPairs) ->
+            assertTrue(src.contains("half4 main(float2 coord)"))
+            assertTrue(src.contains("uniform float2 uSize;"))
+            assertTrue(src.contains("uniform float2 uOffset;"))
+            assertTrue(src.contains("uniform float4 uCornerRadii;"))
+            assertTrue(src.contains("uniform float2 uLayerBounds;"))
+            assertTrue(src.contains("uniform float uMaxSigma;"))
+            assertTrue(src.contains("uniform float uEdgeClearPx;"))
+            assertTrue(src.contains("uniform float uEdgeFadeEndPx;"))
+            assertTrue(src.contains("uniform float2 uDir;"))
+            assertTrue(src.contains("float sdRoundedRect(float2 p, float2 b, float r)"))
+            assertTrue(src.contains("smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d)"))
+            assertTrue(src.contains("if (sigma <= 0.25)"))
+            assertEquals(expectedPairs, Regex("""acc \+= tapPair""").findAll(src).count())
+            assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src))
+            assertFalse(Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
+        }
+        assertFalse(fast == high)
+    }
+
+    @Test
+    fun `buildMultiCapsuleVariableBlurAgsl keeps constant ES2 loop and four capsule uniforms`() {
+        val fast = buildMultiCapsuleVariableBlurAgsl(8)
+        val high = buildMultiCapsuleVariableBlurAgsl(16)
+        listOf(fast to 4, high to 8).forEach { (src, expectedPairs) ->
+            assertTrue(src.contains("half4 main(float2 coord)"))
+            assertTrue(src.contains("uniform float uCount;"))
+            (0..3).forEach { i ->
+                assertTrue(src.contains("uniform float4 uRect$i;"))
+                assertTrue(src.contains("uniform float4 uRadii$i;"))
+                assertTrue(src.contains("uniform float2 uEdge$i;"))
+            }
+            assertTrue(src.contains("for (int i = 0; i < 4; i++)"))
+            assertFalse(src.contains("i < uCount"))
+            assertTrue(src.contains("if (float(i) < uCount)"))
+            assertTrue(src.contains("maxFade = max(maxFade, smoothstep"))
+            assertEquals(expectedPairs, Regex("""acc \+= tapPair""").findAll(src).count())
+            assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src))
+            assertFalse(Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
+        }
+        assertFalse(fast == high)
+    }
+
+    @Test
+    fun `multi-capsule refraction face uses low-alpha guard and preserve-hue soft-knee compression`() {
+        val src = LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL
+        assertTrue(src.contains("if (sampled.a <= half(0.004))"))
+        assertTrue(src.contains("float compressedY = Y / (1.0 + Y * faceParams.w * 2.2)"))
+        assertTrue(src.contains("float chromaDamp = clamp(1.0 - Y * faceParams.w * 0.25, 0.70, 1.0)"))
+        assertFalse(src.contains("float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0)"))
+    }
 }

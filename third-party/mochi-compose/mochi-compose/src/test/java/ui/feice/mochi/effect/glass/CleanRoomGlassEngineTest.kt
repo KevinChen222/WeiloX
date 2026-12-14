@@ -24,11 +24,15 @@ import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
 import ui.feice.mochi.effect.glass.engine.MOCHI_EXTERIOR_SHADOW_AGSL
 import ui.feice.mochi.effect.glass.engine.MOCHI_GLASMIO_FACE_AGSL
 import ui.feice.mochi.effect.glass.engine.MOCHI_LIVE_LENS_AGSL
+import ui.feice.mochi.effect.glass.engine.buildMochiRoundedRectVariableBlurAgsl
 import ui.feice.mochi.effect.glass.engine.computeLiveGlassRectFromTransform
+import ui.feice.mochi.effect.glass.engine.computeMochiVariableBlurSigmaPx
 import ui.feice.mochi.effect.glass.engine.computeScreenSpaceGlassRoi
 import ui.feice.mochi.effect.glass.engine.outlineReach
 import ui.feice.mochi.effect.glass.engine.resolveLiveGlassSamplingScale
+import ui.feice.mochi.effect.glass.engine.resolveMochiEdgeClearBlurBand
 import ui.feice.mochi.effect.glass.engine.shouldRebakeScreenSpaceGlassBackdrop
+import ui.feice.mochi.effect.glass.engine.shouldUseHighTapMochiVariableBlur
 import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceGlass
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
@@ -472,5 +476,99 @@ class CleanRoomGlassEngineTest {
         assertEquals(8, continuousBlurDownsample(28.0f))
         assertEquals(1, continuousBlurDownsample(2.0f))
         assertEquals(2, continuousBlurDownsample(5.0f))
+    }
+
+    @Test
+    fun edgeClearBlurBandScalesForButtonsAndMenuPanels() {
+        // 44dp button at density 3 -> 132px
+        val button = resolveMochiEdgeClearBlurBand(minDimensionPx = 44f * 3f, density = 3f)
+        assertEquals(44f * 0.045f * 3f, button.clearRimPx, 1e-4f)
+        assertEquals(44f * 0.25f * 3f, button.fadeEndPx, 1e-4f)
+
+        // 254dp menu panel at density 3 -> 762px, clamped clear rim (2.5dp) & fade end (18dp)
+        val menu = resolveMochiEdgeClearBlurBand(minDimensionPx = 254f * 3f, density = 3f)
+        assertEquals(2.5f * 3f, menu.clearRimPx, 1e-4f)
+        assertEquals(18f * 3f, menu.fadeEndPx, 1e-4f)
+        assertTrue(menu.clearRimPx < menu.fadeEndPx)
+
+        // Density 1 keeps the dp clamps visible but smaller in px
+        val buttonDp1 = resolveMochiEdgeClearBlurBand(minDimensionPx = 44f, density = 1f)
+        assertEquals(44f * 0.045f, buttonDp1.clearRimPx, 1e-4f)
+        assertEquals(11f, buttonDp1.fadeEndPx, 1e-4f)
+
+        // Degenerate inputs fall back safely and never produce a sub-pixel clear rim
+        val invalid = resolveMochiEdgeClearBlurBand(minDimensionPx = Float.NaN, density = 0f)
+        assertEquals(1.25f, invalid.clearRimPx, 1e-4f)
+        assertEquals(8f, invalid.fadeEndPx, 1e-4f)
+        val tiny = resolveMochiEdgeClearBlurBand(minDimensionPx = 1f, density = 3f)
+        assertTrue(tiny.clearRimPx >= 1f)
+        assertTrue(tiny.fadeEndPx >= tiny.clearRimPx + 2f)
+    }
+
+    @Test
+    fun variableBlurSigmaAndHighTapGateMatchBlurRadius() {
+        assertEquals(12f * 0.57735f, computeMochiVariableBlurSigmaPx(12f), 1e-4f)
+        assertEquals(0f, computeMochiVariableBlurSigmaPx(0.05f), 1e-5f)
+        assertEquals(0f, computeMochiVariableBlurSigmaPx(Float.NaN), 1e-5f)
+        assertEquals(0.5f, computeMochiVariableBlurSigmaPx(0.051f), 1e-5f)
+
+        assertFalse(shouldUseHighTapMochiVariableBlur(10f))
+        assertTrue(shouldUseHighTapMochiVariableBlur(10.0001f))
+        assertFalse(shouldUseHighTapMochiVariableBlur(Float.NaN))
+        assertFalse(shouldUseHighTapMochiVariableBlur(Float.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun variableBlurAgsContainsSeparableSdfTapsAndSafeEarlyExit() {
+        val fast = buildMochiRoundedRectVariableBlurAgsl(8)
+        val high = buildMochiRoundedRectVariableBlurAgsl(16)
+        for (shader in listOf(fast, high)) {
+            assertTrue(shader.contains("uniform shader content;"))
+            assertTrue(shader.contains("uniform float2 uSize;"))
+            assertTrue(shader.contains("uniform float2 uOffset;"))
+            assertTrue(shader.contains("uniform float4 uCornerRadii;"))
+            assertTrue(shader.contains("uniform float2 uLayerBounds;"))
+            assertTrue(shader.contains("uniform float uMaxSigma;"))
+            assertTrue(shader.contains("uniform float uEdgeClearPx;"))
+            assertTrue(shader.contains("uniform float uEdgeFadeEndPx;"))
+            assertTrue(shader.contains("uniform float2 uDir;"))
+            assertTrue(shader.contains("half4 main(float2 coord)"))
+            assertTrue(shader.contains("float sd = sdRoundedRect(centered, halfSize, r);"))
+            assertTrue(shader.contains("float d = max(0.0, -sd);"))
+            assertTrue(shader.contains("smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d)"))
+            assertTrue(shader.contains("float sigma = uMaxSigma * fade;"))
+            assertTrue(shader.contains("if (sigma <= 0.25) {"))
+            assertTrue(shader.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds));"))
+            assertTrue(shader.contains("float2 stepVec = uDir * (sigma *"))
+            assertFalse(Regex("""\bvec[234]\b""").containsMatchIn(shader))
+            assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(shader))
+        }
+        assertEquals(4, Regex("""acc \+= tapPair""").findAll(fast).count())
+        assertEquals(8, Regex("""acc \+= tapPair""").findAll(high).count())
+    }
+
+    @Test
+    fun glasmioFaceAgsUsesLowAlphaGuardAndHuePreservingSoftKnee() {
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("if (sampled.a <= half(0.004)) {"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("return half4(0.0);"))
+        assertTrue(
+            MOCHI_GLASMIO_FACE_AGSL.contains(
+                "half3 c = clamp(sampled.rgb / sampled.a, half3(0.0), half3(1.0));",
+            ),
+        )
+        assertTrue(
+            MOCHI_GLASMIO_FACE_AGSL.contains(
+                "half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));",
+            ),
+        )
+        assertTrue(
+            MOCHI_GLASMIO_FACE_AGSL.contains(
+                "half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));",
+            ),
+        )
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("half mappedY = Y * (fp.z - fp.y) + fp.y;"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("if (maxC > half(1.0)) {"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("c = mix(c, ff.rgb, ff.a);"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("return half4(c * sampled.a, sampled.a);"))
     }
 }
