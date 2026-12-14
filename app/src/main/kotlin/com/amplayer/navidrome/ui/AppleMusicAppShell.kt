@@ -67,6 +67,8 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
+import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import com.amplayer.navidrome.core.liquidglass.tuning.resolveLiquidGlassTuning
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
@@ -143,6 +145,7 @@ fun AppleMusicAppShell(
 ) {
     val themeMode by uiSettingsViewModel.themeMode.collectAsStateWithLifecycle()
     val glassTier by uiSettingsViewModel.glassTier.collectAsStateWithLifecycle()
+    val glassBlurStrength by uiSettingsViewModel.glassBlurStrength.collectAsStateWithLifecycle()
     val customFontPath by uiSettingsViewModel.customFontPath.collectAsStateWithLifecycle()
     val activeServerId by serverSessionViewModel.activeServerId.collectAsStateWithLifecycle()
     val hasCurrentSong by libraryBrowseViewModel.hasCurrentSong.collectAsStateWithLifecycle()
@@ -173,6 +176,9 @@ fun AppleMusicAppShell(
         AmThemeMode.DARK, AmThemeMode.OLED_BLACK -> true
     }
     val themeRevealState = rememberWeiloThemeRevealState()
+    val resolvedGlassTuning = remember(glassTier, glassBlurStrength) {
+        resolveLiquidGlassTuning(tier = glassTier, blurStrength = glassBlurStrength)
+    }
 
     AppShellLifecycleAndEffectsHost(
         activeServerId = activeServerId,
@@ -309,6 +315,7 @@ fun AppleMusicAppShell(
             LocalAmBrowseBackdropAllowed provides isBrowseBackdropAllowed,
             LocalAmDockBackdropScrollSignal provides dockBackdropScrollSignal,
             LocalLiquidGlassTier provides glassTier,
+            LocalLiquidGlassTuning provides resolvedGlassTuning,
             LocalLiquidBackdrop provides liquidBackdrop,
             LocalAlbumZoomController provides albumZoomController,
             LocalAlbumBackdropPolarityRegistry provides albumBackdropPolarityRegistry,

@@ -57,7 +57,6 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
-import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import ui.feice.mochi.effect.content.mochiBounce
 
@@ -79,6 +78,7 @@ fun resolveDockGlassTint(
     palette: LiquidGlassPalette? = null,
     backdropDarkness: Float? = null,
     isOled: Boolean = false,
+    glassTier: LiquidGlassTier = LiquidGlassTier.Default,
 ): Color {
     val role = if (isMiniPlayer) GlassSurfaceRole.MINI_PLAYER else GlassSurfaceRole.BOTTOM_DOCK
     val dynamicTokens = DynamicGlassTint.resolve(
@@ -101,27 +101,55 @@ fun resolveDockGlassTint(
     if (backdropDarkness == null || !backdropDarkness.isFinite()) {
         return baseFill
     }
-    val darkness = LiquidGlassFaceRecipe.clampDarkThemeDarkFraction(
-        isDarkTheme = isDarkSurface,
-        darkFraction = backdropDarkness,
-    )
+    val rawDarkness = backdropDarkness.coerceIn(0f, 1f)
+    val isTinted = glassTier.isTintedStyle()
     if (palette == null) {
         return if (isDarkSurface) {
-            val overBright = Color(0xFF141418).copy(alpha = if (isMiniPlayer) 0.06f else 0.05f)
-            val overDark = Color(0xFF1C1C1E).copy(alpha = if (isMiniPlayer) 0.02f else 0.01f)
-            lerpColor(overBright, overDark, darkness)
+            if (isTinted) {
+                val overBright = Color(0xFF0E0E12).copy(alpha = if (isMiniPlayer) 0.44f else 0.40f)
+                val overDark = Color(0xFF18181C).copy(alpha = if (isMiniPlayer) 0.24f else 0.20f)
+                lerpColor(overBright, overDark, rawDarkness)
+            } else {
+                val overBright = Color(0xFF101014).copy(alpha = if (isMiniPlayer) 0.22f else 0.18f)
+                val overDark = Color(0xFF1C1C1E).copy(alpha = if (isMiniPlayer) 0.06f else 0.04f)
+                lerpColor(overBright, overDark, rawDarkness)
+            }
         } else {
-            val overBright = Color(0xFFF8F8FA).copy(alpha = if (isMiniPlayer) 0.10f else 0.08f)
-            val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.06f else 0.04f)
-            lerpColor(overBright, overDark, darkness)
+            if (isTinted) {
+                val overBright = Color(0xFFF8F8FA).copy(alpha = if (isMiniPlayer) 0.34f else 0.30f)
+                val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.16f else 0.14f)
+                lerpColor(overBright, overDark, rawDarkness)
+            } else {
+                val overBright = Color(0xFFF8F8FA).copy(alpha = if (isMiniPlayer) 0.10f else 0.08f)
+                val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.06f else 0.04f)
+                lerpColor(overBright, overDark, rawDarkness)
+            }
         }
     }
     val deltaAlpha = if (isDarkSurface) {
-        lerp(0.03f, 0f, darkness)
+        if (isTinted) {
+            lerp(0.24f, 0.12f, rawDarkness)
+        } else {
+            lerp(0.10f, 0.02f, rawDarkness)
+        }
     } else {
-        lerp(0.02f, -0.03f, darkness)
+        if (isTinted) {
+            lerp(0.16f, 0.04f, rawDarkness)
+        } else {
+            lerp(0.02f, -0.03f, rawDarkness)
+        }
     }
-    return baseFill.copy(alpha = (baseFill.alpha + deltaAlpha).coerceIn(0.06f, 0.18f))
+    val minAlpha = if (isDarkSurface) {
+        if (isTinted) 0.22f else 0.08f
+    } else {
+        if (isTinted) 0.14f else 0.06f
+    }
+    val maxAlpha = if (isDarkSurface) {
+        if (isTinted) 0.46f else 0.24f
+    } else {
+        if (isTinted) 0.36f else 0.18f
+    }
+    return baseFill.copy(alpha = (baseFill.alpha + deltaAlpha).coerceIn(minAlpha, maxAlpha))
 }
 
 fun resolveDockGlassTint(
@@ -130,6 +158,7 @@ fun resolveDockGlassTint(
     isMiniPlayer: Boolean = false,
     palette: LiquidGlassPalette? = null,
     backdropDarkness: Float? = null,
+    glassTier: LiquidGlassTier = LiquidGlassTier.Default,
 ): Color = resolveDockGlassTint(
     isDarkSurface = colors.isDark,
     glassTintBar = colors.glassTintBar,
@@ -138,6 +167,7 @@ fun resolveDockGlassTint(
     palette = palette,
     backdropDarkness = backdropDarkness,
     isOled = colors.isOled,
+    glassTier = glassTier,
 )
 
 @Composable
@@ -185,7 +215,14 @@ internal fun AmCircularGlassTabButton(
         hasBackdrop = backdrop != null,
     )
     val resolveCircleTint: (Float?) -> Color = { darkness ->
-        resolveDockGlassTint(colors, circleEngine, false, dynamicPalette, darkness)
+        resolveDockGlassTint(
+            colors = colors,
+            engine = circleEngine,
+            isMiniPlayer = false,
+            palette = dynamicPalette,
+            backdropDarkness = darkness,
+            glassTier = effectiveTier,
+        )
     }
     val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
     val destinationLabel = stringResource(destination.labelRes)

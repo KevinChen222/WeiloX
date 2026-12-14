@@ -130,6 +130,7 @@ fun Modifier.liquidGlassSurface(
                     isOled = env.isOled,
                     isLarge = isLargeFace,
                     isClear = isClearFace,
+                    isTinted = glassTier.isTintedStyle(),
                     darkFraction = darkFrac,
                 )
                 LiquidBackdropEffects(

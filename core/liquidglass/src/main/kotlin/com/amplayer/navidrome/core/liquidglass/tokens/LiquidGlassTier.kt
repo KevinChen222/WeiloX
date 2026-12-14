@@ -14,7 +14,27 @@ import androidx.compose.runtime.staticCompositionLocalOf
 enum class LiquidGlassTier {
     BALANCED_HAZE,
     ULTRA_LIQUID_GLASS,
-    FEATHER_STATIC,
+    FEATHER_STATIC;
+
+    /** Collapses legacy tier names onto the two rendering styles supported by the tuned pipeline. */
+    fun normalizedMode(): LiquidGlassTier = when (this) {
+        ULTRA_LIQUID_GLASS -> ULTRA_LIQUID_GLASS
+        BALANCED_HAZE, FEATHER_STATIC -> BALANCED_HAZE
+    }
+
+    /** `true` when this tier renders the tinted (denser, higher-roll-off) glass style. */
+    fun isTintedStyle(): Boolean = normalizedMode() == BALANCED_HAZE
+
+    companion object {
+        val Default: LiquidGlassTier = BALANCED_HAZE
+
+        /** Maps a persisted enum name back to the current tier model, tolerating legacy names. */
+        fun fromPersistedName(name: String?): LiquidGlassTier = when (name) {
+            ULTRA_LIQUID_GLASS.name -> ULTRA_LIQUID_GLASS
+            BALANCED_HAZE.name, FEATHER_STATIC.name -> BALANCED_HAZE
+            else -> Default
+        }
+    }
 }
 
 /**
@@ -45,6 +65,6 @@ fun resolveGlassEngine(
 }
 
 val LocalLiquidGlassTier: ProvidableCompositionLocal<LiquidGlassTier> =
-    staticCompositionLocalOf { LiquidGlassTier.ULTRA_LIQUID_GLASS }
+    staticCompositionLocalOf { LiquidGlassTier.BALANCED_HAZE }
 
 private const val ANDROID_13_API: Int = 33

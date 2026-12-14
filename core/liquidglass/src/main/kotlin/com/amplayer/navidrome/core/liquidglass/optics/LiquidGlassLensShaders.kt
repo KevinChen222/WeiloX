@@ -7,18 +7,29 @@ uniform float4 uFaceFill;
 
 half4 main(float2 coord) {
     half4 sampled = content.eval(coord);
-    half a = max(sampled.a, half(0.001));
-    half3 c = sampled.rgb / a;
+    if (sampled.a <= half(0.004)) {
+        return half4(0.0);
+    }
+    half3 c = clamp(sampled.rgb / sampled.a, half3(0.0), half3(1.0));
     half3 lumaW = half3(0.2126, 0.7152, 0.0722);
     half Y = dot(c, lumaW);
     half4 fp = half4(uFaceParams);
     half4 ff = half4(uFaceFill);
     if (fp.w > half(0.0001)) {
-        half gain = clamp(half(1.0) - Y * fp.w, half(0.0), half(1.0));
-        c = mix(half3(Y * gain), c * gain, half(1.0) + half(0.3) * (half(1.0) - gain));
-        Y = dot(c, lumaW);
+        half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));
+        half scale = Y > half(0.0001) ? (compressedY / Y) : half(1.0);
+        c = c * scale;
+        half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
+        c = mix(half3(compressedY), c, chromaDamp);
+        Y = compressedY;
     }
-    c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
+    half mappedY = Y * (fp.z - fp.y) + fp.y;
+    c = half3(mappedY) + (c - half3(Y)) * fp.x;
+    half maxC = max(c.r, max(c.g, c.b));
+    if (maxC > half(1.0)) {
+        c = c / maxC;
+    }
+    c = max(c, half3(0.0));
     c = mix(c, ff.rgb, ff.a);
     c = clamp(c, half3(0.0), half3(1.0));
     return half4(c * sampled.a, sampled.a);
@@ -55,18 +66,29 @@ float2 gradSdRoundedRect(float2 p, float2 b, float r) {
 }
 
 half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
-    half a = max(sampled.a, half(0.001));
-    half3 c = sampled.rgb / a;
+    if (sampled.a <= half(0.004)) {
+        return half4(0.0);
+    }
+    half3 c = clamp(sampled.rgb / sampled.a, half3(0.0), half3(1.0));
     half3 lumaW = half3(0.2126, 0.7152, 0.0722);
     half Y = dot(c, lumaW);
     half4 fp = half4(faceParams);
     half4 ff = half4(faceFill);
     if (fp.w > half(0.0001)) {
-        half gain = clamp(half(1.0) - Y * fp.w, half(0.0), half(1.0));
-        c = mix(half3(Y * gain), c * gain, half(1.0) + half(0.3) * (half(1.0) - gain));
-        Y = dot(c, lumaW);
+        half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));
+        half scale = Y > half(0.0001) ? (compressedY / Y) : half(1.0);
+        c = c * scale;
+        half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
+        c = mix(half3(compressedY), c, chromaDamp);
+        Y = compressedY;
     }
-    c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
+    half mappedY = Y * (fp.z - fp.y) + fp.y;
+    c = half3(mappedY) + (c - half3(Y)) * fp.x;
+    half maxC = max(c.r, max(c.g, c.b));
+    if (maxC > half(1.0)) {
+        c = c / maxC;
+    }
+    c = max(c, half3(0.0));
     c = mix(c, ff.rgb, ff.a);
     c = clamp(c, half3(0.0), half3(1.0));
     return half4(c * sampled.a, sampled.a);

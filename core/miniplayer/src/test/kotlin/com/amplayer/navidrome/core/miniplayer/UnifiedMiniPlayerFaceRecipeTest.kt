@@ -113,6 +113,62 @@ class UnifiedMiniPlayerFaceRecipeTest {
             defaultSurfaceTint = Color(0xCC1C1C1E),
             backdropDarkness = 1f,
         )
-        assertEquals(darkTokens, brightTokens)
+        assertTrue(brightTokens.backdropFill.alpha > darkTokens.backdropFill.alpha)
+    }
+
+    @Test
+    fun `Tinted tier resolves a denser MiniPlayer face recipe than Clear`() {
+        val tintedLight = resolveMorphVesselFaceRecipe(
+            isDarkSurface = false,
+            isOled = false,
+            backdropDarkness = 0f,
+            expandProgress = 0f,
+            isTinted = true,
+        )
+        val clearLight = resolveMorphVesselFaceRecipe(
+            isDarkSurface = false,
+            isOled = false,
+            backdropDarkness = 0f,
+            expandProgress = 0f,
+            isTinted = false,
+        )
+        assertEquals(LiquidGlassFaceRecipe.LightRegularTinted, tintedLight)
+        assertEquals(LiquidGlassFaceRecipe.LightRegular, clearLight)
+        assertTrue(
+            "Tinted light face must carry denser frost than Clear",
+            tintedLight.faceFillAlpha > clearLight.faceFillAlpha,
+        )
+
+        val tintedDark = resolveMorphVesselFaceRecipe(
+            isDarkSurface = true,
+            isOled = false,
+            backdropDarkness = 1f,
+            expandProgress = 0f,
+            isTinted = true,
+        )
+        val clearDark = resolveMorphVesselFaceRecipe(
+            isDarkSurface = true,
+            isOled = false,
+            backdropDarkness = 1f,
+            expandProgress = 0f,
+            isTinted = false,
+        )
+        assertEquals(LiquidGlassFaceRecipe.DarkSmallTinted, tintedDark)
+        assertEquals(LiquidGlassFaceRecipe.DarkSmall, clearDark)
+        assertTrue("Tinted dark face compresses highlights harder", tintedDark.lumaRollOff > clearDark.lumaRollOff)
+        assertTrue("Tinted dark face adds denser fill", tintedDark.faceFillAlpha > clearDark.faceFillAlpha)
+
+        val oledTinted = resolveMorphVesselFaceRecipe(
+            isDarkSurface = true,
+            isOled = true,
+            backdropDarkness = 1f,
+            expandProgress = 0f,
+            isTinted = true,
+        )
+        assertEquals(LiquidGlassFaceRecipe.OledDarkSmallTinted, oledTinted)
+        assertTrue(
+            "OLED tinted face must be denser than the non-OLED tinted face",
+            oledTinted.faceFillAlpha > tintedDark.faceFillAlpha,
+        )
     }
 }

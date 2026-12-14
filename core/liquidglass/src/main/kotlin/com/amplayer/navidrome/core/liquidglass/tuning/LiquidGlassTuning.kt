@@ -5,6 +5,7 @@ import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import kotlin.math.roundToInt
 
 /**
@@ -137,64 +138,124 @@ data class LiquidGlassFaceRecipe(
     }
 
     companion object {
-        /** Light-mode Regular glass face: bright lift (`black=0.40, white=1.03`), subtle white frost (`0.20`). */
+        /** Light-mode Clear glass face: bright lift, subtle white frost, no highlight compression. */
         val LightRegular: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.20f,
-            black = 0.40f,
-            white = 1.03f,
+            saturation = 1.15f,
+            black = 0.36f,
+            white = 1.00f,
             faceFillRed = 1f,
             faceFillGreen = 1f,
             faceFillBlue = 1f,
-            faceFillAlpha = 0.20f,
+            faceFillAlpha = 0.22f,
             lumaRollOff = 0.0f,
         )
 
-        /** Dark-mode Small capsule face (`minDim <= 128dp`): `rollOff=0.40` protects white foreground legibility. */
+        /** Light-mode Tinted glass face: denser white frost for Balanced Haze chrome. */
+        val LightRegularTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.08f,
+            black = 0.48f,
+            white = 1.00f,
+            faceFillRed = 0.97f,
+            faceFillGreen = 0.97f,
+            faceFillBlue = 0.99f,
+            faceFillAlpha = 0.44f,
+            lumaRollOff = 0.0f,
+        )
+
+        /** Dark-mode Clear Small capsule face (`minDim <= 128dp`): soft highlight roll-off. */
         val DarkSmall: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.30f,
-            black = 0.125f,
-            white = 1.125f,
-            faceFillRed = 1f,
-            faceFillGreen = 1f,
-            faceFillBlue = 1f,
-            faceFillAlpha = 0.0f,
-            lumaRollOff = 0.40f,
+            saturation = 1.18f,
+            black = 0.06f,
+            white = 0.92f,
+            faceFillRed = 0.06f,
+            faceFillGreen = 0.06f,
+            faceFillBlue = 0.08f,
+            faceFillAlpha = 0.16f,
+            lumaRollOff = 0.55f,
         )
 
-        /** OLED Dark Small capsule face: deeper black point (`0.08`) and roll-off (`0.48`) preserving `#000000` depth. */
+        /** Dark-mode Tinted Small capsule face. */
+        val DarkSmallTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.12f,
+            black = 0.05f,
+            white = 0.80f,
+            faceFillRed = 0.07f,
+            faceFillGreen = 0.07f,
+            faceFillBlue = 0.09f,
+            faceFillAlpha = 0.36f,
+            lumaRollOff = 0.78f,
+        )
+
+        /** OLED Dark Small clear face: deeper black point and stronger roll-off. */
         val OledDarkSmall: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.28f,
-            black = 0.08f,
-            white = 1.10f,
-            faceFillRed = 1f,
-            faceFillGreen = 1f,
-            faceFillBlue = 1f,
-            faceFillAlpha = 0.0f,
-            lumaRollOff = 0.48f,
+            saturation = 1.16f,
+            black = 0.04f,
+            white = 0.88f,
+            faceFillRed = 0.04f,
+            faceFillGreen = 0.04f,
+            faceFillBlue = 0.06f,
+            faceFillAlpha = 0.20f,
+            lumaRollOff = 0.62f,
         )
 
-        /** Dark-mode Medium/Large panel face (`minDim > 128dp` menus/sheets): stronger `rollOff=0.65`. */
+        /** OLED Dark Small tinted face. */
+        val OledDarkSmallTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.10f,
+            black = 0.03f,
+            white = 0.76f,
+            faceFillRed = 0.04f,
+            faceFillGreen = 0.04f,
+            faceFillBlue = 0.06f,
+            faceFillAlpha = 0.42f,
+            lumaRollOff = 0.85f,
+        )
+
+        /** Dark-mode Medium/Large clear panel face (`minDim > 128dp` menus/sheets). */
         val DarkLarge: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.30f,
-            black = 0.125f,
-            white = 1.125f,
-            faceFillRed = 1f,
-            faceFillGreen = 1f,
-            faceFillBlue = 1f,
-            faceFillAlpha = 0.0f,
-            lumaRollOff = 0.65f,
+            saturation = 1.18f,
+            black = 0.06f,
+            white = 0.88f,
+            faceFillRed = 0.06f,
+            faceFillGreen = 0.06f,
+            faceFillBlue = 0.08f,
+            faceFillAlpha = 0.22f,
+            lumaRollOff = 0.72f,
         )
 
-        /** OLED Dark Large panel face: deeper black point (`0.08`) and `rollOff=0.70`. */
+        /** Dark-mode Medium/Large tinted panel face. */
+        val DarkLargeTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.12f,
+            black = 0.05f,
+            white = 0.78f,
+            faceFillRed = 0.07f,
+            faceFillGreen = 0.07f,
+            faceFillBlue = 0.09f,
+            faceFillAlpha = 0.42f,
+            lumaRollOff = 0.90f,
+        )
+
+        /** OLED Dark Large clear panel face. */
         val OledDarkLarge: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
-            saturation = 1.28f,
-            black = 0.08f,
-            white = 1.10f,
-            faceFillRed = 1f,
-            faceFillGreen = 1f,
-            faceFillBlue = 1f,
-            faceFillAlpha = 0.0f,
-            lumaRollOff = 0.70f,
+            saturation = 1.16f,
+            black = 0.04f,
+            white = 0.84f,
+            faceFillRed = 0.04f,
+            faceFillGreen = 0.04f,
+            faceFillBlue = 0.06f,
+            faceFillAlpha = 0.26f,
+            lumaRollOff = 0.80f,
+        )
+
+        /** OLED Dark Large tinted panel face. */
+        val OledDarkLargeTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 1.10f,
+            black = 0.03f,
+            white = 0.74f,
+            faceFillRed = 0.04f,
+            faceFillGreen = 0.04f,
+            faceFillBlue = 0.06f,
+            faceFillAlpha = 0.48f,
+            lumaRollOff = 0.95f,
         )
 
         /** Clear optical glass (on-artwork buttons / active lifted lenses): minimal color shift, zero roll-off. */
@@ -289,22 +350,53 @@ data class LiquidGlassFaceRecipe(
             isLarge: Boolean = false,
             isClear: Boolean = false,
             darkFraction: Float? = null,
+            isTinted: Boolean = false,
         ): LiquidGlassFaceRecipe {
             if (isClear) return Clear
+            val lightPreset = if (isTinted) LightRegularTinted else LightRegular
             val darkPreset = when {
-                isLarge && isOled -> OledDarkLarge
-                isLarge -> DarkLarge
-                isOled -> OledDarkSmall
-                else -> DarkSmall
+                isLarge && isOled -> if (isTinted) OledDarkLargeTinted else OledDarkLarge
+                isLarge -> if (isTinted) DarkLargeTinted else DarkLarge
+                isOled -> if (isTinted) OledDarkSmallTinted else OledDarkSmall
+                else -> if (isTinted) DarkSmallTinted else DarkSmall
             }
             if (darkFraction != null && darkFraction.isFinite()) {
                 val clamped = clampDarkThemeDarkFraction(isDarkTheme = isDark, darkFraction = darkFraction)
-                return lerp(LightRegular, darkPreset, clamped)
+                return lerp(lightPreset, darkPreset, clamped)
             }
-            return if (isDark) darkPreset else LightRegular
+            return if (isDark) darkPreset else lightPreset
         }
     }
 }
+
+/**
+ * Pure-Kotlin mirror of the AGSL face luma math for an achromatic gray input, used to calibrate
+ * and unit-test [LiquidGlassFaceRecipe] highlight compression without a GPU.
+ */
+fun evaluateLiquidGlassFaceLuma(luma: Float, recipe: LiquidGlassFaceRecipe): Float {
+    if (!recipe.enabled) return luma.coerceIn(0f, 1f)
+    var y = luma.coerceIn(0f, 1f)
+    if (recipe.lumaRollOff > 0.0001f) {
+        y = y / (1f + y * recipe.lumaRollOff * 2.2f)
+    }
+    val mappedY = (y * (recipe.white - recipe.black) + recipe.black).coerceIn(0f, 1f)
+    val fillLuma = 0.2126f * recipe.faceFillRed +
+        0.7152f * recipe.faceFillGreen +
+        0.0722f * recipe.faceFillBlue
+    return (mappedY + (fillLuma - mappedY) * recipe.faceFillAlpha).coerceIn(0f, 1f)
+}
+
+/** Default global blur strength multiplier applied on top of the optical presets. */
+const val DEFAULT_GLASS_BLUR_STRENGTH: Float = 1.0f
+
+/** Lowest permitted global blur strength multiplier (`0f` = fully sharp backdrop). */
+const val MIN_GLASS_BLUR_STRENGTH: Float = 0.0f
+
+/** Highest permitted global blur strength multiplier. */
+const val MAX_GLASS_BLUR_STRENGTH: Float = 2.0f
+
+/** Hard ceiling for any resolved glass blur radius, keeping GPU blur cost bounded. */
+val MAX_EFFECTIVE_GLASS_BLUR_DP: Dp = 32.dp
 
 /**
  * Optical blur and dual-ray edge refraction parameters for a Liquid Glass surface role.
@@ -413,8 +505,144 @@ data class LiquidOpticsPresets(
 ) {
     companion object {
         val UNIFIED_BLUR_RADIUS: Dp = 5.dp
-        val Default: LiquidOpticsPresets = LiquidOpticsPresets()
+
+        private val ClearCapsuleSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 6.dp,
+            refractionHeight = 10.dp,
+            refractionAmount = 16.dp,
+            outerRefractionHeight = 12.dp,
+            outerRefractionAmount = 10.dp,
+            outerRefractionOpacity = 0.48f,
+        )
+
+        private val ClearContextMenuSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 6.dp,
+            refractionHeight = 16.dp,
+            refractionAmount = 32.dp,
+            outerRefractionHeight = 12.dp,
+            outerRefractionAmount = 10.dp,
+            outerRefractionOpacity = 0.48f,
+        )
+
+        private val ClearOnArtworkSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 2.dp,
+            refractionHeight = 10.dp,
+            refractionAmount = 16.dp,
+            outerRefractionHeight = 0.dp,
+            outerRefractionAmount = 0.dp,
+            outerRefractionOpacity = 0f,
+        )
+
+        private val ClearPinnedTopBarSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 6.dp,
+            refractionHeight = 0.dp,
+            refractionAmount = 0.dp,
+            depthEffect = false,
+            chromaticAberration = false,
+            vibrancy = true,
+            outerRefractionHeight = 0.dp,
+            outerRefractionAmount = 0.dp,
+            outerRefractionOpacity = 0f,
+        )
+
+        private val TintedCapsuleSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 14.dp,
+            refractionHeight = 8.dp,
+            refractionAmount = 8.dp,
+            outerRefractionHeight = 8.dp,
+            outerRefractionAmount = 6.dp,
+            outerRefractionOpacity = 0.35f,
+        )
+
+        private val TintedContextMenuSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 16.dp,
+            refractionHeight = 12.dp,
+            refractionAmount = 18.dp,
+            outerRefractionHeight = 8.dp,
+            outerRefractionAmount = 6.dp,
+            outerRefractionOpacity = 0.35f,
+        )
+
+        private val TintedOnArtworkSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 6.dp,
+            refractionHeight = 8.dp,
+            refractionAmount = 8.dp,
+            outerRefractionHeight = 0.dp,
+            outerRefractionAmount = 0.dp,
+            outerRefractionOpacity = 0f,
+        )
+
+        private val TintedPinnedTopBarSpec: LiquidOpticsSpec = LiquidOpticsSpec(
+            blurRadius = 14.dp,
+            refractionHeight = 0.dp,
+            refractionAmount = 0.dp,
+            depthEffect = false,
+            chromaticAberration = false,
+            vibrancy = true,
+            outerRefractionHeight = 0.dp,
+            outerRefractionAmount = 0.dp,
+            outerRefractionOpacity = 0f,
+        )
+
+        /** Clear optical preset with minimal frosting and pronounced edge lens refraction. */
+        val ClearDefault: LiquidOpticsPresets = LiquidOpticsPresets(
+            surfaceDefault = ClearCapsuleSpec,
+            buttonDefault = ClearCapsuleSpec,
+            circleButtonDefault = ClearCapsuleSpec,
+            onArtworkButton = ClearOnArtworkSpec,
+            dockCapsule = ClearCapsuleSpec,
+            miniPlayerCapsule = ClearCapsuleSpec,
+            contextMenuPanel = ClearContextMenuSpec,
+            pinnedTopBar = ClearPinnedTopBarSpec,
+        )
+
+        /** Tinted Balanced-Haze preset with stronger frosting and quieter edge refraction. */
+        val TintedDefault: LiquidOpticsPresets = LiquidOpticsPresets(
+            surfaceDefault = TintedCapsuleSpec,
+            buttonDefault = TintedCapsuleSpec,
+            circleButtonDefault = TintedCapsuleSpec,
+            onArtworkButton = TintedOnArtworkSpec,
+            dockCapsule = TintedCapsuleSpec,
+            miniPlayerCapsule = TintedCapsuleSpec,
+            contextMenuPanel = TintedContextMenuSpec,
+            pinnedTopBar = TintedPinnedTopBarSpec,
+        )
+
+        val Default: LiquidOpticsPresets = TintedDefault
     }
+}
+
+/**
+ * Resolves the tier-appropriate optical presets and scales every role's blur radius by
+ * [blurStrength] (clamped to `[MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH]` and
+ * [MAX_EFFECTIVE_GLASS_BLUR_DP]), preserving [base]'s press-highlight and physics tuning.
+ */
+fun resolveLiquidGlassTuning(
+    tier: LiquidGlassTier,
+    blurStrength: Float = DEFAULT_GLASS_BLUR_STRENGTH,
+    base: LiquidGlassTuning = LiquidGlassTuning.Default,
+): LiquidGlassTuning {
+    val presets = if (tier.isTintedStyle()) LiquidOpticsPresets.TintedDefault else LiquidOpticsPresets.ClearDefault
+    val safeScale = if (blurStrength.isFinite()) {
+        blurStrength.coerceIn(MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH)
+    } else {
+        DEFAULT_GLASS_BLUR_STRENGTH
+    }
+    fun LiquidOpticsSpec.scaled(): LiquidOpticsSpec = copy(
+        blurRadius = (blurRadius * safeScale).coerceIn(0.dp, MAX_EFFECTIVE_GLASS_BLUR_DP),
+    )
+    return base.copy(
+        optics = presets.copy(
+            surfaceDefault = presets.surfaceDefault.scaled(),
+            buttonDefault = presets.buttonDefault.scaled(),
+            circleButtonDefault = presets.circleButtonDefault.scaled(),
+            onArtworkButton = presets.onArtworkButton.scaled(),
+            dockCapsule = presets.dockCapsule.scaled(),
+            miniPlayerCapsule = presets.miniPlayerCapsule.scaled(),
+            contextMenuPanel = presets.contextMenuPanel.scaled(),
+            pinnedTopBar = presets.pinnedTopBar.scaled(),
+        ),
+    )
 }
 
 /**

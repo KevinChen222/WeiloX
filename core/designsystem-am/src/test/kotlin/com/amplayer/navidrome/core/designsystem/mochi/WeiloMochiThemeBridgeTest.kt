@@ -278,12 +278,12 @@ class WeiloMochiThemeBridgeTest {
     @Test
     fun glassTuningBridge_alignsWithLiquidGlassTuningAndDisablesPollingLuma() {
         val defaultMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
-        assertEquals(5.dp, defaultMochiTuning.regularBlurRadius)
-        assertEquals(6.dp, defaultMochiTuning.thickBlurRadius)
-        assertEquals(12.dp, defaultMochiTuning.refractionHeight)
-        assertEquals(24.dp, defaultMochiTuning.refractionAmount)
-        assertEquals(20.dp, defaultMochiTuning.thickRefractionHeight)
-        assertEquals(48.dp, defaultMochiTuning.thickRefractionAmount)
+        assertEquals(14.dp, defaultMochiTuning.regularBlurRadius)
+        assertEquals(16.dp, defaultMochiTuning.thickBlurRadius)
+        assertEquals(8.dp, defaultMochiTuning.refractionHeight)
+        assertEquals(8.dp, defaultMochiTuning.refractionAmount)
+        assertEquals(15.dp, defaultMochiTuning.thickRefractionHeight)
+        assertEquals(30.dp, defaultMochiTuning.thickRefractionAmount)
         assertEquals(0.04f, defaultMochiTuning.regularTintAlphaLight, 0.001f)
         assertEquals(0.02f, defaultMochiTuning.regularTintAlphaDark, 0.001f)
         assertEquals(0.16f, defaultMochiTuning.thickTintAlphaLight, 0.001f)

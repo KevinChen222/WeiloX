@@ -33,6 +33,12 @@
     <string name="settings_app_icon_switched_subtitle">Home screen icon will refresh shortly</string>
     <string name="settings_app_icon_switch_failed">Failed to switch app icon. Please try again.</string>
 
+    <!-- Liquid Glass style & blur intensity -->
+    <string name="settings_glass_style_title">Liquid Glass Style</string>
+    <string name="settings_glass_style_tinted">Tinted</string>
+    <string name="settings_glass_style_clear">Clear</string>
+    <string name="settings_glass_blur_strength_title">Glass Blur Intensity</string>
+
     <!-- Music sources & catalog sync -->
     <string name="settings_sources_manage_title">Manage Sources &amp; Routes</string>
     <string name="settings_sources_none_selected">No music source selected</string>

@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackG
 import com.amplayer.navidrome.core.liquidglass.tokens.DynamicGlassTint
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
@@ -1330,10 +1331,9 @@ class MiniPlayerMorphEngineTest {
             defaultSurfaceTint = AmDarkColors.glassTintBar,
             backdropDarkness = 1f,
         )
-        assertEquals(
-            "Dark MiniPlayer clamps bright backdrop to dark floor to match dark-clamped glass",
-            darkDark,
-            darkBright,
+        assertTrue(
+            "Dark MiniPlayer dims bright backdrops more strongly than dark backdrops",
+            darkBright.backdropFill.alpha > darkDark.backdropFill.alpha,
         )
         assertEquals(
             resolveDockGlassTint(
@@ -1397,6 +1397,78 @@ class MiniPlayerMorphEngineTest {
                 }
             }
         }
+    }
+
+    @Test
+    fun `resolveRestingGlassTokens honors Tinted vs Clear tier and stays integrated with dock tint`() {
+        val tinted = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = false,
+            glassTintBar = AmLightColors.glassTintBar,
+            glassBorderHighlight = AmLightColors.glassBorderHighlight,
+            defaultSurfaceTint = AmLightColors.glassTintBar,
+            backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.BALANCED_HAZE,
+        )
+        val clear = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = false,
+            glassTintBar = AmLightColors.glassTintBar,
+            glassBorderHighlight = AmLightColors.glassBorderHighlight,
+            defaultSurfaceTint = AmLightColors.glassTintBar,
+            backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.ULTRA_LIQUID_GLASS,
+        )
+        assertTrue(
+            "Tinted MiniPlayer fill must be denser than Clear (${tinted.backdropFill.alpha} > ${clear.backdropFill.alpha})",
+            tinted.backdropFill.alpha > clear.backdropFill.alpha,
+        )
+        assertEquals(
+            resolveDockGlassTint(
+                colors = AmLightColors,
+                engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                isMiniPlayer = true,
+                palette = null,
+                backdropDarkness = 0f,
+                glassTier = LiquidGlassTier.BALANCED_HAZE,
+            ),
+            tinted.backdropFill,
+        )
+        assertEquals(
+            resolveDockGlassTint(
+                colors = AmLightColors,
+                engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+                isMiniPlayer = true,
+                palette = null,
+                backdropDarkness = 0f,
+                glassTier = LiquidGlassTier.ULTRA_LIQUID_GLASS,
+            ),
+            clear.backdropFill,
+        )
+
+        // Dark theme keeps the same directional law: bright backdrop dims more than dark backdrop.
+        val darkBright = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = true,
+            glassTintBar = AmDarkColors.glassTintBar,
+            glassBorderHighlight = AmDarkColors.glassBorderHighlight,
+            defaultSurfaceTint = AmDarkColors.glassTintBar,
+            backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.BALANCED_HAZE,
+        )
+        val darkDark = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+            dynamicPalette = null,
+            isDarkSurface = true,
+            glassTintBar = AmDarkColors.glassTintBar,
+            glassBorderHighlight = AmDarkColors.glassBorderHighlight,
+            defaultSurfaceTint = AmDarkColors.glassTintBar,
+            backdropDarkness = 1f,
+            glassTier = LiquidGlassTier.BALANCED_HAZE,
+        )
+        assertTrue(
+            "Dark MiniPlayer must dim more strongly over bright backdrops",
+            darkBright.backdropFill.alpha > darkDark.backdropFill.alpha,
+        )
     }
 
     @Test

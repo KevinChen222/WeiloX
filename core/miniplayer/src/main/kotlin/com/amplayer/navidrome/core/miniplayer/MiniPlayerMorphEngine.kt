@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.designsystem.motion.AmJellySpringProfile
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceAppearance
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import kotlin.math.abs
 
@@ -585,6 +586,7 @@ object MiniPlayerMorphEngine {
         glassBorderHighlight: Color,
         defaultSurfaceTint: Color,
         backdropDarkness: Float? = null,
+        glassTier: LiquidGlassTier = LiquidGlassTier.Default,
     ): MiniPlayerRestingGlassTokens {
         val backdropFill = resolveDockGlassTint(
             isDarkSurface = isDarkSurface,
@@ -593,6 +595,7 @@ object MiniPlayerMorphEngine {
             isMiniPlayer = true,
             palette = dynamicPalette,
             backdropDarkness = backdropDarkness,
+            glassTier = glassTier,
         )
         val fallbackBaseTint = resolveDockGlassTint(
             isDarkSurface = isDarkSurface,
@@ -601,6 +604,7 @@ object MiniPlayerMorphEngine {
             isMiniPlayer = true,
             palette = dynamicPalette,
             backdropDarkness = backdropDarkness,
+            glassTier = glassTier,
         )
         val fallbackAppearance = resolveLiquidGlassSurfaceAppearance(
             tintColor = fallbackBaseTint,

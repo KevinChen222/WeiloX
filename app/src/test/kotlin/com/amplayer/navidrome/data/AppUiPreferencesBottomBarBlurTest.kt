@@ -28,8 +28,83 @@ class AppUiPreferencesBottomBarBlurTest {
         val snapshot = AppUiPrefsSnapshot()
         assertEquals(AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME, snapshot.themeModeName)
         assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME, snapshot.glassTierName)
+        assertEquals("BALANCED_HAZE", snapshot.glassTierName)
+        assertEquals(1.0f, snapshot.glassBlurStrength, 1e-5f)
+        assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH, snapshot.glassBlurStrength, 1e-5f)
         assertNull(snapshot.customFontPath)
         assertNull(snapshot.customFontName)
+    }
+
+    @Test
+    fun `glass tier persists supported styles and normalizes legacy or unknown names to Balanced Haze`() = runBlocking {
+        val file = File(folder.root, "glass_tier_round_trip.preferences_pb")
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
+
+            repo.setGlassTierName("ULTRA_LIQUID_GLASS")
+            assertEquals("ULTRA_LIQUID_GLASS", repo.preferences.first().glassTierName)
+
+            repo.setGlassTierName("BALANCED_HAZE")
+            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
+
+            repo.setGlassTierName("FEATHER_STATIC")
+            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
+
+            repo.setGlassTierName("LEGACY_FROSTED")
+            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
+        }
+
+        // Re-open DataStore to verify the normalized value survived on disk.
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
+        }
+    }
+
+    @Test
+    fun `glass blur strength defaults persists within range and clamps unsafe values`() = runBlocking {
+        val glassBlurKey = floatPreferencesKey("glass_blur_strength")
+        val file = File(folder.root, "glass_blur_strength.preferences_pb")
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH, repo.preferences.first().glassBlurStrength, 1e-5f)
+
+            repo.setGlassBlurStrength(0f)
+            assertEquals(0f, repo.preferences.first().glassBlurStrength, 1e-5f)
+
+            repo.setGlassBlurStrength(1.5f)
+            assertEquals(1.5f, repo.preferences.first().glassBlurStrength, 1e-5f)
+
+            repo.setGlassBlurStrength(2f)
+            assertEquals(2f, repo.preferences.first().glassBlurStrength, 1e-5f)
+
+            repo.setGlassBlurStrength(5f)
+            assertEquals(AppUiPrefsSnapshot.MAX_GLASS_BLUR_STRENGTH, repo.preferences.first().glassBlurStrength, 1e-5f)
+
+            repo.setGlassBlurStrength(-1f)
+            assertEquals(AppUiPrefsSnapshot.MIN_GLASS_BLUR_STRENGTH, repo.preferences.first().glassBlurStrength, 1e-5f)
+
+            repo.setGlassBlurStrength(Float.NaN)
+            assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH, repo.preferences.first().glassBlurStrength, 1e-5f)
+
+            repo.setGlassBlurStrength(Float.POSITIVE_INFINITY)
+            assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH, repo.preferences.first().glassBlurStrength, 1e-5f)
+        }
+
+        // Raw out-of-range values written outside the repository are sanitized on read.
+        val rawFile = File(folder.root, "glass_blur_strength_raw.preferences_pb")
+        withDataStore(rawFile) { store ->
+            store.edit { prefs -> prefs[glassBlurKey] = 9f }
+        }
+        withDataStore(rawFile) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            assertEquals(
+                AppUiPrefsSnapshot.MAX_GLASS_BLUR_STRENGTH,
+                repo.preferences.first().glassBlurStrength,
+                1e-5f,
+            )
+        }
     }
 
     @Test
