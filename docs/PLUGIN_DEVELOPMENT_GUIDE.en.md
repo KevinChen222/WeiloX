@@ -4,260 +4,172 @@
 
 > [!IMPORTANT]
 > **Scope & Clean-Room Notice**
-> - **Open-Source Host Only**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users.
-> - **Self-Contained Specification (v2.0.42)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **42 runtime hooks** (MusicFree catalog, account & mutations, first-class Podcasts & Episodes, custom Library/Search/Home extensions, HLS/DASH adaptive streams, Android MediaDrm + `acquireDrmLicense`), 3-mode native authentication, LX Music v2.0+ stream enhancers, sandbox security policies, and CLI verification.
-> - **Official Clean-Room SDK Artifacts**:
->   - Manifest JSON Schema (Draft-07): [`docs/plugin-sdk/plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json)
->   - TypeScript / JSDoc Definitions: [`docs/plugin-sdk/weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts)
->   - Zero-Network Modular `.zip` Starter: [`docs/plugin-sdk/demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json)
->   - Zero-Network Single-File `.js` Starter: [`docs/plugin-sdk/demo-plugin.js`](./plugin-sdk/demo-plugin.js)
+> - **Open-Source Host Only**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users. All `*.example.com` hosts in this guide are fictional placeholders.
+> - **Self-Contained Specification (v2.0.42)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **42 runtime hooks**, first-class Podcasts & Episodes, declarative Library/Search/Home extensions, HLS/DASH adaptive streams, Android MediaDrm + `acquireDrmLicense`, 3-mode native authentication, LX Music v2.0+ enhancers, sandbox security policies, shims, and CLI verification.
+> - **Official Clean-Room SDK Artifacts**: Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Modular Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
 
 ---
 
-## Table of Contents
+## 1. Plugin Formats, `plugin.json` (`schemaVersion = 1`) & Archive Security
 
-1. [Modular `.zip` / `.wlxplugin` Packages & `plugin.json` (`schemaVersion = 1`)](#1-modular-zip--wlxplugin-packages--pluginjson-schemaversion--1)
-2. [Bilingual Internationalization & Live Zero-Reinstall Language Switching (`zh-CN` / `en`)](#2-bilingual-internationalization--live-zero-reinstall-language-switching-zh-cn--en)
-3. [Security Sandbox, `networkPolicy`, `requestHeaders` & Encrypted Storage](#3-security-sandbox-networkpolicy-requestheaders--encrypted-storage)
-4. [Primary Source Contract (42 Hooks, Podcasts, Extensions, Adaptive/DRM Streams)](#4-primary-source-contract-42-hooks-podcasts-extensions-adaptivedrm-streams)
-5. [Three-Mode Native Authentication (`userVariables`, `webAuth`, `qrAuth`)](#5-three-mode-native-authentication-uservariables-webauth-qrauth)
-6. [LX Music v2.0+ High-Resolution Stream Enhancer (`globalThis.lx`)](#6-lx-music-v20-high-resolution-stream-enhancer-globalthislx)
-7. [Built-In Sandbox Shims, Globals & Local Verification CLI](#7-built-in-sandbox-shims-globals--local-verification-cli)
-8. [Pre-Flight Checklist](#8-pre-flight-checklist)
+### 1.1 Formats (Host detects `.zip`/`.wlxplugin` via magic bytes `PK\x03\x04`, else UTF-8 `.js`)
 
----
-
-## 1. Modular `.zip` / `.wlxplugin` Packages & `plugin.json` (`schemaVersion = 1`)
-
-WeiloX supports three plugin formats:
-
-| Format | Recommended Use | Metadata Location | Live Language Switching |
+| Format | Recommended Use | Metadata Location | Key Capabilities |
 | :--- | :--- | :--- | :--- |
-| **Modular `.zip` / `.wlxplugin`** (Recommended) | Production sources with multi-file `require('./...')`, icon, and externalized locales | `plugin.json` + `locales/*.json` | Instant zero-reinstall relocalization from persisted `plugin.json` + `locales/*.json` |
-| **Single-File `.js`** (MusicFree-compatible) | Lightweight or legacy scripts | `module.exports` + inline `i18n` | Zero-reinstall relocalization via stored script `i18n` map |
-| **LX Enhancer `.js` / `.zip`** | Optional high-res stream URL / lyric resolver attached to a primary source | `/*! @name ... */` header or `plugin.json` (`kind: "lx_enhancer"`) | Live `env.language` / `locales/*.json` |
+| **Modular `.zip` / `.wlxplugin`** (Recommended) | Production sources with icons, podcasts, extensions & multi-file `require('./...')` | `plugin.json` + `locales/*.json` | Zero-build relative `require` (`.js`/`.cjs`/`.json`), live relocalization, `primary` or `lx_enhancer` |
+| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 42 hooks, live relocalization, 3-mode auth |
+| **LX Enhancer `.js` / `.zip`** | High-res stream URL / lyric resolver attached to a primary source | JSDoc `@name` header or `plugin.json` (`kind: "lx_enhancer"`) | Seamless fallback to primary source; auto-skipped for podcasts |
 
-### Directory Layout
-
+**Directory Layout** (unique top-level wrapper folder is auto-stripped; `__MACOSX/`, `.DS_Store`, `Thumbs.db` ignored):
 ```text
 my-music-plugin/
 ├── plugin.json             # Required manifest (schemaVersion = 1)
-├── icon.png                # Optional PNG / WebP / JPEG icon (<= 128 KiB, no SVG)
-├── locales/
-│   ├── en.json             # English flat key-value string dictionary
-│   └── zh-CN.json          # Simplified Chinese flat key-value string dictionary
-└── src/
-    ├── index.js            # CommonJS entry module ("main": "src/index.js")
-    ├── auth.js             # Relative require("./auth")
-    ├── catalog.js          # Relative require("./catalog")
-    ├── playback.js         # Relative require("./playback")
-    └── data.json           # JSON module require("./data.json")
+├── icon.png                # Optional PNG / WebP / JPEG icon (<= 128 KiB, 128x128 rec.)
+├── locales/                # Optional flat BCP-47 string maps: en.json, zh-CN.json (opt. zh-TW.json)
+└── src/                    # CommonJS modules pointed to by "main" (e.g. "src/index.js")
 ```
 
-### Hard Archive Security Limits (Rejected on Import if Violated)
+### 1.2 `plugin.json` Manifest Fields (`additionalProperties: false`)
 
-- Max archive entries: **64**; max total uncompressed size: **4 MiB**; max single text file: **1 MiB**; max icon size: **128 KiB**; max Backup v5 `.zip` payload: **2 MiB**.
-- Allowed file extensions: `.js`, `.cjs`, `.json`, `.png`, `.webp`, `.jpg`, `.jpeg` (SVG, `.so`, `.dex`, `.jar`, `.apk`, `.wasm`, symlinks, and Zip-Slip `../` paths are strictly rejected).
-- Zero-build relative `require('./...')` resolves exact path → `.js` → `.cjs` → `.json` → `/index.js` → `/index.cjs` → `/index.json`, with safe CommonJS circular-dependency support and SHA-256 QuickJS bytecode LRU caching.
+Static fields in `plugin.json` override `main` JS `module.exports` (falling back to JS when omitted); runtime hooks and `qrAuth.{createQr, pollQr}` are exported by `main` JS.
 
----
+| Field | Type | Req | Default | Rules / Notes |
+| :--- | :--- | :-: | :--- | :--- |
+| `$schema` | `string` | No | — | IDE validation only (ignored at runtime) |
+| `schemaVersion` | `integer` | No | `1` | Must be `1` |
+| `id` | `string` | No | Derived from `name` | `^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$`, no `..` (lowercased). Set explicit `id` when localizing `name`; omit when upgrading legacy `.js` with matching `platform` |
+| `name` | `string` | **Yes** | — | Non-blank display name, i18n key, or `@i18n:<key>` |
+| `version` / `author` / `description` | `string` | No | — | SemVer recommended; `description` supports i18n key |
+| `kind` | `string` | No | `"primary"` | `"primary"` \| `"lx_enhancer"` |
+| `main` | `string` | No | `"index.js"` | Relative POSIX `.js`/`.cjs` path (no leading `/` or `..`) |
+| `icon` | `string` | No | — | Relative POSIX `.png`/`.webp`/`.jpg`/`.jpeg` (`<= 128 KiB`, SVG/XML rejected) |
+| `minHostVersion` | `string` | No | — | Minimum WeiloX SemVer (alias `minAppVersion`; `"2.0.36"` for podcasts/extensions, `"2.0.38"` for live bilingual i18n) |
+| `srcUrl` | `string` | No | — | `http(s)://` URL for 24h throttled update checks |
+| `cacheControl` | `string` | No | `"no-store"` | Ephemeral URL memory reuse: `"cache"`/`"allow"`/`"no-cache"`/`"no-store"`/`"no_store"` |
+| `audioByteCachePolicy` | `string` | No | `"allow"` | Disk `SimpleCache` policy for full non-preview, non-DRM progressive audio: `"allow"` \| `"no-store"` |
+| `supportedSearchType` | `string[]` | No | `["music"]` | `"music"`, `"album"`, `"artist"`, `"sheet"`, `"podcast"`, `"podcast_episode"` |
+| `primaryKey` | `string[]` | No | — | Optional MusicFree compatibility keys (e.g. `["id"]`) |
+| `networkPolicy` / `requestPolicy` / `requestHeaders` | `object`/`array` | No | See §2 & §6 | Host allowlist, concurrency/rate limits, and image/audio header rules |
+| `userVariables` / `webAuth` / `qrAuth` | `array`/`object` | No | — | Three-mode native authentication declarations (see §4) |
+| `librarySections` / `hiddenLibraryCategories` / `customSearchTypes` | `array` | No | `[]` | Declarative extensions (v2.0.36+, see §3.6; alias `customSearchTabs`) |
 
-## 2. Bilingual Internationalization & Live Zero-Reinstall Language Switching (`zh-CN` / `en`)
+### 1.3 Deterministic `pluginId`, Live Bilingual i18n (v2.0.38+) & Relative `require`
 
-Starting in WeiloX **v2.0.38**, users can switch the app language live between **Simplified Chinese (`zh-CN`)** and **English (`en`)** (or Follow System) inside **Settings → General → Language**.
+- **Zero-Loss In-Place Upgrades**: When `id` is omitted, `normalized = name.trim().toLowerCase()`, non-ASCII alphanumerics collapse to `_` (trimmed, max 24 chars → `slug`). If `slug.length >= 3`, `pluginId = "<prefix>_<slug>"`, else `"<prefix>_<sha256_12>"` (`mf` for primary, `lx` for enhancer). Matches single-file `platform` identically, preserving encrypted cookies, `userVariables`, `env.storage`, and attached enhancers.
+- **Live Zero-Reinstall Language Switching (`zh-CN` / `en`)**: Ship both `locales/en.json` and `locales/zh-CN.json` (or inline `i18n` for `.js`). When users switch language in Settings, `env.language` updates live and WeiloX relocalizes `name`, `description`, `userVariables[].{name,hint,options[].label}`, `webAuth.hint`, `qrAuth.hint`, `librarySections[].{title,subtitle}`, and `customSearchTypes[].title` without reinstalling or clearing credentials (missing `@i18n:` keys fall back to `en`). Always use `env.t(key, [fallback,] params?)` at runtime.
+- **Relative `require('./...')`**: Built-in shims resolve first (stripping `node:` prefix; **no `node_modules`**). Relative paths resolve exact → `.js` → `.cjs` → `.json` → `/index.js` → `/index.cjs` → `/index.json`, with safe CommonJS cycles and SHA-256 QuickJS bytecode LRU caching.
 
-### How Live Language Propagation Works
+### 1.4 Hard Archive Security Limits (Rejected on Import)
 
-1. **Dynamic `env.language`**:
-   - On every sandbox invocation, `env.language` dynamically reflects WeiloX's active in-app locale (`"zh-CN"` when Chinese is active, `"en"` otherwise — reading Android's `LocaleManager.applicationLocales` on Android 13+/14+ with `Locale.getDefault()` fallback).
-   - Never cache `env.language` in persistent storage or hardcode single-language UI copy.
-2. **`env.t(...)` Runtime Translation**:
-   - `env.t(key, params?)` — looks up `key` (or `@i18n:key`) in the merged catalog (`locales/<lang>.json` + inline `module.exports.i18n`) for the active `env.language`, then interpolates `{param}` placeholders.
-   - `env.t(key, fallback, params?)` — optional fallback string when a key is absent from the active locale dictionary.
-   - When an explicit `@i18n:<key>` token is missing from the active locale, the runtime automatically falls back to `en` before stripping the prefix so raw `@i18n:` tokens never leak to users.
-3. **Zero-Reinstall Metadata Relocalization**:
-   - Whenever the user changes the app language in Settings, WeiloX calls `PluginManager.refreshLocalizedMetadata()` across all installed plugins **without reinstalling and without touching encrypted cookies, `userVariables`, or `env.storage`**.
-   - The host automatically re-resolves and persists:
-     - `name` *(Tip: always set an explicit `"id"` in `plugin.json` when using `"@i18n:plugin.name"`, so `pluginId` stays immutable across locales!)*
-     - `description`
-     - `userVariables[].name`, `userVariables[].hint`, `userVariables[].options[].label`
-     - `webAuth.hint`, `qrAuth.hint`
-     - `librarySections[].title`, `librarySections[].subtitle`
-     - `customSearchTabs[].title` (alias `customSearchTypes[].title`)
-   - Stale cached Home feed snapshots are invalidated and active views refresh immediately so dynamic `getHomeSections()`, `getLibrarySections()`, `getAuthStatus()`, and error messages render in the new language right away.
-
-### Bilingual Best Practices
-
-- **Always ship both `locales/en.json` and `locales/zh-CN.json`** (for `.zip` packages) or both `i18n.en` and `i18n["zh-CN"]` (for single-file `.js` scripts).
-- **Never hardcode single-language strings** in `plugin.json`, `getHomeSections()` titles/subtitles, `getLibrarySections()`, `getAuthStatus().message`, `pollQr().message`, or `PluginSourceException` error messages — always route them through `locales/*.json` and `env.t(...)`.
-
-```json
-// plugin.json
-{
-  "schemaVersion": 1,
-  "id": "my_bilingual_source",
-  "name": "@i18n:plugin.name",
-  "description": "@i18n:plugin.description",
-  "main": "src/index.js"
-}
-```
-
-```js
-// Runtime usage in src/auth.js or src/library.js
-return {
-  loggedIn: false,
-  message: env.t("auth.guest", "Guest mode")
-};
-```
+- Raw ZIP `<= 4.5 MiB` (Backup v5 local embed cap: `<= 2 MiB`, zero credentials ever exported); uncompressed total `<= 4 MiB` (stream-metered); single text file `<= 1 MiB` UTF-8; single `.js` `<= 2 MiB`; max **64** files; icon `<= 128 KiB` with strict **PNG/WebP/JPEG** magic bytes.
+- Blocks Zip Slip (`../`, leading `/`, `\`, control chars), UNIX symlinks, forbidden extensions (`.so`, `.dex`, `.jar`, `.apk`, `.exe`, `.sh`, `.wasm`, `.svg`, `.xml`, `.html`), and embedded ELF/DEX/ZIP magic bytes.
 
 ---
 
-## 3. Security Sandbox, `networkPolicy`, `requestHeaders` & Encrypted Storage
+## 2. Security Sandbox, `networkPolicy`, `requestHeaders` & Encrypted Storage
 
-- **Isolated Process, Watchdog & Per-Eval Cancellation**: Plugins execute inside an isolated `:source_sandbox` Android service running QuickJS (`32 MiB` heap limit, `1 MiB` JS call-stack limit, `3s` single-turn JS watchdog, `20s` total execution watchdog, fresh VM per invocation). In-flight HTTP requests are isolated per sandbox invocation, so cancelling or timing out one eval never aborts unrelated concurrent plugin invocations (switching away from a source still cancels all in-flight work for the previous source).
-- **Mandatory `networkPolicy`**:
-  ```json
-  "networkPolicy": {
-    "allowedHosts": ["api.example.com", "*.cdn.example.com"],
-    "allowPrivateNetwork": false
-  }
-  ```
-  - Enforced hop-by-hop across redirects, stream URLs, and MediaDrm `licenseUrl`s.
-  - Private/loopback/link-local/RFC1918/IPv6-ULA ranges are blocked by default unless `allowPrivateNetwork: true` is explicitly declared and approved by the user.
-- **Declarative `requestHeaders` & `{size}` Artwork Templates**:
-  - Attach scoped headers for `kinds: ["image"]` or `kinds: ["audio"]` with `{var:<key>}` and `{storage:<key>}` placeholders.
-  - Wildcard host `"*"` and framing/hop-by-hop headers (`Host`, `Content-Length`, `Transfer-Encoding`, etc.) are strictly blocked.
-  - Cover URLs containing `{size}` or `%7Bsize%7D` are automatically expanded to the optimal pixel dimension.
-- **Per-Plugin Encrypted Storage**:
-  - Cookies, `userVariables`, and `env.storage` (`128` keys max, `64 KiB` per key, `256 KiB` total) are encrypted with Android Keystore AES-256-GCM, excluded from backups, and wiped on uninstall.
+- **Isolated Process & Quotas**: Runs in `:source_sandbox` (`isolatedProcess="true"`) on QuickJS ES2020+ with a **fresh VM per call** (no cross-call globals). Limits: **`3,000 ms`** sync JS turn watchdog (`WATCHDOG_SINGLE_CALL_TIMEOUT`), **`20,000 ms`** total wall-clock (`WATCHDOG_TOTAL_TIMEOUT`), **`32 MiB`** JS heap, **`1 MiB`** stack, **`12 MiB`** IPC frame, HTTP timeout clamped **`500–15,000 ms`** (def `10,000 ms`), **`8 MiB`** HTTP response body. In-flight HTTP cancellation is isolated per invocation.
+- **`networkPolicy`**: `{ allowedHosts: ["api.example.com", "*.cdn.example.com"], allowPrivateNetwork: false }`. Enforced on initial requests, every `301/302/303/307/308` redirect hop, stream URLs, and MediaDrm `licenseUrl`s. Avoid bare `"*"`. Blocks loopback/LAN/link-local/CGNAT/reserved IPs & DNS rebinding unless `allowPrivateNetwork: true` is user-approved. Strips `Cookie`/`Authorization`/`Proxy-Authorization` on cross-host/port/HTTPS→HTTP redirects.
+- **`requestHeaders` & `{size}`**: Rules `[{ hosts, kinds: ("image"|"audio")[], headers }]`. No bare `"*"` or hop-by-hop headers (`Host`, `Content-Length`, `Transfer-Encoding`, `Connection`, `Upgrade`, `TE`, `Trailer`, `Proxy-Connection`) or `\r\n\0`. Supports lazy `{var:<key>}` and `{storage:<key>}` (omitted if empty). Artwork URLs with `{size}`/`%7Bsize%7D` expand to `64..4096` (default `640`); use fixed sizes (e.g. `240`) for `account.avatarUrl`.
+- **Encrypted Cookies, `env.storage` & SWR Snapshots**: Per-plugin Android Keystore AES-256-GCM `CookieJar` (explicit `Cookie` merges unless `headers["X-WeiloX-Replace-Cookie"] = "true"` or `withCredentials: false` / `credentials: "omit"` / `Cookie: ""`; response `headers['set-cookie']` is `string[]`). `env.storage.{get,set,remove,keys}` limits: **`128` keys, `<= 256` char key, `<= 64 KiB`/key, `<= 256 KiB` total** (`STORAGE_QUOTA_EXCEEDED`). SWR snapshots are account-scoped, never enter Room or Backup v5, and wipe on logout/uninstall.
 
 ---
 
-## 4. Primary Source Contract (42 Hooks, Podcasts, Extensions, Adaptive/DRM Streams)
+## 3. Primary Source Contract (6 Entities, 42 Hooks, Media/DRM, Lyrics, Podcasts, Extensions)
 
-### 4.1 Quality Ceiling & `getMediaSource(musicItem, quality, options)`
+### 3.1 Six Domain Entities & Lossless `sourcePayloadJson` (`<= 64 KiB`)
 
-WeiloX passes both the MusicFree 4-tier `quality` (`"low" | "standard" | "high" | "super"`) and a 3rd parameter `options = { qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio }` carrying the exact 5-tier ceiling, forced-refresh flag (`forceRefresh: true` after HTTP 403/410 expiry, codec fallback retry, or user retry), probed device audio/DRM capabilities, and runtime codec-fallback hints:
+Host preserves the entire returned JSON object (up to **64 KiB**, pruning nested arrays `> 16` if exceeded) in `sourcePayloadJson` and restores all custom private fields verbatim on downstream hooks. Leading `//` URLs auto-upgrade to `https:`.
 
-| WeiloX Tier | `quality` (arg 2) | `options.qualityTier` / `maxTier` (arg 3) | LX `type` |
-| :--- | :--- | :--- | :--- |
-| `HI_RES` | `"super"` | `"hires"` | `"flac24bit"` |
-| `LOSSLESS` | `"super"` | `"lossless"` | `"flac"` |
-| `HIGH` | `"high"` | `"high"` | `"320k"` |
-| `STANDARD` | `"standard"` | `"standard"` | `"128k"` |
-| `LOW` | `"low"` | `"low"` | `"128k"` |
+- **`MusicItem`**: `id` (req), `title` (`name`, req), `artist` (`singer`), `artistId`, `artists: [{id, name}]`, `album`, `albumId`, `artwork` (`coverImg`/`picUrl`), `duration` (**seconds**; `> 36000` treated as ms), `trackNumber`, `year`, `qualities` (`qualitys`), `recommendReason` (`reason`), `lxSource` (`source`).
+- **`AlbumItem`**: `id` (req), `title` (`name`, req), `artist`, `artistId`, `artists`, `artwork`, `date` (`YYYY-MM-DD`), `year`, `worksNum` (`songCount`/`trackCount`), `description`.
+- **`ArtistItem`**: `id` (req), `name` (`title`, req), `avatar` (`artwork`/`picUrl`), `albumNum` (priority `albumNum` → `albumCount` → `worksNum`; **album count, not song count**).
+- **`SheetItem`**: `id` (req), `title` (`name`, req), `coverImg` (`artwork`/`picUrl`), `description` (`copywriter`), `artist` (`createUserName`), `worksNum` (`songCount`), `isPrivate`, optional flat-list grouping `isLiked`/`subscribed`/`isSubscribed`/`isCreated`/`group`.
+- **`PodcastItem`**: `id` (req), `title` (`name`, req), `host` (`author`/`artist`/`dj`), `hostId`, `description` (`desc`/`summary`), `category`, `artwork` (`coverImg`/`picUrl`/`coverUrl`), `episodeCount` (`programCount`/`worksNum`), `subscriberCount` (`subCount`), `playCount`, `latestEpisodeTimeMs` (epoch ms), `subscribed` (`subed`).
+- **`PodcastEpisodeItem`**: `id` (req, **prefix `ep_`**; host auto-prefixes if omitted), `title` (req), `mediaType: "podcast_episode"` (host stamps `__weiloxMediaType`), `episodeId`, `podcastId` (`radioId`/`albumId`), `podcastTitle` (`podcastName`/`album`), `host`, `hostId`, `artwork`, `duration` (**integer seconds**; `<= 86400` treated as sec, `> 86400` as ms; `durationMs` takes precedence), `episodeDescription` (`description`/`desc`, Show Notes), `publishedAtEpochMs` (ms), `episodeNumber` (`serialNum`), `playCount`.
 
-Treat `tier` as a **ceiling**: fall back downward (`hires → lossless → high → standard → low`) if the requested tier is unavailable.
+### 3.2 `getMediaSource(musicItem, quality, options)`, Adaptive Streams & MediaDrm
 
-#### Device Audio Capabilities & Runtime Codec Fallback (`options`)
+- **Arguments**: `quality` (`"low" | "standard" | "high" | "super"`) + 3rd arg `options = { qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio }`.
+  - Read `const tier = (options && (options.qualityTier || options.maxTier)) || quality || "high";` and treat as a **ceiling** (`hires` [`super`/LX `flac24bit`] → `lossless` [`super`/`flac`] → `high` [`high`/`320k`] → `standard` [`standard`/`128k`] → `low` [`low`/`128k`]).
+  - `forceRefresh: true`: single-shot auto-refresh on HTTP 403/410 expiry, codec fallback, or manual retry → bypass ephemeral caches.
+  - `deviceAudioCapabilities`: `{ supportedMimeTypes, supportsDolbyAtmos, supportsAc3, supportsEac3, supportsAlac, drmSchemes }`. Honor `excludeCodecs` and `preferCompatibleAudio: true` (prefer multi-track HLS master playlists when serving spatial audio).
+- **Return (`MediaSourceResult | null`)**:
+  - `url` (req, `http(s)://` or `//`), `headers` (overrides `requestHeaders`), `isPreview` (**must be `true` for trial clips**), `cacheControl` (`urlCachePolicy`), `audioByteCachePolicy` (`"allow"` | `"no-store"`), `streamFormat` (`formatType`: `"progressive"` | `"hls"` | `"dash"`), `drm` (`{ scheme: "widevine"|"clearkey", licenseUrl|url?, licenseHeaders|headers?, serverCertificateBase64|serverCertificate?, multiSession?, usePluginLicenseHook?, context|keyRequestContextJson? }`), `allowDownload`, `allowPreload`, `expiresInSec` (`expires`, def `600`), `quality`, `mimeType` (`contentType`), `bitrateBps` (`bitrate`/`br`/`bitrateKbps`×1000), `sampleRateHz` (`sampleRate`/`sr`), `bitDepth` (`bitsPerSample`).
+  - **Caching vs. Pre-Warming**: Disk `SimpleCache` is strictly disabled (zero disk writes) for `drm != null`, `hls`/`dash`, and `isPreview: true`. Non-preview adaptive/DRM streams support bounded RAM-only next-track pre-warming (`<= 1` track, `<= 4 MiB` RAM, zero disk writes) unless `allowPreload: false`.
+- **`acquireDrmLicense(request)`**: Required when `drm.usePluginLicenseHook === true` (else `UNSUPPORTED`). Widevine provisioning is always host-native and never calls this hook. Receives `{ scheme, keyRequestBase64, defaultUrl, requestType, context, licenseUrl?, keyServerUrl?, initDataBase64?, keyIds? }`; returns Base64 string or `{ licenseBase64 | license }` (never logged; `cbcs` zero `default_KID` auto-falls back to PSSH KID).
 
-- **`options.deviceAudioCapabilities`**: Lazily probed and cached once per process via standard Android `MediaCodecList` and `MediaDrm`:
-  - `supportedMimeTypes: string[]` — sorted, deduplicated lowercase `audio/*` decoder MIME types (e.g. `["audio/alac", "audio/flac", "audio/mp4a-latm"]`).
-  - `supportsDolbyAtmos`, `supportsAc3`, `supportsEac3`, `supportsAlac` — convenience booleans derived from `supportedMimeTypes` (`supportsDolbyAtmos` is `true` when `audio/eac3-joc` or `audio/eac3` is present).
-  - `drmSchemes: ("widevine" | "clearkey")[]` — sorted lowercase `MediaDrm` schemes supported on the device.
-- **`options.excludeCodecs: string[]`**: Normalized lowercase audio MIME types (e.g. `["audio/eac3-joc"]`, `["audio/ac3"]`, `["audio/alac"]`) that failed to decode at runtime; empty array `[]` on initial resolution. Avoid returning streams that require any excluded codec.
-- **`options.preferCompatibleAudio: boolean`**: `true` during runtime codec-fallback retries when the host requests a broadly compatible stereo rendition (e.g. AAC / FLAC / MP3) instead of spatial or specialized codecs.
-- **Recommended codec selection strategy**:
-  1. When serving HLS, **prefer returning a multi-track HLS master playlist** containing both specialized/spatial tracks and a broadly compatible stereo rendition so Media3 can select a playable track automatically.
-  2. When selecting a single rendition inside `getMediaSource`, consult `options.deviceAudioCapabilities` up front and honor `options.excludeCodecs` and `options.preferCompatibleAudio` during fallback retries.
+### 3.3 `getLyric(musicItem)`
 
-### 4.2 Adaptive Streams (HLS / DASH), Android MediaDrm & Caching
+Return `LyricResult | null` (**return `null` for podcast episodes without transcripts** to display Show Notes `episodeDescription`):
+1. **`lines`** (priority 1, **ms**): `[{ startMs(start|time), endMs(end|dur), text?, translation?(tlyric), words?: [{ startMs(start), endMs(end|dur), text(word) }] }]` (keep trailing space on English words, e.g. `"Glass "`).
+2. **`rawYrc`** (`yrc`, priority 2): `[lineStartMs,dur](wordStartMs,dur,0)word`.
+3. **`rawLrc`** (`lrc`, priority 3): LRC / Enhanced LRC (`v1:`/`v2:`/`bg:`) / TTML / SRT / plain text.
+4. **`translation`** (`tlyric`): Standard LRC merged within **`±600 ms`** tolerance.
 
-`getMediaSource` returns `MediaSourceResult`:
+### 3.4 All 42 Runtime Hooks (1-based `page`; omitted `isEnd` = `true`; empty array forces `isEnd = true`; never repeat pages)
 
-| Field | Type | Notes |
-| :--- | :--- | :--- |
-| `url` | `string` (required) | Stream URL (`http://`, `https://`, or `//`). |
-| `headers` | `Record<string, string>` | Per-stream headers (override declarative `requestHeaders`). |
-| `streamFormat` | `"progressive" \| "hls" \| "dash"` | Alias: `formatType`. Auto-inferred from `.m3u8` / `.mpd` or `mimeType` (`application/x-mpegURL`, `application/vnd.apple.mpegurl`, `application/dash+xml`) when omitted. |
-| `drm` | `PluginDrmConfig` | Optional Widevine (`"widevine"`) or ClearKey (`"clearkey"`) MediaDrm config: `{ scheme, licenseUrl, licenseHeaders, serverCertificateBase64, multiSession, usePluginLicenseHook, context }`. `licenseUrl` is strictly validated against `networkPolicy`. Enabling DRM forces `cacheControl = "no-store"`, disk `audioByteCachePolicy = "no-store"`, and `allowDownload = false` (non-preview adaptive/DRM streams still support bounded RAM-only next-track pre-warming unless `allowPreload = false`). |
-| `isPreview` | `boolean` | Set `true` for trial/preview clips; forces disk `SimpleCache` bypass, disables offline download, and skips next-track pre-warming. |
-| `allowDownload` / `allowPreload` | `boolean` | Per-track overrides. Host always forces `allowDownload = false` for previews, HLS/DASH, and DRM streams; `allowPreload` controls next-track preloading / RAM-only pre-warming (`isPreview: true` always skips pre-warming). |
-| `cacheControl` / `audioByteCachePolicy` | `"allow" \| "no-store"` | URL cache and disk `SimpleCache` byte-cache policies. Disk `SimpleCache` is strictly disabled (zero disk writes) for `drm != null`, `hls`/`dash`, and `isPreview: true`. |
-| `mimeType`, `bitrateBps`, `sampleRateHz`, `bitDepth`, `quality`, `expiresInSec` | telemetry | Surfaced in Signal Path & audio quality badges. |
+- **Search & Suggestions (2)**: `search(query, page, type)`, `getSearchSuggestions(query)` (max 20).
+- **Discovery & Charts (4)**: `getRecommendSheetTags()`, `getRecommendSheetsByTag(tag, page)`, `getTopLists()`, `getTopListDetail(topListItem, page)`.
+- **Details & Import (5)**: `getAlbumInfo(albumItem, page)`, `getMusicSheetInfo(sheetItem, page)`, `getArtistWorks(artistItem, page, type: "music"|"album")`, `importMusicSheet(urlLike)`, `importMusicItem(urlLike)`.
+- **Playback, DRM & Lyrics (4)**: `getMediaSource(item, quality, options)`, `acquireDrmLicense(request)`, `getAvailableQualities(item)`, `getLyric(item)`.
+- **Auth (2)**: `getAuthStatus()`, `logout()` *(plus `qrAuth: { createQr, pollQr }`)*.
+- **Account Library & Daily (9)**: `getUserPlaylists(page)`, `getUserLikedSongs(page)`, `getUserLikedSongIds()`, `getUserSavedAlbums(page)`, `getUserFollowedArtists(page)`, `getUserRecentSongs(limit /* 1..500 */)`, `getDailyRecommendSongs()`, `getDailyRecommendPlaylists()`, `getPersonalFm()`.
+- **Bidirectional Mutations (9)**: `setSongLiked(item, liked)`, `checkCollectionSaved(type: "sheet"|"album"|"artist"|"podcast", item)`, `setCollectionSaved(type, item, saved)`, `createPlaylist({ title, description?, isPrivate })`, `deletePlaylist(sheet)`, `addSongsToPlaylist(sheet, items)`, `removeSongsFromPlaylist(sheet, items)`, `renamePlaylist(sheet, newTitle)`, `reorderPlaylistTracks(sheet, fromIdx, toIdx)` (0-based).
+- **First-Class Podcasts (4 · v2.0.36+)**: `getPodcastInfo(podcast, page, { sortOrder: "newest"|"oldest" })`, `getPodcastEpisodes(podcast, page, opts)` (optional fallback), `getUserSubscribedPodcasts(page)`, `getRecommendPodcasts(page)` (auto-surfaces `"plugin_recommend_podcasts"` on Home).
+- **Flexible Extensions (3 · v2.0.36+)**: `getLibrarySections()`, `getLibrarySectionItems(sectionId, page)`, `getHomeSections()` (`replaceDefault?: bool`, `heroItems? <= 6`, `sections|data?`).
 
-#### System DRM Provisioning vs. Song License (`acquireDrmLicense`)
+### 3.5 Podcast Guardrails & 3.6 Flexible Extensions (v2.0.36+)
 
-- **Host-Native Provisioning**: Widevine device provisioning (`executeProvisionRequest`) is always executed natively by the host (bounded ~21s total budget with 1 short-backoff retry, redacted stage telemetry, respecting system proxy/DNS without bypassing TLS/SSRF checks) and **never** invokes `acquireDrmLicense`; plugins only handle song-level license requests.
-- **Mandatory Hook When Enabled**: When `MediaSourceResult.drm.usePluginLicenseHook === true`, the plugin **must** export `acquireDrmLicense` (otherwise the host fails fast with `UNSUPPORTED` during stream resolution). Media3 routes Android MediaDrm song key challenges into `acquireDrmLicense(request)`:
+- **Podcasts**: Auto-enabled when `supportedSearchType` includes `"podcast"`/`"podcast_episode"` or any podcast hook is exported. Episodes bypass LX enhancers, disable crossfade/scrobble, unlock `3.0x` speed & `-15s/+30s` skip, persist resume progress, and fall back to Show Notes. **Paid/locked stub guard**: never return HTTP 200 locked-notice voice clips as full episodes — throw `UNAVAILABLE` (or mark genuine trials `isPreview: true, audioByteCachePolicy: "no-store"`).
+- **Extensions**:
+  - **6 `PluginItemType`s**: `"song"` (default), `"album"`, `"artist"`, `"playlist"`, `"podcast"`, `"podcast_episode"`.
+  - **`librarySections` (max 12)** + `getLibrarySectionItems`: **17 `PluginIconToken`s**: `cloud`, `radio`, `mic`, `headset`, `disc`, `music`, `folder` (default), `sparkles`, `clock`, `heart`, `list`, `star`, `bookmark`, `flame`, `globe`, `layers`, `download`.
+  - **`hiddenLibraryCategories`**: `"playlists"`, `"favorites"`, `"songs"`, `"albums"`, `"artists"`, `"podcasts"`.
+  - **`customSearchTypes` (max 6, alias `customSearchTabs`)**: `id` MUST NOT collide (case-insensitive) with 17 built-ins: `music`, `song`, `track`, `album`, `artist`, `singer`, `sheet`, `playlist`, `podcast`, `radio`, `djradio`, `show`, `voicelist`, `podcast_episode`, `episode`, `voice`, `program`.
 
-```js
-async function acquireDrmLicense(request) {
-  // request = {
-  //   scheme, keyRequestBase64, defaultUrl, requestType, context,
-  //   licenseUrl?, keyServerUrl?, initDataBase64?, keyIds?
-  // }
-  const res = await axios.post(
-    "https://drm.example.com/widevine",
-    { challenge: request.keyRequestBase64, trackCtx: request.context, keyIds: request.keyIds },
-    { headers: { Authorization: "Bearer " + env.getUserVariables().apiToken } }
-  );
-  return { licenseBase64: res.data.licenseBase64 };
-}
-```
+### 3.7 Standard Error Codes (`PluginErrorCode`)
 
-- Optional per-key fields (`licenseUrl`, `keyServerUrl`, `initDataBase64`, `keyIds`) are populated whenever available to correlate multi-session / multi-key license requests.
-- License challenges, headers, and returned payloads are **never logged** by the host.
-- **Container Zero-`default_KID` Fallback**: For DRM `cbcs` HLS/DASH/fMP4 streams whose container `tenc.default_KID` is all zeros (`00000000...`), the host automatically substitutes the unique non-zero 16-byte `KID` from the active DRM scheme's PSSH (`#EXT-X-KEY` / `moov/pssh`) at demux time (supporting key rotation across segments).
-
-#### Disk `SimpleCache` vs. Memory-Only Next-Track Pre-Warming
-
-- **Disk `SimpleCache`**: Strictly disabled for `drm != null` and `HLS`/`DASH` streams (zero disk writes); used only for full non-preview, non-DRM progressive streams.
-- **Memory-Only Next-Track Pre-Warming**: When the next queued item is a non-preview (`isPreview !== true`) adaptive or DRM stream and `allowPreload` is not `false`, the host silently pre-resolves `getMediaSource` and pre-fetches the front-end HLS/DASH manifest, `EXT-X-MAP` init segment, and initial audio segments in RAM for fast manual track switching. Pre-warming is strictly bounded to **1 next track** and **`<= 4 MiB` in RAM**, performs **zero disk writes**, and is auto-evicted on pause, track change, auth change, or system memory trim (`isPreview: true` streams skip pre-warming).
-- **Single-Shot HTTP `403` / `410` Refresh**: HTTP `403` / `410` on progressive or HLS/DASH CDN manifests/segments triggers a single automatic URL cache invalidation and retry of `getMediaSource` with `options.forceRefresh = true`.
-
-### 4.3 Core Hook Groups (42 Total)
-
-- **Catalog & Search**: `search`, `getSearchSuggestions`, `getAlbumInfo`, `getMusicSheetInfo`, `getTopLists`, `getTopListDetail`, `getArtistWorks`, `getRecommendSheetTags`, `getRecommendSheetsByTag`, `importMusicSheet`, `importMusicItem`.
-- **Playback, DRM & Lyrics**: `getMediaSource`, `acquireDrmLicense`, `getLyric` (supports structured word-timed `lines`, YRC, LRC, TTML, translation), `getAvailableQualities`.
-- **Account Library & Mutations**: `getUserPlaylists`, `getUserLikedSongs`, `getUserLikedSongIds`, `getUserSavedAlbums`, `getUserFollowedArtists`, `getUserRecentSongs`, `getDailyRecommendSongs`, `getDailyRecommendPlaylists`, `getPersonalFm`, `setSongLiked`, `checkCollectionSaved`, `setCollectionSaved`, `createPlaylist`, `deletePlaylist`, `addSongsToPlaylist`, `removeSongsFromPlaylist`, `renamePlaylist`, `reorderPlaylistTracks`.
-- **Auth**: `qrAuth.createQr`, `qrAuth.pollQr`, `getAuthStatus`, `logout`.
-- **First-Class Podcasts**: `getPodcastInfo`, `getPodcastEpisodes`, `getUserSubscribedPodcasts`, `getRecommendPodcasts` (episodes auto-namespace `ep_`, bypass LX enhancers, unlock up to `3.0x` speed & `-15s/+30s` skip, persist resume progress, and fall back to Show Notes when `getLyric` returns `null`).
-- **Flexible Declarative Extensions**: `librarySections` / `getLibrarySections`, `getLibrarySectionItems`, `hiddenLibraryCategories`, `customSearchTabs` (alias `customSearchTypes`), `getHomeSections`.
-
-### 4.4 Standard Error Codes (`PluginErrorCode`)
-
-Throw an `Error` with `err.code` set to one of: `AUTH_REQUIRED`, `SETUP_REQUIRED`, `VIP_REQUIRED`, `GEO_BLOCKED`, `RATE_LIMITED`, `NOT_FOUND`, `NETWORK_ERROR`, `UNSUPPORTED`, `INVALID_RESPONSE` — always with a localized `env.t(...)` message.
+Throw `Error` with `err.code` set to one of these **10** codes (case-insensitive, `-` → `_`) and a localized `env.t(...)` message:
+`AUTH_REQUIRED` · `AUTH_EXPIRED` · `SETUP_REQUIRED` · `RATE_LIMITED` · `UNAVAILABLE` · `UNSUPPORTED` · `NETWORK` · `TIMEOUT` · `INVALID_RESPONSE` · `SCRIPT_ERROR`.
 
 ---
 
-## 5. Three-Mode Native Authentication (`userVariables`, `webAuth`, `qrAuth`)
+## 4. Three-Mode Native Authentication (`userVariables`, `webAuth`, `qrAuth`)
 
-1. **`userVariables`**: Native form rendered in Plugin Settings supporting `type: "text" | "password" | "select" | "boolean"`, optional `options` (`[{ value, label }]`), and HTTPS `helpUrl`. All labels, hints, and option labels translate live via `locales/*.json` or `i18n`.
-2. **`webAuth`**: Isolated Android WebView sign-in (`loginUrl`, `cookieDomains`, `requiredCookies`, `captureCookies`, `targetCookieVariable`, `hint`). Captured cookies are persisted in the plugin's encrypted `CookieJar`.
-3. **`qrAuth`**: Native local QR code rendering + polling (`createQr()` → `pollQr(key)` returning `WAITING | SCANNED | EXPIRED | AUTHORIZED | ERROR` with localized `message`).
+1. **`userVariables`**: Native form (`text`, `password`/`secret: true`, `boolean` stored as `"true"`/`"false"`, `select` with `options`, HTTPS-only `helpUrl`). Read via `env.getUserVariables()`.
+2. **`webAuth`**: Isolated WebView (`loginUrl`, optional desktop `userAgent`, `cookieDomains` — **prefer a single root parent domain**, `requiredCookies`, `captureCookies`, `targetCookieVariable`, `hint`). WebView cookies/storage are cleared on open/close.
+3. **`qrAuth`**: Static `{ pollIntervalMs? (>= 500, UI floor 1000, def 2000), hint? }` in `plugin.json`; runtime `createQr()` → `{ key, qrUrl (<= 520 UTF-8 bytes, drawn locally), expiresInSec? }` and `pollQr(key)` → `{ status: "WAITING"|"SCANNED"|"EXPIRED"|"AUTHORIZED"|"ERROR", message?, account?, cookies?, cookieHeader?, cookieDomains?, userVariables? }`.
+   - **Mandatory Anonymous QR Rule**: Every request in `createQr`/`pollQr` MUST pass `withCredentials: false, saveResponseCookies: false, headers: { Cookie: "" }`; skip empty/`Max-Age=0` `Set-Cookie` entries; declare a single root domain in `cookieDomains`.
+   - **False-Positive Guard**: `AUTHORIZED` succeeds only if `account` is present, `getAuthStatus().loggedIn === true`, or cookies satisfy `webAuth.requiredCookies`.
+4. **`getAuthStatus()` & `logout()`**: Profile info (`id`, `nickname`, `avatarUrl`, `vipLabel`) is returned from `getAuthStatus()` / `pollQr()` (no separate `getUserInfo` hook). `logout()` always wipes CookieJar, `userVariables`, snapshots, and stream caches.
 
 ---
 
-## 6. LX Music v2.0+ High-Resolution Stream Enhancer (`globalThis.lx`)
+## 5. LX Music v2.0+ Stream Enhancer (`globalThis.lx`) & 6. `requestPolicy`
 
-- Identified automatically by `kind: "lx_enhancer"` in `plugin.json` or `lx.send(lx.EVENT_NAMES.inited, { sources })` in a single-file `.js` script.
-- Handles `lx.on(lx.EVENT_NAMES.request, ({ source, action, info }) => ...)` for `musicUrl` / `lyric` / `pic`.
-- Attachable to any primary source; falls back seamlessly to the primary source on failure, and is automatically skipped for podcast episodes.
+- **LX Enhancer**: Identified by `kind: "lx_enhancer"` or `lx.send(lx.EVENT_NAMES.inited, { sources, ... })` + `lx.on(lx.EVENT_NAMES.request, async ({ source, action, info }) => ...)`. Provides `lx.request`, `lx.utils.buffer`, `lx.utils.crypto` (`aesEncrypt`, `rsaEncrypt`, `randomBytes`, `md5`), and `lx.utils.zlib` (`inflate`/`deflate`, Promise<Buffer>, <= 8 MiB). Auto-falls back to primary source on error; skipped for podcasts.
+- **`requestPolicy`**: Host enforces per-plugin concurrency semaphore (`maxConcurrentRequests`: `1..8`, def `3`), pacing (`minRequestIntervalMs`: `0..5000`, def `0`), single-flight stream/lyric deduplication, HTTP 429 `Retry-After` cooldown (`respectRetryAfter`: def `true`, cap `10,000 ms`), and `allowPreload`/`allowDownload` overrides. Never batch-call `getMediaSource` during list/search rendering.
 
 ---
 
 ## 7. Built-In Sandbox Shims, Globals & Local Verification CLI
 
-- **Built-in `require(...)` modules**: `axios`, `crypto-js` (plus 19 subpaths), `cheerio`, `qs`, `querystring`, `he`, `dayjs`, `big-integer`, `buffer`, `url`.
-- **Globals**: `env` (`os`, `language`, `getUserVariables`, `storage`, `t`), `fetch`, `Headers`, `Response`, `AbortController`, `AbortSignal`, `URL`, `URLSearchParams`, `TextEncoder`, `TextDecoder`, `atob`, `btoa`, `Buffer`, `setTimeout`, `clearTimeout`, `console`, `__filename`, `__dirname`.
-  - `fetch()` treats HLS/DASH playlist MIME types (`application/vnd.apple.mpegurl`, `application/x-mpegurl`, `audio/mpegurl`, `audio/x-mpegurl`, `application/dash+xml`) as UTF-8 text responses, and isolates HTTP cancellation per sandbox invocation.
-  - `URL.hostname` is normalized to lowercase in accordance with the WHATWG URL standard.
-- **Local Verification & Packing CLI**:
+- **Built-in `require(...)`** (strips `node:`): `axios`, `crypto-js` (Java JCA: hashes, HMAC, PBKDF2, AES CBC/ECB/CTR/CFB/OFB/GCM + **19 exact subpaths**: `md5`, `sha1`, `sha256`, `sha512`, `hmac-{md5,sha1,sha256,sha512}`, `aes`, `enc-{utf8,hex,base64,latin1}`, `mode-{cbc,ecb,ctr}`, `pad-{pkcs7,nopadding,zeropadding}`), `cheerio` (Jsoup, max 32 docs/call), `qs`/`querystring`, `he`, `dayjs`, `big-integer`, `buffer`, `url`.
+- **Globals**: `env` (`os`, `language`, `getUserVariables`, `storage`, `t`), `fetch` (HLS/DASH MIME decoded as UTF-8 text), `Headers` (`getSetCookie()`), `Response`, `AbortController`/`AbortSignal`, `URL` (lowercase `hostname`)/`URLSearchParams`, `TextEncoder`/`TextDecoder`, `atob`/`btoa`, `Buffer`, `setTimeout`/`clearTimeout` (`0..5000 ms`, max 64), `process`, `console` (last 64 entries, 512 chars), `__filename`, `__dirname`, `lx` (incl. `lx.utils.zlib.{inflate,deflate}`).
+- **Forbidden / Absent**: `fs`, `path`, `os`, `child_process`, `cluster`, `vm`, `worker_threads`, `stream`, `events`, `zlib` (`require('zlib')` unavailable; use `lx.utils.zlib` or pure JS), `net`, `tls`, `http`, `https`, `dns`, `dgram`, Node `crypto`, `XMLHttpRequest`, `WebSocket`, `ReadableStream`, `window`, `document`, `localStorage`, `sessionStorage`, `navigator`, `crypto.subtle`, `setInterval`.
+- **CLI Verification & Packing**:
   ```bash
-  # Verify a modular plugin directory, .zip/.wlxplugin archive, or single .js file offline in QuickJS
-  ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=/path/to/my-plugin-dir
-
-  # Deterministically pack a validated directory into a clean .zip archive
-  ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=/path/to/my-plugin-dir -PoutputZip=/path/to/my-plugin.zip
+  ./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -PhostVersion=2.0.42 -Plang=en --no-daemon
+  ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
   ```
 
 ---
 
 ## 8. Pre-Flight Checklist
 
-- [ ] `plugin.json` validates against `docs/plugin-sdk/plugin.manifest.schema.json` with an explicit stable `id` if `name` is localized.
-- [ ] Both `locales/en.json` and `locales/zh-CN.json` (or inline `i18n.en` + `i18n["zh-CN"]`) cover every manifest string, section title, auth hint, and runtime error message via `env.t(...)`.
-- [ ] `networkPolicy.allowedHosts` lists every API, CDN, artwork, and DRM license domain (no wildcard `"*"`, `allowPrivateNetwork: false` unless required).
-- [ ] `getMediaSource` honors `options.qualityTier` ceiling fallback, marks trial clips with `isPreview: true`, and sets `streamFormat` / `drm` cleanly when using HLS, DASH, or MediaDrm.
-- [ ] Offline CLI verification (`verifyPluginScript`) passes with zero errors and zero outbound network attempts during inspection.
+- [ ] `plugin.json` validates against `plugin.manifest.schema.json` (`schemaVersion: 1`, explicit `id` if `name` is localized, PNG/WebP/JPEG icon `<= 128 KiB`, `<= 64` files, `<= 4 MiB` unpacked).
+- [ ] Both `locales/en.json` and `locales/zh-CN.json` cover every manifest and runtime `env.t(...)` string.
+- [ ] `networkPolicy.allowedHosts` covers every API, CDN, artwork, redirect, and DRM license domain (no bare `"*"`, `allowPrivateNetwork: false` for public services).
+- [ ] Pagination is 1-based with accurate `isEnd: true`; `duration` is in seconds; `getMediaSource` honors `options.qualityTier` ceiling & marks trials `isPreview: true`; errors use the 10 standard `PluginErrorCode`s.
+- [ ] `verifyPluginScript` passes for both `en` and `zh-CN` with zero errors, zero warnings, and zero top-level network calls.
