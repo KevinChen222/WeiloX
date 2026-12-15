@@ -282,7 +282,7 @@ class WeiloMochiThemeBridgeTest {
         val defaultMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
         // Tinted preset pass-through with zero artificial blur/refraction floors.
         assertEquals(14.dp, defaultMochiTuning.regularBlurRadius)
-        assertEquals(32.dp, defaultMochiTuning.thickBlurRadius)
+        assertEquals(18.dp, defaultMochiTuning.thickBlurRadius)
         assertEquals(25.2f, defaultMochiTuning.frostedBlurRadius.value, 0.01f)
         assertEquals(8.dp, defaultMochiTuning.refractionHeight)
         assertEquals(8.dp, defaultMochiTuning.refractionAmount)
@@ -291,8 +291,8 @@ class WeiloMochiThemeBridgeTest {
         // Tinted veil alphas
         assertEquals(0.28f, defaultMochiTuning.regularTintAlphaLight, 0.001f)
         assertEquals(0.24f, defaultMochiTuning.regularTintAlphaDark, 0.001f)
-        assertEquals(0.36f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
-        assertEquals(0.34f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
+        assertEquals(0.26f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
+        assertEquals(0.26f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
         assertEquals(0.64f, defaultMochiTuning.frostedTintAlphaLight, 0.001f)
         assertEquals(0.56f, defaultMochiTuning.frostedTintAlphaDark, 0.001f)
         assertEquals(24.dp, defaultMochiTuning.shadowRadius)
@@ -418,7 +418,7 @@ class WeiloMochiThemeBridgeTest {
         assertEquals(0.50f, customMochiTuning.highlightColorAlphaLight, 0.001f)
         assertEquals(0.40f, customMochiTuning.highlightColorAlphaDark, 0.001f)
         assertEquals(0.28f, customMochiTuning.regularTintAlphaLight, 0.001f)
-        assertEquals(0.34f, customMochiTuning.thickTintAlphaDark, 0.001f)
+        assertEquals(0.26f, customMochiTuning.thickTintAlphaDark, 0.001f)
         assertFalse(customMochiTuning.allowAdaptiveLumaSampling)
     }
 
@@ -430,15 +430,15 @@ class WeiloMochiThemeBridgeTest {
 
         assertEquals(0.28f, tinted.regularTintAlphaLight, 0.001f)
         assertEquals(0.24f, tinted.regularTintAlphaDark, 0.001f)
-        assertEquals(0.36f, tinted.thickTintAlphaLight, 0.001f)
-        assertEquals(0.34f, tinted.thickTintAlphaDark, 0.001f)
+        assertEquals(0.26f, tinted.thickTintAlphaLight, 0.001f)
+        assertEquals(0.26f, tinted.thickTintAlphaDark, 0.001f)
         assertEquals(0.64f, tinted.frostedTintAlphaLight, 0.001f)
         assertEquals(0.56f, tinted.frostedTintAlphaDark, 0.001f)
 
         assertEquals(0.04f, clear.regularTintAlphaLight, 0.001f)
         assertEquals(0.04f, clear.regularTintAlphaDark, 0.001f)
-        assertEquals(0.14f, clear.thickTintAlphaLight, 0.001f)
-        assertEquals(0.12f, clear.thickTintAlphaDark, 0.001f)
+        assertEquals(0.08f, clear.thickTintAlphaLight, 0.001f)
+        assertEquals(0.08f, clear.thickTintAlphaDark, 0.001f)
         assertEquals(0.54f, clear.frostedTintAlphaLight, 0.001f)
         assertEquals(0.44f, clear.frostedTintAlphaDark, 0.001f)
 
@@ -447,7 +447,7 @@ class WeiloMochiThemeBridgeTest {
             resolveLiquidGlassTuning(tier = LiquidGlassTier.ULTRA_LIQUID_GLASS),
             isTinted = false,
         )
-        assertEquals(16.dp, clearOptics.thickBlurRadius)
+        assertEquals(8.dp, clearOptics.thickBlurRadius)
         assertEquals(20.dp, clearOptics.thickRefractionHeight)
         assertEquals(42.dp, clearOptics.thickRefractionAmount)
 

@@ -516,7 +516,7 @@ data class LiquidOpticsPresets(
         )
 
         private val ClearContextMenuSpec: LiquidOpticsSpec = LiquidOpticsSpec(
-            blurRadius = 16.dp,
+            blurRadius = 8.dp,
             refractionHeight = 20.dp,
             refractionAmount = 42.dp,
             outerRefractionHeight = 14.dp,
@@ -555,7 +555,7 @@ data class LiquidOpticsPresets(
         )
 
         private val TintedContextMenuSpec: LiquidOpticsSpec = LiquidOpticsSpec(
-            blurRadius = 32.dp,
+            blurRadius = 18.dp,
             refractionHeight = 18.dp,
             refractionAmount = 34.dp,
             outerRefractionHeight = 12.dp,

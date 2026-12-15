@@ -82,7 +82,7 @@ class BottomBarBlurDefaultsTest {
         assertEquals(5.dp, LiquidOpticsPresets.UNIFIED_BLUR_RADIUS)
         assertTrue("Resting dock lens gating defaults to true for quiet resting mask", optics.gateDockRestingLens)
 
-        // Tinted default presets unify Regular/dock to 14dp blur (32dp menu); Clear onArtworkButton uses 6dp blur with zero outer ray
+        // Tinted default presets unify Regular/dock to 14dp blur (18dp menu); Clear onArtworkButton uses 6dp blur with zero outer ray
         assertEquals(14.dp, optics.surfaceDefault.blurRadius)
         assertEquals(14.dp, optics.buttonDefault.blurRadius)
         assertEquals(14.dp, optics.circleButtonDefault.blurRadius)
@@ -90,7 +90,7 @@ class BottomBarBlurDefaultsTest {
         assertEquals(0f, optics.onArtworkButton.outerRefractionOpacity, 1e-5f)
         assertEquals(14.dp, optics.dockCapsule.blurRadius)
         assertEquals(14.dp, optics.miniPlayerCapsule.blurRadius)
-        assertEquals(32.dp, optics.contextMenuPanel.blurRadius)
+        assertEquals(18.dp, optics.contextMenuPanel.blurRadius)
         assertEquals(14.dp, optics.pinnedTopBar.blurRadius)
 
         // Calibrated Tinted dock & mini-player dual-ray refraction presets
