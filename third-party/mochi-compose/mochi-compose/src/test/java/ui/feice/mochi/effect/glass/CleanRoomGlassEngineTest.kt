@@ -166,8 +166,9 @@ class CleanRoomGlassEngineTest {
 
     @Test
     fun liveScreenSpaceVariableBlurGateRoutesApi33PlusLiveBlurredGlassOnly() {
-        assertTrue(
-            "API 33+ live (non-frosted) glass with lens params must use live SDF variable blur",
+        assertFalse(
+            "API 33+ live blurred glass with lens params must stay on uniform Stage-1 Gaussian " +
+                "blur to avoid the pre-refraction blur valley discontinuity",
             shouldUseLiveScreenSpaceVariableBlur(
                 sdkInt = 33,
                 isApi33Plus = true,

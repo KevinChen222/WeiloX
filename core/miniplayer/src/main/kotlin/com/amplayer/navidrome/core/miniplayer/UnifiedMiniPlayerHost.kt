@@ -982,8 +982,8 @@ fun UnifiedMiniPlayerHost(
         }
 
         // Layer 4: Unclipped front dual-contrast glass contour (0.75dp dark contour + Fresnel
-        // specular ring + 2.2dp inset bevel ring + 0.5dp contact hairline) matching MiniPlayerBar's
-        // onDrawFront 1:1 before finalizeCollapseHandoff() so there is zero rim/ring pop-in.
+        // specular ring + 0.5dp contact hairline) matching MiniPlayerBar's onDrawFront 1:1 before
+        // finalizeCollapseHandoff() so there is zero rim/ring pop-in.
         Spacer(
             modifier = Modifier
                 .fillMaxSize()

@@ -811,10 +811,13 @@ internal fun shouldRebakeScreenSpaceGlassBackdrop(
 
 /**
  * Pure gate for moving the SDF variable blur + face transfer off the frame-0 static bake layer and
- * onto the live [LiveScreenSpaceGlassNode] lens layer:
- * - Requires API 33+ AGSL variable blur and an actively live (non-frosted) lens surface.
- * - Requires a finite, sub-threshold-free blur radius (zero blur must stay a clear interior).
- * - Requires clamped lens params so the live lens shader is actually active.
+ * onto the live [LiveScreenSpaceGlassNode] lens layer.
+ *
+ * Always returns `false`: [LiveScreenSpaceGlassNode] chains `MOCHI_LIVE_LENS_AGSL` refraction after
+ * Stage 1, so a pre-refraction variable blur evaluates `d_sampled = d + |disp(d)|`
+ * non-monotonically, bypassing `L0` and creating a `10-20dp` blur valley discontinuity. A uniform
+ * Stage-1 Gaussian blur + face transfer instead produces a seamless backdrop at 1/3 of the
+ * offscreen blur cost.
  */
 internal fun shouldUseLiveScreenSpaceVariableBlur(
     sdkInt: Int,
@@ -823,14 +826,7 @@ internal fun shouldUseLiveScreenSpaceVariableBlur(
     scaledBlurPx: Float,
     isFrosted: Boolean,
     hasLensParams: Boolean,
-): Boolean =
-    sdkInt >= Build.VERSION_CODES.TIRAMISU &&
-        isApi33Plus &&
-        blurEnabled &&
-        scaledBlurPx.isFinite() &&
-        scaledBlurPx > 0.5f &&
-        !isFrosted &&
-        hasLensParams
+): Boolean = false
 
 /**
  * Derives the live screen-space rounded-rect bounds inside an untransformed container of size
@@ -1575,7 +1571,7 @@ private class LiveScreenSpaceGlassNode(
 
         val bakedScale = lastBakedSamplingScale
         val contactStrokePx = 0.53.dp.toPx()
-        val veilFadeEndPx = if (!isFrosted) 16.dp.toPx() * bakedScale else 0f
+        val veilFadeEndPx = 0f
         val matchedTopAlpha = resolveMochiSpecularRimAlphas(
             isDark = isDark,
             pressBoost = 0f,
