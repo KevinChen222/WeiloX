@@ -42,6 +42,7 @@ import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
+import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.lyrics.ExternalLyricsSource
 import com.amplayer.navidrome.core.playback.lyrics.NoOpExternalLyricsSource
 import com.amplayer.navidrome.core.playback.lyrics.OplusNativeLyricsSupport
@@ -61,6 +62,7 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.subsonic.ServerRepository
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -160,6 +162,9 @@ internal class PlaybackEngine(
     val currentPlaybackSettings: PlaybackSettings
         get() = currentSettings
 
+    val currentEffectivePlaybackSpeed: Float
+        get() = currentSettings.effectiveSpeedConfigFor(queueManager.currentSnapshot.currentItem?.song).sanitizedSpeed
+
     val currentPlayerVolume: Float
         get() = player?.volume ?: 1f
 
@@ -181,9 +186,20 @@ internal class PlaybackEngine(
     private var sessionLayoutUpdater: ((isStarred: Boolean, repeatMode: RepeatMode) -> Unit)? = null
     private val pendingServiceActions = ArrayDeque<() -> Boolean>()
 
+    private data class PendingPriorGlobalSpeed(
+        val podcastKey: String,
+        val scopeGeneration: Long,
+        val priorGlobalSpeed: Float,
+    )
+
     private var isInternalMutation: Boolean = false
     private var wasSuppressedByTransientFocusLoss: Boolean = false
     private var lastRecordedHistoryItemId: String? = null
+    private var activePodcastSpeedKey: String? = null
+    private var podcastSpeedScopeGeneration: Long = 0L
+    private var pendingPriorGlobalSpeed: PendingPriorGlobalSpeed? = null
+    private var latestSpeedMutationSeq: Long = 0L
+    private val completedSpeedMutationSeq = AtomicLong(0L)
 
     @Volatile
     private var hasNetwork: Boolean = true
@@ -237,6 +253,8 @@ internal class PlaybackEngine(
             this@PlaybackEngine.notifySessionCustomLayout(snapshot)
         override fun onActiveTrackBecameCurrent(snapshot: PlaybackQueueSnapshot, recordHistory: Boolean) =
             this@PlaybackEngine.onActiveTrackBecameCurrent(snapshot, recordHistory = recordHistory)
+        override fun syncActiveTrackSpeed(snapshot: PlaybackQueueSnapshot) =
+            this@PlaybackEngine.syncActiveTrackSpeed(snapshot)
         override fun stopAndClearQueueOnMain() = this@PlaybackEngine.stopAndClearQueueOnMain()
         override fun updateActiveServerId(serverId: ServerId?) {
             this@PlaybackEngine.activeServerId = serverId
@@ -494,9 +512,17 @@ internal class PlaybackEngine(
 
     init {
         mainScope.launch {
-            settingsRepository.settings.collectLatest { updated ->
+            settingsRepository.settings.collectLatest { emitted ->
                 val previous = currentSettings
                 val hasAppliedInitialSettings = initialSettingsApplied.isCompleted
+                val updated = if (hasAppliedInitialSettings && completedSpeedMutationSeq.get() < latestSpeedMutationSeq) {
+                    emitted.copy(
+                        playbackSpeed = previous.playbackSpeed,
+                        perPodcastPlaybackSpeeds = previous.perPodcastPlaybackSpeeds,
+                    )
+                } else {
+                    emitted
+                }
                 currentSettings = updated
                 val snapshot = queueManager.currentSnapshot
                 if (updated.offlineMode) autoplayQueueFeeder.cancel()
@@ -624,7 +650,14 @@ internal class PlaybackEngine(
             this@PlaybackEngine.decoderRetry = resolvedDecoderRetry
             sessionLayoutUpdater = onSessionLayoutChanged
             crossfadeAndTicker.setScreenInteractiveProvider(isScreenInteractive)
-            effects.attach(normalizedPrimary, secondaryPlayerFactory, queueManager.currentSnapshot, onSecondaryPlayerReleased)
+            val attachedSnapshot = queueManager.currentSnapshot
+            effects.attach(normalizedPrimary, secondaryPlayerFactory, attachedSnapshot, onSecondaryPlayerReleased)
+            val attachedPodcastKey = resolvePodcastSpeedKey(attachedSnapshot.currentItem?.song)
+            if (attachedPodcastKey != activePodcastSpeedKey) {
+                activePodcastSpeedKey = attachedPodcastKey
+                podcastSpeedScopeGeneration++
+                pendingPriorGlobalSpeed = null
+            }
             exoPlayer.addListener(playerListener)
             exoPlayer.addAnalyticsListener(audioOutputFallbackCoordinator.preloadErrorListener)
             exoPlayer.repeatMode = queueManager.currentSnapshot.repeatMode.toMedia3RepeatMode()
@@ -900,6 +933,7 @@ internal class PlaybackEngine(
         seekController.onTrackChanged(null)
         _uiState.update { it.copy(errorMessage = null) }
         effects.applyReplayGain(cleared)
+        syncActiveTrackSpeed(cleared)
         statusBarLyricsBridge.onPlaybackStateChanged(false)
         statusBarLyricsBridge.onTrackChanged(null, null)
         notifySessionCustomLayout(cleared)
@@ -1030,7 +1064,132 @@ internal class PlaybackEngine(
 
     fun cancelSleepTimer() = sleepTimerController.cancel()
 
-    fun setPlaybackSpeed(speed: Float) = ioCoordinator.setPlaybackSpeed(speed)
+    fun setPlaybackSpeed(speed: Float) {
+        mainScope.launch {
+            if (!initialSettingsApplied.isCompleted) {
+                initialSettingsApplied.await()
+            }
+            val sanitized = PlaybackSpeedConfig.sanitizeSpeed(speed)
+            val snapshot = queueManager.currentSnapshot
+            val currentSong = snapshot.currentItem?.song
+            val podcastKey = resolvePodcastSpeedKey(currentSong)
+            val previous = currentSettings
+            val seq = ++latestSpeedMutationSeq
+            val markSettled = {
+                completedSpeedMutationSeq.updateAndGet { cur -> maxOf(cur, seq) }
+                Unit
+            }
+
+            if (podcastKey != null && podcastKey in previous.perPodcastPlaybackSpeeds) {
+                pendingPriorGlobalSpeed = null
+                val updated = previous.withPodcastPlaybackSpeed(podcastKey, sanitized)
+                applyOptimisticSpeedSettings(previous, updated, snapshot)
+                ioCoordinator.setPodcastPlaybackSpeed(podcastKey, sanitized, onSettled = markSettled)
+            } else {
+                if (podcastKey != null) {
+                    val currentPending = pendingPriorGlobalSpeed
+                    if (currentPending == null ||
+                        currentPending.podcastKey != podcastKey ||
+                        currentPending.scopeGeneration != podcastSpeedScopeGeneration
+                    ) {
+                        pendingPriorGlobalSpeed = PendingPriorGlobalSpeed(
+                            podcastKey = podcastKey,
+                            scopeGeneration = podcastSpeedScopeGeneration,
+                            priorGlobalSpeed = previous.playbackSpeed,
+                        )
+                    }
+                } else {
+                    pendingPriorGlobalSpeed = null
+                }
+                val updated = previous.copy(playbackSpeed = sanitized)
+                applyOptimisticSpeedSettings(previous, updated, snapshot)
+                ioCoordinator.setPlaybackSpeed(sanitized, onSettled = markSettled)
+            }
+        }
+    }
+
+    fun setPodcastOnlyPlaybackSpeedEnabled(enabled: Boolean) {
+        mainScope.launch {
+            if (!initialSettingsApplied.isCompleted) {
+                initialSettingsApplied.await()
+            }
+            val snapshot = queueManager.currentSnapshot
+            val currentSong = snapshot.currentItem?.song
+            val podcastKey = resolvePodcastSpeedKey(currentSong) ?: return@launch
+            val previous = currentSettings
+            val seq = ++latestSpeedMutationSeq
+            val markSettled = {
+                completedSpeedMutationSeq.updateAndGet { cur -> maxOf(cur, seq) }
+                Unit
+            }
+
+            if (enabled) {
+                val effectiveSpeed = previous.resolvedPlaybackSpeedFor(currentSong)
+                val restoredGlobal = pendingPriorGlobalSpeed
+                    ?.takeIf {
+                        it.podcastKey == podcastKey && it.scopeGeneration == podcastSpeedScopeGeneration
+                    }
+                    ?.priorGlobalSpeed
+                pendingPriorGlobalSpeed = null
+                val withOverride = previous.withPodcastPlaybackSpeed(podcastKey, effectiveSpeed)
+                val updated = if (restoredGlobal != null) {
+                    withOverride.copy(playbackSpeed = restoredGlobal)
+                } else {
+                    withOverride
+                }
+                applyOptimisticSpeedSettings(previous, updated, snapshot)
+                ioCoordinator.enablePodcastPlaybackSpeed(
+                    podcastKey = podcastKey,
+                    speed = effectiveSpeed,
+                    restoredGlobalSpeed = restoredGlobal,
+                    onSettled = markSettled,
+                )
+            } else {
+                pendingPriorGlobalSpeed = null
+                val updated = previous.withoutPodcastPlaybackSpeed(podcastKey)
+                applyOptimisticSpeedSettings(previous, updated, snapshot)
+                ioCoordinator.removePodcastPlaybackSpeed(podcastKey, onSettled = markSettled)
+            }
+        }
+    }
+
+    private fun applyOptimisticSpeedSettings(
+        previous: PlaybackSettings,
+        updated: PlaybackSettings,
+        snapshot: PlaybackQueueSnapshot,
+    ) {
+        currentSettings = updated
+        effects.updateSettings(updated, snapshot)
+        crossfadeAndTicker.wake()
+        val activeSong = snapshot.currentItem?.song
+        audioOutputFallbackCoordinator.onEffectivePlaybackSpeedChanged(
+            previousEffectiveSpeed = previous.effectiveSpeedConfigFor(activeSong).sanitizedSpeed,
+            updatedEffectiveSpeed = updated.effectiveSpeedConfigFor(activeSong).sanitizedSpeed,
+        )
+        refreshUiState()
+    }
+
+    private fun syncActiveTrackSpeed(snapshot: PlaybackQueueSnapshot) {
+        val nextPodcastKey = resolvePodcastSpeedKey(snapshot.currentItem?.song)
+        if (nextPodcastKey != activePodcastSpeedKey) {
+            activePodcastSpeedKey = nextPodcastKey
+            podcastSpeedScopeGeneration++
+            pendingPriorGlobalSpeed = null
+        }
+        val previousEffectiveSpeed = effects.configuredEffectiveSpeed
+        val changed = effects.applyPlaybackSpeed(snapshot)
+        if (changed) {
+            val nextEffectiveSpeed = effects.configuredEffectiveSpeed
+            if ((previousEffectiveSpeed == PlaybackSpeedConfig.DEFAULT_SPEED) !=
+                (nextEffectiveSpeed == PlaybackSpeedConfig.DEFAULT_SPEED)
+            ) {
+                audioOutputFallbackCoordinator.onEffectivePlaybackSpeedChanged(
+                    previousEffectiveSpeed = previousEffectiveSpeed,
+                    updatedEffectiveSpeed = nextEffectiveSpeed,
+                )
+            }
+        }
+    }
 
     fun setLockPitch(lockPitch: Boolean) = ioCoordinator.setLockPitch(lockPitch)
 
@@ -1162,6 +1321,7 @@ internal class PlaybackEngine(
         }
         _uiState.update { it.copy(errorMessage = null) }
         effects.applyReplayGain(snapshot)
+        syncActiveTrackSpeed(snapshot)
         notifySessionCustomLayout(snapshot)
 
         val song = currentItem?.song

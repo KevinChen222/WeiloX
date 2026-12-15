@@ -31,6 +31,7 @@ import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
@@ -469,6 +470,9 @@ internal fun NowPlayingModalOverlays(
         playbackSpeed = playbackState.playbackSpeed,
         lockPitch = playbackState.lockPitch,
         eqState = eqState,
+        isPodcastEpisode = currentSong?.isPodcastEpisode == true,
+        isPodcastOnlySpeedEnabled = playbackState.isPodcastOnlySpeedEnabled,
+        onSetPodcastOnlyPlaybackSpeedEnabled = audioActions.onSetPodcastOnlyPlaybackSpeedEnabled,
         crossfadeDurationSec = playbackSettings.crossfadeDurationSec,
         directBypass = playbackSettings.directBypass,
         onOpenHifiDsp = onOpenHifiDsp,

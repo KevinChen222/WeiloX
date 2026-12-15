@@ -348,7 +348,8 @@ class PlaybackService : MediaLibraryService() {
                     fallback = audioTrackProvider,
                     routingStateProvider = {
                         val settings = playbackEngine.currentPlaybackSettings
-                        val speedActive = !settings.directBypass && settings.playbackSpeed != 1f
+                        val speedActive = !settings.directBypass &&
+                            playbackEngine.currentEffectivePlaybackSpeed != PlaybackSpeedConfig.DEFAULT_SPEED
                         AaudioRoutingKey(
                             preference = settings.outputBackendPreference,
                             directBypass = settings.directBypass,

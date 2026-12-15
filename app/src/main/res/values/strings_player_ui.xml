@@ -67,6 +67,8 @@
     <string name="player_extras_crossfade_plus_a11y">Increase crossfade seconds</string>
     <string name="player_extras_speed_header">Playback Speed</string>
     <string name="player_extras_speed_current">Current Speed</string>
+    <string name="player_extras_speed_podcast_only_title">Only for this podcast</string>
+    <string name="player_extras_speed_podcast_only_subtitle">Does not affect other songs or podcasts</string>
     <string name="player_extras_lock_pitch_title">Preserve Pitch</string>
     <string name="player_extras_lock_pitch_subtitle">Turn off to shift pitch with speed like vinyl</string>
     <string name="player_extras_eq_header">Equalizer (5-Band EQ)</string>

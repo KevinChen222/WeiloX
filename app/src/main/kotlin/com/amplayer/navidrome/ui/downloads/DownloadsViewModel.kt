@@ -419,10 +419,10 @@ class DownloadsViewModel internal constructor(
 
     fun cancelSleepTimer() = playbackController.cancelSleepTimer()
 
-    fun setPlaybackSpeed(speed: Float) {
-        playbackController.setPlaybackSpeed(speed)
-        scope.launch { playbackSettingsRepository.updatePlaybackSpeed(speed) }
-    }
+    fun setPlaybackSpeed(speed: Float) = playbackController.setPlaybackSpeed(speed)
+
+    fun setPodcastOnlyPlaybackSpeedEnabled(enabled: Boolean) =
+        playbackController.setPodcastOnlyPlaybackSpeedEnabled(enabled)
 
     fun setLockPitch(lockPitch: Boolean) {
         playbackController.setLockPitch(lockPitch)

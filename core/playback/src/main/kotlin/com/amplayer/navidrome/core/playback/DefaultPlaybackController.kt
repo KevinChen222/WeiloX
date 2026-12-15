@@ -242,6 +242,9 @@ internal class DefaultPlaybackController(
 
     override fun setPlaybackSpeed(speed: Float) = playbackEngine.setPlaybackSpeed(speed)
 
+    override fun setPodcastOnlyPlaybackSpeedEnabled(enabled: Boolean) =
+        playbackEngine.setPodcastOnlyPlaybackSpeedEnabled(enabled)
+
     override fun setLockPitch(lockPitch: Boolean) = playbackEngine.setLockPitch(lockPitch)
 
     override fun setEqEnabled(enabled: Boolean) = playbackEngine.setEqEnabled(enabled)

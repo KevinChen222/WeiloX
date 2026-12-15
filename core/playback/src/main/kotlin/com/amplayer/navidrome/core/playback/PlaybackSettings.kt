@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.model.DsdOutputMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.core.model.ReplayGainMode
+import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.source.AudioQualityTier
@@ -38,6 +39,7 @@ data class PlaybackSettings(
     val wifiOnlyDownloads: Boolean = true,
     val offlineDownloadQuality: OfflineDownloadQuality = OfflineDownloadQuality.ORIGINAL_LOSSLESS,
     val playbackSpeed: Float = PlaybackSpeedConfig.DEFAULT_SPEED,
+    val perPodcastPlaybackSpeeds: Map<String, Float> = emptyMap(),
     val lockPitch: Boolean = true,
     val statusBarLyricsEnabled: Boolean = false,
     val lockscreenLyricsEnabled: Boolean = false,
@@ -63,6 +65,12 @@ data class PlaybackSettings(
         require(playbackSpeed.isFinite() && playbackSpeed in PlaybackSpeedConfig.MIN_SPEED..PlaybackSpeedConfig.MAX_SPEED) {
             "playbackSpeed must be in ${PlaybackSpeedConfig.MIN_SPEED}..${PlaybackSpeedConfig.MAX_SPEED}"
         }
+        for ((podcastKey, speed) in perPodcastPlaybackSpeeds) {
+            require(podcastKey.isNotBlank()) { "perPodcastPlaybackSpeeds key must not be blank" }
+            require(speed.isFinite() && speed in PlaybackSpeedConfig.MIN_SPEED..PlaybackSpeedConfig.MAX_SPEED) {
+                "perPodcastPlaybackSpeeds[$podcastKey] must be in ${PlaybackSpeedConfig.MIN_SPEED}..${PlaybackSpeedConfig.MAX_SPEED}"
+            }
+        }
     }
 
     val cacheSizeLimitBytes: Long
@@ -73,6 +81,42 @@ data class PlaybackSettings(
 
     internal val effectiveSpeedConfig: PlaybackSpeedConfig
         get() = if (directBypass) PlaybackSpeedConfig() else speedConfig
+
+    fun isPodcastOnlySpeedEnabledFor(song: Song?): Boolean {
+        val key = resolvePodcastSpeedKey(song) ?: return false
+        return key in perPodcastPlaybackSpeeds
+    }
+
+    fun resolvedPlaybackSpeedFor(song: Song?): Float {
+        val key = resolvePodcastSpeedKey(song)
+        return if (key != null) {
+            perPodcastPlaybackSpeeds[key] ?: playbackSpeed
+        } else {
+            playbackSpeed
+        }
+    }
+
+    fun speedConfigFor(song: Song?): PlaybackSpeedConfig =
+        PlaybackSpeedConfig(speed = resolvedPlaybackSpeedFor(song), lockPitch = lockPitch)
+
+    internal fun effectiveSpeedConfigFor(song: Song?): PlaybackSpeedConfig =
+        if (directBypass) PlaybackSpeedConfig() else speedConfigFor(song)
+
+    internal fun withPodcastPlaybackSpeed(podcastKey: String, speed: Float): PlaybackSettings =
+        copy(
+            perPodcastPlaybackSpeeds = upsertPerPodcastPlaybackSpeed(
+                existing = perPodcastPlaybackSpeeds,
+                podcastKey = podcastKey,
+                speed = speed,
+            ),
+        )
+
+    internal fun withoutPodcastPlaybackSpeed(podcastKey: String): PlaybackSettings =
+        if (podcastKey in perPodcastPlaybackSpeeds) {
+            copy(perPodcastPlaybackSpeeds = perPodcastPlaybackSpeeds - podcastKey)
+        } else {
+            this
+        }
 
     companion object {
         const val MIN_PRE_AMP_DB: Double = -12.0
@@ -114,6 +158,25 @@ interface PlaybackSettingsRepository {
     suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality)
 
     suspend fun updatePlaybackSpeed(speed: Float)
+
+    suspend fun updatePodcastPlaybackSpeed(podcastKey: String, speed: Float) =
+        updateSettings { it.withPodcastPlaybackSpeed(podcastKey, speed) }
+
+    suspend fun removePodcastPlaybackSpeed(podcastKey: String) =
+        updateSettings { it.withoutPodcastPlaybackSpeed(podcastKey) }
+
+    suspend fun enablePodcastPlaybackSpeed(
+        podcastKey: String,
+        speed: Float,
+        restoredGlobalSpeed: Float? = null,
+    ) = updateSettings { current ->
+        val updated = current.withPodcastPlaybackSpeed(podcastKey, speed)
+        if (restoredGlobalSpeed != null) {
+            updated.copy(playbackSpeed = PlaybackSpeedConfig.sanitizeSpeed(restoredGlobalSpeed))
+        } else {
+            updated
+        }
+    }
 
     suspend fun updateLockPitch(lockPitch: Boolean)
 

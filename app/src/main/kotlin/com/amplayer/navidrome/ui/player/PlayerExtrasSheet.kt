@@ -122,6 +122,9 @@ internal fun PlayerExtrasSheet(
     onSetEqBandLevel: (Int, Int) -> Unit,
     onCreateSystemEqIntent: () -> Intent,
     onDismiss: () -> Unit,
+    isPodcastEpisode: Boolean = false,
+    isPodcastOnlySpeedEnabled: Boolean = false,
+    onSetPodcastOnlyPlaybackSpeedEnabled: (Boolean) -> Unit = {},
     crossfadeDurationSec: Int = 0,
     onUpdateCrossfadeDurationSec: (Int) -> Unit = {},
     sleepTimerSource: SleepTimerSource? = null,
@@ -555,6 +558,34 @@ internal fun PlayerExtrasSheet(
                             detents = listOf(0.5f, 0.75f, 1.0f, 1.25f, 1.5f, 2.0f, 2.5f, 3.0f),
                             onDarkGlass = true,
                         )
+                    }
+                    if (isPodcastEpisode) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = stringResource(R.string.player_extras_speed_podcast_only_title),
+                                    style = AmTheme.typography.caption1,
+                                    color = Color.White,
+                                )
+                                Text(
+                                    text = stringResource(R.string.player_extras_speed_podcast_only_subtitle),
+                                    style = LocalTextStyle.current.copy(fontSize = 11.sp),
+                                    color = Color(0x99FFFFFF),
+                                )
+                            }
+                            WeiloMochiSwitch(
+                                checked = isPodcastOnlySpeedEnabled,
+                                onCheckedChange = onSetPodcastOnlyPlaybackSpeedEnabled,
+                                onDarkGlass = true,
+                                modifier = Modifier.testTag("podcast_only_speed_switch"),
+                            )
+                        }
                     }
                     Row(
                         modifier = Modifier

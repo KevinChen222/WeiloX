@@ -1069,6 +1069,7 @@ class PlaybackEngineTest {
         onPluginCompatibleFallback: ((ServerId, String, List<String>, AudioQualityTier?) -> Unit)? = null,
         onNetworkSwitched: (() -> Unit)? = null,
         networkPolicy: FakeNetworkStreamPolicy = FakeNetworkStreamPolicy(),
+        onUpdatePlaybackSpeed: (suspend (Float) -> Unit)? = null,
     ): TestHarness {
         val dispatcher = StandardTestDispatcher(scheduler)
         val managerScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -1077,7 +1078,7 @@ class PlaybackEngineTest {
             offlineDownloadsDir = tempFolder.newFolder("engine_dl_${System.nanoTime()}"),
             streamCacheDir = tempFolder.newFolder("engine_cache_${System.nanoTime()}"),
         )
-        val settingsRepo = FakePlaybackSettingsRepository(initialSettings)
+        val settingsRepo = FakePlaybackSettingsRepository(initialSettings, onUpdatePlaybackSpeed)
         val persistence = FakePersistenceRepository(onLoad = onLoad)
         val servers = FakeServerRepository(initialServer)
         val downloadStore = TrackingOfflineDownloadStore()
@@ -1625,9 +1626,13 @@ class PlaybackEngineTest {
         }
     }
 
-    private class FakePlaybackSettingsRepository(initialSettings: PlaybackSettings) : PlaybackSettingsRepository {
+    private class FakePlaybackSettingsRepository(
+        initialSettings: PlaybackSettings,
+        private val onUpdatePlaybackSpeed: (suspend (Float) -> Unit)? = null,
+    ) : PlaybackSettingsRepository {
         private val flow = MutableStateFlow(initialSettings)
         override val settings: Flow<PlaybackSettings> = flow.asStateFlow()
+        val current: PlaybackSettings get() = flow.value
         override suspend fun updateWifiProfile(profile: TranscodeProfile) {
             flow.update { it.copy(wifiProfile = profile) }
         }
@@ -1641,7 +1646,10 @@ class PlaybackEngineTest {
         override suspend fun updateOfflineMode(enabled: Boolean) = Unit
         override suspend fun updateWifiOnlyDownloads(wifiOnly: Boolean) = Unit
         override suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality) = Unit
-        override suspend fun updatePlaybackSpeed(speed: Float) = Unit
+        override suspend fun updatePlaybackSpeed(speed: Float) {
+            onUpdatePlaybackSpeed?.invoke(speed)
+            flow.update { it.copy(playbackSpeed = com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig.sanitizeSpeed(speed)) }
+        }
         override suspend fun updateLockPitch(lockPitch: Boolean) = Unit
         override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) {
             flow.update { it.copy(statusBarLyricsEnabled = enabled) }
@@ -3132,6 +3140,261 @@ class PlaybackEngineTest {
             harness.close()
         }
     }
+
+    @Test
+    fun perPodcastSpeed_toggleFirstAndAdjustFirstBedtimeFlowsAndTrackTransitions() = runTest {
+        val pluginServer = serverConfig("plugin:bedtime_fm")
+        val epA1 = podcastSong(pluginServer.id, episodeId = "a1", podcastId = "pod_a", podcastTitle = "Sleep Cast")
+        val epA2 = podcastSong(pluginServer.id, episodeId = "a2", podcastId = "pod_a", podcastTitle = "Sleep Cast")
+        val epB1 = podcastSong(pluginServer.id, episodeId = "b1", podcastId = "pod_b", podcastTitle = "Tech Daily")
+        val regularSong = song(pluginServer.id, "music_1")
+
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = pluginServer,
+            initialSettings = PlaybackSettings(playbackSpeed = 1.0f),
+        )
+        var routingInvalidations = 0
+        harness.engine.onOutputBackendConfigChanged = { routingInvalidations++ }
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            // 1. Toggle-first bedtime flow on Podcast A: toggle ON while at 1.0x -> switch stays ON -> drag to 0.85x
+            harness.engine.playSongs(listOf(epA1, regularSong, epB1, epA2), startIndex = 0)
+            testScheduler.advanceUntilIdle()
+            assertEquals(1.0f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertFalse(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+
+            harness.engine.setPodcastOnlyPlaybackSpeedEnabled(true)
+            testScheduler.advanceUntilIdle()
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(1.0f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+
+            harness.engine.setPlaybackSpeed(0.85f)
+            testScheduler.advanceUntilIdle()
+            assertEquals(0.85f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertEquals(0.85f, harness.player.playbackParameters.speed, 1e-4f)
+            assertEquals(0.85f, harness.engine.currentEffectivePlaybackSpeed, 1e-4f)
+            assertEquals(1.0f, harness.settingsRepo.current.playbackSpeed, 1e-4f)
+            assertEquals(0.85f, harness.settingsRepo.current.perPodcastPlaybackSpeeds[resolvePodcastSpeedKey(epA1)!!]!!, 1e-4f)
+
+            // 2. Track transitions: Podcast A (0.85x) -> Song (1.0x, routing invalidated) -> Podcast A (0.85x) -> Podcast B (1.0x) -> Podcast A ep2 (0.85x)
+            val invalidationsBeforeSong = routingInvalidations
+            harness.engine.skipToQueueIndex(1) // regularSong
+            testScheduler.advanceUntilIdle()
+            assertEquals(1.0f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertFalse(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(1.0f, harness.player.playbackParameters.speed, 1e-4f)
+            assertEquals(1.0f, harness.engine.currentEffectivePlaybackSpeed, 1e-4f)
+            assertTrue("Switching from 0.85x podcast to 1.0x song must invalidate routing", routingInvalidations > invalidationsBeforeSong)
+
+            val invalidationsBeforePodA = routingInvalidations
+            harness.engine.skipToQueueIndex(0) // epA1
+            testScheduler.advanceUntilIdle()
+            assertEquals(0.85f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(0.85f, harness.player.playbackParameters.speed, 1e-4f)
+            assertTrue("Switching from 1.0x song to 0.85x podcast must invalidate routing", routingInvalidations > invalidationsBeforePodA)
+
+            // Podcast B has no override -> reverts to global 1.0x
+            harness.engine.skipToQueueIndex(2) // epB1
+            testScheduler.advanceUntilIdle()
+            assertEquals(1.0f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertFalse(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(1.0f, harness.player.playbackParameters.speed, 1e-4f)
+
+            // 3. Adjust-first-then-toggle-ON bedtime flow on Podcast B: adjust 1.25 -> 1.5 -> toggle ON -> restores global 1.0x!
+            harness.engine.setPlaybackSpeed(1.25f)
+            harness.engine.setPlaybackSpeed(1.5f)
+            harness.engine.setPodcastOnlyPlaybackSpeedEnabled(true)
+            testScheduler.advanceUntilIdle()
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(1.5f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertEquals(1.5f, harness.player.playbackParameters.speed, 1e-4f)
+            assertEquals(1.0f, harness.settingsRepo.current.playbackSpeed, 1e-4f)
+            assertEquals(1.5f, harness.settingsRepo.current.perPodcastPlaybackSpeeds[resolvePodcastSpeedKey(epB1)!!]!!, 1e-4f)
+
+            // 4. Next episode of Podcast A keeps Podcast A's 0.85x override (and does NOT change routing since both != 1.0x)
+            val invalidationsBeforeEpA2 = routingInvalidations
+            harness.engine.skipToQueueIndex(3) // epA2
+            testScheduler.advanceUntilIdle()
+            assertEquals(0.85f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(0.85f, harness.player.playbackParameters.speed, 1e-4f)
+            assertEquals(invalidationsBeforeEpA2, routingInvalidations)
+
+            // 5. Toggle OFF on Podcast A reverts to global 1.0x and clears override
+            harness.engine.setPodcastOnlyPlaybackSpeedEnabled(false)
+            testScheduler.advanceUntilIdle()
+            assertFalse(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(1.0f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertEquals(1.0f, harness.player.playbackParameters.speed, 1e-4f)
+            assertFalse(resolvePodcastSpeedKey(epA1)!! in harness.settingsRepo.current.perPodcastPlaybackSpeeds)
+            // Podcast B override remains untouched
+            assertEquals(1.5f, harness.settingsRepo.current.perPodcastPlaybackSpeeds[resolvePodcastSpeedKey(epB1)!!]!!, 1e-4f)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun perPodcastSpeed_adjustThenSwitchToSongAndReturn_doesNotRevertGlobalOnToggleOn() = runTest {
+        val pluginServer = serverConfig("plugin:bedtime_fm")
+        val epA = podcastSong(pluginServer.id, episodeId = "a1", podcastId = "pod_a", podcastTitle = "Sleep Cast")
+        val regularSong = song(pluginServer.id, "music_1")
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = pluginServer,
+            initialSettings = PlaybackSettings(playbackSpeed = 1.0f),
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            harness.engine.playSongs(listOf(epA, regularSong), startIndex = 0)
+            testScheduler.advanceUntilIdle()
+
+            // Adjust speed while toggle is OFF, then leave to play a regular song at 1.25x
+            harness.engine.setPlaybackSpeed(1.25f)
+            testScheduler.advanceUntilIdle()
+            harness.engine.skipToQueueIndex(1)
+            testScheduler.advanceUntilIdle()
+            assertEquals(1.25f, harness.player.playbackParameters.speed, 1e-4f)
+
+            // Return to podcast A and turn toggle ON -> global stays 1.25x (was already used on regular song)
+            harness.engine.skipToQueueIndex(0)
+            testScheduler.advanceUntilIdle()
+            harness.engine.setPodcastOnlyPlaybackSpeedEnabled(true)
+            testScheduler.advanceUntilIdle()
+
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(1.25f, harness.settingsRepo.current.playbackSpeed, 1e-4f)
+            assertEquals(1.25f, harness.settingsRepo.current.perPodcastPlaybackSpeeds[resolvePodcastSpeedKey(epA)!!]!!, 1e-4f)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun perPodcastSpeed_coldStartQueueRestore_appliesPodcastOverrideToPlayerAndUiState() = runTest {
+        val pluginServer = serverConfig("plugin:bedtime_fm")
+        val epA = podcastSong(pluginServer.id, episodeId = "a1", podcastId = "pod_a", podcastTitle = "Sleep Cast")
+        val keyA = resolvePodcastSpeedKey(epA)!!
+        val persisted = PlaybackQueueSnapshot(
+            items = persistentListOf(
+                PlaybackQueueItem("q0", epA, QueueSection.CURRENT, 0, 1_700_000_000_000L),
+            ),
+            currentIndex = 0,
+            positionMs = 42_000L,
+            sourceContext = QueueSourceContext(title = "Sleep Cast", type = QueueSourceType.PODCAST, sourceId = "pod_a"),
+        )
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = pluginServer,
+            initialSettings = PlaybackSettings(
+                playbackSpeed = 1.0f,
+                perPodcastPlaybackSpeeds = mapOf(keyA to 0.75f),
+            ),
+            onLoad = { _, sid -> if (sid == pluginServer.id) persisted else null },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(epA.id, harness.engine.uiState.value.currentSong?.id)
+            assertEquals(0.75f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(0.75f, harness.player.playbackParameters.speed, 1e-4f)
+            assertEquals(0.75f, harness.engine.currentEffectivePlaybackSpeed, 1e-4f)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun perPodcastSpeed_rapidDragWithSuspendedWrite_neverSnapsBack() = runTest {
+        val pluginServer = serverConfig("plugin:bedtime_fm")
+        val epA = podcastSong(pluginServer.id, episodeId = "a1", podcastId = "pod_a", podcastTitle = "Sleep Cast")
+        val gate = CompletableDeferred<Unit>()
+        val firstWriteEntered = CompletableDeferred<Unit>()
+        var writes = 0
+        val observedUiSpeeds = mutableListOf<Float>()
+
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = pluginServer,
+            initialSettings = PlaybackSettings(playbackSpeed = 1.0f),
+            onUpdatePlaybackSpeed = { _ ->
+                if (++writes == 1) {
+                    firstWriteEntered.complete(Unit)
+                    gate.await()
+                }
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.advanceUntilIdle()
+            harness.engine.playSongs(listOf(epA), startIndex = 0)
+            testScheduler.advanceUntilIdle()
+
+            // First drag write suspends inside repository
+            harness.engine.setPlaybackSpeed(1.1f)
+            testScheduler.runCurrent()
+            assertTrue(firstWriteEntered.isCompleted)
+            observedUiSpeeds += harness.engine.uiState.value.playbackSpeed
+
+            // User continues dragging & immediately enables podcast-only toggle while first write is still in flight
+            harness.engine.setPlaybackSpeed(1.25f)
+            testScheduler.runCurrent()
+            observedUiSpeeds += harness.engine.uiState.value.playbackSpeed
+
+            harness.engine.setPlaybackSpeed(1.5f)
+            testScheduler.runCurrent()
+            observedUiSpeeds += harness.engine.uiState.value.playbackSpeed
+
+            harness.engine.setPodcastOnlyPlaybackSpeedEnabled(true)
+            testScheduler.runCurrent()
+            assertEquals(1.5f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+
+            // Release the suspended first write (which emits stale 1.1f before queued writes complete)
+            gate.complete(Unit)
+            testScheduler.advanceUntilIdle()
+
+            assertEquals(listOf(1.1f, 1.25f, 1.5f), observedUiSpeeds)
+            assertEquals(1.5f, harness.engine.uiState.value.playbackSpeed, 1e-4f)
+            assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
+            assertEquals(1.0f, harness.settingsRepo.current.playbackSpeed, 1e-4f)
+            assertEquals(1.5f, harness.settingsRepo.current.perPodcastPlaybackSpeeds[resolvePodcastSpeedKey(epA)!!]!!, 1e-4f)
+        } finally {
+            harness.close()
+        }
+    }
+
+    private fun podcastSong(
+        serverId: ServerId,
+        episodeId: String,
+        podcastId: String,
+        podcastTitle: String,
+    ): Song = Song(
+        id = "ep_$episodeId",
+        serverId = serverId,
+        title = "Episode $episodeId",
+        albumId = podcastId,
+        albumTitle = podcastTitle,
+        displayArtist = "Host",
+        durationMs = 1_800_000L,
+        sourcePayloadJson = """
+            {
+              "__weiloxMediaType": "${com.amplayer.navidrome.core.model.PODCAST_EPISODE_MEDIA_TYPE}",
+              "mediaType": "${com.amplayer.navidrome.core.model.PODCAST_EPISODE_MEDIA_TYPE}",
+              "podcastId": "$podcastId",
+              "podcastTitle": "$podcastTitle",
+              "episodeId": "$episodeId"
+            }
+        """.trimIndent(),
+    )
 
     private fun song(serverId: ServerId, id: String): Song = Song(
         id = id,

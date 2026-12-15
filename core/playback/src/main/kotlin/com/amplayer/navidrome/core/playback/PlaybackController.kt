@@ -206,6 +206,8 @@ interface PlaybackTransportController {
 
     fun setPlaybackSpeed(speed: Float)
 
+    fun setPodcastOnlyPlaybackSpeedEnabled(enabled: Boolean) = Unit
+
     fun setLockPitch(lockPitch: Boolean)
 }
 

@@ -190,6 +190,48 @@ class DownloadsViewModelStorageTest {
         }
     }
 
+    @Test
+    fun `setPlaybackSpeed and setPodcastOnlyPlaybackSpeedEnabled delegate solely to PlaybackController without overwriting global settings`() = runBlocking {
+        val vmScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        try {
+            val prefsFile = File(folder.root, "downloads_vm_speed.preferences_pb")
+            val dataStore = PreferenceDataStoreFactory.create(scope = vmScope) { prefsFile }
+            val uiPrefs = AppUiPreferencesRepository(dataStore = dataStore, context = null)
+            val playback = FakeStoragePlaybackController(streamBytes = 0L, offlineBytes = 0L)
+            val playbackSettingsRepo = InMemoryPlaybackSettingsRepository()
+            val otherCache = FakeOtherCacheRepository(
+                metadataBytes = 0L,
+                lyricsBytes = 0L,
+                probeBytes = 0L,
+            )
+            val vm = DownloadsViewModel(
+                serverRepository = EmptyServerRepository(),
+                playbackController = playback,
+                playbackSettingsRepository = playbackSettingsRepo,
+                uiPreferencesRepository = uiPrefs,
+                otherCacheRepository = otherCache,
+                songDao = unusedProxy(),
+                remoteCoverCacheBytesProvider = { 0L },
+                localPreviewCacheBytesProvider = { 0L },
+                clearRemoteCoverCacheAction = {},
+                scopeOverride = vmScope,
+                ioDispatcher = Dispatchers.Default,
+                streamClearSettleDelaysMs = listOf(1L),
+            )
+
+            vm.setPodcastOnlyPlaybackSpeedEnabled(true)
+            vm.setPlaybackSpeed(0.85f)
+            vm.setPodcastOnlyPlaybackSpeedEnabled(false)
+            vm.setPlaybackSpeed(1.25f)
+
+            assertEquals(listOf(true, false), playback.podcastOnlySpeedCalls)
+            assertEquals(listOf(0.85f, 1.25f), playback.playbackSpeedCalls)
+            assertEquals(0, playbackSettingsRepo.playbackSpeedWriteCount)
+        } finally {
+            vmScope.cancel()
+        }
+    }
+
     private class FakeOtherCacheRepository(
         @Volatile var metadataBytes: Long,
         @Volatile var lyricsBytes: Long,
@@ -267,7 +309,14 @@ class DownloadsViewModelStorageTest {
         override fun startSleepTimer(minutes: Int) = Unit
         override fun startSleepTimerEndOfTrack() = Unit
         override fun cancelSleepTimer() = Unit
-        override fun setPlaybackSpeed(speed: Float) = Unit
+        val playbackSpeedCalls = mutableListOf<Float>()
+        val podcastOnlySpeedCalls = mutableListOf<Boolean>()
+        override fun setPlaybackSpeed(speed: Float) {
+            playbackSpeedCalls += speed
+        }
+        override fun setPodcastOnlyPlaybackSpeedEnabled(enabled: Boolean) {
+            podcastOnlySpeedCalls += enabled
+        }
         override fun setLockPitch(lockPitch: Boolean) = Unit
         override fun setEqEnabled(enabled: Boolean) = Unit
         override fun selectEqPreset(preset: EqPreset) = Unit
@@ -316,7 +365,11 @@ class DownloadsViewModelStorageTest {
         override suspend fun updateOfflineMode(enabled: Boolean) = state.update { it.copy(offlineMode = enabled) }
         override suspend fun updateWifiOnlyDownloads(wifiOnly: Boolean) = state.update { it.copy(wifiOnlyDownloads = wifiOnly) }
         override suspend fun updateOfflineDownloadQuality(quality: OfflineDownloadQuality) = state.update { it.copy(offlineDownloadQuality = quality) }
-        override suspend fun updatePlaybackSpeed(speed: Float) = state.update { it.copy(playbackSpeed = speed) }
+        var playbackSpeedWriteCount = 0
+        override suspend fun updatePlaybackSpeed(speed: Float) {
+            playbackSpeedWriteCount += 1
+            state.update { it.copy(playbackSpeed = speed) }
+        }
         override suspend fun updateLockPitch(lockPitch: Boolean) = state.update { it.copy(lockPitch = lockPitch) }
         var lockscreenWriteCount = 0
         override suspend fun updateStatusBarLyricsEnabled(enabled: Boolean) = state.update { it.copy(statusBarLyricsEnabled = enabled) }

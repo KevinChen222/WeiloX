@@ -61,6 +61,7 @@ internal interface PlaybackEngineHost {
     fun refreshUiState(forceSnapClock: Boolean = false, progressOnly: Boolean = false)
     fun notifySessionCustomLayout(snapshot: PlaybackQueueSnapshot)
     fun onActiveTrackBecameCurrent(snapshot: PlaybackQueueSnapshot, recordHistory: Boolean)
+    fun syncActiveTrackSpeed(snapshot: PlaybackQueueSnapshot)
     fun stopAndClearQueueOnMain()
     fun updateActiveServerId(serverId: ServerId?)
     fun clearErrorMessage()
@@ -606,6 +607,7 @@ internal class QueueRestoreCoordinator(
         host.queueManager.restoreSnapshot(restored)
         host.seekController.onTrackChanged(restored.currentItem?.queueItemId)
         host.effects.applyReplayGain(restored)
+        host.syncActiveTrackSpeed(restored)
         if (host.player != null) {
             loadSnapshotIntoPlayer(snapshot = restored, autoPlay = false, prepareImmediately = false)
             host.lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack(forceRestart = true)

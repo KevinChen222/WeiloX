@@ -71,6 +71,7 @@ data class NowPlayingAudioActions(
     val onStartSleepTimerEndOfTrack: () -> Unit = {},
     val onCancelSleepTimer: () -> Unit = {},
     val onSetPlaybackSpeed: (Float) -> Unit = {},
+    val onSetPodcastOnlyPlaybackSpeedEnabled: (Boolean) -> Unit = {},
     val onSetLockPitch: (Boolean) -> Unit = {},
     val onSetEqEnabled: (Boolean) -> Unit = {},
     val onSelectEqPreset: (EqPreset) -> Unit = {},

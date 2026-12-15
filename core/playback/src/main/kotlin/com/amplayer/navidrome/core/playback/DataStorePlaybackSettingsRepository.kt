@@ -106,6 +106,47 @@ internal class DataStorePlaybackSettingsRepository(
         dataStore.edit { prefs -> prefs[KEY_PLAYBACK_SPEED] = sanitized }
     }
 
+    override suspend fun updatePodcastPlaybackSpeed(podcastKey: String, speed: Float) {
+        val cleanKey = podcastKey.trim()
+        if (cleanKey.isEmpty()) return
+        val sanitized = PlaybackSpeedConfig.sanitizeSpeed(speed)
+        dataStore.edit { prefs ->
+            val current = PerPodcastPlaybackSpeedCodec.decode(prefs[KEY_PER_PODCAST_PLAYBACK_SPEEDS])
+            val updated = upsertPerPodcastPlaybackSpeed(current, cleanKey, sanitized)
+            prefs[KEY_PER_PODCAST_PLAYBACK_SPEEDS] = PerPodcastPlaybackSpeedCodec.encode(updated)
+        }
+    }
+
+    override suspend fun removePodcastPlaybackSpeed(podcastKey: String) {
+        val cleanKey = podcastKey.trim()
+        if (cleanKey.isEmpty()) return
+        dataStore.edit { prefs ->
+            val current = PerPodcastPlaybackSpeedCodec.decode(prefs[KEY_PER_PODCAST_PLAYBACK_SPEEDS])
+            if (cleanKey in current) {
+                prefs[KEY_PER_PODCAST_PLAYBACK_SPEEDS] = PerPodcastPlaybackSpeedCodec.encode(current - cleanKey)
+            }
+        }
+    }
+
+    override suspend fun enablePodcastPlaybackSpeed(
+        podcastKey: String,
+        speed: Float,
+        restoredGlobalSpeed: Float?,
+    ) {
+        val cleanKey = podcastKey.trim()
+        if (cleanKey.isEmpty()) return
+        val sanitizedPodcastSpeed = PlaybackSpeedConfig.sanitizeSpeed(speed)
+        val sanitizedGlobalSpeed = restoredGlobalSpeed?.let(PlaybackSpeedConfig::sanitizeSpeed)
+        dataStore.edit { prefs ->
+            val current = PerPodcastPlaybackSpeedCodec.decode(prefs[KEY_PER_PODCAST_PLAYBACK_SPEEDS])
+            val updated = upsertPerPodcastPlaybackSpeed(current, cleanKey, sanitizedPodcastSpeed)
+            prefs[KEY_PER_PODCAST_PLAYBACK_SPEEDS] = PerPodcastPlaybackSpeedCodec.encode(updated)
+            if (sanitizedGlobalSpeed != null) {
+                prefs[KEY_PLAYBACK_SPEED] = sanitizedGlobalSpeed
+            }
+        }
+    }
+
     override suspend fun updateLockPitch(lockPitch: Boolean) {
         dataStore.edit { prefs -> prefs[KEY_LOCK_PITCH] = lockPitch }
     }
@@ -170,6 +211,8 @@ internal class DataStorePlaybackSettingsRepository(
             prefs[KEY_WIFI_ONLY_DOWNLOADS] = updated.wifiOnlyDownloads
             prefs[KEY_OFFLINE_DOWNLOAD_QUALITY] = updated.offlineDownloadQuality.name
             prefs[KEY_PLAYBACK_SPEED] = PlaybackSpeedConfig.sanitizeSpeed(updated.playbackSpeed)
+            prefs[KEY_PER_PODCAST_PLAYBACK_SPEEDS] =
+                PerPodcastPlaybackSpeedCodec.encode(updated.perPodcastPlaybackSpeeds)
             prefs[KEY_LOCK_PITCH] = updated.lockPitch
             prefs[KEY_STATUS_BAR_LYRICS_ENABLED] = updated.statusBarLyricsEnabled
             prefs[KEY_LOCKSCREEN_LYRICS_ENABLED] = updated.lockscreenLyricsEnabled
@@ -279,6 +322,7 @@ internal class DataStorePlaybackSettingsRepository(
             wifiOnlyDownloads = this[KEY_WIFI_ONLY_DOWNLOADS] ?: true,
             offlineDownloadQuality = downloadQuality,
             playbackSpeed = playbackSpeed,
+            perPodcastPlaybackSpeeds = PerPodcastPlaybackSpeedCodec.decode(this[KEY_PER_PODCAST_PLAYBACK_SPEEDS]),
             lockPitch = this[KEY_LOCK_PITCH] ?: true,
             statusBarLyricsEnabled = this[KEY_STATUS_BAR_LYRICS_ENABLED] ?: false,
             lockscreenLyricsEnabled = this[KEY_LOCKSCREEN_LYRICS_ENABLED] ?: false,
@@ -334,6 +378,7 @@ internal class DataStorePlaybackSettingsRepository(
         val KEY_WIFI_ONLY_DOWNLOADS = booleanPreferencesKey("wifi_only_downloads")
         val KEY_OFFLINE_DOWNLOAD_QUALITY = stringPreferencesKey("offline_download_quality")
         val KEY_PLAYBACK_SPEED = floatPreferencesKey("playback_speed")
+        val KEY_PER_PODCAST_PLAYBACK_SPEEDS = stringPreferencesKey("per_podcast_playback_speeds_v1")
         val KEY_LOCK_PITCH = booleanPreferencesKey("lock_pitch")
         val KEY_STATUS_BAR_LYRICS_ENABLED = booleanPreferencesKey("status_bar_lyrics_enabled")
         val KEY_LOCKSCREEN_LYRICS_ENABLED = booleanPreferencesKey("lockscreen_lyrics_enabled")

@@ -24,10 +24,12 @@ internal class PlaybackEffectsCoordinator(
     private var primary: PlayerAudioChain? = null
     private var crossfade: CrossfadeEngine? = null
     private var settings = PlaybackSettings()
+    private var currentSpeedConfig = PlaybackSpeedConfig()
     private var sleepTimer = SleepTimerState()
 
     val appliedReplayGainDb: Double? get() = primary?.replayGain?.currentAppliedGainDb
-    val effectiveSpeed: Float get() = primary?.player?.playbackParameters?.speed ?: settings.effectiveSpeedConfig.sanitizedSpeed
+    val configuredEffectiveSpeed: Float get() = currentSpeedConfig.sanitizedSpeed
+    val effectiveSpeed: Float get() = primary?.player?.playbackParameters?.speed ?: currentSpeedConfig.sanitizedSpeed
 
     private val SleepTimerState.blocksCrossfade: Boolean
         get() = isFadingOut || mode == SleepTimerMode.END_OF_CURRENT_TRACK
@@ -47,7 +49,9 @@ internal class PlaybackEffectsCoordinator(
         crossfade = CrossfadeEngine(scope, createSecondary, onSecondaryPlayerReleased)
         chain.dspChain.applySettings(settings.dspSettings, settings.directBypass)
         applyReplayGain(snapshot)
-        chain.player.setPlaybackParameters(settings.effectiveSpeedConfig.toPlaybackParameters())
+        val targetSpeed = settings.effectiveSpeedConfigFor(snapshot.currentItem?.song)
+        currentSpeedConfig = targetSpeed
+        chain.player.setPlaybackParameters(targetSpeed.toPlaybackParameters())
         onAudioSessionIdChanged(chain.player.audioSessionId)
     }
 
@@ -65,6 +69,7 @@ internal class PlaybackEffectsCoordinator(
 
     fun updateSettings(updated: PlaybackSettings, snapshot: PlaybackQueueSnapshot) {
         val previous = settings
+        val previousSpeed = currentSpeedConfig
         settings = updated
         val chain = primary
         chain?.dspChain?.applySettings(updated.dspSettings, updated.directBypass)
@@ -79,12 +84,27 @@ internal class PlaybackEffectsCoordinator(
         } else if (updated.crossfadeDurationSec != previous.crossfadeDurationSec) {
             cancelCrossfade()
         }
-        if (updated.directBypass != previous.directBypass || updated.effectiveSpeedConfig != previous.effectiveSpeedConfig) {
-            chain?.player?.setPlaybackParameters(updated.effectiveSpeedConfig.toPlaybackParameters())
+        val targetSpeed = updated.effectiveSpeedConfigFor(snapshot.currentItem?.song)
+        currentSpeedConfig = targetSpeed
+        if (updated.directBypass != previous.directBypass || targetSpeed != previousSpeed) {
+            chain?.player?.setPlaybackParameters(targetSpeed.toPlaybackParameters())
         }
         applyReplayGain(snapshot)
         crossfade?.refreshDsp(updated.dspSettings, updated.directBypass)
         crossfade?.refreshReplayGain()
+    }
+
+    fun applyPlaybackSpeed(snapshot: PlaybackQueueSnapshot): Boolean {
+        val previousSpeed = currentSpeedConfig
+        val targetSpeed = settings.effectiveSpeedConfigFor(snapshot.currentItem?.song)
+        currentSpeedConfig = targetSpeed
+        val targetParams = targetSpeed.toPlaybackParameters()
+        val player = primary?.player
+        val changed = targetSpeed != previousSpeed
+        if (changed || (player != null && player.playbackParameters != targetParams)) {
+            player?.setPlaybackParameters(targetParams)
+        }
+        return changed
     }
 
     fun onAudioSessionIdChanged(sessionId: Int) = sessionEffects.onAudioSessionIdChanged(sessionId)

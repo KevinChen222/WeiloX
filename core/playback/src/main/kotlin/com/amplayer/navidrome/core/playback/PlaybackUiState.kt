@@ -35,6 +35,7 @@ data class PlaybackUiState(
     val activeTranscodeProfile: TranscodeProfile = TranscodeProfile.WiFiDefault,
     val sleepTimerState: SleepTimerState = SleepTimerState(),
     val playbackSpeed: Float = PlaybackSpeedConfig.DEFAULT_SPEED,
+    val isPodcastOnlySpeedEnabled: Boolean = false,
     val lockPitch: Boolean = true,
     val eqState: EqualizerState = EqualizerState(),
     val offlineMode: Boolean = false,

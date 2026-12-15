@@ -222,6 +222,7 @@ private fun NowPlayingFullScreenHost(
             onStartSleepTimerEndOfTrack = downloadsViewModel::startSleepTimerEndOfTrack,
             onCancelSleepTimer = downloadsViewModel::cancelSleepTimer,
             onSetPlaybackSpeed = downloadsViewModel::setPlaybackSpeed,
+            onSetPodcastOnlyPlaybackSpeedEnabled = downloadsViewModel::setPodcastOnlyPlaybackSpeedEnabled,
             onSetLockPitch = downloadsViewModel::setLockPitch,
             onSetEqEnabled = downloadsViewModel::setEqEnabled,
             onSelectEqPreset = downloadsViewModel::selectEqPreset,

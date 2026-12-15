@@ -67,6 +67,8 @@
     <string name="player_extras_crossfade_plus_a11y">增加交叉淡入淡出秒数</string>
     <string name="player_extras_speed_header">倍速播放</string>
     <string name="player_extras_speed_current">当前倍速</string>
+    <string name="player_extras_speed_podcast_only_title">仅用于本播客</string>
+    <string name="player_extras_speed_podcast_only_subtitle">不影响其他歌曲和播客</string>
     <string name="player_extras_lock_pitch_title">锁定原音高</string>
     <string name="player_extras_lock_pitch_subtitle">关闭后将模拟黑胶变速同步变调</string>
     <string name="player_extras_eq_header">均衡器（5 段 EQ）</string>

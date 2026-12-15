@@ -57,7 +57,22 @@ internal class PlaybackIoCoordinator(
     )
 
     private sealed interface SettingsCommand {
-        data class UpdatePlaybackSpeed(val speed: Float) : SettingsCommand
+        data class UpdatePlaybackSpeed(val speed: Float, val onSettled: (() -> Unit)? = null) : SettingsCommand
+        data class UpdatePodcastPlaybackSpeed(
+            val podcastKey: String,
+            val speed: Float,
+            val onSettled: (() -> Unit)? = null,
+        ) : SettingsCommand
+        data class RemovePodcastPlaybackSpeed(
+            val podcastKey: String,
+            val onSettled: (() -> Unit)? = null,
+        ) : SettingsCommand
+        data class EnablePodcastPlaybackSpeed(
+            val podcastKey: String,
+            val speed: Float,
+            val restoredGlobalSpeed: Float?,
+            val onSettled: (() -> Unit)? = null,
+        ) : SettingsCommand
         data class UpdateLockPitch(val lockPitch: Boolean) : SettingsCommand
         data class UpdateOfflineMode(val enabled: Boolean) : SettingsCommand
         data class UpdateStatusBarLyricsEnabled(val enabled: Boolean) : SettingsCommand
@@ -109,6 +124,12 @@ internal class PlaybackIoCoordinator(
         operationLabel = { cmd ->
             when (cmd) {
                 is SettingsCommand.UpdatePlaybackSpeed -> "updatePlaybackSpeed(${cmd.speed})"
+                is SettingsCommand.UpdatePodcastPlaybackSpeed ->
+                    "updatePodcastPlaybackSpeed(${cmd.podcastKey}=${cmd.speed})"
+                is SettingsCommand.RemovePodcastPlaybackSpeed ->
+                    "removePodcastPlaybackSpeed(${cmd.podcastKey})"
+                is SettingsCommand.EnablePodcastPlaybackSpeed ->
+                    "enablePodcastPlaybackSpeed(${cmd.podcastKey}=${cmd.speed},restore=${cmd.restoredGlobalSpeed})"
                 is SettingsCommand.UpdateLockPitch -> "updateLockPitch(${cmd.lockPitch})"
                 is SettingsCommand.UpdateOfflineMode -> "updateOfflineMode(${cmd.enabled})"
                 is SettingsCommand.UpdateStatusBarLyricsEnabled -> "updateStatusBarLyricsEnabled(${cmd.enabled})"
@@ -127,7 +148,38 @@ internal class PlaybackIoCoordinator(
         },
         execute = { cmd ->
             when (cmd) {
-                is SettingsCommand.UpdatePlaybackSpeed -> settingsRepository.updatePlaybackSpeed(cmd.speed)
+                is SettingsCommand.UpdatePlaybackSpeed -> {
+                    try {
+                        settingsRepository.updatePlaybackSpeed(cmd.speed)
+                    } finally {
+                        cmd.onSettled?.invoke()
+                    }
+                }
+                is SettingsCommand.UpdatePodcastPlaybackSpeed -> {
+                    try {
+                        settingsRepository.updatePodcastPlaybackSpeed(cmd.podcastKey, cmd.speed)
+                    } finally {
+                        cmd.onSettled?.invoke()
+                    }
+                }
+                is SettingsCommand.RemovePodcastPlaybackSpeed -> {
+                    try {
+                        settingsRepository.removePodcastPlaybackSpeed(cmd.podcastKey)
+                    } finally {
+                        cmd.onSettled?.invoke()
+                    }
+                }
+                is SettingsCommand.EnablePodcastPlaybackSpeed -> {
+                    try {
+                        settingsRepository.enablePodcastPlaybackSpeed(
+                            podcastKey = cmd.podcastKey,
+                            speed = cmd.speed,
+                            restoredGlobalSpeed = cmd.restoredGlobalSpeed,
+                        )
+                    } finally {
+                        cmd.onSettled?.invoke()
+                    }
+                }
                 is SettingsCommand.UpdateLockPitch -> settingsRepository.updateLockPitch(cmd.lockPitch)
                 is SettingsCommand.UpdateOfflineMode -> settingsRepository.updateOfflineMode(cmd.enabled)
                 is SettingsCommand.UpdateStatusBarLyricsEnabled ->
@@ -233,8 +285,39 @@ internal class PlaybackIoCoordinator(
         )
     }
 
-    fun setPlaybackSpeed(speed: Float) {
-        settingsLane.enqueue(SettingsCommand.UpdatePlaybackSpeed(speed))
+    fun setPlaybackSpeed(speed: Float, onSettled: (() -> Unit)? = null) {
+        settingsLane.enqueue(SettingsCommand.UpdatePlaybackSpeed(speed, onSettled))
+    }
+
+    fun setPodcastPlaybackSpeed(
+        podcastKey: String,
+        speed: Float,
+        onSettled: (() -> Unit)? = null,
+    ) {
+        settingsLane.enqueue(SettingsCommand.UpdatePodcastPlaybackSpeed(podcastKey, speed, onSettled))
+    }
+
+    fun removePodcastPlaybackSpeed(
+        podcastKey: String,
+        onSettled: (() -> Unit)? = null,
+    ) {
+        settingsLane.enqueue(SettingsCommand.RemovePodcastPlaybackSpeed(podcastKey, onSettled))
+    }
+
+    fun enablePodcastPlaybackSpeed(
+        podcastKey: String,
+        speed: Float,
+        restoredGlobalSpeed: Float?,
+        onSettled: (() -> Unit)? = null,
+    ) {
+        settingsLane.enqueue(
+            SettingsCommand.EnablePodcastPlaybackSpeed(
+                podcastKey = podcastKey,
+                speed = speed,
+                restoredGlobalSpeed = restoredGlobalSpeed,
+                onSettled = onSettled,
+            ),
+        )
     }
 
     fun setLockPitch(lockPitch: Boolean) {

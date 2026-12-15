@@ -118,16 +118,33 @@ internal class AudioOutputFallbackCoordinator(
     }
 
     @MainThread
+    fun onEffectivePlaybackSpeedChanged(
+        previousEffectiveSpeed: Float,
+        updatedEffectiveSpeed: Float,
+    ) {
+        if (previousEffectiveSpeed == updatedEffectiveSpeed) return
+        onOutputBackendConfigChanged?.invoke()
+        PlaybackOutputRoutes.resetDopProbeCache()
+        val activeDsd = host.uiStateValue.audioTelemetry?.dsdDeliveryMode
+        if (activeDsd == DsdDeliveryMode.DOP || activeDsd == DsdDeliveryMode.DSD_TO_PCM) {
+            reprepareCurrentTrackPreservingPosition()
+        }
+    }
+
+    @MainThread
     fun onSettingsUpdated(
         previous: PlaybackSettings,
         updated: PlaybackSettings,
         hasAppliedInitialSettings: Boolean,
         snapshot: PlaybackQueueSnapshot,
     ) {
+        val activeSong = snapshot.currentItem?.song
+        val prevEffectiveSpeed = previous.effectiveSpeedConfigFor(activeSong).sanitizedSpeed
+        val nextEffectiveSpeed = updated.effectiveSpeedConfigFor(activeSong).sanitizedSpeed
         val outputConfigChanged =
             previous.outputBackendPreference != updated.outputBackendPreference ||
                 previous.directBypass != updated.directBypass ||
-                previous.playbackSpeed != updated.playbackSpeed
+                prevEffectiveSpeed != nextEffectiveSpeed
         val dsdConfigChanged =
             outputConfigChanged || previous.dsdOutputMode != updated.dsdOutputMode
         if (outputConfigChanged) {
@@ -142,7 +159,6 @@ internal class AudioOutputFallbackCoordinator(
                 repreparedCurrentTrack = true
             }
         }
-        val activeSong = snapshot.currentItem?.song
         val pluginQualityChanged = previous.streamingQualityCeiling != updated.streamingQualityCeiling
         val subsonicProfileChanged =
             networkStreamPolicy.currentProfile(previous) != networkStreamPolicy.currentProfile(updated)
