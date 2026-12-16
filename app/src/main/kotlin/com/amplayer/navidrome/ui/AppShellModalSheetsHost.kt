@@ -318,6 +318,7 @@ private fun SettingsModalHost(
     val uiPrefs by uiSettingsViewModel.uiPrefs.collectAsStateWithLifecycle()
     val themeMode by uiSettingsViewModel.themeMode.collectAsStateWithLifecycle()
     val glassTier by uiSettingsViewModel.glassTier.collectAsStateWithLifecycle()
+    val glassBlurStrength by uiSettingsViewModel.glassBlurStrength.collectAsStateWithLifecycle()
     val playbackSettings by uiSettingsViewModel.playbackSettings.collectAsStateWithLifecycle()
     val lyricsPreferences by lyricsViewModel.preferences.collectAsStateWithLifecycle()
     val storageStats by downloadsViewModel.storageStats.collectAsStateWithLifecycle()
@@ -332,6 +333,7 @@ private fun SettingsModalHost(
         serverCount = servers.size,
         themeMode = themeMode,
         glassTier = glassTier,
+        glassBlurStrength = glassBlurStrength,
         avatarSection = { CustomAvatarSettingsSection(viewModel = uiSettingsViewModel) },
         fontSection = { CustomFontSettingsSection(viewModel = uiSettingsViewModel) },
         playbackSettings = playbackSettings,
@@ -345,6 +347,7 @@ private fun SettingsModalHost(
         },
         onSelectThemeMode = uiSettingsViewModel::setThemeMode,
         onSelectGlassTier = uiSettingsViewModel::setGlassTier,
+        onSetGlassBlurStrength = uiSettingsViewModel::setGlassBlurStrength,
         onUpdateWifiProfile = uiSettingsViewModel::updateWifiProfile,
         onUpdateCellularProfile = uiSettingsViewModel::updateCellularProfile,
         onUpdateStreamingQualityCeiling = uiSettingsViewModel::updateStreamingQualityCeiling,

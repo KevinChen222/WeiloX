@@ -1,5 +1,52 @@
 package com.amplayer.navidrome.core.liquidglass.optics
 
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
+import androidx.annotation.RequiresApi
+
+internal data class EdgeClearBlurBand(
+    val clearRimPx: Float,
+    val fadeEndPx: Float,
+)
+
+internal fun resolveEdgeClearBlurBand(minDimensionPx: Float, density: Float): EdgeClearBlurBand {
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    val minDimDp = if (minDimensionPx.isFinite() && minDimensionPx > 0f) (minDimensionPx / safeDensity) else 0f
+    val clearRimDp = (minDimDp * 0.045f).coerceIn(1.25f, 2.0f)
+    val fadeEndDp = (minDimDp * 0.25f).coerceIn(8.0f, 22.0f)
+    val clearRimPx = (clearRimDp * safeDensity).coerceAtLeast(1f)
+    val fadeEndPx = maxOf(fadeEndDp * safeDensity, clearRimPx + 2f)
+    return EdgeClearBlurBand(clearRimPx = clearRimPx, fadeEndPx = fadeEndPx)
+}
+
+internal const val PYRAMID_MID_BLUR_RATIO: Float = 0.28f
+
+internal data class PyramidBlurWeights(val w0: Float, val w1: Float, val w2: Float)
+
+/**
+ * Splits the full edge-fade range into three overlapping pyramid weights so level 0 covers the
+ * clear rim (sharp), level 1 the mid-radius transition, and level 2 the fully blurred interior.
+ */
+internal fun computePyramidBlurWeights(fade: Float): PyramidBlurWeights {
+    val t = if (fade.isFinite()) fade.coerceIn(0f, 1f) else 0f
+    fun smoothstep(edge0: Float, edge1: Float, x: Float): Float {
+        val s = ((x - edge0) / (edge1 - edge0)).coerceIn(0f, 1f)
+        return s * s * (3f - 2f * s)
+    }
+    val u01 = smoothstep(0f, 0.5f, t)
+    val u12 = smoothstep(0.5f, 1f, t)
+    return PyramidBlurWeights(w0 = 1f - u01, w1 = u01 - u12, w2 = u12)
+}
+
+internal fun resolvePyramidMidBlurPx(fullBlurPx: Float): Float =
+    if (fullBlurPx.isFinite() && fullBlurPx > 0.05f) {
+        (fullBlurPx * PYRAMID_MID_BLUR_RATIO).coerceAtLeast(0.5f)
+    } else {
+        0f
+    }
+
 internal const val LIQUID_GLASS_PLANAR_FACE_AGSL: String = """
 uniform shader content;
 uniform float4 uFaceParams;
@@ -7,18 +54,29 @@ uniform float4 uFaceFill;
 
 half4 main(float2 coord) {
     half4 sampled = content.eval(coord);
-    half a = max(sampled.a, half(0.001));
-    half3 c = sampled.rgb / a;
+    if (sampled.a <= half(0.004)) {
+        return half4(0.0);
+    }
+    half3 c = clamp(sampled.rgb / sampled.a, half3(0.0), half3(1.0));
     half3 lumaW = half3(0.2126, 0.7152, 0.0722);
     half Y = dot(c, lumaW);
     half4 fp = half4(uFaceParams);
     half4 ff = half4(uFaceFill);
     if (fp.w > half(0.0001)) {
-        half gain = clamp(half(1.0) - Y * fp.w, half(0.0), half(1.0));
-        c = mix(half3(Y * gain), c * gain, half(1.0) + half(0.3) * (half(1.0) - gain));
-        Y = dot(c, lumaW);
+        half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));
+        half scale = Y > half(0.0001) ? (compressedY / Y) : half(1.0);
+        c = c * scale;
+        half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
+        c = mix(half3(compressedY), c, chromaDamp);
+        Y = compressedY;
     }
-    c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
+    half mappedY = Y * (fp.z - fp.y) + fp.y;
+    c = half3(mappedY) + (c - half3(Y)) * fp.x;
+    half maxC = max(c.r, max(c.g, c.b));
+    if (maxC > half(1.0)) {
+        c = c / maxC;
+    }
+    c = max(c, half3(0.0));
     c = mix(c, ff.rgb, ff.a);
     c = clamp(c, half3(0.0), half3(1.0));
     return half4(c * sampled.a, sampled.a);
@@ -55,18 +113,29 @@ float2 gradSdRoundedRect(float2 p, float2 b, float r) {
 }
 
 half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
-    half a = max(sampled.a, half(0.001));
-    half3 c = sampled.rgb / a;
+    if (sampled.a <= half(0.004)) {
+        return half4(0.0);
+    }
+    half3 c = clamp(sampled.rgb / sampled.a, half3(0.0), half3(1.0));
     half3 lumaW = half3(0.2126, 0.7152, 0.0722);
     half Y = dot(c, lumaW);
     half4 fp = half4(faceParams);
     half4 ff = half4(faceFill);
     if (fp.w > half(0.0001)) {
-        half gain = clamp(half(1.0) - Y * fp.w, half(0.0), half(1.0));
-        c = mix(half3(Y * gain), c * gain, half(1.0) + half(0.3) * (half(1.0) - gain));
-        Y = dot(c, lumaW);
+        half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));
+        half scale = Y > half(0.0001) ? (compressedY / Y) : half(1.0);
+        c = c * scale;
+        half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
+        c = mix(half3(compressedY), c, chromaDamp);
+        Y = compressedY;
     }
-    c = (Y * (fp.z - fp.y) + fp.y) + (c - half3(Y)) * fp.x;
+    half mappedY = Y * (fp.z - fp.y) + fp.y;
+    c = half3(mappedY) + (c - half3(Y)) * fp.x;
+    half maxC = max(c.r, max(c.g, c.b));
+    if (maxC > half(1.0)) {
+        c = c / maxC;
+    }
+    c = max(c, half3(0.0));
     c = mix(c, ff.rgb, ff.a);
     c = clamp(c, half3(0.0), half3(1.0));
     return half4(c * sampled.a, sampled.a);
@@ -164,3 +233,130 @@ half4 main(float2 coord) {
     return half4(uShadowColor.rgb * a, a);
 }
 """
+
+/**
+ * Masks layer N of the 3-level Skia mipmap pyramid: the output is the backdrop evaluated at
+ * [uLayerBounds] multiplied by this level's smooth-fade weight, keeping the glass rim sharp while
+ * letting HWUI blur only the interior band at the matching pyramid radius.
+ */
+internal const val LIQUID_GLASS_PYRAMID_MASK_AGSL: String = """
+uniform shader content;
+uniform float2 uSize;
+uniform float2 uOffset;
+uniform float4 uCornerRadii;
+uniform float2 uLayerBounds;
+uniform float uEdgeClearPx;
+uniform float uEdgeFadeEndPx;
+uniform float uLevel;
+
+float sdRoundedRect(float2 p, float2 b, float r) {
+    float2 q = abs(p) - max(b - float2(r), float2(0.0));
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+half4 main(float2 coord) {
+    float2 local = coord + uOffset;
+    float2 halfSize = uSize * 0.5;
+    float2 centered = local - halfSize;
+    float r = centered.x < 0.0
+        ? (centered.y < 0.0 ? uCornerRadii.x : uCornerRadii.w)
+        : (centered.y < 0.0 ? uCornerRadii.y : uCornerRadii.z);
+    r = min(r, min(halfSize.x, halfSize.y));
+    float sd = sdRoundedRect(centered, halfSize, r);
+    float d = max(0.0, -sd);
+    float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);
+    float u01 = smoothstep(0.0, 0.5, fade);
+    float u12 = smoothstep(0.5, 1.0, fade);
+    float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);
+    if (w <= 0.0005) {
+        return half4(0.0);
+    }
+    return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);
+}
+"""
+
+/**
+ * Multi-capsule variant of the pyramid mask used by the shared dock strip. The constant
+ * four-iteration loop keeps the shader AGSL ES2 compliant while [uCount] bounds active capsules.
+ */
+internal const val LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL: String = """
+uniform shader content;
+uniform float uCount;
+uniform float4 uRect0;
+uniform float4 uRect1;
+uniform float4 uRect2;
+uniform float4 uRect3;
+uniform float4 uRadii0;
+uniform float4 uRadii1;
+uniform float4 uRadii2;
+uniform float4 uRadii3;
+uniform float2 uEdge0;
+uniform float2 uEdge1;
+uniform float2 uEdge2;
+uniform float2 uEdge3;
+uniform float2 uLayerBounds;
+uniform float uLevel;
+
+float sdRoundedRect(float2 p, float2 b, float r) {
+    float2 q = abs(p) - max(b - float2(r), float2(0.0));
+    return length(max(q, float2(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+
+half4 main(float2 coord) {
+    float maxFade = 0.0;
+    for (int i = 0; i < 4; i++) {
+        if (float(i) < uCount) {
+            float4 rect = uRect0;
+            float4 radii = uRadii0;
+            float2 edge = uEdge0;
+            if (i == 1) {
+                rect = uRect1;
+                radii = uRadii1;
+                edge = uEdge1;
+            } else if (i == 2) {
+                rect = uRect2;
+                radii = uRadii2;
+                edge = uEdge2;
+            } else if (i == 3) {
+                rect = uRect3;
+                radii = uRadii3;
+                edge = uEdge3;
+            }
+            float2 halfSize = rect.zw * 0.5;
+            float2 centered = coord - (rect.xy + halfSize);
+            float r = centered.x < 0.0
+                ? (centered.y < 0.0 ? radii.x : radii.w)
+                : (centered.y < 0.0 ? radii.y : radii.z);
+            r = min(r, min(halfSize.x, halfSize.y));
+            float sd = sdRoundedRect(centered, halfSize, r);
+            float d = max(0.0, -sd);
+            maxFade = max(maxFade, smoothstep(edge.x, max(edge.y, edge.x + 1.0), d));
+        }
+    }
+    float u01 = smoothstep(0.0, 0.5, maxFade);
+    float u12 = smoothstep(0.5, 1.0, maxFade);
+    float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);
+    if (w <= 0.0005) {
+        return half4(0.0);
+    }
+    return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);
+}
+"""
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal fun buildLiquidPyramidBlurEffect(
+    mask0: RuntimeShader,
+    mask1: RuntimeShader,
+    mask2: RuntimeShader,
+    fullBlurPx: Float,
+): RenderEffect {
+    val clampedFull = fullBlurPx.coerceAtLeast(0.5f)
+    val midBlur = resolvePyramidMidBlurPx(clampedFull)
+    val m0 = RenderEffect.createRuntimeShaderEffect(mask0, "content")
+    val l1 = RenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP)
+    val m1 = RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(mask1, "content"), l1)
+    val l2 = RenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
+    val m2 = RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(mask2, "content"), l2)
+    val blend01 = RenderEffect.createBlendModeEffect(m0, m1, android.graphics.BlendMode.PLUS)
+    return RenderEffect.createBlendModeEffect(blend01, m2, android.graphics.BlendMode.PLUS)
+}

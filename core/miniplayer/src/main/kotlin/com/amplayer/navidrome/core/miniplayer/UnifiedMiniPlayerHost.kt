@@ -79,6 +79,7 @@ import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassCont
 import com.amplayer.navidrome.core.liquidglass.physics.drawInsetFeatheredGlassVeilInRect
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlin.coroutines.cancellation.CancellationException
@@ -236,6 +237,7 @@ fun UnifiedMiniPlayerHost(
     val colors = AmTheme.colors
     val dynamicGlassPalette = LocalLiquidGlassPalette.current
     val glassEnv = LocalLiquidGlassEnvironment.current
+    val glassTier = LocalLiquidGlassTier.current
     val glassTuning = LocalLiquidGlassTuning.current
     val optics = glassTuning.optics
     val highlightTuning = glassTuning.pressHighlight
@@ -445,6 +447,7 @@ fun UnifiedMiniPlayerHost(
             colors.glassTintBar,
             colors.glassBorderHighlight,
             glassEnv.defaultSurfaceTint,
+            glassTier,
         ) {
             object {
                 var initialized = false
@@ -456,6 +459,7 @@ fun UnifiedMiniPlayerHost(
                     glassBorderHighlight = colors.glassBorderHighlight,
                     defaultSurfaceTint = glassEnv.defaultSurfaceTint,
                     backdropDarkness = null,
+                    glassTier = glassTier,
                 )
             }
         }
@@ -471,6 +475,7 @@ fun UnifiedMiniPlayerHost(
                     glassBorderHighlight = colors.glassBorderHighlight,
                     defaultSurfaceTint = glassEnv.defaultSurfaceTint,
                     backdropDarkness = darkness,
+                    glassTier = glassTier,
                 )
             }
             return restingTokensCache.tokens
@@ -617,6 +622,7 @@ fun UnifiedMiniPlayerHost(
                                     isOled = colors.isOled,
                                     backdropDarkness = currentBackdropDarknessProvider(),
                                     expandProgress = sheetState.progress,
+                                    isTinted = glassTier.isTintedStyle(),
                                 )
                             },
                             lensFrameProvider = {
@@ -976,8 +982,8 @@ fun UnifiedMiniPlayerHost(
         }
 
         // Layer 4: Unclipped front dual-contrast glass contour (0.75dp dark contour + Fresnel
-        // specular ring + 2.2dp inset bevel ring + 0.5dp contact hairline) matching MiniPlayerBar's
-        // onDrawFront 1:1 before finalizeCollapseHandoff() so there is zero rim/ring pop-in.
+        // specular ring + 0.5dp contact hairline) matching MiniPlayerBar's onDrawFront 1:1 before
+        // finalizeCollapseHandoff() so there is zero rim/ring pop-in.
         Spacer(
             modifier = Modifier
                 .fillMaxSize()
@@ -1086,6 +1092,7 @@ internal fun resolveMorphVesselFaceRecipe(
     isOled: Boolean,
     backdropDarkness: Float?,
     expandProgress: Float,
+    isTinted: Boolean = false,
 ): LiquidGlassFaceRecipe {
     val baseDarkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
         ?: if (isDarkSurface) 1f else 0f
@@ -1096,6 +1103,7 @@ internal fun resolveMorphVesselFaceRecipe(
         isDark = isDarkSurface,
         isOled = isOled,
         isLarge = false,
+        isTinted = isTinted,
         darkFraction = effectiveDarkFraction,
     )
 }

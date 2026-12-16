@@ -10,6 +10,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.designsystem.theme.toLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.model.ServerId
 import kotlinx.collections.immutable.persistentListOf
@@ -518,6 +519,49 @@ class MotionAndLiquidGlassPolishTest {
         assertTrue(landingCushion.translationYDp < miniLanding.translationYDp)
         assertTrue(landingCushion.scaleX > 1f && landingCushion.scaleX < miniLanding.scaleX)
         assertTrue(landingCushion.scaleY < 1f && landingCushion.scaleY > miniLanding.scaleY)
+    }
+
+    @Test
+    fun `dark dock glass dims harder over bright backdrops and Tinted out-dims Clear`() {
+        val darkOverBright = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 0f,
+        )
+        val darkOverDark = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 1f,
+        )
+        assertTrue(
+            "Dark glass must dim more strongly over bright backdrops (${darkOverBright.alpha} > ${darkOverDark.alpha})",
+            darkOverBright.alpha > darkOverDark.alpha,
+        )
+
+        val tinted = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.BALANCED_HAZE,
+        )
+        val clear = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.ULTRA_LIQUID_GLASS,
+        )
+        assertTrue(
+            "Tinted glass must dim more strongly than Clear (${tinted.alpha} > ${clear.alpha})",
+            tinted.alpha > clear.alpha,
+        )
     }
 
     @Test

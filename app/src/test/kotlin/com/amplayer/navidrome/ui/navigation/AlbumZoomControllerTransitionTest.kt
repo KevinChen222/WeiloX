@@ -1772,4 +1772,150 @@ class AlbumZoomControllerTransitionTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `tapping another album mid-CLOSING retires prior album in parallel and keeps both sources hidden`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val albumA = testAlbum("alb-A")
+            val anchorA = testAnchor("grid_alb_A", top = 800f)
+            val albumB = testAlbum("alb-B")
+            val anchorB = testAnchor("grid_alb_B", top = 1300f)
+
+            zoom.open(albumA, anchorA)
+            clock.advanceFrames(120)
+            zoom.dismissWithSpring()
+            clock.advanceFrames(6)
+
+            zoom.open(albumB, anchorB)
+            assertEquals(1, zoom.retiringFlights.size)
+            assertEquals("grid_alb_A", zoom.retiringFlights.first().anchor.sourceKey)
+            assertTrue(zoom.isSourceHidden("grid_alb_A"))
+            assertTrue(zoom.isSourceHidden("grid_alb_B"))
+            assertTrue(zoom.maxRetiringUnderlayFactor > 0.25f)
+
+            clock.advanceFrames(120)
+            assertTrue(zoom.retiringFlights.isEmpty())
+            assertFalse(zoom.isSourceHidden("grid_alb_A"))
+            assertTrue(zoom.isSourceHidden("grid_alb_B"))
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `rapid A-B-A ping-pong picks up retiring A smoothly from mid-air progress`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val albumA = testAlbum("alb-A")
+            val anchorA = testAnchor("grid_alb_A", top = 800f)
+            val albumB = testAlbum("alb-B")
+            val anchorB = testAnchor("grid_alb_B", top = 1300f)
+
+            zoom.open(albumA, anchorA)
+            clock.advanceFrames(120)
+            zoom.dismissWithSpring()
+            clock.advanceFrames(6)
+
+            zoom.open(albumB, anchorB)
+            clock.advanceFrames(2)
+            zoom.dismissWithSpring()
+            clock.advanceFrames(2)
+
+            zoom.open(albumA, anchorA)
+            assertEquals("alb-A", zoom.activeAlbum?.id)
+            assertTrue("Expected mid-air A progress > 0.05f, got ${zoom.progress}", zoom.progress > 0.05f)
+            assertTrue(zoom.retiringFlights.none { it.anchor.sourceKey == "grid_alb_A" })
+
+            clock.advanceFrames(120)
+            assertEquals(JellyZoomPhase.SETTLED, zoom.phase)
+            assertEquals(1f, zoom.progress, 1e-4f)
+            assertTrue(zoom.retiringFlights.isEmpty())
+            assertEquals("alb-A", zoom.activeAlbum?.id)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `rapid multi-album interruptions cap retiring flights at 3`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val albumIds = listOf("A", "B", "C", "D", "E")
+            for ((index, id) in albumIds.withIndex()) {
+                val album = testAlbum("alb-$id")
+                val anchor = testAnchor("grid_alb_$id", top = 600f + index * 320f)
+                zoom.open(album, anchor)
+                clock.advanceFrames(if (index == 0) 120 else 6)
+                zoom.dismissWithSpring()
+                clock.advanceFrames(6)
+            }
+
+            assertTrue(
+                "Retiring flights must be capped at 3, was ${zoom.retiringFlights.size}",
+                zoom.retiringFlights.size <= 3,
+            )
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `dismissImmediately clears both active and retiring flights`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val albumA = testAlbum("alb-A")
+            val anchorA = testAnchor("grid_alb_A", top = 800f)
+            val albumB = testAlbum("alb-B")
+            val anchorB = testAnchor("grid_alb_B", top = 1300f)
+
+            zoom.open(albumA, anchorA)
+            clock.advanceFrames(120)
+            zoom.dismissWithSpring()
+            clock.advanceFrames(6)
+            zoom.open(albumB, anchorB)
+            assertTrue(zoom.retiringFlights.isNotEmpty())
+
+            zoom.dismissImmediately()
+            assertTrue(zoom.retiringFlights.isEmpty())
+            assertFalse(zoom.isActive)
+            assertFalse(zoom.isSourceHidden("grid_alb_A"))
+            assertFalse(zoom.isSourceHidden("grid_alb_B"))
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun `shouldProxySourceTopChrome gates host composition, matching key, preview opening, and nav push handoff`() {
+        val clock = ManualFrameClock()
+        val (zoom, scope) = createController(clock)
+        try {
+            val libraryKey = AlbumZoomTopChromeKey()
+            val otherKey = AlbumZoomTopChromeKey()
+            val anchor = testAnchor("grid_alb_A", top = 800f).copy(topChromeKey = libraryKey)
+
+            zoom.isHostComposed = false
+            zoom.open(testAlbum("alb-A"), anchor)
+            assertFalse("Uncomposed host must not proxy top chrome", zoom.shouldProxySourceTopChrome(libraryKey))
+
+            zoom.isHostComposed = true
+            assertTrue("Active composed host must proxy matching topChromeKey", zoom.shouldProxySourceTopChrome(libraryKey))
+            assertFalse("Mismatched topChromeKey must never proxy", zoom.shouldProxySourceTopChrome(otherKey))
+
+            zoom.beginNavPushHandoff(targetEntryId = 99L)
+            assertFalse("Nav push handoff must disable Layer D proxy", zoom.shouldProxySourceTopChrome(libraryKey))
+
+            val previewAnchor = anchor.copy(openingBoundsInRoot = Rect(120f, 300f, 480f, 660f))
+            zoom.open(testAlbum("alb-B"), previewAnchor)
+            assertFalse("Opening from floating preview must not proxy Layer D", zoom.shouldProxySourceTopChrome(libraryKey))
+        } finally {
+            scope.cancel()
+        }
+    }
 }

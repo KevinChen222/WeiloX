@@ -7,23 +7,36 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import ui.feice.mochi.basic.computeCoverTriggerSourceAlpha
+import ui.feice.mochi.basic.computeDropletMetaballPanelAlpha
+import ui.feice.mochi.basic.computeEffectiveMetaballSmoothPx
+import ui.feice.mochi.basic.menu.morphClose
+import ui.feice.mochi.effect.content.continuousBlurDownsample
 import ui.feice.mochi.effect.glass.engine.GlassDampedSpring
 import ui.feice.mochi.effect.glass.engine.GlassMergeBuffer
 import ui.feice.mochi.effect.glass.engine.MOCHI_EXTERIOR_SHADOW_AGSL
 import ui.feice.mochi.effect.glass.engine.MOCHI_GLASMIO_FACE_AGSL
 import ui.feice.mochi.effect.glass.engine.MOCHI_LIVE_LENS_AGSL
+import ui.feice.mochi.effect.glass.engine.MOCHI_PYRAMID_MASK_AGSL
+import ui.feice.mochi.effect.glass.engine.MOCHI_PYRAMID_MID_BLUR_RATIO
 import ui.feice.mochi.effect.glass.engine.computeLiveGlassRectFromTransform
+import ui.feice.mochi.effect.glass.engine.computeMochiPyramidBlurWeights
 import ui.feice.mochi.effect.glass.engine.computeScreenSpaceGlassRoi
 import ui.feice.mochi.effect.glass.engine.outlineReach
 import ui.feice.mochi.effect.glass.engine.resolveLiveGlassSamplingScale
+import ui.feice.mochi.effect.glass.engine.resolveMochiEdgeClearBlurBand
+import ui.feice.mochi.effect.glass.engine.resolveMochiPyramidMidBlurPx
+import ui.feice.mochi.effect.glass.engine.resolveMochiSpecularRimAlphas
 import ui.feice.mochi.effect.glass.engine.shouldRebakeScreenSpaceGlassBackdrop
 import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceGlass
+import ui.feice.mochi.effect.glass.engine.shouldUseLiveScreenSpaceVariableBlur
 import ui.feice.mochi.theme.MochiGlass
 import ui.feice.mochi.theme.MochiGlassStyle
 
@@ -152,6 +165,110 @@ class CleanRoomGlassEngineTest {
     }
 
     @Test
+    fun liveScreenSpaceVariableBlurGateRoutesApi33PlusLiveBlurredGlassOnly() {
+        assertFalse(
+            "API 33+ live blurred glass with lens params must stay on uniform Stage-1 Gaussian " +
+                "blur to avoid the pre-refraction blur valley discontinuity",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Frosted glass keeps its static frosted bake",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = true,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Zero blur must stay a clear interior with no variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 0f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Sub-threshold blur (<= 0.5px) must not build a variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 0.5f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Non-finite blur radius must not build a variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = Float.NaN,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "Glass without clamped lens params must stay on the static bake layer",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = false,
+            ),
+        )
+        assertFalse(
+            "Disabled global blur must stay on the static bake layer",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 33,
+                isApi33Plus = true,
+                blurEnabled = false,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "API 31-32 lacks AGSL variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 31,
+                isApi33Plus = false,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+        assertFalse(
+            "API 31-32 lacks AGSL variable blur",
+            shouldUseLiveScreenSpaceVariableBlur(
+                sdkInt = 32,
+                isApi33Plus = false,
+                blurEnabled = true,
+                scaledBlurPx = 15f,
+                isFrosted = false,
+                hasLensParams = true,
+            ),
+        )
+    }
+
+    @Test
     fun liveScreenSpaceGlassRoiSamplingRebakeAndShadersMeetGuards() {
         // Sampling scale: 0.5x for blur >= 8px without chromatic aberration, else 1.0x
         assertEquals(0.5f, resolveLiveGlassSamplingScale(blurPx = 18f, chromaticAberration = false), 1e-5f)
@@ -268,5 +385,350 @@ class CleanRoomGlassEngineTest {
             "Live lens shader must clamp UV sampling strictly inside ROI texture bounds",
             MOCHI_LIVE_LENS_AGSL.contains("clamp(sampleCoord, float2(0.5), uTexBounds)"),
         )
+    }
+
+    @Test
+    fun freezeBackdropSuppressesSettledRebakeButNeverSkipsInitialBake() {
+        assertFalse(
+            "Frozen backdrop must not rebake on advancing epoch once a valid ROI is baked",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = true,
+                backdropEpoch = 9L,
+                lastBakedEpoch = 1L,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+                freezeBackdrop = true,
+            ),
+        )
+        assertTrue(
+            "Frozen backdrop must still perform the initial bake",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = false,
+                backdropEpoch = 9L,
+                lastBakedEpoch = Long.MIN_VALUE,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+                freezeBackdrop = true,
+            ),
+        )
+        assertTrue(
+            "Unfrozen settled glass keeps refreshing when the live epoch advances",
+            shouldRebakeScreenSpaceGlassBackdrop(
+                hasBaked = true,
+                backdropEpoch = 9L,
+                lastBakedEpoch = 1L,
+                isActivelyMorphing = false,
+                geometryOrStyleChanged = false,
+                freezeBackdrop = false,
+            ),
+        )
+    }
+
+    @Test
+    fun dropletMetaballPanelAlphaDissolvesOnClose() {
+        assertEquals(
+            1f,
+            computeDropletMetaballPanelAlpha(
+                settled = 0f,
+                absorbed = 0f,
+                isClosing = true,
+                closeFraction = 0.60f,
+            ),
+            1e-5f,
+        )
+        val mid = computeDropletMetaballPanelAlpha(
+            settled = 0f,
+            absorbed = 0f,
+            isClosing = true,
+            closeFraction = 0.67f,
+        )
+        assertTrue("Close midpoint must be partially transparent", mid > 0f && mid < 1f)
+        var previous = computeDropletMetaballPanelAlpha(0f, 0f, true, closeFraction = 0.64f)
+        for (closeFraction in listOf(0.66f, 0.68f, 0.70f)) {
+            val alpha = computeDropletMetaballPanelAlpha(0f, 0f, true, closeFraction = closeFraction)
+            assertTrue(
+                "Panel alpha must decrease monotonically from closeFraction 0.64 to 0.70",
+                alpha < previous,
+            )
+            previous = alpha
+        }
+        assertEquals(
+            0f,
+            computeDropletMetaballPanelAlpha(
+                settled = 0f,
+                absorbed = 0f,
+                isClosing = true,
+                closeFraction = 0.74f,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            computeDropletMetaballPanelAlpha(settled = 0f, absorbed = 0f, isClosing = false),
+            1e-5f,
+        )
+        assertEquals(
+            1f,
+            computeDropletMetaballPanelAlpha(settled = 0.10f, absorbed = 0f, isClosing = false),
+            1e-5f,
+        )
+        val openPanel = computeDropletMetaballPanelAlpha(settled = 0.09f, absorbed = 0f, isClosing = false)
+        val openSource = computeCoverTriggerSourceAlpha(settled = 0.09f, isClosing = false, overlapsAnchor = true)
+        assertTrue(
+            "Open handoff must not dip below full opacity",
+            openPanel + openSource >= 1.0f,
+        )
+    }
+
+    @Test
+    fun coverTriggerSourceAlphaHidesOverlappingAnchorOnClose() {
+        assertEquals(
+            0f,
+            computeCoverTriggerSourceAlpha(
+                settled = 0f,
+                isClosing = true,
+                overlapsAnchor = true,
+                closeFraction = 0.56f,
+            ),
+            1e-5f,
+        )
+        val mid = computeCoverTriggerSourceAlpha(
+            settled = 0f,
+            isClosing = true,
+            overlapsAnchor = true,
+            closeFraction = 0.62f,
+        )
+        assertTrue("Close midpoint must be partially visible", mid > 0f && mid < 1f)
+        assertEquals(
+            1f,
+            computeCoverTriggerSourceAlpha(
+                settled = 0f,
+                isClosing = true,
+                overlapsAnchor = true,
+                closeFraction = 0.68f,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            1f,
+            computeCoverTriggerSourceAlpha(
+                settled = 0f,
+                isClosing = true,
+                overlapsAnchor = false,
+                closeFraction = 0.62f,
+            ),
+            1e-5f,
+        )
+    }
+
+    @Test
+    fun effectiveMetaballSmoothTapersToZeroOnClose() {
+        assertEquals(
+            18f,
+            computeEffectiveMetaballSmoothPx(
+                rawFusePx = 18f,
+                settled = 0f,
+                isClosing = true,
+                closeFraction = 0.36f,
+            ),
+            1e-5f,
+        )
+        val mid = computeEffectiveMetaballSmoothPx(18f, 0f, true, closeFraction = 0.46f)
+        assertTrue("Close midpoint must be partially fused", mid > 0f && mid < 18f)
+        assertEquals(
+            0f,
+            computeEffectiveMetaballSmoothPx(
+                rawFusePx = 18f,
+                settled = 0f,
+                isClosing = true,
+                closeFraction = 0.56f,
+            ),
+            1e-5f,
+        )
+        assertEquals(
+            18f,
+            computeEffectiveMetaballSmoothPx(rawFusePx = 18f, settled = 0f, isClosing = false),
+            1e-5f,
+        )
+        assertEquals(
+            0f,
+            computeEffectiveMetaballSmoothPx(rawFusePx = Float.NaN, settled = 1f, isClosing = false),
+            1e-5f,
+        )
+    }
+
+    @Test
+    fun morphCloseWithZeroLiftScaleConvergesOntoFixedAnchor() {
+        val frame = morphClose(
+            t = 0.34f,
+            startT = null,
+            anchor = Rect(200f, 40f, 512f, 172f),
+            card = Rect(50f, 190f, 512f, 970f),
+            cardRadius = 72f,
+            density = 3f,
+            detach = false,
+            liftScale = 0f,
+        )
+        assertTrue("Droplet top must not lift above the fixed anchor", frame.droplet.top >= 40f - 0.5f)
+        assertTrue(abs(frame.droplet.width - 312f) < 1f)
+        assertTrue(abs(frame.droplet.height - 132f) < 1f)
+        assertTrue("Platter must stay at or above the anchor bottom", frame.platter.bottom <= 172f + 0.5f)
+    }
+
+    @Test
+    fun continuousBlurDownsampleLocksToQuarterResAcrossDragRange() {
+        assertEquals(4, continuousBlurDownsample(10.1f))
+        assertEquals(4, continuousBlurDownsample(16.5f))
+        assertEquals(4, continuousBlurDownsample(21.0f))
+        assertEquals(8, continuousBlurDownsample(28.0f))
+        assertEquals(1, continuousBlurDownsample(2.0f))
+        assertEquals(2, continuousBlurDownsample(5.0f))
+    }
+
+    @Test
+    fun edgeClearBlurBandScalesForButtonsAndMenuPanels() {
+        // 44dp button at density 3 -> 132px
+        val button = resolveMochiEdgeClearBlurBand(minDimensionPx = 44f * 3f, density = 3f)
+        assertEquals(44f * 0.045f * 3f, button.clearRimPx, 1e-4f)
+        assertEquals(44f * 0.25f * 3f, button.fadeEndPx, 1e-4f)
+
+        // 254dp menu panel at density 3 -> 762px, clamped clear rim (2.0dp) & fade end (22dp)
+        val menu = resolveMochiEdgeClearBlurBand(minDimensionPx = 254f * 3f, density = 3f)
+        assertEquals(2.0f * 3f, menu.clearRimPx, 1e-4f)
+        assertEquals(22f * 3f, menu.fadeEndPx, 1e-4f)
+        assertTrue(menu.clearRimPx < menu.fadeEndPx)
+
+        // Density 1 keeps the dp clamps visible but smaller in px
+        val buttonDp1 = resolveMochiEdgeClearBlurBand(minDimensionPx = 44f, density = 1f)
+        assertEquals(44f * 0.045f, buttonDp1.clearRimPx, 1e-4f)
+        assertEquals(11f, buttonDp1.fadeEndPx, 1e-4f)
+
+        // Degenerate inputs fall back safely and never produce a sub-pixel clear rim
+        val invalid = resolveMochiEdgeClearBlurBand(minDimensionPx = Float.NaN, density = 0f)
+        assertEquals(1.25f, invalid.clearRimPx, 1e-4f)
+        assertEquals(8f, invalid.fadeEndPx, 1e-4f)
+        val tiny = resolveMochiEdgeClearBlurBand(minDimensionPx = 1f, density = 3f)
+        assertTrue(tiny.clearRimPx >= 1f)
+        assertTrue(tiny.fadeEndPx >= tiny.clearRimPx + 2f)
+    }
+
+    @Test
+    fun pyramidBlurWeightsConserveUnitSumWithZeroSharpDeepOverlap() {
+        val sharp = computeMochiPyramidBlurWeights(0f)
+        assertEquals(1f, sharp.w0, 1e-5f)
+        assertEquals(0f, sharp.w1, 1e-5f)
+        assertEquals(0f, sharp.w2, 1e-5f)
+
+        val mid = computeMochiPyramidBlurWeights(0.5f)
+        assertEquals(0f, mid.w0, 1e-5f)
+        assertEquals(1f, mid.w1, 1e-5f)
+        assertEquals(0f, mid.w2, 1e-5f)
+
+        val deep = computeMochiPyramidBlurWeights(1f)
+        assertEquals(0f, deep.w0, 1e-5f)
+        assertEquals(0f, deep.w1, 1e-5f)
+        assertEquals(1f, deep.w2, 1e-5f)
+
+        for (step in 0..100) {
+            val weights = computeMochiPyramidBlurWeights(step / 100f)
+            assertEquals(1f, weights.w0 + weights.w1 + weights.w2, 1e-4f)
+            assertTrue(weights.w0 >= -1e-5f)
+            assertTrue(weights.w1 >= -1e-5f)
+            assertTrue(weights.w2 >= -1e-5f)
+            assertTrue("Sharp and deep levels must not overlap", weights.w0 <= 1e-5f || weights.w2 <= 1e-5f)
+        }
+
+        // Out-of-range and non-finite fades clamp safely.
+        assertEquals(1f, computeMochiPyramidBlurWeights(-1f).w0, 1e-5f)
+        assertEquals(1f, computeMochiPyramidBlurWeights(Float.NaN).w2, 1e-5f)
+
+        assertEquals(12f * MOCHI_PYRAMID_MID_BLUR_RATIO, resolveMochiPyramidMidBlurPx(12f), 1e-4f)
+        assertEquals(0.5f, resolveMochiPyramidMidBlurPx(1f), 1e-5f)
+        assertEquals(0f, resolveMochiPyramidMidBlurPx(0.05f), 1e-5f)
+        assertEquals(0f, resolveMochiPyramidMidBlurPx(Float.NaN), 1e-5f)
+    }
+
+    @Test
+    fun pyramidMaskAgslContainsSingleTapLevelSelectionAndSafeEarlyExit() {
+        val shader = MOCHI_PYRAMID_MASK_AGSL
+        assertTrue(shader.contains("uniform shader content;"))
+        assertTrue(shader.contains("uniform float2 uSize;"))
+        assertTrue(shader.contains("uniform float2 uOffset;"))
+        assertTrue(shader.contains("uniform float4 uCornerRadii;"))
+        assertTrue(shader.contains("uniform float2 uLayerBounds;"))
+        assertTrue(shader.contains("uniform float uEdgeClearPx;"))
+        assertTrue(shader.contains("uniform float uEdgeFadeEndPx;"))
+        assertTrue(shader.contains("uniform float uLevel;"))
+        assertTrue(shader.contains("half4 main(float2 coord)"))
+        assertTrue(shader.contains("float sd = sdRoundedRect(centered, halfSize, r);"))
+        assertTrue(shader.contains("float d = max(0.0, -sd);"))
+        assertTrue(
+            shader.contains(
+                "float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);",
+            ),
+        )
+        assertTrue(shader.contains("float u01 = smoothstep(0.0, 0.5, fade);"))
+        assertTrue(shader.contains("float u12 = smoothstep(0.5, 1.0, fade);"))
+        assertTrue(shader.contains("float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);"))
+        assertTrue(shader.contains("if (w <= 0.0005) {"))
+        assertTrue(shader.contains("return half4(0.0);"))
+        assertTrue(shader.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);"))
+        assertEquals(1, Regex("""content\.eval""").findAll(shader).count())
+        assertFalse(Regex("""\bvec[234]\b""").containsMatchIn(shader))
+        assertFalse(Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(shader))
+        assertFalse(shader.contains("0.0h"))
+    }
+
+    @Test
+    fun liveLensAgslIncludesSdfFadedVeilAndSpecularRimStaysVisibleInDarkMode() {
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("uniform float uVeilFadeEndPx;"))
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("float computeVeilScale(float sd, float fadeEndPx)"))
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("computeVeilScale(sd, uVeilFadeEndPx)"))
+        assertTrue(MOCHI_LIVE_LENS_AGSL.contains("mix(0.25, 1.0, smoothstep(0.0, fadeEndPx, d))"))
+
+        val darkRim = resolveMochiSpecularRimAlphas(
+            isDark = true,
+            pressBoost = 0f,
+            tuning = MochiGlassTuning.Default,
+        )
+        assertTrue(darkRim.topAlpha in 0.24f..0.32f)
+        assertTrue(darkRim.contactAlpha >= 0.20f)
+        assertTrue(darkRim.midAlpha > 0f)
+        assertTrue(darkRim.bottomAlpha > 0f)
+
+        val pressed = resolveMochiSpecularRimAlphas(
+            isDark = true,
+            pressBoost = 1f,
+            tuning = MochiGlassTuning.Default,
+        )
+        assertTrue(pressed.topAlpha >= darkRim.topAlpha)
+        assertTrue(pressed.bottomAlpha >= darkRim.bottomAlpha)
+        assertTrue(pressed.topAlpha <= 0.60f)
+        assertTrue(pressed.bottomAlpha <= 0.36f)
+    }
+
+    @Test
+    fun glasmioFaceAgsUsesLowAlphaGuardAndHuePreservingSoftKnee() {
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("if (sampled.a <= half(0.004)) {"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("return half4(0.0);"))
+        assertTrue(
+            MOCHI_GLASMIO_FACE_AGSL.contains(
+                "half3 c = clamp(sampled.rgb / sampled.a, half3(0.0), half3(1.0));",
+            ),
+        )
+        assertTrue(
+            MOCHI_GLASMIO_FACE_AGSL.contains(
+                "half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));",
+            ),
+        )
+        assertTrue(
+            MOCHI_GLASMIO_FACE_AGSL.contains(
+                "half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));",
+            ),
+        )
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("half mappedY = Y * (fp.z - fp.y) + fp.y;"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("if (maxC > half(1.0)) {"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("c = mix(c, ff.rgb, ff.a);"))
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("return half4(c * sampled.a, sampled.a);"))
     }
 }

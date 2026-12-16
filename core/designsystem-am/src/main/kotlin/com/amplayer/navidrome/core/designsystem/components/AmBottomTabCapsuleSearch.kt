@@ -147,6 +147,7 @@ internal fun AmLiquidGlassSearchCapsule(
         isMiniPlayer = false,
         palette = dynamicPalette,
         backdropDarkness = backdropDarkness,
+        glassTier = effectiveTier,
     )
 
     var lastHandledFocusToken by remember { mutableIntStateOf(focusRequestToken) }
@@ -268,6 +269,7 @@ internal fun AmLiquidGlassSearchCapsule(
                                 isMiniPlayer = false,
                                 palette = dynamicPalette,
                                 backdropDarkness = readSearchDarkness(),
+                                glassTier = effectiveTier,
                             )
                         }
                     } else {
@@ -311,7 +313,7 @@ internal fun AmLiquidGlassSearchCapsule(
 
         // Leading search icon smoothly glides from centered circle icon -> search bar leading slot
         AmTintedIcon(
-            painter = rememberVectorPainter(WeiloMochiIcons.search()),
+            painter = rememberVectorPainter(AmIcons.Search),
             contentDescription = null,
             tint = iconTint,
             modifier = Modifier
@@ -533,7 +535,14 @@ internal fun AmCircularGlassCloseButton(
         hasBackdrop = backdrop != null,
     )
     val resolveCircleTint: (Float?) -> Color = { darkness ->
-        resolveDockGlassTint(colors, circleEngine, false, dynamicPalette, darkness)
+        resolveDockGlassTint(
+            colors = colors,
+            engine = circleEngine,
+            isMiniPlayer = false,
+            palette = dynamicPalette,
+            backdropDarkness = darkness,
+            glassTier = effectiveTier,
+        )
     }
     val dockOptics = LocalLiquidGlassTuning.current.optics.dockCapsule
     val readCloseDarkness = { backdropDarknessProvider?.invoke() ?: backdropDarkness }

@@ -35,7 +35,12 @@ data class AlbumZoomEditorialOverlay(
  * the entire top chrome above the expanding/shrinking card without cross-screen collisions.
  */
 @Stable
-class AlbumZoomTopChromeKey
+class AlbumZoomTopChromeKey(val stableId: String? = null) {
+    override fun equals(other: Any?): Boolean =
+        if (this === other) true else other is AlbumZoomTopChromeKey && stableId != null && stableId == other.stableId
+
+    override fun hashCode(): Int = stableId?.hashCode() ?: System.identityHashCode(this)
+}
 
 /**
  * Live-recorded GPU layer state for a source screen's floating top chrome while proxied to

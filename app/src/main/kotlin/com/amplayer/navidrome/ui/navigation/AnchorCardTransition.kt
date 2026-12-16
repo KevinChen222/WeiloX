@@ -1,0 +1,1029 @@
+package com.amplayer.navidrome.ui.navigation
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.SpringSpec
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.ScaleFactor
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.data.LibraryCategoryKey
+import com.amplayer.navidrome.ui.LibrarySubPage
+import kotlin.math.PI
+import kotlin.math.abs
+import kotlin.math.min
+import kotlin.math.sin
+
+/**
+ * Unified key identifying an anchor card that can morph into a full-page destination.
+ * Keys intentionally describe the *semantic* category so a card survives list reordering and
+ * recomposition (never keyed by a lazy-list index or a captured composable instance).
+ */
+sealed interface AnchorCardKey {
+    data object DailyRecommendations : AnchorCardKey
+
+    data class LibraryCategory(val subPage: LibrarySubPage) : AnchorCardKey
+}
+
+/**
+ * Maps a browse route to the anchor card it grew out of, or `null` when the destination has no
+ * matching card and must therefore use the standard horizontal Push/Pop transition.
+ */
+fun anchorCardKeyForBrowseRoute(route: BrowseRoute): AnchorCardKey? = when (route) {
+    is BrowseRoute.DailyRecommendations -> AnchorCardKey.DailyRecommendations
+    is BrowseRoute.LibrarySub -> when (val page = route.page) {
+        LibrarySubPage.ALL_PLAYLISTS,
+        LibrarySubPage.ALL_ARTISTS,
+        LibrarySubPage.ALL_ALBUMS,
+        LibrarySubPage.ALL_SONGS,
+        LibrarySubPage.ALL_GENRES,
+        LibrarySubPage.STARRED,
+        LibrarySubPage.MUSIC_FOLDERS,
+        LibrarySubPage.ALL_PODCASTS,
+        -> AnchorCardKey.LibraryCategory(page)
+
+        is LibrarySubPage.CUSTOM_SECTION -> AnchorCardKey.LibraryCategory(page)
+        // Genre drill-down is opened from a genre row, not from a fixed library category card.
+        LibrarySubPage.GENRE_ALBUMS -> null
+    }
+    else -> null
+}
+
+/** Maps a persisted library category tile back to its browse sub-page (Downloads is an overlay). */
+fun libraryCategoryKeyToSubPage(key: LibraryCategoryKey): LibrarySubPage? = when (key) {
+    LibraryCategoryKey.PLAYLISTS -> LibrarySubPage.ALL_PLAYLISTS
+    LibraryCategoryKey.ARTISTS -> LibrarySubPage.ALL_ARTISTS
+    LibraryCategoryKey.ALBUMS -> LibrarySubPage.ALL_ALBUMS
+    LibraryCategoryKey.SONGS -> LibrarySubPage.ALL_SONGS
+    LibraryCategoryKey.GENRES -> LibrarySubPage.ALL_GENRES
+    LibraryCategoryKey.STARRED -> LibrarySubPage.STARRED
+    LibraryCategoryKey.MUSIC_FOLDERS -> LibrarySubPage.MUSIC_FOLDERS
+    LibraryCategoryKey.PODCASTS -> LibrarySubPage.ALL_PODCASTS
+    LibraryCategoryKey.DOWNLOADS -> null
+}
+
+/** Latest measured source-card geometry in root/window coordinates. */
+data class AnchorCardBounds(
+    val rectInRoot: Rect,
+    val cornerRadiusDp: Float,
+    val isHeroCard: Boolean = false,
+    val topChromeKey: AlbumZoomTopChromeKey? = null,
+)
+
+/** Source-card geometry translated into the transition host's local coordinate space. */
+data class AnchorCardHostRect(
+    val left: Float,
+    val top: Float,
+    val right: Float,
+    val bottom: Float,
+    val cornerRadiusDp: Float,
+    val anchorKey: AnchorCardKey? = null,
+    val isHeroCard: Boolean = false,
+    val topChromeKey: AlbumZoomTopChromeKey? = null,
+) {
+    val width: Float get() = (right - left).coerceAtLeast(0f)
+    val height: Float get() = (bottom - top).coerceAtLeast(0f)
+}
+
+/**
+ * Latched visual payload that lets the navigation host rebuild the hero card's 3-layer bridge
+ * (cover + bottom blur + editorial overlay + play button) while the source card is hidden.
+ */
+data class AnchorHeroBridgeVisual(
+    val painter: Painter?,
+    val editorialOverlay: AlbumZoomEditorialOverlay?,
+    val bottomBlurEffect: RenderEffect?,
+    val showPlayButton: Boolean,
+)
+
+/**
+ * Latched visual payload for a non-hero library list row so the navigation host can rebuild the
+ * exact row surface (icon + label + count + chevron) on top of the expanding destination card.
+ */
+data class AnchorListRowBridgeVisual(
+    val icon: ImageVector,
+    val chevronIcon: ImageVector,
+    val label: String,
+    val countLabel: String,
+    val containerColor: Color,
+)
+
+/**
+ * Shared registry of anchor card bounds.
+ *
+ * Deliberately backed by a plain [HashMap] instead of `mutableStateMapOf`: layout passes update
+ * bounds on every scroll frame, and those writes must never schedule a recomposition. Consumers
+ * read the registry only when a navigation transition actually starts.
+ */
+@Stable
+class AnchorCardRegistry {
+    private val bounds = HashMap<AnchorCardKey, AnchorCardBounds>()
+    private val painterMap = HashMap<AnchorCardKey, Painter>()
+    private val heroBridgeMap = HashMap<AnchorCardKey, AnchorHeroBridgeVisual>()
+    private val listRowBridgeMap = HashMap<AnchorCardKey, AnchorListRowBridgeVisual>()
+    private val topChromeBottomMap = HashMap<AlbumZoomTopChromeKey, Float>()
+
+    var activeHiddenKey by mutableStateOf<AnchorCardKey?>(null)
+    var activeTopChromeKey by mutableStateOf<AlbumZoomTopChromeKey?>(null)
+
+    internal var currentUnderlayScale: Float = 1f
+    internal var underlayPivotInRoot: Offset = Offset.Zero
+    internal var hostOriginInRoot: Offset = Offset.Zero
+    internal var hostViewportSize: Size = Size.Zero
+
+    private var activeHasSourceBridge by mutableStateOf(false)
+    private var activeIsClosing by mutableStateOf(false)
+    private var activeExpandFractionProvider by mutableStateOf<(() -> Float)?>(null)
+    private var activeAnchorHostRect: AnchorCardHostRect? = null
+    private var activeContainerColor: Color = Color.Black
+    private var activeClosingStartRect: Rect? = null
+    private var activeClosingStartCornerDp: Float? = null
+    private val backdropPatchClipPath = Path()
+
+    fun beginFlight(
+        key: AnchorCardKey?,
+        hasSourceBridge: Boolean,
+        isClosing: Boolean,
+        readExpandFraction: (() -> Float)?,
+        topChromeKey: AlbumZoomTopChromeKey? = null,
+        anchorRect: AnchorCardHostRect? = null,
+        containerColor: Color = Color.Black,
+        closingStartRect: Rect? = null,
+        closingStartCornerDp: Float? = null,
+    ) {
+        activeHiddenKey = key
+        activeTopChromeKey = topChromeKey
+        activeHasSourceBridge = hasSourceBridge
+        activeIsClosing = isClosing
+        activeExpandFractionProvider = readExpandFraction
+        activeAnchorHostRect = anchorRect
+        activeContainerColor = containerColor
+        activeClosingStartRect = closingStartRect
+        activeClosingStartCornerDp = closingStartCornerDp
+    }
+
+    fun clearFlight() {
+        activeHiddenKey = null
+        activeTopChromeKey = null
+        activeHasSourceBridge = false
+        activeIsClosing = false
+        activeExpandFractionProvider = null
+        activeAnchorHostRect = null
+        activeClosingStartRect = null
+        activeClosingStartCornerDp = null
+        currentUnderlayScale = 1f
+    }
+
+    fun hasAnchor(key: AnchorCardKey): Boolean = bounds.containsKey(key)
+
+    fun updateTopChromeBottom(key: AlbumZoomTopChromeKey, bottomInRoot: Float) {
+        if (bottomInRoot.isFinite() && bottomInRoot > 0f) {
+            topChromeBottomMap[key] = bottomInRoot
+        }
+    }
+
+    fun resolveTopChromeBottom(key: AlbumZoomTopChromeKey): Float = topChromeBottomMap[key] ?: 0f
+
+    fun currentTopChromeAlpha(): Float {
+        if (activeTopChromeKey == null) return 0f
+        return AnchorCardTransitionSpec.anchorSourceTopChromeAlpha(
+            activeExpandFractionProvider?.invoke() ?: 0f,
+        )
+    }
+
+    fun observeTopChromeMotionFrame(): Float = activeExpandFractionProvider?.invoke() ?: 0f
+
+    fun shouldPatchTopChromeBackdrop(key: AlbumZoomTopChromeKey): Boolean =
+        activeTopChromeKey == key &&
+            activeHiddenKey != null &&
+            currentTopChromeAlpha() > 0.001f
+
+    fun drawPatchedAnchorCardInBackdrop(
+        key: AlbumZoomTopChromeKey,
+        backdropOriginInRoot: Offset,
+        drawScope: DrawScope,
+    ) {
+        if (!shouldPatchTopChromeBackdrop(key)) return
+        val anchorKey = activeHiddenKey ?: return
+        val source = activeAnchorHostRect ?: return
+        val viewportWidth = hostViewportSize.width
+        val viewportHeight = hostViewportSize.height
+        if (!viewportWidth.isFinite() ||
+            !viewportHeight.isFinite() ||
+            viewportWidth <= 0f ||
+            viewportHeight <= 0f
+        ) {
+            return
+        }
+
+        val expand = activeExpandFractionProvider?.invoke() ?: 0f
+        val closingStartRect = activeClosingStartRect
+        val reveal: Rect
+        val cornerDp: Float
+        if (activeIsClosing && closingStartRect != null) {
+            reveal = AnchorCardTransitionSpec.anchorRevealRectFromStart(
+                source = source,
+                startRect = closingStartRect,
+                expandFraction = expand,
+            )
+            cornerDp = AnchorCardTransitionSpec.anchorRevealCornerDpFromStart(
+                sourceCornerDp = source.cornerRadiusDp,
+                startCornerDp = activeClosingStartCornerDp
+                    ?: AnchorCardTransitionSpec.PREDICTIVE_MAX_CORNER_DP,
+                expandFraction = expand,
+            )
+        } else {
+            reveal = AnchorCardTransitionSpec.anchorRevealRect(
+                source = source,
+                fullWidth = viewportWidth,
+                fullHeight = viewportHeight,
+                expandFraction = expand,
+            )
+            cornerDp = AnchorCardTransitionSpec.anchorRevealCornerDp(
+                sourceCornerDp = source.cornerRadiusDp,
+                expandFraction = expand,
+            )
+        }
+
+        val restingBackdropOrigin = unscalePointAroundPivot(
+            point = backdropOriginInRoot,
+            pivot = underlayPivotInRoot,
+            scale = currentUnderlayScale,
+        )
+        val dx = hostOriginInRoot.x - restingBackdropOrigin.x
+        val dy = hostOriginInRoot.y - restingBackdropOrigin.y
+        val left = reveal.left + dx
+        val top = reveal.top + dy
+        val right = reveal.right + dx
+        val bottom = reveal.bottom + dy
+        val dstW = right - left
+        val dstH = bottom - top
+        if (!dstW.isFinite() ||
+            !dstH.isFinite() ||
+            dstW <= 0.5f ||
+            dstH <= 0.5f
+        ) {
+            return
+        }
+        val canvasWidth = drawScope.size.width
+        val canvasHeight = drawScope.size.height
+        if (!canvasWidth.isFinite() ||
+            !canvasHeight.isFinite() ||
+            bottom <= 0f ||
+            top >= canvasHeight ||
+            right <= 0f ||
+            left >= canvasWidth
+        ) {
+            return
+        }
+
+        val cornerPx = with(drawScope) {
+            cornerDp.coerceAtLeast(0f).dp.toPx()
+        }.coerceIn(0f, minOf(dstW, dstH) * 0.5f)
+        backdropPatchClipPath.reset()
+        backdropPatchClipPath.addRoundRect(
+            RoundRect(
+                rect = Rect(left = left, top = top, right = right, bottom = bottom),
+                cornerRadius = CornerRadius(cornerPx, cornerPx),
+            ),
+        )
+
+        drawScope.clipPath(backdropPatchClipPath) {
+            drawRect(color = activeContainerColor)
+            val painter = resolveHeroBridge(anchorKey)?.painter ?: resolvePainter(anchorKey)
+            val bridgeAlpha = AnchorCardTransitionSpec.anchorSourceBridgeAlpha(
+                expandFraction = expand,
+                isClosing = activeIsClosing,
+            )
+            if (painter != null && bridgeAlpha > 0.001f) {
+                val intrinsic = painter.intrinsicSize
+                val bridgeSize = Size(dstW, dstH)
+                val scaleFactor = if (
+                    intrinsic.isSpecified &&
+                    intrinsic.width > 0f &&
+                    intrinsic.height > 0f
+                ) {
+                    ContentScale.Crop.computeScaleFactor(intrinsic, bridgeSize)
+                } else {
+                    ScaleFactor(1f, 1f)
+                }
+                val drawWidth = if (intrinsic.isSpecified && intrinsic.width > 0f) {
+                    intrinsic.width * scaleFactor.scaleX
+                } else {
+                    dstW
+                }
+                val drawHeight = if (intrinsic.isSpecified && intrinsic.height > 0f) {
+                    intrinsic.height * scaleFactor.scaleY
+                } else {
+                    dstH
+                }
+                val drawLeft = left + (dstW - drawWidth) * 0.5f
+                val drawTop = top + (dstH - drawHeight) * 0.5f
+                translate(left = drawLeft, top = drawTop) {
+                    with(painter) {
+                        draw(
+                            size = Size(drawWidth, drawHeight),
+                            alpha = bridgeAlpha,
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    fun readSourceAlpha(key: AnchorCardKey): Float {
+        if (activeHiddenKey != key) return 1f
+        val readExpand = activeExpandFractionProvider ?: return 0f
+        return AnchorCardTransitionSpec.anchorSourceCardAlpha(
+            expandFraction = readExpand(),
+            hasSourceBridge = activeHasSourceBridge,
+            isClosing = activeIsClosing,
+        )
+    }
+
+    fun update(
+        key: AnchorCardKey,
+        rectInRoot: Rect,
+        cornerRadiusDp: Float,
+        isHeroCard: Boolean = false,
+        topChromeKey: AlbumZoomTopChromeKey? = null,
+    ) {
+        if (!rectInRoot.left.isFinite() ||
+            !rectInRoot.top.isFinite() ||
+            !rectInRoot.right.isFinite() ||
+            !rectInRoot.bottom.isFinite()
+        ) {
+            return
+        }
+        if (rectInRoot.width < MIN_ANCHOR_SIZE_PX || rectInRoot.height < MIN_ANCHOR_SIZE_PX) {
+            return
+        }
+        val safeCorner = if (cornerRadiusDp.isFinite()) cornerRadiusDp.coerceAtLeast(0f) else 0f
+        val previous = bounds[key]
+        if (previous != null &&
+            abs(previous.rectInRoot.left - rectInRoot.left) <= BOUNDS_EPSILON_PX &&
+            abs(previous.rectInRoot.top - rectInRoot.top) <= BOUNDS_EPSILON_PX &&
+            abs(previous.rectInRoot.right - rectInRoot.right) <= BOUNDS_EPSILON_PX &&
+            abs(previous.rectInRoot.bottom - rectInRoot.bottom) <= BOUNDS_EPSILON_PX &&
+            abs(previous.cornerRadiusDp - safeCorner) <= CORNER_EPSILON_DP &&
+            previous.isHeroCard == isHeroCard &&
+            previous.topChromeKey === topChromeKey
+        ) {
+            return
+        }
+        bounds[key] = AnchorCardBounds(
+            rectInRoot = rectInRoot,
+            cornerRadiusDp = safeCorner,
+            isHeroCard = isHeroCard,
+            topChromeKey = topChromeKey,
+        )
+    }
+
+    fun updatePainter(key: AnchorCardKey, painter: Painter?) {
+        if (painter != null) {
+            painterMap[key] = painter
+        } else {
+            painterMap.remove(key)
+        }
+    }
+
+    fun resolvePainter(key: AnchorCardKey): Painter? = painterMap[key]
+
+    fun updateHeroBridge(key: AnchorCardKey, visual: AnchorHeroBridgeVisual) {
+        heroBridgeMap[key] = visual
+    }
+
+    fun resolveHeroBridge(key: AnchorCardKey): AnchorHeroBridgeVisual? = heroBridgeMap[key]
+
+    fun updateListRowBridge(key: AnchorCardKey, visual: AnchorListRowBridgeVisual) {
+        listRowBridgeMap[key] = visual
+    }
+
+    fun resolveListRowBridge(key: AnchorCardKey): AnchorListRowBridgeVisual? = listRowBridgeMap[key]
+
+    fun resolveInHost(
+        key: AnchorCardKey,
+        hostOriginInRoot: Offset,
+        hostWidthPx: Float,
+        hostHeightPx: Float,
+    ): AnchorCardHostRect? {
+        val stored = bounds[key] ?: return null
+        if (!hostOriginInRoot.x.isFinite() ||
+            !hostOriginInRoot.y.isFinite() ||
+            !hostWidthPx.isFinite() ||
+            !hostHeightPx.isFinite() ||
+            hostWidthPx <= 0f ||
+            hostHeightPx <= 0f
+        ) {
+            return null
+        }
+
+        val left = stored.rectInRoot.left - hostOriginInRoot.x
+        val top = stored.rectInRoot.top - hostOriginInRoot.y
+        val right = stored.rectInRoot.right - hostOriginInRoot.x
+        val bottom = stored.rectInRoot.bottom - hostOriginInRoot.y
+        if (!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) {
+            return null
+        }
+
+        val width = right - left
+        val height = bottom - top
+        if (width < MIN_ANCHOR_SIZE_PX || height < MIN_ANCHOR_SIZE_PX) {
+            return null
+        }
+        // Fully scrolled out of the host viewport: morphing from an invisible rect looks broken.
+        if (right <= 0f || left >= hostWidthPx || bottom <= 0f || top >= hostHeightPx) {
+            return null
+        }
+
+        return AnchorCardHostRect(
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            cornerRadiusDp = stored.cornerRadiusDp,
+            anchorKey = key,
+            isHeroCard = stored.isHeroCard,
+            topChromeKey = stored.topChromeKey,
+        )
+    }
+
+    private companion object {
+        const val MIN_ANCHOR_SIZE_PX = 24f
+        const val BOUNDS_EPSILON_PX = 0.5f
+        const val CORNER_EPSILON_DP = 0.01f
+    }
+}
+
+/** Provides the anchor-card registry to browse content; `null` disables anchor tracking. */
+val LocalAnchorCardRegistry = staticCompositionLocalOf<AnchorCardRegistry?> { null }
+
+/**
+ * Registers this composable's latest root bounds for [key] on every layout pass.
+ * Writes go straight into [AnchorCardRegistry] and therefore never trigger recomposition.
+ */
+fun Modifier.anchorCardSource(
+    key: AnchorCardKey?,
+    cornerRadiusDp: Dp,
+    isHeroCard: Boolean = false,
+): Modifier {
+    val resolvedKey = key ?: return this
+    return composed {
+        val registry = LocalAnchorCardRegistry.current
+        if (registry == null) {
+            this
+        } else {
+            val topChromeKey = LocalAlbumZoomTopChromeKey.current
+            val isNavTransitioning by rememberUpdatedState(LocalIsNavTransitioning.current)
+            this.onGloballyPositioned { coordinates ->
+                // A mid-flight press-scale / underlay scale must never pollute the latched
+                // source rect (re-measuring the scaled card would shrink the next flight).
+                if (coordinates.isAttached &&
+                    !isNavTransitioning &&
+                    registry.activeHiddenKey == null
+                ) {
+                    registry.update(
+                        key = resolvedKey,
+                        rectInRoot = coordinates.unclippedBoundsInRoot(),
+                        cornerRadiusDp = cornerRadiusDp.value,
+                        isHeroCard = isHeroCard,
+                        topChromeKey = topChromeKey,
+                    )
+                }
+            }
+                .graphicsLayer {
+                    alpha = registry.readSourceAlpha(resolvedKey)
+                }
+        }
+    }
+}
+
+/**
+ * Pure geometry/timing constants and math for the anchor-card container transform.
+ * Kept stateless and allocation-free so 120Hz transitions never allocate `Path` objects.
+ */
+object AnchorCardTransitionSpec {
+    const val OPEN_DAMPING_RATIO: Float = 0.88f
+    const val OPEN_STIFFNESS: Float = 215f
+    const val VISIBILITY_THRESHOLD: Float = 0.004f
+
+    const val EXIT_DAMPING_RATIO: Float = 1.0f
+    const val EXIT_STIFFNESS: Float = 235f
+
+    const val UNDERLAY_MAX_BLUR_DP: Float = 7f
+    const val UNDERLAY_MIN_SCALE: Float = 0.955f
+    const val UNDERLAY_MAX_SCRIM_ALPHA: Float = 0.18f
+
+    const val PEAK_CORNER_DP: Float = 28f
+    const val PREDICTIVE_MAX_CORNER_DP: Float = 32f
+    const val PREDICTIVE_MIN_SCALE: Float = 0.86f
+    const val PREDICTIVE_MAX_SHIFT_X_DP: Float = 28f
+    const val PREDICTIVE_MAX_SHIFT_Y_DP: Float = 24f
+    const val PREDICTIVE_UNDERLAY_BREATHE_FRACTION: Float = 0.35f
+    const val PREDICTIVE_COMMIT_MIN_PROGRESS: Float = 0.01f
+    const val PREDICTIVE_CANCEL_DAMPING_RATIO: Float = 0.90f
+    const val PREDICTIVE_CANCEL_STIFFNESS: Float = 380f
+    const val CORNER_RELAX_START: Float = 0.78f
+    private const val CORNER_RISE_END: Float = 0.35f
+
+    const val CONTENT_FOLLOW_MAX_PX: Float = 36f
+
+    const val CARD_MAX_ELEVATION_DP: Float = 18f
+    const val SOURCE_BRIDGE_FADE_END: Float = 0.44f
+    const val SOURCE_TOP_CHROME_FADE_END: Float = 0.44f
+    const val SURFACE_BLEND_END: Float = 0.55f
+
+    const val LIST_ROW_MIN_CONTENT_SCALE: Float = 0.90f
+    const val LIST_ROW_HANDOFF_OPEN_END: Float = 0.14f
+    const val LIST_ROW_HANDOFF_CLOSE_END: Float = 0.22f
+    const val LIST_ROW_BRIDGE_OPEN_END: Float = 0.28f
+    const val LIST_ROW_BRIDGE_CLOSE_START: Float = 0.45f
+    const val LIST_ROW_BRIDGE_CLOSE_END: Float = 0.04f
+    const val HERO_CARD_MIN_CONTENT_SCALE: Float = 0.68f
+    const val HERO_CARD_MAX_START_SCALE: Float = 0.92f
+
+    /**
+     * Interpolates the reveal window from the source card rect to the full host viewport with a
+     * direct linear lerp on every edge. Pacing comes exclusively from the physics spring, so no
+     * extra easing is stacked on top of the animated progress.
+     * `NaN` is treated as `0f` (fully collapsed) so a bad read can never produce an invisible
+     * zero-size clip that flashes the screen.
+     */
+    fun anchorRevealRect(
+        source: AnchorCardHostRect,
+        fullWidth: Float,
+        fullHeight: Float,
+        expandFraction: Float,
+    ): Rect {
+        val fraction = safeExpandFraction(expandFraction)
+        val targetWidth = if (fullWidth.isFinite()) fullWidth.coerceAtLeast(0f) else 0f
+        val targetHeight = if (fullHeight.isFinite()) fullHeight.coerceAtLeast(0f) else 0f
+        val sourceLeft = finiteOrZero(source.left)
+        val sourceTop = finiteOrZero(source.top)
+        val sourceRight = finiteOrZero(source.right)
+        val sourceBottom = finiteOrZero(source.bottom)
+        return Rect(
+            left = lerp(sourceLeft, 0f, fraction),
+            top = lerp(sourceTop, 0f, fraction),
+            right = lerp(sourceRight, targetWidth, fraction),
+            bottom = lerp(sourceBottom, targetHeight, fraction),
+        )
+    }
+
+    /**
+     * Interpolates the reveal window from the source card rect to the predictive closing start
+     * rect captured at drag-release, so the backdrop patch lands on the exact handoff geometry.
+     */
+    fun anchorRevealRectFromStart(
+        source: AnchorCardHostRect,
+        startRect: Rect,
+        expandFraction: Float,
+    ): Rect {
+        val fraction = safeExpandFraction(expandFraction)
+        return Rect(
+            left = lerp(finiteOrZero(source.left), finiteOrZero(startRect.left), fraction),
+            top = lerp(finiteOrZero(source.top), finiteOrZero(startRect.top), fraction),
+            right = lerp(finiteOrZero(source.right), finiteOrZero(startRect.right), fraction),
+            bottom = lerp(finiteOrZero(source.bottom), finiteOrZero(startRect.bottom), fraction),
+        )
+    }
+
+    fun anchorRevealCornerDpFromStart(
+        sourceCornerDp: Float,
+        startCornerDp: Float,
+        expandFraction: Float,
+    ): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        val src = if (sourceCornerDp.isFinite()) sourceCornerDp.coerceAtLeast(0f) else 0f
+        val dst = if (startCornerDp.isFinite()) startCornerDp.coerceAtLeast(0f) else 0f
+        return lerp(src, dst, smoothStep(fraction)).coerceAtLeast(0f)
+    }
+
+    /**
+     * Floating-card geometry during the predictive back drag. The page shrinks around its center
+     * toward [PREDICTIVE_MIN_SCALE], drifts slightly toward the opposite edge of the initiating
+     * gesture, and vertically follows the finger through a bounded rubber-band.
+     */
+    fun predictiveFloatingCardRect(
+        fullWidth: Float,
+        fullHeight: Float,
+        progress: Float,
+        swipeEdge: Int,
+        dragOffsetYPx: Float,
+        densityPxPerDp: Float,
+    ): Rect {
+        val p = safeExpandFraction(progress)
+        val safeW = if (fullWidth.isFinite()) fullWidth.coerceAtLeast(0f) else 0f
+        val safeH = if (fullHeight.isFinite()) fullHeight.coerceAtLeast(0f) else 0f
+        val safeDensity = if (densityPxPerDp.isFinite()) densityPxPerDp.coerceAtLeast(0f) else 1f
+        val scale = lerp(1f, PREDICTIVE_MIN_SCALE, p)
+        val w = safeW * scale
+        val h = safeH * scale
+        val edgeSign = if (swipeEdge == 1) -1f else 1f
+        val shiftX = edgeSign * PREDICTIVE_MAX_SHIFT_X_DP * safeDensity * p
+        val maxShiftY = PREDICTIVE_MAX_SHIFT_Y_DP * safeDensity
+        val safeDy = if (dragOffsetYPx.isFinite()) dragOffsetYPx else 0f
+        val rawDy = safeDy * 0.25f
+        val shiftY = if (maxShiftY > 0f) rawDy / (1f + abs(rawDy) / maxShiftY) else 0f
+        val cx = safeW * 0.5f + shiftX
+        val cy = safeH * 0.5f + shiftY
+        return Rect(cx - w * 0.5f, cy - h * 0.5f, cx + w * 0.5f, cy + h * 0.5f)
+    }
+
+    fun predictiveFloatingCardCornerDp(progress: Float): Float =
+        PREDICTIVE_MAX_CORNER_DP * smoothStep(safeExpandFraction(progress))
+
+    fun predictiveUnderlayExpandFraction(progress: Float): Float =
+        (1f - PREDICTIVE_UNDERLAY_BREATHE_FRACTION * safeExpandFraction(progress))
+            .coerceIn(0f, 1f)
+
+    /**
+     * Uniform destination-content scale for a predictive commit handoff. It starts at the release
+     * card's scale and lands exactly on the source card's normal start scale at `expand = 0f`.
+     */
+    fun anchorContentScaleFromStart(
+        source: AnchorCardHostRect,
+        fullWidth: Float,
+        startScale: Float,
+        expandFraction: Float,
+    ): Float {
+        val sourceStartScale = anchorContentScale(
+            source = source,
+            fullWidth = fullWidth,
+            expandFraction = 0f,
+        )
+        val safeEnd = if (startScale.isFinite()) startScale.coerceIn(0.5f, 1f) else 1f
+        return lerp(sourceStartScale, safeEnd, safeExpandFraction(expandFraction))
+    }
+
+    /**
+     * Uniform destination-content scale. Hero cards start from their measured cover width while
+     * list rows start near full size so text is never rendered microscopic.
+     */
+    fun anchorContentScale(
+        source: AnchorCardHostRect,
+        fullWidth: Float,
+        expandFraction: Float,
+    ): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        val sourceWidth = source.right - source.left
+        val heroStartScale = if (
+            source.isHeroCard &&
+            fullWidth.isFinite() &&
+            fullWidth > 1f &&
+            sourceWidth.isFinite()
+        ) {
+            (sourceWidth / fullWidth).coerceIn(
+                HERO_CARD_MIN_CONTENT_SCALE,
+                HERO_CARD_MAX_START_SCALE,
+            )
+        } else {
+            LIST_ROW_MIN_CONTENT_SCALE
+        }
+        val startScale = if (heroStartScale.isFinite()) {
+            heroStartScale
+        } else {
+            LIST_ROW_MIN_CONTENT_SCALE
+        }
+        return lerp(startScale, 1f, fraction)
+    }
+
+    /**
+     * Rounded-rect radius over the flight: rises from the source card's corners to [PEAK_CORNER_DP]
+     * by 35%, holds until [CORNER_RELAX_START], then relaxes to square by landing.
+     */
+    fun anchorRevealCornerDp(sourceCornerDp: Float, expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        val sourceCorner = if (sourceCornerDp.isFinite()) {
+            sourceCornerDp.coerceIn(0f, PEAK_CORNER_DP)
+        } else {
+            0f
+        }
+        return when {
+            fraction <= 0f -> sourceCorner
+            fraction < CORNER_RISE_END -> lerp(
+                sourceCorner,
+                PEAK_CORNER_DP,
+                smoothStep(fraction / CORNER_RISE_END),
+            )
+            fraction <= CORNER_RELAX_START -> PEAK_CORNER_DP
+            fraction >= 1f -> 0f
+            else -> PEAK_CORNER_DP * (
+                1f - smoothStep((fraction - CORNER_RELAX_START) / (1f - CORNER_RELAX_START))
+                )
+        }
+    }
+
+    /**
+     * Incoming page content fades in as an overlapping cross-dissolve with the source bridge so no
+     * dark gap opens mid-flight. Opening ramps `0.12 -> 0.52`, closing ramps `0.25 -> 0.85`.
+     */
+    fun anchorCardContentAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return if (isClosing) {
+            smoothStep(((fraction - 0.25f) / 0.60f).coerceIn(0f, 1f))
+        } else {
+            smoothStep(((fraction - 0.12f) / 0.40f).coerceIn(0f, 1f))
+        }
+    }
+
+    /**
+     * Source-cover bridge fades out as the destination fades in. Opening ramps `0.00 -> 0.55`,
+     * closing ramps `0.05 -> 0.68`, keeping the combined `max(content, bridge)` bright throughout.
+     */
+    fun anchorSourceBridgeAlpha(expandFraction: Float, isClosing: Boolean = false): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return if (isClosing) {
+            1f - smoothStep(((fraction - 0.05f) / 0.63f).coerceIn(0f, 1f))
+        } else {
+            1f - smoothStep((fraction / 0.55f).coerceIn(0f, 1f))
+        }
+    }
+
+    /**
+     * Replayed source top-chrome opacity: fully opaque on Open Frame 0 and gone by 44% of the
+     * flight so the recorded chrome layer never lingers over the expanding page.
+     */
+    fun anchorSourceTopChromeAlpha(expandFraction: Float): Float =
+        1f - smoothStep(
+            (safeExpandFraction(expandFraction) / SOURCE_TOP_CHROME_FADE_END).coerceIn(0f, 1f),
+        )
+
+    fun shouldProxyAnchorTopChrome(
+        anchorTopInRoot: Float,
+        topChromeBottomInRoot: Float,
+    ): Boolean {
+        if (!anchorTopInRoot.isFinite() || !topChromeBottomInRoot.isFinite() || topChromeBottomInRoot <= 0f) {
+            return false
+        }
+        return anchorTopInRoot < topChromeBottomInRoot + 4f
+    }
+
+    /**
+     * Opacity of the pixel-matched list-row bridge. Opening fades it out over `0.00 -> 0.28`;
+     * closing holds it fully visible through `0.04` then fades out by `0.45`, so the collapse
+     * lands on the exact source row without a cross-dissolve gap.
+     */
+    fun anchorListRowBridgeAlpha(expandFraction: Float, isClosing: Boolean): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        if (!isClosing) {
+            return 1f - smoothStep((fraction / LIST_ROW_BRIDGE_OPEN_END).coerceIn(0f, 1f))
+        }
+        val closeProgress = (
+            (fraction - LIST_ROW_BRIDGE_CLOSE_END) /
+                (LIST_ROW_BRIDGE_CLOSE_START - LIST_ROW_BRIDGE_CLOSE_END)
+            ).coerceIn(0f, 1f)
+        return 1f - smoothStep(closeProgress)
+    }
+
+    /**
+     * Editorial overlay alpha of the bridged hero card: fully opaque on the source card and gone by
+     * 36% of the flight, keeping the 3-layer bridge visually identical at both ends.
+     */
+    fun anchorHeroEditorialAlpha(expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return 1f - smoothStep((fraction / 0.36f).coerceIn(0f, 1f))
+    }
+
+    /**
+     * Vertical landing translation for the destination content. Compensates the status-bar inset
+     * proportionally to the remaining collapse so the page starts inset-correct and lands at `0f`.
+     */
+    fun anchorContentTranslationY(
+        revealTop: Float,
+        statusBarTopPx: Float,
+        expandFraction: Float,
+    ): Float {
+        val safeTop = if (revealTop.isFinite()) revealTop else 0f
+        val safeInset = if (statusBarTopPx.isFinite()) statusBarTopPx.coerceAtLeast(0f) else 0f
+        val f = safeExpandFraction(expandFraction)
+        return (safeTop - safeInset * (1f - f)).coerceAtLeast(-safeInset)
+    }
+
+    /**
+     * The clipped shell fades in over the same short handoff window as the source card fades out,
+     * so the two layers always sum to `1f` and no half-transparent frame can pop the row content.
+     */
+    fun anchorCardShellAlpha(
+        expandFraction: Float,
+        hasSourceBridge: Boolean = false,
+        isClosing: Boolean = false,
+    ): Float {
+        if (hasSourceBridge) return 1f
+        val span = if (isClosing) LIST_ROW_HANDOFF_CLOSE_END else LIST_ROW_HANDOFF_OPEN_END
+        return smoothStep((safeExpandFraction(expandFraction) / span).coerceIn(0f, 1f))
+    }
+
+    /** Continuous complementary partner of [anchorCardShellAlpha] for the hidden source card. */
+    fun anchorSourceCardAlpha(
+        expandFraction: Float,
+        hasSourceBridge: Boolean,
+        isClosing: Boolean,
+    ): Float {
+        if (hasSourceBridge) return 0f
+        val span = if (isClosing) LIST_ROW_HANDOFF_CLOSE_END else LIST_ROW_HANDOFF_OPEN_END
+        return 1f - smoothStep((safeExpandFraction(expandFraction) / span).coerceIn(0f, 1f))
+    }
+
+    /** Elevation peaks mid-flight and settles back to the flat detail surface on landing. */
+    fun anchorCardElevationDp(expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return (CARD_MAX_ELEVATION_DP * sin(PI * fraction.toDouble()))
+            .toFloat()
+            .coerceAtLeast(0f)
+    }
+
+    /** Blends the browse surface colour into the destination colour during the opening arc. */
+    fun anchorSurfaceBlendFraction(expandFraction: Float): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        return smoothStep((fraction / SURFACE_BLEND_END).coerceIn(0f, 1f))
+    }
+
+    /**
+     * Tiny vertical counter-drift so content starts visually centered on the source card and
+     * settles at rest without any scale distortion of the 1:1 layout.
+     */
+    fun anchorContentFollowOffsetY(
+        source: AnchorCardHostRect,
+        fullHeight: Float,
+        expandFraction: Float,
+    ): Float {
+        val fraction = safeExpandFraction(expandFraction)
+        if (!fullHeight.isFinite() || fullHeight <= 0f) return 0f
+        val sourceCenterY = (source.top + source.bottom) * 0.5f
+        if (!sourceCenterY.isFinite()) return 0f
+        val drift = ((sourceCenterY - fullHeight * 0.5f) * 0.12f)
+            .coerceIn(-CONTENT_FOLLOW_MAX_PX, CONTENT_FOLLOW_MAX_PX)
+        return drift * (1f - fraction)
+    }
+
+    fun anchorUnderlayBlurDp(expandFraction: Float, reduceMotion: Boolean): Float =
+        if (reduceMotion) 0f else UNDERLAY_MAX_BLUR_DP * safeExpandFraction(expandFraction)
+
+    fun anchorUnderlayScale(expandFraction: Float, reduceMotion: Boolean): Float =
+        if (reduceMotion) {
+            1f
+        } else {
+            lerp(1f, UNDERLAY_MIN_SCALE, safeExpandFraction(expandFraction))
+        }
+
+    fun anchorUnderlayScrimAlpha(expandFraction: Float): Float =
+        UNDERLAY_MAX_SCRIM_ALPHA * safeExpandFraction(expandFraction)
+
+    private fun safeExpandFraction(raw: Float): Float =
+        if (raw.isNaN()) 0f else raw.coerceIn(0f, 1f)
+
+    private fun finiteOrZero(value: Float): Float =
+        if (value.isFinite()) value else 0f
+
+    private fun lerp(start: Float, stop: Float, fraction: Float): Float =
+        start + (stop - start) * fraction
+
+    private fun smoothStep(fraction: Float): Float {
+        val t = fraction.coerceIn(0f, 1f)
+        return t * t * (3f - 2f * t)
+    }
+}
+
+/**
+ * Gesture-scoped state for the ColorOS-style predictive back floating card.
+ *
+ * The card is driven directly by [Animatable] so drag updates never schedule a full recomposition
+ * of the navigation host. Commit-start geometry is latched at release and consumed exactly once by
+ * the incoming [NavTransitionMode.ANCHOR_COLLAPSE] flight, providing C0 continuity.
+ */
+@Stable
+class AnchorPredictiveBackState<T> {
+    data class PredictiveCommitStart(
+        val key: AnchorCardKey,
+        val startRect: Rect,
+        val startCornerDp: Float,
+        val startUnderlayExpand: Float,
+    )
+
+    var isActive: Boolean by mutableStateOf(false)
+    var isDragging: Boolean by mutableStateOf(false)
+    var previewUnderlayState: T? by mutableStateOf(null)
+    var activeAnchorKey: AnchorCardKey? by mutableStateOf(null)
+    val progressAnim = Animatable(0f)
+    var swipeEdge: Int by mutableIntStateOf(0)
+    var dragOffsetYPx: Float by mutableFloatStateOf(0f)
+
+    private var gestureEpoch: Int = 0
+    private var pendingCommitStart: PredictiveCommitStart? = null
+
+    fun latchCommitStart(start: PredictiveCommitStart) {
+        pendingCommitStart = start
+    }
+
+    fun consumeCommitStart(key: AnchorCardKey): PredictiveCommitStart? {
+        val current = pendingCommitStart
+        pendingCommitStart = null
+        return if (current != null && current.key == key) current else null
+    }
+
+    fun beginGesture(underlayState: T, anchorKey: AnchorCardKey): Int {
+        gestureEpoch += 1
+        isActive = true
+        isDragging = true
+        previewUnderlayState = underlayState
+        activeAnchorKey = anchorKey
+        dragOffsetYPx = 0f
+        return gestureEpoch
+    }
+
+    fun finishCommit(epoch: Int) {
+        if (gestureEpoch == epoch) {
+            isDragging = false
+            isActive = false
+            previewUnderlayState = null
+            activeAnchorKey = null
+            dragOffsetYPx = 0f
+        }
+    }
+
+    suspend fun cancelWithSpring(epoch: Int) {
+        isDragging = false
+        progressAnim.animateTo(
+            targetValue = 0f,
+            animationSpec = SpringSpec(
+                dampingRatio = AnchorCardTransitionSpec.PREDICTIVE_CANCEL_DAMPING_RATIO,
+                stiffness = AnchorCardTransitionSpec.PREDICTIVE_CANCEL_STIFFNESS,
+                visibilityThreshold = 0.002f,
+            ),
+        )
+        if (gestureEpoch == epoch) {
+            isActive = false
+            previewUnderlayState = null
+            activeAnchorKey = null
+            dragOffsetYPx = 0f
+        }
+    }
+
+    fun clearImmediately() {
+        gestureEpoch += 1
+        isDragging = false
+        isActive = false
+        previewUnderlayState = null
+        activeAnchorKey = null
+        dragOffsetYPx = 0f
+        pendingCommitStart = null
+    }
+}
+
+/**
+ * Hardware rounded-rect clip (`Outline.Rounded`) whose rect and radius are read lazily per frame.
+ * Zero `Path()` allocations, keeping the container transform cheap at 120Hz.
+ */
+class AnchorRevealClipShape(
+    private val readSizeRect: (Size) -> Rect,
+    private val readCornerPx: () -> Float,
+) : Shape {
+    override fun createOutline(
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val rect = readSizeRect(size)
+        val width = rect.width.coerceAtLeast(1f)
+        val height = rect.height.coerceAtLeast(1f)
+        val rawCorner = readCornerPx()
+        val corner = if (rawCorner.isFinite()) rawCorner.coerceAtLeast(0f) else 0f
+        val radius = min(corner, min(width, height) * 0.5f)
+        return Outline.Rounded(
+            RoundRect(
+                rect = rect,
+                cornerRadius = CornerRadius(radius, radius),
+            ),
+        )
+    }
+}

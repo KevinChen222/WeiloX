@@ -6,12 +6,14 @@ import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
+import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.cover.AmImageLoaderFactory
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.CacheRuntimePolicy
@@ -153,6 +155,7 @@ data class AppUiPrefsSnapshot(
     val themeModeName: String = DEFAULT_THEME_MODE_NAME,
     val appLanguage: AppLanguagePreference = AppLanguagePreference.SYSTEM,
     val glassTierName: String = DEFAULT_GLASS_TIER_NAME,
+    val glassBlurStrength: Float = DEFAULT_GLASS_BLUR_STRENGTH,
     val hiddenLibraryCategories: ImmutableSet<LibraryCategoryKey> = emptySet<LibraryCategoryKey>().toImmutableSet(),
     val libraryCategoryOrder: ImmutableList<LibraryCategoryKey> = LibraryCategoryKey.DefaultOrder,
     val recentSearches: ImmutableList<String> = persistentListOf(),
@@ -189,7 +192,10 @@ data class AppUiPrefsSnapshot(
 
     companion object {
         const val DEFAULT_THEME_MODE_NAME = "SYSTEM"
-        const val DEFAULT_GLASS_TIER_NAME = "ULTRA_LIQUID_GLASS"
+        const val DEFAULT_GLASS_TIER_NAME = "BALANCED_HAZE"
+        const val DEFAULT_GLASS_BLUR_STRENGTH: Float = 1.0f
+        const val MIN_GLASS_BLUR_STRENGTH: Float = 0.0f
+        const val MAX_GLASS_BLUR_STRENGTH: Float = 2.0f
         const val DEFAULT_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.DEFAULT_LIMIT_MB
         const val MIN_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MIN_LIMIT_MB
         const val MAX_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MAX_LIMIT_MB
@@ -202,6 +208,16 @@ data class AppUiPrefsSnapshot(
 
         fun clampImageCacheLimitMb(limitMb: Int): Int =
             clampOtherCacheLimitMb(limitMb)
+
+        fun sanitizeGlassTierName(raw: String?): String =
+            LiquidGlassTier.fromPersistedName(raw).name
+
+        fun sanitizeGlassBlurStrength(raw: Float?): Float =
+            if (raw != null && raw.isFinite()) {
+                raw.coerceIn(MIN_GLASS_BLUR_STRENGTH, MAX_GLASS_BLUR_STRENGTH)
+            } else {
+                DEFAULT_GLASS_BLUR_STRENGTH
+            }
     }
 }
 
@@ -228,8 +244,10 @@ class AppUiPreferencesRepository internal constructor(
                 ?: context?.let(::readPersistedAppLanguageOrNull)
                 ?: context?.let(AppLocaleController::readCurrentLanguagePreference)
                 ?: AppLanguagePreference.SYSTEM
-            // Always resolve to the single unified Liquid Glass engine (API 29-32 fallback stays internal).
-            val glassTierName = AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME
+            val glassTierName = AppUiPrefsSnapshot.sanitizeGlassTierName(prefs[KEY_GLASS_TIER])
+            val glassBlurStrength = AppUiPrefsSnapshot.sanitizeGlassBlurStrength(
+                prefs[KEY_GLASS_BLUR_STRENGTH],
+            )
             val hiddenNames = prefs[KEY_HIDDEN_LIBRARY_CATEGORIES].orEmpty()
             val hiddenKeys = hiddenNames.mapNotNull { name ->
                 runCatching { LibraryCategoryKey.valueOf(name) }.getOrNull()
@@ -281,6 +299,7 @@ class AppUiPreferencesRepository internal constructor(
                 themeModeName = themeName,
                 appLanguage = appLanguage,
                 glassTierName = glassTierName,
+                glassBlurStrength = glassBlurStrength,
                 hiddenLibraryCategories = hiddenKeys,
                 libraryCategoryOrder = categoryOrder,
                 recentSearches = searches,
@@ -316,10 +335,15 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
     suspend fun setGlassTierName(name: String) {
         dataStore.edit { prefs ->
-            prefs[KEY_GLASS_TIER] = AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME
+            prefs[KEY_GLASS_TIER] = AppUiPrefsSnapshot.sanitizeGlassTierName(name)
+        }
+    }
+
+    suspend fun setGlassBlurStrength(strength: Float) {
+        dataStore.edit { prefs ->
+            prefs[KEY_GLASS_BLUR_STRENGTH] = AppUiPrefsSnapshot.sanitizeGlassBlurStrength(strength)
         }
     }
 
@@ -511,6 +535,7 @@ class AppUiPreferencesRepository internal constructor(
         private val KEY_THEME_MODE = stringPreferencesKey("theme_mode")
         internal val KEY_APP_LANGUAGE = stringPreferencesKey("app_language")
         private val KEY_GLASS_TIER = stringPreferencesKey("glass_tier")
+        private val KEY_GLASS_BLUR_STRENGTH = floatPreferencesKey("glass_blur_strength")
         private val KEY_HIDDEN_LIBRARY_CATEGORIES = stringSetPreferencesKey("hidden_library_categories")
         internal val KEY_LIBRARY_CATEGORY_ORDER = stringPreferencesKey("library_category_order")
         internal val KEY_LIBRARY_ALBUM_SORT_ORDER = stringPreferencesKey("library_album_sort_order")

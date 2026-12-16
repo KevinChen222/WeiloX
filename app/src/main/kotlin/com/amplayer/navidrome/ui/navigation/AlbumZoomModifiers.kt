@@ -112,23 +112,28 @@ private class AlbumZoomSourceArtworkNode(
         controller: AlbumZoomController?,
         coordinates: LayoutCoordinates?,
     ) {
-        if (controller == null || !controller.isActive) return
-        if (controller.activeAnchor?.sourceKey != sourceKey) return
+        if (controller == null || !controller.isTrackingSourceBounds(sourceKey)) return
         val coords = coordinates?.takeIf { it.isAttached } ?: return
         val unclipped = coords.unclippedBoundsInRoot()
         val rawVisible = coords.boundsInRoot().takeIf { !it.isEmpty }
         if (!unclipped.isEmpty) {
+            // Layer 0 is depth-scaled during the zoom, so live coordinates arrive scaled around the
+            // stage pivot: undo it exactly before storing/forwarding the resting source geometry.
+            val scale = controller.currentUnderlayScale
+            val pivot = controller.underlayPivotInRoot
+            val restingUnclipped = unscaleRectAroundPivot(unclipped, pivot, scale)
+            val restingRawVisible = rawVisible?.let { unscaleRectAroundPivot(it, pivot, scale) }
             val effectiveVisible = applyTopOcclusionToVisibleRect(
-                unclippedBoundsInRoot = unclipped,
-                visibleBoundsInRoot = rawVisible,
+                unclippedBoundsInRoot = restingUnclipped,
+                visibleBoundsInRoot = restingRawVisible,
                 topOcclusionBottomPx = boundsRef.topOcclusionPxProvider?.invoke() ?: 0f,
             )
-            boundsRef.boundsInRoot = unclipped
-            boundsRef.rawVisibleBoundsInRoot = rawVisible
+            boundsRef.boundsInRoot = restingUnclipped
+            boundsRef.rawVisibleBoundsInRoot = restingRawVisible
             boundsRef.visibleBoundsInRoot = effectiveVisible
             controller.updateLiveSourceBounds(
                 sourceKey = sourceKey,
-                boundsInRoot = unclipped,
+                boundsInRoot = restingUnclipped,
                 visibleBoundsInRoot = effectiveVisible,
             )
         }
@@ -143,10 +148,10 @@ private class AlbumZoomSourceArtworkNode(
 
     override fun ContentDrawScope.draw() {
         val controller = registeredController ?: currentValueOf(LocalAlbumZoomController)
-        if (controller != null && controller.isActive) {
+        if (controller != null && controller.isTrackingSourceBounds(sourceKey)) {
             updateLiveZoomBoundsIfActive(controller, boundsRef.coordinates)
         }
-        if (controller?.hiddenSourceKey != sourceKey) {
+        if (controller?.isSourceHidden(sourceKey) != true) {
             drawContent()
         }
     }
@@ -166,6 +171,7 @@ private class AlbumZoomSourceArtworkNode(
 fun Modifier.albumZoomSourceTopChrome(
     key: AlbumZoomTopChromeKey,
 ): Modifier = composed {
+    val anchorRegistry = LocalAnchorCardRegistry.current
     val zoomController = LocalAlbumZoomController.current ?: return@composed this
     val chromeLayer = rememberGraphicsLayer()
     val chromeState = remember(chromeLayer) { AlbumZoomSourceTopChromeState(chromeLayer) }
@@ -180,7 +186,23 @@ fun Modifier.albumZoomSourceTopChrome(
     this
         .onGloballyPositioned { coords ->
             if (coords.isAttached) {
-                val pos = coords.positionInRoot()
+                val rawPos = coords.positionInRoot()
+                val pos = if (
+                    anchorRegistry != null &&
+                    kotlin.math.abs(anchorRegistry.currentUnderlayScale - 1f) > 1e-4f
+                ) {
+                    unscalePointAroundPivot(
+                        point = rawPos,
+                        pivot = anchorRegistry.underlayPivotInRoot,
+                        scale = anchorRegistry.currentUnderlayScale,
+                    )
+                } else {
+                    unscalePointAroundPivot(
+                        point = rawPos,
+                        pivot = zoomController.underlayPivotInRoot,
+                        scale = zoomController.currentUnderlayScale,
+                    )
+                }
                 if (pos.x.isFinite() && pos.y.isFinite() && chromeState.originInRoot != pos) {
                     chromeState.originInRoot = pos
                 }
@@ -191,6 +213,24 @@ fun Modifier.albumZoomSourceTopChrome(
             val heightPx = size.height.roundToInt()
             val currentSize = IntSize(widthPx, heightPx)
             onDrawWithContent {
+                val registry = anchorRegistry
+                if (registry != null && registry.activeTopChromeKey == key) {
+                    val proxyAlpha = registry.currentTopChromeAlpha()
+                    if (proxyAlpha <= 0.001f) {
+                        return@onDrawWithContent
+                    }
+                    registry.observeTopChromeMotionFrame()
+                    if (widthPx > 0 && heightPx > 0) {
+                        chromeLayer.record(size = currentSize) {
+                            this@onDrawWithContent.drawContent()
+                        }
+                        chromeState.recordedSize = currentSize
+                        if (!chromeState.hasRecorded) {
+                            chromeState.hasRecorded = true
+                        }
+                        return@onDrawWithContent
+                    }
+                }
                 if (!zoomController.shouldProxySourceTopChrome(key)) {
                     if (widthPx > 0 && heightPx > 0) {
                         chromeLayer.record(size = currentSize) {
@@ -200,6 +240,10 @@ fun Modifier.albumZoomSourceTopChrome(
                         if (!chromeState.hasRecorded) {
                             chromeState.hasRecorded = true
                         }
+                        anchorRegistry?.updateTopChromeBottom(
+                            key = key,
+                            bottomInRoot = chromeState.originInRoot.y + heightPx.toFloat(),
+                        )
                         drawLayer(chromeLayer)
                     } else {
                         drawContent()

@@ -280,6 +280,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
         isMiniPlayer = false,
         palette = dynamicPalette,
         backdropDarkness = backdropDarkness,
+        glassTier = glassTier,
     )
     val dockOptics = opticsTuning.dockCapsule
     val showLensLayer by remember(readExpandFraction) {
@@ -864,6 +865,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 isMiniPlayer = false,
                                 palette = dynamicPalette,
                                 backdropDarkness = readBackdropDarkness(),
+                                glassTier = glassTier,
                             )
                         }
                     } else {

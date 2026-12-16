@@ -142,6 +142,8 @@ fun SettingsCenterScreen(
     onBack: () -> Unit,
     onSelectThemeMode: (AmThemeMode) -> Unit,
     onSelectGlassTier: (LiquidGlassTier) -> Unit = {},
+    glassBlurStrength: Float = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
+    onSetGlassBlurStrength: (Float) -> Unit = {},
     fontSection: @Composable () -> Unit,
     onUpdateWifiProfile: (TranscodeProfile) -> Unit,
     onUpdateCellularProfile: (TranscodeProfile) -> Unit,
@@ -460,6 +462,10 @@ fun SettingsCenterScreen(
                                                     onSelectThemeMode = onSelectThemeMode,
                                                     resolvedAppLanguage = resolvedAppLanguage,
                                                     onSelectAppLanguage = resolvedOnSelectAppLanguage,
+                                                    glassTier = glassTier,
+                                                    onSelectGlassTier = onSelectGlassTier,
+                                                    glassBlurStrength = glassBlurStrength,
+                                                    onSetGlassBlurStrength = onSetGlassBlurStrength,
                                                 )
                                             }
 

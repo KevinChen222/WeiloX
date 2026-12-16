@@ -177,6 +177,9 @@ internal fun GlassSurface(
     freezeBackdrop: (() -> Boolean)? = null,
     fillMerge: ((GlassMergeBuffer) -> Boolean)? = null,
     liveRect: (() -> Rect)? = null,
+    liveDroplet: (() -> Rect?)? = null,
+    liveDropletRadiusPx: (() -> Float)? = null,
+    liveSmoothPx: (() -> Float)? = null,
     contentAlignment: Alignment = Alignment.Center,
     content: @Composable BoxScope.() -> Unit = {},
 ) {
@@ -202,6 +205,9 @@ internal fun GlassSurface(
         freezeBackdrop = freezeBackdrop,
         fillMerge = fillMerge,
         liveRect = liveRect,
+        liveDroplet = liveDroplet,
+        liveDropletRadiusPx = liveDropletRadiusPx,
+        liveSmoothPx = liveSmoothPx,
         backdropEpoch = fill.source.epochProvider,
     ) {
         Box(Modifier.matchParentSize(), contentAlignment, content = content)

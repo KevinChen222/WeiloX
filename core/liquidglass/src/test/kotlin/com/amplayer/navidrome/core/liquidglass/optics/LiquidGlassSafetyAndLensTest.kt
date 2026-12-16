@@ -37,8 +37,12 @@ import com.amplayer.navidrome.core.liquidglass.physics.computeFeatheredGlassVeil
 import com.amplayer.navidrome.core.liquidglass.physics.resolveDualContrastGlassContourParams
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
+import com.amplayer.navidrome.core.liquidglass.tuning.MAX_EFFECTIVE_GLASS_BLUR_DP
+import com.amplayer.navidrome.core.liquidglass.tuning.evaluateLiquidGlassFaceLuma
+import com.amplayer.navidrome.core.liquidglass.tuning.resolveLiquidGlassTuning
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -75,6 +79,42 @@ class LiquidGlassSafetyAndLensTest {
             assertEquals(0f, safe.blurRadiusPx, 1e-4f)
             assertEquals(0f, safe.refractionHeightPx, 1e-4f)
             assertEquals(0f, safe.refractionAmountPx, 1e-4f)
+        }
+    }
+
+    @Test
+    fun `resolveLiquidGlassTuning scales dock menu and surface blur while pinning top bar blur`() {
+        listOf(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.BALANCED_HAZE).forEach { tier ->
+            val baseline = resolveLiquidGlassTuning(tier = tier, blurStrength = 1f)
+            val zero = resolveLiquidGlassTuning(tier = tier, blurStrength = 0f)
+            val doubled = resolveLiquidGlassTuning(tier = tier, blurStrength = 2f)
+
+            // Dock / menu / surface blur follow the global blur strength.
+            assertEquals(0.dp, zero.optics.dockCapsule.blurRadius)
+            assertEquals(0.dp, zero.optics.contextMenuPanel.blurRadius)
+            assertEquals(0.dp, zero.optics.surfaceDefault.blurRadius)
+            assertEquals(
+                baseline.optics.dockCapsule.blurRadius * 2f,
+                doubled.optics.dockCapsule.blurRadius,
+            )
+            assertEquals(
+                baseline.optics.contextMenuPanel.blurRadius * 2f,
+                doubled.optics.contextMenuPanel.blurRadius,
+            )
+            assertEquals(
+                baseline.optics.surfaceDefault.blurRadius * 2f,
+                doubled.optics.surfaceDefault.blurRadius,
+            )
+
+            // Pinned top bar blur stays fixed regardless of blur strength.
+            assertEquals(
+                baseline.optics.pinnedTopBar.blurRadius,
+                zero.optics.pinnedTopBar.blurRadius,
+            )
+            assertEquals(
+                baseline.optics.pinnedTopBar.blurRadius,
+                doubled.optics.pinnedTopBar.blurRadius,
+            )
         }
     }
 
@@ -1612,5 +1652,236 @@ class LiquidGlassSafetyAndLensTest {
             "Rounded refraction face helper must not premultiply by clamped a",
             LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("return half4(c * a, sampled.a);"),
         )
+    }
+
+    @Test
+    fun `dark small glass faces keep highlight luma under calibrated ceilings`() {
+        assertTrue(
+            "DarkSmall highlight luma must stay <= 0.45 (got ${evaluateLiquidGlassFaceLuma(1f, LiquidGlassFaceRecipe.DarkSmall)})",
+            evaluateLiquidGlassFaceLuma(1f, LiquidGlassFaceRecipe.DarkSmall) <= 0.45f,
+        )
+        assertTrue(
+            "OledDarkSmall highlight luma must stay <= 0.38",
+            evaluateLiquidGlassFaceLuma(1f, LiquidGlassFaceRecipe.OledDarkSmall) <= 0.38f,
+        )
+        assertTrue(
+            "DarkSmallTinted highlight luma must stay <= 0.28",
+            evaluateLiquidGlassFaceLuma(1f, LiquidGlassFaceRecipe.DarkSmallTinted) <= 0.28f,
+        )
+        assertTrue(
+            "OledDarkSmallTinted highlight luma must stay <= 0.24",
+            evaluateLiquidGlassFaceLuma(1f, LiquidGlassFaceRecipe.OledDarkSmallTinted) <= 0.24f,
+        )
+    }
+
+    @Test
+    fun `resolveLiquidGlassTuning keeps Tinted denser than Clear and clamps blur strength within the hard ceiling`() {
+        val tinted = resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE, blurStrength = 1f)
+        val clear = resolveLiquidGlassTuning(tier = LiquidGlassTier.ULTRA_LIQUID_GLASS, blurStrength = 1f)
+
+        assertEquals(14f, tinted.optics.dockCapsule.blurRadius.value, 1e-4f)
+        assertEquals(6f, clear.optics.dockCapsule.blurRadius.value, 1e-4f)
+        assertTrue(
+            "Tinted style must frost more than Clear across capsule and panel roles",
+            tinted.optics.dockCapsule.blurRadius > clear.optics.dockCapsule.blurRadius &&
+                tinted.optics.contextMenuPanel.blurRadius > clear.optics.contextMenuPanel.blurRadius &&
+                tinted.optics.onArtworkButton.blurRadius > clear.optics.onArtworkButton.blurRadius,
+        )
+
+        val sharp = resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE, blurStrength = 0f)
+        assertEquals(0f, sharp.optics.surfaceDefault.blurRadius.value, 1e-4f)
+        assertEquals(0f, sharp.optics.dockCapsule.blurRadius.value, 1e-4f)
+
+        val doubled = resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE, blurStrength = 2f)
+        assertEquals(28f, doubled.optics.dockCapsule.blurRadius.value, 1e-4f)
+        listOf(
+            doubled.optics.surfaceDefault,
+            doubled.optics.buttonDefault,
+            doubled.optics.circleButtonDefault,
+            doubled.optics.onArtworkButton,
+            doubled.optics.dockCapsule,
+            doubled.optics.miniPlayerCapsule,
+            doubled.optics.contextMenuPanel,
+            doubled.optics.pinnedTopBar,
+        ).forEach { spec ->
+            assertTrue(
+                "Resolved blur ${spec.blurRadius} must never exceed $MAX_EFFECTIVE_GLASS_BLUR_DP",
+                spec.blurRadius <= MAX_EFFECTIVE_GLASS_BLUR_DP,
+            )
+            assertTrue("Resolved blur must stay non-negative", spec.blurRadius.value >= 0f)
+        }
+
+        // Out-of-range and non-finite strengths fall back to the safe bounds/defaults.
+        val clampedHigh = resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE, blurStrength = 99f)
+        assertEquals(doubled.optics.dockCapsule.blurRadius, clampedHigh.optics.dockCapsule.blurRadius)
+        val nan = resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE, blurStrength = Float.NaN)
+        assertEquals(tinted, nan)
+    }
+
+    @Test
+    fun `resolveEdgeClearBlurBand maps 44dp 56dp and 254dp surfaces to calibrated clear rims`() {
+        val density = 3f
+        val mini = resolveEdgeClearBlurBand(minDimensionPx = 44f * density, density = density)
+        assertEquals(1.98f * density, mini.clearRimPx, 1e-3f)
+        assertEquals(11f * density, mini.fadeEndPx, 1e-3f)
+
+        val tab = resolveEdgeClearBlurBand(minDimensionPx = 56f * density, density = density)
+        assertEquals(2.0f * density, tab.clearRimPx, 1e-3f)
+        assertEquals(14f * density, tab.fadeEndPx, 1e-3f)
+
+        val panel = resolveEdgeClearBlurBand(minDimensionPx = 254f * density, density = density)
+        assertEquals(2.0f * density, panel.clearRimPx, 1e-3f)
+        assertEquals(22f * density, panel.fadeEndPx, 1e-3f)
+
+        // Invalid or tiny dimensions collapse to the calibrated dp floor without NaN propagation.
+        val floor = resolveEdgeClearBlurBand(minDimensionPx = 0f, density = Float.NaN)
+        assertEquals(1.25f, floor.clearRimPx, 1e-4f)
+        assertEquals(8f, floor.fadeEndPx, 1e-4f)
+        assertTrue(panel.fadeEndPx >= panel.clearRimPx + 2f)
+
+        val degenerateDensity = resolveEdgeClearBlurBand(minDimensionPx = 44f, density = 0f)
+        assertEquals(1.98f, degenerateDensity.clearRimPx, 1e-4f)
+        assertEquals(11f, degenerateDensity.fadeEndPx, 1e-4f)
+    }
+
+    @Test
+    fun `computePyramidBlurWeights partitions fade range into non-overlapping unit-sum levels`() {
+        assertEquals(0.28f, PYRAMID_MID_BLUR_RATIO, 1e-6f)
+
+        val samples = 200
+        for (i in 0 until samples) {
+            val fade = i / (samples - 1).toFloat()
+            val weights = computePyramidBlurWeights(fade)
+            assertTrue("w0 must stay non-negative", weights.w0 >= 0f)
+            assertTrue("w1 must stay non-negative", weights.w1 >= 0f)
+            assertTrue("w2 must stay non-negative", weights.w2 >= 0f)
+            assertEquals("Pyramid weights must sum to 1 at fade=$fade", 1f, weights.w0 + weights.w1 + weights.w2, 1e-5f)
+            assertEquals(
+                "Level 0 and level 2 weights must never overlap at fade=$fade",
+                0f,
+                weights.w0 * weights.w2,
+                0f,
+            )
+        }
+
+        val clear = computePyramidBlurWeights(0f)
+        assertEquals(1f, clear.w0, 1e-6f)
+        assertEquals(0f, clear.w1, 1e-6f)
+        assertEquals(0f, clear.w2, 1e-6f)
+
+        val quarter = computePyramidBlurWeights(0.25f)
+        assertEquals(0.5f, quarter.w0, 1e-6f)
+        assertEquals(0.5f, quarter.w1, 1e-6f)
+        assertEquals(0f, quarter.w2, 1e-6f)
+
+        val middle = computePyramidBlurWeights(0.5f)
+        assertEquals(0f, middle.w0, 1e-6f)
+        assertEquals(1f, middle.w1, 1e-6f)
+        assertEquals(0f, middle.w2, 1e-6f)
+
+        val threeQuarter = computePyramidBlurWeights(0.75f)
+        assertEquals(0f, threeQuarter.w0, 1e-6f)
+        assertEquals(0.5f, threeQuarter.w1, 1e-6f)
+        assertEquals(0.5f, threeQuarter.w2, 1e-6f)
+
+        val blurred = computePyramidBlurWeights(1f)
+        assertEquals(0f, blurred.w0, 1e-6f)
+        assertEquals(0f, blurred.w1, 1e-6f)
+        assertEquals(1f, blurred.w2, 1e-6f)
+
+        // Out-of-range and non-finite fades collapse to the clear level without NaN propagation.
+        assertEquals(clear, computePyramidBlurWeights(-1f))
+        assertEquals(clear, computePyramidBlurWeights(Float.NaN))
+        assertEquals(clear, computePyramidBlurWeights(Float.NEGATIVE_INFINITY))
+        assertEquals(blurred, computePyramidBlurWeights(2f))
+        assertEquals(clear, computePyramidBlurWeights(Float.POSITIVE_INFINITY))
+    }
+
+    @Test
+    fun `resolvePyramidMidBlurPx keeps a floor above zero and scales the full blur`() {
+        assertEquals(0f, resolvePyramidMidBlurPx(0f), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(0.05f), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(-4f), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(Float.NaN), 0f)
+        assertEquals(0f, resolvePyramidMidBlurPx(Float.NEGATIVE_INFINITY), 0f)
+        assertEquals(0.5f, resolvePyramidMidBlurPx(0.06f), 1e-5f)
+        assertEquals(24f * PYRAMID_MID_BLUR_RATIO, resolvePyramidMidBlurPx(24f), 1e-4f)
+        assertEquals(100f * PYRAMID_MID_BLUR_RATIO, resolvePyramidMidBlurPx(100f), 1e-4f)
+        assertEquals(0.5f, resolvePyramidMidBlurPx(0.5f), 1e-5f)
+    }
+
+    @Test
+    fun `pyramid mask AGSL exposes edge fade uniforms and strict ES2 output`() {
+        val src = LIQUID_GLASS_PYRAMID_MASK_AGSL
+        listOf(
+            "uniform shader content;",
+            "uniform float2 uSize;",
+            "uniform float2 uOffset;",
+            "uniform float4 uCornerRadii;",
+            "uniform float2 uLayerBounds;",
+            "uniform float uEdgeClearPx;",
+            "uniform float uEdgeFadeEndPx;",
+            "uniform float uLevel;",
+        ).forEach { uniform ->
+            assertTrue("Pyramid mask AGSL must declare $uniform", src.contains(uniform))
+        }
+        assertTrue(src.contains("half4 main(float2 coord)"))
+        assertTrue(src.contains("float sdRoundedRect(float2 p, float2 b, float r)"))
+        assertTrue(src.contains("float d = max(0.0, -sd);"))
+        assertTrue(src.contains("float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);"))
+        assertTrue(src.contains("float u01 = smoothstep(0.0, 0.5, fade);"))
+        assertTrue(src.contains("float u12 = smoothstep(0.5, 1.0, fade);"))
+        assertTrue(src.contains("if (w <= 0.0005)"))
+        assertTrue(src.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);"))
+        assertFalse("Pyramid mask AGSL must not use vec2/3/4", Regex("""\bvec[234]\b""").containsMatchIn(src))
+        assertFalse(
+            "Pyramid mask AGSL must not declare helper functions with shader parameters",
+            Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src),
+        )
+        assertFalse("Pyramid mask AGSL must not use illegal half literal suffixes", Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
+        assertFalse(src.contains("0.0h"))
+    }
+
+    @Test
+    fun `multi-capsule pyramid mask AGSL keeps constant ES2 loop and four capsule uniforms`() {
+        val src = LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL
+        listOf(
+            "uniform shader content;",
+            "uniform float uCount;",
+            "uniform float2 uLayerBounds;",
+            "uniform float uLevel;",
+        ).forEach { uniform ->
+            assertTrue("Multi pyramid mask AGSL must declare $uniform", src.contains(uniform))
+        }
+        (0..3).forEach { i ->
+            assertTrue(src.contains("uniform float4 uRect$i;"))
+            assertTrue(src.contains("uniform float4 uRadii$i;"))
+            assertTrue(src.contains("uniform float2 uEdge$i;"))
+        }
+        assertTrue(src.contains("half4 main(float2 coord)"))
+        assertTrue(src.contains("for (int i = 0; i < 4; i++)"))
+        assertFalse(src.contains("i < uCount"))
+        assertTrue(src.contains("if (float(i) < uCount)"))
+        assertTrue(src.contains("maxFade = max(maxFade, smoothstep"))
+        assertTrue(src.contains("float u01 = smoothstep(0.0, 0.5, maxFade);"))
+        assertTrue(src.contains("float u12 = smoothstep(0.5, 1.0, maxFade);"))
+        assertTrue(src.contains("if (w <= 0.0005)"))
+        assertTrue(src.contains("return content.eval(clamp(coord, float2(0.0), uLayerBounds)) * half(w);"))
+        assertFalse("Multi pyramid mask AGSL must not use vec2/3/4", Regex("""\bvec[234]\b""").containsMatchIn(src))
+        assertFalse(
+            "Multi pyramid mask AGSL must not declare helper functions with shader parameters",
+            Regex("""\([^)]*\bshader\b[^)]*\)""").containsMatchIn(src),
+        )
+        assertFalse("Multi pyramid mask AGSL must not use illegal half literal suffixes", Regex("""\b\d+\.\d+h\b""").containsMatchIn(src))
+        assertFalse(src.contains("0.0h"))
+    }
+
+    @Test
+    fun `multi-capsule refraction face uses low-alpha guard and preserve-hue soft-knee compression`() {
+        val src = LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL
+        assertTrue(src.contains("if (sampled.a <= half(0.004))"))
+        assertTrue(src.contains("float compressedY = Y / (1.0 + Y * faceParams.w * 2.2)"))
+        assertTrue(src.contains("float chromaDamp = clamp(1.0 - Y * faceParams.w * 0.25, 0.70, 1.0)"))
+        assertFalse(src.contains("float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0)"))
     }
 }

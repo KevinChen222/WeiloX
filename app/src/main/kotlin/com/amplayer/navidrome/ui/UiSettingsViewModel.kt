@@ -186,12 +186,21 @@ class UiSettingsViewModel internal constructor(
         )
 
     val glassTier: StateFlow<LiquidGlassTier> = uiPrefs
-        .map { LiquidGlassTier.ULTRA_LIQUID_GLASS }
+        .map { LiquidGlassTier.fromPersistedName(it.glassTierName) }
         .distinctUntilChanged()
         .stateIn(
             scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = LiquidGlassTier.ULTRA_LIQUID_GLASS,
+            initialValue = LiquidGlassTier.Default,
+        )
+
+    val glassBlurStrength: StateFlow<Float> = uiPrefs
+        .map { it.glassBlurStrength }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
         )
 
     val customAvatarPath: StateFlow<String?> = uiPrefs
@@ -364,10 +373,15 @@ class UiSettingsViewModel internal constructor(
         }
     }
 
-    @Suppress("UNUSED_PARAMETER")
     fun setGlassTier(tier: LiquidGlassTier) {
         scope.launch {
-            uiPreferencesRepository.setGlassTierName(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME)
+            uiPreferencesRepository.setGlassTierName(tier.normalizedMode().name)
+        }
+    }
+
+    fun setGlassBlurStrength(strength: Float) {
+        scope.launch {
+            uiPreferencesRepository.setGlassBlurStrength(strength)
         }
     }
 

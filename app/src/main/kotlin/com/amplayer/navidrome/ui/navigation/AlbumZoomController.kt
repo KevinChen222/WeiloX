@@ -24,6 +24,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
@@ -53,6 +54,66 @@ import kotlinx.coroutines.launch
  */
 val LocalAlbumZoomController: ProvidableCompositionLocal<AlbumZoomController?> =
     compositionLocalOf { null }
+
+/**
+ * Snapshot of a demoted / superseded `CLOSING` flight that keeps shrinking into its source card
+ * in parallel with a newly opened session, so switching albums mid-close never snap-cuts the
+ * previous cover. Mutable spring state lives in this flight's own [Animatable]s so it is fully
+ * independent of the active controller session.
+ */
+@Stable
+internal class AlbumZoomRetiringFlight(
+    val id: Long,
+    val album: Album,
+    val anchor: AlbumZoomAnchor,
+    val coverPainter: Painter?,
+    val cardBackingColor: Color,
+    val isLightBackdrop: Boolean,
+    val heroArtworkBoundsInRoot: Rect?,
+    val closingOriginRect: Rect?,
+    val closingOriginCornerPx: Float?,
+    val closingFromScrolledHero: Boolean,
+    val closingFromMidOpen: Boolean,
+    val progressAnim: Animatable<Float, *>,
+    val offsetXAnim: Animatable<Float, *>,
+    val offsetYAnim: Animatable<Float, *>,
+    val dissolveAlphaAnim: Animatable<Float, *>,
+    initialLiveBoundsInRoot: Rect?,
+    initialLiveVisibleBoundsInRoot: Rect?,
+) {
+    var liveBoundsInRoot: Rect? by mutableStateOf(initialLiveBoundsInRoot)
+    var liveVisibleBoundsInRoot: Rect? by mutableStateOf(initialLiveVisibleBoundsInRoot)
+    var isOffscreenDissolving: Boolean by mutableStateOf(false)
+    internal var job: Job? = null
+    internal var dissolveJob: Job? = null
+    internal val frameMemo = AlbumZoomController.AlbumZoomFrameMemo()
+
+    val progress: Float
+        get() = progressAnim.value
+
+    val offsetPx: Offset
+        get() = Offset(offsetXAnim.value, offsetYAnim.value)
+
+    val dissolveAlpha: Float
+        get() = if (isOffscreenDissolving) dissolveAlphaAnim.value.coerceIn(0f, 1f) else 1f
+
+    fun resolvedBoundsInRoot(): Rect =
+        liveBoundsInRoot?.takeIf { !it.isEmpty } ?: anchor.boundsInRoot
+
+    fun resolvedVisibleBoundsInRoot(): Rect? =
+        liveVisibleBoundsInRoot?.takeIf { !it.isEmpty }
+            ?: anchor.visibleBoundsInRoot?.takeIf { !it.isEmpty }
+}
+
+/**
+ * Host-local geometry shared by the active session frame and every retiring flight frame.
+ */
+private data class AlbumZoomHostFrameGeometry(
+    val fullRect: Rect,
+    val fallbackHeroRect: Rect,
+    val screenCornerPx: Float,
+    val densityPxPerDp: Float,
+)
 
 /**
  * 120Hz zero-recomposition state controller driving source-tile <-> full-screen Album zoom
@@ -163,7 +224,26 @@ class AlbumZoomController(
     internal var heroVisibleTopBoundaryPx: Float = 0f
     internal var densityPxPerDp: Float = 1f
     internal var defaultHeroBoundsInHost: Rect = Rect.Zero
+
+    /**
+     * Latest non-snapshot (0-recomposition) depth scale applied to the Layer-0 browse stage and the
+     * root-space pivot it scales around, so live source bounds can be un-scaled back to rest.
+     */
+    internal var currentUnderlayScale: Float = 1f
+    internal var underlayPivotInRoot: Offset = Offset.Zero
     private val frameMemo = AlbumZoomFrameMemo()
+
+    /** Backing color captured from the active session's card, carried across demotions. */
+    internal var activeCardBackingColor: Color by mutableStateOf(Color.Transparent)
+
+    /** Whether the active session's card sits on a light backdrop. */
+    internal var activeCardIsLightBackdrop: Boolean by mutableStateOf(false)
+
+    private var nextRetiringFlightId: Long = 1L
+
+    /** Parallel `CLOSING` flights still shrinking back into their source cards (oldest first). */
+    internal var retiringFlights: List<AlbumZoomRetiringFlight> by mutableStateOf(emptyList())
+        private set
 
     /** True while [AlbumZoomTransitionHost] is mounted in the tree and able to replay Layer D. */
     internal var isHostComposed: Boolean by mutableStateOf(false)
@@ -235,12 +315,27 @@ class AlbumZoomController(
      * suppressed on Layer 0 and proxied into [AlbumZoomTransitionHost] Layer D (`zIndex = 1.8f`).
      * Short-circuits on [isActive] while idle so resting/scrolling Layer 0 never observes [progress].
      */
-    internal fun shouldProxySourceTopChrome(key: AlbumZoomTopChromeKey): Boolean =
-        isHostComposed &&
-            isActive &&
-            !isHandingOffToNavPush &&
-            !isOpeningFromFloatingPreview &&
-            activeAnchor?.topChromeKey === key
+    internal fun shouldProxySourceTopChrome(key: AlbumZoomTopChromeKey): Boolean {
+        if (
+            !isHostComposed ||
+            !isActive ||
+            isHandingOffToNavPush ||
+            isOpeningFromFloatingPreview ||
+            activeAnchor?.topChromeKey != key
+        ) {
+            return false
+        }
+        val chromeState = sourceTopChromes[key]
+        if (chromeState != null && chromeState.hasRecorded && chromeState.recordedSize.height > 0) {
+            val anchor = activeAnchor ?: return false
+            val topChromeBottomInRoot = chromeState.originInRoot.y + chromeState.recordedSize.height
+            val liveBounds = resolvedAnchorBoundsInRoot(anchor)
+            if (liveBounds.top >= topChromeBottomInRoot + 4f) {
+                return false
+            }
+        }
+        return true
+    }
 
     /** Draw-phase Snapshot-backed opacity for the proxied source top chrome in Layer D. */
     internal fun currentSourceTopChromeAlpha(): Float =
@@ -280,8 +375,11 @@ class AlbumZoomController(
      */
     fun shouldPatchSourceTopChromeBackdrop(key: AlbumZoomTopChromeKey): Boolean =
         shouldProxySourceTopChrome(key) &&
-            hiddenSourceKey != null &&
-            currentSourceTopChromeAlpha() > 0.001f
+            currentSourceTopChromeAlpha() > 0.001f &&
+            (
+                hiddenSourceKey != null ||
+                    retiringFlights.any { !it.isOffscreenDissolving && it.anchor.topChromeKey == key }
+                )
 
     /**
      * Unified draw-phase single source of truth returning the memoized [JellyZoomFrame] for the
@@ -293,12 +391,83 @@ class AlbumZoomController(
         openingScrimAlpha: Float = activeAnchor?.openingScrimAlpha ?: 0f,
     ): JellyZoomFrame? {
         val anchor = activeAnchor ?: return null
+        val geometry = resolveHostFrameGeometry() ?: return null
+        val useOpeningOrigin = isOpeningFromFloatingPreview
+        val liveAnchorBounds = if (useOpeningOrigin) {
+            anchor.openingBoundsInRoot ?: resolvedAnchorBoundsInRoot(anchor)
+        } else {
+            resolvedAnchorBoundsInRoot(anchor)
+        }
+        if (liveAnchorBounds.isEmpty) return null
+        val measuredHeroRect = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: geometry.fallbackHeroRect
+        val effectiveSourceCornerDp = if (useOpeningOrigin) {
+            anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp
+        } else {
+            anchor.cornerRadiusDp
+        }
+        val effectiveOpeningScrim = if (useOpeningOrigin) {
+            anchor.openingScrimAlpha ?: openingScrimAlpha
+        } else {
+            0f
+        }
+        return resolveFrameFor(
+            geometry = geometry,
+            p = progress,
+            offset = offsetPx,
+            phase = phase,
+            latched = settledHandoffLatched,
+            handoff = isHandingOffToNavPush,
+            useOpeningOrigin = useOpeningOrigin,
+            openingScrimAlpha = effectiveOpeningScrim,
+            heroRect = measuredHeroRect,
+            sourceBoundsInRoot = liveAnchorBounds,
+            sourceVisibleBoundsInRoot = resolvedAnchorVisibleBoundsInRoot(anchor),
+            sourceCornerDp = effectiveSourceCornerDp,
+            closingOriginRect = closingOriginRect,
+            closingOriginCornerPx = closingOriginCornerPx,
+            closingFromScrolledHero = closingFromScrolledHero,
+            closingFromMidOpen = closingFromMidOpen,
+            reversingFromTightClose = reversingFromTightClose,
+            memo = frameMemo,
+        )
+    }
+
+    /**
+     * Draw-phase frame for a parallel [AlbumZoomRetiringFlight] using its own spring state while
+     * sharing the active host viewport / origin / density metrics.
+     */
+    internal fun resolveRetiringFrame(flight: AlbumZoomRetiringFlight): JellyZoomFrame? {
+        val geometry = resolveHostFrameGeometry() ?: return null
+        val sourceBounds = flight.resolvedBoundsInRoot()
+        if (sourceBounds.isEmpty) return null
+        return resolveFrameFor(
+            geometry = geometry,
+            p = flight.progress,
+            offset = flight.offsetPx,
+            phase = JellyZoomPhase.CLOSING,
+            latched = false,
+            handoff = false,
+            useOpeningOrigin = false,
+            openingScrimAlpha = 0f,
+            heroRect = flight.heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: geometry.fallbackHeroRect,
+            sourceBoundsInRoot = sourceBounds,
+            sourceVisibleBoundsInRoot = flight.resolvedVisibleBoundsInRoot(),
+            sourceCornerDp = flight.anchor.cornerRadiusDp,
+            closingOriginRect = flight.closingOriginRect,
+            closingOriginCornerPx = flight.closingOriginCornerPx,
+            closingFromScrolledHero = flight.closingFromScrolledHero,
+            closingFromMidOpen = flight.closingFromMidOpen,
+            reversingFromTightClose = false,
+            memo = flight.frameMemo,
+        )
+    }
+
+    private fun resolveHostFrameGeometry(): AlbumZoomHostFrameGeometry? {
         val fullW = hostViewportSize.width
         val fullH = hostViewportSize.height
         if (!fullW.isFinite() || !fullH.isFinite() || fullW <= 0f || fullH <= 0f) {
             return null
         }
-        val fullRect = Rect(0f, 0f, fullW, fullH)
         val dp = if (densityPxPerDp.isFinite() && densityPxPerDp > 0f) densityPxPerDp else 1f
         val effectiveScreenCornerPx = if (screenCornerRadiusPx.isFinite() && screenCornerRadiusPx > 0f) {
             screenCornerRadiusPx
@@ -316,24 +485,46 @@ class AlbumZoomController(
                 bottom = defaultHeroTopPx + defaultHeroSizePx,
             )
         }
-        val measuredHeroRect = heroArtworkBoundsInRoot?.takeIf { !it.isEmpty } ?: fallbackHeroRect
-        val useOpeningOrigin = isOpeningFromFloatingPreview
-        val liveAnchorBounds = if (useOpeningOrigin) {
-            anchor.openingBoundsInRoot ?: resolvedAnchorBoundsInRoot(anchor)
-        } else {
-            resolvedAnchorBoundsInRoot(anchor)
-        }
-        if (liveAnchorBounds.isEmpty) return null
+        return AlbumZoomHostFrameGeometry(
+            fullRect = Rect(0f, 0f, fullW, fullH),
+            fallbackHeroRect = fallbackHeroRect,
+            screenCornerPx = effectiveScreenCornerPx,
+            densityPxPerDp = dp,
+        )
+    }
+
+    private fun resolveFrameFor(
+        geometry: AlbumZoomHostFrameGeometry,
+        p: Float,
+        offset: Offset,
+        phase: JellyZoomPhase,
+        latched: Boolean,
+        handoff: Boolean,
+        useOpeningOrigin: Boolean,
+        openingScrimAlpha: Float,
+        heroRect: Rect,
+        sourceBoundsInRoot: Rect,
+        sourceVisibleBoundsInRoot: Rect?,
+        sourceCornerDp: Float,
+        closingOriginRect: Rect?,
+        closingOriginCornerPx: Float?,
+        closingFromScrolledHero: Boolean,
+        closingFromMidOpen: Boolean,
+        reversingFromTightClose: Boolean,
+        memo: AlbumZoomFrameMemo,
+    ): JellyZoomFrame? {
+        val fullRect = geometry.fullRect
+        val dp = geometry.densityPxPerDp
         val liveSourceRect = Rect(
-            left = liveAnchorBounds.left - hostOriginInRoot.x,
-            top = liveAnchorBounds.top - hostOriginInRoot.y,
-            right = liveAnchorBounds.right - hostOriginInRoot.x,
-            bottom = liveAnchorBounds.bottom - hostOriginInRoot.y,
+            left = sourceBoundsInRoot.left - hostOriginInRoot.x,
+            top = sourceBoundsInRoot.top - hostOriginInRoot.y,
+            right = sourceBoundsInRoot.right - hostOriginInRoot.x,
+            bottom = sourceBoundsInRoot.bottom - hostOriginInRoot.y,
         )
         val liveSourceVisibleRect = if (useOpeningOrigin) {
             null
         } else {
-            resolvedAnchorVisibleBoundsInRoot(anchor)?.let { visible ->
+            sourceVisibleBoundsInRoot?.let { visible ->
                 Rect(
                     left = visible.left - hostOriginInRoot.x,
                     top = visible.top - hostOriginInRoot.y,
@@ -342,51 +533,36 @@ class AlbumZoomController(
                 )
             }
         }
-        val effectiveSourceCornerDp = if (useOpeningOrigin) {
-            anchor.openingCornerRadiusDp ?: anchor.cornerRadiusDp
-        } else {
-            anchor.cornerRadiusDp
-        }
-        val currentP = progress
-        val currentOffset = offsetPx
-        val currentPhase = phase
-        val latched = settledHandoffLatched
-        val handoff = isHandingOffToNavPush
-        val effectiveOpeningScrim = if (useOpeningOrigin) {
-            anchor.openingScrimAlpha ?: openingScrimAlpha
-        } else {
-            0f
-        }
-        return frameMemo.getOrCompute(
-            p = currentP,
-            offset = currentOffset,
-            phase = currentPhase,
+        return memo.getOrCompute(
+            p = p,
+            offset = offset,
+            phase = phase,
             latched = latched,
             source = liveSourceRect,
             sourceVisible = liveSourceVisibleRect,
-            hero = measuredHeroRect,
+            hero = heroRect,
             full = fullRect,
             closingOrigin = closingOriginRect,
             closingCorner = closingOriginCornerPx,
             closingFromScrolledHero = closingFromScrolledHero,
             closingFromMidOpen = closingFromMidOpen,
             reversingFromTightClose = reversingFromTightClose,
-            sourceCornerDp = effectiveSourceCornerDp,
-            screenCornerPx = effectiveScreenCornerPx,
+            sourceCornerDp = sourceCornerDp,
+            screenCornerPx = geometry.screenCornerPx,
             densityPxPerDp = dp,
             isHandingOffToNavPush = handoff,
             isOpeningFromFloatingPreview = useOpeningOrigin,
-            openingScrimAlpha = effectiveOpeningScrim,
+            openingScrimAlpha = openingScrimAlpha,
         ) {
             val rawFrame = JellyZoomTransitionMath.computeFrame(
-                rawProgress = currentP,
-                offsetPx = currentOffset,
-                phase = currentPhase,
+                rawProgress = p,
+                offsetPx = offset,
+                phase = phase,
                 sourceArtworkRect = liveSourceRect,
                 fullViewportRect = fullRect,
-                targetHeroArtworkRect = measuredHeroRect,
-                sourceCornerDp = effectiveSourceCornerDp,
-                screenCornerRadiusPx = effectiveScreenCornerPx,
+                targetHeroArtworkRect = heroRect,
+                sourceCornerDp = sourceCornerDp,
+                screenCornerRadiusPx = geometry.screenCornerPx,
                 densityPxPerDp = dp,
                 settledHandoffLatched = latched,
                 closingOriginRect = closingOriginRect,
@@ -398,21 +574,21 @@ class AlbumZoomController(
             )
             refineZoomFrameForHost(
                 baseFrame = rawFrame,
-                phase = currentPhase,
-                rawProgress = currentP,
-                offsetPx = currentOffset,
+                phase = phase,
+                rawProgress = p,
+                offsetPx = offset,
                 sourceRect = liveSourceRect,
-                heroRect = measuredHeroRect,
+                heroRect = heroRect,
                 fullRect = fullRect,
                 closingOriginRect = closingOriginRect,
                 closingOriginCornerPx = closingOriginCornerPx,
-                sourceCornerDp = effectiveSourceCornerDp,
+                sourceCornerDp = sourceCornerDp,
                 targetHeroCornerDp = JellyZoomTransitionMath.DEFAULT_HERO_CORNER_DP,
                 densityPxPerDp = dp,
                 settledHandoffLatched = latched,
                 isHandingOffToNavPush = handoff,
                 isOpeningFromFloatingPreview = useOpeningOrigin,
-                openingScrimAlpha = effectiveOpeningScrim,
+                openingScrimAlpha = openingScrimAlpha,
             )
         }
     }
@@ -429,9 +605,41 @@ class AlbumZoomController(
         drawScope: DrawScope,
     ) {
         if (!shouldPatchSourceTopChromeBackdrop(key)) return
+        // Retiring flights draw first so the active session's artwork always wins the top blend.
+        retiringFlights.forEach { flight ->
+            if (flight.isOffscreenDissolving || flight.anchor.topChromeKey != key) return@forEach
+            val painter = flight.coverPainter ?: resolveSourceCoverPainter(flight.anchor.sourceKey) ?: return@forEach
+            val frame = resolveRetiringFrame(flight) ?: return@forEach
+            drawPatchedArtwork(
+                frame = frame,
+                painter = painter,
+                anchor = flight.anchor,
+                dissolveAlpha = flight.dissolveAlpha,
+                backdropOriginInRoot = backdropOriginInRoot,
+                drawScope = drawScope,
+            )
+        }
         val anchor = activeAnchor ?: return
         val painter = activeCoverPainter ?: resolveSourceCoverPainter(anchor.sourceKey) ?: return
         val frame = resolveCurrentFrame()
+        drawPatchedArtwork(
+            frame = frame,
+            painter = painter,
+            anchor = anchor,
+            dissolveAlpha = dissolveAlpha,
+            backdropOriginInRoot = backdropOriginInRoot,
+            drawScope = drawScope,
+        )
+    }
+
+    private fun drawPatchedArtwork(
+        frame: JellyZoomFrame?,
+        painter: Painter,
+        anchor: AlbumZoomAnchor,
+        dissolveAlpha: Float,
+        backdropOriginInRoot: Offset,
+        drawScope: DrawScope,
+    ) {
         val placement = if (frame != null) {
             resolveBackdropPatchPlacement(
                 frame = frame,
@@ -547,12 +755,16 @@ class AlbumZoomController(
 
     internal fun onSourceArtworkDisposed(sourceKey: String) {
         sourceCoverPainters.remove(sourceKey)
-        val current = activeAnchor ?: return
-        if (current.sourceKey != sourceKey) return
-        isSourceArtworkComposed = false
-        if (phase == JellyZoomPhase.CLOSING) {
-            beginOffscreenDissolve()
+        val current = activeAnchor
+        if (current != null && current.sourceKey == sourceKey) {
+            isSourceArtworkComposed = false
+            if (phase == JellyZoomPhase.CLOSING) {
+                beginOffscreenDissolve()
+            }
         }
+        retiringFlights
+            .filter { it.anchor.sourceKey == sourceKey }
+            .forEach { beginRetiringOffscreenDissolve(it) }
     }
 
     val progress: Float
@@ -628,6 +840,23 @@ class AlbumZoomController(
         }
 
     /**
+     * Draw-phase predicate: true while [sourceKey]'s artwork is owned by the active session or by
+     * any parallel retiring closing flight that has not started dissolving yet.
+     */
+    fun isSourceHidden(sourceKey: String): Boolean =
+        hiddenSourceKey == sourceKey ||
+            retiringFlights.any { !it.isOffscreenDissolving && it.anchor.sourceKey == sourceKey }
+
+    /** True while [sourceKey]'s live root bounds should keep feeding the zoom controller. */
+    fun isTrackingSourceBounds(sourceKey: String): Boolean =
+        (isActive && activeAnchor?.sourceKey == sourceKey) ||
+            retiringFlights.any { it.anchor.sourceKey == sourceKey }
+
+    /** Strongest `progress * dissolveAlpha` across all retiring flights, for Layer-0 underlay depth. */
+    val maxRetiringUnderlayFactor: Float
+        get() = retiringFlights.maxOfOrNull { it.progress.coerceIn(0f, 1f) * it.dissolveAlpha } ?: 0f
+
+    /**
      * Draw-phase atomic guard checked inside [AlbumZoomTransitionHost] `graphicsLayer` blocks so
      * clearing or superseding a session hides stale overlay layers in the exact same draw frame
      * that [hiddenSourceKey] releases the source card.
@@ -663,8 +892,18 @@ class AlbumZoomController(
         boundsInRoot: Rect,
         visibleBoundsInRoot: Rect? = null,
     ) {
-        val current = activeAnchor ?: return
-        if (current.sourceKey != sourceKey) return
+        val current = activeAnchor
+        if (current != null && current.sourceKey == sourceKey) {
+            updateActiveLiveSourceBounds(current, boundsInRoot, visibleBoundsInRoot)
+        }
+        updateRetiringLiveSourceBounds(sourceKey, boundsInRoot, visibleBoundsInRoot)
+    }
+
+    private fun updateActiveLiveSourceBounds(
+        current: AlbumZoomAnchor,
+        boundsInRoot: Rect,
+        visibleBoundsInRoot: Rect?,
+    ) {
         if (boundsInRoot.isEmpty || !boundsInRoot.left.isFinite() || !boundsInRoot.top.isFinite()) return
 
         val sanitizedVisible = visibleBoundsInRoot?.takeIf {
@@ -711,6 +950,53 @@ class AlbumZoomController(
         }
     }
 
+    private fun updateRetiringLiveSourceBounds(
+        sourceKey: String,
+        boundsInRoot: Rect,
+        visibleBoundsInRoot: Rect?,
+    ) {
+        val matching = retiringFlights.filter { it.anchor.sourceKey == sourceKey }
+        if (matching.isEmpty()) return
+        if (boundsInRoot.isEmpty || !boundsInRoot.left.isFinite() || !boundsInRoot.top.isFinite()) return
+
+        val sanitizedVisible = visibleBoundsInRoot?.takeIf {
+            !it.isEmpty && it.left.isFinite() && it.top.isFinite() && it.right.isFinite() && it.bottom.isFinite()
+        }
+        val vw = hostViewportSize.width
+        val vh = hostViewportSize.height
+        val hasViewport = vw > 1f && vh > 1f
+        val intersectsViewport = !hasViewport || (
+            boundsInRoot.right > hostOriginInRoot.x + 1f &&
+                boundsInRoot.left < hostOriginInRoot.x + vw - 1f &&
+                boundsInRoot.bottom > hostOriginInRoot.y + 1f &&
+                boundsInRoot.top < hostOriginInRoot.y + vh - 1f
+            )
+
+        for (flight in matching) {
+            if (!intersectsViewport) {
+                beginRetiringOffscreenDissolve(flight)
+                continue
+            }
+            if (flight.isOffscreenDissolving) {
+                // Scrolled back into view while dissolving -> drop the ghost immediately so the
+                // live source card and the retiring cover never coexist.
+                flight.job?.cancel()
+                flight.dissolveJob?.cancel()
+                removeRetiringFlight(flight)
+                continue
+            }
+            val prev = flight.liveBoundsInRoot ?: flight.anchor.boundsInRoot
+            val prevVisible = flight.liveVisibleBoundsInRoot ?: flight.anchor.visibleBoundsInRoot
+            if (
+                rectMaxDelta(boundsInRoot, prev) >= 0.5f ||
+                optionalRectMaxDelta(sanitizedVisible, prevVisible) >= 0.5f
+            ) {
+                flight.liveBoundsInRoot = boundsInRoot
+                flight.liveVisibleBoundsInRoot = sanitizedVisible
+            }
+        }
+    }
+
     fun open(
         album: Album,
         anchor: AlbumZoomAnchor,
@@ -731,6 +1017,22 @@ class AlbumZoomController(
             abs(currentOff.x) < 1f &&
             abs(currentOff.y) < 1f &&
             currentP in 0.02f..0.98f
+
+        val pickedRetiring = retiringFlights.lastOrNull {
+            it.anchor.sourceKey == anchor.sourceKey &&
+                it.album.serverId == album.serverId &&
+                it.album.id == album.id &&
+                !it.isOffscreenDissolving
+        }
+        if (
+            isActive &&
+            phase == JellyZoomPhase.CLOSING &&
+            !isOffscreenDissolving &&
+            navPushHandoffTargetEntryId == null &&
+            activeAnchor?.sourceKey != anchor.sourceKey
+        ) {
+            demoteActiveClosingToRetiring()
+        }
 
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
@@ -777,6 +1079,53 @@ class AlbumZoomController(
             return
         }
 
+        if (pickedRetiring != null) {
+            retiringFlights = retiringFlights.filterNot { it === pickedRetiring }
+            pickedRetiring.job?.cancel()
+            pickedRetiring.dissolveJob?.cancel()
+
+            openSessionId += 1L
+            activeCoverPainter = pickedRetiring.coverPainter
+            activeCardBackingColor = pickedRetiring.cardBackingColor
+            activeCardIsLightBackdrop = pickedRetiring.isLightBackdrop
+            isHeroArtworkComposed = false
+            isSourceArtworkComposed = true
+            closingFromScrolledHero = false
+            closingFromMidOpen = false
+            reversingFromTightClose = !pickedRetiring.closingFromMidOpen &&
+                pickedRetiring.closingOriginRect == null &&
+                abs(pickedRetiring.offsetPx.x) < 1f &&
+                abs(pickedRetiring.offsetPx.y) < 1f
+            isOffscreenDissolving = false
+            navPushHandoffTargetEntryId = null
+            heroArtworkBoundsInRoot = pickedRetiring.heroArtworkBoundsInRoot
+            liveActiveAnchorBoundsInRoot = pickedRetiring.liveBoundsInRoot
+            liveActiveAnchorVisibleBoundsInRoot = pickedRetiring.liveVisibleBoundsInRoot
+            closingOriginRect = null
+            closingOriginCornerPx = null
+            val pickedP = pickedRetiring.progress.coerceIn(0f, 1f)
+            val pickedOff = pickedRetiring.offsetPx
+            pendingInitialProgress = pickedP
+            pendingInitialOffset = pickedOff
+            activeAlbum = album
+            activeAnchor = anchor
+            settledHandoffLatched = false
+            phase = JellyZoomPhase.OPENING
+
+            activeJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                progressAnim.snapTo(pickedP)
+                offsetXAnim.snapTo(pickedOff.x)
+                offsetYAnim.snapTo(pickedOff.y)
+                dissolveAlphaAnim.snapTo(1f)
+                if (myEpoch != transitionEpoch) return@launch
+                activeAnimationEpoch = myEpoch
+                awaitNextFrame()
+                if (myEpoch != transitionEpoch) return@launch
+                animateOpenToSettled(myEpoch)
+            }
+            return
+        }
+
         openSessionId += 1L
         activeCoverPainter = null
         isHeroArtworkComposed = false
@@ -810,6 +1159,104 @@ class AlbumZoomController(
             awaitNextFrame()
             if (myEpoch != transitionEpoch) return@launch
             animateOpenToSettled(myEpoch)
+        }
+    }
+
+    /**
+     * Demotes the live `CLOSING` session into an independent [AlbumZoomRetiringFlight] so a new
+     * session can start immediately while the previous cover keeps shrinking in parallel with
+     * C0/C1 continuity (same position, same spring velocities).
+     */
+    private fun demoteActiveClosingToRetiring() {
+        if (!isActive || phase != JellyZoomPhase.CLOSING || isOffscreenDissolving) return
+        if (navPushHandoffTargetEntryId != null) return
+        val curAlbum = activeAlbum ?: return
+        val curAnchor = activeAnchor ?: return
+        val curP = progress.coerceIn(0f, 1f)
+        val curOff = offsetPx
+        if (JellyZoomTransitionMath.isCloseVisuallySettled(curP, curOff)) return
+
+        val initPVel = if (activeAnimationEpoch == transitionEpoch) progressAnim.velocity else 0f
+        val initOffVel = if (activeAnimationEpoch == transitionEpoch) {
+            Offset(offsetXAnim.velocity, offsetYAnim.velocity)
+        } else {
+            Offset.Zero
+        }
+
+        val flight = AlbumZoomRetiringFlight(
+            id = nextRetiringFlightId++,
+            album = curAlbum,
+            anchor = curAnchor,
+            coverPainter = activeCoverPainter ?: resolveSourceCoverPainter(curAnchor.sourceKey),
+            cardBackingColor = activeCardBackingColor,
+            isLightBackdrop = activeCardIsLightBackdrop,
+            heroArtworkBoundsInRoot = heroArtworkBoundsInRoot,
+            closingOriginRect = closingOriginRect,
+            closingOriginCornerPx = closingOriginCornerPx,
+            closingFromScrolledHero = closingFromScrolledHero,
+            closingFromMidOpen = closingFromMidOpen,
+            progressAnim = Animatable(curP),
+            offsetXAnim = Animatable(curOff.x),
+            offsetYAnim = Animatable(curOff.y),
+            dissolveAlphaAnim = Animatable(1f),
+            initialLiveBoundsInRoot = liveActiveAnchorBoundsInRoot,
+            initialLiveVisibleBoundsInRoot = liveActiveAnchorVisibleBoundsInRoot,
+        )
+        if (retiringFlights.size >= MAX_RETIRING_FLIGHTS) {
+            val oldest = retiringFlights.first()
+            oldest.job?.cancel()
+            oldest.job = null
+            oldest.dissolveJob?.cancel()
+            oldest.dissolveJob = null
+            retiringFlights = retiringFlights.drop(1)
+        }
+        retiringFlights = retiringFlights + flight
+
+        flight.job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            val closeSpec = JellyZoomTransitionMath.CloseProfile.toSpringSpec(timeScale)
+            val offsetSpec = JellyZoomTransitionMath.FlingReturnOffsetProfile.toSpringSpec(timeScale)
+            var settledEarly = false
+            fun checkEarlySettle() {
+                if (settledEarly) return
+                if (
+                    JellyZoomTransitionMath.isCloseVisuallySettled(
+                        rawProgress = flight.progressAnim.value,
+                        offsetPx = Offset(flight.offsetXAnim.value, flight.offsetYAnim.value),
+                    )
+                ) {
+                    settledEarly = true
+                    this@launch.cancel()
+                }
+            }
+            try {
+                coroutineScope {
+                    launch {
+                        flight.progressAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = closeSpec,
+                            initialVelocity = initPVel,
+                        ) { checkEarlySettle() }
+                    }
+                    launch {
+                        flight.offsetXAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = offsetSpec,
+                            initialVelocity = initOffVel.x,
+                        ) { checkEarlySettle() }
+                    }
+                    launch {
+                        flight.offsetYAnim.animateTo(
+                            targetValue = 0f,
+                            animationSpec = offsetSpec,
+                            initialVelocity = initOffVel.y,
+                        ) { checkEarlySettle() }
+                    }
+                }
+            } finally {
+                removeRetiringFlight(flight)
+                flight.dissolveJob?.cancel()
+                flight.dissolveJob = null
+            }
         }
     }
 
@@ -1230,6 +1677,7 @@ class AlbumZoomController(
         dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
+        clearRetiringFlights()
         pendingInitialProgress = 0f
         pendingInitialOffset = Offset.Zero
         clearState()
@@ -1269,6 +1717,55 @@ class AlbumZoomController(
             if (myEpoch == transitionEpoch) {
                 dismissImmediately()
             }
+        }
+    }
+
+    /**
+     * Starts (or restarts) the off-edge dissolve for a retiring flight whose source card scrolled
+     * out of the viewport or was recycled, mirroring the active session's offscreen dissolve.
+     */
+    private fun beginRetiringOffscreenDissolve(flight: AlbumZoomRetiringFlight) {
+        if (flight.isOffscreenDissolving) return
+        if (retiringFlights.none { it === flight }) return
+        if (flight.progress <= 0.02f && hypot(flight.offsetPx.x, flight.offsetPx.y) <= 4f) {
+            flight.job?.cancel()
+            flight.job = null
+            removeRetiringFlight(flight)
+            return
+        }
+        flight.isOffscreenDissolving = true
+        flight.dissolveJob?.cancel()
+        flight.dissolveJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            flight.dissolveAlphaAnim.snapTo(1f)
+            val safeScale = if (timeScale.isFinite()) timeScale.coerceAtLeast(0.1f) else 1f
+            val durationMs = (OFFSCREEN_DISSOLVE_DURATION_MS / safeScale).toInt().coerceIn(60, 420)
+            flight.dissolveAlphaAnim.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = durationMs,
+                    easing = FastOutSlowInEasing,
+                ),
+            )
+            flight.job?.cancel()
+            flight.job = null
+            removeRetiringFlight(flight)
+        }
+    }
+
+    private fun removeRetiringFlight(flight: AlbumZoomRetiringFlight) {
+        if (retiringFlights.none { it === flight }) return
+        retiringFlights = retiringFlights.filterNot { it === flight }
+    }
+
+    private fun clearRetiringFlights() {
+        val flights = retiringFlights
+        if (flights.isEmpty()) return
+        retiringFlights = emptyList()
+        flights.forEach { flight ->
+            flight.job?.cancel()
+            flight.job = null
+            flight.dissolveJob?.cancel()
+            flight.dissolveJob = null
         }
     }
 
@@ -1347,6 +1844,8 @@ class AlbumZoomController(
         activeAlbum = null
         activeAnchor = null
         activeCoverPainter = null
+        activeCardBackingColor = Color.Transparent
+        activeCardIsLightBackdrop = false
         liveActiveAnchorBoundsInRoot = null
         liveActiveAnchorVisibleBoundsInRoot = null
         heroArtworkBoundsInRoot = null
@@ -1364,7 +1863,7 @@ class AlbumZoomController(
         phase = JellyZoomPhase.SETTLED
     }
 
-    private class AlbumZoomFrameMemo {
+    internal class AlbumZoomFrameMemo {
         private var lastP: Float = Float.NaN
         private var lastOffset: Offset = Offset.Unspecified
         private var lastPhase: JellyZoomPhase? = null
@@ -1465,6 +1964,7 @@ class AlbumZoomController(
     companion object {
         internal const val OFFSCREEN_DISSOLVE_DURATION_MS: Float = 95f
         internal const val MIN_OPENING_DRAG_TAKEOVER_PROGRESS: Float = 0.35f
+        internal const val MAX_RETIRING_FLIGHTS: Int = 3
     }
 }
 

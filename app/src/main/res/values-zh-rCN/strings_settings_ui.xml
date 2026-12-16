@@ -33,6 +33,12 @@
     <string name="settings_app_icon_switched_subtitle">桌面图标稍后刷新</string>
     <string name="settings_app_icon_switch_failed">图标切换失败，请重试</string>
 
+    <!-- Liquid Glass style & blur intensity -->
+    <string name="settings_glass_style_title">液态玻璃样式</string>
+    <string name="settings_glass_style_tinted">色调</string>
+    <string name="settings_glass_style_clear">透明</string>
+    <string name="settings_glass_blur_strength_title">玻璃模糊强度</string>
+
     <!-- Music sources & catalog sync -->
     <string name="settings_sources_manage_title">管理音乐来源与线路</string>
     <string name="settings_sources_none_selected">尚未选择音乐来源</string>

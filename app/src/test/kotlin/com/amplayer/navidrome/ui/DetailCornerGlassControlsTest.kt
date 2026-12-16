@@ -24,13 +24,13 @@ class DetailCornerGlassControlsTest {
         assertEquals(20.dp, DetailCornerChromeMetrics.HorizontalPadding)
         assertEquals(6.dp, DetailCornerChromeMetrics.TopOffset)
         assertEquals(28.dp, DetailCornerChromeMetrics.TopBarCenterOffsetFromStatusBar)
-        assertEquals(5.dp, DetailCornerChromeMetrics.BlurRadius)
+        assertEquals(14.dp, DetailCornerChromeMetrics.BlurRadius)
         assertEquals(
             LiquidOpticsPresets.Default.buttonDefault.blurRadius,
             DetailCornerChromeMetrics.BlurRadius,
         )
-        assertEquals(12.dp, DetailCornerChromeMetrics.RefractionHeight)
-        assertEquals(24.dp, DetailCornerChromeMetrics.RefractionAmount)
+        assertEquals(8.dp, DetailCornerChromeMetrics.RefractionHeight)
+        assertEquals(8.dp, DetailCornerChromeMetrics.RefractionAmount)
     }
 
     @Test
@@ -224,7 +224,7 @@ class DetailCornerGlassControlsTest {
         // Dark cover / Artist hero in Light or Dark mode -> DarkSmall (no LightRegular milky lift)
         val darkFace = resolveDetailCornerFaceRecipe(lightSurfaceWeight = 0f, isOled = false)
         assertEquals(LiquidGlassFaceRecipe.DarkSmall, darkFace)
-        assertEquals(0f, darkFace.faceFillAlpha, 1e-4f)
+        assertEquals(LiquidGlassFaceRecipe.DarkSmall.faceFillAlpha, darkFace.faceFillAlpha, 1e-4f)
 
         // Dark cover / Artist hero in OLED mode -> OledDarkSmall
         val oledDarkFace = resolveDetailCornerFaceRecipe(lightSurfaceWeight = 0f, isOled = true)

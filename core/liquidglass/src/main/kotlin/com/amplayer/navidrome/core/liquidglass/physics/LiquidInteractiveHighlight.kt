@@ -20,7 +20,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
-import androidx.compose.ui.graphics.drawscope.inset
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -643,12 +642,10 @@ fun resolveDualContrastGlassContourParams(
 }
 
 /**
- * Draws a dual-contrast adaptive contour with layered concentric 3D curved-lens rings (zero
- * rainbow chromatic aberration):
+ * Draws a dual-contrast adaptive contour with layered 3D curved-lens rings (zero rainbow
+ * chromatic aberration):
  * 1. Subtle outer dark contact hairline for legibility on pure-white backgrounds.
  * 2. Outer diagonal Fresnel specular ring (top-left primary highlight + bottom-right reflection).
- * 3. Inset concentric bevel refraction ring (`~2.2dp` inside the perimeter) creating rich curved
- *    glass lens depth across circles, capsules, and continuous rounded cards.
  */
 fun DrawScope.drawDualContrastGlassContour(
     shape: Shape,
@@ -723,51 +720,6 @@ fun DrawScope.drawDualContrastGlassContour(
                 cornerRadius = outerCorner,
                 style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
             )
-
-            val ringInsetPx = 2.2.dp.toPx()
-            if (size.minDimension > ringInsetPx * 4f) {
-                inset(ringInsetPx) {
-                    val innerRadius = size.minDimension * 0.5f
-                    val innerCorner = CornerRadius(innerRadius, innerRadius)
-                    val innerPeak = (topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f)
-                    val innerReflect = (bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f)
-                    if (innerPeak > 0.002f) {
-                        val innerBrush = outlineCache?.getInnerBevelBrush(
-                            widthPx = size.width,
-                            heightPx = size.height,
-                            innerPeak = innerPeak,
-                            innerReflect = innerReflect,
-                        ) ?: Brush.linearGradient(
-                            0.00f to Color.White.copy(alpha = innerPeak),
-                            0.30f to Color.Transparent,
-                            0.74f to Color.Transparent,
-                            1.00f to Color.White.copy(alpha = innerReflect),
-                            start = Offset(0f, 0f),
-                            end = Offset(0f, size.height),
-                        )
-                        drawRoundRect(
-                            brush = innerBrush,
-                            cornerRadius = innerCorner,
-                            style = Stroke(width = 0.85.dp.toPx()),
-                        )
-                    }
-                    val topLipBrush = outlineCache?.getInnerTopLipBrush(
-                        heightPx = size.height,
-                        lipAlpha = 0.06f,
-                    ) ?: Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = 0.06f),
-                        0.38f to Color.Transparent,
-                        1.00f to Color.Transparent,
-                        startY = 0f,
-                        endY = size.height,
-                    )
-                    drawRoundRect(
-                        brush = topLipBrush,
-                        cornerRadius = innerCorner,
-                        style = Stroke(width = 0.75.dp.toPx()),
-                    )
-                }
-            }
         }
         return
     }
@@ -805,65 +757,13 @@ fun DrawScope.drawDualContrastGlassContour(
             brush = outerBrush,
             style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
         )
-
-        // Concentric inset curved-lens refraction ring + subtle 0.06 inner top depth lip
-        val ringInsetPx = 2.2.dp.toPx()
-        if (size.minDimension > ringInsetPx * 4f) {
-            inset(ringInsetPx) {
-                val insetOutline = outlineCache?.getInsetOutline(
-                    shape = shape,
-                    insetSize = size,
-                    insetPx = ringInsetPx,
-                    layoutDirection = layoutDirection,
-                    density = this,
-                ) ?: shape.createOutline(size, layoutDirection, this)
-                val innerPeak = (topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f)
-                val innerReflect = (bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f)
-                if (innerPeak > 0.002f) {
-                    val innerBrush = outlineCache?.getInnerBevelBrush(
-                        widthPx = size.width,
-                        heightPx = size.height,
-                        innerPeak = innerPeak,
-                        innerReflect = innerReflect,
-                    ) ?: Brush.linearGradient(
-                        0.00f to Color.White.copy(alpha = innerPeak),
-                        0.30f to Color.Transparent,
-                        0.74f to Color.Transparent,
-                        1.00f to Color.White.copy(alpha = innerReflect),
-                        start = Offset(0f, 0f),
-                        end = Offset(0f, size.height),
-                    )
-                    drawOutline(
-                        outline = insetOutline,
-                        brush = innerBrush,
-                        style = Stroke(width = 0.85.dp.toPx()),
-                    )
-                }
-                val topLipBrush = outlineCache?.getInnerTopLipBrush(
-                    heightPx = size.height,
-                    lipAlpha = 0.06f,
-                ) ?: Brush.verticalGradient(
-                    0.00f to Color.Black.copy(alpha = 0.06f),
-                    0.38f to Color.Transparent,
-                    1.00f to Color.Transparent,
-                    startY = 0f,
-                    endY = size.height,
-                )
-                drawOutline(
-                    outline = insetOutline,
-                    brush = topLipBrush,
-                    style = Stroke(width = 0.75.dp.toPx()),
-                )
-            }
-        }
     }
 }
 
 /**
  * Draws the exact same dual-contrast glass contour (`0.533dp` horizontal-flank dark outer stroke +
- * vertical top-down key/fill specular ring + `2.2dp` inset bevel ring + `0.06` inner top depth lip)
- * as [drawDualContrastGlassContour] for an arbitrary animated [rect] and uniform [cornerRadiusPx],
- * scaled cleanly by [alphaMultiplier].
+ * vertical top-down key/fill specular ring) as [drawDualContrastGlassContour] for an arbitrary
+ * animated [rect] and uniform [cornerRadiusPx], scaled cleanly by [alphaMultiplier].
  *
  * Used by morphing glass containers (such as `:core:miniplayer`'s unified vessel) so their front
  * rim matches resting [liquidGlassSurface] pixel-for-pixel before handoff.
@@ -933,53 +833,6 @@ fun DrawScope.drawDualContrastGlassContourInRect(
                 cornerRadius = outerCorner,
                 style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
             )
-        }
-
-        val ringInsetPx = 2.2.dp.toPx()
-        if (min(rect.width, rect.height) > ringInsetPx * 4f) {
-            val insetLeft = rect.left + ringInsetPx
-            val insetTop = rect.top + ringInsetPx
-            val insetW = rect.width - ringInsetPx * 2f
-            val insetH = rect.height - ringInsetPx * 2f
-            val innerR = (cr - ringInsetPx).coerceIn(0f, min(insetW, insetH) * 0.5f)
-            val innerCorner = CornerRadius(innerR, innerR)
-            val insetTopLeft = Offset(insetLeft, insetTop)
-            val insetSize = Size(insetW, insetH)
-
-            val innerPeak = ((topWhiteAlpha * 0.58f).coerceIn(0f, 0.34f) * weight).coerceIn(0f, 1f)
-            val innerReflect = ((bottomWhiteAlpha * 0.65f).coerceIn(0f, 0.24f) * weight).coerceIn(0f, 1f)
-            if (innerPeak > 0.002f) {
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        0.00f to Color.White.copy(alpha = innerPeak),
-                        0.30f to Color.Transparent,
-                        0.74f to Color.Transparent,
-                        1.00f to Color.White.copy(alpha = innerReflect),
-                        start = Offset(insetLeft, insetTop),
-                        end = Offset(insetLeft, insetTop + insetH),
-                    ),
-                    topLeft = insetTopLeft,
-                    size = insetSize,
-                    cornerRadius = innerCorner,
-                    style = Stroke(width = 0.85.dp.toPx()),
-                )
-            }
-            val innerLipAlpha = (0.06f * weight).coerceIn(0f, 1f)
-            if (innerLipAlpha > 0.001f) {
-                drawRoundRect(
-                    brush = Brush.verticalGradient(
-                        0.00f to Color.Black.copy(alpha = innerLipAlpha),
-                        0.38f to Color.Transparent,
-                        1.00f to Color.Transparent,
-                        startY = insetTop,
-                        endY = insetTop + insetH,
-                    ),
-                    topLeft = insetTopLeft,
-                    size = insetSize,
-                    cornerRadius = innerCorner,
-                    style = Stroke(width = 0.75.dp.toPx()),
-                )
-            }
         }
     }
 }

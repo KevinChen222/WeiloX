@@ -156,8 +156,8 @@ const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP: Float = 10f
 /** Resting outer corner radius (`20.dp`) of the lifted floating album preview card. */
 const val AM_CONTEXT_MENU_PREVIEW_CARD_CORNER_DP: Float = 20f
 
-/** Standard iOS 26 context menu panel width (`244.dp`). */
-const val AM_CONTEXT_MENU_WIDTH_DP: Float = 244f
+/** Standard iOS 26 context menu panel width (`254.dp`). */
+const val AM_CONTEXT_MENU_WIDTH_DP: Float = 254f
 
 /** Outer G2 continuous squircle corner radius aligned with Mochi `Ios27Menu` (`32.dp`). */
 const val AM_CONTEXT_MENU_CORNER_RADIUS_DP: Float = 32f
@@ -165,8 +165,8 @@ const val AM_CONTEXT_MENU_CORNER_RADIUS_DP: Float = 32f
 /** Concentric inner wall inset (`10.dp`), giving `32 - 10 = 22.dp` inner tile/row highlight radius. */
 const val AM_CONTEXT_MENU_INNER_INSET_DP: Float = 10f
 
-/** Height of each tile in the 3-column horizontal quick-action strip (`68.dp`). */
-const val AM_CONTEXT_MENU_QUICK_TILE_HEIGHT_DP: Float = 68f
+/** Height of each tile in the 3-column horizontal quick-action strip (`58.dp`). */
+const val AM_CONTEXT_MENU_QUICK_TILE_HEIGHT_DP: Float = 58f
 
 /** Concentric sliding-pill corner radius for quick-action tiles (`22.dp`). */
 const val AM_CONTEXT_MENU_QUICK_TILE_CORNER_RADIUS_DP: Float = 22f

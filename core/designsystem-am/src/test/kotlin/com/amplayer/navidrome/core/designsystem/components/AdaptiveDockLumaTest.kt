@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.analyzeBackdropPixels
 import com.amplayer.navidrome.core.liquidglass.optics.analyzeSolidBackdropColor
 import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensActiveWeight
 import com.amplayer.navidrome.core.liquidglass.optics.computeSlidingLensBackdropAlpha
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -194,11 +195,33 @@ class AdaptiveDockLumaTest {
             palette = null,
             backdropDarkness = 0f,
         )
-        assertEquals(
-            "Dark dock tint clamps bright backdrop to dark floor so it matches dark-clamped glass",
-            darkOverDark,
-            darkOverBrightCover,
+        assertTrue(
+            "Dark dock dims more strongly over bright backdrops (${darkOverBrightCover.alpha}) than over dark backdrops (${darkOverDark.alpha})",
+            darkOverBrightCover.alpha > darkOverDark.alpha,
         )
+
+        // Tinted (Balanced Haze) glass has denser pigment than Clear at every backdrop darkness.
+        val tintedDarkOverBright = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.BALANCED_HAZE,
+        )
+        val clearDarkOverBright = resolveDockGlassTint(
+            colors = AmDarkColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.ULTRA_LIQUID_GLASS,
+        )
+        assertTrue(
+            "Tinted dark dock must dim more strongly than Clear (${tintedDarkOverBright.alpha} > ${clearDarkOverBright.alpha})",
+            tintedDarkOverBright.alpha > clearDarkOverBright.alpha,
+        )
+
     }
 
     @Test

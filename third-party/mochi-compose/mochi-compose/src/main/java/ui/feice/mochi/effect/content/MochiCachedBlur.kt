@@ -302,7 +302,7 @@ private fun continuousPlan(px: Float): BlurPlan? {
     if (!MochiGraphics.blur) return null
     val r = px * MochiGraphics.blurScale
     if (r < 0.75f) return null
-    val k = blurDownsample(r)
+    val k = continuousBlurDownsample(r)
     val low = (lowRadius(r, k) * 4f).roundToInt() / 4f
     return BlurPlan(r, k, low)
 }
@@ -330,6 +330,19 @@ private fun blurDownsample(r: Float): Int {
     val sigma = blurSigma(r)
     return when {
         sigma >= 10f -> 8
+        sigma >= 5f -> 4
+        sigma >= 2.5f -> 2
+        else -> 1
+    }
+}
+
+/**
+ * 连续档实际使用的降采样倍数：4 倍档覆盖到 sigma 16 才换 8 倍，避免拖动过程中降采样倍数跳变导致糊度台阶
+ */
+internal fun continuousBlurDownsample(r: Float): Int {
+    val sigma = blurSigma(r)
+    return when {
+        sigma >= 16f -> 8
         sigma >= 5f -> 4
         sigma >= 2.5f -> 2
         else -> 1

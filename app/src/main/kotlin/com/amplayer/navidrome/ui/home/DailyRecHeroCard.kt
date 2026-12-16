@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,7 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.toCoilImageRequest
 import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
@@ -84,10 +86,15 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
+import com.amplayer.navidrome.ui.navigation.AnchorHeroBridgeVisual
 import com.amplayer.navidrome.ui.navigation.HERO_BOTTOM_BLUR_MASK_ONSET_LOCAL_FRACTION
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
+import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.computeHeroBottomBlurStripLayout
 import java.io.File
 import kotlin.math.roundToInt
@@ -642,6 +649,7 @@ internal fun HomeDailyRecommendationsHeroCard(
             loadedCoverPainter = null
         },
     )
+    val anchorRegistry = LocalAnchorCardRegistry.current
     val editorialOverlay = remember(eyebrow, title, subtitle) {
         AlbumZoomEditorialOverlay(
             genreLabel = eyebrow,
@@ -659,13 +667,48 @@ internal fun HomeDailyRecommendationsHeroCard(
         )
     }
     val cardInteractionSource = remember { MutableInteractionSource() }
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val showPlayButtonVisual = onPlayClick != null && leadSong != null
     val effectivePlayClick = onPlayClick.takeIf { enabled && leadSong != null }
+    val resolvedBridgePainter = if (leadSong != null) {
+        loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
+    } else {
+        null
+    }
+    LaunchedEffect(
+        anchorRegistry,
+        resolvedBridgePainter,
+        editorialOverlay,
+        bottomBlurEffect,
+        effectivePlayClick,
+        showPlayButtonVisual,
+        isNavTransitioning,
+    ) {
+        if (isNavTransitioning) return@LaunchedEffect
+        if (resolvedBridgePainter != null) {
+            anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, resolvedBridgePainter)
+        }
+        anchorRegistry?.updateHeroBridge(
+            AnchorCardKey.DailyRecommendations,
+            AnchorHeroBridgeVisual(
+                painter = resolvedBridgePainter,
+                editorialOverlay = editorialOverlay,
+                bottomBlurEffect = bottomBlurEffect,
+                showPlayButton = showPlayButtonVisual,
+            ),
+        )
+    }
 
     Box(
         modifier = modifier
             .width(272.dp)
             .height(320.dp)
             .testTag("daily_recommendations_home_card")
+            .anchorCardSource(
+                key = AnchorCardKey.DailyRecommendations,
+                cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,
+                isHeroCard = true,
+            )
             .weiloCardPressFeedback(shape = HomeHeroCardShape, enabled = enabled)
             .clip(HomeHeroCardShape)
             .background(editorialPlaceholderBrush, HomeHeroCardShape)
@@ -719,7 +762,7 @@ internal fun HomeDailyRecommendationsHeroCard(
             overlay = editorialOverlay,
             onPlayClick = effectivePlayClick,
             hasBlurBackdrop = bottomBlurEffect != null && blurBackdropPainter != null,
-            showPlayButton = effectivePlayClick != null,
+            showPlayButton = showPlayButtonVisual,
             playContentDescription = playContentDescription,
             modifier = Modifier.align(Alignment.BottomCenter),
         )

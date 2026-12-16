@@ -861,7 +861,7 @@ private fun DailyCornerMoreButton(
             .size(DetailCornerChromeMetrics.ControlHeight)
             .previewChromeCapsuleOccluder(
                 zone = PreviewChromeOccluderZone.TOP_CAPSULE,
-                alphaProvider = { if (dragSession?.isAnchorHidden(anchorId) == true) 0f else 1f },
+                alphaProvider = { dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f },
             )
             .testTag(testTag)
             .semantics {
@@ -869,11 +869,8 @@ private fun DailyCornerMoreButton(
                 this.contentDescription = contentDescription
             }
             .graphicsLayer {
-                alpha = when {
-                    dragSession?.isAnchorHidden(anchorId) == true -> 0f
-                    enabled -> 1f
-                    else -> 0.45f
-                }
+                val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
+                alpha = (if (enabled) 1f else 0.45f) * sourceAlpha
             }
             .amContextMenuAnchorTrigger(
                 onTap = null,
@@ -894,8 +891,9 @@ private fun DailyCornerMoreButton(
                     shape = { CircleShape },
                     glassTier = glassTier,
                     effects = { _ ->
-                        val isHidden = dragSession?.isAnchorHidden(anchorId) == true
-                        if (isHidden || !currentCanSample()) {
+                        val isFullyHidden =
+                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) <= 0.001f
+                        if (isFullyHidden || !currentCanSample()) {
                             LiquidBackdropEffects.Disabled
                         } else {
                             LiquidBackdropEffects(
@@ -913,7 +911,9 @@ private fun DailyCornerMoreButton(
                         }
                     },
                     highlight = {
-                        if (!lensSupported || !currentCanSample() || dragSession?.isAnchorHidden(anchorId) == true) {
+                        val isFullyHidden =
+                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) <= 0.001f
+                        if (isFullyHidden || !lensSupported || !currentCanSample()) {
                             null
                         } else {
                             LiquidBackdropHighlight(
@@ -936,6 +936,10 @@ private fun DailyCornerMoreButton(
                         }
                     },
                     shadow = {
+                        val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
+                        if (sourceAlpha < 0.999f) {
+                            return@liquidBackdropSurface null
+                        }
                         LiquidBackdropShadow(
                             radius = 8.dp,
                             color = Color.Black.copy(
@@ -948,7 +952,8 @@ private fun DailyCornerMoreButton(
                         )
                     },
                     canSampleBackdrop = {
-                        currentCanSample() && dragSession?.isAnchorHidden(anchorId) != true
+                        currentCanSample() &&
+                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) > 0.001f
                     },
                     onDrawSurface = {
                         if (spec.secondaryScrim.alpha > 0.001f) {

@@ -175,18 +175,18 @@ object AmIcons {
         }.build()
     }
 
-    /** Generic search glyph retained for non-Composable callers; prefer `WeiloMochiIcons.search()` in Compose UI. */
+    /** Bold SF `magnifyingglass` glyph shared by the dock tab and Search capsule. */
     val Search: ImageVector by lazy {
         iconBuilder("AmSearch").apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.7f,
+                strokeLineWidth = 2.75f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
-                addCircle(cx = 10.6f, cy = 10.6f, radius = 6.8f)
-                moveTo(15.55f, 15.55f)
-                lineTo(20.1f, 20.1f)
+                addCircle(cx = 10.5f, cy = 10.5f, radius = 6.9f)
+                moveTo(15.5f, 15.5f)
+                lineTo(20.2f, 20.2f)
             }
         }.build()
     }

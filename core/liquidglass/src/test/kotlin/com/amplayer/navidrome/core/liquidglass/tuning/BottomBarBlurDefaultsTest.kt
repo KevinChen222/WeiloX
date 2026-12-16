@@ -82,29 +82,29 @@ class BottomBarBlurDefaultsTest {
         assertEquals(5.dp, LiquidOpticsPresets.UNIFIED_BLUR_RADIUS)
         assertTrue("Resting dock lens gating defaults to true for quiet resting mask", optics.gateDockRestingLens)
 
-        // Regular presets unify to 5dp blur; Clear onArtworkButton uses 2dp blur with zero outer ray
-        assertEquals(5.dp, optics.surfaceDefault.blurRadius)
-        assertEquals(5.dp, optics.buttonDefault.blurRadius)
-        assertEquals(5.dp, optics.circleButtonDefault.blurRadius)
-        assertEquals(2.dp, optics.onArtworkButton.blurRadius)
+        // Tinted default presets unify Regular/dock to 14dp blur (18dp menu); Clear onArtworkButton uses 6dp blur with zero outer ray
+        assertEquals(14.dp, optics.surfaceDefault.blurRadius)
+        assertEquals(14.dp, optics.buttonDefault.blurRadius)
+        assertEquals(14.dp, optics.circleButtonDefault.blurRadius)
+        assertEquals(6.dp, optics.onArtworkButton.blurRadius)
         assertEquals(0f, optics.onArtworkButton.outerRefractionOpacity, 1e-5f)
-        assertEquals(5.dp, optics.dockCapsule.blurRadius)
-        assertEquals(5.dp, optics.miniPlayerCapsule.blurRadius)
-        assertEquals(5.dp, optics.contextMenuPanel.blurRadius)
-        assertEquals(5.dp, optics.pinnedTopBar.blurRadius)
+        assertEquals(14.dp, optics.dockCapsule.blurRadius)
+        assertEquals(14.dp, optics.miniPlayerCapsule.blurRadius)
+        assertEquals(18.dp, optics.contextMenuPanel.blurRadius)
+        assertEquals(14.dp, optics.pinnedTopBar.blurRadius)
 
-        // Glasmio-calibrated dock & mini-player dual-ray refraction presets
-        assertEquals(14.dp, optics.dockCapsule.refractionHeight)
-        assertEquals(28.dp, optics.dockCapsule.refractionAmount)
-        assertEquals(16.dp, optics.dockCapsule.outerRefractionHeight)
-        assertEquals(16.dp, optics.dockCapsule.outerRefractionAmount)
-        assertEquals(0.60f, optics.dockCapsule.outerRefractionOpacity, 1e-5f)
-        assertEquals(14.dp, optics.miniPlayerCapsule.refractionHeight)
-        assertEquals(28.dp, optics.miniPlayerCapsule.refractionAmount)
+        // Calibrated Tinted dock & mini-player dual-ray refraction presets
+        assertEquals(8.dp, optics.dockCapsule.refractionHeight)
+        assertEquals(8.dp, optics.dockCapsule.refractionAmount)
+        assertEquals(8.dp, optics.dockCapsule.outerRefractionHeight)
+        assertEquals(6.dp, optics.dockCapsule.outerRefractionAmount)
+        assertEquals(0.35f, optics.dockCapsule.outerRefractionOpacity, 1e-5f)
+        assertEquals(8.dp, optics.miniPlayerCapsule.refractionHeight)
+        assertEquals(8.dp, optics.miniPlayerCapsule.refractionAmount)
 
         // Context menu optical depth & vibrancy (chromatic aberration globally disabled)
-        assertEquals(20.dp, optics.contextMenuPanel.refractionHeight)
-        assertEquals(48.dp, optics.contextMenuPanel.refractionAmount)
+        assertEquals(18.dp, optics.contextMenuPanel.refractionHeight)
+        assertEquals(34.dp, optics.contextMenuPanel.refractionAmount)
         assertTrue(optics.contextMenuPanel.vibrancy)
         assertFalse(optics.contextMenuPanel.chromaticAberration)
         assertFalse(optics.surfaceDefault.chromaticAberration)
@@ -134,29 +134,37 @@ class BottomBarBlurDefaultsTest {
 
         // Glasmio Light, Dark, OLED, and Clear face recipe presets & lerp
         val light = LiquidGlassFaceRecipe.LightRegular
-        assertEquals(1.20f, light.saturation, 1e-5f)
-        assertEquals(0.40f, light.black, 1e-5f)
-        assertEquals(1.03f, light.white, 1e-5f)
-        assertEquals(0.20f, light.faceFillAlpha, 1e-5f)
+        assertEquals(1.15f, light.saturation, 1e-5f)
+        assertEquals(0.36f, light.black, 1e-5f)
+        assertEquals(1.00f, light.white, 1e-5f)
+        assertEquals(0.22f, light.faceFillAlpha, 1e-5f)
         assertEquals(0.0f, light.lumaRollOff, 1e-5f)
 
         val darkSmall = LiquidGlassFaceRecipe.DarkSmall
-        assertEquals(1.30f, darkSmall.saturation, 1e-5f)
-        assertEquals(0.125f, darkSmall.black, 1e-5f)
-        assertEquals(1.125f, darkSmall.white, 1e-5f)
-        assertEquals(0.0f, darkSmall.faceFillAlpha, 1e-5f)
-        assertEquals(0.40f, darkSmall.lumaRollOff, 1e-5f)
+        assertEquals(1.18f, darkSmall.saturation, 1e-5f)
+        assertEquals(0.06f, darkSmall.black, 1e-5f)
+        assertEquals(0.92f, darkSmall.white, 1e-5f)
+        assertEquals(0.16f, darkSmall.faceFillAlpha, 1e-5f)
+        assertEquals(0.55f, darkSmall.lumaRollOff, 1e-5f)
 
         val oledSmall = LiquidGlassFaceRecipe.OledDarkSmall
-        assertEquals(0.08f, oledSmall.black, 1e-5f)
-        assertEquals(0.48f, oledSmall.lumaRollOff, 1e-5f)
+        assertEquals(0.04f, oledSmall.black, 1e-5f)
+        assertEquals(0.62f, oledSmall.lumaRollOff, 1e-5f)
 
         val darkLarge = LiquidGlassFaceRecipe.DarkLarge
-        assertEquals(0.65f, darkLarge.lumaRollOff, 1e-5f)
+        assertEquals(0.72f, darkLarge.lumaRollOff, 1e-5f)
 
         val oledLarge = LiquidGlassFaceRecipe.OledDarkLarge
-        assertEquals(0.08f, oledLarge.black, 1e-5f)
-        assertEquals(0.70f, oledLarge.lumaRollOff, 1e-5f)
+        assertEquals(0.02f, oledLarge.black, 1e-5f)
+        assertEquals(0.80f, oledLarge.lumaRollOff, 1e-5f)
+
+        val darkLargeTinted = LiquidGlassFaceRecipe.DarkLargeTinted
+        assertEquals(0.025f, darkLargeTinted.black, 1e-5f)
+        assertEquals(1.20f, darkLargeTinted.saturation, 1e-5f)
+
+        val oledLargeTinted = LiquidGlassFaceRecipe.OledDarkLargeTinted
+        assertEquals(0.02f, oledLargeTinted.black, 1e-5f)
+        assertEquals(1.18f, oledLargeTinted.saturation, 1e-5f)
 
         val clear = LiquidGlassFaceRecipe.Clear
         assertEquals(1.06f, clear.saturation, 1e-5f)
@@ -165,10 +173,10 @@ class BottomBarBlurDefaultsTest {
         assertEquals(0.0f, clear.lumaRollOff, 1e-5f)
 
         val mid = LiquidGlassFaceRecipe.lerp(light, darkSmall, 0.5f)
-        assertEquals(1.25f, mid.saturation, 1e-4f)
-        assertEquals(0.2625f, mid.black, 1e-4f)
-        assertEquals(0.10f, mid.faceFillAlpha, 1e-4f)
-        assertEquals(0.20f, mid.lumaRollOff, 1e-4f)
+        assertEquals(1.165f, mid.saturation, 1e-4f)
+        assertEquals(0.21f, mid.black, 1e-4f)
+        assertEquals(0.19f, mid.faceFillAlpha, 1e-4f)
+        assertEquals(0.275f, mid.lumaRollOff, 1e-4f)
         assertEquals(light, LiquidGlassFaceRecipe.lerp(light, darkSmall, 0f))
         assertEquals(darkSmall, LiquidGlassFaceRecipe.lerp(light, darkSmall, 1f))
         assertEquals(oledLarge, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, isLarge = true))

@@ -1,10 +1,34 @@
 package com.amplayer.navidrome.core.liquidglass.tokens
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class LiquidGlassTierTest {
+
+    @Test
+    fun `default tier is Balanced Haze and legacy Feather Static normalizes onto it`() {
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.Default)
+
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.BALANCED_HAZE.normalizedMode())
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.FEATHER_STATIC.normalizedMode())
+        assertEquals(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.ULTRA_LIQUID_GLASS.normalizedMode())
+
+        assertTrue(LiquidGlassTier.BALANCED_HAZE.isTintedStyle())
+        assertTrue(LiquidGlassTier.FEATHER_STATIC.isTintedStyle())
+        assertFalse(LiquidGlassTier.ULTRA_LIQUID_GLASS.isTintedStyle())
+    }
+
+    @Test
+    fun `fromPersistedName maps known, legacy, and unknown persisted names safely`() {
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName("BALANCED_HAZE"))
+        assertEquals(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.fromPersistedName("ULTRA_LIQUID_GLASS"))
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName("FEATHER_STATIC"))
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName("LEGACY_FROSTED"))
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName(""))
+        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName(null))
+    }
 
     @Test
     fun `LiquidGlassTier preserves serialized enum names for settings and backup compatibility`() {

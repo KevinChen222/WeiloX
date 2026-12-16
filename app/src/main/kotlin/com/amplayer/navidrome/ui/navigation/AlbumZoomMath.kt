@@ -141,6 +141,118 @@ internal fun computeAlbumDetailContentAlpha(
     }
 }
 
+internal const val ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP: Float = 7f
+internal const val ALBUM_ZOOM_UNDERLAY_MIN_SCALE: Float = 0.955f
+
+/**
+ * Unified `0 -> 7.dp` underlay blur for the Layer-0 browse stage beneath an active [AlbumZoom]:
+ * ramps with flight [progress] and simultaneously dissolves with [dissolveAlpha] so the blur
+ * never pops when a flight is torn down. Inactive, nav-push handoff, reduce-motion, and settled
+ * states stay strictly at `0f`.
+ */
+internal fun computeAlbumZoomUnderlayBlurDp(
+    isActive: Boolean,
+    phase: JellyZoomPhase,
+    isHandingOffToNavPush: Boolean,
+    progress: Float,
+    dissolveAlpha: Float,
+    reduceMotion: Boolean,
+    retiringUnderlayFactor: Float = 0f,
+): Float {
+    val activeFactor = if (!isActive || isHandingOffToNavPush || reduceMotion || phase == JellyZoomPhase.SETTLED) {
+        0f
+    } else {
+        val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 0f
+        (safeProgress * safeDissolve).coerceIn(0f, 1f)
+    }
+    val retiringFactor = if (isHandingOffToNavPush || reduceMotion || !retiringUnderlayFactor.isFinite()) {
+        0f
+    } else {
+        retiringUnderlayFactor.coerceIn(0f, 1f)
+    }
+    val effectiveFactor = maxOf(activeFactor, retiringFactor)
+    return (ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP * effectiveFactor)
+        .coerceIn(0f, ALBUM_ZOOM_UNDERLAY_MAX_BLUR_DP)
+}
+
+/**
+ * Unified `1.0f -> 0.955f` "press down" depth scale for the Layer-0 browse stage beneath an active
+ * [AlbumZoom]: ramps with flight [progress] and simultaneously dissolves with [dissolveAlpha] so the
+ * scale never pops when a flight is torn down. Inactive, nav-push handoff, reduce-motion, and
+ * settled states stay strictly at `1f`.
+ */
+internal fun computeAlbumZoomUnderlayScale(
+    isActive: Boolean,
+    phase: JellyZoomPhase,
+    isHandingOffToNavPush: Boolean,
+    progress: Float,
+    dissolveAlpha: Float,
+    reduceMotion: Boolean,
+    retiringUnderlayFactor: Float = 0f,
+): Float {
+    val activeFactor = if (!isActive || isHandingOffToNavPush || reduceMotion || phase == JellyZoomPhase.SETTLED) {
+        0f
+    } else {
+        val safeProgress = if (progress.isFinite()) progress.coerceIn(0f, 1f) else 0f
+        val safeDissolve = if (dissolveAlpha.isFinite()) dissolveAlpha.coerceIn(0f, 1f) else 0f
+        (safeProgress * safeDissolve).coerceIn(0f, 1f)
+    }
+    val retiringFactor = if (isHandingOffToNavPush || reduceMotion || !retiringUnderlayFactor.isFinite()) {
+        0f
+    } else {
+        retiringUnderlayFactor.coerceIn(0f, 1f)
+    }
+    val effectiveFactor = maxOf(activeFactor, retiringFactor)
+    return lerp(1f, ALBUM_ZOOM_UNDERLAY_MIN_SCALE, effectiveFactor)
+}
+
+/**
+ * Exact inverse of a [scale] applied around [pivot] to [rect], recovering the resting (unscaled)
+ * root-space geometry so live source bounds stay pixel-accurate while Layer 0 is depth-scaled.
+ */
+internal fun unscaleRectAroundPivot(rect: Rect, pivot: Offset, scale: Float): Rect {
+    if (
+        rect.isEmpty ||
+        !scale.isFinite() ||
+        scale <= 0.1f ||
+        abs(scale - 1f) < 1e-4f ||
+        !pivot.x.isFinite() ||
+        !pivot.y.isFinite()
+    ) {
+        return rect
+    }
+    val inv = 1f / scale
+    return Rect(
+        left = pivot.x + (rect.left - pivot.x) * inv,
+        top = pivot.y + (rect.top - pivot.y) * inv,
+        right = pivot.x + (rect.right - pivot.x) * inv,
+        bottom = pivot.y + (rect.bottom - pivot.y) * inv,
+    )
+}
+
+/**
+ * Exact inverse of a [scale] applied around [pivot] to a point, recovering resting root-space
+ * coordinates while Layer 0 is depth-scaled.
+ */
+internal fun unscalePointAroundPivot(point: Offset, pivot: Offset, scale: Float): Offset {
+    if (
+        !scale.isFinite() ||
+        scale <= 0.05f ||
+        abs(scale - 1f) < 1e-4f ||
+        !point.x.isFinite() ||
+        !point.y.isFinite() ||
+        !pivot.x.isFinite() ||
+        !pivot.y.isFinite()
+    ) {
+        return point
+    }
+    return Offset(
+        x = pivot.x + (point.x - pivot.x) / scale,
+        y = pivot.y + (point.y - pivot.y) / scale,
+    )
+}
+
 internal val HERO_EDITORIAL_BLUR_RADIUS_DP = 10.dp
 internal const val HERO_EDITORIAL_BLUR_DOWNSCALE: Float = 0.5f
 internal const val HERO_BOTTOM_BLUR_STRIP_FRACTION: Float = 0.54f

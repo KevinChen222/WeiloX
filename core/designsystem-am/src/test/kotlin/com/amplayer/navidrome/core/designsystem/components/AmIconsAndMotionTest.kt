@@ -87,6 +87,20 @@ class AmIconsAndMotionTest {
     }
 
     @Test
+    fun `Search keeps bold 2_75f stroke within the 30-icon contract`() {
+        assertEquals(30, allPublicIcons.size)
+        assertEquals(24f, AmIcons.Search.viewportWidth, 1e-4f)
+        assertEquals(24f, AmIcons.Search.viewportHeight, 1e-4f)
+
+        val searchPaths = collectPaths(AmIcons.Search.root)
+        assertTrue("Search icon must keep its lens and handle stroke", searchPaths.isNotEmpty())
+        searchPaths.forEach { path ->
+            assertNotNull("Search paths must be stroked", path.stroke)
+            assertEquals(2.75f, path.strokeLineWidth, 1e-4f)
+        }
+    }
+
+    @Test
     fun `new icons LyricsBubbleFilled, RepeatOne, Close, Minus expose exact expected structures`() {
         val filledBubble = collectPaths(AmIcons.LyricsBubbleFilled.root).single()
         assertEquals(PathFillType.EvenOdd, filledBubble.pathFillType)

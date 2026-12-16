@@ -363,7 +363,7 @@ fun LibraryRootScreen(
         }
     }
 
-    val rootTopChromeKey = remember { AlbumZoomTopChromeKey() }
+    val rootTopChromeKey = remember { AlbumZoomTopChromeKey(stableId = "library_root") }
     val rootOverscroll = rememberMochiOverscrollEffect()
     val hoistedReorderIcon = WeiloMochiIcons.reorderThree()
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()

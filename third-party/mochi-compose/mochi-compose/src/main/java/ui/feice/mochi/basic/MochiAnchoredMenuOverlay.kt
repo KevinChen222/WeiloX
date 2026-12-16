@@ -5,6 +5,7 @@
 
 package ui.feice.mochi.basic
 
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -68,6 +69,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.BlurEffect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
@@ -75,6 +77,8 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RenderEffect
+import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
@@ -122,7 +126,6 @@ import ui.feice.mochi.anim.MochiMotions
 import ui.feice.mochi.anim.awaitFrameSettle
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.anim.rememberFramePeriodNanos
-import ui.feice.mochi.basic.menu.AlwaysFreezeBackdrop
 import ui.feice.mochi.basic.menu.DropdownFrame
 import ui.feice.mochi.basic.menu.LiquidPanelGlass
 import ui.feice.mochi.basic.menu.MochiCoverDismissPolicy
@@ -820,6 +823,57 @@ internal fun computeFloatingPreviewSourceRevealAlpha(
     val f = flightProgress.coerceIn(0f, 1f)
     if (f >= FloatingPreviewSourceRevealThreshold) return 0f
     return 1f - smoothstep(0f, FloatingPreviewSourceRevealThreshold, f)
+}
+
+/**
+ * Panel opacity for the droplet-metaball menu surface.
+ * During close the panel dissolves with the absorbed droplet, while open leaves the source
+ * anchor only after the droplet has visibly detached.
+ */
+internal fun computeDropletMetaballPanelAlpha(
+    settled: Float,
+    absorbed: Float,
+    isClosing: Boolean,
+    closeFraction: Float = 0f,
+): Float = if (isClosing) {
+    (1f - smoothstep(0.60f, 0.74f, closeFraction.coerceIn(0f, 1f))).coerceIn(0f, 1f)
+} else {
+    smoothstep(0.00f, 0.10f, settled).coerceIn(0f, 1f)
+}
+
+/**
+ * Source trigger visibility while the Cover-mode panel overlaps its anchor.
+ * Non-overlapping anchors always stay fully visible.
+ */
+internal fun computeCoverTriggerSourceAlpha(
+    settled: Float,
+    isClosing: Boolean,
+    overlapsAnchor: Boolean,
+    closeFraction: Float = 0f,
+): Float {
+    if (!overlapsAnchor) return 1f
+    return if (isClosing) {
+        smoothstep(0.56f, 0.68f, closeFraction.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+    } else {
+        (1f - smoothstep(0.04f, 0.14f, settled)).coerceIn(0f, 1f)
+    }
+}
+
+/**
+ * Effective metaball smooth radius; tapers to zero while the droplet is re-absorbed on close.
+ */
+internal fun computeEffectiveMetaballSmoothPx(
+    rawFusePx: Float,
+    settled: Float,
+    isClosing: Boolean,
+    closeFraction: Float = 0f,
+): Float {
+    val safeFuse = if (rawFusePx.isFinite()) rawFusePx.coerceAtLeast(0f) else 0f
+    return if (isClosing) {
+        (safeFuse * (1f - smoothstep(0.36f, 0.56f, closeFraction.coerceIn(0f, 1f)))).coerceAtLeast(0f)
+    } else {
+        safeFuse
+    }
 }
 
 private class TopFeatherMaskBrushCache {
@@ -1555,6 +1609,7 @@ private fun AnchoredMenuOverlaySurface(
     val activeFloatingPreviewContent = if (activeFloatingPreview != null) floatingPreviewContent else null
     val hasFloatingPreview = activeFloatingPreview != null
     val cover = openMode == MochiOpenMode.Cover && !hasFloatingPreview
+    val useDropletMetaball = !hasFloatingPreview && cover && !reduceMotion
     val scrollState = rememberScrollState()
     val targetRegistry = remember { MochiMenuTargetRegistry() }
     val clipShapeCache = remember { PanelClipShapeCache() }
@@ -1906,6 +1961,7 @@ private fun AnchoredMenuOverlaySurface(
                         cardRadius = cornerPx,
                         density = dens,
                         detach = detach,
+                        liftScale = if (useDropletMetaball) 0f else 1f,
                     )
                 }
             }
@@ -1946,6 +2002,11 @@ private fun AnchoredMenuOverlaySurface(
                 val mounted = controller.isOverlayMounted
                 val settled = morphState.value.settled
                 val closingFrom = closeFromProvider()
+                val closeFrac = if (closingFrom != null) {
+                    (1f - progress.value / closingFrom.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
                 val sourceAlpha = if (!mounted) {
                     1f
                 } else if (currentHasFloatingPreview) {
@@ -1965,8 +2026,20 @@ private fun AnchoredMenuOverlaySurface(
                     )
                 } else {
                     val overlapsAnchor = currentPhysicalAnchor?.let { !it.isEmpty && currentTarget.overlaps(it) } == true
-                    val hidden = currentCover && overlapsAnchor && settled > AnchoredMenuTriggerHandoffProgress
-                    if (hidden) 0f else 1f
+                    if (currentCover && overlapsAnchor) {
+                        if (!reduceMotion) {
+                            computeCoverTriggerSourceAlpha(
+                                settled = settled,
+                                isClosing = closingFrom != null,
+                                overlapsAnchor = true,
+                                closeFraction = closeFrac,
+                            )
+                        } else {
+                            if (settled > AnchoredMenuTriggerHandoffProgress) 0f else 1f
+                        }
+                    } else {
+                        1f
+                    }
                 }
                 Triple(mounted, settled, sourceAlpha)
             }.collect { (mounted, settled, sourceAlpha) ->
@@ -2033,20 +2106,40 @@ private fun AnchoredMenuOverlaySurface(
             morphAnchor.unionWith(target).inflate(pad)
         }
         val panelGlassAlpha: () -> Float = {
-            val exitMode = previewExitModeProvider()
-            if (hasFloatingPreview && exitMode != FloatingPreviewExitMode.RETURN_TO_SOURCE) {
-                val from = closeFromProvider()
-                val remain = if (from == null) 1f else (progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
-                if (reduceMotion) remain else computeFloatingPreviewHandoffMenuAlpha(remain)
-            } else {
+            if (useDropletMetaball) {
                 val m = morphState.value
-                val base = if (reduceMotion) m.settled else smoothstep(0.08f, 0.48f, m.settled) * (1f - m.absorbed)
-                val closingFrom = closeFromProvider()
-                if (hasFloatingPreview && closingFrom != null && !reduceMotion) {
-                    val closeRatio = (progress.value / closingFrom.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
-                    base * smoothstep(0.18f, 0.85f, closeRatio)
+                val from = closeFromProvider()
+                val closeFrac = if (from != null) {
+                    (1f - progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
                 } else {
-                    base
+                    0f
+                }
+                computeDropletMetaballPanelAlpha(
+                    settled = m.settled,
+                    absorbed = m.absorbed,
+                    isClosing = closeFromProvider() != null,
+                    closeFraction = closeFrac,
+                )
+            } else {
+                val exitMode = previewExitModeProvider()
+                if (hasFloatingPreview && exitMode != FloatingPreviewExitMode.RETURN_TO_SOURCE) {
+                    val from = closeFromProvider()
+                    val remain = if (from == null) 1f else (progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                    if (reduceMotion) remain else computeFloatingPreviewHandoffMenuAlpha(remain)
+                } else {
+                    val m = morphState.value
+                    val base = if (reduceMotion) {
+                        m.settled
+                    } else {
+                        smoothstep(0.08f, 0.48f, m.settled) * (1f - m.absorbed)
+                    }
+                    val closingFrom = closeFromProvider()
+                    if (hasFloatingPreview && closingFrom != null && !reduceMotion) {
+                        val closeRatio = (progress.value / closingFrom.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                        base * smoothstep(0.18f, 0.85f, closeRatio)
+                    } else {
+                        base
+                    }
                 }
             }
         }
@@ -2056,14 +2149,38 @@ private fun AnchoredMenuOverlaySurface(
                 frame = frame,
                 corner = panelCornerRadius,
                 group = null,
-                smooth = { frame().fuse },
+                smooth = {
+                    val f = frame()
+                    val m = morphState.value
+                    val from = closeFromProvider()
+                    val closeFrac = if (from != null) {
+                        (1f - progress.value / from.coerceAtLeast(1e-3f)).coerceIn(0f, 1f)
+                    } else {
+                        0f
+                    }
+                    computeEffectiveMetaballSmoothPx(f.fuse, m.settled, from != null, closeFraction = closeFrac)
+                },
                 sweep = { sweep },
                 recipeSide = { min(target.width, target.height) },
                 shadowScale = { morphState.value.settled },
-                freezeBackdrop = AlwaysFreezeBackdrop,
+                freezeBackdrop = { closeFromProvider() != null },
                 target = target,
                 dark = { resolvedDark },
                 alpha = panelGlassAlpha,
+                liveDroplet = if (useDropletMetaball) {
+                    {
+                        val f = frame()
+                        val m = morphState.value
+                        val closing = closeFromProvider() != null
+                        if (closing) {
+                            if (m.settled < 0.99f) f.button else null
+                        } else {
+                            if (m.settled < 0.35f || f.fuse > 0.5f) f.button else null
+                        }
+                    }
+                } else {
+                    null
+                },
             )
         } else {
             StaticAnchoredMenuPanelShell(
@@ -2082,6 +2199,8 @@ private fun AnchoredMenuOverlaySurface(
         val destructiveColor = MochiTheme.colorScheme.error
         val highlightColor = labelColor.copy(alpha = if (resolvedDark) 0.14f else 0.08f)
         val glowColor = Color.White.copy(alpha = if (resolvedDark) 0.16f else 0.30f)
+        var cachedBlurHalfPx = -1
+        var cachedBlurEffect: RenderEffect? = null
 
         Box(
             modifier = Modifier
@@ -2110,10 +2229,27 @@ private fun AnchoredMenuOverlaySurface(
                             val p = frame().panel
                             val s = m.contentScale.coerceAtLeast(0.01f)
                             alpha = m.reveal
-                            compositingStrategy = if (m.reveal < 0.999f) {
-                                CompositingStrategy.ModulateAlpha
+                            val blurDp = m.blur
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                                !reduceMotion &&
+                                blurDp > 0.25f &&
+                                m.reveal > 0.01f
+                            ) {
+                                val blurPx = (blurDp * dens).coerceAtMost(28f)
+                                val halfKey = (blurPx * 2f).roundToInt().coerceAtLeast(1)
+                                if (halfKey != cachedBlurHalfPx || cachedBlurEffect == null) {
+                                    cachedBlurHalfPx = halfKey
+                                    cachedBlurEffect = BlurEffect(blurPx, blurPx, TileMode.Decal)
+                                }
+                                renderEffect = cachedBlurEffect
+                                compositingStrategy = CompositingStrategy.Auto
                             } else {
-                                CompositingStrategy.Auto
+                                renderEffect = null
+                                compositingStrategy = if (m.reveal < 0.999f) {
+                                    CompositingStrategy.ModulateAlpha
+                                } else {
+                                    CompositingStrategy.Auto
+                                }
                             }
                             scaleX = s
                             scaleY = s

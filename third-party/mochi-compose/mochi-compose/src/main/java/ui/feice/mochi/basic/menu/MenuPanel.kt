@@ -202,6 +202,7 @@ internal fun LiquidPanelGlass(
     freezeBackdrop: (() -> Boolean)? = null,
     target: Rect? = null,
     dark: (() -> Boolean)? = null,
+    liveDroplet: (() -> Rect?)? = null,
     alpha: () -> Float,
 ) {
     // Single menu panel renders directly in overlay-local 1:1 screen coordinates: Stage 1 caches
@@ -222,6 +223,9 @@ internal fun LiquidPanelGlass(
             shadowScale = shadowScale,
             freezeBackdrop = freezeBackdrop,
             liveRect = { frame().panel },
+            liveDroplet = liveDroplet,
+            liveDropletRadiusPx = if (liveDroplet != null) ({ frame().buttonRadius }) else null,
+            liveSmoothPx = if (liveDroplet != null) smooth else null,
         )
         return
     }

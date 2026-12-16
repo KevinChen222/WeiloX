@@ -44,6 +44,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.lyrics.data.LyricsPreferences
+import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.model.CacheRefreshPreset
 import com.amplayer.navidrome.core.model.EndpointProbeStatus
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -51,6 +52,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.data.AppLanguagePreference
+import com.amplayer.navidrome.data.AppUiPrefsSnapshot
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.ui.downloads.StorageStatsSnapshot
@@ -65,10 +67,12 @@ import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.SettingsCacheQuotaBlock
 import com.amplayer.navidrome.ui.settings.SettingsCacheRefreshPolicyBlock
 import com.amplayer.navidrome.ui.settings.SettingsLiquidOptionMenuRow
+import com.amplayer.navidrome.ui.settings.SettingsSlider
 import com.amplayer.navidrome.ui.settings.ThemeModeMiniatureSelector
 import com.amplayer.navidrome.ui.settings.audioCachePresets
 import com.amplayer.navidrome.ui.settings.cacheUsageLabel
 import com.amplayer.navidrome.ui.settings.otherCachePresets
+import kotlin.math.roundToInt
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.list.MochiListColors
@@ -164,6 +168,10 @@ internal fun SettingsAppearanceSection(
     onSelectThemeMode: (AmThemeMode) -> Unit,
     resolvedAppLanguage: AppLanguagePreference,
     onSelectAppLanguage: (AppLanguagePreference) -> Unit,
+    glassTier: LiquidGlassTier = LiquidGlassTier.Default,
+    onSelectGlassTier: (LiquidGlassTier) -> Unit = {},
+    glassBlurStrength: Float = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
+    onSetGlassBlurStrength: (Float) -> Unit = {},
 ) {
     val context = LocalContext.current
     val toastController = LocalWeiloToastController.current
@@ -173,6 +181,8 @@ internal fun SettingsAppearanceSection(
     val followSystemLanguageLabel = stringResource(R.string.settings_language_follow_system)
     val zhCnLanguageLabel = stringResource(R.string.settings_language_zh_cn)
     val enLanguageLabel = stringResource(R.string.settings_language_en)
+    val glassTintedLabel = stringResource(R.string.settings_glass_style_tinted)
+    val glassClearLabel = stringResource(R.string.settings_glass_style_clear)
 
     WeiloMochiListSection(header = stringResource(R.string.settings_section_appearance)) {
         Box(
@@ -245,6 +255,34 @@ internal fun SettingsAppearanceSection(
             triggerTestTag = "settings_app_language_trigger",
             optionTestTag = { "settings_app_language_${it.wireKey}" },
             anchorId = "settings_app_language",
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
+        SettingsLiquidOptionMenuRow(
+            title = stringResource(R.string.settings_glass_style_title),
+            options = listOf(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.ULTRA_LIQUID_GLASS),
+            current = glassTier.normalizedMode(),
+            label = { tier ->
+                if (tier.normalizedMode() == LiquidGlassTier.BALANCED_HAZE) glassTintedLabel else glassClearLabel
+            },
+            onSelect = onSelectGlassTier,
+            rowTestTag = "settings_glass_style",
+            triggerTestTag = "settings_glass_style_trigger",
+            optionTestTag = { "settings_glass_style_${it.name.lowercase()}" },
+            anchorId = "settings_glass_style",
+            modifier = Modifier.padding(horizontal = 16.dp),
+        )
+
+        SettingsSlider(
+            title = stringResource(R.string.settings_glass_blur_strength_title),
+            value = glassBlurStrength,
+            range = AppUiPrefsSnapshot.MIN_GLASS_BLUR_STRENGTH..AppUiPrefsSnapshot.MAX_GLASS_BLUR_STRENGTH,
+            step = 0.1f,
+            default = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
+            detents = listOf(0.5f, 1.0f, 1.5f),
+            format = { "${(it * 100f).roundToInt()}%" },
+            onCommit = onSetGlassBlurStrength,
+            tag = "settings_glass_blur_strength",
             modifier = Modifier.padding(horizontal = 16.dp),
         )
     }
