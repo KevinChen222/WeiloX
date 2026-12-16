@@ -1,17 +1,16 @@
 package com.amplayer.navidrome.ui.navigation
 
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationVector1D
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -20,18 +19,25 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.ScaleFactor
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
@@ -42,6 +48,9 @@ import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sin
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * Unified key identifying an anchor card that can morph into a full-page destination.
@@ -146,7 +155,15 @@ data class AnchorListRowBridgeVisual(
  */
 @Stable
 class AnchorCardRegistry {
+    internal class LiveAnchorSource(
+        var coordinates: LayoutCoordinates? = null,
+        var cornerRadiusDp: Float = 0f,
+        var isHeroCard: Boolean = false,
+        var topChromeKey: AlbumZoomTopChromeKey? = null,
+    )
+
     private val bounds = HashMap<AnchorCardKey, AnchorCardBounds>()
+    private val liveSources = HashMap<AnchorCardKey, LiveAnchorSource>()
     private val painterMap = HashMap<AnchorCardKey, Painter>()
     private val heroBridgeMap = HashMap<AnchorCardKey, AnchorHeroBridgeVisual>()
     private val listRowBridgeMap = HashMap<AnchorCardKey, AnchorListRowBridgeVisual>()
@@ -167,6 +184,7 @@ class AnchorCardRegistry {
     private var activeContainerColor: Color = Color.Black
     private var activeClosingStartRect: Rect? = null
     private var activeClosingStartCornerDp: Float? = null
+    private var lastOpenedAnchorKey: AnchorCardKey? = null
     private val backdropPatchClipPath = Path()
 
     fun beginFlight(
@@ -189,9 +207,14 @@ class AnchorCardRegistry {
         activeContainerColor = containerColor
         activeClosingStartRect = closingStartRect
         activeClosingStartCornerDp = closingStartCornerDp
+        if (key != null && !isClosing) {
+            lastOpenedAnchorKey = key
+        }
     }
 
     fun clearFlight() {
+        val previousKey = activeHiddenKey
+        val wasClosing = activeIsClosing
         activeHiddenKey = null
         activeTopChromeKey = null
         activeHasSourceBridge = false
@@ -201,9 +224,32 @@ class AnchorCardRegistry {
         activeClosingStartRect = null
         activeClosingStartCornerDp = null
         currentUnderlayScale = 1f
+        if (wasClosing && lastOpenedAnchorKey == previousKey) {
+            lastOpenedAnchorKey = null
+        }
     }
 
-    fun hasAnchor(key: AnchorCardKey): Boolean = bounds.containsKey(key)
+    internal fun registerLiveSource(key: AnchorCardKey, source: LiveAnchorSource) {
+        liveSources[key] = source
+        if (lastOpenedAnchorKey == key && activeHiddenKey != key) {
+            lastOpenedAnchorKey = null
+        }
+    }
+
+    internal fun unregisterLiveSource(key: AnchorCardKey, source: LiveAnchorSource) {
+        source.coordinates = null
+        if (liveSources[key] === source) {
+            liveSources.remove(key)
+        }
+        // Drop stale geometry for recycled/detached cards while keeping the latched collapse target
+        // of the currently opened anchor route after its source tab unmounts.
+        if (activeHiddenKey != key && lastOpenedAnchorKey != key) {
+            bounds.remove(key)
+        }
+    }
+
+    fun hasAnchor(key: AnchorCardKey): Boolean =
+        bounds.containsKey(key) || liveSources[key]?.coordinates?.isAttached == true
 
     fun updateTopChromeBottom(key: AlbumZoomTopChromeKey, bottomInRoot: Float) {
         if (bottomInRoot.isFinite() && bottomInRoot > 0f) {
@@ -396,7 +442,7 @@ class AnchorCardRegistry {
             abs(previous.rectInRoot.bottom - rectInRoot.bottom) <= BOUNDS_EPSILON_PX &&
             abs(previous.cornerRadiusDp - safeCorner) <= CORNER_EPSILON_DP &&
             previous.isHeroCard == isHeroCard &&
-            previous.topChromeKey === topChromeKey
+            previous.topChromeKey == topChromeKey
         ) {
             return
         }
@@ -436,7 +482,35 @@ class AnchorCardRegistry {
         hostWidthPx: Float,
         hostHeightPx: Float,
     ): AnchorCardHostRect? {
-        val stored = bounds[key] ?: return null
+        val live = liveSources[key]
+        val liveCoords = live?.coordinates?.takeIf { it.isAttached }
+        val stored = if (liveCoords != null) {
+            val rawRect = liveCoords.unclippedBoundsInRoot()
+            val restingRect = if (abs(currentUnderlayScale - 1f) > 1e-4f) {
+                unscaleRectAroundPivot(rawRect, underlayPivotInRoot, currentUnderlayScale)
+            } else {
+                rawRect
+            }
+            if (!restingRect.left.isFinite() ||
+                !restingRect.top.isFinite() ||
+                !restingRect.right.isFinite() ||
+                !restingRect.bottom.isFinite() ||
+                restingRect.width < MIN_ANCHOR_SIZE_PX ||
+                restingRect.height < MIN_ANCHOR_SIZE_PX
+            ) {
+                return null
+            }
+            update(
+                key = key,
+                rectInRoot = restingRect,
+                cornerRadiusDp = live.cornerRadiusDp,
+                isHeroCard = live.isHeroCard,
+                topChromeKey = live.topChromeKey,
+            )
+            bounds[key]
+        } else {
+            bounds[key]
+        } ?: return null
         if (!hostOriginInRoot.x.isFinite() ||
             !hostOriginInRoot.y.isFinite() ||
             !hostWidthPx.isFinite() ||
@@ -488,8 +562,10 @@ class AnchorCardRegistry {
 val LocalAnchorCardRegistry = staticCompositionLocalOf<AnchorCardRegistry?> { null }
 
 /**
- * Registers this composable's latest root bounds for [key] on every layout pass.
- * Writes go straight into [AnchorCardRegistry] and therefore never trigger recomposition.
+ * Passively tracks this composable's [LayoutCoordinates] for [key] via a zero-`composed {}`
+ * [Modifier.Node] (`LayoutAwareModifierNode` + `DrawModifierNode`). Root bounds are resolved
+ * lazily only when [AnchorCardRegistry.resolveInHost] is invoked, detached nodes clean up on
+ * [Modifier.Node.onDetach], and draw/alpha gating runs only while [key] is actively hidden.
  */
 fun Modifier.anchorCardSource(
     key: AnchorCardKey?,
@@ -497,32 +573,162 @@ fun Modifier.anchorCardSource(
     isHeroCard: Boolean = false,
 ): Modifier {
     val resolvedKey = key ?: return this
-    return composed {
-        val registry = LocalAnchorCardRegistry.current
+    return this then AnchorCardSourceElement(
+        key = resolvedKey,
+        cornerRadiusDp = cornerRadiusDp,
+        isHeroCard = isHeroCard,
+    )
+}
+
+private data class AnchorCardSourceElement(
+    val key: AnchorCardKey,
+    val cornerRadiusDp: Dp,
+    val isHeroCard: Boolean,
+) : ModifierNodeElement<AnchorCardSourceNode>() {
+    override fun create(): AnchorCardSourceNode = AnchorCardSourceNode(
+        key = key,
+        cornerRadiusDp = cornerRadiusDp,
+        isHeroCard = isHeroCard,
+    )
+
+    override fun update(node: AnchorCardSourceNode) {
+        node.update(
+            key = key,
+            cornerRadiusDp = cornerRadiusDp,
+            isHeroCard = isHeroCard,
+        )
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "anchorCardSource"
+        properties["key"] = key
+        properties["cornerRadiusDp"] = cornerRadiusDp
+        properties["isHeroCard"] = isHeroCard
+    }
+}
+
+private class AnchorCardSourceNode(
+    private var key: AnchorCardKey,
+    private var cornerRadiusDp: Dp,
+    private var isHeroCard: Boolean,
+) : Modifier.Node(),
+    CompositionLocalConsumerModifierNode,
+    LayoutAwareModifierNode,
+    DrawModifierNode {
+
+    private var registeredRegistry: AnchorCardRegistry? = null
+    private var registeredKey: AnchorCardKey? = null
+    private var sourceEntry: AnchorCardRegistry.LiveAnchorSource? = null
+    private var fadePaint: Paint? = null
+
+    override fun onAttach() {
+        syncBinding(coordinates = null)
+    }
+
+    override fun onDetach() {
+        val oldKey = registeredKey
+        val oldEntry = sourceEntry
+        if (oldKey != null && oldEntry != null) {
+            registeredRegistry?.unregisterLiveSource(oldKey, oldEntry)
+        }
+        oldEntry?.coordinates = null
+        sourceEntry = null
+        registeredKey = null
+        registeredRegistry = null
+        fadePaint = null
+    }
+
+    fun update(
+        key: AnchorCardKey,
+        cornerRadiusDp: Dp,
+        isHeroCard: Boolean,
+    ) {
+        this.key = key
+        this.cornerRadiusDp = cornerRadiusDp
+        this.isHeroCard = isHeroCard
+        if (isAttached) {
+            syncBinding(coordinates = sourceEntry?.coordinates)
+        }
+    }
+
+    private fun syncBinding(coordinates: LayoutCoordinates?): AnchorCardRegistry? {
+        val registry = currentValueOf(LocalAnchorCardRegistry)
+        val topChromeKey = currentValueOf(LocalAlbumZoomTopChromeKey)
+        val oldRegistry = registeredRegistry
+        val oldKey = registeredKey
+        val oldEntry = sourceEntry
+
         if (registry == null) {
-            this
+            if (oldKey != null && oldEntry != null) {
+                oldRegistry?.unregisterLiveSource(oldKey, oldEntry)
+            }
+            sourceEntry = null
+            registeredKey = null
+            registeredRegistry = null
+            return null
+        }
+
+        val safeCorner = if (cornerRadiusDp.value.isFinite()) {
+            cornerRadiusDp.value.coerceAtLeast(0f)
         } else {
-            val topChromeKey = LocalAlbumZoomTopChromeKey.current
-            val isNavTransitioning by rememberUpdatedState(LocalIsNavTransitioning.current)
-            this.onGloballyPositioned { coordinates ->
-                // A mid-flight press-scale / underlay scale must never pollute the latched
-                // source rect (re-measuring the scaled card would shrink the next flight).
-                if (coordinates.isAttached &&
-                    !isNavTransitioning &&
-                    registry.activeHiddenKey == null
-                ) {
-                    registry.update(
-                        key = resolvedKey,
-                        rectInRoot = coordinates.unclippedBoundsInRoot(),
-                        cornerRadiusDp = cornerRadiusDp.value,
-                        isHeroCard = isHeroCard,
-                        topChromeKey = topChromeKey,
-                    )
+            0f
+        }
+        val entry = if (oldRegistry === registry && oldKey == key && oldEntry != null) {
+            oldEntry.apply {
+                if (coordinates != null) {
+                    this.coordinates = coordinates
+                }
+                this.cornerRadiusDp = safeCorner
+                this.isHeroCard = isHeroCard
+                this.topChromeKey = topChromeKey
+            }
+        } else {
+            if (oldKey != null && oldEntry != null) {
+                oldRegistry?.unregisterLiveSource(oldKey, oldEntry)
+            }
+            AnchorCardRegistry.LiveAnchorSource(
+                coordinates = coordinates,
+                cornerRadiusDp = safeCorner,
+                isHeroCard = isHeroCard,
+                topChromeKey = topChromeKey,
+            ).also { created ->
+                sourceEntry = created
+                registeredKey = key
+                registeredRegistry = registry
+                registry.registerLiveSource(key, created)
+            }
+        }
+        if (coordinates != null) {
+            entry.coordinates = coordinates
+        }
+        return registry
+    }
+
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) return
+        syncBinding(coordinates = coordinates)
+    }
+
+    override fun ContentDrawScope.draw() {
+        val registry = registeredRegistry ?: currentValueOf(LocalAnchorCardRegistry)
+        if (registry == null || registry.activeHiddenKey != key) {
+            drawContent()
+            return
+        }
+        val alpha = registry.readSourceAlpha(key)
+        when {
+            alpha <= 0.001f -> Unit
+            alpha >= 0.999f -> drawContent()
+            else -> {
+                val paint = fadePaint ?: Paint().also { fadePaint = it }
+                paint.alpha = alpha
+                drawContext.canvas.saveLayer(Rect(Offset.Zero, size), paint)
+                try {
+                    drawContent()
+                } finally {
+                    drawContext.canvas.restore()
                 }
             }
-                .graphicsLayer {
-                    alpha = registry.readSourceAlpha(resolvedKey)
-                }
         }
     }
 }
@@ -661,6 +867,9 @@ object AnchorCardTransitionSpec {
 
     fun predictiveFloatingCardCornerDp(progress: Float): Float =
         PREDICTIVE_MAX_CORNER_DP * smoothStep(safeExpandFraction(progress))
+
+    fun predictiveFloatingCardElevationDp(progress: Float): Float =
+        CARD_MAX_ELEVATION_DP * safeExpandFraction(progress)
 
     fun predictiveUnderlayExpandFraction(progress: Float): Float =
         (1f - PREDICTIVE_UNDERLAY_BREATHE_FRACTION * safeExpandFraction(progress))
@@ -934,15 +1143,21 @@ class AnchorPredictiveBackState<T> {
     var isDragging: Boolean by mutableStateOf(false)
     var previewUnderlayState: T? by mutableStateOf(null)
     var activeAnchorKey: AnchorCardKey? by mutableStateOf(null)
-    val progressAnim = Animatable(0f)
+    var progressAnim: Animatable<Float, AnimationVector1D> by mutableStateOf(Animatable(0f))
+        private set
     var swipeEdge: Int by mutableIntStateOf(0)
     var dragOffsetYPx: Float by mutableFloatStateOf(0f)
 
     private var gestureEpoch: Int = 0
     private var pendingCommitStart: PredictiveCommitStart? = null
+    private var cancelJob: Job? = null
 
     fun latchCommitStart(start: PredictiveCommitStart) {
         pendingCommitStart = start
+    }
+
+    fun clearPendingCommitStart() {
+        pendingCommitStart = null
     }
 
     fun consumeCommitStart(key: AnchorCardKey): PredictiveCommitStart? {
@@ -953,6 +1168,9 @@ class AnchorPredictiveBackState<T> {
 
     fun beginGesture(underlayState: T, anchorKey: AnchorCardKey): Int {
         gestureEpoch += 1
+        cancelJob?.cancel()
+        cancelJob = null
+        progressAnim = Animatable(0f)
         isActive = true
         isDragging = true
         previewUnderlayState = underlayState
@@ -971,13 +1189,36 @@ class AnchorPredictiveBackState<T> {
         }
     }
 
-    suspend fun cancelWithSpring(epoch: Int) {
+    fun scheduleCancelWithSpring(
+        scope: CoroutineScope,
+        epoch: Int,
+        slowMotionFactor: Float = 1f,
+    ) {
+        if (gestureEpoch != epoch) return
+        cancelJob?.cancel()
+        val job = scope.launch {
+            cancelWithSpring(epoch = epoch, slowMotionFactor = slowMotionFactor)
+        }
+        cancelJob = job
+        job.invokeOnCompletion {
+            if (cancelJob === job) {
+                cancelJob = null
+            }
+        }
+    }
+
+    suspend fun cancelWithSpring(epoch: Int, slowMotionFactor: Float = 1f) {
+        if (gestureEpoch != epoch) return
         isDragging = false
-        progressAnim.animateTo(
+        val anim = progressAnim
+        anim.animateTo(
             targetValue = 0f,
             animationSpec = SpringSpec(
                 dampingRatio = AnchorCardTransitionSpec.PREDICTIVE_CANCEL_DAMPING_RATIO,
-                stiffness = AnchorCardTransitionSpec.PREDICTIVE_CANCEL_STIFFNESS,
+                stiffness = scaledStiffness(
+                    baseStiffness = AnchorCardTransitionSpec.PREDICTIVE_CANCEL_STIFFNESS,
+                    slowMotionFactor = slowMotionFactor,
+                ),
                 visibilityThreshold = 0.002f,
             ),
         )
@@ -991,6 +1232,9 @@ class AnchorPredictiveBackState<T> {
 
     fun clearImmediately() {
         gestureEpoch += 1
+        cancelJob?.cancel()
+        cancelJob = null
+        progressAnim = Animatable(0f)
         isDragging = false
         isActive = false
         previewUnderlayState = null

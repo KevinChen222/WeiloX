@@ -685,6 +685,21 @@ class CleanRoomGlassEngineTest {
         assertTrue(MOCHI_LIVE_LENS_AGSL.contains("float computeVeilScale(float sd, float fadeEndPx)"))
         assertTrue(MOCHI_LIVE_LENS_AGSL.contains("computeVeilScale(sd, uVeilFadeEndPx)"))
         assertTrue(MOCHI_LIVE_LENS_AGSL.contains("mix(0.25, 1.0, smoothstep(0.0, fadeEndPx, d))"))
+        assertFalse(
+            "Metaball lens must avoid speculative normalize(grad) at zero-gradient saddle points",
+            MOCHI_LIVE_LENS_AGSL.contains("normalize(grad)"),
+        )
+        assertTrue(
+            MOCHI_LIVE_LENS_AGSL.contains(
+                "float2 unitGrad = gradLen > 0.0001 ? (grad / max(gradLen, 0.0001)) : float2(0.0, -1.0);",
+            ),
+        )
+        assertTrue(
+            "Metaball rim must composite SrcOver and clamp premultiplied rgb <= outA",
+            MOCHI_LIVE_LENS_AGSL.contains("rgb = rgb * (1.0 - rim) + float3(rim);") &&
+                MOCHI_LIVE_LENS_AGSL.contains("outA = rim + outA * (1.0 - rim);") &&
+                MOCHI_LIVE_LENS_AGSL.contains("rgb = clamp(rgb, float3(0.0), float3(outA));"),
+        )
 
         val darkRim = resolveMochiSpecularRimAlphas(
             isDark = true,
@@ -718,8 +733,13 @@ class CleanRoomGlassEngineTest {
         )
         assertTrue(
             MOCHI_GLASMIO_FACE_AGSL.contains(
-                "half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));",
+                "half scale = half(1.0) / (half(1.0) + Y * fp.w * half(2.2));",
             ),
+        )
+        assertTrue(MOCHI_GLASMIO_FACE_AGSL.contains("half compressedY = Y * scale;"))
+        assertFalse(
+            "Face shader must avoid speculative 0/0 division on OLED black pixels",
+            MOCHI_GLASMIO_FACE_AGSL.contains("compressedY / Y"),
         )
         assertTrue(
             MOCHI_GLASMIO_FACE_AGSL.contains(

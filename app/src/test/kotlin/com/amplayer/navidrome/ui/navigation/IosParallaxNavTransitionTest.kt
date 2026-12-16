@@ -842,4 +842,49 @@ class IosParallaxNavTransitionTest {
         assertNull(state.outgoingState)
         assertEquals("tab_library", state.activeKey)
     }
+
+    @Test
+    fun inPlaceActiveStateUpdateReturnsFalseAndPreservesActiveAnchorCollapse() {
+        val anchor = AnchorCardHostRect(
+            left = 40f,
+            top = 600f,
+            right = 520f,
+            bottom = 1_000f,
+            cornerRadiusDp = 18f,
+            anchorKey = AnchorCardKey.DailyRecommendations,
+            isHeroCard = true,
+        )
+        val state = IosNavTransitionState(
+            initialState = "entry_1_daily",
+            initialKey = "entry_1_daily",
+        )
+
+        val startedCollapse = state.onTargetChanged(
+            nextState = "tab_listen_now_v1",
+            nextKey = "tab_listen_now",
+            isRootSwitch = false,
+            isForward = false,
+            currentProgress = 1f,
+            anchorRect = anchor,
+        )
+        assertTrue(startedCollapse)
+        assertEquals(NavTransitionMode.ANCHOR_COLLAPSE, state.mode)
+        val collapseVersion = state.transitionVersion
+
+        // Recomposition updating activeState under the same key must NOT start a new transition.
+        val startedAgain = state.onTargetChanged(
+            nextState = "tab_listen_now_v2",
+            nextKey = "tab_listen_now",
+            isRootSwitch = false,
+            isForward = false,
+            currentProgress = 0.4f,
+            anchorRect = null,
+        )
+        assertFalse(startedAgain)
+        assertEquals("tab_listen_now_v2", state.activeState)
+        assertEquals(collapseVersion, state.transitionVersion)
+        assertEquals(NavTransitionMode.ANCHOR_COLLAPSE, state.mode)
+        assertEquals(anchor, state.activeAnchorRect)
+        assertEquals("entry_1_daily", state.outgoingKey)
+    }
 }

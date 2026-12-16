@@ -1164,8 +1164,8 @@ half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
     float3 c = clamp(float3(sampled.rgb) / float(sampled.a), float3(0.0), float3(1.0));
     float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
     if (faceParams.w > 0.0001) {
-        float compressedY = Y / (1.0 + Y * faceParams.w * 2.2);
-        float scale = Y > 0.0001 ? (compressedY / Y) : 1.0;
+        float scale = 1.0 / (1.0 + Y * faceParams.w * 2.2);
+        float compressedY = Y * scale;
         c = c * scale;
         float chromaDamp = clamp(1.0 - Y * faceParams.w * 0.25, 0.70, 1.0);
         c = mix(float3(compressedY), c, chromaDamp);

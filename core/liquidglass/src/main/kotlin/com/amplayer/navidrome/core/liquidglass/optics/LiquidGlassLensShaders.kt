@@ -63,8 +63,8 @@ half4 main(float2 coord) {
     half4 fp = half4(uFaceParams);
     half4 ff = half4(uFaceFill);
     if (fp.w > half(0.0001)) {
-        half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));
-        half scale = Y > half(0.0001) ? (compressedY / Y) : half(1.0);
+        half scale = half(1.0) / (half(1.0) + Y * fp.w * half(2.2));
+        half compressedY = Y * scale;
         c = c * scale;
         half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
         c = mix(half3(compressedY), c, chromaDamp);
@@ -122,8 +122,8 @@ half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
     half4 fp = half4(faceParams);
     half4 ff = half4(faceFill);
     if (fp.w > half(0.0001)) {
-        half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));
-        half scale = Y > half(0.0001) ? (compressedY / Y) : half(1.0);
+        half scale = half(1.0) / (half(1.0) + Y * fp.w * half(2.2));
+        half compressedY = Y * scale;
         c = c * scale;
         half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
         c = mix(half3(compressedY), c, chromaDamp);

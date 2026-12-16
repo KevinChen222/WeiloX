@@ -18,6 +18,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -45,6 +46,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
@@ -114,7 +116,6 @@ internal fun AppShellBrowseHost(
     isOccludedByModal: Boolean = false,
 ) {
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
-    val reduceMotion = mochiReduceMotion()
     val browseScope = rememberCoroutineScope()
     val nestedScrollKey = remember { Any() }
 
@@ -392,12 +393,16 @@ private fun SignedInBrowseHost(
 
     var browseStageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var browseStageSizePx by remember { mutableStateOf(IntSize.Zero) }
-    val anchorCardRegistry = remember { AnchorCardRegistry() }
+    val anchorCardRegistry = remember(signedInServer.id) { AnchorCardRegistry() }
     val reduceMotion = mochiReduceMotion()
+    val currentSlowMotionFactor by rememberUpdatedState(LocalAmMotionConfig.current.slowMotionFactor)
     val density = LocalDensity.current
     val localFolderLocation by libraryBrowseViewModel.localFolderLocation.collectAsStateWithLifecycle()
-    val predictiveBackState = remember {
+    val predictiveBackState = remember(signedInServer.id) {
         AnchorPredictiveBackState<Pair<AmTabDestination, NavStackEntry>>()
+    }
+    DisposableEffect(predictiveBackState) {
+        onDispose { predictiveBackState.clearImmediately() }
     }
     val predictiveBackScope = rememberCoroutineScope()
     val currentAnchorKey = anchorCardKeyForBrowseRoute(navState.currentRoute)
@@ -421,6 +426,7 @@ private fun SignedInBrowseHost(
         contextMenuState.isVisible,
         playerSheetState.isExpanded,
         albumZoomController.isActive,
+        reduceMotion,
     ) {
         if (
             predictiveBackState.isActive &&
@@ -428,9 +434,21 @@ private fun SignedInBrowseHost(
                 navState.isModalOpen ||
                     contextMenuState.isVisible ||
                     playerSheetState.isExpanded ||
-                    albumZoomController.isActive
+                    albumZoomController.isActive ||
+                    reduceMotion
                 )
         ) {
+            predictiveBackState.clearImmediately()
+        }
+    }
+
+    LaunchedEffect(
+        navState.selectedTab,
+        navState.currentEntry.id,
+        navState.currentRoute,
+        signedInServer.id,
+    ) {
+        if (predictiveBackState.isActive) {
             predictiveBackState.clearImmediately()
         }
     }
@@ -518,9 +536,11 @@ private fun SignedInBrowseHost(
             predictiveBackState.finishCommit(epoch)
             navigator.popRoute()
         } catch (e: CancellationException) {
-            predictiveBackScope.launch {
-                predictiveBackState.cancelWithSpring(epoch)
-            }
+            predictiveBackState.scheduleCancelWithSpring(
+                scope = predictiveBackScope,
+                epoch = epoch,
+                slowMotionFactor = currentSlowMotionFactor,
+            )
             throw e
         }
     }
@@ -529,6 +549,7 @@ private fun SignedInBrowseHost(
         if (navState.discardDailyRecommendations(validScope, onSyncRoute = syncViewModelToRoute)) {
             // Invalidation is a cut, not a pop: do not retain the old route as a parallax layer.
             dailyNavigationReset++
+            predictiveBackState.clearImmediately()
             albumZoomController.dismissImmediately()
         }
     }

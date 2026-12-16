@@ -84,6 +84,7 @@ import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.RootTabReselectOutcome
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
@@ -335,6 +336,7 @@ fun LibraryRootScreen(
 
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val albumZoomController = LocalAlbumZoomController.current
+    val anchorRegistry = LocalAnchorCardRegistry.current
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
@@ -364,6 +366,8 @@ fun LibraryRootScreen(
     }
 
     val rootTopChromeKey = remember { AlbumZoomTopChromeKey(stableId = "library_root") }
+    val needsTopChromePatch = albumZoomController?.isActive == true ||
+        anchorRegistry?.activeTopChromeKey == rootTopChromeKey
     val rootOverscroll = rememberMochiOverscrollEffect()
     val hoistedReorderIcon = WeiloMochiIcons.reorderThree()
     val hoistedChevronForward = WeiloMochiIcons.chevronForward()
@@ -393,10 +397,18 @@ fun LibraryRootScreen(
                         .liquidGlassSource(
                             backdrop = topBarBackdrop,
                             enabled = topBarBackdropEnabled,
-                            freezeRecording = { isNavTransitioning },
-                            onDrawOverlay = if (albumZoomController?.isActive == true) {
+                            freezeRecording = {
+                                isNavTransitioning &&
+                                    anchorRegistry?.activeTopChromeKey != rootTopChromeKey
+                            },
+                            onDrawOverlay = if (needsTopChromePatch) {
                                 { backdropOriginInRoot ->
-                                    albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                    albumZoomController?.drawPatchedSourceArtworkInBackdrop(
+                                        key = rootTopChromeKey,
+                                        backdropOriginInRoot = backdropOriginInRoot,
+                                        drawScope = this,
+                                    )
+                                    anchorRegistry?.drawPatchedAnchorCardInBackdrop(
                                         key = rootTopChromeKey,
                                         backdropOriginInRoot = backdropOriginInRoot,
                                         drawScope = this,

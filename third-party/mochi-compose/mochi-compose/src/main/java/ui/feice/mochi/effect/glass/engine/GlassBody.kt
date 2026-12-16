@@ -343,6 +343,8 @@ internal fun GlassBody(
                     } else {
                         minDim * 0.5f
                     }
+                    val edgeClearPx = resolveMochiEdgeClearRimPx(minDim, density)
+                    val edgeFadeEndPx = resolveMochiEdgeFadeEndPx(minDim, density, edgeClearPx)
                     val varBlurEffect = if (blurPx > 0.05f) {
                         runCatching {
                             buildMochiVariableBlurEffect(
@@ -355,7 +357,8 @@ internal fun GlassBody(
                                 layerW = size.width.roundToInt().coerceAtLeast(1),
                                 layerH = size.height.roundToInt().coerceAtLeast(1),
                                 fullBlurPx = blurPx,
-                                band = resolveMochiEdgeClearBlurBand(minDim, density),
+                                edgeClearPx = edgeClearPx,
+                                edgeFadeEndPx = edgeFadeEndPx,
                             )
                         }.getOrNull()
                     } else {
@@ -526,10 +529,7 @@ internal data class MochiEdgeClearBlurBand(val clearRimPx: Float, val fadeEndPx:
  * Resolves the edge-clear SDF variable-blur band for a glass silhouette: a hairline optically clear
  * rim (1.25–2.0dp) that ramps up to the full Gaussian sigma by 8–22dp inward.
  */
-internal fun resolveMochiEdgeClearBlurBand(
-    minDimensionPx: Float,
-    density: Float,
-): MochiEdgeClearBlurBand {
+private fun resolveMochiEdgeClearRimPx(minDimensionPx: Float, density: Float): Float {
     val safeDensity = if (density.isFinite() && density > 0f) density else 1f
     val minDimDp = if (minDimensionPx.isFinite() && minDimensionPx > 0f) {
         minDimensionPx / safeDensity
@@ -537,9 +537,26 @@ internal fun resolveMochiEdgeClearBlurBand(
         0f
     }
     val clearRimDp = (minDimDp * 0.045f).coerceIn(1.25f, 2.0f)
+    return (clearRimDp * safeDensity).coerceAtLeast(1f)
+}
+
+private fun resolveMochiEdgeFadeEndPx(minDimensionPx: Float, density: Float, clearRimPx: Float): Float {
+    val safeDensity = if (density.isFinite() && density > 0f) density else 1f
+    val minDimDp = if (minDimensionPx.isFinite() && minDimensionPx > 0f) {
+        minDimensionPx / safeDensity
+    } else {
+        0f
+    }
     val fadeEndDp = (minDimDp * 0.25f).coerceIn(8.0f, 22.0f)
-    val clearRimPx = (clearRimDp * safeDensity).coerceAtLeast(1f)
-    val fadeEndPx = maxOf(fadeEndDp * safeDensity, clearRimPx + 2f)
+    return maxOf(fadeEndDp * safeDensity, clearRimPx + 2f)
+}
+
+internal fun resolveMochiEdgeClearBlurBand(
+    minDimensionPx: Float,
+    density: Float,
+): MochiEdgeClearBlurBand {
+    val clearRimPx = resolveMochiEdgeClearRimPx(minDimensionPx, density)
+    val fadeEndPx = resolveMochiEdgeFadeEndPx(minDimensionPx, density, clearRimPx)
     return MochiEdgeClearBlurBand(clearRimPx = clearRimPx, fadeEndPx = fadeEndPx)
 }
 
@@ -619,6 +636,19 @@ private class MochiVarBlurShaderCache {
     private var maskL1: RuntimeShader? = null
     private var maskL2: RuntimeShader? = null
 
+    private var cachedEffectValid: Boolean = false
+    private var cachedEffect: AndroidRenderEffect? = null
+    private var cachedWKey: Int = 0
+    private var cachedHKey: Int = 0
+    private var cachedOxKey: Int = 0
+    private var cachedOyKey: Int = 0
+    private var cachedRKey: Int = 0
+    private var cachedLayerW: Int = 0
+    private var cachedLayerH: Int = 0
+    private var cachedBlurKey: Int = 0
+    private var cachedClearKey: Int = 0
+    private var cachedFadeKey: Int = 0
+
     fun obtain(level: Int): RuntimeShader? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         val cached = when (level) {
@@ -635,6 +665,64 @@ private class MochiVarBlurShaderCache {
         }
         return created
     }
+
+    fun getCachedEffectIfMatch(
+        wKey: Int,
+        hKey: Int,
+        oxKey: Int,
+        oyKey: Int,
+        rKey: Int,
+        layerW: Int,
+        layerH: Int,
+        blurKey: Int,
+        clearKey: Int,
+        fadeKey: Int,
+    ): AndroidRenderEffect? {
+        if (
+            cachedEffectValid &&
+            cachedWKey == wKey &&
+            cachedHKey == hKey &&
+            cachedOxKey == oxKey &&
+            cachedOyKey == oyKey &&
+            cachedRKey == rKey &&
+            cachedLayerW == layerW &&
+            cachedLayerH == layerH &&
+            cachedBlurKey == blurKey &&
+            cachedClearKey == clearKey &&
+            cachedFadeKey == fadeKey
+        ) {
+            return cachedEffect
+        }
+        return null
+    }
+
+    fun storeEffect(
+        wKey: Int,
+        hKey: Int,
+        oxKey: Int,
+        oyKey: Int,
+        rKey: Int,
+        layerW: Int,
+        layerH: Int,
+        blurKey: Int,
+        clearKey: Int,
+        fadeKey: Int,
+        effect: AndroidRenderEffect,
+    ): AndroidRenderEffect {
+        cachedEffect = effect
+        cachedEffectValid = true
+        cachedWKey = wKey
+        cachedHKey = hKey
+        cachedOxKey = oxKey
+        cachedOyKey = oyKey
+        cachedRKey = rKey
+        cachedLayerW = layerW
+        cachedLayerH = layerH
+        cachedBlurKey = blurKey
+        cachedClearKey = clearKey
+        cachedFadeKey = fadeKey
+        return effect
+    }
 }
 
 private fun configureMochiPyramidMaskShader(
@@ -646,7 +734,8 @@ private fun configureMochiPyramidMaskShader(
     cornerRadiusPx: Float,
     layerW: Int,
     layerH: Int,
-    band: MochiEdgeClearBlurBand,
+    edgeClearPx: Float,
+    edgeFadeEndPx: Float,
     level: Int,
 ) {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
@@ -654,8 +743,8 @@ private fun configureMochiPyramidMaskShader(
     shader.setFloatUniform("uOffset", -panelOffsetXPx, -panelOffsetYPx)
     shader.setFloatUniform("uCornerRadii", cornerRadiusPx, cornerRadiusPx, cornerRadiusPx, cornerRadiusPx)
     shader.setFloatUniform("uLayerBounds", (layerW - 1).toFloat(), (layerH - 1).toFloat())
-    shader.setFloatUniform("uEdgeClearPx", band.clearRimPx)
-    shader.setFloatUniform("uEdgeFadeEndPx", band.fadeEndPx)
+    shader.setFloatUniform("uEdgeClearPx", edgeClearPx)
+    shader.setFloatUniform("uEdgeFadeEndPx", edgeFadeEndPx)
     shader.setFloatUniform("uLevel", level.toFloat())
 }
 
@@ -674,29 +763,76 @@ private fun buildMochiVariableBlurEffect(
     layerW: Int,
     layerH: Int,
     fullBlurPx: Float,
-    band: MochiEdgeClearBlurBand,
+    edgeClearPx: Float,
+    edgeFadeEndPx: Float,
 ): AndroidRenderEffect? {
     if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
     if (panelWidthPx <= 2f || panelHeightPx <= 2f || fullBlurPx <= 0.05f) return null
     val midBlurPx = resolveMochiPyramidMidBlurPx(fullBlurPx)
     if (midBlurPx <= 0f) return null
+    val wKey = (panelWidthPx * 4f).roundToInt()
+    val hKey = (panelHeightPx * 4f).roundToInt()
+    val oxKey = (panelOffsetXPx * 4f).roundToInt()
+    val oyKey = (panelOffsetYPx * 4f).roundToInt()
+    val rKey = (cornerRadiusPx * 4f).roundToInt()
+    val blurKey = (fullBlurPx * 4f).roundToInt()
+    val clearKey = (edgeClearPx * 4f).roundToInt()
+    val fadeKey = (edgeFadeEndPx * 4f).roundToInt()
+    cache.getCachedEffectIfMatch(
+        wKey = wKey,
+        hKey = hKey,
+        oxKey = oxKey,
+        oyKey = oyKey,
+        rKey = rKey,
+        layerW = layerW,
+        layerH = layerH,
+        blurKey = blurKey,
+        clearKey = clearKey,
+        fadeKey = fadeKey,
+    )?.let { return it }
+
     val maskL0 = cache.obtain(level = 0) ?: return null
     val maskL1 = cache.obtain(level = 1) ?: return null
     val maskL2 = cache.obtain(level = 2) ?: return null
-    listOf(0 to maskL0, 1 to maskL1, 2 to maskL2).forEach { (level, shader) ->
-        configureMochiPyramidMaskShader(
-            shader = shader,
-            panelWidthPx = panelWidthPx,
-            panelHeightPx = panelHeightPx,
-            panelOffsetXPx = panelOffsetXPx,
-            panelOffsetYPx = panelOffsetYPx,
-            cornerRadiusPx = cornerRadiusPx,
-            layerW = layerW,
-            layerH = layerH,
-            band = band,
-            level = level,
-        )
-    }
+    configureMochiPyramidMaskShader(
+        shader = maskL0,
+        panelWidthPx = panelWidthPx,
+        panelHeightPx = panelHeightPx,
+        panelOffsetXPx = panelOffsetXPx,
+        panelOffsetYPx = panelOffsetYPx,
+        cornerRadiusPx = cornerRadiusPx,
+        layerW = layerW,
+        layerH = layerH,
+        edgeClearPx = edgeClearPx,
+        edgeFadeEndPx = edgeFadeEndPx,
+        level = 0,
+    )
+    configureMochiPyramidMaskShader(
+        shader = maskL1,
+        panelWidthPx = panelWidthPx,
+        panelHeightPx = panelHeightPx,
+        panelOffsetXPx = panelOffsetXPx,
+        panelOffsetYPx = panelOffsetYPx,
+        cornerRadiusPx = cornerRadiusPx,
+        layerW = layerW,
+        layerH = layerH,
+        edgeClearPx = edgeClearPx,
+        edgeFadeEndPx = edgeFadeEndPx,
+        level = 1,
+    )
+    configureMochiPyramidMaskShader(
+        shader = maskL2,
+        panelWidthPx = panelWidthPx,
+        panelHeightPx = panelHeightPx,
+        panelOffsetXPx = panelOffsetXPx,
+        panelOffsetYPx = panelOffsetYPx,
+        cornerRadiusPx = cornerRadiusPx,
+        layerW = layerW,
+        layerH = layerH,
+        edgeClearPx = edgeClearPx,
+        edgeFadeEndPx = edgeFadeEndPx,
+        level = 2,
+    )
     val sharp = AndroidRenderEffect.createRuntimeShaderEffect(maskL0, "content")
     val midBlur = AndroidRenderEffect.createBlurEffect(midBlurPx, midBlurPx, Shader.TileMode.CLAMP)
     val mid = AndroidRenderEffect.createChainEffect(
@@ -708,10 +844,23 @@ private fun buildMochiVariableBlurEffect(
         AndroidRenderEffect.createRuntimeShaderEffect(maskL2, "content"),
         deepBlur,
     )
-    return AndroidRenderEffect.createBlendModeEffect(
+    val effect = AndroidRenderEffect.createBlendModeEffect(
         AndroidRenderEffect.createBlendModeEffect(sharp, mid, AndroidBlendMode.PLUS),
         deep,
         AndroidBlendMode.PLUS,
+    )
+    return cache.storeEffect(
+        wKey = wKey,
+        hKey = hKey,
+        oxKey = oxKey,
+        oyKey = oyKey,
+        rKey = rKey,
+        layerW = layerW,
+        layerH = layerH,
+        blurKey = blurKey,
+        clearKey = clearKey,
+        fadeKey = fadeKey,
+        effect = effect,
     )
 }
 
@@ -1671,7 +1820,7 @@ private class LiveScreenSpaceGlassNode(
             }
         }
 
-        if (metaballDroplet != null) {
+        if (metaballDroplet != null && lensEffect != null) {
             // The AGSL shader shades the exact AA metaball silhouette, veil, edge lens
             // refraction, and directional specular rim across both shapes and the neck.
             val unionRect = Rect(
@@ -1968,9 +2117,11 @@ private class LiveScreenSpaceGlassNode(
         val raKey = (refrAmountSignedScaled * 4f).roundToInt()
         val useVarBlur = useVariableBlur && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
         val midBlurPx = if (useVarBlur) resolveMochiPyramidMidBlurPx(scaledBlur) else 0f
-        val band = if (useVarBlur) resolveMochiEdgeClearBlurBand(min(sizeX, sizeY), density) else null
-        val edgeClearKey = band?.let { (it.clearRimPx * 4f).roundToInt() } ?: -1
-        val edgeFadeKey = band?.let { (it.fadeEndPx * 4f).roundToInt() } ?: -1
+        val minSizePx = min(sizeX, sizeY)
+        val edgeClearPx = if (useVarBlur) resolveMochiEdgeClearRimPx(minSizePx, density) else 0f
+        val edgeFadeEndPx = if (useVarBlur) resolveMochiEdgeFadeEndPx(minSizePx, density, edgeClearPx) else 0f
+        val edgeClearKey = if (useVarBlur) (edgeClearPx * 4f).roundToInt() else -1
+        val edgeFadeKey = if (useVarBlur) (edgeFadeEndPx * 4f).roundToInt() else -1
         val veilColorArgb = veilColor.toArgb()
         val veilFadeEndKey = (veilFadeEndPx * 4f).roundToInt()
         val metaballKey = if (isMetaballActive) {
@@ -2053,23 +2204,48 @@ private class LiveScreenSpaceGlassNode(
                 val maskL0 = obtainPyramidMaskShader(level = 0)
                 val maskL1 = obtainPyramidMaskShader(level = 1)
                 val maskL2 = obtainPyramidMaskShader(level = 2)
-                if (maskL0 == null || maskL1 == null || maskL2 == null || band == null || midBlurPx <= 0f) {
+                if (maskL0 == null || maskL1 == null || maskL2 == null || midBlurPx <= 0f) {
                     null
                 } else {
-                    listOf(0 to maskL0, 1 to maskL1, 2 to maskL2).forEach { (level, mask) ->
-                        configureMochiPyramidMaskShader(
-                            shader = mask,
-                            panelWidthPx = sizeX,
-                            panelHeightPx = sizeY,
-                            panelOffsetXPx = -offsetX,
-                            panelOffsetYPx = -offsetY,
-                            cornerRadiusPx = cornerRadiusScaled,
-                            layerW = layerW,
-                            layerH = layerH,
-                            band = band,
-                            level = level,
-                        )
-                    }
+                    configureMochiPyramidMaskShader(
+                        shader = maskL0,
+                        panelWidthPx = sizeX,
+                        panelHeightPx = sizeY,
+                        panelOffsetXPx = -offsetX,
+                        panelOffsetYPx = -offsetY,
+                        cornerRadiusPx = cornerRadiusScaled,
+                        layerW = layerW,
+                        layerH = layerH,
+                        edgeClearPx = edgeClearPx,
+                        edgeFadeEndPx = edgeFadeEndPx,
+                        level = 0,
+                    )
+                    configureMochiPyramidMaskShader(
+                        shader = maskL1,
+                        panelWidthPx = sizeX,
+                        panelHeightPx = sizeY,
+                        panelOffsetXPx = -offsetX,
+                        panelOffsetYPx = -offsetY,
+                        cornerRadiusPx = cornerRadiusScaled,
+                        layerW = layerW,
+                        layerH = layerH,
+                        edgeClearPx = edgeClearPx,
+                        edgeFadeEndPx = edgeFadeEndPx,
+                        level = 1,
+                    )
+                    configureMochiPyramidMaskShader(
+                        shader = maskL2,
+                        panelWidthPx = sizeX,
+                        panelHeightPx = sizeY,
+                        panelOffsetXPx = -offsetX,
+                        panelOffsetYPx = -offsetY,
+                        cornerRadiusPx = cornerRadiusScaled,
+                        layerW = layerW,
+                        layerH = layerH,
+                        edgeClearPx = edgeClearPx,
+                        edgeFadeEndPx = edgeFadeEndPx,
+                        level = 2,
+                    )
                     val sharp = AndroidRenderEffect.createRuntimeShaderEffect(maskL0, "content")
                     val midBlur = AndroidRenderEffect.createBlurEffect(
                         midBlurPx,
@@ -2173,7 +2349,7 @@ float2 gradSdRoundedRect(float2 p, float2 b, float r) {
     if (q.x > 0.0 || q.y > 0.0) {
         float2 mq = max(q, 0.0);
         float l = length(mq);
-        return s * (l > 0.0001 ? mq / l : float2(0.0));
+        return s * (l > 0.0001 ? mq / max(l, 0.0001) : float2(0.0));
     }
     return q.x > q.y ? float2(s.x, 0.0) : float2(0.0, s.y);
 }
@@ -2210,10 +2386,10 @@ half4 metaballLens(float2 coord) {
         float disp = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (refrH * refrH)))) * uRefractionAmount;
         float2 centered = coord - mix(uDropCenter, uPanelCenter, h);
         float cLen = length(centered);
-        float2 depthDir = cLen > 0.0001 ? (centered / cLen) : float2(0.0);
+        float2 depthDir = cLen > 0.0001 ? (centered / max(cLen, 0.0001)) : float2(0.0);
         float2 dir = grad + uDepthEffect * depthDir;
         float dirLen = length(dir);
-        float2 unitDir = dirLen > 0.0001 ? (dir / dirLen) : float2(0.0);
+        float2 unitDir = dirLen > 0.0001 ? (dir / max(dirLen, 0.0001)) : float2(0.0);
         sampleCoord = coord + disp * unitDir;
     }
 
@@ -2223,7 +2399,8 @@ half4 metaballLens(float2 coord) {
     float outA = veilA + bgA * (1.0 - veilA);
     float3 rgb = uVeilColor.rgb * veilA + float3(bg.rgb) * (1.0 - veilA);
 
-    float2 unitGrad = length(grad) > 0.0001 ? normalize(grad) : float2(0.0, -1.0);
+    float gradLen = length(grad);
+    float2 unitGrad = gradLen > 0.0001 ? (grad / max(gradLen, 0.0001)) : float2(0.0, -1.0);
     float rimBand = 1.0 - smoothstep(0.0, max(uRimWidth, 0.5), max(-sd, 0.0));
     float2 lightDir = normalize(float2(-0.35, -1.0));
     float dirDot = clamp(0.5 + 0.5 * dot(unitGrad, lightDir), 0.0, 1.0);
@@ -2231,7 +2408,9 @@ half4 metaballLens(float2 coord) {
     float rim = clamp(uRimAlpha, 0.0, 0.65) * rimBand * directional;
     float contactBand = 1.0 - smoothstep(0.0, max(uRimWidth * 0.6, 0.35), max(-sd, 0.0));
     rgb *= (1.0 - 0.12 * contactBand);
-    rgb += float3(rim);
+    rgb = rgb * (1.0 - rim) + float3(rim);
+    outA = rim + outA * (1.0 - rim);
+    rgb = clamp(rgb, float3(0.0), float3(outA));
 
     float mask = 1.0 - smoothstep(-0.45, 0.45, sd);
     return half4(half3(rgb * mask), half(outA * mask));
@@ -2253,10 +2432,10 @@ half4 main(float2 coord) {
         float d = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (h * h)))) * uRefractionAmount;
         float2 grad = gradSdRoundedRect(centered, halfSize, r);
         float cLen = length(centered);
-        float2 depthDir = cLen > 0.0001 ? (centered / cLen) : float2(0.0);
+        float2 depthDir = cLen > 0.0001 ? (centered / max(cLen, 0.0001)) : float2(0.0);
         float2 dir = grad + uDepthEffect * depthDir;
         float dirLen = length(dir);
-        float2 unitDir = dirLen > 0.0001 ? (dir / dirLen) : float2(0.0);
+        float2 unitDir = dirLen > 0.0001 ? (dir / max(dirLen, 0.0001)) : float2(0.0);
         sampleCoord = coord + d * unitDir;
     }
     float2 clamped = clamp(sampleCoord, float2(0.5), uTexBounds);
@@ -2603,8 +2782,8 @@ half4 main(float2 coord) {
     half4 fp = half4(uFaceParams);
     half4 ff = half4(uFaceFill);
     if (fp.w > half(0.0001)) {
-        half compressedY = Y / (half(1.0) + Y * fp.w * half(2.2));
-        half scale = Y > half(0.0001) ? (compressedY / Y) : half(1.0);
+        half scale = half(1.0) / (half(1.0) + Y * fp.w * half(2.2));
+        half compressedY = Y * scale;
         c = c * scale;
         half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
         c = mix(half3(compressedY), c, chromaDamp);

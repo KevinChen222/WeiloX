@@ -680,14 +680,11 @@ internal fun HomeDailyRecommendationsHeroCard(
         resolvedBridgePainter,
         editorialOverlay,
         bottomBlurEffect,
-        effectivePlayClick,
         showPlayButtonVisual,
         isNavTransitioning,
     ) {
         if (isNavTransitioning) return@LaunchedEffect
-        if (resolvedBridgePainter != null) {
-            anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, resolvedBridgePainter)
-        }
+        anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, resolvedBridgePainter)
         anchorRegistry?.updateHeroBridge(
             AnchorCardKey.DailyRecommendations,
             AnchorHeroBridgeVisual(

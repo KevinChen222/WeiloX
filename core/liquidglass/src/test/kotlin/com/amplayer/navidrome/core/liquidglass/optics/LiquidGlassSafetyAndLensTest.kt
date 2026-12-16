@@ -1880,8 +1880,16 @@ class LiquidGlassSafetyAndLensTest {
     fun `multi-capsule refraction face uses low-alpha guard and preserve-hue soft-knee compression`() {
         val src = LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL
         assertTrue(src.contains("if (sampled.a <= half(0.004))"))
-        assertTrue(src.contains("float compressedY = Y / (1.0 + Y * faceParams.w * 2.2)"))
+        assertTrue(src.contains("float scale = 1.0 / (1.0 + Y * faceParams.w * 2.2);"))
+        assertTrue(src.contains("float compressedY = Y * scale;"))
+        assertFalse("Must avoid speculative 0/0 division", src.contains("compressedY / Y"))
         assertTrue(src.contains("float chromaDamp = clamp(1.0 - Y * faceParams.w * 0.25, 0.70, 1.0)"))
         assertFalse(src.contains("float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0)"))
+
+        listOf(LIQUID_GLASS_PLANAR_FACE_AGSL, LIQUID_GLASS_ROUNDED_REFRACTION_AGSL).forEach { faceSrc ->
+            assertTrue(faceSrc.contains("half scale = half(1.0) / (half(1.0) + Y * fp.w * half(2.2));"))
+            assertTrue(faceSrc.contains("half compressedY = Y * scale;"))
+            assertFalse("Face shader must avoid speculative 0/0 division", faceSrc.contains("compressedY / Y"))
+        }
     }
 }

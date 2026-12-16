@@ -334,7 +334,9 @@ internal fun PluginCustomLibrarySectionsCard(
                 LaunchedEffect(
                     anchorRegistry,
                     anchorKey,
+                    sectionIcon,
                     section.title,
+                    sectionCountLabel,
                     cardContainerColor,
                     isNavTransitioning,
                 ) {
@@ -345,7 +347,7 @@ internal fun PluginCustomLibrarySectionsCard(
                             icon = sectionIcon,
                             chevronIcon = hoistedChevronForward,
                             label = section.title,
-                            countLabel = "",
+                            countLabel = sectionCountLabel,
                             containerColor = cardContainerColor,
                         ),
                     )

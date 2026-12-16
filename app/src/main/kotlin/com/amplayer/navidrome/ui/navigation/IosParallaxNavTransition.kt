@@ -7,7 +7,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
@@ -411,12 +410,16 @@ fun <T> IosParallaxNavHost(
             }
         }
         val overrideKey = outgoingOverrideState?.let(contentKey)
-        val anchorRect = if (!isRootSwitch && !suppressOutgoingForOverride) {
+        val anchorRect = if (
+            resolvedKey != navState.activeKey &&
+            !isRootSwitch &&
+            !suppressOutgoingForOverride
+        ) {
             resolveAnchorRect?.invoke(navState.activeState, targetState, isForward)
         } else {
             null
         }
-        navState.onTargetChanged(
+        val started = navState.onTargetChanged(
             nextState = targetState,
             nextKey = resolvedKey,
             isRootSwitch = isRootSwitch,
@@ -427,68 +430,72 @@ fun <T> IosParallaxNavHost(
             suppressOutgoing = suppressOutgoingForOverride,
             anchorRect = anchorRect,
         )
-        val flightKey = navState.activeAnchorRect?.anchorKey
-        if (!reduceMotion &&
-            (navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
-                navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
-            flightKey != null
-        ) {
-            val candidateKey = navState.activeAnchorRect?.topChromeKey
-            val effectiveTopChromeKey = if (candidateKey != null) {
-                val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
-                val liveBottom = if (
-                    liveChrome != null &&
-                    liveChrome.hasRecorded &&
-                    liveChrome.recordedSize.height > 0
-                ) {
-                    liveChrome.originInRoot.y + liveChrome.recordedSize.height
-                } else {
-                    0f
-                }
-                val topChromeBottomInRoot = if (liveBottom > 0f) {
-                    liveBottom
-                } else {
-                    anchorRegistry?.resolveTopChromeBottom(candidateKey) ?: 0f
-                }
-                val anchorTopInRoot =
-                    hostOriginInRoot.y +
-                        (navState.activeAnchorRect?.top ?: Float.POSITIVE_INFINITY)
-                if (
-                    AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
-                        anchorTopInRoot = anchorTopInRoot,
-                        topChromeBottomInRoot = topChromeBottomInRoot,
-                    )
-                ) {
-                    candidateKey
+        if (started) {
+            val flightKey = navState.activeAnchorRect?.anchorKey
+            if (!reduceMotion &&
+                (navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
+                    navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
+                flightKey != null
+            ) {
+                val candidateKey = navState.activeAnchorRect?.topChromeKey
+                val effectiveTopChromeKey = if (candidateKey != null) {
+                    val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
+                    val liveBottom = if (
+                        liveChrome != null &&
+                        liveChrome.hasRecorded &&
+                        liveChrome.recordedSize.height > 0
+                    ) {
+                        liveChrome.originInRoot.y + liveChrome.recordedSize.height
+                    } else {
+                        0f
+                    }
+                    val topChromeBottomInRoot = if (liveBottom > 0f) {
+                        liveBottom
+                    } else {
+                        anchorRegistry?.resolveTopChromeBottom(candidateKey) ?: 0f
+                    }
+                    val anchorTopInRoot =
+                        hostOriginInRoot.y +
+                            (navState.activeAnchorRect?.top ?: Float.POSITIVE_INFINITY)
+                    if (
+                        AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
+                            anchorTopInRoot = anchorTopInRoot,
+                            topChromeBottomInRoot = topChromeBottomInRoot,
+                        )
+                    ) {
+                        candidateKey
+                    } else {
+                        null
+                    }
                 } else {
                     null
                 }
+                val commitStart = if (navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) {
+                    predictiveBackState?.consumeCommitStart(flightKey)
+                } else {
+                    predictiveBackState?.clearPendingCommitStart()
+                    null
+                }
+                activeCommitStart = commitStart
+                val hasBridge = anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null ||
+                    anchorRegistry?.resolvePainter(flightKey) != null ||
+                    anchorRegistry?.resolveListRowBridge(flightKey) != null
+                anchorRegistry?.beginFlight(
+                    key = flightKey,
+                    hasSourceBridge = hasBridge,
+                    isClosing = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE,
+                    readExpandFraction = readExpandFraction,
+                    topChromeKey = effectiveTopChromeKey,
+                    anchorRect = navState.activeAnchorRect,
+                    containerColor = containerColor,
+                    closingStartRect = commitStart?.startRect,
+                    closingStartCornerDp = commitStart?.startCornerDp,
+                )
             } else {
-                null
+                activeCommitStart = null
+                predictiveBackState?.clearPendingCommitStart()
+                anchorRegistry?.clearFlight()
             }
-            val commitStart = if (navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) {
-                predictiveBackState?.consumeCommitStart(flightKey)
-            } else {
-                null
-            }
-            activeCommitStart = commitStart
-            val hasBridge = anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null ||
-                anchorRegistry?.resolvePainter(flightKey) != null ||
-                anchorRegistry?.resolveListRowBridge(flightKey) != null
-            anchorRegistry?.beginFlight(
-                key = flightKey,
-                hasSourceBridge = hasBridge,
-                isClosing = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE,
-                readExpandFraction = readExpandFraction,
-                topChromeKey = effectiveTopChromeKey,
-                anchorRect = navState.activeAnchorRect,
-                containerColor = containerColor,
-                closingStartRect = commitStart?.startRect,
-                closingStartCornerDp = commitStart?.startCornerDp,
-            )
-        } else {
-            activeCommitStart = null
-            anchorRegistry?.clearFlight()
         }
     }
 
@@ -817,7 +824,10 @@ fun <T> IosParallaxNavHost(
                                     shape = predictiveShape
                                     clip = true
                                     shadowElevation =
-                                        AnchorCardTransitionSpec.anchorCardElevationDp(1f)
+                                        AnchorCardTransitionSpec
+                                            .predictiveFloatingCardElevationDp(
+                                                state.progressAnim.value,
+                                            )
                                             .dp
                                             .toPx()
                                 }
@@ -1020,58 +1030,104 @@ fun <T> IosParallaxNavHost(
                             .then(layerMotionModifier)
                             .then(interactionBlocker),
                     ) {
-                        if (isAnchorMode && !reduceMotion && isTopMovingSheet && activeAnchor != null) {
-                            val anchor = activeAnchor
-                            // Destination content is uniformly scaled around the top-centre and
-                            // anchored to the expanding reveal so it grows out of the source card.
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        val expand = readExpandFraction()
-                                        val reveal = resolveAnchorRevealRect(
-                                            anchor = anchor,
-                                            fullWidth = size.width,
-                                            fullHeight = size.height,
-                                            expandFraction = expand,
-                                        )
-                                        val contentScale =
-                                            if (closingCommitStart != null) {
-                                                AnchorCardTransitionSpec
-                                                    .anchorContentScaleFromStart(
-                                                        source = anchor,
-                                                        fullWidth = size.width,
-                                                        startScale = closingCommitStart.startRect
-                                                            .width /
-                                                            size.width.coerceAtLeast(1f),
-                                                        expandFraction = expand,
-                                                    )
-                                            } else {
-                                                AnchorCardTransitionSpec.anchorContentScale(
-                                                    source = anchor,
-                                                    fullWidth = size.width,
-                                                    expandFraction = expand,
-                                                )
-                                            }
-                                        transformOrigin = TransformOrigin(0.5f, 0f)
-                                        translationX = reveal.center.x - size.width * 0.5f
-                                        translationY =
-                                            AnchorCardTransitionSpec.anchorContentTranslationY(
-                                                revealTop = reveal.top,
-                                                statusBarTopPx = statusBarTopPx,
+                        val isAnchorTopSheet = isAnchorMode &&
+                            !reduceMotion &&
+                            isTopMovingSheet &&
+                            activeAnchor != null
+                        val isPredictiveTopSheet = isPredictivePreview &&
+                            layer.isActive &&
+                            predictiveState != null
+                        // Single unconditional composition slot so destination screens never
+                        // dispose/remount across anchor settle, collapse start, or predictive back.
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    when {
+                                        isAnchorTopSheet && activeAnchor != null -> {
+                                            val anchor = activeAnchor
+                                            val expand = readExpandFraction()
+                                            val reveal = resolveAnchorRevealRect(
+                                                anchor = anchor,
+                                                fullWidth = size.width,
+                                                fullHeight = size.height,
                                                 expandFraction = expand,
                                             )
-                                        scaleX = contentScale
-                                        scaleY = contentScale
-                                        alpha = AnchorCardTransitionSpec.anchorCardContentAlpha(
-                                            expandFraction = expand,
-                                            isClosing = mode == NavTransitionMode.ANCHOR_COLLAPSE,
-                                        )
-                                    },
-                            ) {
-                                content(layer.state)
-                            }
+                                            val contentScale =
+                                                if (closingCommitStart != null) {
+                                                    AnchorCardTransitionSpec
+                                                        .anchorContentScaleFromStart(
+                                                            source = anchor,
+                                                            fullWidth = size.width,
+                                                            startScale = closingCommitStart
+                                                                .startRect.width /
+                                                                size.width.coerceAtLeast(1f),
+                                                            expandFraction = expand,
+                                                        )
+                                                } else {
+                                                    AnchorCardTransitionSpec.anchorContentScale(
+                                                        source = anchor,
+                                                        fullWidth = size.width,
+                                                        expandFraction = expand,
+                                                    )
+                                                }
+                                            transformOrigin = TransformOrigin(0.5f, 0f)
+                                            translationX = reveal.center.x - size.width * 0.5f
+                                            translationY =
+                                                AnchorCardTransitionSpec.anchorContentTranslationY(
+                                                    revealTop = reveal.top,
+                                                    statusBarTopPx = statusBarTopPx,
+                                                    expandFraction = expand,
+                                                )
+                                            scaleX = contentScale
+                                            scaleY = contentScale
+                                            alpha = AnchorCardTransitionSpec.anchorCardContentAlpha(
+                                                expandFraction = expand,
+                                                isClosing =
+                                                    mode == NavTransitionMode.ANCHOR_COLLAPSE,
+                                            )
+                                        }
 
+                                        isPredictiveTopSheet && predictiveState != null -> {
+                                            val state = predictiveState
+                                            val rect =
+                                                AnchorCardTransitionSpec.predictiveFloatingCardRect(
+                                                    fullWidth = size.width,
+                                                    fullHeight = size.height,
+                                                    progress = state.progressAnim.value,
+                                                    swipeEdge = state.swipeEdge,
+                                                    dragOffsetYPx = state.dragOffsetYPx,
+                                                    densityPxPerDp = density.density,
+                                                )
+                                            val scale = if (size.width > 1f) {
+                                                (rect.width / size.width).coerceIn(0.5f, 1f)
+                                            } else {
+                                                1f
+                                            }
+                                            transformOrigin = TransformOrigin(0.5f, 0f)
+                                            translationX = rect.center.x - size.width * 0.5f
+                                            translationY = rect.top
+                                            scaleX = scale
+                                            scaleY = scale
+                                            alpha = 1f
+                                        }
+
+                                        else -> {
+                                            transformOrigin = TransformOrigin.Center
+                                            translationX = 0f
+                                            translationY = 0f
+                                            scaleX = 1f
+                                            scaleY = 1f
+                                            alpha = 1f
+                                        }
+                                    }
+                                },
+                        ) {
+                            content(layer.state)
+                        }
+
+                        if (isAnchorTopSheet && activeAnchor != null) {
+                            val anchor = activeAnchor
                             if (bridgePainter != null) {
                                 val painter = bridgePainter
                                 Box(
@@ -1159,193 +1215,150 @@ fun <T> IosParallaxNavHost(
                                 bridgePainter != null
                             ) {
                                 val bridge = bridgePainter
-                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                    val viewportWidthPx = constraints.maxWidth.toFloat()
-                                    val viewportHeightPx = constraints.maxHeight.toFloat()
-                                    Box(
-                                        modifier = Modifier
-                                            .size(
-                                                with(density) { anchor.width.toDp() },
-                                                with(density) { anchor.height.toDp() },
-                                            )
-                                            .graphicsLayer {
-                                                val expand = readExpandFraction()
-                                                val editorialAlpha =
-                                                    AnchorCardTransitionSpec.anchorHeroEditorialAlpha(
-                                                        expand,
+                                Box(
+                                    modifier = Modifier
+                                        .size(
+                                            with(density) { anchor.width.toDp() },
+                                            with(density) { anchor.height.toDp() },
+                                        )
+                                        .graphicsLayer {
+                                            val expand = readExpandFraction()
+                                            val editorialAlpha =
+                                                AnchorCardTransitionSpec.anchorHeroEditorialAlpha(
+                                                    expand,
+                                                )
+                                            alpha = editorialAlpha
+                                            if (editorialAlpha > 0.001f) {
+                                                val reveal =
+                                                    resolveAnchorRevealRect(
+                                                        anchor = anchor,
+                                                        fullWidth = hostSizePx.width,
+                                                        fullHeight = hostSizePx.height,
+                                                        expandFraction = expand,
                                                     )
-                                                alpha = editorialAlpha
-                                                if (editorialAlpha > 0.001f) {
-                                                    val reveal =
-                                                        resolveAnchorRevealRect(
-                                                            anchor = anchor,
-                                                            fullWidth = viewportWidthPx,
-                                                            fullHeight = viewportHeightPx,
-                                                            expandFraction = expand,
-                                                        )
-                                                    val scale = (
-                                                        reveal.width /
-                                                            (anchor.right - anchor.left)
-                                                                .coerceAtLeast(1f)
-                                                        ).coerceIn(0.85f, 1.45f)
-                                                    transformOrigin = TransformOrigin(0f, 1f)
-                                                    translationX = reveal.left
-                                                    translationY =
-                                                        reveal.bottom -
-                                                            (anchor.bottom - anchor.top)
-                                                    scaleX = scale
-                                                    scaleY = scale
-                                                }
-                                            },
-                                    ) {
-                                        HomeHeroAlbumCardBottomBlurBackdrop(
-                                            painter = bridge,
-                                            blurEffect = heroVisual.bottomBlurEffect,
-                                            modifier = Modifier.fillMaxSize(),
-                                        )
-                                        HomeHeroAlbumCardEditorialOverlay(
-                                            overlay = heroEditorialOverlay,
-                                            onPlayClick = null,
-                                            hasBlurBackdrop = heroVisual.bottomBlurEffect != null,
-                                            showPlayButton = heroVisual.showPlayButton,
-                                            modifier = Modifier.align(Alignment.BottomCenter),
-                                        )
-                                    }
+                                                val scale = (
+                                                    reveal.width /
+                                                        (anchor.right - anchor.left)
+                                                            .coerceAtLeast(1f)
+                                                    ).coerceIn(0.85f, 1.45f)
+                                                transformOrigin = TransformOrigin(0f, 1f)
+                                                translationX = reveal.left
+                                                translationY =
+                                                    reveal.bottom -
+                                                        (anchor.bottom - anchor.top)
+                                                scaleX = scale
+                                                scaleY = scale
+                                            }
+                                        },
+                                ) {
+                                    HomeHeroAlbumCardBottomBlurBackdrop(
+                                        painter = bridge,
+                                        blurEffect = heroVisual.bottomBlurEffect,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                    HomeHeroAlbumCardEditorialOverlay(
+                                        overlay = heroEditorialOverlay,
+                                        onPlayClick = null,
+                                        hasBlurBackdrop = heroVisual.bottomBlurEffect != null,
+                                        showPlayButton = heroVisual.showPlayButton,
+                                        modifier = Modifier.align(Alignment.BottomCenter),
+                                    )
                                 }
                             }
 
                             val rowBridge = listRowBridge
                             if (!anchor.isHeroCard && rowBridge != null) {
-                                BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-                                    val viewportWidthPx = constraints.maxWidth.toFloat()
-                                    val viewportHeightPx = constraints.maxHeight.toFloat()
-                                    Box(
-                                        modifier = Modifier
-                                            .size(
-                                                with(density) { anchor.width.toDp() },
-                                                with(density) { anchor.height.toDp() },
-                                            )
-                                            .graphicsLayer {
-                                                val expand = readExpandFraction()
-                                                val rowAlpha =
-                                                    AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
+                                Box(
+                                    modifier = Modifier
+                                        .size(
+                                            with(density) { anchor.width.toDp() },
+                                            with(density) { anchor.height.toDp() },
+                                        )
+                                        .graphicsLayer {
+                                            val expand = readExpandFraction()
+                                            val rowAlpha =
+                                                AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
+                                                    expandFraction = expand,
+                                                    isClosing =
+                                                        mode == NavTransitionMode.ANCHOR_COLLAPSE,
+                                                )
+                                            alpha = rowAlpha
+                                            if (rowAlpha > 0.001f) {
+                                                val reveal =
+                                                    resolveAnchorRevealRect(
+                                                        anchor = anchor,
+                                                        fullWidth = hostSizePx.width,
+                                                        fullHeight = hostSizePx.height,
                                                         expandFraction = expand,
-                                                        isClosing =
-                                                            mode == NavTransitionMode.ANCHOR_COLLAPSE,
                                                     )
-                                                alpha = rowAlpha
-                                                if (rowAlpha > 0.001f) {
-                                                    val reveal =
-                                                        resolveAnchorRevealRect(
-                                                            anchor = anchor,
-                                                            fullWidth = viewportWidthPx,
-                                                            fullHeight = viewportHeightPx,
-                                                            expandFraction = expand,
-                                                        )
-                                                    val scale = (
-                                                        reveal.width /
-                                                            anchor.width.coerceAtLeast(1f)
-                                                        ).coerceIn(0.95f, 1.08f)
-                                                    transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                                    translationX =
-                                                        reveal.center.x - anchor.width * 0.5f
-                                                    translationY =
-                                                        reveal.center.y - anchor.height * 0.5f
-                                                    scaleX = scale
-                                                    scaleY = scale
-                                                }
-                                            },
+                                                val scale = (
+                                                    reveal.width /
+                                                        anchor.width.coerceAtLeast(1f)
+                                                    ).coerceIn(0.95f, 1.08f)
+                                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                                translationX =
+                                                    reveal.center.x - anchor.width * 0.5f
+                                                translationY =
+                                                    reveal.center.y - anchor.height * 0.5f
+                                                scaleX = scale
+                                                scaleY = scale
+                                            }
+                                        },
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 16.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(horizontal = 16.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
+                                        Box(
+                                            modifier = Modifier.size(28.dp),
+                                            contentAlignment = Alignment.Center,
                                         ) {
-                                            Box(
-                                                modifier = Modifier.size(28.dp),
-                                                contentAlignment = Alignment.Center,
-                                            ) {
-                                                Image(
-                                                    painter = rememberVectorPainter(rowBridge.icon),
-                                                    contentDescription = null,
-                                                    colorFilter = ColorFilter.tint(
-                                                        AmTheme.colors.brandPrimary,
-                                                    ),
-                                                    modifier = Modifier.size(22.dp),
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Text(
-                                                text = rowBridge.label,
-                                                style = AmTheme.typography.title3.copy(
-                                                    fontSize = 19.sp,
-                                                    fontWeight = FontWeight.Normal,
-                                                ),
-                                                color = AmTheme.colors.labelPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f),
-                                            )
-                                            if (rowBridge.countLabel.isNotEmpty() &&
-                                                rowBridge.countLabel != "0"
-                                            ) {
-                                                Text(
-                                                    text = rowBridge.countLabel,
-                                                    style = AmTheme.typography.subhead.tabularNumbers,
-                                                    color = AmTheme.colors.labelSecondary,
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                            }
                                             Image(
-                                                painter = rememberVectorPainter(
-                                                    rowBridge.chevronIcon,
-                                                ),
+                                                painter = rememberVectorPainter(rowBridge.icon),
                                                 contentDescription = null,
                                                 colorFilter = ColorFilter.tint(
-                                                    AmTheme.colors.labelTertiary,
+                                                    AmTheme.colors.brandPrimary,
                                                 ),
-                                                modifier = Modifier.size(16.dp),
+                                                modifier = Modifier.size(22.dp),
                                             )
                                         }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text(
+                                            text = rowBridge.label,
+                                            style = AmTheme.typography.title3.copy(
+                                                fontSize = 19.sp,
+                                                fontWeight = FontWeight.Normal,
+                                            ),
+                                            color = AmTheme.colors.labelPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f),
+                                        )
+                                        if (rowBridge.countLabel.isNotEmpty() &&
+                                            rowBridge.countLabel != "0"
+                                        ) {
+                                            Text(
+                                                text = rowBridge.countLabel,
+                                                style = AmTheme.typography.subhead.tabularNumbers,
+                                                color = AmTheme.colors.labelSecondary,
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                        }
+                                        Image(
+                                            painter = rememberVectorPainter(
+                                                rowBridge.chevronIcon,
+                                            ),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(
+                                                AmTheme.colors.labelTertiary,
+                                            ),
+                                            modifier = Modifier.size(16.dp),
+                                        )
                                     }
                                 }
                             }
-                        } else if (
-                            isPredictivePreview &&
-                            layer.isActive &&
-                            predictiveState != null
-                        ) {
-                            val state = predictiveState
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        val rect =
-                                            AnchorCardTransitionSpec.predictiveFloatingCardRect(
-                                                fullWidth = size.width,
-                                                fullHeight = size.height,
-                                                progress = state.progressAnim.value,
-                                                swipeEdge = state.swipeEdge,
-                                                dragOffsetYPx = state.dragOffsetYPx,
-                                                densityPxPerDp = density.density,
-                                            )
-                                        val scale = if (size.width > 1f) {
-                                            (rect.width / size.width).coerceIn(0.5f, 1f)
-                                        } else {
-                                            1f
-                                        }
-                                        transformOrigin = TransformOrigin(0.5f, 0f)
-                                        translationX = rect.center.x - size.width * 0.5f
-                                        translationY = rect.top
-                                        scaleX = scale
-                                        scaleY = scale
-                                    },
-                            ) {
-                                content(layer.state)
-                            }
-                        } else {
-                            content(layer.state)
                         }
 
                         if (isUnderlyingSheet) {

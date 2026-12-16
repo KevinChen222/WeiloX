@@ -303,7 +303,7 @@ internal class LiquidMorphVesselBackdropNode(
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             val dynamicFaceProvider = faceRecipeProvider
             val useDynamicFace = dynamicFaceProvider != null
-            val bakeVibrancy = !useDynamicFace && applyVibrancy
+            val bakeVibrancy = !useVariableBlur && !useDynamicFace && applyVibrancy
             val bakeFaceRecipe = if (bakeVibrancy) faceRecipe else LiquidGlassFaceRecipe.Disabled
             val faceKey = if (bakeVibrancy && bakeFaceRecipe.enabled) bakeFaceRecipe.quantizedHashKey() else 0
 
@@ -386,20 +386,20 @@ internal class LiquidMorphVesselBackdropNode(
                 lastBakedLayer0DrawEpoch = rawBackdrop.layer0DrawEpoch
             }
 
-            val liveDynamicFace = if (useDynamicFace && applyVibrancy) {
-                dynamicFaceProvider.invoke()
-            } else {
-                LiquidGlassFaceRecipe.Disabled
+            val liveFace = when {
+                useDynamicFace && applyVibrancy -> dynamicFaceProvider.invoke()
+                useVariableBlur && applyVibrancy -> faceRecipe
+                else -> LiquidGlassFaceRecipe.Disabled
             }
-            val dynamicFaceActive = useDynamicFace && applyVibrancy && liveDynamicFace.enabled
+            val liveFaceActive = applyVibrancy && (useDynamicFace || useVariableBlur) && liveFace.enabled
             val layerToDraw = if (uniforms.active) {
                 if (cachedBlurred.renderEffect != null) {
                     cachedBlurred.renderEffect = null
                 }
                 val lensEffect = obtainCachedLensEffect(
                     uniforms = uniforms,
-                    dynamicFace = liveDynamicFace,
-                    dynamicFaceActive = dynamicFaceActive,
+                    dynamicFace = liveFace,
+                    dynamicFaceActive = liveFaceActive,
                     safeBlurPx = safeBlurPx,
                     samplingScale = samplingScale,
                     density = density,
@@ -413,17 +413,27 @@ internal class LiquidMorphVesselBackdropNode(
                     }
                     lens
                 } else {
-                    if (dynamicFaceActive) {
-                        val planarEffect = obtainCachedPlanarFaceEffect(liveDynamicFace)
-                        if (cachedBlurred.renderEffect !== planarEffect) {
-                            cachedBlurred.renderEffect = planarEffect
-                        }
+                    val fallbackEffect = if (useVariableBlur) {
+                        obtainCachedBlurVibrancyEffect(
+                            scaledBlur = scaledBlur,
+                            blurKey = blurKey,
+                            vibrancy = liveFaceActive,
+                            recipe = liveFace,
+                            faceKey = if (liveFaceActive) liveFace.quantizedHashKey() else 0,
+                        )
+                    } else if (liveFaceActive) {
+                        obtainCachedPlanarFaceEffect(liveFace)
+                    } else {
+                        null
+                    }
+                    if (cachedBlurred.renderEffect !== fallbackEffect) {
+                        cachedBlurred.renderEffect = fallbackEffect
                     }
                     cachedBlurred
                 }
             } else {
-                val targetEffect = if (dynamicFaceActive) {
-                    obtainCachedPlanarFaceEffect(liveDynamicFace)
+                val targetEffect = if (liveFaceActive) {
+                    obtainCachedPlanarFaceEffect(liveFace)
                 } else {
                     null
                 }
@@ -624,12 +634,17 @@ internal class LiquidMorphVesselBackdropNode(
                     level = 2f,
                 )
                 buildLiquidPyramidBlurEffect(m0, m1, m2, scaledBlur)
-            }.getOrNull()
+            }.getOrNull() ?: if (scaledBlur > 0.05f) {
+                AndroidRenderEffect.createBlurEffect(
+                    scaledBlur,
+                    scaledBlur,
+                    Shader.TileMode.CLAMP,
+                )
+            } else {
+                null
+            }
         } else {
             null
-        }
-        if (useVariableBlur && variableBlurEffect == null) {
-            return null
         }
 
         shader.setFloatUniform("uSize", uniforms.uSizeX, uniforms.uSizeY)

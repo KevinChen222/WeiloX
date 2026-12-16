@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_PREVIEW_ARTWORK_CORNER_DP
+import com.amplayer.navidrome.core.contextmenu.AM_CONTEXT_MENU_WIDTH_DP
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAction
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
@@ -220,7 +221,7 @@ class AppleMusicContextMenusTest {
         val liquidAnchor = request.toLiquidMenuAnchor()
         assertEquals("now_playing_more_portrait", liquidAnchor.anchorId)
         assertEquals(0f, liquidAnchor.anchorGapDp, 1e-4f)
-        assertEquals(244f, liquidAnchor.preferredWidthDp, 1e-4f)
+        assertEquals(AM_CONTEXT_MENU_WIDTH_DP, liquidAnchor.preferredWidthDp, 1e-4f)
 
         (request.quickActions + request.actions).forEach { request.onAction(it) }
         assertEquals(
@@ -324,7 +325,7 @@ class AppleMusicContextMenusTest {
         val liquidAnchor = request.toLiquidMenuAnchor()
         assertEquals("album_detail_more", liquidAnchor.anchorId)
         assertEquals(0f, liquidAnchor.anchorGapDp, 1e-4f)
-        assertEquals(244f, liquidAnchor.preferredWidthDp, 1e-4f)
+        assertEquals(AM_CONTEXT_MENU_WIDTH_DP, liquidAnchor.preferredWidthDp, 1e-4f)
 
         (request.quickActions + request.actions).forEach { request.onAction(it) }
         assertEquals(

@@ -876,6 +876,11 @@ internal fun computeEffectiveMetaballSmoothPx(
     }
 }
 
+private class PanelContentBlurEffectCache {
+    var cachedBlurHalfPx: Int = -1
+    var cachedBlurEffect: RenderEffect? = null
+}
+
 private class TopFeatherMaskBrushCache {
     private var cachedBucket: Int = -1
     private var cachedSolidEndY: Float = Float.NaN
@@ -2199,8 +2204,7 @@ private fun AnchoredMenuOverlaySurface(
         val destructiveColor = MochiTheme.colorScheme.error
         val highlightColor = labelColor.copy(alpha = if (resolvedDark) 0.14f else 0.08f)
         val glowColor = Color.White.copy(alpha = if (resolvedDark) 0.16f else 0.30f)
-        var cachedBlurHalfPx = -1
-        var cachedBlurEffect: RenderEffect? = null
+        val contentBlurCache = remember { PanelContentBlurEffectCache() }
 
         Box(
             modifier = Modifier
@@ -2237,11 +2241,11 @@ private fun AnchoredMenuOverlaySurface(
                             ) {
                                 val blurPx = (blurDp * dens).coerceAtMost(28f)
                                 val halfKey = (blurPx * 2f).roundToInt().coerceAtLeast(1)
-                                if (halfKey != cachedBlurHalfPx || cachedBlurEffect == null) {
-                                    cachedBlurHalfPx = halfKey
-                                    cachedBlurEffect = BlurEffect(blurPx, blurPx, TileMode.Decal)
+                                if (halfKey != contentBlurCache.cachedBlurHalfPx || contentBlurCache.cachedBlurEffect == null) {
+                                    contentBlurCache.cachedBlurHalfPx = halfKey
+                                    contentBlurCache.cachedBlurEffect = BlurEffect(blurPx, blurPx, TileMode.Decal)
                                 }
-                                renderEffect = cachedBlurEffect
+                                renderEffect = contentBlurCache.cachedBlurEffect
                                 compositingStrategy = CompositingStrategy.Auto
                             } else {
                                 renderEffect = null

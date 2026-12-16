@@ -659,7 +659,10 @@ internal class HalfResLiquidBackdropNode(
                     scaledW = scaledW,
                     scaledH = scaledH,
                     scaledPad = scaledPad,
-                    radii = floatArrayOf(c0, c1, c2, c3),
+                    c0 = c0,
+                    c1 = c1,
+                    c2 = c2,
+                    c3 = c3,
                     layerW = layerW,
                     layerH = layerH,
                     edgeBand = edgeBand,
@@ -670,7 +673,10 @@ internal class HalfResLiquidBackdropNode(
                     scaledW = scaledW,
                     scaledH = scaledH,
                     scaledPad = scaledPad,
-                    radii = floatArrayOf(c0, c1, c2, c3),
+                    c0 = c0,
+                    c1 = c1,
+                    c2 = c2,
+                    c3 = c3,
                     layerW = layerW,
                     layerH = layerH,
                     edgeBand = edgeBand,
@@ -681,7 +687,10 @@ internal class HalfResLiquidBackdropNode(
                     scaledW = scaledW,
                     scaledH = scaledH,
                     scaledPad = scaledPad,
-                    radii = floatArrayOf(c0, c1, c2, c3),
+                    c0 = c0,
+                    c1 = c1,
+                    c2 = c2,
+                    c3 = c3,
                     layerW = layerW,
                     layerH = layerH,
                     edgeBand = edgeBand,
@@ -786,7 +795,10 @@ internal class HalfResLiquidBackdropNode(
         scaledW: Int,
         scaledH: Int,
         scaledPad: Int,
-        radii: FloatArray,
+        c0: Float,
+        c1: Float,
+        c2: Float,
+        c3: Float,
         layerW: Int,
         layerH: Int,
         edgeBand: EdgeClearBlurBand,
@@ -794,7 +806,7 @@ internal class HalfResLiquidBackdropNode(
     ) {
         shader.setFloatUniform("uSize", scaledW.toFloat(), scaledH.toFloat())
         shader.setFloatUniform("uOffset", -scaledPad.toFloat(), -scaledPad.toFloat())
-        shader.setFloatUniform("uCornerRadii", radii[0], radii[1], radii[2], radii[3])
+        shader.setFloatUniform("uCornerRadii", c0, c1, c2, c3)
         shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
         shader.setFloatUniform("uEdgeClearPx", edgeBand.clearRimPx)
         shader.setFloatUniform("uEdgeFadeEndPx", edgeBand.fadeEndPx)

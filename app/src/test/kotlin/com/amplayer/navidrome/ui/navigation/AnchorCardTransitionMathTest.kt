@@ -3,11 +3,13 @@ package com.amplayer.navidrome.ui.navigation
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.LibrarySubPage
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -1613,6 +1615,138 @@ class AnchorCardTransitionMathTest {
 
         val nextEpoch = state.beginGesture(underlayState = "next", anchorKey = key)
         assertTrue("clearImmediately must invalidate older gesture epochs", nextEpoch > epoch)
+    }
+
+    @Test
+    fun predictiveFloatingCardElevationScalesWithProgressAndGuardsNaN() {
+        assertEquals(0f, AnchorCardTransitionSpec.predictiveFloatingCardElevationDp(0f), 1e-4f)
+        assertEquals(
+            AnchorCardTransitionSpec.CARD_MAX_ELEVATION_DP * 0.5f,
+            AnchorCardTransitionSpec.predictiveFloatingCardElevationDp(0.5f),
+            1e-4f,
+        )
+        assertEquals(
+            AnchorCardTransitionSpec.CARD_MAX_ELEVATION_DP,
+            AnchorCardTransitionSpec.predictiveFloatingCardElevationDp(1f),
+            1e-4f,
+        )
+        assertEquals(0f, AnchorCardTransitionSpec.predictiveFloatingCardElevationDp(Float.NaN), 1e-4f)
+        assertEquals(0f, AnchorCardTransitionSpec.predictiveFloatingCardElevationDp(-0.5f), 1e-4f)
+        assertEquals(
+            AnchorCardTransitionSpec.CARD_MAX_ELEVATION_DP,
+            AnchorCardTransitionSpec.predictiveFloatingCardElevationDp(2f),
+            1e-4f,
+        )
+    }
+
+    @Test
+    fun predictiveBackGuardsStaleEpochAndResetsProgressOnBeginAndClear() = runBlocking {
+        val state = AnchorPredictiveBackState<String>()
+        val key = AnchorCardKey.DailyRecommendations
+        val commitStart = AnchorPredictiveBackState.PredictiveCommitStart(
+            key = key,
+            startRect = Rect(12f, 24f, 512f, 1024f),
+            startCornerDp = 28f,
+            startUnderlayExpand = 0.7f,
+        )
+
+        val epoch1 = state.beginGesture(underlayState = "home", anchorKey = key)
+        state.progressAnim.snapTo(0.65f)
+        assertEquals(0.65f, state.progressAnim.value, 1e-4f)
+
+        // Rapid second gesture must reset progressAnim immediately and invalidate epoch1.
+        val epoch2 = state.beginGesture(underlayState = "home", anchorKey = key)
+        assertTrue(epoch2 > epoch1)
+        assertEquals(0f, state.progressAnim.value, 1e-4f)
+        state.progressAnim.snapTo(0.45f)
+
+        // A stale cancelWithSpring from epoch1 must not mutate epoch2's dragging flag or progress.
+        state.cancelWithSpring(epoch = epoch1, slowMotionFactor = 0.5f)
+        assertTrue("Stale cancel must not clear active gesture", state.isActive)
+        assertTrue("Stale cancel must not clear isDragging of newer gesture", state.isDragging)
+        assertEquals(0.45f, state.progressAnim.value, 1e-4f)
+
+        // clearImmediately must synchronously reset progressAnim to 0f and drop pending commit.
+        state.latchCommitStart(commitStart)
+        state.clearImmediately()
+        assertFalse(state.isActive)
+        assertFalse(state.isDragging)
+        assertEquals(0f, state.progressAnim.value, 1e-4f)
+        assertNull(state.consumeCommitStart(key))
+
+        // clearPendingCommitStart drops fallback POP stale rects without touching gesture state.
+        state.latchCommitStart(commitStart)
+        state.clearPendingCommitStart()
+        assertNull(state.consumeCommitStart(key))
+    }
+
+    @Test
+    fun anchorRegistryUsesStructuralTopChromeKeyEqualityAndClearsDetachedBoundsAndNullPainter() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.LibraryCategory(LibrarySubPage.ALL_ALBUMS)
+        val firstChrome = AlbumZoomTopChromeKey(stableId = "library_root")
+        val equalChrome = AlbumZoomTopChromeKey(stableId = "library_root")
+        val differentChrome = AlbumZoomTopChromeKey(stableId = "listen_now_root")
+
+        registry.update(key, Rect(100f, 200f, 300f, 400f), cornerRadiusDp = 16f, topChromeKey = firstChrome)
+        registry.update(key, Rect(100f, 200f, 300f, 400f), cornerRadiusDp = 16f, topChromeKey = equalChrome)
+        assertSame(
+            "Structurally equal topChromeKey with unchanged bounds must avoid churn",
+            firstChrome,
+            registry.resolveInHost(key, Offset.Zero, 1080f, 2400f)!!.topChromeKey,
+        )
+
+        registry.update(key, Rect(100f, 200f, 300f, 400f), cornerRadiusDp = 16f, topChromeKey = differentChrome)
+        assertSame(
+            differentChrome,
+            registry.resolveInHost(key, Offset.Zero, 1080f, 2400f)!!.topChromeKey,
+        )
+
+        // Detaching a card at rest cleans up its stored bounds.
+        val source = AnchorCardRegistry.LiveAnchorSource(cornerRadiusDp = 16f)
+        registry.registerLiveSource(key, source)
+        registry.unregisterLiveSource(key, source)
+        assertFalse(registry.hasAnchor(key))
+        assertNull(registry.resolveInHost(key, Offset.Zero, 1080f, 2400f))
+
+        // Opening flight preserves latched bounds across source unmount for predictive back/collapse.
+        registry.update(key, Rect(100f, 200f, 300f, 400f), cornerRadiusDp = 16f)
+        registry.registerLiveSource(key, source)
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = true,
+            isClosing = false,
+            readExpandFraction = { 1f },
+        )
+        registry.clearFlight()
+        registry.unregisterLiveSource(key, source)
+        assertTrue(
+            "Opened route must retain latched bounds after source tab unmounts",
+            registry.hasAnchor(key),
+        )
+
+        // Closing flight settles, re-attaches, and then detaching on scroll cleans up bounds.
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = true,
+            isClosing = true,
+            readExpandFraction = { 0f },
+        )
+        registry.registerLiveSource(key, source)
+        registry.clearFlight()
+        registry.unregisterLiveSource(key, source)
+        assertFalse(
+            "Detaching after closing flight settles must clean up bounds",
+            registry.hasAnchor(key),
+        )
+
+        // Updating painter with null must clear stale painter.
+        val heroKey = AnchorCardKey.DailyRecommendations
+        val painter = ColorPainter(Color.Red)
+        registry.updatePainter(heroKey, painter)
+        assertSame(painter, registry.resolvePainter(heroKey))
+        registry.updatePainter(heroKey, null)
+        assertNull(registry.resolvePainter(heroKey))
     }
 
     private fun assertRectEquals(expected: Rect, actual: Rect, delta: Float = 1e-4f) {
