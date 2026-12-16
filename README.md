@@ -29,16 +29,14 @@
 
 ## 核心致谢与共同作者
 
-### 特别致谢：[`feice11/mochi-compose`](https://github.com/feice11/mochi-compose)
+### 核心共同作者与视觉贡献
 
-WeiloX **`v2.0.0`** 的视觉与交互大重构深度受益于 **[`feice11/mochi-compose`](https://github.com/feice11/mochi-compose)**，在此向作者及全体贡献者致以诚挚感谢：
+- **[@KasumiAmi](https://github.com/KasumiAmi)（滴椎Yuno酱）**：核心共同作者，深度参与并贡献了 WeiloX 液态玻璃光学引擎（iOS 26 Tinted / Clear 双模式、全局模糊强度滑块、全分辨率边缘清透 SDF 三级金字塔模糊、暗色防过曝光学与 AGSL Metaball 水滴菜单）、容器变换转场（每日推荐卡片与资料库分类锚点容器变换、预测性返回悬浮卡片、`AlbumZoom` 并行退场与顶栏模糊热交接），以及 Oklab 流体混色、物理弹簧过渡、5 柱弹性均衡器与动态音量图标等动效细节！
+- **[@ha7man88](https://github.com/ha7man88)**：为 WeiloX 设计并贡献了全新四款应用图标包（`8MAN-W2` / `8MAN-N` / `8MAN-W` / `8MAN`）！
 
-- **核心 UI 与动效架构基线**：WeiloX `v2.0.0` 以 `mochi-compose` 作为全应用 iOS 26 控件体系（开关、按钮、分段胶囊、分组卡片、底部操作表、选择框等，全仓零 Material 3 控件残留）、**G2 连续曲率几何**（`MochiContinuity` / `MochiConcentric`）、**弹簧物理体系**（`MochiSprings` / `MochiMotionTokens`）、**Cresto 越界阻尼回弹**（`ProvideMochiOverscroll` / `mochiContainedScroll`）、**16 段防色带平滑渐变**（`MochiSmoothGradient`）、**顶部灵动岛提示**（Dynamic Island Toast）、**物理圆角主题揭开动效**（Theme Reveal）与 **Ionicons (MIT)** 图标基线。
-- **GPL-3.0-or-later 净室合规集成**：为严格遵守 `GPL-3.0-or-later` 开源协议，WeiloX 在 `third-party/mochi-compose` 采用纯 **Apache-2.0 / MIT** Composite Build 方式引入，彻底移除上游 5 份非开源液态玻璃着色器文件，并以基于 **`io.github.kyant0:backdrop:1.0.6`**（Apache-2.0）的参数对齐净室实现无缝替代（详见 [`third-party/mochi-compose/THIRD_PARTY_NOTICES.md`](./third-party/mochi-compose/THIRD_PARTY_NOTICES.md) 与 [`NOTICE.md`](./NOTICE.md)）。
+### 上游项目与开源致谢
 
-### 其他共同作者与致谢
-
-- 感谢 **[@ha7man88](https://github.com/ha7man88)** 为 WeiloX 设计并贡献全新四款应用图标包（`8MAN-W2` / `8MAN-N` / `8MAN-W` / `8MAN`）！
+- 感谢 **[`feice11/mochi-compose`](https://github.com/feice11/mochi-compose)** 及其贡献者为 WeiloX `v2.0.0` 视觉与交互重构提供的 iOS 26 控件体系、G2 连续曲率几何（`MochiContinuity` / `MochiConcentric`）、弹簧物理（`MochiSprings` / `MochiMotionTokens`）、Cresto 越界阻尼回弹、16 段防色带平滑渐变、顶部灵动岛提示、物理圆角主题揭开动效与 Ionicons (MIT) 图标基线。为严格遵守 `GPL-3.0-or-later` 开源协议，WeiloX 在 `third-party/mochi-compose` 采用纯 Apache-2.0 / MIT Composite Build 方式引入，彻底移除上游 5 份非开源液态玻璃着色器，并以基于 `io.github.kyant0:backdrop:1.0.6`（Apache-2.0）的参数对齐净室实现无缝替代（详见 [`third-party/mochi-compose/THIRD_PARTY_NOTICES.md`](./third-party/mochi-compose/THIRD_PARTY_NOTICES.md) 与 [`NOTICE.md`](./NOTICE.md)）。
 - 感谢 **[Zennmn/LyricKt](https://github.com/Zennmn/LyricKt)** 在逐字歌词排版、均衡换行、平滑时钟与动效节奏方面带来的开源灵感（WeiloX 的歌词渲染与动效引擎均基于 Kotlin / Jetpack Compose 独立实现）。
 - 感谢 **[Kyant0/AndroidLiquidGlass](https://github.com/Kyant0/AndroidLiquidGlass)**、**[Kyant0/Capsule](https://github.com/Kyant0/Capsule)** 与 **[Nevodev/Cresto](https://github.com/Nevodev/Cresto)** 在液态玻璃光学、G2 超椭圆曲率与越界物理方面的开源贡献。
 - 感谢 **Gemini** 作为 AI 共同作者参与本项目的架构演进、性能优化与开发协作。
