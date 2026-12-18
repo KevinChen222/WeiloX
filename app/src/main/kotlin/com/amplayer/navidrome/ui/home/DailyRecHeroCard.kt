@@ -372,6 +372,11 @@ internal fun HomeHeroPlaylistCard(
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
+    val anchorRegistry = LocalAnchorCardRegistry.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val anchorKey = remember(playlist.serverId, playlist.id) {
+        AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+    }
     val customCoverPath = LocalCustomArtworkState.current
         .playlistCoverPath(playlist.serverId, playlist.id)
         ?.takeIf { it.isNotBlank() }
@@ -428,12 +433,39 @@ internal fun HomeHeroPlaylistCard(
             }
         },
     )
+    val resolvedBridgePainter = loadedCoverPainter ?: coverPainter.takeIf { isMemoryCached }
+    LaunchedEffect(
+        anchorRegistry,
+        anchorKey,
+        resolvedBridgePainter,
+        editorialOverlay,
+        bottomBlurEffect,
+        isNavTransitioning,
+    ) {
+        if (isNavTransitioning) return@LaunchedEffect
+        anchorRegistry?.updatePainter(anchorKey, resolvedBridgePainter)
+        anchorRegistry?.updateHeroBridge(
+            anchorKey,
+            AnchorHeroBridgeVisual(
+                painter = resolvedBridgePainter,
+                editorialOverlay = editorialOverlay,
+                bottomBlurEffect = bottomBlurEffect,
+                showPlayButton = true,
+            ),
+        )
+    }
 
     Box(
         modifier = Modifier
             .width(HOME_HERO_CARD_WIDTH_DP.dp)
             .height(HOME_HERO_CARD_HEIGHT_DP.dp)
             .testTag("hero_playlist_${playlist.id}")
+            .anchorCardSource(
+                key = anchorKey,
+                cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,
+                isHeroCard = true,
+                hasEditorialBridge = true,
+            )
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
             .amContextMenuAnchorTrigger(
                 onTap = onClick,

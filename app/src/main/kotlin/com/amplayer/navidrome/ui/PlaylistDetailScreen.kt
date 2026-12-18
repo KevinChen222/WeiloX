@@ -13,11 +13,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -43,6 +46,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -67,7 +71,8 @@ import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
-import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
@@ -98,6 +103,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.MochiEmptyState
@@ -114,9 +120,12 @@ import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
@@ -197,10 +206,14 @@ fun PlaylistDetailScreen(
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
-    var isTopBarGlassVisible by remember { mutableStateOf(false) }
-    val stageVisible = !isOccludedByAlbumZoom && browseBackdropAllowed()
-    val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
-        stageVisible
+    val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
+    val cornerGlassSpec = remember(colors.isDark) {
+        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+    }
+    val glassTier = LocalLiquidGlassTier.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val playlistTopChromeKey = remember { AlbumZoomTopChromeKey() }
 
     val playlist = playlistDetail?.playlist ?: playlistSummary
     val songs = playlistDetail?.songs.orEmpty()
@@ -336,6 +349,7 @@ fun PlaylistDetailScreen(
 
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides null,
+        LocalAlbumZoomTopChromeKey provides playlistTopChromeKey,
     ) {
     Box(
         modifier = modifier
@@ -349,6 +363,17 @@ fun PlaylistDetailScreen(
                     backdrop = playlistScrollBackdrop,
                     enabled = topBarBackdropEnabled,
                     freezeRecording = { isNavTransitioning },
+                    onDrawOverlay = if (albumZoomController?.isActive == true) {
+                        { backdropOriginInRoot ->
+                            albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                key = playlistTopChromeKey,
+                                backdropOriginInRoot = backdropOriginInRoot,
+                                drawScope = this,
+                            )
+                        }
+                    } else {
+                        null
+                    },
                 ),
         ) {
             Box(
@@ -375,7 +400,7 @@ fun PlaylistDetailScreen(
                                 .padding(
                                     start = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
                                     end = PLAYLIST_CONTENT_HORIZONTAL_PADDING,
-                                    top = AmTheme.spacing.pinnedTopBarHeight + 10.dp,
+                                    top = AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 10.dp,
                                     bottom = 14.dp,
                                 ),
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -906,55 +931,79 @@ fun PlaylistDetailScreen(
             }
         }
 
-        AmPinnedGlassTopBar(
-            title = playlist?.name ?: stringResource(R.string.bm_library_playlists_title),
-            visible = collapseState.isPinned,
-            backdrop = playlistScrollBackdrop,
-            canSampleBackdrop = { topBarBackdropEnabled },
-            onGlassVisibleChanged = { isTopBarGlassVisible = it },
-            onBackClick = onBack,
-            backLabel = stringResource(R.string.bm_back),
-            actions = {
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .albumZoomSourceTopChrome(playlistTopChromeKey),
+        ) {
+            AmTopProgressiveScrim(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(topChromeClearance + 18.dp),
+                baseColor = colors.bgCanvas,
+                backdrop = playlistScrollBackdrop,
+                enableProgressiveBlur = topBarBackdropEnabled,
+            )
+
+            DetailCornerTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                DetailCornerBackButton(
+                    onClick = onBack,
+                    spec = cornerGlassSpec,
+                    iconTint = cornerGlassSpec.iconTint,
+                    backdrop = playlistScrollBackdrop,
+                    glassTier = glassTier,
+                    canSampleBackdrop = { topBarBackdropEnabled },
+                    contentDescription = stringResource(R.string.bm_back),
+                    testTag = "playlist_detail_back",
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+                Text(
+                    text = playlist?.name ?: stringResource(R.string.bm_library_playlists_title),
+                    style = AmTheme.typography.navInlineTitle.copy(
+                        textAlign = TextAlign.Center,
+                    ),
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth(0.54f)
+                        .graphicsLayer {
+                            alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                        },
+                )
                 if (playlist != null && playlistMoreActions.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .testTag("playlist_detail_more")
-                            .semantics {
-                                role = Role.Button
-                                contentDescription = moreContentDesc
-                            }
-                            .amContextMenuAnchorTrigger(
-                                onTap = null,
-                                isInScrollableContainer = false,
-                                bloomShape = CircleShape,
+                    DetailCornerMoreButton(
+                        spec = cornerGlassSpec,
+                        iconTint = cornerGlassSpec.iconTint,
+                        backdrop = playlistScrollBackdrop,
+                        glassTier = glassTier,
+                        canSampleBackdrop = { topBarBackdropEnabled },
+                        contentDescription = moreContentDesc,
+                        anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
+                        testTag = "playlist_detail_more",
+                        onOpenMenu = { anchorY, anchorBounds ->
+                            contextMenu?.show(
+                                header = null,
+                                actions = playlistMoreActions,
+                                anchorYFraction = anchorY,
+                                anchorBoundsInRoot = anchorBounds,
                                 anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
-                                onOpenMenu = { anchorY, anchorBounds ->
-                                    contextMenu?.show(
-                                        header = null,
-                                        actions = playlistMoreActions,
-                                        anchorYFraction = anchorY,
-                                        anchorBoundsInRoot = anchorBounds,
-                                        anchorId = PLAYLIST_DETAIL_MORE_ANCHOR_ID,
-                                        isDarkSurface = colors.isDark,
-                                        ambientPalette = null,
-                                        backdrop = appMenuBackdrop,
-                                        onAction = handlePlaylistMoreAction,
-                                    )
-                                },
-                            ),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Image(
-                            painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
-                            contentDescription = null,
-                            colorFilter = ColorFilter.tint(colors.brandPrimary),
-                            modifier = Modifier.size(20.dp),
-                        )
-                    }
+                                isDarkSurface = colors.isDark,
+                                ambientPalette = null,
+                                backdrop = appMenuBackdrop,
+                                onAction = handlePlaylistMoreAction,
+                            )
+                        },
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    )
                 }
-            },
-        )
+            }
+        }
     }
     if (playlist != null) {
         val submitRename: () -> Unit = {

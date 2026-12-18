@@ -259,4 +259,51 @@ class MochiCoverDismissAndBackdropTest {
         assertFalse(controller.isExternalDragging)
         assertNull(controller.hoveredTargetKey)
     }
+
+    @Test
+    fun scrollableCustomMenu_doesNotYieldToClickableInitialDown_andClaimsVerticalScroll() {
+        // Plain `.clickable` child consumes initial DOWN in Main pass: must NOT yield scroll ownership.
+        assertFalse(
+            shouldYieldAnchoredMenuToCustomChild(
+                isCustomContent = true,
+                changeConsumed = true,
+                isPressed = true,
+                isInitialDownEvent = true,
+                canScrollVertically = true,
+                dxFromDownPx = 0f,
+                dyFromDownPx = 0f,
+                touchSlopPx = 18f,
+            ),
+        )
+        // Vertical drag beyond slop claims scrolling.
+        assertTrue(
+            shouldClaimAnchoredMenuVerticalScroll(
+                canScrollVertically = true,
+                dxFromDownPx = 4f,
+                dyFromDownPx = -28f,
+                touchSlopPx = 18f,
+            ),
+        )
+        // Horizontal drag consumed by custom child (e.g. slider) yields cleanly instead of scrolling.
+        assertFalse(
+            shouldClaimAnchoredMenuVerticalScroll(
+                canScrollVertically = true,
+                dxFromDownPx = 36f,
+                dyFromDownPx = 6f,
+                touchSlopPx = 18f,
+            ),
+        )
+        assertTrue(
+            shouldYieldAnchoredMenuToCustomChild(
+                isCustomContent = true,
+                changeConsumed = true,
+                isPressed = true,
+                isInitialDownEvent = false,
+                canScrollVertically = true,
+                dxFromDownPx = 36f,
+                dyFromDownPx = 6f,
+                touchSlopPx = 18f,
+            ),
+        )
+    }
 }

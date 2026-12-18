@@ -94,8 +94,11 @@ import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.showAlbumMenu
@@ -800,7 +803,11 @@ private fun PluginPlaylistGridCard(
     val colors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
+    val anchorRegistry = LocalAnchorCardRegistry.current
     val isNavTransitioning = LocalIsNavTransitioning.current
+    val anchorKey = remember(playlist.serverId, playlist.id) {
+        AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+    }
     val coverCoordsRef = remember(sourceKey) { arrayOfNulls<LayoutCoordinates>(1) }
     val subtitle = remember(playlist.songCount, playlist.owner, playlist.comment) {
         HomeShelfItem.formatPlaylistShelfSubtitle(playlist)
@@ -857,9 +864,20 @@ private fun PluginPlaylistGridCard(
             contentDescription = playlist.name,
             cornerRadius = AmArtworkRadii.GridCardDp.dp,
             deferColdLoad = isNavTransitioning,
+            onPainterLoaded = { painter ->
+                if (!isNavTransitioning) {
+                    anchorRegistry?.updatePainter(anchorKey, painter)
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .aspectRatio(1f)
+                .anchorCardSource(
+                    key = anchorKey,
+                    cornerRadiusDp = AmArtworkRadii.GridCardDp.dp,
+                    isHeroCard = true,
+                    hasEditorialBridge = false,
+                )
                 .onPlaced { coords ->
                     if (coords.isAttached) {
                         coverCoordsRef[0] = coords

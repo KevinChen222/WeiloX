@@ -2,11 +2,13 @@ package com.amplayer.navidrome.ui.navigation
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.painter.ColorPainter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.LibrarySubPage
 import kotlinx.coroutines.runBlocking
@@ -95,14 +97,14 @@ class AnchorCardTransitionMathTest {
     fun anchorCardContentAlphaUsesOverlappingRampsForOpeningAndClosing() {
         assertEquals(0f, AnchorCardTransitionSpec.anchorCardContentAlpha(0f), 1e-4f)
         assertEquals(0f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.12f), 1e-4f)
-        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.32f), 1e-4f)
-        assertEquals(1f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.52f), 1e-4f)
+        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.31f), 1e-4f)
+        assertEquals(1f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.50f), 1e-4f)
         assertEquals(1f, AnchorCardTransitionSpec.anchorCardContentAlpha(0.8f), 1e-4f)
         assertEquals(0f, AnchorCardTransitionSpec.anchorCardContentAlpha(Float.NaN), 1e-4f)
 
         assertEquals(
             0f,
-            AnchorCardTransitionSpec.anchorCardContentAlpha(0.25f, isClosing = true),
+            AnchorCardTransitionSpec.anchorCardContentAlpha(0.26f, isClosing = true),
             1e-4f,
         )
         assertEquals(
@@ -112,7 +114,7 @@ class AnchorCardTransitionMathTest {
         )
         assertEquals(
             1f,
-            AnchorCardTransitionSpec.anchorCardContentAlpha(0.85f, isClosing = true),
+            AnchorCardTransitionSpec.anchorCardContentAlpha(0.84f, isClosing = true),
             1e-4f,
         )
         assertEquals(
@@ -130,7 +132,7 @@ class AnchorCardTransitionMathTest {
     @Test
     fun anchorCardShellAlphaAndSourceBridgeFadeCleanly() {
         assertEquals(0f, AnchorCardTransitionSpec.anchorCardShellAlpha(0f), 1e-4f)
-        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardShellAlpha(0.07f), 1e-4f)
+        assertEquals(0.5f, AnchorCardTransitionSpec.anchorCardShellAlpha(0.08f), 1e-4f)
         assertEquals(
             1f,
             AnchorCardTransitionSpec.anchorCardShellAlpha(
@@ -140,7 +142,7 @@ class AnchorCardTransitionMathTest {
         )
         assertEquals(
             0.5f,
-            AnchorCardTransitionSpec.anchorCardShellAlpha(0.11f, isClosing = true),
+            AnchorCardTransitionSpec.anchorCardShellAlpha(0.14f, isClosing = true),
             1e-4f,
         )
         assertEquals(
@@ -191,90 +193,59 @@ class AnchorCardTransitionMathTest {
     }
 
     @Test
-    fun listRowShellAndSourceCardAlphaHandoffIsContinuousAndComplementary() {
-        // Opening: the shell grows exactly as fast as the hidden source card fades out.
-        for (i in 0..28) {
-            val fraction = i / 200f // 0f -> 0.14f in 0.005 steps
-            val shell = AnchorCardTransitionSpec.anchorCardShellAlpha(
+    fun listRowShellAndSourceCardAlphaHandoffKeepsSourceOpaqueForZeroFlash() {
+        // Non-bridged list rows stay at alpha = 1f on every frame so neither row text nor grouped
+        // card dividers ever pop or dip via SrcOver compositing: shell + (1 - shell) * 1.0 == 1.0.
+        for (i in 0..100) {
+            val fraction = i / 100f
+            val openShell = AnchorCardTransitionSpec.anchorCardShellAlpha(
                 expandFraction = fraction,
                 hasSourceBridge = false,
                 isClosing = false,
             )
-            val sourceAlpha = AnchorCardTransitionSpec.anchorSourceCardAlpha(
+            val openSource = AnchorCardTransitionSpec.anchorSourceCardAlpha(
                 expandFraction = fraction,
                 hasSourceBridge = false,
                 isClosing = false,
             )
+            assertEquals("List row source stays opaque on open at $fraction", 1f, openSource, 1e-4f)
             assertEquals(
-                "Opening handoff must stay complementary at $fraction",
+                "SrcOver coverage must stay 1.0 on open at $fraction",
                 1f,
-                shell + sourceAlpha,
+                openShell + (1f - openShell) * openSource,
+                1e-4f,
+            )
+
+            val closeShell = AnchorCardTransitionSpec.anchorCardShellAlpha(
+                expandFraction = fraction,
+                hasSourceBridge = false,
+                isClosing = true,
+            )
+            val closeSource = AnchorCardTransitionSpec.anchorSourceCardAlpha(
+                expandFraction = fraction,
+                hasSourceBridge = false,
+                isClosing = true,
+            )
+            assertEquals("List row source stays opaque on close at $fraction", 1f, closeSource, 1e-4f)
+            assertEquals(
+                "SrcOver coverage must stay 1.0 on close at $fraction",
+                1f,
+                closeShell + (1f - closeShell) * closeSource,
                 1e-4f,
             )
         }
-        assertEquals(
-            1f,
-            AnchorCardTransitionSpec.anchorSourceCardAlpha(0f, false, false),
-            1e-4f,
-        )
+        // Closing destination content finishes fading before the list-row shell dissolves away.
         assertEquals(
             0f,
-            AnchorCardTransitionSpec.anchorSourceCardAlpha(
-                AnchorCardTransitionSpec.LIST_ROW_HANDOFF_OPEN_END,
-                false,
-                false,
-            ),
+            AnchorCardTransitionSpec.anchorCardContentAlpha(0.26f, isClosing = true),
             1e-4f,
         )
-        assertEquals(
-            0f,
-            AnchorCardTransitionSpec.anchorSourceCardAlpha(1f, false, false),
-            1e-4f,
+        assertTrue(
+            AnchorCardTransitionSpec.anchorCardShellAlpha(0.26f, hasSourceBridge = false, isClosing = true) > 0.95f,
         )
         assertEquals(
-            "NaN must read as a fully collapsed (visible source) card",
             1f,
             AnchorCardTransitionSpec.anchorSourceCardAlpha(Float.NaN, false, false),
-            1e-4f,
-        )
-
-        // Closing: complementary over the wider 0.22f collapse handoff window.
-        for (i in 0..44) {
-            val fraction = i / 200f // 0f -> 0.22f in 0.005 steps
-            val shell = AnchorCardTransitionSpec.anchorCardShellAlpha(
-                expandFraction = fraction,
-                hasSourceBridge = false,
-                isClosing = true,
-            )
-            val sourceAlpha = AnchorCardTransitionSpec.anchorSourceCardAlpha(
-                expandFraction = fraction,
-                hasSourceBridge = false,
-                isClosing = true,
-            )
-            assertEquals(
-                "Closing handoff must stay complementary at $fraction",
-                1f,
-                shell + sourceAlpha,
-                1e-4f,
-            )
-        }
-        assertEquals(
-            1f,
-            AnchorCardTransitionSpec.anchorSourceCardAlpha(0f, false, true),
-            1e-4f,
-        )
-        assertEquals(
-            0f,
-            AnchorCardTransitionSpec.anchorSourceCardAlpha(
-                AnchorCardTransitionSpec.LIST_ROW_HANDOFF_CLOSE_END,
-                false,
-                true,
-            ),
-            1e-4f,
-        )
-        assertEquals(
-            0f,
-            AnchorCardTransitionSpec.anchorSourceCardAlpha(1f, false, true),
             1e-4f,
         )
     }
@@ -574,7 +545,7 @@ class AnchorCardTransitionMathTest {
             1e-4f,
         )
         assertEquals(
-            0.95f,
+            0.96f,
             AnchorCardTransitionSpec.anchorContentScale(source, fullWidth = 1080f, expandFraction = 0.5f),
             1e-4f,
         )
@@ -791,13 +762,13 @@ class AnchorCardTransitionMathTest {
 
     @Test
     fun anchorSpringSpecsUsePolishedDampingAndVisibilityThresholds() {
-        assertEquals(0.88f, AnchorCardTransitionSpec.OPEN_DAMPING_RATIO, 1e-4f)
-        assertEquals(215f, AnchorCardTransitionSpec.OPEN_STIFFNESS, 1e-4f)
-        assertEquals(1.0f, AnchorCardTransitionSpec.EXIT_DAMPING_RATIO, 1e-4f)
-        assertEquals(235f, AnchorCardTransitionSpec.EXIT_STIFFNESS, 1e-4f)
+        assertEquals(0.90f, AnchorCardTransitionSpec.OPEN_DAMPING_RATIO, 1e-4f)
+        assertEquals(310f, AnchorCardTransitionSpec.OPEN_STIFFNESS, 1e-4f)
+        assertEquals(0.98f, AnchorCardTransitionSpec.EXIT_DAMPING_RATIO, 1e-4f)
+        assertEquals(335f, AnchorCardTransitionSpec.EXIT_STIFFNESS, 1e-4f)
         assertEquals(0.004f, AnchorCardTransitionSpec.VISIBILITY_THRESHOLD, 1e-6f)
-        assertEquals(0.14f, AnchorCardTransitionSpec.LIST_ROW_HANDOFF_OPEN_END, 1e-6f)
-        assertEquals(0.22f, AnchorCardTransitionSpec.LIST_ROW_HANDOFF_CLOSE_END, 1e-6f)
+        assertEquals(0.16f, AnchorCardTransitionSpec.LIST_ROW_HANDOFF_OPEN_END, 1e-6f)
+        assertEquals(0.28f, AnchorCardTransitionSpec.LIST_ROW_HANDOFF_CLOSE_END, 1e-6f)
     }
 
     @Test
@@ -958,6 +929,7 @@ class AnchorCardTransitionMathTest {
         assertNull(registry.activeHiddenKey)
         assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
 
+        // Non-bridged list rows stay visible (1f) throughout so dividers and text never flash.
         registry.beginFlight(
             key = key,
             hasSourceBridge = false,
@@ -967,10 +939,10 @@ class AnchorCardTransitionMathTest {
         assertEquals(key, registry.activeHiddenKey)
         assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
 
-        expandFraction = 0.07f
-        assertEquals(0.5f, registry.readSourceAlpha(key), 1e-4f)
-        expandFraction = 0.14f
-        assertEquals(0f, registry.readSourceAlpha(key), 1e-4f)
+        expandFraction = 0.08f
+        assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
+        expandFraction = 0.50f
+        assertEquals(1f, registry.readSourceAlpha(key), 1e-4f)
         assertEquals(
             "A card that is not the latched flight must stay visible",
             1f,
@@ -978,7 +950,7 @@ class AnchorCardTransitionMathTest {
             1e-4f,
         )
 
-        // Bridged hero flights hide the source card for the whole flight.
+        // Bridged cover/hero flights hide the source card for the whole flight.
         registry.beginFlight(
             key = key,
             hasSourceBridge = true,
@@ -987,10 +959,10 @@ class AnchorCardTransitionMathTest {
         )
         assertEquals(0f, registry.readSourceAlpha(key), 1e-4f)
 
-        // A missing expand provider keeps the source hidden rather than flashing it back in.
+        // A missing expand provider on a bridged flight keeps the source hidden rather than flashing.
         registry.beginFlight(
             key = key,
-            hasSourceBridge = false,
+            hasSourceBridge = true,
             isClosing = false,
             readExpandFraction = null,
         )
@@ -1033,12 +1005,89 @@ class AnchorCardTransitionMathTest {
             AnchorCardKey.LibraryCategory(LibrarySubPage.CUSTOM_SECTION("recent")),
             anchorCardKeyForBrowseRoute(BrowseRoute.LibrarySub(LibrarySubPage.CUSTOM_SECTION("recent"))),
         )
+        assertEquals(
+            AnchorCardKey.Playlist(ServerId("srv-1"), "pl-42"),
+            anchorCardKeyForBrowseRoute(BrowseRoute.PlaylistDetail(ServerId("srv-1"), "pl-42")),
+        )
+        assertNull(
+            "Albums must stay exclusively on AlbumZoomController",
+            anchorCardKeyForBrowseRoute(BrowseRoute.AlbumDetail(ServerId("srv-1"), "alb-9")),
+        )
         assertNull(anchorCardKeyForBrowseRoute(BrowseRoute.LibrarySub(LibrarySubPage.GENRE_ALBUMS)))
         assertNull(anchorCardKeyForBrowseRoute(BrowseRoute.TabRoot))
 
         assertEquals(LibrarySubPage.ALL_PODCASTS, libraryCategoryKeyToSubPage(LibraryCategoryKey.PODCASTS))
         assertEquals(LibrarySubPage.MUSIC_FOLDERS, libraryCategoryKeyToSubPage(LibraryCategoryKey.MUSIC_FOLDERS))
         assertNull(libraryCategoryKeyToSubPage(LibraryCategoryKey.DOWNLOADS))
+    }
+
+    @Test
+    fun liveFlightTrackingUnscalesScrolledBoundsAndDetectsOffscreenCollapse() {
+        val registry = AnchorCardRegistry()
+        val key = AnchorCardKey.DailyRecommendations
+        registry.hostOriginInRoot = Offset(0f, 0f)
+        registry.hostViewportSize = Size(1080f, 2400f)
+        registry.underlayPivotInRoot = Offset(540f, 1200f)
+        registry.currentUnderlayScale = 0.96f
+
+        val initialAnchor = AnchorCardHostRect(
+            left = 60f,
+            top = 360f,
+            right = 760f,
+            bottom = 1180f,
+            cornerRadiusDp = 24f,
+            anchorKey = key,
+            isHeroCard = true,
+        )
+        registry.beginFlight(
+            key = key,
+            hasSourceBridge = true,
+            isClosing = true,
+            readExpandFraction = { 0.5f },
+            anchorRect = initialAnchor,
+        )
+        assertEquals(initialAnchor, registry.resolveLiveHostRect(initialAnchor))
+        assertFalse(registry.isLiveTargetOffscreen(initialAnchor))
+
+        // Simulate user scrolling the underlying list down by +300px while underlay is scaled 0.96x.
+        val restingScrolled = Rect(60f, 660f, 760f, 1480f)
+        val scaledScrolled = Rect(
+            left = 540f + (restingScrolled.left - 540f) * 0.96f,
+            top = 1200f + (restingScrolled.top - 1200f) * 0.96f,
+            right = 540f + (restingScrolled.right - 540f) * 0.96f,
+            bottom = 1200f + (restingScrolled.bottom - 1200f) * 0.96f,
+        )
+        registry.updateLiveFlightBounds(
+            key = key,
+            rawUnclippedInRoot = scaledScrolled,
+            cornerRadiusDp = 24f,
+            isHeroCard = true,
+        )
+        val live = registry.resolveLiveHostRect(initialAnchor)
+        assertEquals(restingScrolled.left, live.left, 0.5f)
+        assertEquals(restingScrolled.top, live.top, 0.5f)
+        assertEquals(restingScrolled.right, live.right, 0.5f)
+        assertEquals(restingScrolled.bottom, live.bottom, 0.5f)
+        assertFalse(registry.isLiveTargetOffscreen(initialAnchor))
+
+        // Scroll completely off the top of the viewport -> must trigger smooth dissolve.
+        val restingOffscreen = Rect(60f, -900f, 760f, -80f)
+        val scaledOffscreen = Rect(
+            left = 540f + (restingOffscreen.left - 540f) * 0.96f,
+            top = 1200f + (restingOffscreen.top - 1200f) * 0.96f,
+            right = 540f + (restingOffscreen.right - 540f) * 0.96f,
+            bottom = 1200f + (restingOffscreen.bottom - 1200f) * 0.96f,
+        )
+        registry.updateLiveFlightBounds(
+            key = key,
+            rawUnclippedInRoot = scaledOffscreen,
+            cornerRadiusDp = 24f,
+            isHeroCard = true,
+        )
+        assertTrue(registry.isLiveTargetOffscreen(initialAnchor))
+
+        registry.clearFlight()
+        assertFalse(registry.isLiveTargetOffscreen(initialAnchor))
     }
 
     @Test

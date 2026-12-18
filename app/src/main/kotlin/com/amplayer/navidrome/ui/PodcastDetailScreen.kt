@@ -12,11 +12,14 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -40,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -58,7 +62,8 @@ import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
-import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -85,6 +90,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
@@ -105,9 +111,12 @@ import com.amplayer.navidrome.ui.common.formatPodcastSubscriberCount
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.common.resolveEpisodeResumePositionMs
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomController
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
@@ -120,6 +129,7 @@ import ui.feice.mochi.basic.Text
 
 private val PODCAST_CONTENT_HORIZONTAL_PADDING = 20.dp
 private const val PODCAST_LOAD_MORE_PREFETCH_THRESHOLD = 10
+private const val PODCAST_DETAIL_MORE_ANCHOR_ID = "podcast_detail_more_menu"
 
 @Composable
 fun PodcastDetailScreen(
@@ -185,9 +195,14 @@ fun PodcastDetailScreen(
     val isOccludedByAlbumZoom = albumZoomController != null &&
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
-    var isTopBarGlassVisible by remember { mutableStateOf(false) }
-    val stageVisible = !isOccludedByAlbumZoom && browseBackdropAllowed()
-    val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) && stageVisible
+    val topBarBackdropEnabled = !isOccludedByAlbumZoom && browseBackdropAllowed()
+    val cornerGlassSpec = remember(colors.isDark) {
+        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+    }
+    val glassTier = LocalLiquidGlassTier.current
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+    val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val podcastTopChromeKey = remember { AlbumZoomTopChromeKey() }
 
     val podcast = podcastDetail?.podcast ?: podcastSummary
     val episodes = podcastDetail?.episodes.orEmpty()
@@ -236,7 +251,10 @@ fun PodcastDetailScreen(
     var descriptionExpanded by rememberSaveable(podcast?.id) { mutableStateOf(false) }
     var descriptionHasOverflow by remember(podcast?.id, podcast?.description) { mutableStateOf(false) }
 
-    CompositionLocalProvider(LocalLiquidGlassPalette provides null) {
+    CompositionLocalProvider(
+        LocalLiquidGlassPalette provides null,
+        LocalAlbumZoomTopChromeKey provides podcastTopChromeKey,
+    ) {
         Box(
             modifier = modifier
                 .fillMaxSize()
@@ -249,6 +267,17 @@ fun PodcastDetailScreen(
                         backdrop = scrollBackdrop,
                         enabled = topBarBackdropEnabled,
                         freezeRecording = { isNavTransitioning },
+                        onDrawOverlay = if (albumZoomController?.isActive == true) {
+                            { backdropOriginInRoot ->
+                                albumZoomController.drawPatchedSourceArtworkInBackdrop(
+                                    key = podcastTopChromeKey,
+                                    backdropOriginInRoot = backdropOriginInRoot,
+                                    drawScope = this,
+                                )
+                            }
+                        } else {
+                            null
+                        },
                     ),
             ) {
                 Box(
@@ -273,7 +302,7 @@ fun PodcastDetailScreen(
                                     .padding(
                                         start = PODCAST_CONTENT_HORIZONTAL_PADDING,
                                         end = PODCAST_CONTENT_HORIZONTAL_PADDING,
-                                        top = AmTheme.spacing.pinnedTopBarHeight + 10.dp,
+                                        top = AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 10.dp,
                                         bottom = 14.dp,
                                     ),
                                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -905,71 +934,97 @@ fun PodcastDetailScreen(
             }
 
             val moreOptionsDesc = stringResource(R.string.bm_more_options)
-            AmPinnedGlassTopBar(
-                title = podcast?.title ?: stringResource(R.string.podcast_title),
-                visible = collapseState.isPinned,
-                backdrop = scrollBackdrop,
-                canSampleBackdrop = { topBarBackdropEnabled },
-                onGlassVisibleChanged = { isTopBarGlassVisible = it },
-                onBackClick = onBack,
-                backLabel = stringResource(R.string.bm_back),
-                actions = {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .albumZoomSourceTopChrome(podcastTopChromeKey),
+            ) {
+                AmTopProgressiveScrim(
+                    modifier = Modifier
+                        .align(Alignment.TopCenter)
+                        .fillMaxWidth()
+                        .height(topChromeClearance + 18.dp),
+                    baseColor = colors.bgCanvas,
+                    backdrop = scrollBackdrop,
+                    enableProgressiveBlur = topBarBackdropEnabled,
+                )
+
+                DetailCornerTopBar(
+                    modifier = Modifier.align(Alignment.TopCenter),
+                ) {
+                    DetailCornerBackButton(
+                        onClick = onBack,
+                        spec = cornerGlassSpec,
+                        iconTint = cornerGlassSpec.iconTint,
+                        backdrop = scrollBackdrop,
+                        glassTier = glassTier,
+                        canSampleBackdrop = { topBarBackdropEnabled },
+                        contentDescription = stringResource(R.string.bm_back),
+                        testTag = "podcast_detail_back",
+                        modifier = Modifier.align(Alignment.CenterStart),
+                    )
+                    Text(
+                        text = podcast?.title ?: stringResource(R.string.podcast_title),
+                        style = AmTheme.typography.navInlineTitle.copy(
+                            textAlign = TextAlign.Center,
+                        ),
+                        color = colors.labelPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .align(Alignment.Center)
+                            .fillMaxWidth(0.54f)
+                            .graphicsLayer {
+                                alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                            },
+                    )
                     if (podcast != null) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .testTag("podcast_detail_more")
-                                .semantics {
-                                    role = Role.Button
-                                    contentDescription = moreOptionsDesc
-                                }
-                                .amContextMenuAnchorTrigger(
-                                    onTap = null,
-                                    isInScrollableContainer = false,
-                                    bloomShape = CircleShape,
-                                    onOpenMenu = { anchorY, anchorBounds ->
-                                        contextMenu?.showPodcastMenu(
-                                            podcast = podcast,
-                                            anchorYFraction = anchorY,
-                                            anchorBoundsInRoot = anchorBounds,
-                                            isDarkSurface = colors.isDark,
-                                            backdrop = appMenuBackdrop,
-                                            accentColor = colors.brandPrimary,
-                                            onPlayLatest = { p ->
-                                                if (
-                                                    sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST &&
-                                                    hasMoreEpisodes &&
-                                                    onPlayLatestEpisode != null
-                                                ) {
-                                                    onPlayLatestEpisode(p)
-                                                } else if (episodes.isNotEmpty()) {
-                                                    val idx = if (sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST) {
-                                                        episodes.lastIndex
-                                                    } else {
-                                                        0
-                                                    }
-                                                    onPlayEpisodes(p, episodes, idx)
-                                                }
-                                            },
-                                            onOpenDetail = {},
-                                            canToggleSubscribe = showSubscribeAction && onToggleSubscribe != null,
-                                            isSubscribed = isSubscribed,
-                                            onToggleSubscribe = onToggleSubscribe,
-                                        )
+                        DetailCornerMoreButton(
+                            spec = cornerGlassSpec,
+                            iconTint = cornerGlassSpec.iconTint,
+                            backdrop = scrollBackdrop,
+                            glassTier = glassTier,
+                            canSampleBackdrop = { topBarBackdropEnabled },
+                            contentDescription = moreOptionsDesc,
+                            anchorId = PODCAST_DETAIL_MORE_ANCHOR_ID,
+                            testTag = "podcast_detail_more",
+                            onOpenMenu = { anchorY, anchorBounds ->
+                                contextMenu?.showPodcastMenu(
+                                    podcast = podcast,
+                                    anchorYFraction = anchorY,
+                                    anchorBoundsInRoot = anchorBounds,
+                                    anchorId = PODCAST_DETAIL_MORE_ANCHOR_ID,
+                                    isDarkSurface = colors.isDark,
+                                    backdrop = appMenuBackdrop,
+                                    accentColor = colors.brandPrimary,
+                                    onPlayLatest = { p ->
+                                        if (
+                                            sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST &&
+                                            hasMoreEpisodes &&
+                                            onPlayLatestEpisode != null
+                                        ) {
+                                            onPlayLatestEpisode(p)
+                                        } else if (episodes.isNotEmpty()) {
+                                            val idx = if (sortOrder == PodcastEpisodeSortOrder.OLDEST_FIRST) {
+                                                episodes.lastIndex
+                                            } else {
+                                                0
+                                            }
+                                            onPlayEpisodes(p, episodes, idx)
+                                        }
                                     },
-                                ),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Image(
-                                painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
-                                contentDescription = null,
-                                colorFilter = ColorFilter.tint(colors.brandPrimary),
-                                modifier = Modifier.size(20.dp),
-                            )
-                        }
+                                    onOpenDetail = {},
+                                    canToggleSubscribe = showSubscribeAction && onToggleSubscribe != null,
+                                    isSubscribed = isSubscribed,
+                                    onToggleSubscribe = onToggleSubscribe,
+                                )
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
                     }
-                },
-            )
+                }
+            }
         }
     }
 }

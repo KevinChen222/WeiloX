@@ -44,8 +44,6 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -53,9 +51,10 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
-import com.amplayer.navidrome.ui.DetailCornerChromeMetrics
+import com.amplayer.navidrome.ui.DetailCornerCircleButton
 import com.amplayer.navidrome.ui.ServerFormCard
 import com.amplayer.navidrome.ui.ServerFormError
+import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PluginIconBadge
 import com.amplayer.navidrome.ui.plugin.PluginImportUiState
@@ -251,35 +250,26 @@ internal fun ServerManagementOverviewPane(
             backTestTag = "server_back_button",
             backEnabled = !isSubmitting,
             topBarBackdrop = overviewTopBarBackdrop,
-            canSampleBackdrop = {
-                !isNavTransitioning &&
-                    !confirmationVisible &&
-                    !hasOverlay &&
-                    isOverviewScrolled
-            },
+            canSampleBackdrop = { !isNavTransitioning && isOverviewScrolled },
             trailingAction = {
                 var latestAddBounds by remember { mutableStateOf<Rect?>(null) }
-                LiquidGlassCircleButton(
+                val cornerGlassSpec = remember(colors.isDark) {
+                    resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+                }
+                DetailCornerCircleButton(
                     onClick = {
                         if (!MochiReopenSuppression.isSuppressed(latestAddBounds)) {
                             onOpenAddSourceMenu(latestAddBounds)
                         }
                     },
-                    contentDescription = stringResource(R.string.server_settings_add_source),
-                    size = DetailCornerChromeMetrics.ControlHeight,
-                    enabled = !isSubmitting,
-                    style = if (colors.isDark) LiquidGlassStyle.ON_ARTWORK else LiquidGlassStyle.CLEAR,
+                    spec = cornerGlassSpec,
                     backdrop = overviewTopBarBackdrop,
-                    allowVerticalScrollYield = false,
-                    canSampleBackdrop = {
-                        !isNavTransitioning &&
-                            !confirmationVisible &&
-                            !hasOverlay &&
-                            isOverviewScrolled
-                    },
+                    contentDescription = stringResource(R.string.server_settings_add_source),
+                    testTag = "add_source_button",
+                    enabled = !isSubmitting,
+                    canSampleBackdrop = { !isNavTransitioning && isOverviewScrolled },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
-                        .testTag("add_source_button")
                         .onGloballyPositioned { coords ->
                             if (coords.isAttached) {
                                 val rect = coords.boundsInWindow().takeIf { !it.isEmpty }

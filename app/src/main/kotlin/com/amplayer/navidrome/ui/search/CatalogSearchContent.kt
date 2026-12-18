@@ -9,10 +9,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
@@ -27,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -42,6 +45,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmLargeTitleHeader
 import com.amplayer.navidrome.core.designsystem.components.AmNowPlayingEqualizerBars
 import com.amplayer.navidrome.core.designsystem.components.AmPinnedGlassTopBar
+import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
@@ -101,6 +105,15 @@ internal fun SearchBrowseContent(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val collapseState = rememberLargeTitleCollapseState(listState)
+    val density = LocalDensity.current
+    val statusBarInsets = WindowInsets.statusBars
+    val topBarMaxRecordHeightProvider = remember(statusBarInsets, density) {
+        {
+            statusBarInsets.getTop(density) + with(density) {
+                (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + 64.dp).roundToPx()
+            }
+        }
+    }
     val topBarBackdrop = rememberLiquidBackdrop()
     var isTopBarGlassVisible by remember { mutableStateOf(false) }
     val topBarBackdropEnabled = (collapseState.isPinned || isTopBarGlassVisible) &&
@@ -121,6 +134,7 @@ internal fun SearchBrowseContent(
                     backdrop = topBarBackdrop,
                     enabled = topBarBackdropEnabled,
                     freezeRecording = { isNavTransitioning },
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
                 .background(colors.bgCanvas)
                 .testTag("search_list"),
@@ -209,6 +223,8 @@ internal fun SearchBrowseContent(
             backdrop = topBarBackdrop,
             canSampleBackdrop = { topBarBackdropEnabled },
             onGlassVisibleChanged = { isTopBarGlassVisible = it },
+            useProgressiveScrim = true,
+            showCollapsedTitle = false,
         )
     }
 }

@@ -298,7 +298,7 @@ internal fun QuickSourceSwitcherOverlay(
         align = MochiAlign.End,
         anchorGap = 0.dp,
         panelWidth = 316.dp,
-        maxHeight = 420.dp,
+        maxHeight = 460.dp,
         externalBackdrop = externalBackdrop,
         isDarkSurfaceOverride = amColors.isDark,
         controller = controller,

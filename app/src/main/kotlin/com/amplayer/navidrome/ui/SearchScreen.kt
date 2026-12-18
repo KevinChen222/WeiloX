@@ -11,10 +11,13 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -27,6 +30,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -39,10 +43,14 @@ import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.database.SearchUiResult
+import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.components.LocalAmBottomChromePadding
+import com.amplayer.navidrome.core.designsystem.components.LocalAmBrowseBackdropAllowed
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
+import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Genre
@@ -52,6 +60,7 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
@@ -270,12 +279,27 @@ private fun SearchActiveContent(
         }
     }
 
+    val topBarBackdrop = rememberLiquidBackdrop()
+    val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val topBarBackdropEnabled = browseBackdropAllowed()
+    val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bgCanvas),
+    ) {
     LazyColumn(
         state = listState,
         modifier = Modifier
             .fillMaxSize()
+            .liquidGlassSource(
+                backdrop = topBarBackdrop,
+                enabled = topBarBackdropEnabled,
+                freezeRecording = { isNavTransitioning },
+            )
             .background(colors.bgCanvas)
-            .statusBarsPadding()
             .pointerInput(Unit) {
                 awaitEachGesture {
                     val down = awaitFirstDown(
@@ -303,7 +327,7 @@ private fun SearchActiveContent(
                 }
             }
             .testTag("search_active_list"),
-        contentPadding = PaddingValues(top = 12.dp, bottom = listBottomPadding),
+        contentPadding = PaddingValues(top = statusBarTop + 12.dp, bottom = listBottomPadding),
     ) {
         if (activeServer == null) {
             item(key = "search_active_no_server", contentType = "search_status") {
@@ -378,5 +402,16 @@ private fun SearchActiveContent(
                 onPlayLaterSong = onPlayLaterSong,
             )
         }
+    }
+
+    AmTopProgressiveScrim(
+        modifier = Modifier
+            .align(Alignment.TopCenter)
+            .fillMaxWidth()
+            .height(statusBarTop + 20.dp),
+        baseColor = colors.bgCanvas,
+        backdrop = topBarBackdrop,
+        enableProgressiveBlur = topBarBackdropEnabled,
+    )
     }
 }

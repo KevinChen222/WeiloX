@@ -661,7 +661,9 @@ fun ListenNowScreen(
                         backdrop = topBarBackdrop,
                         enabled = topBarBackdropEnabled,
                         freezeRecording = {
-                            isNavTransitioning && anchorRegistry?.activeTopChromeKey != homeTopChromeKey
+                            isNavTransitioning &&
+                                anchorRegistry?.activeTopChromeKey != homeTopChromeKey &&
+                                anchorRegistry?.isActiveFlightClosing != true
                         },
                         onDrawOverlay = if (needsTopChromePatch) {
                             { backdropOriginInRoot ->

@@ -33,10 +33,7 @@ import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCol
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.model.LocalDirectoryListing
 import com.amplayer.navidrome.core.model.LocalDirectorySortOrder
 import com.amplayer.navidrome.core.model.MusicFolder
@@ -44,8 +41,10 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
+import com.amplayer.navidrome.ui.DetailCornerPillButton
 import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
+import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.local.localFolderBrowserItems
@@ -115,18 +114,17 @@ internal fun LibraryMusicFoldersScreen(
         handleSystemBack = handleSystemBack,
         trailingTopBarAction = if (isLocalFolder) {
             { topBarBackdrop, canSampleBackdrop ->
-                LiquidGlassButton(
+                val cornerGlassSpec = remember(colors.isDark) {
+                    resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+                }
+                DetailCornerPillButton(
                     onClick = onOpenLocalSourceManagement,
-                    shape = AmShapes.Pill,
-                    style = LiquidGlassStyle.CLEAR,
+                    spec = cornerGlassSpec,
                     backdrop = topBarBackdrop,
-                    canSampleBackdrop = canSampleBackdrop,
                     contentDescription = stringResource(R.string.local_browser_manage_sources),
-                    minHeight = 36.dp,
-                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .testTag("local_folder_manage_sources_button"),
+                    testTag = "local_folder_manage_sources_button",
+                    canSampleBackdrop = canSampleBackdrop,
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 ) {
                     Text(
                         text = stringResource(R.string.local_browser_manage_sources),

@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
+import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -36,7 +37,9 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
+import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 
@@ -56,10 +59,17 @@ internal fun LibraryPlaylistRow(
 ) {
     val colors = AmTheme.colors
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+    val anchorKey = remember(playlist.serverId, playlist.id) {
+        AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("playlist_row_${playlist.id}")
+            .anchorCardSource(
+                key = anchorKey,
+                cornerRadiusDp = AmArtworkRadii.ListThumbDp.dp,
+            )
             .clip(AmHardwareShapes.ListThumb)
             .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
             .amContextMenuAnchorTrigger(

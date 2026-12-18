@@ -8,9 +8,12 @@ package ui.feice.mochi.basic
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.AnimationState
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.animateDecay
+import androidx.compose.animation.core.exponentialDecay
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.ScrollState
@@ -85,7 +88,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
@@ -117,6 +122,7 @@ import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tanh
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
@@ -127,6 +133,7 @@ import ui.feice.mochi.anim.awaitFrameSettle
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.anim.rememberFramePeriodNanos
 import ui.feice.mochi.basic.menu.DropdownFrame
+import ui.feice.mochi.effect.mask.mochiScrollFadeMask
 import ui.feice.mochi.basic.menu.LiquidPanelGlass
 import ui.feice.mochi.basic.menu.MochiCoverDismissPolicy
 import ui.feice.mochi.basic.menu.MochiReopenSuppression
@@ -330,6 +337,47 @@ public data class MochiAnchoredMenuItem(
     public val testTag: String? = null,
     public val onClick: () -> Unit,
 )
+
+/**
+ * Determines whether a scrollable [MochiAnchoredMenuOverlay] should claim vertical scrolling for a
+ * drag gesture. Requires vertical displacement beyond [touchSlopPx] and vertical dominance so
+ * horizontal child gestures (e.g. sliders inside custom content) remain undisturbed.
+ */
+internal fun shouldClaimAnchoredMenuVerticalScroll(
+    canScrollVertically: Boolean,
+    dxFromDownPx: Float,
+    dyFromDownPx: Float,
+    touchSlopPx: Float,
+): Boolean {
+    if (!canScrollVertically) return false
+    val absY = abs(dyFromDownPx)
+    val absX = abs(dxFromDownPx)
+    return absY > touchSlopPx && absY >= absX
+}
+
+/**
+ * Determines whether [MochiAnchoredMenuOverlay] should yield the rest of a pointer gesture to an
+ * interactive child inside `customContent`. Plain `.clickable` children consume the initial DOWN
+ * event in `Main` pass, so initial DOWN alone must never lock out vertical scrolling of overflowing
+ * custom menus (such as the Library source switcher with many plugins).
+ */
+internal fun shouldYieldAnchoredMenuToCustomChild(
+    isCustomContent: Boolean,
+    changeConsumed: Boolean,
+    isPressed: Boolean,
+    isInitialDownEvent: Boolean,
+    canScrollVertically: Boolean,
+    dxFromDownPx: Float,
+    dyFromDownPx: Float,
+    touchSlopPx: Float,
+): Boolean {
+    if (!isCustomContent || !changeConsumed || !isPressed) return false
+    if (isInitialDownEvent) return false
+    if (!canScrollVertically) return true
+    val absX = abs(dxFromDownPx)
+    val absY = abs(dyFromDownPx)
+    return absX > touchSlopPx && absX > absY
+}
 
 /**
  * Placement output computed for [MochiAnchoredMenuOverlay] in overlay-local pixels.
@@ -1616,6 +1664,7 @@ private fun AnchoredMenuOverlaySurface(
     val cover = openMode == MochiOpenMode.Cover && !hasFloatingPreview
     val useDropletMetaball = !hasFloatingPreview && cover && !reduceMotion
     val scrollState = rememberScrollState()
+    var flingJob by remember { mutableStateOf<Job?>(null) }
     val targetRegistry = remember { MochiMenuTargetRegistry() }
     val clipShapeCache = remember { PanelClipShapeCache() }
 
@@ -1636,7 +1685,17 @@ private fun AnchoredMenuOverlaySurface(
     }
 
     LaunchedEffect(visible) {
-        if (visible) closingScheduled = false
+        if (visible) {
+            closingScheduled = false
+            flingJob?.cancel()
+            flingJob = null
+            if (scrollState.value != 0) {
+                scrollState.scrollTo(0)
+            }
+        } else {
+            flingJob?.cancel()
+            flingJob = null
+        }
     }
 
     val currentVisible by rememberUpdatedState(visible)
@@ -2274,6 +2333,8 @@ private fun AnchoredMenuOverlaySurface(
                                     requireUnconsumed = false,
                                     pass = PointerEventPass.Initial,
                                 )
+                                flingJob?.cancel()
+                                flingJob = null
                                 val origin2 = currentTarget.topLeft + currentOriginScreen
                                 val reservedAnchor = MochiCoverDismissPolicy.resolveReservedAnchorRect(
                                     cover = currentCover,
@@ -2291,6 +2352,9 @@ private fun AnchoredMenuOverlaySurface(
                                 val slop = viewConfiguration.touchSlop
                                 val dragHysteresisPx = with(density) {
                                     MochiCoverDismissPolicy.DEFAULT_DRAG_HYSTERESIS_DP.dp.toPx()
+                                }
+                                val velocityTracker = VelocityTracker().apply {
+                                    addPosition(initialDown.uptimeMillis, initialDown.position)
                                 }
 
                                 fun updateHoverAt(localPos: Offset, isDrag: Boolean) {
@@ -2314,11 +2378,14 @@ private fun AnchoredMenuOverlaySurface(
                                         }
                                     }
                                     while (true) {
-                                        val pass = if (!escapedReserved) PointerEventPass.Initial else PointerEventPass.Main
+                                        val useInitialPass = !escapedReserved || scrolling || (canScroll && currentHasCustomContent)
+                                        val pass = if (useInitialPass) PointerEventPass.Initial else PointerEventPass.Main
                                         val c = awaitPointerEvent(pass = pass).changes
                                             .firstOrNull { it.id == initialDown.id } ?: break
                                         val curInOverlay = currentTarget.topLeft + c.position
                                         lastInOverlay = curInOverlay
+                                        val dxFromDown = c.position.x - initialDown.position.x
+                                        val dyFromDown = c.position.y - initialDown.position.y
                                         if (!escapedReserved) {
                                             val moved = (c.position - initialDown.position).getDistance()
                                             if (MochiCoverDismissPolicy.shouldClaimDragFromReservedAnchor(
@@ -2330,17 +2397,90 @@ private fun AnchoredMenuOverlaySurface(
                                                 )
                                             ) {
                                                 escapedReserved = true
-                                                if (canScroll && abs(c.position.y - initialDown.position.y) > slop) {
+                                                if (shouldClaimAnchoredMenuVerticalScroll(
+                                                        canScrollVertically = canScroll,
+                                                        dxFromDownPx = dxFromDown,
+                                                        dyFromDownPx = dyFromDown,
+                                                        touchSlopPx = slop,
+                                                    )
+                                                ) {
                                                     scrolling = true
+                                                    internalPointerOnScreen = null
+                                                    controller.hoveredTargetKey = null
                                                 } else {
                                                     updateHoverAt(c.position, isDrag = true)
                                                 }
+                                            }
+                                            velocityTracker.addPosition(c.uptimeMillis, c.position)
+                                            c.consume()
+                                            if (!c.pressed) break
+                                            continue
+                                        }
+                                        if (!scrolling && !contentOwns && shouldClaimAnchoredMenuVerticalScroll(
+                                                canScrollVertically = canScroll,
+                                                dxFromDownPx = dxFromDown,
+                                                dyFromDownPx = dyFromDown,
+                                                touchSlopPx = slop,
+                                            )
+                                        ) {
+                                            scrolling = true
+                                            internalPointerOnScreen = null
+                                            controller.hoveredTargetKey = null
+                                        }
+                                        if (scrolling) {
+                                            velocityTracker.addPosition(c.uptimeMillis, c.position)
+                                            val dy = c.position.y - c.previousPosition.y
+                                            if (dy != 0f) {
+                                                scrollState.dispatchRawDelta(-dy)
                                             }
                                             c.consume()
                                             if (!c.pressed) break
                                             continue
                                         }
-                                        if (!scrolling && !contentOwns && currentHasCustomContent && c.isConsumed && c.pressed) {
+                                        if (useInitialPass && currentHasCustomContent) {
+                                            // Let child targets observe Main pass before checking whether
+                                            // a child gesture (e.g. horizontal slider or tap) consumed it.
+                                            val finalChange = awaitPointerEvent(pass = PointerEventPass.Final).changes
+                                                .firstOrNull { it.id == initialDown.id } ?: break
+                                            if (!contentOwns && shouldYieldAnchoredMenuToCustomChild(
+                                                    isCustomContent = currentHasCustomContent,
+                                                    changeConsumed = finalChange.isConsumed,
+                                                    isPressed = finalChange.pressed,
+                                                    isInitialDownEvent = finalChange.changedToDownIgnoreConsumed(),
+                                                    canScrollVertically = canScroll,
+                                                    dxFromDownPx = dxFromDown,
+                                                    dyFromDownPx = dyFromDown,
+                                                    touchSlopPx = slop,
+                                                )
+                                            ) {
+                                                contentOwns = true
+                                                internalPointerOnScreen = null
+                                                controller.hoveredTargetKey = null
+                                            }
+                                            if (contentOwns) {
+                                                if (!finalChange.pressed) break
+                                                continue
+                                            }
+                                            velocityTracker.addPosition(finalChange.uptimeMillis, finalChange.position)
+                                            val moved = (finalChange.position - initialDown.position).getDistance()
+                                            updateHoverAt(finalChange.position, isDrag = moved > slop * 0.5f)
+                                            if (!finalChange.pressed) {
+                                                lastUpConsumedByChild = finalChange.isConsumed
+                                                break
+                                            }
+                                            continue
+                                        }
+                                        if (!contentOwns && shouldYieldAnchoredMenuToCustomChild(
+                                                isCustomContent = currentHasCustomContent,
+                                                changeConsumed = c.isConsumed,
+                                                isPressed = c.pressed,
+                                                isInitialDownEvent = c.changedToDownIgnoreConsumed(),
+                                                canScrollVertically = canScroll,
+                                                dxFromDownPx = dxFromDown,
+                                                dyFromDownPx = dyFromDown,
+                                                touchSlopPx = slop,
+                                            )
+                                        ) {
                                             contentOwns = true
                                             internalPointerOnScreen = null
                                             controller.hoveredTargetKey = null
@@ -2349,32 +2489,41 @@ private fun AnchoredMenuOverlaySurface(
                                             if (!c.pressed) break
                                             continue
                                         }
-                                        if (canScroll && !scrolling && abs(c.position.y - initialDown.position.y) > slop) {
-                                            scrolling = true
-                                            internalPointerOnScreen = null
-                                            controller.hoveredTargetKey = null
-                                        }
-                                        if (scrolling) {
-                                            val dy = c.position.y - c.previousPosition.y
-                                            if (dy != 0f) {
-                                                scrollState.dispatchRawDelta(-dy)
-                                            }
-                                        } else {
-                                            val moved = (c.position - initialDown.position).getDistance()
-                                            updateHoverAt(c.position, isDrag = moved > slop * 0.5f)
-                                        }
+                                        velocityTracker.addPosition(c.uptimeMillis, c.position)
+                                        val moved = (c.position - initialDown.position).getDistance()
+                                        updateHoverAt(c.position, isDrag = moved > slop * 0.5f)
                                         if (!c.pressed) {
                                             lastUpConsumedByChild = currentHasCustomContent && c.isConsumed
-                                            if (!currentHasCustomContent || scrolling) c.consume()
+                                            if (!currentHasCustomContent) c.consume()
                                             break
                                         }
-                                        if (!currentHasCustomContent || scrolling) c.consume()
+                                        if (!currentHasCustomContent) c.consume()
                                     }
                                 } finally {
                                     internalPointerOnScreen = null
                                 }
 
-                                if (contentOwns || scrolling) {
+                                if (scrolling) {
+                                    controller.hoveredTargetKey = null
+                                    val vy = velocityTracker.calculateVelocity().y
+                                    if (abs(vy) > 120f && scrollState.maxValue > 0) {
+                                        val decay = exponentialDecay<Float>(frictionMultiplier = 1.6f)
+                                        flingJob = scope.launch {
+                                            var prev = 0f
+                                            AnimationState(initialValue = 0f, initialVelocity = -vy)
+                                                .animateDecay(decay) {
+                                                    val delta = value - prev
+                                                    prev = value
+                                                    val consumed = scrollState.dispatchRawDelta(delta)
+                                                    if (abs(delta) > 0.5f && abs(consumed) < 0.01f) {
+                                                        cancelAnimation()
+                                                    }
+                                                }
+                                        }
+                                    }
+                                    return@awaitEachGesture
+                                }
+                                if (contentOwns) {
                                     controller.hoveredTargetKey = null
                                     return@awaitEachGesture
                                 }
@@ -2409,7 +2558,9 @@ private fun AnchoredMenuOverlaySurface(
                         scrollState = scrollState,
                         highlightColor = highlightColor,
                         glowColor = glowColor,
-                        modifier = Modifier.fillMaxSize(),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .mochiScrollFadeMask(scrollState, extent = 14.dp),
                     ) {
                         CompositionLocalProvider(LocalMochiMenuTargetRegistry provides targetRegistry) {
                             Column(

@@ -63,9 +63,13 @@ import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_DOWNSCALE
 import com.amplayer.navidrome.ui.navigation.HERO_EDITORIAL_BLUR_RADIUS_DP
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
+import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
+import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.withFloatingPreviewOpening
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -553,6 +557,11 @@ internal fun HomeShelfPlaylistCard(
     onPlaylistLongPress: (Playlist, String, String, Float, Rect, Rect) -> Unit,
 ) {
     val playlist = item.playlist
+    val anchorRegistry = LocalAnchorCardRegistry.current
+    val isNavTransitioning = LocalIsNavTransitioning.current
+    val anchorKey = remember(playlist.serverId, playlist.id) {
+        AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+    }
     val sourceKey = remember(section.testTagPrefix, playlist.id) {
         "${section.testTagPrefix}playlist_${playlist.id}"
     }
@@ -597,8 +606,19 @@ internal fun HomeShelfPlaylistCard(
             tier = CoverArtTier.GRID_400,
             contentDescription = null,
             shape = HomeArtworkCardShape,
+            onPainterLoaded = { painter ->
+                if (!isNavTransitioning) {
+                    anchorRegistry?.updatePainter(anchorKey, painter)
+                }
+            },
             modifier = Modifier
                 .size(cardMetrics.coverSize)
+                .anchorCardSource(
+                    key = anchorKey,
+                    cornerRadiusDp = AmArtworkRadii.GridCardDp.dp,
+                    isHeroCard = true,
+                    hasEditorialBridge = false,
+                )
                 .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
                 .weiloCardPressFeedback(shape = HomeArtworkCardShape),
             placeholderContent = cardPlaceholder,

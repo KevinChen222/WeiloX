@@ -27,20 +27,15 @@ import androidx.paging.compose.LazyPagingItems
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.AmContextMenuAlbumPreview
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
-import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
-import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
-import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
-import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
@@ -50,12 +45,14 @@ import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
+import com.amplayer.navidrome.ui.DetailCornerMenuPillButton
 import com.amplayer.navidrome.ui.LIBRARY_ALBUM_SORT_ANCHOR_ID
 import com.amplayer.navidrome.ui.LibraryAlbumSortPill
 import com.amplayer.navidrome.ui.LibraryGridAlbumCard
 import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.LibrarySubPageScrollStates
+import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.buildLibraryAlbumLetterIndexMap
 import com.amplayer.navidrome.ui.buildLibraryAlbumSortMenuActions
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -240,31 +237,22 @@ internal fun LibraryAlbumsScreen(
         } else {
             { topBarBackdrop, canSampleBackdrop ->
                 val activeSortLabel = stringResource(selectedAlbumSortOrder.pillLabelRes(selected = true))
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .height(36.dp)
-                        .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.TOP_CAPSULE)
-                        .testTag("library_albums_sort_button")
-                        .liquidGlassSurface(
-                            shape = AmShapes.Pill,
-                            backdrop = topBarBackdrop,
-                            canSampleBackdrop = canSampleBackdrop,
-                        )
-                        .amContextMenuAnchorTrigger(
-                            onTap = null,
-                            isInScrollableContainer = false,
-                            bloomShape = AmShapes.Pill,
-                            anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
-                            onOpenMenuLabel = stringResource(R.string.bm_library_sort_a11y, activeSortLabel),
-                            onOpenMenu = openAlbumSortMenu,
-                        )
-                        .padding(horizontal = 13.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
+                val cornerGlassSpec = remember(colors.isDark) {
+                    resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+                }
+                DetailCornerMenuPillButton(
+                    spec = cornerGlassSpec,
+                    backdrop = topBarBackdrop,
+                    anchorId = LIBRARY_ALBUM_SORT_ANCHOR_ID,
+                    contentDescription = stringResource(R.string.bm_library_sort_a11y, activeSortLabel),
+                    testTag = "library_albums_sort_button",
+                    onOpenMenu = openAlbumSortMenu,
+                    canSampleBackdrop = canSampleBackdrop,
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 ) {
                     Text(
                         text = stringResource(R.string.bm_library_sort_pill, activeSortLabel),
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                        style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
                         color = colors.brandPrimary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,

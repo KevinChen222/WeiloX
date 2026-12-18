@@ -35,7 +35,6 @@ import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
-import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.rememberLargeTitleCollapseState
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
@@ -49,14 +48,14 @@ import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.ui.DetailCornerCircleButton
 import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
+import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
@@ -186,16 +185,17 @@ internal fun LibraryPlaylistsScreen(
         handleSystemBack = handleSystemBack,
         trailingTopBarAction = if (canCreatePlaylist) {
             { topBarBackdrop, canSampleBackdrop ->
-                LiquidGlassCircleButton(
+                val cornerGlassSpec = remember(colors.isDark) {
+                    resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+                }
+                DetailCornerCircleButton(
                     onClick = { playlistActions.create(createPlaylistServerId) },
-                    contentDescription = stringResource(R.string.bm_library_new_playlist_a11y),
-                    size = AmTopChromeMetrics.ControlRowHeight,
-                    style = LiquidGlassStyle.CLEAR,
+                    spec = cornerGlassSpec,
                     backdrop = topBarBackdrop,
+                    contentDescription = stringResource(R.string.bm_library_new_playlist_a11y),
+                    testTag = "library_create_playlist",
                     canSampleBackdrop = canSampleBackdrop,
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .testTag("library_create_playlist"),
+                    modifier = Modifier.align(Alignment.CenterEnd),
                 ) {
                     Image(
                         painter = rememberVectorPainter(AmIcons.Plus),

@@ -32,6 +32,7 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
 import androidx.compose.ui.layout.ContentScale
@@ -184,6 +185,7 @@ fun CustomOverrideArtwork(
     deferColdLoad: Boolean = false,
     cacheKeyTag: String = "default",
     placeholderCacheKeyTag: String? = null,
+    onPainterLoaded: ((Painter?) -> Unit)? = null,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
     val cleanPath = customFilePath?.takeIf { it.isNotBlank() }
@@ -201,6 +203,7 @@ fun CustomOverrideArtwork(
             borderColor = borderColor,
             enforceSquare = enforceSquare,
             deferColdLoad = deferColdLoad,
+            onPainterLoaded = onPainterLoaded,
             placeholderContent = placeholderContent,
         )
         return
@@ -264,10 +267,14 @@ fun CustomOverrideArtwork(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
-                onSuccess = { customLoaded = true },
+                onSuccess = { state ->
+                    customLoaded = true
+                    onPainterLoaded?.invoke(state.painter)
+                },
                 onError = {
                     customLoaded = false
                     customFailed = true
+                    onPainterLoaded?.invoke(null)
                 },
             )
         }
@@ -286,6 +293,7 @@ fun PlaylistCoverArtwork(
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
     deferColdLoad: Boolean = false,
+    onPainterLoaded: ((Painter?) -> Unit)? = null,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
     val customPath = LocalCustomArtworkState.current.playlistCoverPath(playlist.serverId, playlist.id)
@@ -305,6 +313,7 @@ fun PlaylistCoverArtwork(
         deferColdLoad = deferColdLoad,
         cacheKeyTag = tier.name,
         placeholderCacheKeyTag = if (tier == CoverArtTier.DETAIL_640) CoverArtTier.THUMBNAIL_240.name else null,
+        onPainterLoaded = onPainterLoaded,
         placeholderContent = placeholderContent,
     )
 }

@@ -43,14 +43,14 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
+import com.amplayer.navidrome.ui.DetailCornerCircleButton
+import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.player.EditableDeviceCategories
 import com.amplayer.navidrome.ui.player.HifiDspAcousticsSection
@@ -97,6 +97,7 @@ internal fun HifiDspSettingsPage(
     val isNavTransitioning = LocalIsNavTransitioning.current
     val popoverTracker = LocalSettingsPopoverBackdropTracker.current
     val freezeTopBlur = { isNavTransitioning || popoverTracker?.isActive == true }
+    val canSampleTopBar = { !isNavTransitioning }
 
     var selectedCategory by remember(activeDeviceCategory) {
         mutableStateOf(
@@ -232,6 +233,7 @@ internal fun HifiDspSettingsPage(
                 baseColor = colors.bgGroupedPrimary,
                 backdrop = topBarBackdrop,
                 enableProgressiveBlur = true,
+                canSampleBackdrop = canSampleTopBar,
             )
             Column(
                 modifier = Modifier
@@ -253,16 +255,18 @@ internal fun HifiDspSettingsPage(
                         .height(40.dp)
                         .padding(horizontal = 16.dp),
                 ) {
-                    LiquidGlassCircleButton(
+                    val cornerGlassSpec = remember(colors.isDark) {
+                        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+                    }
+                    DetailCornerCircleButton(
                         onClick = onBack,
-                        contentDescription = stringResource(R.string.hifi_dsp_back_to_settings),
-                        size = 36.dp,
-                        style = LiquidGlassStyle.CLEAR,
+                        spec = cornerGlassSpec,
                         backdrop = topBarBackdrop,
-                        canSampleBackdrop = { !freezeTopBlur() },
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .testTag("hifi_dsp_back_button"),
+                        contentDescription = stringResource(R.string.hifi_dsp_back_to_settings),
+                        testTag = "hifi_dsp_back_button",
+                        size = 36.dp,
+                        canSampleBackdrop = canSampleTopBar,
+                        modifier = Modifier.align(Alignment.CenterStart),
                     ) {
                         Image(
                             painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
@@ -283,16 +287,15 @@ internal fun HifiDspSettingsPage(
                             .testTag("hifi_dsp_sheet"),
                     )
 
-                    LiquidGlassCircleButton(
+                    DetailCornerCircleButton(
                         onClick = onCloseSettings,
-                        contentDescription = stringResource(R.string.signal_done),
-                        size = 36.dp,
-                        style = LiquidGlassStyle.CLEAR,
+                        spec = cornerGlassSpec,
                         backdrop = topBarBackdrop,
-                        canSampleBackdrop = { !freezeTopBlur() },
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .testTag("hifi_dsp_done"),
+                        contentDescription = stringResource(R.string.signal_done),
+                        testTag = "hifi_dsp_done",
+                        size = 36.dp,
+                        canSampleBackdrop = canSampleTopBar,
+                        modifier = Modifier.align(Alignment.CenterEnd),
                     ) {
                         Image(
                             painter = rememberVectorPainter(AmIcons.Close),

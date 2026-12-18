@@ -79,7 +79,6 @@ import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
-import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -90,8 +89,11 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
+import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.player.formatPlayerTime
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -372,6 +374,7 @@ fun LibrarySongsScreen(
 
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
     val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
+    val songsTopChromeKey = remember { AlbumZoomTopChromeKey() }
     val contentPadding = PaddingValues(
         start = 20.dp,
         end = if (showAlphabetIndexBar) MochiIndexBarDefaults.Width + 6.dp else 20.dp,
@@ -379,6 +382,9 @@ fun LibrarySongsScreen(
         bottom = bottomClearance + 16.dp,
     )
 
+    androidx.compose.runtime.CompositionLocalProvider(
+        LocalAlbumZoomTopChromeKey provides songsTopChromeKey,
+    ) {
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -694,70 +700,66 @@ fun LibrarySongsScreen(
             }
         }
 
-        AmTopProgressiveScrim(
+        Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .height(topChromeClearance + 18.dp),
-            baseColor = colors.bgCanvas,
-            backdrop = topBarBackdrop,
-            enableProgressiveBlur = topBarBackdropEnabled,
-        )
-
-        DetailCornerTopBar(
-            modifier = Modifier.align(Alignment.TopCenter),
+                .albumZoomSourceTopChrome(songsTopChromeKey),
         ) {
-            DetailCornerBackButton(
-                onClick = onBack,
-                spec = cornerGlassSpec,
-                iconTint = colors.labelPrimary,
-                backdrop = topBarBackdrop,
-                canSampleBackdrop = { topBarBackdropEnabled },
-                testTag = "library_songs_back",
-                modifier = Modifier.align(Alignment.CenterStart),
-            )
-            Text(
-                text = stringResource(R.string.bm_library_songs_title),
-                style = AmTheme.typography.navInlineTitle,
-                color = colors.labelPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+            AmTopProgressiveScrim(
                 modifier = Modifier
-                    .align(Alignment.Center)
-                    .graphicsLayer {
-                        alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
-                    },
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(topChromeClearance + 18.dp),
+                baseColor = colors.bgCanvas,
+                backdrop = topBarBackdrop,
+                enableProgressiveBlur = topBarBackdropEnabled,
             )
-            if (!isPluginMode) {
-                val topBarSortLabel = stringResource(selectedSortOrder.compactLabelRes())
-                Box(
+
+            DetailCornerTopBar(
+                modifier = Modifier.align(Alignment.TopCenter),
+            ) {
+                DetailCornerBackButton(
+                    onClick = onBack,
+                    spec = cornerGlassSpec,
+                    iconTint = colors.labelPrimary,
+                    backdrop = topBarBackdrop,
+                    canSampleBackdrop = { topBarBackdropEnabled },
+                    testTag = "library_songs_back",
+                    modifier = Modifier.align(Alignment.CenterStart),
+                )
+                Text(
+                    text = stringResource(R.string.bm_library_songs_title),
+                    style = AmTheme.typography.navInlineTitle,
+                    color = colors.labelPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .height(36.dp)
-                        .testTag("library_songs_sort_button")
-                        .liquidGlassSurface(
-                            shape = AmShapes.Pill,
-                            backdrop = topBarBackdrop,
-                            canSampleBackdrop = { topBarBackdropEnabled },
+                        .align(Alignment.Center)
+                        .graphicsLayer {
+                            alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
+                        },
+                )
+                if (!isPluginMode) {
+                    val topBarSortLabel = stringResource(selectedSortOrder.compactLabelRes())
+                    DetailCornerMenuPillButton(
+                        spec = cornerGlassSpec,
+                        backdrop = topBarBackdrop,
+                        anchorId = LIBRARY_SONGS_SORT_ANCHOR_ID,
+                        contentDescription = stringResource(R.string.bm_library_sort_a11y, topBarSortLabel),
+                        testTag = "library_songs_sort_button",
+                        onOpenMenu = openSortMenu,
+                        canSampleBackdrop = { topBarBackdropEnabled },
+                        modifier = Modifier.align(Alignment.CenterEnd),
+                    ) {
+                        Text(
+                            text = stringResource(R.string.bm_library_sort_pill, topBarSortLabel),
+                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                            color = colors.brandPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        .amContextMenuAnchorTrigger(
-                            onTap = null,
-                            isInScrollableContainer = false,
-                            bloomShape = AmShapes.Pill,
-                            anchorId = LIBRARY_SONGS_SORT_ANCHOR_ID,
-                            onOpenMenuLabel = stringResource(R.string.bm_library_sort_a11y, topBarSortLabel),
-                            onOpenMenu = openSortMenu,
-                        )
-                        .padding(horizontal = 13.dp, vertical = 6.dp),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = stringResource(R.string.bm_library_sort_pill, topBarSortLabel),
-                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-                        color = colors.brandPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    }
                 }
             }
         }
@@ -774,6 +776,7 @@ fun LibrarySongsScreen(
                     .testTag("az_index_bar"),
             )
         }
+    }
     }
 }
 

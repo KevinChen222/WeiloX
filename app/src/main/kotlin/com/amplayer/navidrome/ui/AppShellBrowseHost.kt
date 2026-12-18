@@ -410,11 +410,12 @@ private fun SignedInBrowseHost(
         navState.currentRoute == BrowseRoute.LibrarySub(LibrarySubPage.MUSIC_FOLDERS) &&
             signedInServer.isLocalFolder &&
             LocalFolderBrowserLogic.navigateUp(localFolderLocation) != null
+    val predictiveUnderlayEntry = navState.backStack.getOrNull(navState.backStack.lastIndex - 1)
     val canPredictiveAnchorBack = !reduceMotion &&
         currentAnchorKey != null &&
         !isInLocalSubfolder &&
-        navState.backStack.size == 2 &&
-        navState.backStack.firstOrNull()?.route == BrowseRoute.TabRoot &&
+        navState.backStack.size >= 2 &&
+        predictiveUnderlayEntry != null &&
         anchorCardRegistry.hasAnchor(currentAnchorKey) &&
         !navState.isModalOpen &&
         !contextMenuState.isVisible &&
@@ -470,7 +471,8 @@ private fun SignedInBrowseHost(
     )
 
     PredictiveBackHandler(enabled = canPredictiveAnchorBack) { events ->
-        val underlayEntry = navState.backStack.firstOrNull()
+        val expectedStackSize = navState.backStack.size
+        val underlayEntry = navState.backStack.getOrNull(expectedStackSize - 2)
         val anchorKey = currentAnchorKey
         if (underlayEntry == null || anchorKey == null) {
             events.collect { }
@@ -499,7 +501,7 @@ private fun SignedInBrowseHost(
             }
 
             if (
-                navState.backStack.size != 2 ||
+                navState.backStack.size != expectedStackSize ||
                 anchorCardKeyForBrowseRoute(navState.currentRoute) != anchorKey
             ) {
                 predictiveBackState.finishCommit(epoch)
@@ -658,11 +660,9 @@ private fun SignedInBrowseHost(
                             val (outTab, outEntry) = outgoing
                             val (inTab, inEntry) = incoming
                             val targetRoute = when {
-                                isForward && outEntry.route is BrowseRoute.TabRoot && outTab == inTab ->
-                                    inEntry.route
-                                !isForward && inEntry.route is BrowseRoute.TabRoot && outTab == inTab ->
-                                    outEntry.route
-                                else -> null
+                                outTab != inTab -> null
+                                isForward -> inEntry.route
+                                else -> outEntry.route
                             }
                             val key = targetRoute?.let(::anchorCardKeyForBrowseRoute)
                             if (key != null && browseStageSizePx.width > 0 && browseStageSizePx.height > 0) {

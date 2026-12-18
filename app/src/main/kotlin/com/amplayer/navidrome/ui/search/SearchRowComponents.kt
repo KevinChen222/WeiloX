@@ -69,6 +69,8 @@ import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.common.formatPodcastSubtitle
 import com.amplayer.navidrome.ui.common.fromPodcast
+import com.amplayer.navidrome.ui.navigation.AnchorCardKey
+import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
@@ -690,9 +692,16 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
         val colors = AmTheme.colors
         val rowContext = LocalContext.current
         val playlistRowInteraction = remember { MutableInteractionSource() }
+        val anchorKey = remember(playlist.serverId, playlist.id) {
+            AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .anchorCardSource(
+                    key = anchorKey,
+                    cornerRadiusDp = AmArtworkRadii.ListThumbDp.dp,
+                )
                 .weiloTrackRowPressFeedback(interactionSource = playlistRowInteraction)
                 .clickable(
                     interactionSource = playlistRowInteraction,

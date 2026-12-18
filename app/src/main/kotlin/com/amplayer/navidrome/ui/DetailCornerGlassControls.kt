@@ -9,7 +9,9 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -36,6 +38,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -62,6 +65,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
+import com.amplayer.navidrome.core.contextmenu.amContextMenuAnchorTrigger
 import com.amplayer.navidrome.core.designsystem.components.AmTopChromeMetrics
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
@@ -487,13 +491,9 @@ internal fun DetailCornerTopBar(
 }
 
 /**
- * Unified `44dp` circular Liquid Glass Back (`<`) corner control shared by [AlbumDetailScreen]
- * and [ArtistDetailScreen].
- *
- * Uses live API 33+ optical backdrop refraction (`optics.buttonDefault`: `blur = 4dp`,
- * `refraction = 12/24dp`) over the full scrollable canvas + hero + list layer, interactive
- * directional liquid stretch/rebound touch physics, dual-contrast glass contour, zero-recomposition
- * draw-phase light/dark interpolation, and clean translucent static fallback on API 29–32.
+ * Unified `44dp` circular Liquid Glass Back (`<`) corner control shared across detail, library,
+ * and settings screens. Delegates to [DetailCornerCircleButton] so every circular top-bar action
+ * shares identical optical refraction, contour, shadow, and touch deformation physics.
  */
 @Composable
 internal fun DetailCornerBackButton(
@@ -507,6 +507,47 @@ internal fun DetailCornerBackButton(
     testTag: String = "detail_back",
     glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
     canSampleBackdrop: (() -> Boolean)? = null,
+) {
+    DetailCornerCircleButton(
+        onClick = onClick,
+        spec = spec,
+        backdrop = backdrop,
+        contentDescription = contentDescription,
+        testTag = testTag,
+        modifier = modifier,
+        enabled = enabled,
+        glassTier = glassTier,
+        canSampleBackdrop = canSampleBackdrop,
+    ) {
+        Image(
+            painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(if (enabled) iconTint else iconTint.copy(alpha = 0.38f)),
+            modifier = Modifier
+                .offset(x = DetailCornerChromeMetrics.BackIconOffsetX)
+                .size(DetailCornerChromeMetrics.BackIconSize),
+        )
+    }
+}
+
+/**
+ * Unified `44dp` circular Liquid Glass corner button (`<`, `+`, etc.) using live API 33+ optical
+ * backdrop refraction (`optics.buttonDefault`), directional liquid stretch/rebound physics,
+ * dual-contrast specular contour, draw-phase light/dark interpolation, and API 29–32 fallback.
+ */
+@Composable
+internal fun DetailCornerCircleButton(
+    onClick: () -> Unit,
+    spec: DetailCornerGlassSpec,
+    backdrop: LiquidBackdrop?,
+    contentDescription: String,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    size: Dp = DetailCornerChromeMetrics.ControlHeight,
+    enabled: Boolean = true,
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    canSampleBackdrop: (() -> Boolean)? = null,
+    content: @Composable BoxScope.() -> Unit,
 ) {
     val density = LocalDensity.current
     val reducedMotion = rememberReducedMotion()
@@ -522,7 +563,7 @@ internal fun DetailCornerBackButton(
 
     Box(
         modifier = modifier
-            .size(DetailCornerChromeMetrics.ControlHeight)
+            .size(size)
             .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.TOP_CAPSULE)
             .testTag(testTag)
             .liquidButtonGesture(
@@ -612,7 +653,7 @@ internal fun DetailCornerBackButton(
                     },
                     canSampleBackdrop = { currentCanSample?.invoke() != false },
                     layerBlock = {
-                        val def = buttonState.currentDeformation(size, density, reducedMotion)
+                        val def = buttonState.currentDeformation(this.size, density, reducedMotion)
                         translationX = def.translationX
                         translationY = def.translationY
                         scaleX = def.scaleX
@@ -628,7 +669,7 @@ internal fun DetailCornerBackButton(
                     },
                     onDrawFront = {
                         val liveSpec = animatedGlass.currentSpec()
-                        val def = buttonState.currentDeformation(size, density, reducedMotion)
+                        val def = buttonState.currentDeformation(this.size, density, reducedMotion)
                         drawDualContrastGlassContour(
                             shape = CircleShape,
                             isLightSurface = liveSpec.isLightSurface,
@@ -648,7 +689,7 @@ internal fun DetailCornerBackButton(
                     fallback = {
                         this
                             .graphicsLayer {
-                                val def = buttonState.currentDeformation(size, density, reducedMotion)
+                                val def = buttonState.currentDeformation(this.size, density, reducedMotion)
                                 translationX = def.translationX
                                 translationY = def.translationY
                                 scaleX = def.scaleX
@@ -658,7 +699,7 @@ internal fun DetailCornerBackButton(
                             .clip(CircleShape)
                             .drawWithContent {
                                 val liveSpec = animatedGlass.currentSpec()
-                                val def = buttonState.currentDeformation(size, density, reducedMotion)
+                                val def = buttonState.currentDeformation(this.size, density, reducedMotion)
                                 drawDetailCornerGlassFill(
                                     spec = liveSpec,
                                     useFallbackFill = true,
@@ -686,7 +727,7 @@ internal fun DetailCornerBackButton(
 
         Box(
             modifier = Modifier.graphicsLayer {
-                val def = buttonState.currentDeformation(size, density, reducedMotion)
+                val def = buttonState.currentDeformation(this.size, density, reducedMotion)
                 translationX = def.contentOffsetX
                 translationY = def.contentOffsetY
                 val subtleScale = (1f + (def.scaleX + def.scaleY - 2f) * 0.10f).coerceIn(0.985f, 1.025f)
@@ -694,16 +735,470 @@ internal fun DetailCornerBackButton(
                 scaleY = subtleScale
             },
             contentAlignment = Alignment.Center,
-        ) {
-            Image(
-                painter = rememberVectorPainter(WeiloMochiIcons.chevronBack()),
-                contentDescription = null,
-                colorFilter = ColorFilter.tint(if (enabled) iconTint else iconTint.copy(alpha = 0.38f)),
-                modifier = Modifier
-                    .offset(x = DetailCornerChromeMetrics.BackIconOffsetX)
-                    .size(DetailCornerChromeMetrics.BackIconSize),
+            content = content,
+        )
+    }
+}
+
+/**
+ * Unified `44dp` circular Liquid Glass overflow (`•••`) menu trigger shared by
+ * [DailyRecommendationsScreen], [PlaylistDetailScreen], and [PodcastDetailScreen], with identical
+ * [DetailCornerGlassSpec] optics and Liquid Menu trigger bloom handoff.
+ */
+@Composable
+internal fun DetailCornerMoreButton(
+    spec: DetailCornerGlassSpec,
+    iconTint: Color,
+    backdrop: LiquidBackdrop?,
+    anchorId: String,
+    contentDescription: String,
+    testTag: String,
+    onOpenMenu: (Float, Rect) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    canSampleBackdrop: (() -> Boolean)? = null,
+) {
+    DetailCornerMenuGlassSurface(
+        spec = spec,
+        backdrop = backdrop,
+        shape = CircleShape,
+        anchorId = anchorId,
+        contentDescription = contentDescription,
+        testTag = testTag,
+        onOpenMenu = onOpenMenu,
+        enabled = enabled,
+        glassTier = glassTier,
+        canSampleBackdrop = canSampleBackdrop,
+        modifier = modifier.size(DetailCornerChromeMetrics.ControlHeight),
+    ) {
+        Image(
+            painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
+            contentDescription = null,
+            colorFilter = ColorFilter.tint(iconTint),
+            modifier = Modifier.size(DetailCornerChromeMetrics.MoreIconSize),
+        )
+    }
+}
+
+/**
+ * Unified `44dp` capsule Liquid Glass top-bar pill button (e.g. `来源管理`) matching
+ * [DetailCornerBackButton]'s exact optical glass, contour, shadow, and interactive press physics.
+ */
+@Composable
+internal fun DetailCornerPillButton(
+    onClick: () -> Unit,
+    spec: DetailCornerGlassSpec,
+    backdrop: LiquidBackdrop?,
+    contentDescription: String,
+    testTag: String,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp),
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    canSampleBackdrop: (() -> Boolean)? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val density = LocalDensity.current
+    val reducedMotion = rememberReducedMotion()
+    val glassEnv = LocalLiquidGlassEnvironment.current
+    val tuning = LocalLiquidGlassTuning.current
+    val pressHighlightTuning = tuning.pressHighlight
+    val optics = tuning.optics
+    val buttonOptics = optics.buttonDefault
+    val buttonState = rememberLiquidButtonState()
+    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
+    val lensSupported = remember { isLiquidGlassLensSupportedShape(ContinuousCapsule) }
+    val currentCanSample by rememberUpdatedState(canSampleBackdrop)
+
+    Box(
+        modifier = modifier
+            .defaultMinSize(minHeight = DetailCornerChromeMetrics.ControlHeight)
+            .height(DetailCornerChromeMetrics.ControlHeight)
+            .previewChromeCapsuleOccluder(zone = PreviewChromeOccluderZone.TOP_CAPSULE)
+            .testTag(testTag)
+            .liquidButtonGesture(
+                state = buttonState,
+                enabled = enabled,
+                allowVerticalScrollYield = false,
+                role = Role.Button,
+                contentDescription = contentDescription,
+                onClick = onClick,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidBackdropSurface(
+                    backdrop = backdrop,
+                    shape = { ContinuousCapsule },
+                    glassTier = glassTier,
+                    effects = { _ ->
+                        if (currentCanSample?.invoke() == false) {
+                            LiquidBackdropEffects.Disabled
+                        } else {
+                            val liveSpec = animatedGlass.currentSpec()
+                            val pressBoost = buttonState.pressProgress.coerceIn(0f, 1.15f)
+                            LiquidBackdropEffects(
+                                blurRadiusPx = buttonOptics.blurRadius.toPx(),
+                                refractionHeightPx = buttonOptics.refractionHeight.toPx() *
+                                    (1f + pressBoost * optics.buttonPressRefractionHeightBoost),
+                                refractionAmountPx = buttonOptics.refractionAmount.toPx() *
+                                    (1f + pressBoost * optics.buttonPressRefractionAmountBoost),
+                                depthEffect = buttonOptics.depthEffect,
+                                chromaticAberration = buttonOptics.chromaticAberration,
+                                applyVibrancy = buttonOptics.vibrancy,
+                                faceRecipe = resolveDetailCornerFaceRecipe(
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    isOled = glassEnv.isOled,
+                                ),
+                            )
+                        }
+                    },
+                    highlight = {
+                        if (!lensSupported || currentCanSample?.invoke() == false) {
+                            null
+                        } else {
+                            val liveSpec = animatedGlass.currentSpec()
+                            val boost = buttonState.pressProgress.coerceIn(0f, 1f)
+                            val delta = buttonState.dragDelta
+                            val dragMag = hypot(delta.x.toDouble(), delta.y.toDouble()).toFloat()
+                            val targetAngle = if (dragMag > 4f) {
+                                Math.toDegrees(atan2(delta.y.toDouble(), delta.x.toDouble())).toFloat()
+                            } else {
+                                45f
+                            }
+                            LiquidBackdropHighlight(
+                                width = lerp(0.65f, 1.45f, boost).dp,
+                                blurRadius = lerp(0.6f, 1.4f, boost).dp,
+                                alpha = computeDetailCornerPressHighlightAlpha(
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    boost = boost,
+                                    tuning = pressHighlightTuning,
+                                ),
+                                color = Color.White.copy(
+                                    alpha = computeDetailCornerPressHighlightColorAlpha(
+                                        lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                        tuning = pressHighlightTuning,
+                                    ),
+                                ),
+                                angle = targetAngle,
+                                falloff = 1.15f,
+                            )
+                        }
+                    },
+                    shadow = {
+                        val liveSpec = animatedGlass.currentSpec()
+                        val boost = buttonState.pressProgress.coerceIn(0f, 1f)
+                        LiquidBackdropShadow(
+                            radius = lerp(8f, 14f, boost).dp,
+                            color = Color.Black.copy(
+                                alpha = computeDetailCornerShadowAlpha(
+                                    spec = liveSpec,
+                                    boost = boost,
+                                ),
+                            ),
+                            alpha = 1f,
+                        )
+                    },
+                    canSampleBackdrop = { currentCanSample?.invoke() != false },
+                    layerBlock = {
+                        val def = buttonState.currentDeformation(size, density, reducedMotion)
+                        translationX = def.translationX
+                        translationY = def.translationY
+                        scaleX = def.scaleX
+                        scaleY = def.scaleY
+                        transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+                    },
+                    onDrawSurface = {
+                        val liveSpec = animatedGlass.currentSpec()
+                        drawDetailCornerGlassFill(
+                            spec = liveSpec,
+                            useFallbackFill = false,
+                        )
+                    },
+                    onDrawFront = {
+                        val liveSpec = animatedGlass.currentSpec()
+                        val def = buttonState.currentDeformation(size, density, reducedMotion)
+                        drawDualContrastGlassContour(
+                            shape = ContinuousCapsule,
+                            isLightSurface = liveSpec.isLightSurface,
+                            edgeBoost = def.edgeBoost,
+                            tuning = pressHighlightTuning,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                        )
+                        drawLiquidInteractiveHighlight(
+                            deformation = def,
+                            shape = ContinuousCapsule,
+                            highlightColor = Color.White,
+                            isLightSurface = liveSpec.isLightSurface,
+                            tuning = pressHighlightTuning,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                        )
+                    },
+                    fallback = {
+                        this
+                            .graphicsLayer {
+                                val def = buttonState.currentDeformation(size, density, reducedMotion)
+                                translationX = def.translationX
+                                translationY = def.translationY
+                                scaleX = def.scaleX
+                                scaleY = def.scaleY
+                                transformOrigin = TransformOrigin(def.pivotX, def.pivotY)
+                            }
+                            .clip(ContinuousCapsule)
+                            .drawWithContent {
+                                val liveSpec = animatedGlass.currentSpec()
+                                val def = buttonState.currentDeformation(size, density, reducedMotion)
+                                drawDetailCornerGlassFill(
+                                    spec = liveSpec,
+                                    useFallbackFill = true,
+                                )
+                                drawContent()
+                                drawDualContrastGlassContour(
+                                    shape = ContinuousCapsule,
+                                    isLightSurface = liveSpec.isLightSurface,
+                                    edgeBoost = def.edgeBoost,
+                                    tuning = pressHighlightTuning,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                )
+                                drawLiquidInteractiveHighlight(
+                                    deformation = def,
+                                    shape = ContinuousCapsule,
+                                    highlightColor = Color.White,
+                                    isLightSurface = liveSpec.isLightSurface,
+                                    tuning = pressHighlightTuning,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                )
+                            }
+                    },
+                ),
+        )
+
+        Box(
+            modifier = Modifier
+                .padding(contentPadding)
+                .graphicsLayer {
+                    val def = buttonState.currentDeformation(size, density, reducedMotion)
+                    translationX = def.contentOffsetX
+                    translationY = def.contentOffsetY
+                    val subtleScale = (1f + (def.scaleX + def.scaleY - 2f) * 0.10f).coerceIn(0.985f, 1.025f)
+                    scaleX = subtleScale
+                    scaleY = subtleScale
+                },
+            contentAlignment = Alignment.Center,
+            content = content,
+        )
+    }
+}
+
+/**
+ * Unified `44dp` capsule Liquid Glass menu trigger (e.g. `排序` pills on Albums and Songs subpages)
+ * sharing [DetailCornerGlassSpec] optics and Liquid Menu bloom handoff with [DetailCornerMoreButton].
+ */
+@Composable
+internal fun DetailCornerMenuPillButton(
+    spec: DetailCornerGlassSpec,
+    backdrop: LiquidBackdrop?,
+    anchorId: String,
+    contentDescription: String,
+    testTag: String,
+    onOpenMenu: (Float, Rect) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 12.dp),
+    glassTier: LiquidGlassTier = LocalLiquidGlassTier.current,
+    canSampleBackdrop: (() -> Boolean)? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    DetailCornerMenuGlassSurface(
+        spec = spec,
+        backdrop = backdrop,
+        shape = ContinuousCapsule,
+        anchorId = anchorId,
+        contentDescription = contentDescription,
+        testTag = testTag,
+        onOpenMenu = onOpenMenu,
+        enabled = enabled,
+        glassTier = glassTier,
+        canSampleBackdrop = canSampleBackdrop,
+        modifier = modifier
+            .defaultMinSize(minHeight = DetailCornerChromeMetrics.ControlHeight)
+            .height(DetailCornerChromeMetrics.ControlHeight),
+    ) {
+        Box(
+            modifier = Modifier.padding(contentPadding),
+            contentAlignment = Alignment.Center,
+            content = content,
+        )
+    }
+}
+
+@Composable
+private fun DetailCornerMenuGlassSurface(
+    spec: DetailCornerGlassSpec,
+    backdrop: LiquidBackdrop?,
+    shape: Shape,
+    anchorId: String,
+    contentDescription: String,
+    testTag: String,
+    onOpenMenu: (Float, Rect) -> Unit,
+    enabled: Boolean,
+    glassTier: LiquidGlassTier,
+    canSampleBackdrop: (() -> Boolean)?,
+    modifier: Modifier = Modifier,
+    content: @Composable BoxScope.() -> Unit,
+) {
+    val dragSession = LocalLiquidMenuDragSession.current
+    val glassEnv = LocalLiquidGlassEnvironment.current
+    val tuning = LocalLiquidGlassTuning.current
+    val pressHighlightTuning = tuning.pressHighlight
+    val buttonOptics = tuning.optics.buttonDefault
+    val animatedGlass = rememberAnimatedDetailCornerGlassState(spec)
+    val lensSupported = remember(shape) { isLiquidGlassLensSupportedShape(shape) }
+    val currentCanSample by rememberUpdatedState(canSampleBackdrop)
+
+    Box(
+        modifier = modifier
+            .previewChromeCapsuleOccluder(
+                zone = PreviewChromeOccluderZone.TOP_CAPSULE,
+                alphaProvider = { dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f },
             )
-        }
+            .testTag(testTag)
+            .semantics {
+                role = Role.Button
+                this.contentDescription = contentDescription
+            }
+            .graphicsLayer {
+                val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
+                alpha = (if (enabled) 1f else 0.45f) * sourceAlpha
+            }
+            .amContextMenuAnchorTrigger(
+                onTap = null,
+                enabled = enabled,
+                isInScrollableContainer = false,
+                bloomShape = shape,
+                anchorId = anchorId,
+                onOpenMenuLabel = contentDescription,
+                onOpenMenu = onOpenMenu,
+            ),
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .liquidBackdropSurface(
+                    backdrop = backdrop,
+                    shape = { shape },
+                    glassTier = glassTier,
+                    effects = { _ ->
+                        val isFullyHidden =
+                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) <= 0.001f
+                        if (isFullyHidden || currentCanSample?.invoke() == false) {
+                            LiquidBackdropEffects.Disabled
+                        } else {
+                            val liveSpec = animatedGlass.currentSpec()
+                            LiquidBackdropEffects(
+                                blurRadiusPx = buttonOptics.blurRadius.toPx(),
+                                refractionHeightPx = buttonOptics.refractionHeight.toPx(),
+                                refractionAmountPx = buttonOptics.refractionAmount.toPx(),
+                                depthEffect = buttonOptics.depthEffect,
+                                chromaticAberration = buttonOptics.chromaticAberration,
+                                applyVibrancy = buttonOptics.vibrancy,
+                                faceRecipe = resolveDetailCornerFaceRecipe(
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    isOled = glassEnv.isOled,
+                                ),
+                            )
+                        }
+                    },
+                    highlight = {
+                        val isFullyHidden =
+                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) <= 0.001f
+                        if (isFullyHidden || !lensSupported || currentCanSample?.invoke() == false) {
+                            null
+                        } else {
+                            val liveSpec = animatedGlass.currentSpec()
+                            LiquidBackdropHighlight(
+                                width = 0.65.dp,
+                                blurRadius = 0.6.dp,
+                                alpha = computeDetailCornerPressHighlightAlpha(
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                    boost = 0f,
+                                    tuning = pressHighlightTuning,
+                                ),
+                                color = Color.White.copy(
+                                    alpha = computeDetailCornerPressHighlightColorAlpha(
+                                        lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                        tuning = pressHighlightTuning,
+                                    ),
+                                ),
+                                angle = 45f,
+                                falloff = 1.15f,
+                            )
+                        }
+                    },
+                    shadow = {
+                        val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
+                        if (sourceAlpha < 0.999f) {
+                            return@liquidBackdropSurface null
+                        }
+                        val liveSpec = animatedGlass.currentSpec()
+                        LiquidBackdropShadow(
+                            radius = 8.dp,
+                            color = Color.Black.copy(
+                                alpha = computeDetailCornerShadowAlpha(
+                                    spec = liveSpec,
+                                    boost = 0f,
+                                ),
+                            ),
+                            alpha = 1f,
+                        )
+                    },
+                    canSampleBackdrop = {
+                        currentCanSample?.invoke() != false &&
+                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) > 0.001f
+                    },
+                    onDrawSurface = {
+                        val liveSpec = animatedGlass.currentSpec()
+                        drawDetailCornerGlassFill(
+                            spec = liveSpec,
+                            useFallbackFill = false,
+                        )
+                    },
+                    onDrawFront = {
+                        val liveSpec = animatedGlass.currentSpec()
+                        drawDualContrastGlassContour(
+                            shape = shape,
+                            isLightSurface = liveSpec.isLightSurface,
+                            edgeBoost = 0f,
+                            tuning = pressHighlightTuning,
+                            lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                        )
+                    },
+                    fallback = {
+                        this
+                            .clip(shape)
+                            .drawWithContent {
+                                val liveSpec = animatedGlass.currentSpec()
+                                drawDetailCornerGlassFill(
+                                    spec = liveSpec,
+                                    useFallbackFill = true,
+                                )
+                                drawContent()
+                                drawDualContrastGlassContour(
+                                    shape = shape,
+                                    isLightSurface = liveSpec.isLightSurface,
+                                    edgeBoost = 0f,
+                                    tuning = pressHighlightTuning,
+                                    lightSurfaceWeight = liveSpec.lightSurfaceWeight,
+                                )
+                            }
+                    },
+                ),
+        )
+        content()
     }
 }
 

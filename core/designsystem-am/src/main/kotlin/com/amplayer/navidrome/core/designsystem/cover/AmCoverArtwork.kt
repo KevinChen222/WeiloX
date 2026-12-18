@@ -14,6 +14,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
@@ -47,6 +48,7 @@ fun AmCoverArtwork(
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
     deferColdLoad: Boolean = false,
+    onPainterLoaded: ((Painter?) -> Unit)? = null,
     placeholderContent: (@Composable () -> Unit)? = null,
 ) {
     val context = LocalContext.current
@@ -104,6 +106,16 @@ fun AmCoverArtwork(
                 contentDescription = contentDescription,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize(),
+                onSuccess = if (onPainterLoaded != null) {
+                    { state -> onPainterLoaded(state.painter) }
+                } else {
+                    null
+                },
+                onError = if (onPainterLoaded != null) {
+                    { onPainterLoaded(null) }
+                } else {
+                    null
+                },
             )
         }
     }

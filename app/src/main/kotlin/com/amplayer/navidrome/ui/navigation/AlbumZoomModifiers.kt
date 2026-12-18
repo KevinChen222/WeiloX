@@ -214,7 +214,7 @@ fun Modifier.albumZoomSourceTopChrome(
             val currentSize = IntSize(widthPx, heightPx)
             onDrawWithContent {
                 val registry = anchorRegistry
-                if (registry != null && registry.activeTopChromeKey == key) {
+                if (registry != null && registry.shouldProxyTopChrome(key)) {
                     val proxyAlpha = registry.currentTopChromeAlpha()
                     if (proxyAlpha <= 0.001f) {
                         return@onDrawWithContent

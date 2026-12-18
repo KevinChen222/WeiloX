@@ -399,7 +399,8 @@ fun LibraryRootScreen(
                             enabled = topBarBackdropEnabled,
                             freezeRecording = {
                                 isNavTransitioning &&
-                                    anchorRegistry?.activeTopChromeKey != rootTopChromeKey
+                                    anchorRegistry?.activeTopChromeKey != rootTopChromeKey &&
+                                    anchorRegistry?.isActiveFlightClosing != true
                             },
                             onDrawOverlay = if (needsTopChromePatch) {
                                 { backdropOriginInRoot ->

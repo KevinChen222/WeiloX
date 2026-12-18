@@ -4,15 +4,11 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
@@ -30,12 +26,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -43,14 +41,13 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -58,20 +55,17 @@ import androidx.compose.ui.layout.ScaleFactor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
-import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.anim.mochiReduceMotion
-import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.content.mochiBlur
 
 /**
@@ -95,6 +89,10 @@ private data class NavRenderLayer<T>(
     val key: Any,
     val isActive: Boolean,
 )
+
+private class ClosingAnchorRecordState {
+    var hasRecorded: Boolean = false
+}
 
 /**
  * Deterministic 2-layer state machine driving [IosParallaxNavHost].
@@ -366,7 +364,6 @@ fun <T> IosParallaxNavHost(
     val albumZoomController = LocalAlbumZoomController.current
     var hostOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var hostSizePx by remember { mutableStateOf(Size.Zero) }
-    val elevatedColor = AmTheme.colors.surfaceElevated
     val resolvedKey = contentKey(targetState)
     val currentOnSuppressedTransitionEnded by rememberUpdatedState(onSuppressedTransitionEnded)
 
@@ -381,6 +378,9 @@ fun <T> IosParallaxNavHost(
     }
     val progress = remember { Animatable(1f) }
     var animatedVersion by remember { mutableIntStateOf(0) }
+    val closingAnchorLayer = rememberGraphicsLayer()
+    val closingAnchorRecordState = remember { ClosingAnchorRecordState() }
+    val collapseDissolveAlpha = remember { Animatable(1f) }
 
     val readProgress: () -> Float = remember(navState, progress) {
         {
@@ -431,14 +431,16 @@ fun <T> IosParallaxNavHost(
             anchorRect = anchorRect,
         )
         if (started) {
-            val flightKey = navState.activeAnchorRect?.anchorKey
+            closingAnchorRecordState.hasRecorded = false
+            val resolvedAnchor = navState.activeAnchorRect
+            val flightKey = resolvedAnchor?.anchorKey
             if (!reduceMotion &&
                 (navState.mode == NavTransitionMode.ANCHOR_EXPAND ||
                     navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) &&
                 flightKey != null
             ) {
-                val candidateKey = navState.activeAnchorRect?.topChromeKey
-                val effectiveTopChromeKey = if (candidateKey != null) {
+                val candidateKey = resolvedAnchor.topChromeKey
+                if (candidateKey != null) {
                     val liveChrome = albumZoomController?.resolveSourceTopChrome(candidateKey)
                     val liveBottom = if (
                         liveChrome != null &&
@@ -449,26 +451,9 @@ fun <T> IosParallaxNavHost(
                     } else {
                         0f
                     }
-                    val topChromeBottomInRoot = if (liveBottom > 0f) {
-                        liveBottom
-                    } else {
-                        anchorRegistry?.resolveTopChromeBottom(candidateKey) ?: 0f
+                    if (liveBottom > 0f) {
+                        anchorRegistry?.updateTopChromeBottom(candidateKey, liveBottom)
                     }
-                    val anchorTopInRoot =
-                        hostOriginInRoot.y +
-                            (navState.activeAnchorRect?.top ?: Float.POSITIVE_INFINITY)
-                    if (
-                        AnchorCardTransitionSpec.shouldProxyAnchorTopChrome(
-                            anchorTopInRoot = anchorTopInRoot,
-                            topChromeBottomInRoot = topChromeBottomInRoot,
-                        )
-                    ) {
-                        candidateKey
-                    } else {
-                        null
-                    }
-                } else {
-                    null
                 }
                 val commitStart = if (navState.mode == NavTransitionMode.ANCHOR_COLLAPSE) {
                     predictiveBackState?.consumeCommitStart(flightKey)
@@ -477,16 +462,18 @@ fun <T> IosParallaxNavHost(
                     null
                 }
                 activeCommitStart = commitStart
-                val hasBridge = anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null ||
-                    anchorRegistry?.resolvePainter(flightKey) != null ||
-                    anchorRegistry?.resolveListRowBridge(flightKey) != null
+                val hasCoverBridgeOnStart = resolvedAnchor.isHeroCard && (
+                    (resolvedAnchor.hasEditorialBridge &&
+                        anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null) ||
+                        anchorRegistry?.resolvePainter(flightKey) != null
+                    )
                 anchorRegistry?.beginFlight(
                     key = flightKey,
-                    hasSourceBridge = hasBridge,
+                    hasSourceBridge = hasCoverBridgeOnStart,
                     isClosing = navState.mode == NavTransitionMode.ANCHOR_COLLAPSE,
                     readExpandFraction = readExpandFraction,
-                    topChromeKey = effectiveTopChromeKey,
-                    anchorRect = navState.activeAnchorRect,
+                    topChromeKey = candidateKey,
+                    anchorRect = resolvedAnchor,
                     containerColor = containerColor,
                     closingStartRect = commitStart?.startRect,
                     closingStartCornerDp = commitStart?.startCornerDp,
@@ -659,16 +646,62 @@ fun <T> IosParallaxNavHost(
         )
     }
 
-    val heroBridge = remember(anchorRegistry, activeAnchor?.anchorKey) {
-        activeAnchor?.anchorKey?.let { key -> anchorRegistry?.resolveHeroBridge(key) }
+    val heroBridge = remember(
+        anchorRegistry,
+        activeAnchor?.anchorKey,
+        activeAnchor?.hasEditorialBridge,
+    ) {
+        if (activeAnchor?.hasEditorialBridge == true) {
+            activeAnchor.anchorKey?.let { key -> anchorRegistry?.resolveHeroBridge(key) }
+        } else {
+            null
+        }
     }
-    val bridgePainter = heroBridge?.painter ?: remember(anchorRegistry, activeAnchor?.anchorKey) {
-        activeAnchor?.anchorKey?.let { anchorRegistry?.resolvePainter(it) }
+    val bridgePainter = remember(
+        anchorRegistry,
+        activeAnchor?.anchorKey,
+        activeAnchor?.isHeroCard,
+        heroBridge,
+    ) {
+        if (activeAnchor?.isHeroCard == true) {
+            heroBridge?.painter ?: activeAnchor.anchorKey?.let { anchorRegistry?.resolvePainter(it) }
+        } else {
+            null
+        }
     }
     val listRowBridge = remember(anchorRegistry, activeAnchor?.anchorKey) {
         activeAnchor?.anchorKey?.let { key -> anchorRegistry?.resolveListRowBridge(key) }
     }
-    val hasAnySourceBridge = bridgePainter != null || listRowBridge != null
+    val hasCoverBridge = bridgePainter != null
+    val isInterruptibleAnchorCollapse = isTransitioning &&
+        mode == NavTransitionMode.ANCHOR_COLLAPSE &&
+        !reduceMotion &&
+        activeAnchor != null
+
+    LaunchedEffect(currentVersion, isInterruptibleAnchorCollapse, activeAnchor, anchorRegistry) {
+        collapseDissolveAlpha.snapTo(1f)
+        if (!isInterruptibleAnchorCollapse || activeAnchor == null || anchorRegistry == null) {
+            return@LaunchedEffect
+        }
+        snapshotFlow { anchorRegistry.isLiveTargetOffscreen(activeAnchor) }
+            .distinctUntilChanged()
+            .collect { offscreen ->
+                if (offscreen) {
+                    collapseDissolveAlpha.animateTo(
+                        targetValue = 0f,
+                        animationSpec = tween(durationMillis = 130, easing = FastOutSlowInEasing),
+                    )
+                } else if (collapseDissolveAlpha.value < 0.999f) {
+                    collapseDissolveAlpha.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = 110, easing = FastOutSlowInEasing),
+                    )
+                }
+            }
+    }
+
+    fun liveAnchorFor(anchor: AnchorCardHostRect): AnchorCardHostRect =
+        anchorRegistry?.resolveLiveHostRect(anchor) ?: anchor
     DisposableEffect(anchorRegistry) {
         onDispose { anchorRegistry?.clearFlight() }
     }
@@ -745,8 +778,14 @@ fun <T> IosParallaxNavHost(
             // mid-flight Push <-> Pop reversals and when the exiting layer finishes and disposes.
             layers.forEach { layer ->
                 key(layer.key) {
+                    val isParkedClosingAnchor = isInterruptibleAnchorCollapse && !layer.isActive
                     val layerZ = if (isPredictivePreview) {
                         if (layer.isActive) 1f else 0f
+                    } else if (isParkedClosingAnchor) {
+                        // Park the closing route behind the returning active screen (0f) so
+                        // scrolls and taps on Layer 0 work from t=0ms while its live display list
+                        // is replayed on the zero-pointerInput visual overlay at zIndex=1f.
+                        -1f
                     } else if (layer.isActive) {
                         navState.activeLayerZIndex()
                     } else {
@@ -881,6 +920,32 @@ fun <T> IosParallaxNavHost(
                             }
                         }
 
+                        // Parked closing anchor route (zIndex = -1f): records its unscaled display
+                        // list into closingAnchorLayer while contentAlpha > 0f and skips direct
+                        // screen draw; the zIndex = 1f visual overlay replays it without blocking
+                        // touch events on the returning screen at zIndex = 0f.
+                        isParkedClosingAnchor -> Modifier.drawWithCache {
+                            val widthPx = size.width.roundToInt()
+                            val heightPx = size.height.roundToInt()
+                            onDrawWithContent {
+                                val expand = readExpandFraction()
+                                val contentAlpha = AnchorCardTransitionSpec.anchorCardContentAlpha(
+                                    expandFraction = expand,
+                                    isClosing = true,
+                                )
+                                if (
+                                    widthPx > 0 &&
+                                    heightPx > 0 &&
+                                    (contentAlpha > 0.001f || !closingAnchorRecordState.hasRecorded)
+                                ) {
+                                    closingAnchorLayer.record(size = IntSize(widthPx, heightPx)) {
+                                        this@onDrawWithContent.drawContent()
+                                    }
+                                    closingAnchorRecordState.hasRecorded = true
+                                }
+                            }
+                        }
+
                         // Expanded page itself: hardware rounded-rect clip growing from the source
                         // card rect, with a colour-blended opaque surface and no border stroke.
                         isAnchorMode && isTopMovingSheet && activeAnchor != null -> {
@@ -890,11 +955,12 @@ fun <T> IosParallaxNavHost(
                                 readExpandFraction,
                                 density,
                                 closingCommitStart,
+                                anchorRegistry,
                             ) {
                                 AnchorRevealClipShape(
                                     readSizeRect = { size ->
                                         resolveAnchorRevealRect(
-                                            anchor = anchor,
+                                            anchor = liveAnchorFor(anchor),
                                             fullWidth = size.width,
                                             fullHeight = size.height,
                                             expandFraction = readExpandFraction(),
@@ -903,7 +969,7 @@ fun <T> IosParallaxNavHost(
                                     readCornerPx = {
                                         with(density) {
                                             resolveAnchorRevealCornerDp(
-                                                anchor = anchor,
+                                                anchor = liveAnchorFor(anchor),
                                                 expandFraction = readExpandFraction(),
                                             ).dp.toPx()
                                         }
@@ -921,7 +987,7 @@ fun <T> IosParallaxNavHost(
                                             .toPx()
                                     alpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
                                         expandFraction = expand,
-                                        hasSourceBridge = hasAnySourceBridge,
+                                        hasSourceBridge = hasCoverBridge,
                                         isClosing =
                                             mode == NavTransitionMode.ANCHOR_COLLAPSE,
                                     )
@@ -932,7 +998,7 @@ fun <T> IosParallaxNavHost(
                                         containerColor
                                     } else {
                                         val startSurfaceColor =
-                                            listRowBridge?.containerColor ?: elevatedColor
+                                            listRowBridge?.containerColor ?: containerColor
                                         lerp(
                                             startSurfaceColor,
                                             containerColor,
@@ -951,8 +1017,14 @@ fun <T> IosParallaxNavHost(
                         isAnchorMode && isUnderlyingSheet && activeAnchor != null -> Modifier
                             .background(containerColor)
                             .graphicsLayer {
+                                val dissolve = if (isInterruptibleAnchorCollapse) {
+                                    collapseDissolveAlpha.value.coerceIn(0f, 1f)
+                                } else {
+                                    1f
+                                }
                                 val expand = readExpandFraction() *
-                                    (closingCommitStart?.startUnderlayExpand ?: 1f)
+                                    (closingCommitStart?.startUnderlayExpand ?: 1f) *
+                                    dissolve
                                 val scale = AnchorCardTransitionSpec.anchorUnderlayScale(
                                     expandFraction = expand,
                                     reduceMotion = reduceMotion,
@@ -963,8 +1035,14 @@ fun <T> IosParallaxNavHost(
                                 translationX = 0f
                             }
                             .mochiBlur(continuous = true, overflow = 16.dp) {
+                                val dissolve = if (isInterruptibleAnchorCollapse) {
+                                    collapseDissolveAlpha.value.coerceIn(0f, 1f)
+                                } else {
+                                    1f
+                                }
                                 val expand = readExpandFraction() *
-                                    (closingCommitStart?.startUnderlayExpand ?: 1f)
+                                    (closingCommitStart?.startUnderlayExpand ?: 1f) *
+                                    dissolve
                                 AnchorCardTransitionSpec.anchorUnderlayBlurDp(
                                     expandFraction = expand,
                                     reduceMotion = reduceMotion,
@@ -1033,6 +1111,7 @@ fun <T> IosParallaxNavHost(
                         val isAnchorTopSheet = isAnchorMode &&
                             !reduceMotion &&
                             isTopMovingSheet &&
+                            !isParkedClosingAnchor &&
                             activeAnchor != null
                         val isPredictiveTopSheet = isPredictivePreview &&
                             layer.isActive &&
@@ -1045,7 +1124,7 @@ fun <T> IosParallaxNavHost(
                                 .graphicsLayer {
                                     when {
                                         isAnchorTopSheet && activeAnchor != null -> {
-                                            val anchor = activeAnchor
+                                            val anchor = liveAnchorFor(activeAnchor)
                                             val expand = readExpandFraction()
                                             val reveal = resolveAnchorRevealRect(
                                                 anchor = anchor,
@@ -1142,9 +1221,10 @@ fun <T> IosParallaxNavHost(
                                                         mode == NavTransitionMode.ANCHOR_COLLAPSE,
                                                 )
                                             if (bridgeAlpha <= 0.001f) return@drawBehind
+                                            val currentAnchor = liveAnchorFor(anchor)
                                             val reveal =
                                                 resolveAnchorRevealRect(
-                                                    anchor = anchor,
+                                                    anchor = currentAnchor,
                                                     fullWidth = size.width,
                                                     fullHeight = size.height,
                                                     expandFraction = expand,
@@ -1229,16 +1309,17 @@ fun <T> IosParallaxNavHost(
                                                 )
                                             alpha = editorialAlpha
                                             if (editorialAlpha > 0.001f) {
+                                                val currentAnchor = liveAnchorFor(anchor)
                                                 val reveal =
                                                     resolveAnchorRevealRect(
-                                                        anchor = anchor,
+                                                        anchor = currentAnchor,
                                                         fullWidth = hostSizePx.width,
                                                         fullHeight = hostSizePx.height,
                                                         expandFraction = expand,
                                                     )
                                                 val scale = (
                                                     reveal.width /
-                                                        (anchor.right - anchor.left)
+                                                        (currentAnchor.right - currentAnchor.left)
                                                             .coerceAtLeast(1f)
                                                     ).coerceIn(0.85f, 1.45f)
                                                 transformOrigin = TransformOrigin(0f, 1f)
@@ -1265,100 +1346,6 @@ fun <T> IosParallaxNavHost(
                                     )
                                 }
                             }
-
-                            val rowBridge = listRowBridge
-                            if (!anchor.isHeroCard && rowBridge != null) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(
-                                            with(density) { anchor.width.toDp() },
-                                            with(density) { anchor.height.toDp() },
-                                        )
-                                        .graphicsLayer {
-                                            val expand = readExpandFraction()
-                                            val rowAlpha =
-                                                AnchorCardTransitionSpec.anchorListRowBridgeAlpha(
-                                                    expandFraction = expand,
-                                                    isClosing =
-                                                        mode == NavTransitionMode.ANCHOR_COLLAPSE,
-                                                )
-                                            alpha = rowAlpha
-                                            if (rowAlpha > 0.001f) {
-                                                val reveal =
-                                                    resolveAnchorRevealRect(
-                                                        anchor = anchor,
-                                                        fullWidth = hostSizePx.width,
-                                                        fullHeight = hostSizePx.height,
-                                                        expandFraction = expand,
-                                                    )
-                                                val scale = (
-                                                    reveal.width /
-                                                        anchor.width.coerceAtLeast(1f)
-                                                    ).coerceIn(0.95f, 1.08f)
-                                                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                                translationX =
-                                                    reveal.center.x - anchor.width * 0.5f
-                                                translationY =
-                                                    reveal.center.y - anchor.height * 0.5f
-                                                scaleX = scale
-                                                scaleY = scale
-                                            }
-                                        },
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxSize()
-                                            .padding(horizontal = 16.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Box(
-                                            modifier = Modifier.size(28.dp),
-                                            contentAlignment = Alignment.Center,
-                                        ) {
-                                            Image(
-                                                painter = rememberVectorPainter(rowBridge.icon),
-                                                contentDescription = null,
-                                                colorFilter = ColorFilter.tint(
-                                                    AmTheme.colors.brandPrimary,
-                                                ),
-                                                modifier = Modifier.size(22.dp),
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.width(12.dp))
-                                        Text(
-                                            text = rowBridge.label,
-                                            style = AmTheme.typography.title3.copy(
-                                                fontSize = 19.sp,
-                                                fontWeight = FontWeight.Normal,
-                                            ),
-                                            color = AmTheme.colors.labelPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.weight(1f),
-                                        )
-                                        if (rowBridge.countLabel.isNotEmpty() &&
-                                            rowBridge.countLabel != "0"
-                                        ) {
-                                            Text(
-                                                text = rowBridge.countLabel,
-                                                style = AmTheme.typography.subhead.tabularNumbers,
-                                                color = AmTheme.colors.labelSecondary,
-                                            )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                        }
-                                        Image(
-                                            painter = rememberVectorPainter(
-                                                rowBridge.chevronIcon,
-                                            ),
-                                            contentDescription = null,
-                                            colorFilter = ColorFilter.tint(
-                                                AmTheme.colors.labelTertiary,
-                                            ),
-                                            modifier = Modifier.size(16.dp),
-                                        )
-                                    }
-                                }
-                            }
                         }
 
                         if (isUnderlyingSheet) {
@@ -1382,8 +1369,14 @@ fun <T> IosParallaxNavHost(
                                                 }
                                             }
                                             isAnchorMode -> {
+                                                val dissolve = if (isInterruptibleAnchorCollapse) {
+                                                    collapseDissolveAlpha.value.coerceIn(0f, 1f)
+                                                } else {
+                                                    1f
+                                                }
                                                 val expand = readExpandFraction() *
-                                                    (closingCommitStart?.startUnderlayExpand ?: 1f)
+                                                    (closingCommitStart?.startUnderlayExpand ?: 1f) *
+                                                    dissolve
                                                 AnchorCardTransitionSpec.anchorUnderlayScrimAlpha(
                                                     expand,
                                                 )
@@ -1422,6 +1415,263 @@ fun <T> IosParallaxNavHost(
                 }
             }
 
+            // Visual-only collapsing overlay (zIndex = 1f, zero pointerInput): draws AFTER the
+            // returning active screen (zIndex = 0f) so live scrolled anchor coordinates are already
+            // synced for this exact vsync frame while touches pass straight through to Layer 0.
+            if (isInterruptibleAnchorCollapse && activeAnchor != null) {
+                val anchor = activeAnchor
+                val closingRevealShape = remember(
+                    anchor,
+                    readExpandFraction,
+                    density,
+                    closingCommitStart,
+                    anchorRegistry,
+                ) {
+                    AnchorRevealClipShape(
+                        readSizeRect = { size ->
+                            resolveAnchorRevealRect(
+                                anchor = liveAnchorFor(anchor),
+                                fullWidth = size.width,
+                                fullHeight = size.height,
+                                expandFraction = readExpandFraction(),
+                            )
+                        },
+                        readCornerPx = {
+                            with(density) {
+                                resolveAnchorRevealCornerDp(
+                                    anchor = liveAnchorFor(anchor),
+                                    expandFraction = readExpandFraction(),
+                                ).dp.toPx()
+                            }
+                        },
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(1f)
+                        .graphicsLayer {
+                            val expand = readExpandFraction()
+                            val dissolve = collapseDissolveAlpha.value.coerceIn(0f, 1f)
+                            shape = closingRevealShape
+                            clip = true
+                            shadowElevation =
+                                AnchorCardTransitionSpec.anchorCardElevationDp(expand)
+                                    .dp
+                                    .toPx() * dissolve
+                            alpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
+                                expandFraction = expand,
+                                hasSourceBridge = hasCoverBridge,
+                                isClosing = true,
+                            ) * dissolve
+                        }
+                        .drawWithContent {
+                            val expand = readExpandFraction()
+                            val surfaceColor = if (anchor.isHeroCard) {
+                                containerColor
+                            } else {
+                                val startSurfaceColor =
+                                    listRowBridge?.containerColor ?: containerColor
+                                lerp(
+                                    startSurfaceColor,
+                                    containerColor,
+                                    AnchorCardTransitionSpec.anchorSurfaceBlendFraction(expand),
+                                )
+                            }
+                            drawRect(surfaceColor)
+                            drawContent()
+                        },
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val expand = readExpandFraction()
+                                val contentAlpha = AnchorCardTransitionSpec.anchorCardContentAlpha(
+                                    expandFraction = expand,
+                                    isClosing = true,
+                                )
+                                alpha = contentAlpha
+                                if (contentAlpha > 0.001f) {
+                                    val currentAnchor = liveAnchorFor(anchor)
+                                    val reveal = resolveAnchorRevealRect(
+                                        anchor = currentAnchor,
+                                        fullWidth = size.width,
+                                        fullHeight = size.height,
+                                        expandFraction = expand,
+                                    )
+                                    val contentScale = if (closingCommitStart != null) {
+                                        AnchorCardTransitionSpec.anchorContentScaleFromStart(
+                                            source = currentAnchor,
+                                            fullWidth = size.width,
+                                            startScale = closingCommitStart.startRect.width /
+                                                size.width.coerceAtLeast(1f),
+                                            expandFraction = expand,
+                                        )
+                                    } else {
+                                        AnchorCardTransitionSpec.anchorContentScale(
+                                            source = currentAnchor,
+                                            fullWidth = size.width,
+                                            expandFraction = expand,
+                                        )
+                                    }
+                                    transformOrigin = TransformOrigin(0.5f, 0f)
+                                    translationX = reveal.center.x - size.width * 0.5f
+                                    translationY =
+                                        AnchorCardTransitionSpec.anchorContentTranslationY(
+                                            revealTop = reveal.top,
+                                            statusBarTopPx = statusBarTopPx,
+                                            expandFraction = expand,
+                                        )
+                                    scaleX = contentScale
+                                    scaleY = contentScale
+                                }
+                            }
+                            .drawBehind {
+                                val contentAlpha = AnchorCardTransitionSpec.anchorCardContentAlpha(
+                                    expandFraction = readExpandFraction(),
+                                    isClosing = true,
+                                )
+                                if (closingAnchorRecordState.hasRecorded && contentAlpha > 0.001f) {
+                                    drawLayer(closingAnchorLayer)
+                                }
+                            },
+                    )
+
+                    if (bridgePainter != null) {
+                        val painter = bridgePainter
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .drawBehind {
+                                    val expand = readExpandFraction()
+                                    val bridgeAlpha =
+                                        AnchorCardTransitionSpec.anchorSourceBridgeAlpha(
+                                            expandFraction = expand,
+                                            isClosing = true,
+                                        )
+                                    if (bridgeAlpha <= 0.001f) return@drawBehind
+                                    val currentAnchor = liveAnchorFor(anchor)
+                                    val reveal = resolveAnchorRevealRect(
+                                        anchor = currentAnchor,
+                                        fullWidth = size.width,
+                                        fullHeight = size.height,
+                                        expandFraction = expand,
+                                    )
+                                    val bridgeWidth = reveal.width
+                                    val bridgeHeight = reveal.height
+                                    if (bridgeWidth <= 0f || bridgeHeight <= 0f) {
+                                        return@drawBehind
+                                    }
+                                    val bridgeSize = Size(bridgeWidth, bridgeHeight)
+                                    val intrinsic = painter.intrinsicSize
+                                    val scaleFactor = if (
+                                        intrinsic.isSpecified &&
+                                        intrinsic.width > 0f &&
+                                        intrinsic.height > 0f
+                                    ) {
+                                        ContentScale.Crop.computeScaleFactor(
+                                            intrinsic,
+                                            bridgeSize,
+                                        )
+                                    } else {
+                                        ScaleFactor(1f, 1f)
+                                    }
+                                    val drawWidth = if (
+                                        intrinsic.isSpecified &&
+                                        intrinsic.width > 0f
+                                    ) {
+                                        intrinsic.width * scaleFactor.scaleX
+                                    } else {
+                                        bridgeWidth
+                                    }
+                                    val drawHeight = if (
+                                        intrinsic.isSpecified &&
+                                        intrinsic.height > 0f
+                                    ) {
+                                        intrinsic.height * scaleFactor.scaleY
+                                    } else {
+                                        bridgeHeight
+                                    }
+                                    val left = reveal.left + (bridgeWidth - drawWidth) * 0.5f
+                                    val top = reveal.top + (bridgeHeight - drawHeight) * 0.5f
+                                    clipRect(
+                                        left = reveal.left,
+                                        top = reveal.top,
+                                        right = reveal.right,
+                                        bottom = reveal.bottom,
+                                    ) {
+                                        translate(left = left, top = top) {
+                                            with(painter) {
+                                                draw(
+                                                    size = Size(drawWidth, drawHeight),
+                                                    alpha = bridgeAlpha,
+                                                )
+                                            }
+                                        }
+                                    }
+                                },
+                        )
+                    }
+
+                    val heroVisual = heroBridge
+                    val heroEditorialOverlay = heroVisual?.editorialOverlay
+                    if (
+                        heroVisual != null &&
+                        heroEditorialOverlay != null &&
+                        bridgePainter != null
+                    ) {
+                        val bridge = bridgePainter
+                        Box(
+                            modifier = Modifier
+                                .size(
+                                    with(density) { anchor.width.toDp() },
+                                    with(density) { anchor.height.toDp() },
+                                )
+                                .graphicsLayer {
+                                    val expand = readExpandFraction()
+                                    val editorialAlpha =
+                                        AnchorCardTransitionSpec.anchorHeroEditorialAlpha(expand)
+                                    alpha = editorialAlpha
+                                    if (editorialAlpha > 0.001f) {
+                                        val currentAnchor = liveAnchorFor(anchor)
+                                        val reveal = resolveAnchorRevealRect(
+                                            anchor = currentAnchor,
+                                            fullWidth = hostSizePx.width,
+                                            fullHeight = hostSizePx.height,
+                                            expandFraction = expand,
+                                        )
+                                        val scale = (
+                                            reveal.width /
+                                                (currentAnchor.right - currentAnchor.left)
+                                                    .coerceAtLeast(1f)
+                                            ).coerceIn(0.85f, 1.45f)
+                                        transformOrigin = TransformOrigin(0f, 1f)
+                                        translationX = reveal.left
+                                        translationY =
+                                            reveal.bottom - (anchor.bottom - anchor.top)
+                                        scaleX = scale
+                                        scaleY = scale
+                                    }
+                                },
+                        ) {
+                            HomeHeroAlbumCardBottomBlurBackdrop(
+                                painter = bridge,
+                                blurEffect = heroVisual.bottomBlurEffect,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                            HomeHeroAlbumCardEditorialOverlay(
+                                overlay = heroEditorialOverlay,
+                                onPlayClick = null,
+                                hasBlurBackdrop = heroVisual.bottomBlurEffect != null,
+                                showPlayButton = heroVisual.showPlayButton,
+                                modifier = Modifier.align(Alignment.BottomCenter),
+                            )
+                        }
+                    }
+                }
+            }
+
             // Layer D: replay the live source top chrome above the flying card (zIndex = 2f,
             // zero pointerInput). Always mounted so Compose invalidates draw on every animation
             // frame; visibility and offsets are gated entirely inside graphicsLayer/drawBehind.
@@ -1430,11 +1680,13 @@ fun <T> IosParallaxNavHost(
                     .fillMaxSize()
                     .zIndex(2f)
                     .graphicsLayer {
+                        val topChromeKey = anchorRegistry?.activeTopChromeKey
                         alpha = if (
                             !isAnchorMode ||
                             !isTransitioning ||
                             reduceMotion ||
-                            anchorRegistry?.activeTopChromeKey == null ||
+                            topChromeKey == null ||
+                            anchorRegistry?.shouldProxyTopChrome(topChromeKey) != true ||
                             albumZoomController == null
                         ) {
                             0f
@@ -1445,10 +1697,11 @@ fun <T> IosParallaxNavHost(
                         }
                     }
                     .drawBehind {
+                        val topChromeKey = anchorRegistry?.activeTopChromeKey ?: return@drawBehind
                         if (!isAnchorMode ||
                             !isTransitioning ||
                             reduceMotion ||
-                            anchorRegistry?.activeTopChromeKey == null ||
+                            anchorRegistry?.shouldProxyTopChrome(topChromeKey) != true ||
                             albumZoomController == null
                         ) {
                             return@drawBehind
@@ -1461,8 +1714,6 @@ fun <T> IosParallaxNavHost(
                             return@drawBehind
                         }
                         val controller = albumZoomController ?: return@drawBehind
-                        val topChromeKey =
-                            anchorRegistry?.activeTopChromeKey ?: return@drawBehind
                         val chromeState =
                             controller.resolveSourceTopChrome(topChromeKey) ?: return@drawBehind
                         if (!chromeState.hasRecorded) return@drawBehind

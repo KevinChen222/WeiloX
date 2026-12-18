@@ -528,9 +528,7 @@ fun DownloadsScreen(
                 onBack = onBack,
                 backTestTag = "downloads_back",
                 topBarBackdrop = topBarBackdrop,
-                canSampleBackdrop = {
-                    !isNavTransitioning && !confirmationVisible && !dialogBackdropTracker.isActive
-                },
+                canSampleBackdrop = { !isNavTransitioning },
                 titleAlphaProvider = { (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f) },
             )
         }

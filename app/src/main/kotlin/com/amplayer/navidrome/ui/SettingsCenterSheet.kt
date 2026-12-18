@@ -81,8 +81,6 @@ import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
-import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
@@ -443,14 +441,19 @@ fun SettingsCenterScreen(
                             modifier = Modifier.fillMaxSize(),
                         ) { page ->
                             val isInnerNavTransitioning = LocalIsNavTransitioning.current
+                            val rootTopBarBackdropEnabled = isRootTopBarScrolled ||
+                                isInnerNavTransitioning ||
+                                hasSettingsOverlay
                             val freezeTopBlur = {
                                 isOuterNavTransitioning ||
                                     isInnerNavTransitioning ||
                                     hasSettingsOverlay
                             }
-                            val rootTopBarBackdropEnabled = isRootTopBarScrolled ||
-                                isInnerNavTransitioning ||
-                                hasSettingsOverlay
+                            val canSampleRootTopBar = {
+                                !isOuterNavTransitioning &&
+                                    !isInnerNavTransitioning &&
+                                    rootTopBarBackdropEnabled
+                            }
                             when (page) {
                                 SettingsSubPage.ROOT -> {
                                     Box(
@@ -677,7 +680,7 @@ fun SettingsCenterScreen(
                                                 alphaProvider = rootTopBarBlurAlphaProvider,
                                                 backdrop = rootTopBarBackdrop,
                                                 enableProgressiveBlur = true,
-                                                canSampleBackdrop = { !freezeTopBlur() && rootTopBarBackdropEnabled },
+                                                canSampleBackdrop = canSampleRootTopBar,
                                             )
                                             Column(
                                                 modifier = Modifier
@@ -705,16 +708,18 @@ fun SettingsCenterScreen(
                                                         color = colors.labelPrimary,
                                                         modifier = Modifier.align(Alignment.Center),
                                                     )
-                                                    LiquidGlassCircleButton(
+                                                    val settingsCornerGlassSpec = remember(colors.isDark) {
+                                                        resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
+                                                    }
+                                                    DetailCornerCircleButton(
                                                         onClick = onBack,
-                                                        contentDescription = stringResource(R.string.settings_done),
-                                                        size = 36.dp,
-                                                        style = LiquidGlassStyle.CLEAR,
+                                                        spec = settingsCornerGlassSpec,
                                                         backdrop = rootTopBarBackdrop,
-                                                        canSampleBackdrop = { !freezeTopBlur() && rootTopBarBackdropEnabled },
-                                                        modifier = Modifier
-                                                            .align(Alignment.CenterEnd)
-                                                            .testTag("settings_done_button"),
+                                                        contentDescription = stringResource(R.string.settings_done),
+                                                        testTag = "settings_done_button",
+                                                        size = 36.dp,
+                                                        canSampleBackdrop = canSampleRootTopBar,
+                                                        modifier = Modifier.align(Alignment.CenterEnd),
                                                     ) {
                                                         Image(
                                                             painter = rememberVectorPainter(AmIcons.Close),

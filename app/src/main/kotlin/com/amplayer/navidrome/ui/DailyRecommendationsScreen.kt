@@ -21,7 +21,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -31,8 +30,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -43,9 +40,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -72,12 +67,10 @@ import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
-import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButtonGroup
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiTrackListSkeleton
-import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
@@ -85,21 +78,10 @@ import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropEffects
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropHighlight
-import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdropShadow
 import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
-import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
-import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
-import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
-import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
-import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -842,7 +824,7 @@ private fun DailyRecommendationsGlassScaffold(
                                 alpha = (1f - collapseState.largeTitleAlpha()).coerceIn(0f, 1f)
                             },
                     )
-                    DailyCornerMoreButton(
+                    DetailCornerMoreButton(
                         spec = cornerGlassSpec,
                         iconTint = cornerGlassSpec.iconTint,
                         backdrop = topBarBackdrop,
@@ -858,175 +840,6 @@ private fun DailyRecommendationsGlassScaffold(
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun DailyCornerMoreButton(
-    spec: DetailCornerGlassSpec,
-    iconTint: Color,
-    backdrop: LiquidBackdrop?,
-    glassTier: LiquidGlassTier,
-    canSampleBackdrop: () -> Boolean,
-    enabled: Boolean,
-    contentDescription: String,
-    anchorId: String,
-    testTag: String,
-    onOpenMenu: (Float, Rect) -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val dragSession = LocalLiquidMenuDragSession.current
-    val glassEnv = LocalLiquidGlassEnvironment.current
-    val tuning = LocalLiquidGlassTuning.current
-    val pressHighlightTuning = tuning.pressHighlight
-    val buttonOptics = tuning.optics.buttonDefault
-    val lensSupported = remember { isLiquidGlassLensSupportedShape(CircleShape) }
-    val currentCanSample by rememberUpdatedState(canSampleBackdrop)
-
-    Box(
-        modifier = modifier
-            .size(DetailCornerChromeMetrics.ControlHeight)
-            .previewChromeCapsuleOccluder(
-                zone = PreviewChromeOccluderZone.TOP_CAPSULE,
-                alphaProvider = { dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f },
-            )
-            .testTag(testTag)
-            .semantics {
-                role = Role.Button
-                this.contentDescription = contentDescription
-            }
-            .graphicsLayer {
-                val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
-                alpha = (if (enabled) 1f else 0.45f) * sourceAlpha
-            }
-            .amContextMenuAnchorTrigger(
-                onTap = null,
-                enabled = enabled,
-                isInScrollableContainer = false,
-                bloomShape = CircleShape,
-                anchorId = anchorId,
-                onOpenMenuLabel = contentDescription,
-                onOpenMenu = onOpenMenu,
-            ),
-        contentAlignment = Alignment.Center,
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .liquidBackdropSurface(
-                    backdrop = backdrop,
-                    shape = { CircleShape },
-                    glassTier = glassTier,
-                    effects = { _ ->
-                        val isFullyHidden =
-                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) <= 0.001f
-                        if (isFullyHidden || !currentCanSample()) {
-                            LiquidBackdropEffects.Disabled
-                        } else {
-                            LiquidBackdropEffects(
-                                blurRadiusPx = buttonOptics.blurRadius.toPx(),
-                                refractionHeightPx = buttonOptics.refractionHeight.toPx(),
-                                refractionAmountPx = buttonOptics.refractionAmount.toPx(),
-                                depthEffect = buttonOptics.depthEffect,
-                                chromaticAberration = buttonOptics.chromaticAberration,
-                                applyVibrancy = buttonOptics.vibrancy,
-                                faceRecipe = resolveDetailCornerFaceRecipe(
-                                    lightSurfaceWeight = spec.lightSurfaceWeight,
-                                    isOled = glassEnv.isOled,
-                                ),
-                            )
-                        }
-                    },
-                    highlight = {
-                        val isFullyHidden =
-                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) <= 0.001f
-                        if (isFullyHidden || !lensSupported || !currentCanSample()) {
-                            null
-                        } else {
-                            LiquidBackdropHighlight(
-                                width = 0.65.dp,
-                                blurRadius = 0.6.dp,
-                                alpha = computeDetailCornerPressHighlightAlpha(
-                                    lightSurfaceWeight = spec.lightSurfaceWeight,
-                                    boost = 0f,
-                                    tuning = pressHighlightTuning,
-                                ),
-                                color = Color.White.copy(
-                                    alpha = computeDetailCornerPressHighlightColorAlpha(
-                                        lightSurfaceWeight = spec.lightSurfaceWeight,
-                                        tuning = pressHighlightTuning,
-                                    ),
-                                ),
-                                angle = 45f,
-                                falloff = 1.15f,
-                            )
-                        }
-                    },
-                    shadow = {
-                        val sourceAlpha = dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f
-                        if (sourceAlpha < 0.999f) {
-                            return@liquidBackdropSurface null
-                        }
-                        LiquidBackdropShadow(
-                            radius = 8.dp,
-                            color = Color.Black.copy(
-                                alpha = computeDetailCornerShadowAlpha(
-                                    spec = spec,
-                                    boost = 0f,
-                                ),
-                            ),
-                            alpha = 1f,
-                        )
-                    },
-                    canSampleBackdrop = {
-                        currentCanSample() &&
-                            (dragSession?.triggerVisibilityAlpha(anchorId) ?: 1f) > 0.001f
-                    },
-                    onDrawSurface = {
-                        if (spec.secondaryScrim.alpha > 0.001f) {
-                            drawRect(color = spec.secondaryScrim)
-                        }
-                        if (spec.primaryFill.alpha > 0.001f) {
-                            drawRect(color = spec.primaryFill)
-                        }
-                    },
-                    onDrawFront = {
-                        drawDualContrastGlassContour(
-                            shape = CircleShape,
-                            isLightSurface = spec.isLightSurface,
-                            edgeBoost = 0f,
-                            tuning = pressHighlightTuning,
-                            lightSurfaceWeight = spec.lightSurfaceWeight,
-                        )
-                    },
-                    fallback = {
-                        this
-                            .clip(CircleShape)
-                            .drawWithContent {
-                                if (spec.fallbackSecondaryScrim.alpha > 0.001f) {
-                                    drawRect(color = spec.fallbackSecondaryScrim)
-                                }
-                                if (spec.fallbackPrimaryFill.alpha > 0.001f) {
-                                    drawRect(color = spec.fallbackPrimaryFill)
-                                }
-                                drawContent()
-                                drawDualContrastGlassContour(
-                                    shape = CircleShape,
-                                    isLightSurface = spec.isLightSurface,
-                                    edgeBoost = 0f,
-                                    tuning = pressHighlightTuning,
-                                    lightSurfaceWeight = spec.lightSurfaceWeight,
-                                )
-                            }
-                    },
-                ),
-        )
-        Image(
-            painter = rememberVectorPainter(WeiloMochiIcons.ellipsisHorizontal()),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(iconTint),
-            modifier = Modifier.size(DetailCornerChromeMetrics.MoreIconSize),
-        )
     }
 }
 
