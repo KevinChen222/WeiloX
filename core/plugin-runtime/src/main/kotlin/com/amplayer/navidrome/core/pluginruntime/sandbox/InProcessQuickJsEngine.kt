@@ -38,6 +38,9 @@ class InProcessQuickJsEngine(
             httpProxy.execute(request)
 
         override fun cancelHttp(requestId: String) = httpProxy.cancelRequest(requestId)
+
+        override fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> =
+            httpProxy.getCookiesForUrl(pluginId, url)
     }
 
     override suspend fun evaluate(request: PluginJsEvalRequest): PluginJsEvalResult = coroutineScope {
@@ -49,7 +52,15 @@ class InProcessQuickJsEngine(
             )
 
         val evalId = hydrated.evalId.ifBlank { UUID.randomUUID().toString() }
-        val evalRequest = if (hydrated.evalId == evalId) hydrated else hydrated.copy(evalId = evalId)
+        val effectiveUa = hydrated.clientUserAgent?.takeIf { it.isNotBlank() }
+            ?: httpProxy.resolveClientUserAgent(hydrated.pluginId)
+        val effectiveAcceptLang = hydrated.clientAcceptLanguage?.takeIf { it.isNotBlank() }
+            ?: httpProxy.resolveClientAcceptLanguage(hydrated.pluginId)
+        val evalRequest = hydrated.copy(
+            evalId = evalId,
+            clientUserAgent = effectiveUa,
+            clientAcceptLanguage = effectiveAcceptLang,
+        )
         val jobs = activeJobsByPlugin.computeIfAbsent(evalRequest.pluginId) {
             java.util.Collections.synchronizedSet(HashSet())
         }

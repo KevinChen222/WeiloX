@@ -62,6 +62,10 @@ interface PluginHttpProxy {
     fun removePluginPolicy(pluginId: String) {}
     fun updatePluginNetworkPolicy(pluginId: String, policy: PluginNetworkPolicy) {}
     fun removePluginNetworkPolicy(pluginId: String) {}
+    fun updatePluginSessionIdentity(pluginId: String, userAgent: String? = null, acceptLanguage: String? = null) {}
+    fun resolveClientUserAgent(pluginId: String): String = OkHttpPluginHttpProxy.DEFAULT_USER_AGENT
+    fun resolveClientAcceptLanguage(pluginId: String): String = OkHttpPluginHttpProxy.DEFAULT_ACCEPT_LANGUAGE
+    fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> = emptyMap()
     fun cancelRequest(requestId: String)
     fun cancelEval(evalId: String) {}
     fun cancelPlugin(pluginId: String)

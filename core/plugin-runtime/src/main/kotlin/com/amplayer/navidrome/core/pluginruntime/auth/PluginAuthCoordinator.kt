@@ -16,12 +16,16 @@ import com.amplayer.navidrome.core.source.PluginAccountInfo
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
+import com.amplayer.navidrome.core.source.PluginSourceException
+import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
 import java.util.Locale
+import kotlinx.coroutines.CancellationException
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -39,6 +43,8 @@ private data class PersistedAuthStateDto(
     val vipLabel: String? = null,
     val message: String? = null,
     val updatedAtMs: Long = 0L,
+    val sessionUserAgent: String? = null,
+    val sessionAcceptLanguage: String? = null,
 ) {
     fun toDomain(): PluginAuthState = PluginAuthState(
         loggedIn = loggedIn,
@@ -56,8 +62,18 @@ private data class PersistedAuthStateDto(
         updatedAtMs = updatedAtMs,
     )
 
+    fun toSessionMetadata(): PluginWebAuthSessionMetadata? {
+        val ua = sessionUserAgent?.trim()?.takeIf { it.isNotEmpty() }
+        val lang = sessionAcceptLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        if (ua == null && lang == null) return null
+        return PluginWebAuthSessionMetadata(userAgent = ua, acceptLanguage = lang)
+    }
+
     companion object {
-        fun fromDomain(state: PluginAuthState): PersistedAuthStateDto = PersistedAuthStateDto(
+        fun fromDomain(
+            state: PluginAuthState,
+            sessionMetadata: PluginWebAuthSessionMetadata? = null,
+        ): PersistedAuthStateDto = PersistedAuthStateDto(
             loggedIn = state.loggedIn,
             accountId = state.account?.id,
             nickname = state.account?.nickname,
@@ -65,6 +81,8 @@ private data class PersistedAuthStateDto(
             vipLabel = state.account?.vipLabel,
             message = state.message,
             updatedAtMs = state.updatedAtMs,
+            sessionUserAgent = sessionMetadata?.userAgent?.trim()?.takeIf { it.isNotEmpty() },
+            sessionAcceptLanguage = sessionMetadata?.acceptLanguage?.trim()?.takeIf { it.isNotEmpty() },
         )
     }
 }
@@ -85,12 +103,18 @@ class PluginAuthCoordinator(
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
-    fun loadPersistedAuthState(pluginId: String): PluginAuthState {
-        val raw = fileStore.readDecryptedText(pluginId, AUTH_STATE_FILE_NAME) ?: return PluginAuthState()
+    private fun loadPersistedAuthStateDto(pluginId: String): PersistedAuthStateDto? {
+        val raw = fileStore.readDecryptedText(pluginId, AUTH_STATE_FILE_NAME) ?: return null
         return runCatching {
-            json.decodeFromString(PersistedAuthStateDto.serializer(), raw).toDomain()
-        }.getOrDefault(PluginAuthState())
+            json.decodeFromString(PersistedAuthStateDto.serializer(), raw)
+        }.getOrNull()
     }
+
+    fun loadPersistedAuthState(pluginId: String): PluginAuthState =
+        loadPersistedAuthStateDto(pluginId)?.toDomain() ?: PluginAuthState()
+
+    fun loadPersistedSessionMetadata(pluginId: String): PluginWebAuthSessionMetadata? =
+        loadPersistedAuthStateDto(pluginId)?.toSessionMetadata()
 
     fun getUserVariables(pluginId: String): Map<String, String> =
         userVariablesStore.getVariables(pluginId)
@@ -124,6 +148,7 @@ class PluginAuthCoordinator(
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String? = null,
         codeBundle: PluginCodeBundle? = null,
+        sessionMetadata: PluginWebAuthSessionMetadata? = null,
     ): PluginAuthState {
         val webSpec = authSpec.webAuth
         val defaultDomains = webSpec?.cookieDomains?.toList().orEmpty()
@@ -132,6 +157,7 @@ class PluginAuthCoordinator(
             cookiesByDomain = cookiesByDomain,
             rawCookieHeader = rawCookieHeader,
             defaultDomains = defaultDomains,
+            clearBeforeImport = true,
         )
 
         val flatCookies = LinkedHashMap<String, String>()
@@ -156,7 +182,22 @@ class PluginAuthCoordinator(
             domains = defaultDomains,
         )
 
-        return refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
+        val effectiveUa = sessionMetadata?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
+            ?: webSpec?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveLang = sessionMetadata?.acceptLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveSessionMetadata = if (effectiveUa != null || effectiveLang != null) {
+            PluginWebAuthSessionMetadata(userAgent = effectiveUa, acceptLanguage = effectiveLang)
+        } else {
+            null
+        }
+        return refreshAuthStatusInternal(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            authSpec = authSpec,
+            codeBundle = codeBundle,
+            hasSessionMetadataOverride = true,
+            sessionMetadataOverride = effectiveSessionMetadata,
+        )
     }
 
     suspend fun startQrLogin(
@@ -321,12 +362,35 @@ class PluginAuthCoordinator(
         scriptCode: String,
         authSpec: PluginAuthSpec,
         codeBundle: PluginCodeBundle? = null,
+    ): PluginAuthState = refreshAuthStatusInternal(
+        pluginId = pluginId,
+        scriptCode = scriptCode,
+        authSpec = authSpec,
+        codeBundle = codeBundle,
+        hasSessionMetadataOverride = false,
+        sessionMetadataOverride = null,
+    )
+
+    private suspend fun refreshAuthStatusInternal(
+        pluginId: String,
+        scriptCode: String,
+        authSpec: PluginAuthSpec,
+        codeBundle: PluginCodeBundle?,
+        hasSessionMetadataOverride: Boolean,
+        sessionMetadataOverride: PluginWebAuthSessionMetadata?,
     ): PluginAuthState {
         val now = clockMs()
         val vars = userVariablesStore.getVariables(pluginId)
-        val previous = loadPersistedAuthState(pluginId)
+        val previousDto = loadPersistedAuthStateDto(pluginId)
+        val previous = previousDto?.toDomain() ?: PluginAuthState()
+        val effectiveSessionMetadata = if (hasSessionMetadataOverride) {
+            sessionMetadataOverride
+        } else {
+            previousDto?.toSessionMetadata()
+        }
         val state = if (authSpec.supportsAuthStatus) {
-            val raw = runCatching {
+            var explicitAuthFailure: PluginSourceException? = null
+            val raw = try {
                 adapter.callMethod(
                     pluginId = pluginId,
                     scriptCode = scriptCode,
@@ -334,18 +398,32 @@ class PluginAuthCoordinator(
                     methodPath = "getAuthStatus",
                     args = JsonArray(emptyList()),
                     codeBundle = codeBundle,
-                )
-            }.getOrNull() as? JsonObject
+                ) as? JsonObject
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (sourceErr: PluginSourceException) {
+                if (sourceErr.code in EXPLICIT_UNAUTHENTICATED_ERROR_CODES) {
+                    explicitAuthFailure = sourceErr
+                }
+                null
+            } catch (_: Throwable) {
+                null
+            }
 
-            if (raw != null) {
-                PluginAuthState(
+            when {
+                raw != null -> PluginAuthState(
                     loggedIn = raw.bool("loggedIn") ?: false,
                     account = parseAccountInfo(raw["account"] as? JsonObject),
                     message = raw.str("message"),
                     updatedAtMs = now,
                 )
-            } else {
-                preserveAccountOnOfflineInference(
+                explicitAuthFailure != null -> PluginAuthState(
+                    loggedIn = false,
+                    account = null,
+                    message = explicitAuthFailure.message,
+                    updatedAtMs = now,
+                )
+                else -> preserveAccountOnOfflineInference(
                     inferred = inferAuthStateFromLocalCredentials(pluginId, authSpec, vars, now),
                     previous = previous,
                 )
@@ -357,7 +435,7 @@ class PluginAuthCoordinator(
             )
         }
 
-        persistAuthState(pluginId, state)
+        persistAuthState(pluginId, state, sessionMetadata = effectiveSessionMetadata)
         diagnosticLogger.log(
             level = PluginLogLevel.INFO,
             category = PluginLogCategory.AUTH,
@@ -406,7 +484,7 @@ class PluginAuthCoordinator(
         cookieJarRegistry.clearPlugin(pluginId)
         userVariablesStore.clearVariables(pluginId)
         val cleared = PluginAuthState(loggedIn = false, account = null, message = null, updatedAtMs = clockMs())
-        persistAuthState(pluginId, cleared)
+        persistAuthState(pluginId, cleared, sessionMetadata = null)
         diagnosticLogger.log(
             level = PluginLogLevel.INFO,
             category = PluginLogCategory.AUTH,
@@ -502,10 +580,14 @@ class PluginAuthCoordinator(
         return PluginAuthState(loggedIn = loggedIn, updatedAtMs = nowMs)
     }
 
-    private fun persistAuthState(pluginId: String, state: PluginAuthState) {
+    private fun persistAuthState(
+        pluginId: String,
+        state: PluginAuthState,
+        sessionMetadata: PluginWebAuthSessionMetadata? = loadPersistedSessionMetadata(pluginId),
+    ) {
         val serialized = json.encodeToString(
             PersistedAuthStateDto.serializer(),
-            PersistedAuthStateDto.fromDomain(state),
+            PersistedAuthStateDto.fromDomain(state, sessionMetadata),
         )
         fileStore.writeEncryptedText(pluginId, AUTH_STATE_FILE_NAME, serialized)
     }
@@ -548,5 +630,10 @@ class PluginAuthCoordinator(
         const val AUTH_STATE_FILE_NAME = "auth_state.enc"
         const val QR_INVALID_CREDENTIALS_MESSAGE_ZH = "未获取到有效登录凭据，请重试"
         const val QR_INVALID_CREDENTIALS_MESSAGE_EN = "No valid login credentials received. Please try again."
+        val EXPLICIT_UNAUTHENTICATED_ERROR_CODES = setOf(
+            PluginErrorCode.AUTH_REQUIRED,
+            PluginErrorCode.AUTH_EXPIRED,
+            PluginErrorCode.VERIFICATION_REQUIRED,
+        )
     }
 }

@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://raw.githubusercontent.com/KevinChen222/WeiloX/main/docs/plugin-sdk/plugin.manifest.schema.json",
   "title": "WeiloX Modular Plugin Package Manifest (plugin.json)",
-  "description": "Declarative manifest schema (schemaVersion = 1) for WeiloX v2.0.35+ multi-file .zip / .wlxplugin modular plugin packages. Supplies static metadata, security policies, auth specifications, typed user variables, podcast search capabilities, and v2.0.36+ declarative Library/Search extensions while the CommonJS entry module (`main`) supplies runtime functions.",
+  "description": "Declarative manifest schema (schemaVersion = 1) for WeiloX v2.0.35+ multi-file .zip / .wlxplugin modular plugin packages. Supplies static metadata, security policies, auth specifications (including WebView successUrlPatterns/autoCapture), typed user variables, podcast search capabilities, and declarative Library/Search extensions while the CommonJS entry module (`main`) supplies runtime functions (including HLS/DASH/SABR v1 VoD audio and MediaDrm).",
   "type": "object",
   "required": ["name"],
   "additionalProperties": false,
@@ -68,8 +68,8 @@
     "minHostVersion": {
       "type": "string",
       "pattern": "^[0-9]+\\.[0-9]+(?:\\.[0-9]+)?(?:[-+][0-9A-Za-z.-]+)?$",
-      "description": "Minimum compatible WeiloX host version (SemVer, e.g. \"2.0.36\"). Older hosts reject installation with an actionable upgrade prompt (`UNSUPPORTED`).",
-      "examples": ["2.0.36", "2.0.35"]
+      "description": "Minimum compatible WeiloX host version (SemVer, e.g. \"2.0.51\" for SABR v1 VoD audio and native logged-in HTTP/WebView parity). Older hosts reject installation with an actionable upgrade prompt (`UNSUPPORTED`).",
+      "examples": ["2.0.51", "2.0.38", "2.0.36"]
     },
     "minAppVersion": {
       "type": "string",
@@ -394,6 +394,21 @@
         "hint": {
           "type": "string",
           "description": "User-facing guidance text or i18n key displayed above the WebView."
+        },
+        "successUrlPatterns": {
+          "type": "array",
+          "uniqueItems": true,
+          "default": [],
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional URL prefixes, substrings, or `*` wildcards that must match before automatic cookie capture triggers (manual Extract Session always remains available)."
+        },
+        "autoCapture": {
+          "type": "boolean",
+          "default": true,
+          "description": "When `true` (default), automatically submits cookies when required cookies appear (and `successUrlPatterns`, if declared, matches). Set `false` for multi-step SSO/2FA/account-picker flows."
         }
       }
     },

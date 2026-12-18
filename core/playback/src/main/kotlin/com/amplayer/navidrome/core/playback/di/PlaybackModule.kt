@@ -68,6 +68,7 @@ import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
@@ -399,6 +400,7 @@ internal object PlaybackModule {
         drmLicenseResolver: Optional<PluginDrmLicenseResolver>,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
         diagnosticLogger: Optional<PluginDiagnosticLogger>,
+        outboundUrlGuard: Optional<PluginOutboundUrlGuard>,
     ): SubsonicMediaSourceFactory = SubsonicMediaSourceFactory(
         unifiedDataSourceFactory = unifiedDataSourceFactory,
         loadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
@@ -407,6 +409,7 @@ internal object PlaybackModule {
         drmLicenseResolver = drmLicenseResolver.orElse(null),
         adaptivePrefetchCache = adaptivePrefetchCache,
         diagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
+        outboundUrlGuard = outboundUrlGuard.orElse(PluginOutboundUrlGuard.DEFAULT),
     )
 
     @Provides

@@ -76,7 +76,9 @@
         requiredCookies: Array.isArray(p.webAuth.requiredCookies) ? p.webAuth.requiredCookies.map(String) : [],
         captureCookies: Array.isArray(p.webAuth.captureCookies) ? p.webAuth.captureCookies.map(String) : [],
         targetCookieVariable: typeof p.webAuth.targetCookieVariable === 'string' ? p.webAuth.targetCookieVariable : null,
-        hint: tr(p.webAuth.hint)
+        hint: tr(p.webAuth.hint),
+        successUrlPatterns: Array.isArray(p.webAuth.successUrlPatterns) ? p.webAuth.successUrlPatterns.map(String) : [],
+        autoCapture: typeof p.webAuth.autoCapture === 'boolean' ? p.webAuth.autoCapture : true
       };
     }
 
@@ -240,6 +242,9 @@
     if (Array.isArray(init.registerQueuePaths) && init.registerQueuePaths.length > 0) {
       global.__setRegisterQueue(init.registerQueuePaths);
     }
+    if (typeof global.__setClientIdentity === 'function') {
+      global.__setClientIdentity(init.clientUserAgent || '', init.clientAcceptLanguage || '');
+    }
   };
 
   global.__executeSandboxRunner = function () {
@@ -340,6 +345,11 @@
         }, function (err) {
           global.__recordUncaughtErrorStack(err);
           var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
+          if (!code && err && typeof err === 'object' && err.isAxiosError) {
+            var st = err.response && typeof err.response.status === 'number' ? err.response.status : 0;
+            if (st === 429) code = 'RATE_LIMITED';
+            else if (st === 0) code = 'NETWORK';
+          }
           var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
           __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs());
         });
@@ -365,6 +375,11 @@
         }, function (err) {
           global.__recordUncaughtErrorStack(err);
           var code = err && typeof err === 'object' && typeof err.code === 'string' && err.code.trim() ? err.code.trim() : '';
+          if (!code && err && typeof err === 'object' && err.isAxiosError) {
+            var st = err.response && typeof err.response.status === 'number' ? err.response.status : 0;
+            if (st === 429) code = 'RATE_LIMITED';
+            else if (st === 0) code = 'NETWORK';
+          }
           var msg = err && typeof err === 'object' && err.message ? String(err.message) : (code ? code : String(err));
           __hostRejectResult(msg, code, global.__drainStoragePatch(), global.__drainConsoleLogs());
         });

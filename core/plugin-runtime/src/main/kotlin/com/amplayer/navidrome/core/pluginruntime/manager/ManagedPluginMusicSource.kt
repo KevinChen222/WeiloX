@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEngine
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogTimeoutException
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
@@ -403,7 +404,7 @@ internal class ManagedPluginMusicSource(
             StreamCachePolicy.NO_STORE
         }
 
-        if (!song.isPodcastEpisode) {
+        if (!song.isPodcastEpisode && effectiveHints.sabr?.isReloadRequest != true) {
             resolveAttachedEnhancer(pluginSnapshot.pluginId)
                 ?.let { (enhancerInfo, enhancerBundle, enhancerBytePolicy, enhancerRules) ->
                     val effectiveLxBytePolicy = if (primaryBytePolicy == StreamCachePolicy.NO_STORE ||
@@ -464,8 +465,18 @@ internal class ManagedPluginMusicSource(
             )
         } catch (structured: PluginSourceException) {
             throw structured
-        } catch (_: Throwable) {
-            null
+        } catch (scriptErr: PluginScriptException) {
+            throw PluginSourceException(
+                code = PluginErrorCode.fromWireKey(scriptErr.errorCode) ?: PluginErrorCode.SCRIPT_ERROR,
+                message = scriptErr.message ?: "Plugin stream resolution failed",
+                cause = scriptErr,
+            )
+        } catch (unexpected: Exception) {
+            throw PluginSourceException(
+                code = PluginErrorCode.SCRIPT_ERROR,
+                message = unexpected.message ?: "Plugin stream resolution failed",
+                cause = unexpected,
+            )
         }
         return primaryStream?.let { mergeStreamRequestHeaders(it, pluginSnapshot.requestHeaders) }
     }

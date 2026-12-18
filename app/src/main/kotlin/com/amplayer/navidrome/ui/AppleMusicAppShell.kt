@@ -31,6 +31,7 @@ import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -106,7 +107,11 @@ import com.amplayer.navidrome.ui.playlists.PlaylistEditorHost
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
 import com.amplayer.navidrome.ui.player.currentAudioTelemetry
 import com.amplayer.navidrome.ui.plugin.PendingPluginDeepLink
+import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginDeepLinkImportHost
+import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
+import com.amplayer.navidrome.ui.plugin.toPreferredAuthTab
 import kotlinx.collections.immutable.ImmutableList
 
 /**
@@ -252,6 +257,9 @@ fun AppleMusicAppShell(
         val globalOverlayBackdrop = rememberLiquidBackdrop()
         val globalOverlayTracker = rememberModalBackdropDemandTracker()
         var isSettledModalOccludingBrowse by remember { mutableStateOf(false) }
+        var playerPluginAuthVisible by remember { mutableStateOf(false) }
+        var playerPluginAuthTargetServerId by remember { mutableStateOf<ServerId?>(null) }
+        var playerPluginAuthInitialTab by remember { mutableStateOf<PluginAuthTab?>(null) }
 
         val rawNavBarBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
         val effectiveNavBarBottom = resolveEffectiveDockNavigationBarBottom(rawNavBarBottom)
@@ -424,6 +432,11 @@ fun AppleMusicAppShell(
                                 backdrop = liquidBackdrop,
                             ),
                             isOccludedByModal = isSettledModalOccludingBrowse,
+                            onRemediatePluginPlaybackError = { pluginServerId, errorCode ->
+                                playerPluginAuthTargetServerId = pluginServerId
+                                playerPluginAuthInitialTab = errorCode.toPreferredAuthTab()
+                                playerPluginAuthVisible = true
+                            },
                         )
                     }
 
@@ -443,6 +456,23 @@ fun AppleMusicAppShell(
                                 pendingDeepLink = pendingPluginDeepLink,
                                 onConsumeDeepLink = onConsumePluginDeepLink,
                             )
+                            playerPluginAuthTargetServerId?.let { targetPluginServerId ->
+                                val playerPluginViewModel: PluginSourceViewModel = viewModel()
+                                PluginActiveAuthSheetHost(
+                                    visible = playerPluginAuthVisible,
+                                    activeServerId = targetPluginServerId,
+                                    pluginViewModel = playerPluginViewModel,
+                                    initialTab = playerPluginAuthInitialTab,
+                                    onDismissRequest = { playerPluginAuthVisible = false },
+                                    onAuthChanged = {
+                                        libraryBrowseViewModel.clearPlaybackError()
+                                        libraryBrowseViewModel.retryPlayback()
+                                        if (targetPluginServerId == activeServerId) {
+                                            libraryBrowseViewModel.refreshActiveLibrary()
+                                        }
+                                    },
+                                )
+                            }
 
                             // Global dialogs
                             AppShellGlobalDialogsHost(

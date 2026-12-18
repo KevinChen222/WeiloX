@@ -18,6 +18,7 @@ internal data class PersistedCookieRecord(
     val secure: Boolean = false,
     val httpOnly: Boolean = false,
     val hostOnly: Boolean = false,
+    val sameSite: String? = null,
     val updatedAtMs: Long = 0L,
 ) {
     fun storageKey(): String = "${domain.lowercase(Locale.ROOT)}|$path|$name"
@@ -63,17 +64,26 @@ internal data class PersistedCookieRecord(
     companion object {
         const val MAX_COOKIE_EXPIRY_MS: Long = 253_402_300_799_999L
 
-        fun fromOkHttpCookie(cookie: Cookie, updatedAtMs: Long = 0L): PersistedCookieRecord = PersistedCookieRecord(
-            name = cookie.name,
-            value = cookie.value,
-            domain = cookie.domain.lowercase(Locale.ROOT),
-            path = cookie.path,
-            expiresAtMs = if (cookie.persistent) cookie.expiresAt else MAX_COOKIE_EXPIRY_MS,
-            secure = cookie.secure,
-            httpOnly = cookie.httpOnly,
-            hostOnly = cookie.hostOnly,
-            updatedAtMs = updatedAtMs,
-        )
+        fun fromOkHttpCookie(
+            cookie: Cookie,
+            updatedAtMs: Long = 0L,
+            sameSite: String? = null,
+        ): PersistedCookieRecord {
+            val isHostPrefix = cookie.name.startsWith("__Host-")
+            val isSecurePrefix = isHostPrefix || cookie.name.startsWith("__Secure-")
+            return PersistedCookieRecord(
+                name = cookie.name,
+                value = cookie.value,
+                domain = cookie.domain.lowercase(Locale.ROOT),
+                path = if (isHostPrefix) "/" else cookie.path,
+                expiresAtMs = if (cookie.persistent) cookie.expiresAt else MAX_COOKIE_EXPIRY_MS,
+                secure = cookie.secure || isSecurePrefix,
+                httpOnly = cookie.httpOnly,
+                hostOnly = cookie.hostOnly || isHostPrefix,
+                sameSite = sameSite,
+                updatedAtMs = updatedAtMs,
+            )
+        }
     }
 }
 
@@ -113,13 +123,19 @@ class PluginEncryptedCookieJar(
                     if (records.remove(key) != null) changed = true
                 } else {
                     val previous = records.remove(key)
-                    records[key] = record
+                    val mergedRecord = if (record.sameSite == null && previous?.sameSite != null) {
+                        record.copy(sameSite = previous.sameSite)
+                    } else {
+                        record
+                    }
+                    records[key] = mergedRecord
                     if (previous == null ||
-                        previous.value != record.value ||
-                        previous.expiresAtMs != record.expiresAtMs ||
-                        previous.secure != record.secure ||
-                        previous.httpOnly != record.httpOnly ||
-                        previous.hostOnly != record.hostOnly
+                        previous.value != mergedRecord.value ||
+                        previous.expiresAtMs != mergedRecord.expiresAtMs ||
+                        previous.secure != mergedRecord.secure ||
+                        previous.httpOnly != mergedRecord.httpOnly ||
+                        previous.hostOnly != mergedRecord.hostOnly ||
+                        previous.sameSite != mergedRecord.sameSite
                     ) {
                         changed = true
                     }
@@ -130,6 +146,36 @@ class PluginEncryptedCookieJar(
                 persistLocked()
             }
         }
+    }
+
+    /**
+     * Records `SameSite` attributes from raw `Set-Cookie` response headers onto persisted cookie
+     * records so `Strict`/`Lax`/`None` metadata survives across app restarts.
+     */
+    fun recordSameSiteAttributes(url: HttpUrl, setCookieHeaders: List<String>) {
+        if (setCookieHeaders.isEmpty()) return
+        synchronized(lock) {
+            ensureLoadedLocked()
+            var changed = false
+            for (rawHeader in setCookieHeaders) {
+                val parsedCookie = Cookie.parse(url, rawHeader) ?: continue
+                val sameSite = extractSameSiteAttribute(rawHeader) ?: continue
+                val key = PersistedCookieRecord.fromOkHttpCookie(parsedCookie).storageKey()
+                val existing = records[key] ?: continue
+                if (existing.sameSite != sameSite) {
+                    records[key] = existing.copy(sameSite = sameSite)
+                    changed = true
+                }
+            }
+            if (changed) {
+                persistLocked()
+            }
+        }
+    }
+
+    internal fun snapshotRecordsForTesting(): List<PersistedCookieRecord> = synchronized(lock) {
+        ensureLoadedLocked()
+        records.values.toList()
     }
 
     override fun loadForRequest(url: HttpUrl): List<Cookie> {
@@ -180,17 +226,21 @@ class PluginEncryptedCookieJar(
                 }
             }
 
+            val importedByDomainNames = HashSet<String>()
             val sortedDomains = normalizedByDomain.keys.sortedBy { it.length }
             for (domain in sortedDomains) {
                 val nameValues = normalizedByDomain[domain].orEmpty()
                 for ((name, value) in nameValues) {
+                    importedByDomainNames.add(name)
                     val coveredByParent = sortedDomains.any { parent ->
                         parent.length < domain.length &&
                             domain.endsWith(".$parent") &&
                             normalizedByDomain[parent]?.get(name) == value
                     }
                     if (coveredByParent) continue
-                    if (removeCoveredSubdomainRecordsLocked(parentDomain = domain, cookieName = name)) {
+                    val isHostPrefix = name.startsWith("__Host-")
+                    val isSecurePrefix = isHostPrefix || name.startsWith("__Secure-")
+                    if (!isHostPrefix && removeCoveredSubdomainRecordsLocked(parentDomain = domain, cookieName = name)) {
                         changed = true
                     }
                     val record = PersistedCookieRecord(
@@ -199,9 +249,9 @@ class PluginEncryptedCookieJar(
                         domain = domain,
                         path = "/",
                         expiresAtMs = PersistedCookieRecord.MAX_COOKIE_EXPIRY_MS,
-                        secure = false,
+                        secure = isSecurePrefix,
                         httpOnly = false,
-                        hostOnly = false,
+                        hostOnly = isHostPrefix,
                         updatedAtMs = now,
                     )
                     if (putRecordLocked(record)) {
@@ -218,7 +268,12 @@ class PluginEncryptedCookieJar(
                 val targetDomains = collapseRedundantSubdomains(rawTargetDomains)
                 for (domain in targetDomains) {
                     for ((name, value) in parsedPairs) {
-                        if (removeCoveredSubdomainRecordsLocked(parentDomain = domain, cookieName = name)) {
+                        // Never let a flattened rawCookieHeader clobber domain-scoped cookies already
+                        // supplied via cookiesByDomain.
+                        if (name in importedByDomainNames) continue
+                        val isHostPrefix = name.startsWith("__Host-")
+                        val isSecurePrefix = isHostPrefix || name.startsWith("__Secure-")
+                        if (!isHostPrefix && removeCoveredSubdomainRecordsLocked(parentDomain = domain, cookieName = name)) {
                             changed = true
                         }
                         val record = PersistedCookieRecord(
@@ -227,9 +282,9 @@ class PluginEncryptedCookieJar(
                             domain = domain,
                             path = "/",
                             expiresAtMs = PersistedCookieRecord.MAX_COOKIE_EXPIRY_MS,
-                            secure = false,
+                            secure = isSecurePrefix,
                             httpOnly = false,
-                            hostOnly = false,
+                            hostOnly = isHostPrefix,
                             updatedAtMs = now,
                         )
                         if (putRecordLocked(record)) {
@@ -254,7 +309,8 @@ class PluginEncryptedCookieJar(
             previous.expiresAtMs != record.expiresAtMs ||
             previous.secure != record.secure ||
             previous.httpOnly != record.httpOnly ||
-            previous.hostOnly != record.hostOnly
+            previous.hostOnly != record.hostOnly ||
+            previous.sameSite != record.sameSite
     }
 
     private fun removeCoveredSubdomainRecordsLocked(parentDomain: String, cookieName: String): Boolean {
@@ -386,6 +442,25 @@ class PluginEncryptedCookieJar(
                     other != candidate && candidate.endsWith(".$other")
                 }
             }
+        }
+
+        internal fun extractSameSiteAttribute(rawSetCookie: String): String? {
+            val segments = rawSetCookie.split(';')
+            for (i in 1 until segments.size) {
+                val trimmed = segments[i].trim()
+                val eqIdx = trimmed.indexOf('=')
+                if (eqIdx <= 0) continue
+                if (trimmed.substring(0, eqIdx).trim().equals("samesite", ignoreCase = true)) {
+                    val value = trimmed.substring(eqIdx + 1).trim().lowercase(Locale.ROOT)
+                    return when (value) {
+                        "strict" -> "Strict"
+                        "lax" -> "Lax"
+                        "none" -> "None"
+                        else -> null
+                    }
+                }
+            }
+            return null
         }
 
         internal fun parseCookieHeaderPairs(rawHeader: String): Map<String, String> {

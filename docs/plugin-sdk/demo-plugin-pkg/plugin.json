@@ -108,6 +108,8 @@
     "cookieDomains": ["example.com"],
     "requiredCookies": ["demo_session"],
     "captureCookies": ["demo_session"],
+    "successUrlPatterns": ["https://auth.example.com/callback*", "https://api.example.com/*"],
+    "autoCapture": true,
     "hint": "auth.web.hint"
   },
   "qrAuth": {

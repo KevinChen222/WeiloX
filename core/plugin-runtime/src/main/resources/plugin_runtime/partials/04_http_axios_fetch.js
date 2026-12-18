@@ -56,7 +56,7 @@
         delete target[lowerToKey[lower]];
       }
       lowerToKey[lower] = k;
-      target[k] = Array.isArray(v) ? v.join('; ') : String(v);
+      target[k] = Array.isArray(v) ? v.join(lower === 'cookie' ? '; ' : ', ') : String(v);
     }
   }
 
@@ -201,6 +201,7 @@
       throw preAbortErr;
     }
 
+    var isBinaryResponse = responseType === 'arraybuffer' || responseType === 'bytes' || responseType === 'uint8array';
     var reqPayload = {
       requestId: reqId,
       method: method,
@@ -208,7 +209,7 @@
       headers: headers,
       bodyText: bodyText,
       bodyBase64: bodyBase64,
-      responseType: responseType === 'arraybuffer' ? 'arraybuffer' : 'text',
+      responseType: isBinaryResponse ? 'arraybuffer' : 'text',
       timeoutMs: typeof cfg.timeout === 'number' && cfg.timeout > 0 ? cfg.timeout : 10000,
       followRedirects: cfg.maxRedirects === 0 ? false : true,
       sendCookies: sendCookies
@@ -259,6 +260,8 @@
     var data;
     if (responseType === 'arraybuffer') {
       data = base64ToBytes(resp.bodyBase64 || '').buffer;
+    } else if (responseType === 'bytes' || responseType === 'uint8array') {
+      data = base64ToBytes(resp.bodyBase64 || '');
     } else if (responseType === 'text') {
       data = resp.bodyText != null ? resp.bodyText : '';
     } else {

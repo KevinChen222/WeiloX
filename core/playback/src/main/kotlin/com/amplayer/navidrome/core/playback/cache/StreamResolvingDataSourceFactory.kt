@@ -10,6 +10,9 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrErrorKind
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionController
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionException
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
@@ -17,6 +20,7 @@ import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SabrResolutionHints
 import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamMediaFormat
 import com.amplayer.navidrome.core.source.StreamResolutionHints
@@ -249,49 +253,89 @@ class StreamResolvingDataSourceFactory internal constructor(
         return resolutionCache.hasCacheBypassingStream(request)
     }
 
+    internal data class ResolvedPluginStreamOutcome(
+        val media: ResolvedStreamMedia,
+        val effectiveQualityTier: AudioQualityTier,
+        val excludeCodecs: List<String> = emptyList(),
+        val preferCompatibleAudio: Boolean = false,
+    )
+
     /**
      * Resolves a plugin stream lazily (consulting short-TTL cache unless [forceRefresh] is true).
      */
     suspend fun resolvePluginStream(
         request: PlaybackStreamRequest,
         forceRefresh: Boolean = false,
-    ): ResolvedStreamMedia? {
+    ): ResolvedStreamMedia? = resolvePluginStreamWithContext(
+        request = request,
+        forceRefresh = forceRefresh,
+        sabrHints = null,
+    )?.media
+
+    /**
+     * Resolves a plugin stream with optional SABR capability/reload [sabrHints] and returns the
+     * effective selection hints (`effectiveQualityTier`, `excludeCodecs`, `preferCompatibleAudio`)
+     * applied during resolution so adaptive/SABR media sources can honor them locally.
+     */
+    internal suspend fun resolvePluginStreamWithContext(
+        request: PlaybackStreamRequest,
+        forceRefresh: Boolean = false,
+        sabrHints: SabrResolutionHints? = null,
+    ): ResolvedPluginStreamOutcome? {
         if (!request.serverId.isPluginId || request.songId.isBlank()) return null
 
         val key = request.serverId to request.songId
-        val pendingFallback = pendingCompatibleFallbacks.remove(key)
-        val consumedPendingRefresh = pendingForceRefreshKeys.remove(key)
-        val effectiveForceRefresh = forceRefresh || consumedPendingRefresh || pendingFallback != null
+        val isSabrReload = sabrHints?.isReloadRequest == true
+        val pendingFallback = if (isSabrReload) null else pendingCompatibleFallbacks.remove(key)
+        val consumedPendingRefresh = if (isSabrReload) false else pendingForceRefreshKeys.remove(key)
+        val effectiveForceRefresh = forceRefresh || isSabrReload || consumedPendingRefresh || pendingFallback != null
+        val effectiveQuality = pendingFallback?.qualityOverride ?: request.effectiveQualityTier
+        val effectiveExcludeCodecs = pendingFallback?.excludeCodecs.orEmpty()
+        val effectivePreferCompatible = pendingFallback != null
 
         if (!effectiveForceRefresh) {
-            resolutionCache.peekFreshStream(request)?.let { return it }
+            resolutionCache.peekFreshStream(request)?.let { cached ->
+                if (!cached.isSabr) {
+                    return ResolvedPluginStreamOutcome(
+                        media = cached,
+                        effectiveQualityTier = effectiveQuality,
+                        excludeCodecs = effectiveExcludeCodecs,
+                        preferCompatibleAudio = effectivePreferCompatible,
+                    )
+                }
+            }
         } else {
             resolutionCache.removeStream(request)
         }
 
         val resolver = streamUrlResolver?.takeIf { it.supports(request.serverId) } ?: return null
         val song = resolutionCache.resolveSong(request.serverId, request.songId)
-        val resolved = if (pendingFallback != null) {
-            val effectiveQuality = pendingFallback.qualityOverride ?: request.effectiveQualityTier
+        val resolved = if (pendingFallback != null || sabrHints != null) {
             resolver.resolveStream(
                 song = song,
                 qualityTier = effectiveQuality,
                 hints = StreamResolutionHints(
-                    forceRefresh = true,
-                    excludeCodecs = pendingFallback.excludeCodecs,
-                    preferCompatibleAudio = true,
+                    forceRefresh = effectiveForceRefresh,
+                    excludeCodecs = effectiveExcludeCodecs,
+                    preferCompatibleAudio = effectivePreferCompatible,
+                    sabr = sabrHints,
                 ),
             )
         } else {
             resolver.resolveStream(
                 song = song,
-                qualityTier = request.effectiveQualityTier,
+                qualityTier = effectiveQuality,
                 forceRefresh = effectiveForceRefresh,
             )
         } ?: return null
 
         resolutionCache.recordResolution(request, resolved)
-        return resolved
+        return ResolvedPluginStreamOutcome(
+            media = resolved,
+            effectiveQualityTier = effectiveQuality,
+            excludeCodecs = effectiveExcludeCodecs,
+            preferCompatibleAudio = effectivePreferCompatible,
+        )
     }
 
     /**
@@ -411,6 +455,14 @@ class StreamResolvingDataSourceFactory internal constructor(
                 request = request,
                 existingHeaders = dataSpec.httpRequestHeaders,
             ) { resolved, mergedHeaders ->
+                if (resolved.isSabr) {
+                    throw SabrSessionException(
+                        kind = SabrErrorKind.INVALID_CONFIG,
+                        correlationId = SabrSessionController.newCorrelationId(),
+                        stage = "progressive_guard",
+                        detail = "SABR streams must not be routed through progressive DataSource",
+                    )
+                }
                 val attemptSpec = buildPluginAttemptSpec(dataSpec, request, resolved, mergedHeaders)
                 val targetFactory = selectPluginDataSourceFactory(resolved)
                 openDelegate(targetFactory, attemptSpec)
@@ -418,8 +470,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         }
 
         private fun selectPluginDataSourceFactory(resolved: ResolvedStreamMedia): DataSource.Factory {
-            val useChunkedRange = resolved.effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE &&
-                resolved.preferChunkedRange != false &&
+            val useChunkedRange = resolved.effectivePreferChunkedRange &&
                 isHttpOrHttpsUrl(resolved.uri) &&
                 !isChunkedRangeKnownUnsupported(resolved.uri)
             if (!useChunkedRange) return pluginDataSourceFactory

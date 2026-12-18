@@ -31,6 +31,13 @@ import com.amplayer.navidrome.core.playback.cache.InMemoryAdaptivePrefetchCache
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
+import com.amplayer.navidrome.core.playback.stream.drm.DrmSessionDiagnosticTracker
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrErrorKind
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrMediaSource
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionController
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionException
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionReloader
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrTrackSelector
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
@@ -39,6 +46,7 @@ import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SabrResolutionHints
 import com.amplayer.navidrome.core.source.StreamMediaFormat
 import java.io.IOException
 import java.net.URI
@@ -62,6 +70,7 @@ import okhttp3.OkHttpClient
  * [prepareSourceInternal] and attaches the concrete child [MediaSource] on the playback thread:
  * - [StreamMediaFormat.HLS] -> [HlsMediaSource] (bypassing `SimpleCache`)
  * - [StreamMediaFormat.DASH] -> [DashMediaSource] (bypassing `SimpleCache`)
+ * - [StreamMediaFormat.SABR] -> [SabrMediaSource] (non-live, non-DRM VoD audio, strictly no-store)
  * - [StreamMediaFormat.PROGRESSIVE] -> [ProgressiveMediaSource] with [AudioExtractorsFactory]
  *   (bypassing `SimpleCache` whenever `drm != null` or `!resolved.allowAudioByteCache`)
  * - When `resolved.drm != null` -> attaches [PluginDrmSessionManagerFactory] + [PluginMediaDrmCallback]
@@ -86,6 +95,8 @@ internal class PluginAdaptiveMediaSource(
     private val playbackThreadPoster: ((() -> Unit) -> Unit)? = null,
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val outboundUrlGuard: PluginOutboundUrlGuard = PluginOutboundUrlGuard.DEFAULT,
+    private val allowLoopbackSabrHttpForTests: Boolean = false,
 ) : CompositeMediaSource<Unit>() {
 
     private var currentMediaItem: MediaItem = mediaItem
@@ -95,6 +106,7 @@ internal class PluginAdaptiveMediaSource(
     private var activeChildSource: MediaSource? = null
     private var activeDrmCallback: PluginMediaDrmCallback? = null
     private var activeDrmMetadataStore: DrmKeySessionMetadataStore? = null
+    private var activeDrmTracker: DrmSessionDiagnosticTracker? = null
     private var preparationError: IOException? = null
     private var isReleased: Boolean = true
 
@@ -141,20 +153,28 @@ internal class PluginAdaptiveMediaSource(
         activeDrmCallback = null
         activeDrmMetadataStore?.clear()
         activeDrmMetadataStore = null
+        activeDrmTracker?.clearPendingProvisionFailure()
+        activeDrmTracker = null
 
         resolveJob?.cancel()
         val scope = CoroutineScope(SupervisorJob() + ioDispatcher)
         resolveScope = scope
+        val sessionCorrelationId = SabrSessionController.newCorrelationId()
         resolveJob = scope.launch {
             val outcome = try {
-                val resolved = withTimeout(resolveTimeoutMs) {
-                    streamResolvingFactory.resolvePluginStream(
+                val resolvedOutcome = withTimeout(resolveTimeoutMs) {
+                    streamResolvingFactory.resolvePluginStreamWithContext(
                         request = request,
                         forceRefresh = false,
+                        sabrHints = SabrResolutionHints(
+                            version = SabrResolutionHints.SUPPORTED_VERSION,
+                            audioContainers = SabrResolutionHints.DEFAULT_AUDIO_CONTAINERS,
+                            sessionCorrelationId = sessionCorrelationId,
+                        ),
                     )
                 }
-                if (resolved != null) {
-                    Result.success(resolved)
+                if (resolvedOutcome != null) {
+                    Result.success(resolvedOutcome)
                 } else {
                     Result.failure(
                         IOException(
@@ -178,8 +198,8 @@ internal class PluginAdaptiveMediaSource(
 
             poster {
                 if (isReleased) return@poster
-                outcome.onSuccess { resolved ->
-                    attachResolvedChildSourceOnPlaybackThread(resolved)
+                outcome.onSuccess { resolvedOutcome ->
+                    attachResolvedChildSourceOnPlaybackThread(resolvedOutcome, sessionCorrelationId)
                 }.onFailure { error ->
                     diagnosticLogger.log(
                         level = PluginLogLevel.ERROR,
@@ -241,17 +261,59 @@ internal class PluginAdaptiveMediaSource(
         activeDrmCallback = null
         activeDrmMetadataStore?.clear()
         activeDrmMetadataStore = null
+        activeDrmTracker?.clearPendingProvisionFailure()
+        activeDrmTracker = null
         playbackHandler?.removeCallbacksAndMessages(null)
         playbackHandler = null
         preparationError = null
     }
 
-    private fun attachResolvedChildSourceOnPlaybackThread(resolved: ResolvedStreamMedia) {
+    private fun attachResolvedChildSourceOnPlaybackThread(
+        resolvedOutcome: StreamResolvingDataSourceFactory.ResolvedPluginStreamOutcome,
+        sessionCorrelationId: String,
+    ) {
+        val resolved = resolvedOutcome.media
+        val effectiveFormat = resolved.effectiveStreamFormat
+        val selectedSabrTrack = if (effectiveFormat == StreamMediaFormat.SABR) {
+            val sabrConfig = resolved.sabr
+            if (sabrConfig == null || resolved.drm != null) {
+                preparationError = SabrSessionException(
+                    kind = SabrErrorKind.INVALID_CONFIG,
+                    correlationId = sessionCorrelationId,
+                    stage = "attach_validate",
+                    detail = "SABR stream missing launch config or carries unsupported DRM",
+                )
+                return
+            }
+            val chosen = SabrTrackSelector.selectTrack(
+                candidates = sabrConfig.audioFormats,
+                qualityTier = resolvedOutcome.effectiveQualityTier,
+                excludeCodecs = resolvedOutcome.excludeCodecs,
+                preferCompatibleAudio = resolvedOutcome.preferCompatibleAudio,
+                supportedContainers = SabrResolutionHints.DEFAULT_AUDIO_CONTAINERS,
+            )
+            if (chosen == null) {
+                preparationError = SabrSessionException(
+                    kind = SabrErrorKind.UNSUPPORTED_FORMAT,
+                    correlationId = sessionCorrelationId,
+                    stage = "track_select",
+                    detail = "No supported SABR audio track matched container/codec constraints",
+                )
+                return
+            }
+            chosen
+        } else {
+            null
+        }
+
         val telemetry = ResolvedPluginStreamTelemetry(
             actualQuality = resolved.actualQuality,
-            mimeType = resolved.mimeType?.trim()?.takeIf { it.isNotEmpty() },
-            bitrateBps = resolved.bitrateBps?.takeIf { it > 0 },
-            sampleRateHz = resolved.sampleRateHz?.takeIf { it > 0 },
+            mimeType = selectedSabrTrack?.sampleMimeType
+                ?: resolved.mimeType?.trim()?.takeIf { it.isNotEmpty() },
+            bitrateBps = selectedSabrTrack?.effectiveBitrateBps?.takeIf { it > 0 }
+                ?: resolved.bitrateBps?.takeIf { it > 0 },
+            sampleRateHz = selectedSabrTrack?.format?.sampleRateHz?.takeIf { it > 0 }
+                ?: resolved.sampleRateHz?.takeIf { it > 0 },
             bitDepth = resolved.bitDepth?.takeIf { it > 0 },
             isPreview = resolved.isPreview,
         )
@@ -265,6 +327,11 @@ internal class PluginAdaptiveMediaSource(
         val drmSchemeUuid = drmConfig?.let { PluginDrmSessionManagerFactory.uuidFor(it.scheme) }
         val drmSessionManager = drmConfig?.let { config ->
             val metadataStore = DrmKeySessionMetadataStore()
+            val tracker = DrmSessionDiagnosticTracker(
+                serverId = request.serverId,
+                scheme = config.scheme,
+                diagnosticLogger = diagnosticLogger,
+            )
             val callback = PluginMediaDrmCallback(
                 serverId = request.serverId,
                 drmConfig = config,
@@ -272,27 +339,68 @@ internal class PluginAdaptiveMediaSource(
                 drmLicenseResolver = drmLicenseResolver,
                 metadataStore = metadataStore,
                 diagnosticLogger = diagnosticLogger,
+                diagnosticTracker = tracker,
             )
             activeDrmCallback = callback
             activeDrmMetadataStore = metadataStore
+            activeDrmTracker = tracker
             PluginDrmSessionManagerFactory.create(
                 drmConfig = config,
                 callback = callback,
                 metadataStore = metadataStore,
+                diagnosticTracker = tracker,
             )
         }
 
         val activeItem = getMediaItem()
-        val effectiveFormat = resolved.effectiveStreamFormat
         diagnosticLogger.log(
             level = PluginLogLevel.INFO,
             category = PluginLogCategory.PLAYBACK,
             pluginId = request.serverId.pluginIdOrNull,
             event = "media_source_attach",
             message = "Attaching ${effectiveFormat.wireKey} MediaSource for song=${request.songId}",
-            detail = "quality=${resolved.actualQuality.wireKey} drm=${drmConfig?.scheme?.wireKey ?: "none"} preview=${resolved.isPreview} mime=${resolved.mimeType ?: "unknown"}",
+            detail = "quality=${resolved.actualQuality.wireKey} drm=${drmConfig?.scheme?.wireKey ?: "none"} " +
+                "preview=${resolved.isPreview} mime=${telemetry.mimeType ?: "unknown"}" +
+                (if (selectedSabrTrack != null) " cid=$sessionCorrelationId itag=${selectedSabrTrack.format.itag}" else ""),
         )
         val childBase: MediaSource = when (effectiveFormat) {
+            StreamMediaFormat.SABR -> {
+                val chosenTrack = requireNotNull(selectedSabrTrack)
+                val sabrReloader = SabrSessionReloader { positionMs, reloadContextBase64, reloadToken, cid ->
+                    withTimeout(resolveTimeoutMs) {
+                        streamResolvingFactory.resolvePluginStreamWithContext(
+                            request = request,
+                            forceRefresh = true,
+                            sabrHints = SabrResolutionHints(
+                                version = SabrResolutionHints.SUPPORTED_VERSION,
+                                audioContainers = SabrResolutionHints.DEFAULT_AUDIO_CONTAINERS,
+                                positionMs = positionMs,
+                                reloadContextBase64 = reloadContextBase64,
+                                reloadToken = reloadToken,
+                                sessionCorrelationId = cid,
+                            ),
+                        )?.media
+                    }
+                }
+                val sabrItem = activeItem.buildUpon()
+                    .setCustomCacheKey(null)
+                    .build()
+                SabrMediaSource(
+                    mediaItem = sabrItem,
+                    serverId = request.serverId,
+                    songId = request.songId,
+                    initialResolved = resolved,
+                    selectedTrack = chosenTrack,
+                    pluginOkHttpClient = pluginOkHttpClient,
+                    outboundUrlGuard = outboundUrlGuard,
+                    reloader = sabrReloader,
+                    diagnosticLogger = diagnosticLogger,
+                    injectedDurationMs = injectedDurationMs,
+                    initialCorrelationId = sessionCorrelationId,
+                    allowLoopbackHttpForTests = allowLoopbackSabrHttpForTests,
+                )
+            }
+
             StreamMediaFormat.HLS -> {
                 val segmentFactory = createDirectSegmentDataSourceFactory(resolved, StreamMediaFormat.HLS)
                 val hlsFactory = HlsMediaSource.Factory(segmentFactory)

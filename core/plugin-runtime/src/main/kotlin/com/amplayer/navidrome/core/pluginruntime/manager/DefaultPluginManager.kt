@@ -44,12 +44,14 @@ import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
 import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotEntry
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.PluginUpdateAvailability
 import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
+import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -133,6 +135,10 @@ class DefaultPluginManager(
         clockMs = clockMs,
         deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
         diagnosticLogger = diagnosticLogger,
+        authGenerationProvider = { _authRevision.value },
+        accountScopeProvider = { serverId -> resolveScope(serverId)?.second ?: "anon" },
+        userVariablesProvider = authCoordinator::getUserVariables,
+        storageLookup = { pluginId, key -> encryptedStorage?.getString(pluginId, key) },
     )
 
     private val remoteUpdater = PluginRemoteUpdater(
@@ -165,6 +171,12 @@ class DefaultPluginManager(
 
     override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy =
         streamCoordinator.networkPolicyFor(serverId)
+
+    override fun resolveDeclarativeHeaders(
+        serverId: ServerId?,
+        targetUrl: String,
+        kind: PluginRequestHeaderKind,
+    ): Map<String, String> = streamCoordinator.resolveDeclarativeHeaders(serverId, targetUrl, kind)
 
     override suspend fun refreshLocalizedMetadata() {
         registryStore.refreshLocalizedMetadata()
@@ -402,16 +414,37 @@ class DefaultPluginManager(
         pluginId: String,
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
+    ): Result<PluginAuthState> = submitWebAuthCookies(
+        pluginId = pluginId,
+        cookiesByDomain = cookiesByDomain,
+        rawCookieHeader = rawCookieHeader,
+        sessionMetadata = null,
+    )
+
+    override suspend fun submitWebAuthCookies(
+        pluginId: String,
+        cookiesByDomain: Map<String, Map<String, String>>,
+        rawCookieHeader: String?,
+        sessionMetadata: PluginWebAuthSessionMetadata?,
     ): Result<PluginAuthState> = runCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val previousScope = PluginSnapshotCacheStore.accountScopeKey(plugin.authState)
+        val effectiveUa = sessionMetadata?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
+            ?: plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveLang = sessionMetadata?.acceptLanguage?.trim()?.takeIf { it.isNotEmpty() }
+        httpProxy.updatePluginSessionIdentity(
+            pluginId = pluginId,
+            userAgent = effectiveUa,
+            acceptLanguage = effectiveLang,
+        )
         val state = authCoordinator.submitWebAuthCookies(
-            pluginId,
-            bundle.entryCode,
-            plugin.authSpec,
-            cookiesByDomain,
-            rawCookieHeader,
-            bundle,
+            pluginId = pluginId,
+            scriptCode = bundle.entryCode,
+            authSpec = plugin.authSpec,
+            cookiesByDomain = cookiesByDomain,
+            rawCookieHeader = rawCookieHeader,
+            codeBundle = bundle,
+            sessionMetadata = sessionMetadata,
         )
         val nextScope = PluginSnapshotCacheStore.accountScopeKey(state)
         snapshotCacheStore?.clearScope(pluginId, previousScope)
@@ -424,7 +457,12 @@ class DefaultPluginManager(
 
     override suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState> = runCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
+        val previousAuthState = plugin.authState
         val state = authCoordinator.refreshAuthStatus(pluginId, bundle.entryCode, plugin.authSpec, bundle)
+        if (previousAuthState.loggedIn != state.loggedIn || previousAuthState.account != state.account) {
+            streamCoordinator.invalidateStreamsForServer(plugin.serverId)
+            streamCoordinator.cancelFlightsForServer(plugin.serverId)
+        }
         updateAuthState(pluginId, state, forceBumpRevision = false)
         state
     }
@@ -432,6 +470,11 @@ class DefaultPluginManager(
     override suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState> = runCatching {
         val (plugin, bundle) = requirePluginAndBundle(pluginId)
         val state = authCoordinator.logoutPlugin(pluginId, bundle.entryCode, plugin.authSpec, bundle)
+        httpProxy.updatePluginSessionIdentity(
+            pluginId = pluginId,
+            userAgent = plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() },
+            acceptLanguage = null,
+        )
         streamCoordinator.invalidateStreamsForServer(plugin.serverId)
         streamCoordinator.cancelFlightsForServer(plugin.serverId)
         snapshotCacheStore?.clearPlugin(pluginId)

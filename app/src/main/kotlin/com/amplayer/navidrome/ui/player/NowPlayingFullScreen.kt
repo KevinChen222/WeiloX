@@ -80,6 +80,8 @@ import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.PrewarmQueueArtwork
+import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.toRemediationActionLabelRes
 import com.amplayer.navidrome.ui.rememberSystemVolumeController
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -619,6 +621,13 @@ fun NowPlayingFullScreen(
                             }
 
                             playbackState.errorMessage?.let { error ->
+                                val currentServerId = playbackState.currentSong?.serverId
+                                val remediationCode = playbackState.errorPluginCode
+                                    ?.takeIf { code ->
+                                        currentServerId?.isPluginId == true &&
+                                            resolvePluginErrorRemediation(code) != null
+                                    }
+                                val remediationLabelRes = remediationCode.toRemediationActionLabelRes()
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -642,6 +651,26 @@ fun NowPlayingFullScreen(
                                         color = Color.White,
                                         modifier = Modifier.weight(1f),
                                     )
+                                    if (remediationCode != null &&
+                                        remediationLabelRes != null &&
+                                        currentServerId != null &&
+                                        transportActions.onRemediatePluginError != null
+                                    ) {
+                                        Text(
+                                            text = stringResource(remediationLabelRes),
+                                            style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                            color = Color.White,
+                                            modifier = Modifier
+                                                .clickable {
+                                                    transportActions.onRemediatePluginError.invoke(
+                                                        currentServerId,
+                                                        remediationCode,
+                                                    )
+                                                }
+                                                .testTag("now_playing_error_remediate")
+                                                .padding(start = 10.dp),
+                                        )
+                                    }
                                     Text(
                                         text = stringResource(R.string.player_retry),
                                         style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),

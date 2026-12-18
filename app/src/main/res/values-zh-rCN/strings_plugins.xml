@@ -105,7 +105,13 @@
     <string name="plugin_auth_web_capturing">正在校验登录态…</string>
     <string name="plugin_auth_web_captured">已成功提取登录态</string>
     <string name="plugin_auth_web_missing_cookies">尚未检测到目标登录 Cookie，请先在网页中完成登录。</string>
+    <string name="plugin_auth_web_verify_failed">已提取 Cookie，但账号登录态尚未通过校验。请在网页完成登录或验证后点击「提取登录态」。</string>
+    <string name="plugin_auth_web_load_failed">页面加载失败（%1$s），请检查网络后点击刷新。</string>
     <string name="plugin_auth_web_isolated_note">独立隔离 WebView 会话，仅提取当前插件声明的 Cookie</string>
+    <string name="plugin_auth_verify_valid_toast">登录状态有效</string>
+    <string name="plugin_auth_verify_expired_toast">登录态已过期或未登录</string>
+    <string name="plugin_auth_verify_failed_toast">校验登录状态失败：%1$s</string>
+    <string name="plugin_auth_logout_failed_toast">退出登录失败：%1$s</string>
 
     <!-- User Variables Auth -->
     <string name="plugin_auth_vars_save">保存配置</string>
@@ -171,9 +177,17 @@
     <string name="plugin_var_select_placeholder">请选择</string>
     <string name="plugin_var_help_link">查看配置说明（%1$s）</string>
     <string name="plugin_error_action_sign_in">前往登录</string>
+    <string name="plugin_error_action_verify">去验证</string>
     <string name="plugin_error_action_configure">配置插件参数</string>
     <string name="plugin_error_auth_required">需要登录账号后才能加载该内容。</string>
     <string name="plugin_error_auth_expired">登录状态已过期，请重新登录。</string>
+    <string name="plugin_error_verification_required">需要完成账号安全验证，请重新登录或校验会话。</string>
+    <string name="plugin_error_subscription_required">此内容需要有效订阅或会员权限。</string>
+    <string name="plugin_error_geo_restricted">当前地区暂不支持播放或访问此内容。</string>
+    <string name="plugin_error_stream_protection_required">上游流媒体保护拦截了本次播放请求，请重新验证登录态或更新插件。</string>
+    <string name="plugin_error_unavailable">该曲目或内容当前不可用。</string>
+    <string name="plugin_error_unsupported">当前播放格式或操作暂不支持。</string>
+    <string name="plugin_error_invalid_response">插件返回了无效数据，请稍后重试。</string>
     <string name="plugin_error_setup_required">插件需要配置参数后才能使用。</string>
     <string name="plugin_error_rate_limited">请求过于频繁，请稍后再试。</string>
     <string name="plugin_home_error_title">主页加载失败</string>
@@ -297,7 +311,7 @@
     <string name="plugin_diag_clear_plugin_action">清空该插件日志</string>
     <string name="plugin_diag_clear_all_action">清空全部插件日志</string>
     <string name="plugin_diag_settings_row_title">导出全部插件运行日志</string>
-    <string name="plugin_diag_settings_row_subtitle">分享或保存已自动脱敏的插件运行、网络、流与 DRM 诊断日志</string>
+    <string name="plugin_diag_settings_row_subtitle">分享或保存已自动脱敏的插件运行、网络、流、SABR 与 DRM 诊断日志</string>
     <string name="plugin_diag_dialog_title">插件运行诊断日志</string>
     <string name="plugin_diag_dialog_message">当前共记录 %1$d 条日志。导出前将自动脱敏凭据、令牌、Cookie 及认证请求头。</string>
     <string name="plugin_diag_dialog_share_action">分享日志文件 (.log)</string>

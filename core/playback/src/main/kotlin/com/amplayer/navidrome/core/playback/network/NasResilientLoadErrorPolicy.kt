@@ -7,6 +7,9 @@ import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.amplayer.navidrome.core.playback.download.OfflineModeUnavailableException
+import com.amplayer.navidrome.core.playback.stream.drm.DrmNativeStageException
+import com.amplayer.navidrome.core.playback.stream.drm.MediaDrmErrorExtractor
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionException
 import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.subsonic.PluginOutboundBlockedException
@@ -98,6 +101,9 @@ class NasResilientLoadErrorPolicy(
         fun isRetryableException(exception: Throwable): Boolean {
             var current: Throwable? = exception
             while (current != null) {
+                if (current is DrmNativeStageException || MediaDrmErrorExtractor.isMediaDrmStateThrowable(current)) {
+                    return false
+                }
                 when (current) {
                     is OfflineModeUnavailableException,
                     is PluginLocalHelperUnavailableException,
@@ -106,6 +112,8 @@ class NasResilientLoadErrorPolicy(
                     is ParserException,
                     is FileNotFoundException,
                     -> return false
+
+                    is SabrSessionException -> return current.isRetryable
 
                     is HttpDataSource.InvalidResponseCodeException -> {
                         return isRetryableHttpStatus(current.responseCode)

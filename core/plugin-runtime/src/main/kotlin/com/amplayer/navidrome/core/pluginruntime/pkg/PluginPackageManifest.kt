@@ -128,6 +128,8 @@ data class ManifestWebAuth(
     val captureCookies: List<String> = emptyList(),
     val targetCookieVariable: String? = null,
     val hint: String? = null,
+    val successUrlPatterns: List<String> = emptyList(),
+    val autoCapture: Boolean = true,
 ) {
     fun toDomain(translate: (String?) -> String?): PluginWebAuthSpec? {
         val cleanUrl = loginUrl.trim()
@@ -140,6 +142,8 @@ data class ManifestWebAuth(
             captureCookies = captureCookies.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toImmutableList(),
             targetCookieVariable = targetCookieVariable?.trim()?.takeIf { it.isNotEmpty() },
             hint = translate(hint)?.takeIf { it.isNotBlank() },
+            successUrlPatterns = successUrlPatterns.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toImmutableList(),
+            autoCapture = autoCapture,
         )
     }
 }

@@ -33,12 +33,25 @@
     <string name="playback_error_drm_provisioning_network">网络不可用，无法完成设备版权验证。请检查网络后重试（6002）。</string>
     <string name="playback_error_drm_provisioning_tls">安全连接证书校验失败，无法完成设备版权验证。请检查系统时间或网络后重试（6002）。</string>
     <string name="playback_error_drm_provisioning_failed">设备版权验证失败。请换个网络或稍后重试（6002）。</string>
+    <string name="playback_error_drm_provision_request_failed">设备 DRM 组件无法生成设备激活请求，请重启设备或稍后重试。</string>
+    <string name="playback_error_drm_provision_response_failed">设备 DRM 组件无法应用激活响应，请检查设备状态或稍后重试。</string>
+    <string name="playback_error_drm_session_failed">设备 DRM 会话初始化失败（%1$d），请重试播放。</string>
     <string name="playback_error_drm_scheme_unsupported">当前设备不支持该曲目所需的版权保护方案（%1$d）。</string>
     <string name="playback_error_drm_license_denied">歌曲版权授权被拒绝。请检查账号权限后重试（%1$d）。</string>
     <string name="playback_error_drm_license_failed">获取歌曲版权许可失败。请稍后重试（%1$d）。</string>
     <string name="playback_error_network_offline">网络连接不可用。请检查网络后重试（%1$d）。</string>
     <string name="playback_error_network_tls">安全连接证书校验失败。请检查系统时间或网络后重试（%1$d）。</string>
     <string name="playback_error_audio_codec_unsupported">当前设备不支持该加密音轨编码，已尝试回退仍无法播放。</string>
+    <string name="playback_error_sabr_stream_protection">上游流保护校验未通过，请重新登录或稍后重试。</string>
+    <string name="playback_error_sabr_session_expired">音频流会话已过期，请重试播放。</string>
+    <string name="playback_error_sabr_protocol_failed">自适应音频流传输失败，请重试。</string>
+    <string name="playback_error_sabr_unsupported_format">当前曲目没有可用的受支持音轨格式。</string>
+    <string name="playback_error_plugin_auth_required">请先登录该插件账号后再播放此曲目。</string>
+    <string name="playback_error_plugin_auth_expired">插件登录状态已过期，请重新登录。</string>
+    <string name="playback_error_plugin_verification_required">当前音源需要完成账号安全验证，请打开登录页完成验证。</string>
+    <string name="playback_error_plugin_subscription_required">该曲目需要对应音源的有效会员或订阅权限。</string>
+    <string name="playback_error_plugin_geo_restricted">该曲目在当前地区暂不可用。</string>
+    <string name="playback_error_plugin_rate_limited">当前音源请求过于频繁，请稍后再试。</string>
 
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">原声</string>

@@ -294,12 +294,13 @@ internal class PlaybackEngine(
                 forceSnap = true,
             )
         },
-        applyPlayerErrorUiState = { retrying, errorMessage ->
+        applyPlayerErrorUiState = { retrying, errorMessage, errorPluginCode ->
             _uiState.update {
                 it.copy(
                     isPlaying = false,
                     isBuffering = retrying,
                     errorMessage = errorMessage,
+                    errorPluginCode = errorPluginCode,
                     audioTelemetry = null,
                 )
             }
@@ -944,7 +945,7 @@ internal class PlaybackEngine(
         decoderRetry?.onCurrentItem(null)
         audioOutputFallbackCoordinator.onActiveTrackChanged(null)
         seekController.onTrackChanged(null)
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null, errorPluginCode = null) }
         effects.applyReplayGain(cleared)
         syncActiveTrackSpeed(cleared)
         statusBarLyricsBridge.onPlaybackStateChanged(false)
@@ -1283,7 +1284,7 @@ internal class PlaybackEngine(
     }
 
     fun clearError() {
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null, errorPluginCode = null) }
     }
 
     fun retryCurrentPlayback() {
@@ -1333,7 +1334,7 @@ internal class PlaybackEngine(
             effects.resetCrossfadeAttempt()
             player?.let { queueRestoreCoordinator.restoreFullStream(it, previousId) }
         }
-        _uiState.update { it.copy(errorMessage = null) }
+        _uiState.update { it.copy(errorMessage = null, errorPluginCode = null) }
         effects.applyReplayGain(snapshot)
         syncActiveTrackSpeed(snapshot)
         notifySessionCustomLayout(snapshot)

@@ -757,6 +757,8 @@ internal class PluginInspector(
                 captureCookies = w.strList("captureCookies").toImmutableList(),
                 targetCookieVariable = w.str("targetCookieVariable"),
                 hint = w.str("hint"),
+                successUrlPatterns = w.strList("successUrlPatterns").toImmutableList(),
+                autoCapture = w.bool("autoCapture") ?: true,
             )
         }
 

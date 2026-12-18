@@ -1,11 +1,11 @@
-# WeiloX 音源插件开发指南（精简完整规范 · v2.0.48）
+# WeiloX 音源插件开发指南（精简完整规范 · v2.0.51）
 
 > **Language / 语言**：简体中文（当前） · [English Guide (`PLUGIN_DEVELOPMENT_GUIDE.en.md`)](./PLUGIN_DEVELOPMENT_GUIDE.en.md)
 
 > [!IMPORTANT]
 > **净室声明与配套 SDK**
 > - **纯开源播放器宿主**：WeiloX 仅提供开源播放器宿主与隔离脚本运行时，不内置、不托管任何第三方平台脚本或音源接口；所有插件均由开发者或用户自主编写导入。文档中 `*.example.com` 均为虚构占位域名。
-> - **100% 独立自包含规范（v2.0.48）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**42 项运行时钩子**、播客与灵活扩展、HLS/DASH 与 MediaDrm、分段 `Range` 读取、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
+> - **100% 独立自包含规范（v2.0.51）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**42 项运行时钩子**、播客与灵活扩展、HLS/DASH/**SABR v1 点播音频**与 MediaDrm、分段 `Range` 读取、原生级登录态请求一致性（`env.userAgent`/`env.acceptLanguage`/`env.cookies`）、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
 > - **官方净室配套**：Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 模块化示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 
 ---
@@ -44,7 +44,7 @@ my-plugin-pkg/
 | `kind` | `string` | 否 | `"primary"` | `"primary"`（兼容 `"musicfree"`）\| `"lx_enhancer"`（兼容 `"lx"`/`"enhancer"`） |
 | `main` | `string` | 否 | `"index.js"` | 包内相对 POSIX `.js`/`.cjs` 路径，禁前导 `/` 或 `..` |
 | `icon` | `string` | 否 | — | 相对 POSIX `.png`/`.webp`/`.jpg`/`.jpeg` 路径，`<= 128 KiB`，严禁 SVG/XML |
-| `minHostVersion` | `string` | 否 | — | 最低宿主 SemVer（别名 `minAppVersion`；播客/扩展填 `"2.0.36"`，实时双语填 `"2.0.38"`）；不足拒装报 `UNSUPPORTED` |
+| `minHostVersion` | `string` | 否 | — | 最低宿主 SemVer（别名 `minAppVersion`；播客/扩展填 `"2.0.36"`，实时双语填 `"2.0.38"`，SABR v1 与原生登录态能力填 `"2.0.51"`）；不足拒装报 `UNSUPPORTED` |
 | `srcUrl` | `string` | 否 | — | `http(s)://` 直链，用于 24h 节流更新探测与一键更新 |
 | `cacheControl` | `string` | 否 | `"no-store"` | 短时效流 URL 内存复用：`"cache"`/`"allow"`/`"no-cache"`/`"no-store"`/`"no_store"`（与磁盘字节缓存解耦） |
 | `audioByteCachePolicy` | `string` | 否 | `"allow"` | 完整非试听、非 DRM 渐进流磁盘 `SimpleCache` 策略：`"allow"` \| `"no-store"`（兼容 `"no_store"`） |
@@ -91,7 +91,7 @@ my-plugin-pkg/
 ### 2.2 `networkPolicy`（强制白名单与 SSRF 防护）
 
 - `allowedHosts`：精确域名（`"api.example.com"`）或子域通配（`"*.cdn.example.com"`，不匹配根域本身，避免裸 `"*"`），仅放行 `http://`/`https://`。
-- **首跳 + 逐跳重定向校验**：对 `301/302/303/307/308` 每跳重检白名单与 DNS 解析后 IP；默认 `allowPrivateNetwork: false` 拦截回环/私网/链路本地/CGNAT/保留网段及 DNS 重绑定（兼容公网域名经代理 TUN Fake-IP `198.18.0.0/15`）。跨主机、跨端口或 HTTPS→HTTP 降级时自动剥离 `Cookie`/`Authorization`/`Proxy-Authorization`。URL 更新新增域名或放宽私网时弹窗要求用户确认。
+- **首跳 + 逐跳重定向校验**：对 `301/302/303/307/308`（及 SABR 重定向）每跳重检白名单与 DNS 解析后 IP；默认 `allowPrivateNetwork: false` 拦截回环/私网/链路本地/CGNAT/保留网段及 DNS 重绑定（兼容公网域名经代理 TUN Fake-IP `198.18.0.0/15`）。跨主机、跨端口或 HTTPS→HTTP 降级时自动剥离**全部敏感认证头**（`Cookie`/`Authorization`/`Proxy-Authorization` 及所有 token/auth/session/secret/key 类自定义头）。URL 更新新增域名或放宽私网时弹窗要求用户确认。
 
 ### 2.3 声明式 `requestHeaders` 与 `{size}` 封面模板
 
@@ -101,7 +101,7 @@ my-plugin-pkg/
 
 ### 2.4 Cookie 隔离、`env.storage` 与 SWR 快照
 
-- **加密 CookieJar**：每插件独立 Android Keystore AES-256-GCM 加密。常规请求显式 `Cookie` 与 CookieJar 合并（显式优先）；传入 `headers["X-WeiloX-Replace-Cookie"] = "true"`（发出前自动剥离）则仅发显式 `Cookie`；传入 `withCredentials: false` / `credentials: "omit"` / `Cookie: ""` 则不带旧 Cookie 且默认不保存 `Set-Cookie`（可用 `saveResponseCookies: true` 覆盖）。响应 `headers['set-cookie']` 为 `string[]`。
+- **加密 CookieJar 与原生级请求身份**：每插件独立 Android Keystore AES-256-GCM 加密，保留 `SameSite` 并对 `__Secure-*`/`__Host-*` 强制 `Secure`/`hostOnly` 语义。常规请求默认携带与 WebView 登录一致的去 `; wv` 浏览器 `User-Agent` 与应用 `Accept-Language`（插件显式头始终优先，支持 `Accept-Encoding: identity` 透传），不额外注入宿主专属标识头；显式 `Cookie` 与 CookieJar 合并（显式优先）；传入 `headers["X-WeiloX-Replace-Cookie"] = "true"`（发出前自动剥离）则仅发显式 `Cookie`；传入 `withCredentials: false` / `credentials: "omit"` / `Cookie: ""` 则不带旧 Cookie 且默认不保存 `Set-Cookie`（可用 `saveResponseCookies: true` 覆盖）。响应 `headers['set-cookie']` 为 `string[]`。脚本可通过 `env.cookies.get(urlOrDomain)` / `env.cookies.getHeader(urlOrDomain)` 实时读取受 `networkPolicy` 与 RFC 6265 约束的最新 Cookie（含本轮调用内上游 `Set-Cookie` 轮换后的值），并通过 `env.userAgent` / `env.acceptLanguage` 读取当前会话身份。
 - **加密 KV `env.storage`**：`get(k)`、`set(k, jsonVal)`、`remove(k)`、`keys()`；硬限额：**最多 `128` 键、键名 `<= 256` 字符、单值 `<= 64 KiB`、总计 `<= 256 KiB`**（超限抛 `STORAGE_QUOTA_EXCEEDED`）。
 - **隐私与快照**：主页、日推（04:00 跨日）、资料库、订阅播客与单集断点（最近 200 条）按 `(pluginId, accountScope)` 存轻量 SWR 快照，**绝不入 Room 曲库、绝不进 Backup v5**，登出/卸载即清。
 
@@ -122,25 +122,27 @@ my-plugin-pkg/
 | **`PodcastItem`** | `id`, `title`(`name`) | `host`(`author`/`artist`/`dj`), `hostId`, `description`(`desc`/`summary`), `category`, `artwork`(`coverImg`/`picUrl`/`coverUrl`), `episodeCount`(`programCount`/`worksNum`), `subscriberCount`(`subCount`), `playCount`, `latestEpisodeTimeMs`(`lastUpdateTime`, **ms**), `subscribed`(`subed`) |
 | **`PodcastEpisodeItem`** | `id`(**推荐 `ep_` 前缀**, 缺省宿主自动补), `title` | `mediaType: "podcast_episode"`(宿主双写 `__weiloxMediaType`), `episodeId`, `podcastId`(`radioId`/`albumId`), `podcastTitle`(`podcastName`/`album`), `host`, `hostId`, `artwork`, `duration`(**整数秒**；`<= 86400` 按秒，`> 86400` 按 ms；`durationMs` 优先), `episodeDescription`(`description`/`desc`, Show Notes), `publishedAtEpochMs`(ms), `episodeNumber`(`serialNum`), `playCount` |
 
-### 3.2 音频流解析 `getMediaSource(musicItem, quality, options)` 与 MediaDrm
+### 3.2 音频流解析 `getMediaSource(musicItem, quality, options)`、SABR v1 与 MediaDrm
 
-- **入参**：`quality` 为 MusicFree 4 档（`low`/`standard`/`high`/`super`）；第 3 参 `options` 含 `{ qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio }`：
+- **入参**：`quality` 为 MusicFree 4 档（`low`/`standard`/`high`/`super`）；第 3 参 `options` 含 `{ qualityTier, maxTier, forceRefresh, deviceAudioCapabilities, excludeCodecs, preferCompatibleAudio, sabr? }`：
   - **档位上限（Ceiling）**：`const tier = (options && (options.qualityTier || options.maxTier)) || quality || "high";` — 对应 `hires`(`super`/LX `flac24bit`) → `lossless`(`super`/`flac`) → `high`(`high`/`320k`) → `standard`(`standard`/`128k`) → `low`(`low`/`128k`)，无高档顺次向下回落。
-  - **`forceRefresh`**：HTTP 403/410 单次自动刷新、解码回退或手动重试时为 `true`，须绕过短时效缓存。
-  - **本机解码/DRM 能力**：`deviceAudioCapabilities = { supportedMimeTypes, supportsDolbyAtmos, supportsAc3, supportsEac3, supportsAlac, drmSchemes }`；收到 `excludeCodecs`（小写 MIME 列表）或 `preferCompatibleAudio: true` 时应避开失败编码并降级通用立体声（HLS 优先返回含多音轨的 Master Playlist）。
+  - **`forceRefresh`**：HTTP 403/410 单次自动刷新、SABR 会话重载、解码回退或手动重试时为 `true`，须绕过短时效缓存。
+  - **本机解码/DRM 能力**：`deviceAudioCapabilities = { supportedMimeTypes, supportsDolbyAtmos, supportsAc3, supportsEac3, supportsAlac, drmSchemes, supportedSabrVersion?, sabrAudioContainers? }`；收到 `excludeCodecs`（小写 MIME 列表）或 `preferCompatibleAudio: true` 时应避开失败编码并降级通用立体声（HLS 优先返回含多音轨的 Master Playlist）。
+  - **SABR 能力与重载提示（`options.sabr`）**：**仅当当前播放链路完整支持 SABR 点播音频时**下发 `{ version: 1, audioContainers: ["audio/mp4", "audio/webm"], positionMs?, reloadContextBase64?, reloadToken? }`；会话重载时会携带当前播放位置 `positionMs` 及上游 `RELOAD_PLAYER_RESPONSE` 下发的 `reloadContextBase64` 与解码后的便捷字段 `reloadToken`（此时自动跳过 LX 增强器）。
 - **返回值 `MediaSourceResult | null`**：
 
 | 字段 | 兼容别名 | 说明与默认行为 |
 | :--- | :--- | :--- |
-| `url`（必填） | — | `http://`、`https://` 或 `//` 音频流直链 |
+| `url`（必填） | — | `http://`、`https://` 或 `//` 音频流直链（**SABR 强制 `https://` 且过 `networkPolicy` 校验**） |
 | `headers` | — | 透传 Media3 与下载器，同名键优先于 `requestHeaders` |
 | `isPreview` | — | 默认 `false`；试听片段**务必设 `true`**（绕过 `SimpleCache`、禁下载、跳过预热） |
-| `cacheControl` / `audioByteCachePolicy` | `urlCachePolicy` | URL 缓存与磁盘字节缓存策略（`drm != null`、HLS/DASH 及 `isPreview` 强制禁磁盘 `SimpleCache`） |
-| `streamFormat` | `formatType` | `"progressive"` \| `"hls"` \| `"dash"`（缺省按 `.m3u8`/`.mpd` 或 `mimeType` 自动识别） |
+| `cacheControl` / `audioByteCachePolicy` | `urlCachePolicy` | URL 缓存与磁盘字节缓存策略（`drm != null`、HLS/DASH、**SABR** 及 `isPreview` 强制禁磁盘 `SimpleCache`） |
+| `streamFormat` | `formatType` | `"progressive"` \| `"hls"` \| `"dash"` \| **`"sabr"`**（缺省按 `.m3u8`/`.mpd` 或 `mimeType` 自动识别；显式 `"sabr"` 绝不回退 `"progressive"`；未知非空值报 `UNSUPPORTED`） |
+| `sabr` | — | **SABR v1 点播音频只读启动配置**（`streamFormat === "sabr"` 必填，且与 `drm` 互斥）：`{ version: 1, videoId (1..128), durationMs?, videoPlaybackUstreamerConfigBase64 (<=32 KiB), clientInfo: { clientName (>0), clientVersion, hl?, deviceMake?, deviceModel?, osName?, osVersion? }, audioFormats: [{ itag (>0), lastModified? (无符号64位十进制字符串，区分缺省与"0"), xtags?, mimeType, codecs, bitrateBps (>0), sampleRateHz?, channels?, language?, audioTrackId?, isOriginal?, isDefault(isDefaultAudioTrack)?, isDrc?, isVb? }] (1..64), poTokenBase64? (<=8 KiB), initialSabrContexts? (<=8条, <=8 KiB/条), initialPlaybackCookieBase64? (<=8 KiB) }`；强制要求显式 `expiresInSec >= 10`（上限 21600s），强制 `no-store`、`allowDownload=false`、`allowPreload=false`、`preferChunkedRange=false`，绝不落盘或记入日志；**严禁塞入原始 player JSON、浏览器 Cookie、OAuth 刷新令牌或可执行脚本** |
 | `drm` | — | `{ scheme: "widevine"\|"clearkey", licenseUrl\|url?, licenseHeaders\|headers?, serverCertificateBase64\|serverCertificate?, multiSession?, usePluginLicenseHook?, context\|keyRequestContextJson? }`；`licenseUrl` 受 `networkPolicy` 校验；启用 DRM 强制禁磁盘缓存与下载 |
-| `allowDownload` / `allowPreload` | — | 单曲覆盖（非试听自适应/DRM 支持受限纯内存下一曲预热：`<= 1` 曲、`<= 4 MiB`、零磁盘写入） |
-| `preferChunkedRange` / `chunkSizeBytes` | — | 渐进 HTTP(S) 流分段 `Range` 读取开关与分片字节数：`preferChunkedRange` 缺省（`null`/`true`）启用分段 `Range` 并对 `200 OK` 无感回退，设 `false` 强制单次无界 `GET`；`chunkSizeBytes` 钳位 **`[256 KiB, 4 MiB]`**（默认 **`1 MiB`**） |
-| `expiresInSec`, `quality`, `mimeType`, `bitrateBps`, `sampleRateHz`, `bitDepth` | `expires`, `contentType`, `bitrate`/`br`/`bitrateKbps`(×1000), `sampleRate`/`sr`, `bitsPerSample` | 有效期（默认 600s，宿主内存钳位 15m 提前 10s 过期）与信号路径元数据 |
+| `allowDownload` / `allowPreload` | — | 单曲覆盖（非试听 HLS/DASH/DRM 支持受限纯内存下一曲预热：`<= 1` 曲、`<= 4 MiB`、零磁盘写入；**SABR 恒禁预热与离线下载**） |
+| `preferChunkedRange` / `chunkSizeBytes` | — | 渐进 HTTP(S) 流分段 `Range` 读取开关与分片字节数：`preferChunkedRange` 缺省（`null`/`true`）启用分段 `Range` 并对 `200 OK` 无感回退，设 `false` 强制单次无界 `GET`；`chunkSizeBytes` 钳位 **`[256 KiB, 4 MiB]`**（默认 **`1 MiB`**；SABR 恒关闭） |
+| `expiresInSec`, `quality`, `mimeType`, `bitrateBps`, `sampleRateHz`, `bitDepth` | `expires`, `contentType`, `bitrate`/`br`/`bitrateKbps`(×1000), `sampleRate`/`sr`, `bitsPerSample` | 有效期（常规默认 600s，SABR 必填 `>= 10s` 上限 `21600s`）与信号路径元数据 |
 
 - **完整缓存直通与歌词延迟预载**：当渐进流已 **100% 完整命中 `SimpleCache`** 时，播放直接读本地缓存并绕过 `getMediaSource`（仅 15s 局部预载绝不绕过）；自动歌词预载延迟至播放器进入 `STATE_READY` 后触发，避免首帧与取流争抢带宽。
 
@@ -181,17 +183,18 @@ my-plugin-pkg/
 - **自定义搜索标签 `customSearchTypes`（最多 6 项，别名 `customSearchTabs`）**：`{ id, title, itemType? }`，`id` 严禁与 17 个内置键/别名冲突（不区分大小写）：`music`, `song`, `track`, `album`, `artist`, `singer`, `sheet`, `playlist`, `podcast`, `radio`, `djradio`, `show`, `voicelist`, `podcast_episode`, `episode`, `voice`, `program`。
 - **声明式主页 `getHomeSections()`**：每栏 `{ id?, title, subtitle?, itemType? /* 默认 "playlist" */, items|data /* <=20 项，单项可覆写 itemType/eyebrow/subtitleOverride */ }`。`replaceDefault: false`（默认）追加或按同 `id` 原地覆写默认货架；`true` 整页替换（仍保留日推与默认 Hero 防留白）。
 
-### 3.7 标准结构化错误码（`PluginErrorCode`）
+### 3.7 标准结构化错误码（14 项 `PluginErrorCode`）
 
-抛出带 `err.code` 的 `Error`（大小写不敏感，`-` 转 `_`）：
-- `AUTH_REQUIRED`（未登录 → 弹登录按钮） · `AUTH_EXPIRED`（凭据过期 → 引导重登） · `SETUP_REQUIRED`（缺必填参数 → 直拉参数页） · `RATE_LIMITED`（429/风控） · `UNAVAILABLE`（版权/会员/锁集不可用） · `UNSUPPORTED`（不支持或宿主版本不足） · `NETWORK`（网络或白名单拦截） · `TIMEOUT`（超时） · `INVALID_RESPONSE`（响应异常） · `SCRIPT_ERROR`（脚本内部错误）。
+抛出带 `err.code`（及可选 `err.httpStatus` / `err.retryAfterMs`）的 `Error`（大小写不敏感，`-` 转 `_`，内置常见同义别名自动归一），在主页、搜索、详情与**全屏播放页错误栏**均完整透传，绝不塌陷为泛化错误：
+- **可一键引导修复**：`AUTH_REQUIRED`（未登录 → 一键登录） · `AUTH_EXPIRED`（凭据过期 → 一键重登） · `VERIFICATION_REQUIRED`（需二次验证/风控挑战 → 一键打开网页验证） · `STREAM_PROTECTION_REQUIRED`（上游流保护/完整性校验拒播 → 引导重验会话或更新插件） · `SETUP_REQUIRED`（缺必填参数 → 直拉参数页）。
+- **明确分类提示**：`SUBSCRIPTION_REQUIRED`（需会员/订阅） · `GEO_RESTRICTED`（地区受限） · `RATE_LIMITED`（429/风控限流） · `UNAVAILABLE`（版权/锁集/下架不可用） · `UNSUPPORTED`（不支持的格式/直播/宿主版本不足） · `NETWORK`（网络或白名单拦截） · `TIMEOUT`（超时） · `INVALID_RESPONSE`（响应或 SABR 配置无效） · `SCRIPT_ERROR`（脚本内部错误）。
 
 ---
 
 ## 4. 三态认证契约（原生 Mochi 登录 UI）
 
 1. **`userVariables`（参数与凭据表单）**：支持 `type`: `"text"`(默认) / `"password"`(或 `secret: true`) / `"boolean"`(存为 `"true"`/`"false"`) / `"select"`(`options`: `string` 或 `{ value, label }`)，及仅限 `https://` 的 `helpUrl`(别名 `link`)。脚本通过 `env.getUserVariables()` 同步读取；若声明了 `webAuth.cookieDomains`，保存时自动同步 Cookie 字段至 `CookieJar`。
-2. **`webAuth`（隔离 WebView 提取）**：`{ loginUrl (必填), userAgent?, cookieDomains?, requiredCookies?, captureCookies?, targetCookieVariable?, hint? }`。每次开关自动清空系统 WebView Cookie/Storage 并阻断非 `http(s)://` 外跳。`cookieDomains` **强烈建议只填单一公共父根域**（如 `["example.com"]`）；移动端会跳 App 引导页时可显式设桌面 Chrome `userAgent`。
+2. **`webAuth`（隔离 WebView 提取）**：`{ loginUrl (必填), userAgent?, cookieDomains?, requiredCookies?, captureCookies?, targetCookieVariable?, successUrlPatterns?, autoCapture?, hint? }`。每次开关自动清空系统 WebView Cookie/Storage、阻断非 `http(s)://` 外跳并把 SSO/OAuth 弹窗（`window.open`）安全收拢到同一隔离 WebView。缺省 `userAgent` 时宿主自动剥离 `; wv` 与 `Version/4.0` 防止 OAuth 拒登，并在提取 Cookie 时同步保存当次会话的 `User-Agent` 与 `Accept-Language` 供后续插件请求沿用，同时先清空旧账号 Cookie（防串号）再写入新 Cookie。多步 SSO/2FA/账号选择流程可配 `successUrlPatterns`（前缀/子串/`*` 通配）或设 `autoCapture: false` 防止中途误提取。`cookieDomains` **强烈建议只填单一公共父根域**（如 `["example.com"]`）。
 3. **`qrAuth`（本地二维码与五态轮询）**：`plugin.json` 配 `{ pollIntervalMs? (>=500, UI 下限 1000, 默认 2000), hint? }`，JS 导出 `qrAuth: { createQr, pollQr }`：
    - `createQr()` → `{ key, qrUrl (纯端侧编码，最大 520 UTF-8 字节), expiresInSec? }`。
    - `pollQr(key)` → `{ status: "WAITING" | "SCANNED" | "EXPIRED" | "AUTHORIZED" | "ERROR", message?, account?: { id?, nickname?, name?, avatarUrl?, avatar?, vipLabel? }, cookies?: Record<string,string>, cookieHeader?, cookieDomains?, userVariables? }`。
@@ -219,11 +222,11 @@ my-plugin-pkg/
 ## 7. 沙箱内置依赖垫片（Shims）与全局对象
 
 - **内置 `require(...)`（自动去 `node:` 前缀）**：
-  - `axios`：完整请求/实例/拦截器替代品，支持 `baseURL`/`headers`/`params`/`data`（含二进制）/`responseType`（`json`/`text`/`arraybuffer`）/`timeout`/`maxRedirects: 0`/`validateStatus`/`signal`/`withCredentials`/`saveResponseCookies`/`X-WeiloX-Replace-Cookie`，响应 `headers['set-cookie']` 为 `string[]`。
+  - `axios`：完整请求/实例/拦截器替代品，支持 `baseURL`/`headers`/`params`/`data`（含二进制 `Uint8Array`/`ArrayBuffer`）/`responseType`（`json`/`text`/`arraybuffer`/`bytes`/`uint8array`）/`timeout`/`maxRedirects: 0`/`validateStatus`/`signal`/`withCredentials`/`saveResponseCookies`/`X-WeiloX-Replace-Cookie`，响应 `headers['set-cookie']` 为 `string[]`。
   - `crypto-js`（Java JCA 原生实现）：`MD5`/`SHA1`/`SHA256`/`SHA384`/`SHA512`、`Hmac*`、`PBKDF2`（上限 500k 轮）、`AES`（模式 `CBC`/`ECB`/`CTR`/`CFB`/`OFB`/`GCM`；填充 `Pkcs7`/`NoPadding`/`ZeroPadding`/`Iso10126`/`Iso97971`）、`enc.{Utf8,Hex,Base64,Base64url,Latin1}`、`format.{OpenSSL,Hex}`、`lib.{WordArray,CipherParams}`、`algo.*`；以及 **19 个精确子路径**：`crypto-js/{md5,sha1,sha256,sha512,hmac-md5,hmac-sha1,hmac-sha256,hmac-sha512,aes,enc-utf8,enc-hex,enc-base64,enc-latin1,mode-cbc,mode-ecb,mode-ctr,pad-pkcs7,pad-nopadding,pad-zeropadding}`。
   - `cheerio`（Jsoup 原生，单次最多 32 份文档）：`load`、选择器与常用遍历/取值方法。
   - `qs` / `querystring`、`he`、`dayjs`、`big-integer`（ES2020 `BigInt`）、`buffer`（`{ Buffer }`）、`url`（`{ URL, URLSearchParams }`）。
-- **全局对象**：`env`（`os`, `language`, `getUserVariables()`, `t()`, `storage`）、`fetch`（HLS/DASH MIME 按 UTF-8 文本解码）、`Headers`（含 `getSetCookie()`）、`Response`、`AbortController` / `AbortSignal`（含 `.abort`/`.timeout`）、`Buffer`、`URL`（`hostname` 规范小写）/ `URLSearchParams`、`TextEncoder` / `TextDecoder`、`atob` / `btoa`、`setTimeout` / `clearTimeout`（`0..5000 ms`，最多 64 个）、`process`（`env`/`version`/`platform`/`nextTick`）、`console`（`log`/`info`/`warn`/`error`/`debug`，单次调用保留最近 64 条、单条上限 **1024 字符**并自动归入宿主诊断日志）、`__filename` / `__dirname`、`lx`（含原生 `lx.utils.zlib.{inflate, deflate}`）。
+- **全局对象**：`env`（`os`, `language`, `userAgent`, `acceptLanguage`, `getUserVariables()`, `t()`, `storage`, `cookies.{get,getHeader}`）、`fetch`（HLS/DASH MIME 按 UTF-8 文本解码，支持二进制 `body` 与 `bytes()`/`arrayBuffer()`）、`Headers`（含 `getSetCookie()`）、`Response`、`AbortController` / `AbortSignal`（含 `.abort`/`.timeout`）、`Buffer`、`URL`（`hostname` 规范小写）/ `URLSearchParams`、`TextEncoder` / `TextDecoder`、`atob` / `btoa`、`setTimeout` / `clearTimeout`（`0..5000 ms`，最多 64 个）、`process`（`env`/`version`/`platform`/`nextTick`）、`console`（`log`/`info`/`warn`/`error`/`debug`，单次调用保留最近 64 条、单条上限 **1024 字符**并自动归入宿主诊断日志）、`__filename` / `__dirname`、`lx`（含原生 `lx.utils.zlib.{inflate, deflate}`）。
 - **明确禁用 / 不存在**：`fs`、`path`、`os`、`child_process`、`cluster`、`vm`、`worker_threads`、`stream`、`events`、`zlib`（`require('zlib')` 不可用；需要解压可用 `lx.utils.zlib` 或纯 JS 实现）、`net`、`tls`、`http`、`https`、`dns`、`dgram`、Node 原生 `crypto`、`XMLHttpRequest`、`WebSocket`、`ReadableStream`、`window`、`document`、`localStorage`、`sessionStorage`、`navigator`、`crypto.subtle`、`setInterval`/`clearInterval`。
 
 ---
@@ -241,7 +244,7 @@ node -e 'JSON.parse(require("fs").readFileSync("my-plugin-pkg/plugin.json","utf8
 (cd my-plugin-pkg && zip -r -X ../my-plugin.zip plugin.json icon.png locales src -x "*.DS_Store" "*__MACOSX*" "*Thumbs.db")
 
 # 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js）
-./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -PhostVersion=2.0.48 -Plang=zh-CN --no-daemon
+./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -PhostVersion=2.0.51 -Plang=zh-CN --no-daemon
 
 # 4. 校验并确定性打包 .zip（有错误自动拒绝打包）
 ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
@@ -255,8 +258,8 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
 
 ### 8.2 运行时诊断日志导出与自动脱敏（远程排障）
 
-- **自动采集范围**：宿主环形缓冲（最近 `1,500` 条，滚动持久化于应用缓存目录约 `1 MiB`，跨重启与沙箱异常保留）持续采集 JS `console.{log,info,warn,error,debug}`、沙箱绑定/超时/方法异常、HTTP 状态码/耗时/白名单与 SSRF 拦截/429 冷却、认证流程摘要、流解析摘要、DRM 阶段/HTTP 状态与 ExoPlayer 播放/解码回退事件；报告头部自动附带宿主版本、Android/设备/ABI、`DeviceAudioCapabilities`（Widevine/ClearKey/Atmos/EAC3/AC3/ALAC/FLAC 支持）及已装插件清单。
-- **零泄密脱敏规则**：入库与导出双重脱敏，自动将敏感请求头（`Authorization`、`Cookie`、`Set-Cookie`、`Media-User-Token`、`Music-User-Token`、`X-API-Key` 等）、URL 敏感查询参数（`token`、`key`、`auth`、`sig`、`password`、`secret`、`cookie`、`mut` 等）、`Bearer`/`Basic` 令牌、JWT 及 Cookie 键值对替换为 `[REDACTED len=N]`；`userVariables` 仅输出键名与 `SET`/`EMPTY` 状态，绝不输出明文值。
+- **自动采集范围**：宿主环形缓冲（最近 `1,500` 条，滚动持久化于应用缓存目录约 `1 MiB`，跨重启与沙箱异常保留）持续采集 JS `console.{log,info,warn,error,debug}`、沙箱绑定/超时/方法异常、HTTP 状态码/耗时/白名单与 SSRF 拦截/429 冷却、认证流程摘要、流解析与 **SABR 会话（按关联 ID 记录状态与阶段）**、DRM 阶段/HTTP 状态与 ExoPlayer 播放/解码回退事件；报告头部自动附带宿主版本、Android/设备/ABI、`DeviceAudioCapabilities`（Widevine/ClearKey、`SabrSupport: v1` 容器列表、Atmos/EAC3/AC3/ALAC/FLAC 支持）及已装插件清单。
+- **零泄密脱敏规则**：入库与导出双重脱敏，自动将敏感请求头（`Authorization`、`Cookie`、`Set-Cookie`、`Media-User-Token`、`Music-User-Token`、`X-API-Key` 及各类 auth/token/session/visitor 头）、URL 敏感查询参数、`Bearer`/`Basic` 令牌、JWT、Cookie 键值对及 **SABR 敏感字段**（`videoPlaybackUstreamerConfig`、`ustreamerConfig`、`poToken`、`playbackCookie`、`reloadContext`、`reloadToken`、`sabrContext` 等）替换为 `[REDACTED len=N]`；`userVariables` 仅输出键名与 `SET`/`EMPTY` 状态，绝不输出明文值。
 - **用户导出入口**：
   - 单插件排障：**音源管理 → 插件详情 → 诊断日志**（一键分享 `.log` 文件、SAF 保存到本地文件、清空该插件日志）。
   - 全局排障：**设置 → 系统 → 导出全部插件运行日志**（一键分享、保存到文件或清空全部日志）。

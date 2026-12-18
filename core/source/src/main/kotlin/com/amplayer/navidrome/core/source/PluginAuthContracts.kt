@@ -95,11 +95,22 @@ data class PluginWebAuthSpec(
     val captureCookies: ImmutableList<String> = persistentListOf(),
     val targetCookieVariable: String? = null,
     val hint: String? = null,
+    val successUrlPatterns: ImmutableList<String> = persistentListOf(),
+    val autoCapture: Boolean = true,
 ) {
     init {
         require(loginUrl.isNotBlank()) { "PluginWebAuthSpec loginUrl must not be blank" }
     }
 }
+
+/**
+ * Non-secret browser identity captured from the isolated WebView login session so subsequent
+ * plugin HTTP requests can match the exact `User-Agent` and `Accept-Language` used at sign-in.
+ */
+data class PluginWebAuthSessionMetadata(
+    val userAgent: String? = null,
+    val acceptLanguage: String? = null,
+)
 
 /**
  * Generic descriptor for plugin-driven QR code login polling (`qrAuth`).
@@ -201,6 +212,10 @@ data class PluginQrPollResult(
 enum class PluginErrorCode {
     AUTH_REQUIRED,
     AUTH_EXPIRED,
+    VERIFICATION_REQUIRED,
+    SUBSCRIPTION_REQUIRED,
+    GEO_RESTRICTED,
+    STREAM_PROTECTION_REQUIRED,
     SETUP_REQUIRED,
     RATE_LIMITED,
     UNAVAILABLE,
@@ -216,7 +231,28 @@ enum class PluginErrorCode {
             val cleaned = raw?.trim()?.uppercase(Locale.ROOT)?.replace('-', '_')
                 ?.takeIf { it.isNotEmpty() } ?: return null
             return when (cleaned) {
-                "ERR_SETUP", "SETUP", "CONFIG_REQUIRED", "SETTINGS_REQUIRED" -> SETUP_REQUIRED
+                "LOGIN_REQUIRED", "UNAUTHENTICATED", "UNAUTHORIZED", "SIGN_IN_REQUIRED", "NOT_LOGGED_IN" ->
+                    AUTH_REQUIRED
+                "SESSION_EXPIRED", "TOKEN_EXPIRED", "COOKIE_EXPIRED", "REAUTH_REQUIRED" ->
+                    AUTH_EXPIRED
+                "CHALLENGE_REQUIRED", "CAPTCHA_REQUIRED", "LOGIN_CHALLENGE", "BOT_CHECK",
+                "HUMAN_VERIFICATION", "TWO_FACTOR_REQUIRED", "VERIFICATION",
+                -> VERIFICATION_REQUIRED
+                "VIP_REQUIRED", "PREMIUM_REQUIRED", "MEMBERSHIP_REQUIRED",
+                "PAYMENT_REQUIRED", "PURCHASE_REQUIRED", "SUBSCRIPTION",
+                -> SUBSCRIPTION_REQUIRED
+                "GEO_BLOCKED", "REGION_BLOCKED", "COUNTRY_RESTRICTED",
+                "NOT_AVAILABLE_IN_REGION", "REGION_RESTRICTED",
+                -> GEO_RESTRICTED
+                "INTEGRITY_REQUIRED", "ATTESTATION_REQUIRED", "PO_TOKEN_REQUIRED",
+                "PROTECTION_REQUIRED", "CONTENT_PROTECTION_REQUIRED", "STREAM_PROTECTION",
+                -> STREAM_PROTECTION_REQUIRED
+                "ERR_SETUP", "SETUP", "CONFIG_REQUIRED", "SETTINGS_REQUIRED" ->
+                    SETUP_REQUIRED
+                "TOO_MANY_REQUESTS", "HTTP_429", "THROTTLED" ->
+                    RATE_LIMITED
+                "NOT_FOUND", "CONTENT_UNAVAILABLE", "UNPLAYABLE", "PLAYABILITY_ERROR", "AGE_RESTRICTED" ->
+                    UNAVAILABLE
                 else -> entries.firstOrNull { it.name == cleaned }
             }
         }
@@ -230,4 +266,6 @@ class PluginSourceException(
     val code: PluginErrorCode,
     override val message: String? = null,
     override val cause: Throwable? = null,
+    val httpStatus: Int? = null,
+    val retryAfterMs: Long? = null,
 ) : RuntimeException(message ?: code.name, cause)

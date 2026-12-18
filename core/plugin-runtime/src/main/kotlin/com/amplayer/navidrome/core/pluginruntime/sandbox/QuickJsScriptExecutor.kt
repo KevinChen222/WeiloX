@@ -28,6 +28,7 @@ import kotlinx.serialization.json.Json
 interface SandboxHttpBridge {
     suspend fun executeHttp(request: PluginHttpRequest): PluginHttpResponse
     fun cancelHttp(requestId: String)
+    fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> = emptyMap()
 }
 
 /**
@@ -144,6 +145,8 @@ class QuickJsScriptExecutor(
                 lxFallbackRawScript = if (!request.lxScriptInfoJson.isNullOrBlank()) request.scriptCode else null,
                 packageJsonModulesJson = packageJsonModulesJson,
                 registerQueuePaths = jsModules.map { it.first },
+                clientUserAgent = request.clientUserAgent?.takeIf { it.isNotBlank() },
+                clientAcceptLanguage = request.clientAcceptLanguage?.takeIf { it.isNotBlank() },
             ),
         )
         val runnerConfigJson = json.encodeToString(

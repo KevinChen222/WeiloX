@@ -4,10 +4,13 @@ import android.media.MediaCodecList
 import android.media.MediaDrm
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.PluginDrmScheme
+import com.amplayer.navidrome.core.source.SabrResolutionHints
 import java.util.Locale
 import java.util.UUID
 
 private const val AUDIO_MIME_PREFIX = "audio/"
+private const val MIME_AUDIO_AAC = "audio/mp4a-latm"
+private const val MIME_AUDIO_OPUS = "audio/opus"
 private const val MIME_AUDIO_AC3 = "audio/ac3"
 private const val MIME_AUDIO_EAC3 = "audio/eac3"
 private const val MIME_AUDIO_EAC3_JOC = "audio/eac3-joc"
@@ -35,6 +38,10 @@ fun buildDeviceAudioCapabilities(
         .distinct()
         .sorted()
         .toList()
+    val sabrAudioContainers = buildList {
+        if (MIME_AUDIO_AAC in mimeSet) add(SabrResolutionHints.CONTAINER_AUDIO_MP4)
+        if (MIME_AUDIO_OPUS in mimeSet) add(SabrResolutionHints.CONTAINER_AUDIO_WEBM)
+    }
     return DeviceAudioCapabilities(
         supportedMimeTypes = normalizedMimes,
         supportsDolbyAtmos = MIME_AUDIO_EAC3_JOC in mimeSet || MIME_AUDIO_EAC3 in mimeSet,
@@ -42,6 +49,12 @@ fun buildDeviceAudioCapabilities(
         supportsEac3 = MIME_AUDIO_EAC3 in mimeSet,
         supportsAlac = MIME_AUDIO_ALAC in mimeSet,
         drmSchemes = normalizedDrmSchemes,
+        supportedSabrVersion = if (sabrAudioContainers.isNotEmpty()) {
+            SabrResolutionHints.SUPPORTED_VERSION
+        } else {
+            null
+        },
+        sabrAudioContainers = sabrAudioContainers,
     )
 }
 

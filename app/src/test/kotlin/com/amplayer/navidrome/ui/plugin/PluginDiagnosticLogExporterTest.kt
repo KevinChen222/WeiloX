@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginDiagnosticFailureSummary
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogEntry
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginImportResult
@@ -121,6 +122,14 @@ class PluginDiagnosticLogExporterTest {
                     event = "drm_license",
                     message = "HTTP 401 with Authorization: Bearer secretDrmBearer",
                 ),
+                PluginDiagnosticLogEntry(
+                    timestampEpochMs = 1_700_000_001_000L,
+                    level = PluginLogLevel.INFO,
+                    category = PluginLogCategory.STREAM,
+                    pluginId = "mf_apple",
+                    event = "sabr_session",
+                    message = """{"ustreamerConfig":"SECRET_USTREAMER_BLOB","poToken":"SECRET_PO_TOKEN","playbackCookie":"SECRET_COOKIE_BLOB","reloadToken":"SECRET_RELOAD_TOKEN"}""",
+                ),
             )
 
             override fun log(
@@ -143,16 +152,163 @@ class PluginDiagnosticLogExporterTest {
             pluginManager = fakeManager,
             diagnosticLogger = fakeLogger,
             targetPluginId = "mf_apple",
-            appVersion = "2.0.43",
+            appVersion = "2.0.51",
             exportedAtEpochMs = 1_700_000_000_000L,
             zoneId = ZoneOffset.UTC,
         )
 
         assertTrue(report.contains("DrmSchemes: widevine"))
+        assertTrue(report.contains("SabrSupport: v1 (containers=audio/mp4, audio/webm)"))
         assertTrue(report.contains("alac=true"))
         assertTrue(report.contains("media_user_token=SET, storefront=SET"))
         assertFalse(report.contains("NEVER_EXPORT_THIS_SECRET"))
         assertFalse(report.contains("secretDrmBearer"))
+        assertFalse(report.contains("SECRET_USTREAMER_BLOB"))
+        assertFalse(report.contains("SECRET_PO_TOKEN"))
+        assertFalse(report.contains("SECRET_COOKIE_BLOB"))
+        assertFalse(report.contains("SECRET_RELOAD_TOKEN"))
         assertTrue(report.contains("[DRM] [mf_apple] drm_license"))
+        assertTrue(report.contains("[STREAM] [mf_apple] sabr_session"))
+    }
+
+    @Test
+    fun `buildReportText retains latest DRM failure block and prioritizes failure window with explicit truncation markers`() = runBlocking {
+        val failureTs = 1_700_000_050_000L
+        val failureSummary = PluginDiagnosticFailureSummary(
+            timestampEpochMs = failureTs,
+            pluginId = "mf_drm_source",
+            correlationId = "drm-a1b2c3d4",
+            phase = "PROVISIONING",
+            failureKind = "DRM_PROVISION_REQUEST_FAILED",
+            media3ErrorCode = 6002,
+            media3ErrorCodeName = "ERROR_CODE_DRM_PROVISIONING_FAILED",
+            drmScheme = "widevine",
+            sessionSecurityLevel = PluginDiagnosticFailureSummary.SECURITY_LEVEL_SESSION_NOT_OPENED,
+            failureStage = "getProvisionRequest",
+            stageSequence = listOf(
+                "openSession(NotProvisionedException)",
+                "getProvisionRequest(FAILED:MediaDrmStateException)",
+            ),
+            mediaDrmDiagnosticInfo = "Failed to get provision request: ERROR_DRM_GENERIC_PLUGIN drmSessionId=RAW_SESSION_SECRET",
+            mediaDrmErrorCode = 0,
+            mediaDrmVendorError = null,
+            mediaDrmOemError = 0,
+            mediaDrmErrorContext = 0,
+            mediaDrmIsTransient = false,
+            redactedStackFrames = listOf(
+                "android.media.MediaDrm.getProvisionRequest(MediaDrm.java:1420)",
+                "com.amplayer.navidrome.core.playback.stream.drm.ObservingExoMediaDrm.getProvisionRequest(ObservingExoMediaDrm.kt:88)",
+            ),
+            summaryMessage = "Local Widevine provision request failed with deviceUniqueId=RAW_DEVICE_ID",
+        )
+
+        val logEntries = buildList {
+            for (i in 0 until 20) {
+                add(
+                    PluginDiagnosticLogEntry(
+                        timestampEpochMs = failureTs - 120_000L + i * 1_000L,
+                        level = PluginLogLevel.INFO,
+                        category = PluginLogCategory.HTTP,
+                        pluginId = "mf_drm_source",
+                        event = "old_browse_$i",
+                        message = "Earlier browsing event #$i padding=${"x".repeat(80)}",
+                    ),
+                )
+            }
+            add(
+                PluginDiagnosticLogEntry(
+                    timestampEpochMs = failureTs - 200L,
+                    level = PluginLogLevel.INFO,
+                    category = PluginLogCategory.DRM,
+                    pluginId = "mf_drm_source",
+                    event = "drm_open_session",
+                    message = "openSession threw NotProvisionedException cid=drm-a1b2c3d4",
+                ),
+            )
+            add(
+                PluginDiagnosticLogEntry(
+                    timestampEpochMs = failureTs,
+                    level = PluginLogLevel.ERROR,
+                    category = PluginLogCategory.DRM,
+                    pluginId = "mf_drm_source",
+                    event = "drm_get_provision_request_failed",
+                    message = "getProvisionRequest failed ERROR_DRM_GENERIC_PLUGIN cid=drm-a1b2c3d4",
+                ),
+            )
+            for (i in 0 until 25) {
+                add(
+                    PluginDiagnosticLogEntry(
+                        timestampEpochMs = failureTs + 60_000L + i * 1_000L,
+                        level = PluginLogLevel.INFO,
+                        category = PluginLogCategory.HTTP,
+                        pluginId = "mf_drm_source",
+                        event = "later_browse_$i",
+                        message = "Subsequent browsing event #$i padding=${"y".repeat(80)}",
+                    ),
+                )
+            }
+        }
+
+        val fakeLogger = object : PluginDiagnosticLogger {
+            override fun log(
+                level: PluginLogLevel,
+                category: PluginLogCategory,
+                pluginId: String?,
+                event: String,
+                message: String,
+                detail: String?,
+            ) = Unit
+
+            override fun snapshot(pluginId: String?, limit: Int) =
+                if (pluginId == null) logEntries else logEntries.filter { it.pluginId == pluginId }
+
+            override fun entryCount(pluginId: String?) = snapshot(pluginId).size
+            override fun clear(pluginId: String?) = Unit
+            override fun latestFailureSummary(pluginId: String?): PluginDiagnosticFailureSummary? =
+                if (pluginId == null || pluginId == failureSummary.pluginId) failureSummary else null
+        }
+
+        val report = PluginDiagnosticLogExporter.buildReportText(
+            pluginManager = null,
+            diagnosticLogger = fakeLogger,
+            targetPluginId = "mf_drm_source",
+            appVersion = "2.0.51",
+            exportedAtEpochMs = failureTs + 120_000L,
+            zoneId = ZoneOffset.UTC,
+            maxTimelineBytes = 900,
+        )
+
+        // Independent failure summary section is always intact and redacted
+        assertTrue(report.contains("[Latest DRM & Playback Failure]"))
+        assertTrue(report.contains("CorrelationId: drm-a1b2c3d4"))
+        assertTrue(report.contains("SessionSecurityLevel: session_not_opened"))
+        assertTrue(report.contains("FailureStage: getProvisionRequest"))
+        assertTrue(report.contains("StageSequence: openSession(NotProvisionedException) -> getProvisionRequest(FAILED:MediaDrmStateException)"))
+        assertTrue(report.contains("MediaDrmCodes: errorCode=0, vendorError=absent, oemError=0, errorContext=0, isTransient=false"))
+        assertFalse(report.contains("RAW_SESSION_SECRET"))
+        assertFalse(report.contains("RAW_DEVICE_ID"))
+
+        // Timeline prioritizes records around the failure timestamp and marks omissions explicitly
+        assertTrue(report.contains("TimelineCoverage:"))
+        assertTrue(report.contains("[TRUNCATED:"))
+        assertTrue(report.contains("drm_open_session"))
+        assertTrue(report.contains("drm_get_provision_request_failed"))
+
+        // Every rendered timeline entry line is complete (no mid-record tail truncation)
+        val timelineBody = report.substringAfter("[Diagnostic Log Timeline")
+        val recordLines = timelineBody.lines().filter { it.startsWith("[2023-") }
+        assertTrue(recordLines.isNotEmpty())
+        assertTrue(recordLines.all { line -> !line.endsWith("padding=") && line.contains(": ") })
+
+        // Scoped export for another plugin must not leak mf_drm_source's failure summary
+        val otherPluginReport = PluginDiagnosticLogExporter.buildReportText(
+            pluginManager = null,
+            diagnosticLogger = fakeLogger,
+            targetPluginId = "mf_other",
+            appVersion = "2.0.51",
+            exportedAtEpochMs = failureTs + 120_000L,
+            zoneId = ZoneOffset.UTC,
+        )
+        assertFalse(otherPluginReport.contains("[Latest DRM & Playback Failure]"))
     }
 }

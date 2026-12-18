@@ -416,7 +416,7 @@ internal class NextTrackStreamPreloader internal constructor(
             val streamResolver = pluginStreamResolver
             if (streamResolver != null) {
                 val resolved = streamResolver(request) ?: return
-                if (resolved.isPreview) return
+                if (resolved.isPreview || resolved.isSabr) return
 
                 val isAdaptiveOrDrm = resolved.effectiveStreamFormat != StreamMediaFormat.PROGRESSIVE ||
                     resolved.drm != null

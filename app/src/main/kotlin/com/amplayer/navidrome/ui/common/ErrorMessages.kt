@@ -44,15 +44,30 @@ internal object ErrorMessages {
                     customMsg ?: getString(R.string.plugin_error_auth_required, emptyArray())
                 PluginErrorCode.AUTH_EXPIRED ->
                     customMsg ?: getString(R.string.plugin_error_auth_expired, emptyArray())
+                PluginErrorCode.VERIFICATION_REQUIRED ->
+                    customMsg ?: getString(R.string.plugin_error_verification_required, emptyArray())
+                PluginErrorCode.SUBSCRIPTION_REQUIRED ->
+                    customMsg ?: getString(R.string.plugin_error_subscription_required, emptyArray())
+                PluginErrorCode.GEO_RESTRICTED ->
+                    customMsg ?: getString(R.string.plugin_error_geo_restricted, emptyArray())
+                PluginErrorCode.STREAM_PROTECTION_REQUIRED ->
+                    customMsg ?: getString(R.string.plugin_error_stream_protection_required, emptyArray())
                 PluginErrorCode.SETUP_REQUIRED ->
                     customMsg ?: getString(R.string.plugin_error_setup_required, emptyArray())
                 PluginErrorCode.RATE_LIMITED ->
                     customMsg ?: getString(R.string.plugin_error_rate_limited, emptyArray())
+                PluginErrorCode.UNAVAILABLE ->
+                    customMsg ?: getString(R.string.plugin_error_unavailable, emptyArray())
+                PluginErrorCode.UNSUPPORTED ->
+                    customMsg ?: getString(R.string.plugin_error_unsupported, emptyArray())
+                PluginErrorCode.INVALID_RESPONSE ->
+                    customMsg ?: getString(R.string.plugin_error_invalid_response, emptyArray())
                 PluginErrorCode.TIMEOUT ->
                     customMsg ?: getString(R.string.detail_load_error_timeout, emptyArray())
                 PluginErrorCode.NETWORK ->
                     customMsg ?: getString(R.string.detail_load_error_network, emptyArray())
-                else -> customMsg ?: getString(R.string.detail_load_error_generic, emptyArray())
+                PluginErrorCode.SCRIPT_ERROR ->
+                    customMsg ?: getString(R.string.detail_load_error_generic, emptyArray())
             }
         }
         val apiError = error.findCause<SubsonicApiException>()

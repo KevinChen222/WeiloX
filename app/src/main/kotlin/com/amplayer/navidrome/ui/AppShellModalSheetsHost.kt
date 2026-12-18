@@ -543,6 +543,9 @@ private fun ServersModalHost(
         onSetBackgroundCatalogSyncEnabled = serverSessionViewModel::setBackgroundCatalogSyncEnabled,
         pluginViewModel = pluginViewModel,
         onPluginAuthChanged = { pluginServerId ->
+            if (libraryBrowseViewModel.nowPlayingPlaybackState.value.currentSong?.serverId == pluginServerId) {
+                libraryBrowseViewModel.clearPlaybackError()
+            }
             if (pluginServerId == activeServerId) {
                 libraryBrowseViewModel.refreshActiveLibrary()
             }

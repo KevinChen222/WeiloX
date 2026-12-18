@@ -105,7 +105,13 @@
     <string name="plugin_auth_web_capturing">Checking session…</string>
     <string name="plugin_auth_web_captured">Session cookies captured</string>
     <string name="plugin_auth_web_missing_cookies">Sign-in cookies were not detected yet. Complete sign-in on the page first.</string>
+    <string name="plugin_auth_web_verify_failed">Cookies were captured, but the account session was not verified yet. Complete sign-in or verification on the page and tap Extract Session.</string>
+    <string name="plugin_auth_web_load_failed">Page failed to load (%1$s). Check your connection and tap Reload.</string>
     <string name="plugin_auth_web_isolated_note">Isolated session storage for this plugin only</string>
+    <string name="plugin_auth_verify_valid_toast">Session is valid</string>
+    <string name="plugin_auth_verify_expired_toast">Session expired or not signed in</string>
+    <string name="plugin_auth_verify_failed_toast">Could not verify session: %1$s</string>
+    <string name="plugin_auth_logout_failed_toast">Could not sign out: %1$s</string>
 
     <!-- User Variables Auth -->
     <string name="plugin_auth_vars_save">Save Credentials</string>
@@ -171,9 +177,17 @@
     <string name="plugin_var_select_placeholder">Select an option</string>
     <string name="plugin_var_help_link">Configuration guide (%1$s)</string>
     <string name="plugin_error_action_sign_in">Sign In</string>
+    <string name="plugin_error_action_verify">Verify Session</string>
     <string name="plugin_error_action_configure">Configure Plugin</string>
     <string name="plugin_error_auth_required">Sign in is required to load this content.</string>
     <string name="plugin_error_auth_expired">Your session has expired. Please sign in again.</string>
+    <string name="plugin_error_verification_required">Account verification is required. Please sign in or verify your session.</string>
+    <string name="plugin_error_subscription_required">An active subscription or membership is required for this content.</string>
+    <string name="plugin_error_geo_restricted">This content is not available in your current region.</string>
+    <string name="plugin_error_stream_protection_required">Upstream stream protection rejected this playback request. Re-verify your session or update the plugin.</string>
+    <string name="plugin_error_unavailable">This track or content is currently unavailable.</string>
+    <string name="plugin_error_unsupported">This playback format or operation is not supported.</string>
+    <string name="plugin_error_invalid_response">The plugin returned an invalid response. Please try again later.</string>
     <string name="plugin_error_setup_required">This plugin needs parameter configuration before use.</string>
     <string name="plugin_error_rate_limited">Too many requests. Please try again shortly.</string>
     <string name="plugin_home_error_title">Unable to Load Home</string>
@@ -297,7 +311,7 @@
     <string name="plugin_diag_clear_plugin_action">Clear Plugin Logs</string>
     <string name="plugin_diag_clear_all_action">Clear All Plugin Logs</string>
     <string name="plugin_diag_settings_row_title">Export All Plugin Runtime Logs</string>
-    <string name="plugin_diag_settings_row_subtitle">Share or save redacted runtime, HTTP, stream, and DRM logs</string>
+    <string name="plugin_diag_settings_row_subtitle">Share or save redacted runtime, HTTP, stream, SABR, and DRM logs</string>
     <string name="plugin_diag_dialog_title">Plugin Runtime Diagnostic Logs</string>
     <string name="plugin_diag_dialog_message">Recorded %1$d entries. Credentials, tokens, cookies, and authorization headers are automatically redacted before export.</string>
     <string name="plugin_diag_dialog_share_action">Share Log File (.log)</string>

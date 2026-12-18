@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
+import com.amplayer.navidrome.core.source.PluginSabrConfig
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
 import com.amplayer.navidrome.core.source.PluginStructuredLyricWord
@@ -23,7 +24,6 @@ import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
 import com.amplayer.navidrome.core.source.StreamResolutionHints
-import java.util.Base64
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.serialization.json.Json
@@ -106,17 +106,74 @@ internal class PluginMediaDelegate(
                             },
                         )
                         put("preferCompatibleAudio", JsonPrimitive(effectivePreferCompatibleAudio))
+                        hints?.sabr?.let { sabrHints ->
+                            put(
+                                "sabr",
+                                buildJsonObject {
+                                    put("version", JsonPrimitive(sabrHints.version))
+                                    put(
+                                        "audioContainers",
+                                        buildJsonArray {
+                                            sabrHints.normalizedAudioContainers().forEach { add(JsonPrimitive(it)) }
+                                        },
+                                    )
+                                    sabrHints.positionMs?.let { put("positionMs", JsonPrimitive(it)) }
+                                    sabrHints.reloadContextBase64?.takeIf { it.isNotBlank() }?.let {
+                                        put("reloadContextBase64", JsonPrimitive(it))
+                                    }
+                                    sabrHints.reloadToken?.takeIf { it.isNotBlank() }?.let {
+                                        put("reloadToken", JsonPrimitive(it))
+                                    }
+                                },
+                            )
+                        }
                     },
                 )
             },
             codeBundle = codeBundle,
         )
         val obj = raw as? JsonObject ?: return null
-        val url = PluginPayloadCodec.normalizeHttpUrl(obj.str("url")) ?: return null
-        val headers = PluginPayloadCodec.parseStringMap(obj["headers"] as? JsonObject)
+        val rawStreamFormat = obj.str("streamFormat") ?: obj.str("formatType")
+        val rawSabrElement = obj["sabr"]?.takeUnless { it is JsonNull }
+        val parsedStreamFormat = StreamMediaFormat.fromWireKey(rawStreamFormat)
+        if (!rawStreamFormat.isNullOrBlank() && parsedStreamFormat == null) {
+            throw PluginSourceException(
+                code = PluginErrorCode.UNSUPPORTED,
+                message = "Unsupported streamFormat '$rawStreamFormat' declared by plugin",
+            )
+        }
+        if (rawStreamFormat.isNullOrBlank() && rawSabrElement != null) {
+            throw PluginSourceException(
+                code = PluginErrorCode.INVALID_RESPONSE,
+                message = "SABR configuration requires explicit streamFormat='sabr'",
+            )
+        }
+        val streamFormat = parsedStreamFormat ?: StreamMediaFormat.PROGRESSIVE
+
+        val url = if (streamFormat == StreamMediaFormat.SABR) {
+            PluginSabrConfigParser.validateEntryUrl(rawUrl = obj.str("url"), networkPolicy = networkPolicy)
+        } else {
+            PluginPayloadCodec.normalizeHttpUrl(obj.str("url")) ?: return null
+        }
+
+        val rawHeaders = PluginPayloadCodec.parseStringMap(obj["headers"] as? JsonObject)
+        val headers = if (streamFormat == StreamMediaFormat.SABR) {
+            rawHeaders.filter { (k, v) -> PluginRequestHeaderRule.isSafeHeader(k, v) }
+        } else {
+            rawHeaders
+        }
         val isPreview = obj.bool("isPreview") ?: false
         val expiresInSec = obj.long("expiresInSec") ?: obj.long("expires")
-        val expiresAtMs = if (expiresInSec != null && expiresInSec > 0L) {
+        val expiresAtMs = if (streamFormat == StreamMediaFormat.SABR) {
+            if (expiresInSec == null || expiresInSec < PluginSabrConfig.MIN_TTL_SECONDS) {
+                throw PluginSourceException(
+                    code = PluginErrorCode.INVALID_RESPONSE,
+                    message = "SABR stream requires expiresInSec >= ${PluginSabrConfig.MIN_TTL_SECONDS}",
+                )
+            }
+            val boundedTtlSec = expiresInSec.coerceAtMost(PluginSabrConfig.MAX_TTL_SECONDS)
+            clockMs() + boundedTtlSec * 1_000L
+        } else if (expiresInSec != null && expiresInSec > 0L) {
             clockMs() + expiresInSec * 1_000L
         } else {
             clockMs() + DEFAULT_STREAM_TTL_MS
@@ -130,31 +187,43 @@ internal class PluginMediaDelegate(
             ?.takeIf { it > 0 }
         val bitDepth = (obj.int("bitDepth") ?: obj.int("bitsPerSample"))
             ?.takeIf { it > 0 }
-        val streamFormat = StreamMediaFormat.fromWireKey(
-            obj.str("streamFormat") ?: obj.str("formatType"),
-        ) ?: StreamMediaFormat.PROGRESSIVE
         val drm = parseDrmConfig(
             element = obj["drm"],
             networkPolicy = networkPolicy,
             hasAcquireDrmLicenseHook = hasAcquireDrmLicenseHook,
         )
+        val sabrConfig = if (streamFormat == StreamMediaFormat.SABR) {
+            if (drm != null) {
+                throw PluginSourceException(
+                    code = PluginErrorCode.UNSUPPORTED,
+                    message = "DRM-protected SABR streams are not supported",
+                )
+            }
+            PluginSabrConfigParser.parseConfig(rawSabrElement)
+        } else {
+            null
+        }
 
         val parsedUrlPolicy = StreamCachePolicy.fromWireKey(
             obj.str("cacheControl") ?: obj.str("urlCachePolicy"),
         ) ?: cachePolicyDefault
-        val effectiveUrlCachePolicy = if (isPreview || drm != null) StreamCachePolicy.NO_STORE else parsedUrlPolicy
+        val effectiveUrlCachePolicy = if (isPreview || drm != null || sabrConfig != null) {
+            StreamCachePolicy.NO_STORE
+        } else {
+            parsedUrlPolicy
+        }
         val parsedBytePolicy = StreamCachePolicy.fromWireKey(
             obj.str("audioByteCachePolicy"),
         ) ?: audioByteCachePolicyDefault
-        val effectiveAudioByteCachePolicy = if (isPreview || drm != null) {
+        val effectiveAudioByteCachePolicy = if (isPreview || drm != null || sabrConfig != null) {
             StreamCachePolicy.NO_STORE
         } else {
             parsedBytePolicy
         }
         val explicitAllowDownload = obj.bool("allowDownload") ?: true
         val explicitAllowPreload = obj.bool("allowPreload") ?: true
-        val preferChunkedRange = obj.bool("preferChunkedRange")
-        val chunkSizeBytes = obj.long("chunkSizeBytes")?.takeIf { it > 0L }
+        val preferChunkedRange = if (sabrConfig != null) false else obj.bool("preferChunkedRange")
+        val chunkSizeBytes = if (sabrConfig != null) null else obj.long("chunkSizeBytes")?.takeIf { it > 0L }
 
         return ResolvedStreamMedia(
             uri = url,
@@ -170,10 +239,11 @@ internal class PluginMediaDelegate(
             audioByteCachePolicy = effectiveAudioByteCachePolicy,
             streamFormat = streamFormat,
             drm = drm,
-            allowDownload = if (drm != null) false else explicitAllowDownload,
-            allowPreload = if (drm != null) false else explicitAllowPreload,
+            allowDownload = if (drm != null || sabrConfig != null) false else explicitAllowDownload,
+            allowPreload = if (drm != null || sabrConfig != null) false else explicitAllowPreload,
             preferChunkedRange = preferChunkedRange,
             chunkSizeBytes = chunkSizeBytes,
+            sabr = sabrConfig,
         )
     }
 
@@ -227,7 +297,7 @@ internal class PluginMediaDelegate(
                 code = PluginErrorCode.INVALID_RESPONSE,
                 message = "Plugin acquireDrmLicense returned an empty license payload",
             )
-        return decodeBase64Flexible(licenseBase64)
+        return PluginSabrConfigParser.decodeBase64Flexible(licenseBase64)
             ?: throw PluginSourceException(
                 code = PluginErrorCode.INVALID_RESPONSE,
                 message = "Plugin acquireDrmLicense returned invalid base64 license data",
@@ -296,20 +366,6 @@ internal class PluginMediaDelegate(
             usePluginLicenseHook = usePluginLicenseHook,
             keyRequestContextJson = keyRequestContextJson,
         )
-    }
-
-    private fun decodeBase64Flexible(raw: String): ByteArray? {
-        val cleaned = raw.replace(WHITESPACE_REGEX, "")
-        if (cleaned.isEmpty()) return null
-        val standard = cleaned.replace('-', '+').replace('_', '/')
-        val padded = when (standard.length % 4) {
-            2 -> "$standard=="
-            3 -> "$standard="
-            else -> standard
-        }
-        return runCatching { Base64.getDecoder().decode(padded) }
-            .getOrNull()
-            ?.takeIf { it.isNotEmpty() }
     }
 
     suspend fun getLyric(
@@ -412,7 +468,6 @@ internal class PluginMediaDelegate(
     companion object {
         private const val DEFAULT_STREAM_TTL_MS: Long = 10 * 60 * 1000L
         private val CONTEXT_JSON = Json { ignoreUnknownKeys = true; isLenient = true }
-        private val WHITESPACE_REGEX = Regex("\\s+")
 
         fun parseStructuredLyricLines(element: JsonElement?): List<PluginStructuredLyricLine> {
             val array = element as? JsonArray ?: return emptyList()

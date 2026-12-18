@@ -374,7 +374,7 @@ internal class AdaptiveNextTrackPrewarmer(
     ): AdaptivePrewarmResult {
         val startedMs = nowMs()
         val format = resolved.effectiveStreamFormat
-        if (resolved.isPreview) {
+        if (resolved.isPreview || resolved.isSabr) {
             return AdaptivePrewarmResult(format = format, cachedItemCount = 0, cachedBytes = 0L, elapsedMs = 0L)
         }
 
@@ -534,6 +534,10 @@ internal class AdaptiveNextTrackPrewarmer(
                 StreamMediaFormat.PROGRESSIVE -> {
                     // Progressive DRM streams rely on PluginStreamResolutionCache (0ms resolve)
                     // without writing any bytes to SimpleCache or disk.
+                }
+
+                StreamMediaFormat.SABR -> {
+                    // Stateful SABR sessions are strictly no-store and excluded from next-track prewarming.
                 }
             }
 

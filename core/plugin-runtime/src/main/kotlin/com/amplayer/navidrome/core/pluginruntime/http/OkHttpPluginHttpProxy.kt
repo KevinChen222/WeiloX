@@ -20,6 +20,7 @@ import java.net.SocketAddress
 import java.net.URI
 import java.util.Base64
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -61,7 +62,16 @@ class OkHttpPluginHttpProxy(
     dns: Dns = baseClient.dns,
     private val proxySelectorProvider: () -> ProxySelector? = ProxySelector::getDefault,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val defaultUserAgentProvider: () -> String = { DEFAULT_USER_AGENT },
+    private val defaultAcceptLanguageProvider: () -> String = { DEFAULT_ACCEPT_LANGUAGE },
 ) : PluginHttpProxy {
+
+    private data class PluginSessionIdentity(
+        val userAgent: String? = null,
+        val acceptLanguage: String? = null,
+    )
+
+    private val sessionIdentities = ConcurrentHashMap<String, PluginSessionIdentity>()
 
     private val trafficController = PluginTrafficController(
         clockMs = clockMs,
@@ -81,6 +91,10 @@ class OkHttpPluginHttpProxy(
     override fun removePluginPolicy(pluginId: String) {
         trafficController.removePolicy(pluginId)
         redirectAndSsrfGuard.removeNetworkPolicy(pluginId)
+        val key = pluginId.trim()
+        if (key.isNotEmpty()) {
+            sessionIdentities.remove(key)
+        }
     }
 
     override fun updatePluginNetworkPolicy(pluginId: String, policy: PluginNetworkPolicy) {
@@ -89,6 +103,67 @@ class OkHttpPluginHttpProxy(
 
     override fun removePluginNetworkPolicy(pluginId: String) {
         redirectAndSsrfGuard.removeNetworkPolicy(pluginId)
+    }
+
+    override fun updatePluginSessionIdentity(
+        pluginId: String,
+        userAgent: String?,
+        acceptLanguage: String?,
+    ) {
+        val key = pluginId.trim()
+        if (key.isEmpty()) return
+        val cleanUa = sanitizeHeaderValue(userAgent)
+        val cleanLang = sanitizeHeaderValue(acceptLanguage)
+        if (cleanUa == null && cleanLang == null) {
+            sessionIdentities.remove(key)
+        } else {
+            sessionIdentities[key] = PluginSessionIdentity(
+                userAgent = cleanUa,
+                acceptLanguage = cleanLang,
+            )
+        }
+    }
+
+    override fun resolveClientUserAgent(pluginId: String): String {
+        val sessionUa = pluginId.trim().takeIf { it.isNotEmpty() }
+            ?.let { sessionIdentities[it]?.userAgent }
+        if (!sessionUa.isNullOrBlank()) return sessionUa
+        return sanitizeHeaderValue(defaultUserAgentProvider()) ?: DEFAULT_USER_AGENT
+    }
+
+    override fun resolveClientAcceptLanguage(pluginId: String): String {
+        val sessionLang = pluginId.trim().takeIf { it.isNotEmpty() }
+            ?.let { sessionIdentities[it]?.acceptLanguage }
+        if (!sessionLang.isNullOrBlank()) return sessionLang
+        return sanitizeHeaderValue(defaultAcceptLanguageProvider()) ?: DEFAULT_ACCEPT_LANGUAGE
+    }
+
+    override fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> {
+        val cleanPluginId = pluginId.trim()
+        val rawUrl = url.trim()
+        if (cleanPluginId.isEmpty() || rawUrl.isEmpty()) return emptyMap()
+        val candidateUrl = if (rawUrl.startsWith("http://", ignoreCase = true) ||
+            rawUrl.startsWith("https://", ignoreCase = true)
+        ) {
+            rawUrl
+        } else {
+            val cleanedHost = rawUrl.trimStart('.')
+            if (cleanedHost.isEmpty()) return emptyMap()
+            "https://$cleanedHost/"
+        }
+        val parsedUrl = candidateUrl.toHttpUrlOrNull() ?: return emptyMap()
+        if (parsedUrl.scheme != "http" && parsedUrl.scheme != "https") return emptyMap()
+        val policy = redirectAndSsrfGuard.networkPolicyFor(cleanPluginId)
+        if (redirectAndSsrfGuard.validateTargetUrl(parsedUrl, policy) != null) {
+            return emptyMap()
+        }
+        val cookies = cookieJarRegistry.cookieJarFor(cleanPluginId).loadForRequest(parsedUrl)
+        if (cookies.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>(cookies.size)
+        for (cookie in cookies) {
+            out[cookie.name] = cookie.value
+        }
+        return out
     }
 
     override suspend fun execute(request: PluginHttpRequest): PluginHttpResponse = withContext(Dispatchers.IO) {
@@ -209,18 +284,18 @@ class OkHttpPluginHttpProxy(
         }
 
         var currentUrl = parsedUrl
-        var currentRequest = buildOkHttpRequest(
-            parsedUrl = parsedUrl,
-            method = normalizedMethod,
-            request = request,
-            cookieJar = cookieJar,
-            effectiveSendCookies = effectiveSendCookies,
-            replaceCookieHeader = replaceCookieHeader,
-        )
         var crossedOrigin = false
         val startNanos = System.nanoTime()
 
         try {
+            var currentRequest = buildOkHttpRequest(
+                parsedUrl = parsedUrl,
+                method = normalizedMethod,
+                request = request,
+                cookieJar = cookieJar,
+                effectiveSendCookies = effectiveSendCookies,
+                replaceCookieHeader = replaceCookieHeader,
+            )
             var redirectCount = 0
             while (true) {
                 redirectAndSsrfGuard.validateTargetUrl(currentUrl, networkPolicy)?.let { blockedError ->
@@ -241,6 +316,12 @@ class OkHttpPluginHttpProxy(
 
                 val hopClient = if (crossedOrigin) crossHostClient else initialClient
                 val response = hopClient.newCall(currentRequest).awaitResponse()
+                if (!crossedOrigin && effectiveSaveResponseCookies) {
+                    val setCookies = response.headers("Set-Cookie")
+                    if (setCookies.isNotEmpty()) {
+                        cookieJar.recordSameSiteAttributes(response.request.url, setCookies)
+                    }
+                }
 
                 if (request.followRedirects && redirectAndSsrfGuard.isRedirectStatus(response.code)) {
                     val location = response.header("Location")?.trim()
@@ -468,6 +549,7 @@ class OkHttpPluginHttpProxy(
 
         var explicitContentType: String? = null
         var explicitUserAgent = false
+        var explicitAcceptLanguage = false
         var explicitCookie: String? = null
 
         for ((rawKey, value) in request.headers) {
@@ -482,14 +564,29 @@ class OkHttpPluginHttpProxy(
                     explicitUserAgent = true
                     builder.header(key, value)
                 }
+                "accept-language" -> {
+                    explicitAcceptLanguage = true
+                    builder.header(key, value)
+                }
+                "accept-encoding" -> {
+                    if (value.trim().equals("identity", ignoreCase = true)) {
+                        builder.header(key, "identity")
+                    }
+                }
                 "cookie" -> explicitCookie = value
-                "content-length", "host", "accept-encoding", HEADER_REPLACE_COOKIE_LOWER -> Unit
+                "content-length", "host", HEADER_REPLACE_COOKIE_LOWER -> Unit
                 else -> builder.header(key, value)
             }
         }
 
         if (!explicitUserAgent) {
-            builder.header("User-Agent", DEFAULT_USER_AGENT)
+            builder.header("User-Agent", resolveClientUserAgent(request.pluginId))
+        }
+        if (!explicitAcceptLanguage) {
+            val defaultLang = resolveClientAcceptLanguage(request.pluginId)
+            if (defaultLang.isNotBlank()) {
+                builder.header("Accept-Language", defaultLang)
+            }
         }
 
         if (!explicitCookie.isNullOrBlank()) {
@@ -515,7 +612,7 @@ class OkHttpPluginHttpProxy(
         val mediaType = explicitContentType?.toMediaTypeOrNull()
         val requestBody: RequestBody? = when {
             request.bodyBase64 != null ->
-                Base64.getDecoder().decode(request.bodyBase64).toRequestBody(mediaType)
+                decodeBase64Flexible(request.bodyBase64).toRequestBody(mediaType)
             request.bodyText != null ->
                 request.bodyText.toRequestBody(mediaType)
             method in METHODS_REQUIRING_BODY ->
@@ -578,9 +675,48 @@ class OkHttpPluginHttpProxy(
         private const val HEADER_REPLACE_COOKIE: String = "X-WeiloX-Replace-Cookie"
         private const val HEADER_REPLACE_COOKIE_LOWER: String = "x-weilox-replace-cookie"
         private const val MAX_RESPONSE_BYTES: Long = 8L * 1024L * 1024L
-        private const val DEFAULT_USER_AGENT: String =
-            "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+        internal const val DEFAULT_USER_AGENT: String =
+            "Mozilla/5.0 (Linux; Android 15; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/136.0.0.0 Mobile Safari/537.36"
+        internal const val DEFAULT_ACCEPT_LANGUAGE: String = "en-US,en;q=0.9"
+        private val WHITESPACE_REGEX = Regex("\\s+")
         private val METHODS_REQUIRING_BODY = setOf("POST", "PUT", "PATCH")
+
+        internal fun sanitizeHeaderValue(raw: String?): String? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            if (trimmed.any { ch -> ch == '\r' || ch == '\n' || ch == '\u0000' }) return null
+            return trimmed
+        }
+
+        internal fun formatAcceptLanguageHeader(languageTag: String): String {
+            val norm = languageTag.trim().replace('_', '-')
+            return when {
+                norm.startsWith("zh-TW", ignoreCase = true) || norm.startsWith("zh-HK", ignoreCase = true) ->
+                    "zh-TW,zh;q=0.9,en-US;q=0.8,en;q=0.7"
+                norm.startsWith("zh", ignoreCase = true) ->
+                    "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7"
+                norm.equals("en", ignoreCase = true) || norm.isEmpty() ->
+                    DEFAULT_ACCEPT_LANGUAGE
+                else -> "$norm,en;q=0.8"
+            }
+        }
+
+        internal fun stripWebViewMarkerFromUserAgent(rawUa: String): String = rawUa
+            .replace("; wv)", ")")
+            .replace("; wv;", ";")
+            .replace(Regex("""\s+Version/\d+(?:\.\d+)*\s+"""), " ")
+            .trim()
+
+        private fun decodeBase64Flexible(raw: String): ByteArray {
+            val cleaned = raw.replace(WHITESPACE_REGEX, "")
+            if (cleaned.isEmpty()) return ByteArray(0)
+            val standard = cleaned.replace('-', '+').replace('_', '/')
+            val padded = when (standard.length % 4) {
+                2 -> "$standard=="
+                3 -> "$standard="
+                else -> standard
+            }
+            return Base64.getDecoder().decode(padded)
+        }
         private val TEXT_MANIFEST_CONTENT_TYPES = setOf(
             "application/vnd.apple.mpegurl",
             "application/x-mpegurl",

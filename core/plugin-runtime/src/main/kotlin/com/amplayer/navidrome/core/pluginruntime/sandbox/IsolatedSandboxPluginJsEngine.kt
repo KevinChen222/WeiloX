@@ -43,6 +43,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
 internal interface SandboxRpcTransport {
@@ -113,6 +115,19 @@ internal object AidlPipeSandboxRpcTransport : SandboxRpcTransport {
 
             override fun cancelHttp(requestId: String) {
                 httpProxy.cancelRequest(requestId)
+            }
+
+            override fun getCookiesForUrl(url: String?): String {
+                val target = url?.trim().orEmpty()
+                if (target.isEmpty()) return "{}"
+                val cookies = runCatching {
+                    httpProxy.getCookiesForUrl(request.pluginId, target)
+                }.getOrDefault(emptyMap())
+                return if (cookies.isEmpty()) {
+                    "{}"
+                } else {
+                    json.encodeToString(MapSerializer(String.serializer(), String.serializer()), cookies)
+                }
             }
         }
 
@@ -281,6 +296,10 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                         val canOmitCode = !forceFullPayload &&
                             (bundleCacheKey in session.knownCachedBundles) &&
                             (request.scriptCode.isNotEmpty() || request.packageModules.isNotEmpty())
+                        val effectiveUa = request.clientUserAgent?.takeIf { it.isNotBlank() }
+                            ?: httpProxy.resolveClientUserAgent(request.pluginId)
+                        val effectiveAcceptLang = request.clientAcceptLanguage?.takeIf { it.isNotBlank() }
+                            ?: httpProxy.resolveClientAcceptLanguage(request.pluginId)
                         val wireRequest = if (canOmitCode) {
                             request.copy(
                                 evalId = evalId,
@@ -289,6 +308,8 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                                 scriptCode = "",
                                 packageModules = emptyMap(),
                                 packageLocalesJson = null,
+                                clientUserAgent = effectiveUa,
+                                clientAcceptLanguage = effectiveAcceptLang,
                             )
                         } else {
                             request.copy(
@@ -296,6 +317,8 @@ class IsolatedSandboxPluginJsEngine internal constructor(
                                 codeSha256 = codeSha,
                                 omitCodePayload = false,
                                 packageLocalesJson = if (hasInlinePackageLocales) null else request.packageLocalesJson,
+                                clientUserAgent = effectiveUa,
+                                clientAcceptLanguage = effectiveAcceptLang,
                             )
                         }
 

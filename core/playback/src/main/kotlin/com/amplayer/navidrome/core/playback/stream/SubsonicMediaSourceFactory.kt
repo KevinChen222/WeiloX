@@ -34,6 +34,7 @@ import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
+import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import okhttp3.OkHttpClient
 
 /**
@@ -55,6 +56,7 @@ class SubsonicMediaSourceFactory(
     private val drmLicenseResolver: PluginDrmLicenseResolver? = null,
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val outboundUrlGuard: PluginOutboundUrlGuard = PluginOutboundUrlGuard.DEFAULT,
 ) : MediaSource.Factory {
 
     private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
@@ -160,6 +162,7 @@ class SubsonicMediaSourceFactory(
                     sourceObservation = sourceObservation,
                     adaptivePrefetchCache = adaptivePrefetchCache,
                     diagnosticLogger = diagnosticLogger,
+                    outboundUrlGuard = outboundUrlGuard,
                 )
             }
         }

@@ -36,10 +36,16 @@ import com.amplayer.navidrome.core.playback.stream.AdaptiveMediaUrlExpiredExcept
 import com.amplayer.navidrome.core.playback.stream.DrmCallbackStageException
 import com.amplayer.navidrome.core.playback.stream.PlaybackStringResolver
 import com.amplayer.navidrome.core.playback.stream.TranscodeSeekPlan
+import com.amplayer.navidrome.core.playback.stream.buildPlaybackFailureDiagnosticSummary
+import com.amplayer.navidrome.core.playback.stream.classifyPlaybackPluginErrorCode
+import com.amplayer.navidrome.core.playback.stream.drm.DrmNativeStageException
+import com.amplayer.navidrome.core.playback.stream.drm.MediaDrmErrorExtractor
+import com.amplayer.navidrome.core.playback.stream.playbackFailureDetails
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import java.io.IOException
@@ -67,7 +73,7 @@ internal class AudioOutputFallbackCoordinator(
     private val queueRestoreProvider: () -> QueueRestoreCoordinator,
     private val stopProgressTicker: () -> Unit,
     private val updateInterpolatorOnError: (snapshot: PlaybackQueueSnapshot, retrying: Boolean) -> Unit,
-    private val applyPlayerErrorUiState: (retrying: Boolean, errorMessage: String?) -> Unit,
+    private val applyPlayerErrorUiState: (retrying: Boolean, errorMessage: String?, errorPluginCode: PluginErrorCode?) -> Unit,
     private val resolveString: PlaybackStringResolver? = null,
     private val onPluginRetryCurrentTrack: ((serverId: ServerId, songId: String) -> Unit)? = null,
     private val onPluginCompatibleFallback: (
@@ -501,15 +507,26 @@ internal class AudioOutputFallbackCoordinator(
         val snapshot = host.queueManager.currentSnapshot
         val failingSong = snapshot.currentItem?.song
         if (failingSong != null && failingSong.serverId.isPluginId) {
-            val rootCause = generateSequence<Throwable>(error) { it.cause }.lastOrNull()
+            val detailsLine = playbackFailureDetails("playback", error, null)
             diagnosticLogger.log(
                 level = PluginLogLevel.ERROR,
                 category = PluginLogCategory.PLAYBACK,
                 pluginId = failingSong.serverId.pluginIdOrNull,
                 event = "player_error",
                 message = "PlaybackException code=${error.errorCode}(${error.errorCodeName}) song=${failingSong.id} retrying=$retrying",
-                detail = "cause=${rootCause?.javaClass?.simpleName}:${rootCause?.message.orEmpty()} ffmpeg=$ffmpegRetrying codecFallback=${compatibleOutcome.name} adaptiveRefresh=$adaptiveRetrying",
+                detail = "$detailsLine ffmpeg=$ffmpegRetrying codecFallback=${compatibleOutcome.name} adaptiveRefresh=$adaptiveRetrying",
             )
+            if (!retrying) {
+                val pluginId = failingSong.serverId.pluginIdOrNull
+                diagnosticLogger.recordFailureSummary(
+                    buildPlaybackFailureDiagnosticSummary(
+                        error = error,
+                        pluginId = pluginId,
+                        summaryMessage = detailsLine,
+                        recentSummary = diagnosticLogger.latestFailureSummary(pluginId),
+                    ),
+                )
+            }
         }
         updateInterpolatorOnError(snapshot, retrying)
         val errorMessage = when {
@@ -526,7 +543,12 @@ internal class AudioOutputFallbackCoordinator(
             }
             else -> error.safePlaybackMessage(resolveString = resolveString)
         }
-        applyPlayerErrorUiState(retrying, errorMessage)
+        val errorPluginCode = when {
+            retrying -> null
+            compatibleOutcome == CompatibleFallbackOutcome.EXHAUSTED -> PluginErrorCode.UNSUPPORTED
+            else -> classifyPlaybackPluginErrorCode(error)
+        }
+        applyPlayerErrorUiState(retrying, errorMessage, errorPluginCode)
     }
 
     fun seekBy(deltaMs: Long) {
@@ -860,7 +882,7 @@ internal class AudioOutputFallbackCoordinator(
                 host.audioAnalytics?.clear()
                 val snapshot = host.queueManager.currentSnapshot
                 updateInterpolatorOnError(snapshot, true)
-                applyPlayerErrorUiState(true, null)
+                applyPlayerErrorUiState(true, null, null)
             }
             CompatibleFallbackOutcome.IN_FLIGHT,
             CompatibleFallbackOutcome.NOT_ELIGIBLE -> Unit
@@ -893,7 +915,7 @@ internal class AudioOutputFallbackCoordinator(
                 }
                 val snapshot = host.queueManager.currentSnapshot
                 updateInterpolatorOnError(snapshot, false)
-                applyPlayerErrorUiState(false, resolveUnsupportedCodecErrorMessage())
+                applyPlayerErrorUiState(false, resolveUnsupportedCodecErrorMessage(), PluginErrorCode.UNSUPPORTED)
             }
         }
     }
@@ -1170,9 +1192,11 @@ internal class AudioOutputFallbackCoordinator(
                 else -> false
             }
             if (!isDecoderOrAudioInitError) return false
-            val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
+            val chain = MediaDrmErrorExtractor.walkCauseChain(error)
             if (chain.any {
                     it is DrmCallbackStageException ||
+                        it is DrmNativeStageException ||
+                        MediaDrmErrorExtractor.isMediaDrmStateThrowable(it) ||
                         it is UnsupportedDrmException ||
                         it is DeniedByServerException
                 }
@@ -1187,8 +1211,15 @@ internal class AudioOutputFallbackCoordinator(
             if (code in PlaybackException.ERROR_CODE_DRM_UNSPECIFIED..PlaybackException.ERROR_CODE_DRM_LICENSE_EXPIRED) {
                 return false
             }
-            val chain = generateSequence<Throwable>(error) { it.cause }.take(12).toList()
-            if (chain.any { it is DrmCallbackStageException }) return false
+            val chain = MediaDrmErrorExtractor.walkCauseChain(error)
+            if (chain.any {
+                    it is DrmCallbackStageException ||
+                        it is DrmNativeStageException ||
+                        MediaDrmErrorExtractor.isMediaDrmStateThrowable(it)
+                }
+            ) {
+                return false
+            }
             return chain.any { it is AdaptiveMediaUrlExpiredException }
         }
         private const val MIN_STALL_REWIND_MS: Long = 100L

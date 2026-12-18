@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistr
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
 import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
 import com.amplayer.navidrome.core.source.PluginAuthSpec
+import com.amplayer.navidrome.core.source.PluginDiagnosticFailureSummary
 import com.amplayer.navidrome.core.source.PluginLogCategory
 import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
@@ -29,6 +30,8 @@ import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -280,5 +283,113 @@ class PluginDiagnosticLogStoreAndInstrumentationTest {
         } finally {
             engine.close()
         }
+    }
+
+    @Test
+    fun `store persists redacted failure summaries independently of ring eviction clears them and marks long field truncation`() {
+        val logFile = File(tempDir, "plugin_diagnostics/plugin_runtime.jsonl")
+        val failureFile = File(tempDir, "plugin_diagnostics/${PluginDiagnosticLogStore.FAILURE_SUMMARY_FILE_NAME}")
+        val clock = AtomicLong(1_700_000_000_000L)
+        val store = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = 4,
+            maxFileBytes = 64 * 1024L,
+            clockMs = { clock.getAndAdd(1_000L) },
+            asyncPersistence = false,
+        )
+
+        val failureP1 = PluginDiagnosticFailureSummary(
+            timestampEpochMs = 1_700_000_001_000L,
+            pluginId = "p1",
+            correlationId = "drm-11223344",
+            phase = "DRM",
+            failureKind = "DRM_PROVISION_REQUEST_FAILED",
+            media3ErrorCode = 6002,
+            drmScheme = "widevine",
+            sessionSecurityLevel = PluginDiagnosticFailureSummary.SECURITY_LEVEL_SESSION_NOT_OPENED,
+            failureStage = "getProvisionRequest",
+            stageSequence = listOf("openSession(NotProvisionedException)", "getProvisionRequest(FAILED)"),
+            mediaDrmDiagnosticInfo = "ERROR_DRM_GENERIC_PLUGIN deviceUniqueId=RAW_DEV_ID_SECRET",
+            mediaDrmErrorCode = 0,
+            mediaDrmVendorError = null,
+            mediaDrmOemError = 0,
+            mediaDrmErrorContext = 0,
+            summaryMessage = "Provision failed licenseBase64=RAW_LICENSE_SECRET",
+        )
+        val failureP2 = PluginDiagnosticFailureSummary(
+            timestampEpochMs = 1_700_000_002_000L,
+            pluginId = "p2",
+            phase = "PLAYBACK",
+            failureKind = "OTHER",
+            summaryMessage = "Secondary plugin failure",
+        )
+        store.recordFailureSummary(failureP1)
+        store.recordFailureSummary(failureP2)
+
+        // Flood ring buffer well beyond maxEntries=4 + test explicit field truncation marker.
+        for (i in 0 until 12) {
+            store.log(
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.HTTP,
+                pluginId = "p1",
+                event = "flood_$i",
+                message = "A".repeat(1_200),
+                detail = "B".repeat(1_200),
+            )
+        }
+
+        val lastEntry = store.snapshot("p1").last()
+        assertTrue("Long message must carry explicit truncation suffix", lastEntry.message.endsWith("...[truncated]"))
+        assertTrue("Long detail must carry explicit truncation suffix", lastEntry.detail?.endsWith("...[truncated]") == true)
+
+        // Failure summary survives complete ring eviction and reloads cleanly from disk with secrets redacted.
+        assertTrue(failureFile.isFile)
+        val rawDiskFailure = failureFile.readText(Charsets.UTF_8)
+        assertFalse(rawDiskFailure.contains("RAW_DEV_ID_SECRET"))
+        assertFalse(rawDiskFailure.contains("RAW_LICENSE_SECRET"))
+
+        val reloaded = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = 4,
+            maxFileBytes = 64 * 1024L,
+            asyncPersistence = false,
+        )
+        val loadedP1 = reloaded.latestFailureSummary("p1")
+        assertNotNull(loadedP1)
+        assertEquals("getProvisionRequest", loadedP1?.failureStage)
+        assertEquals(0, loadedP1?.mediaDrmErrorCode)
+        assertNull(loadedP1?.mediaDrmVendorError)
+        assertEquals("p2", reloaded.latestFailureSummary(null)?.pluginId)
+
+        // Cold-start write before lazy hydration must preserve existing persisted scopes on disk!
+        val coldStartStore = PluginDiagnosticLogStore(
+            storageFile = logFile,
+            maxEntries = 4,
+            maxFileBytes = 64 * 1024L,
+            asyncPersistence = false,
+        )
+        coldStartStore.recordFailureSummary(
+            PluginDiagnosticFailureSummary(
+                timestampEpochMs = 1_700_000_003_000L,
+                pluginId = "p3",
+                phase = "PLAYBACK",
+                failureKind = "OTHER",
+                summaryMessage = "Cold start plugin failure",
+            ),
+        )
+        assertNotNull("Cold-start write must preserve p1 on disk", coldStartStore.latestFailureSummary("p1"))
+        assertNotNull("Cold-start write must preserve p2 on disk", coldStartStore.latestFailureSummary("p2"))
+        assertEquals("p3", coldStartStore.latestFailureSummary(null)?.pluginId)
+
+        // Selective clear removes p1 failure summary while keeping p2 and p3 intact.
+        coldStartStore.clear("p1")
+        assertNull(coldStartStore.latestFailureSummary("p1"))
+        assertNotNull(coldStartStore.latestFailureSummary("p2"))
+        assertNotNull(coldStartStore.latestFailureSummary("p3"))
+
+        // Global clear removes all failure summaries and deletes latest_failures.json.
+        coldStartStore.clear(null)
+        assertNull(coldStartStore.latestFailureSummary(null))
+        assertFalse(failureFile.exists())
     }
 }

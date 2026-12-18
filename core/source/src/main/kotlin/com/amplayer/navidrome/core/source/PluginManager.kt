@@ -282,6 +282,21 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
         rawCookieHeader: String? = null,
     ): Result<PluginAuthState>
 
+    /**
+     * Submits WebView-captured cookies together with optional non-secret browser session identity
+     * (`userAgent` / `acceptLanguage`) so subsequent plugin HTTP calls match the login session.
+     */
+    suspend fun submitWebAuthCookies(
+        pluginId: String,
+        cookiesByDomain: Map<String, Map<String, String>>,
+        rawCookieHeader: String?,
+        sessionMetadata: PluginWebAuthSessionMetadata?,
+    ): Result<PluginAuthState> = submitWebAuthCookies(
+        pluginId = pluginId,
+        cookiesByDomain = cookiesByDomain,
+        rawCookieHeader = rawCookieHeader,
+    )
+
     suspend fun refreshAuthStatus(pluginId: String): Result<PluginAuthState>
 
     suspend fun logoutPlugin(pluginId: String): Result<PluginAuthState>

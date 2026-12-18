@@ -17,6 +17,8 @@ function safeEnv() {
   return {
     os: "android",
     language: "en",
+    userAgent: "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0.0.0 Mobile Safari/537.36",
+    acceptLanguage: "en-US,en;q=0.9",
     getUserVariables: function () { return {}; },
     storage: {
       get: function (k) {
@@ -28,6 +30,10 @@ function safeEnv() {
       },
       remove: function (k) { delete fallbackStore[k]; },
       keys: function () { return Object.keys(fallbackStore); }
+    },
+    cookies: {
+      get: function () { return {}; },
+      getHeader: function () { return ""; }
     },
     t: function (text) { return String(text); }
   };

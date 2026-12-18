@@ -21,6 +21,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -51,6 +52,8 @@ import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
+import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
+import com.amplayer.navidrome.ui.common.ErrorMessages
 import kotlinx.coroutines.launch
 import ui.feice.mochi.basic.MochiAvatar
 import ui.feice.mochi.basic.MochiBarButton
@@ -85,6 +88,7 @@ internal class PluginAuthActions(
         pluginId: String,
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
+        sessionMetadata: PluginWebAuthSessionMetadata?,
     ) -> Result<PluginAuthState>,
     val onLoadUserVariables: suspend (pluginId: String) -> Map<String, String>,
     val onSaveUserVariables: suspend (pluginId: String, values: Map<String, String>) -> Result<PluginAuthState>,
@@ -104,6 +108,7 @@ internal fun PluginAuthSheet(
         pluginId: String,
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
+        sessionMetadata: PluginWebAuthSessionMetadata?,
     ) -> Result<PluginAuthState>,
     onLoadUserVariables: suspend (pluginId: String) -> Map<String, String>,
     onSaveUserVariables: suspend (pluginId: String, values: Map<String, String>) -> Result<PluginAuthState>,
@@ -173,11 +178,15 @@ internal fun PluginAuthSheet(
     var webError by remember(activePlugin.pluginId) { mutableStateOf<String?>(null) }
 
     val coroutineScope = rememberCoroutineScope()
+    val context = LocalContext.current
     val toastController = LocalWeiloToastController.current
     val colors = AmTheme.colors
     val webSuccessToast = stringResource(R.string.plugin_auth_web_captured)
     val webMissingCookiesMsg = stringResource(R.string.plugin_auth_web_missing_cookies)
+    val webVerifyFailedMsg = stringResource(R.string.plugin_auth_web_verify_failed)
     val loggedOutToast = stringResource(R.string.plugin_auth_logged_out)
+    val verifyValidToast = stringResource(R.string.plugin_auth_verify_valid_toast)
+    val verifyExpiredToast = stringResource(R.string.plugin_auth_verify_expired_toast)
 
     val (variableInputs, isVarsLoading) = rememberLoadedPluginVariableInputs(
         visible = visible,
@@ -259,8 +268,25 @@ internal fun PluginAuthSheet(
                             coroutineScope.launch {
                                 isCheckingStatus = true
                                 try {
-                                    actions.onRefreshAuthStatus(activePlugin.pluginId).onSuccess {
+                                    actions.onRefreshAuthStatus(activePlugin.pluginId).onSuccess { state ->
                                         onAuthChanged()
+                                        if (state.loggedIn) {
+                                            toastController.showSuccess(
+                                                state.message?.takeIf { it.isNotBlank() } ?: verifyValidToast,
+                                            )
+                                        } else {
+                                            toastController.showInfo(
+                                                state.message?.takeIf { it.isNotBlank() } ?: verifyExpiredToast,
+                                            )
+                                        }
+                                    }.onFailure { err ->
+                                        val formatted = ErrorMessages.formatDetailLoadError(
+                                            error = err,
+                                            getString = { resId, args -> context.getString(resId, *args) },
+                                        )
+                                        toastController.showError(
+                                            context.getString(R.string.plugin_auth_verify_failed_toast, formatted),
+                                        )
                                     }
                                 } finally {
                                     isCheckingStatus = false
@@ -337,7 +363,7 @@ internal fun PluginAuthSheet(
                                                 spec = webSpec,
                                                 isSubmitting = isWebSubmitting,
                                                 errorMessage = webError,
-                                                onCaptureCookies = { byDomain, rawHeader, onCaptureResult ->
+                                                onCaptureCookies = { byDomain, rawHeader, sessionMetadata, onCaptureResult ->
                                                     coroutineScope.launch {
                                                         isWebSubmitting = true
                                                         webError = null
@@ -347,6 +373,7 @@ internal fun PluginAuthSheet(
                                                                 activePlugin.pluginId,
                                                                 byDomain,
                                                                 rawHeader,
+                                                                sessionMetadata,
                                                             ).onSuccess { authState ->
                                                                 onAuthChanged()
                                                                 if (authState.loggedIn) {
@@ -355,11 +382,13 @@ internal fun PluginAuthSheet(
                                                                     onDismissRequest()
                                                                 } else {
                                                                     webError = authState.message?.takeIf { it.isNotBlank() }
-                                                                        ?: webMissingCookiesMsg
+                                                                        ?: webVerifyFailedMsg
                                                                 }
                                                             }.onFailure { err ->
-                                                                webError = err.message?.takeIf { it.isNotBlank() }
-                                                                    ?: webMissingCookiesMsg
+                                                                webError = ErrorMessages.formatDetailLoadError(
+                                                                    error = err,
+                                                                    getString = { resId, args -> context.getString(resId, *args) },
+                                                                )
                                                             }
                                                         } finally {
                                                             onCaptureResult(loggedIn)
@@ -413,6 +442,14 @@ internal fun PluginAuthSheet(
                                     variableInputs.clear()
                                     toastController.showInfo(loggedOutToast)
                                     onAuthChanged()
+                                }.onFailure { err ->
+                                    val formatted = ErrorMessages.formatDetailLoadError(
+                                        error = err,
+                                        getString = { resId, args -> context.getString(resId, *args) },
+                                    )
+                                    toastController.showError(
+                                        context.getString(R.string.plugin_auth_logout_failed_toast, formatted),
+                                    )
                                 }
                             } finally {
                                 isLoggingOut = false

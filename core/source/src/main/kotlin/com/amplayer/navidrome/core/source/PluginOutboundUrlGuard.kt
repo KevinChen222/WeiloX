@@ -94,6 +94,17 @@ interface PluginOutboundUrlGuard {
         )
     }
 
+    /**
+     * Resolves host-allowed declarative `requestHeaders` (`kinds` containing [kind]) for
+     * [targetUrl] under [serverId]. Used by adaptive/SABR playback to regenerate domain-scoped
+     * headers after a redirect without forwarding credentials from the previous origin.
+     */
+    fun resolveDeclarativeHeaders(
+        serverId: ServerId?,
+        targetUrl: String,
+        kind: PluginRequestHeaderKind = PluginRequestHeaderKind.AUDIO,
+    ): Map<String, String> = emptyMap()
+
     companion object {
         /** Default SSRF-enforcing guard with [PluginNetworkPolicy.UNRESTRICTED] for all requests. */
         val DEFAULT: PluginOutboundUrlGuard = object : PluginOutboundUrlGuard {}

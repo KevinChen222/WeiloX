@@ -316,15 +316,54 @@
     return translateText(text, null, catalog);
   };
 
+  var _clientUserAgent = '';
+  var _clientAcceptLanguage = '';
+  global.__setClientIdentity = function (ua, acceptLang) {
+    if (typeof ua === 'string') _clientUserAgent = ua;
+    if (typeof acceptLang === 'string') _clientAcceptLanguage = acceptLang;
+  };
+
+  var _cookiesApi = {
+    get: function (urlOrDomain) {
+      if (typeof __hostGetCookies !== 'function') return {};
+      var rawTarget = String(urlOrDomain == null ? '' : urlOrDomain).trim();
+      if (!rawTarget) return {};
+      try {
+        var raw = __hostGetCookies(rawTarget);
+        var parsed = JSON.parse(raw || '{}');
+        return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+      } catch (_) {
+        return {};
+      }
+    },
+    getHeader: function (urlOrDomain) {
+      var map = _cookiesApi.get(urlOrDomain);
+      var keys = Object.keys(map);
+      if (keys.length === 0) return '';
+      var pairs = [];
+      for (var i = 0; i < keys.length; i++) {
+        pairs.push(keys[i] + '=' + map[keys[i]]);
+      }
+      return pairs.join('; ');
+    }
+  };
+
   global.env = {
     os: 'android',
     get language() {
       return _language;
     },
+    get userAgent() {
+      return _clientUserAgent;
+    },
+    get acceptLanguage() {
+      return _clientAcceptLanguage;
+    },
     getUserVariables: function () {
       return Object.assign({}, _userVariables);
     },
     storage: _storageApi,
+    cookies: _cookiesApi,
     t: function (text, paramsOrFallback, maybeParams) {
       var translated = translateText(text, paramsOrFallback, _i18nCatalog);
       if (typeof paramsOrFallback === 'string' && maybeParams && typeof maybeParams === 'object') {

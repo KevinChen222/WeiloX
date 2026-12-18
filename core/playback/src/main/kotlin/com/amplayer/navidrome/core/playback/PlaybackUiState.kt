@@ -15,6 +15,7 @@ import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.dsp.PlaybackSpeedConfig
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.PluginErrorCode
 
 /**
  * Immutable UI-facing playback state emitted by [PlaybackController.playbackState].
@@ -30,6 +31,7 @@ data class PlaybackUiState(
     val queueSnapshot: PlaybackQueueSnapshot = PlaybackQueueSnapshot(),
     val activeStreamSpec: AudioStreamSpec? = null,
     val errorMessage: String? = null,
+    val errorPluginCode: PluginErrorCode? = null,
     val isConnected: Boolean = false,
     val isMeteredNetwork: Boolean = false,
     val activeTranscodeProfile: TranscodeProfile = TranscodeProfile.WiFiDefault,

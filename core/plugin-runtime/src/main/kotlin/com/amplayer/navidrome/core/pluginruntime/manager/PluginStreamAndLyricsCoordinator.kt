@@ -3,9 +3,12 @@ package com.amplayer.navidrome.core.pluginruntime.manager
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
+import com.amplayer.navidrome.core.pluginruntime.adapter.PluginPayloadCodec
+import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
+import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
@@ -20,6 +23,7 @@ import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginRawLyrics
+import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedArtworkMedia
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
@@ -33,19 +37,31 @@ import kotlinx.coroutines.async
 
 private data class StreamCacheKey(
     val serverId: ServerId,
+    val authGeneration: Long,
+    val accountScopeKey: String,
     val songId: String,
     val qualityTier: AudioQualityTier,
     val excludeCodecs: List<String> = emptyList(),
     val preferCompatibleAudio: Boolean = false,
+    val sabrVersion: Int? = null,
+    val sabrAudioContainers: List<String> = emptyList(),
 )
 
 private data class StreamFlightKey(
     val serverId: ServerId,
+    val authGeneration: Long,
+    val accountScopeKey: String,
     val songId: String,
     val qualityTier: AudioQualityTier,
     val forceRefresh: Boolean,
     val excludeCodecs: List<String> = emptyList(),
     val preferCompatibleAudio: Boolean = false,
+    val sabrVersion: Int? = null,
+    val sabrAudioContainers: List<String> = emptyList(),
+    val sabrPositionMs: Long? = null,
+    val sabrReloadContextDigest: String? = null,
+    val sabrReloadTokenDigest: String? = null,
+    val sabrSessionCorrelationId: String? = null,
 )
 
 private data class LyricsFlightKey(
@@ -66,6 +82,10 @@ internal class PluginStreamAndLyricsCoordinator(
     private val clockMs: () -> Long,
     private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val authGenerationProvider: () -> Long = { 0L },
+    private val accountScopeProvider: (ServerId) -> String = { "anon" },
+    private val userVariablesProvider: (String) -> Map<String, String> = { emptyMap() },
+    private val storageLookup: (String, String) -> String? = { _, _ -> null },
 ) : StreamUrlResolver,
     ArtworkUrlResolver,
     PluginLyricsResolver,
@@ -92,6 +112,23 @@ internal class PluginStreamAndLyricsCoordinator(
     override fun networkPolicyFor(serverId: ServerId?): PluginNetworkPolicy {
         val pluginId = serverId?.pluginIdOrNull ?: return PluginNetworkPolicy.UNRESTRICTED
         return pluginRecordLookup(pluginId)?.networkPolicy ?: PluginNetworkPolicy.UNRESTRICTED
+    }
+
+    override fun resolveDeclarativeHeaders(
+        serverId: ServerId?,
+        targetUrl: String,
+        kind: PluginRequestHeaderKind,
+    ): Map<String, String> {
+        val pluginId = serverId?.pluginIdOrNull ?: return emptyMap()
+        val plugin = pluginRecordLookup(pluginId) ?: return emptyMap()
+        if (plugin.requestHeaders.isEmpty()) return emptyMap()
+        return PluginRequestHeadersMatcher.resolveHeaders(
+            url = targetUrl,
+            kind = kind,
+            rules = plugin.requestHeaders,
+            userVariables = userVariablesProvider(pluginId),
+            storageLookup = { key -> storageLookup(pluginId, key) },
+        )
     }
 
     override fun supports(serverId: ServerId): Boolean =
@@ -169,19 +206,30 @@ internal class PluginStreamAndLyricsCoordinator(
     ): ResolvedStreamMedia? {
         val source = sourceLookup(song.serverId) ?: return null
         val normalizedExcludeCodecs = hints.normalizedExcludeCodecs()
+        val sabrHints = hints.sabr
+        val isSabrReload = sabrHints?.isReloadRequest == true
+        val effectiveForceRefresh = hints.forceRefresh || isSabrReload
+        val normalizedSabrContainers = sabrHints?.normalizedAudioContainers().orEmpty()
         val effectiveHints = hints.copy(
+            forceRefresh = effectiveForceRefresh,
             deviceAudioCapabilities = hints.deviceAudioCapabilities ?: deviceAudioCapabilitiesProvider(),
             excludeCodecs = normalizedExcludeCodecs,
         )
+        val authGeneration = authGenerationProvider()
+        val accountScopeKey = accountScopeProvider(song.serverId)
         val cacheKey = StreamCacheKey(
             serverId = song.serverId,
+            authGeneration = authGeneration,
+            accountScopeKey = accountScopeKey,
             songId = song.id,
             qualityTier = qualityTier,
             excludeCodecs = normalizedExcludeCodecs,
             preferCompatibleAudio = effectiveHints.preferCompatibleAudio,
+            sabrVersion = sabrHints?.version,
+            sabrAudioContainers = normalizedSabrContainers,
         )
         val pluginId = song.serverId.pluginIdOrNull
-        if (!effectiveHints.forceRefresh) {
+        if (!effectiveForceRefresh) {
             val cached = getCachedStream(cacheKey)
             if (cached != null) {
                 diagnosticLogger.log(
@@ -199,11 +247,21 @@ internal class PluginStreamAndLyricsCoordinator(
 
         val flightKey = StreamFlightKey(
             serverId = song.serverId,
+            authGeneration = authGeneration,
+            accountScopeKey = accountScopeKey,
             songId = song.id,
             qualityTier = qualityTier,
-            forceRefresh = effectiveHints.forceRefresh,
+            forceRefresh = effectiveForceRefresh,
             excludeCodecs = normalizedExcludeCodecs,
             preferCompatibleAudio = effectiveHints.preferCompatibleAudio,
+            sabrVersion = sabrHints?.version,
+            sabrAudioContainers = normalizedSabrContainers,
+            sabrPositionMs = sabrHints?.positionMs,
+            sabrReloadContextDigest = sabrHints?.reloadContextBase64?.takeIf { it.isNotBlank() }
+                ?.let(PluginPayloadCodec::sha256Hex),
+            sabrReloadTokenDigest = sabrHints?.reloadToken?.takeIf { it.isNotBlank() }
+                ?.let(PluginPayloadCodec::sha256Hex),
+            sabrSessionCorrelationId = sabrHints?.sessionCorrelationId?.takeIf { it.isNotBlank() },
         )
         return awaitSharedFlight(streamFlights, flightKey) {
             val startNanos = System.nanoTime()
@@ -222,35 +280,62 @@ internal class PluginStreamAndLyricsCoordinator(
                         pluginId = pluginId,
                         event = "stream_resolve_error",
                         message = "resolveStream failed for song=${song.id} tier=${qualityTier.wireKey} (${durationMs}ms): ${t.javaClass.simpleName}: ${t.message.orEmpty()}",
-                        detail = "forceRefresh=${effectiveHints.forceRefresh} excludeCodecs=[${normalizedExcludeCodecs.joinToString(",")}]",
+                        detail = "forceRefresh=$effectiveForceRefresh sabr=${sabrHints != null} reload=$isSabrReload excludeCodecs=[${normalizedExcludeCodecs.joinToString(",")}]",
                     )
                 }
                 throw t
             }
             val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
             if (resolved != null) {
-                if (resolved.allowUrlCache) {
+                if (!resolved.isSabr &&
+                    resolved.allowUrlCache &&
+                    authGenerationProvider() == authGeneration &&
+                    accountScopeProvider(song.serverId) == accountScopeKey
+                ) {
                     putCachedStream(cacheKey, resolved)
                 }
-                val drm = resolved.drm
-                val drmDetail = if (drm != null) {
-                    val licenseHost = drm.licenseUrl
-                        ?.let { com.amplayer.navidrome.core.source.HostAllowlistMatcher.extractHost(it) }
-                        ?: "none"
-                    val licHeaderKeys = drm.licenseHeaders.keys.sorted().joinToString(",")
-                    "drm=${drm.scheme.wireKey}(hook=${drm.usePluginLicenseHook},licenseHost=$licenseHost,multiSession=${drm.multiSession},headerKeys=[$licHeaderKeys])"
-                } else {
-                    "drm=none"
-                }
                 val headerKeys = resolved.headers.keys.sorted().joinToString(",")
-                diagnosticLogger.log(
-                    level = PluginLogLevel.INFO,
-                    category = PluginLogCategory.STREAM,
-                    pluginId = pluginId,
-                    event = "stream_resolved",
-                    message = "Resolved song=${song.id} format=${resolved.effectiveStreamFormat.wireKey} quality=${resolved.actualQuality.wireKey} mime=${resolved.mimeType ?: "unknown"} preview=${resolved.isPreview} (${durationMs}ms)",
-                    detail = "url=${PluginDiagnosticRedactor.redactUrlHostAndPath(resolved.uri)} headerKeys=[$headerKeys] preferChunkedRange=${resolved.preferChunkedRange} $drmDetail",
-                )
+                if (resolved.isSabr) {
+                    val sabr = resolved.sabr
+                    val sabrHost = HostAllowlistMatcher.extractHost(resolved.uri) ?: "unknown"
+                    val codecSummary = sabr?.audioFormats.orEmpty()
+                        .mapNotNull { fmt ->
+                            fmt.codecs.takeIf { it.isNotBlank() }
+                                ?: fmt.mimeType.substringBefore(';').trim().takeIf { it.isNotBlank() }
+                        }
+                        .distinct()
+                        .take(6)
+                        .joinToString(",")
+                    val ttlSec = resolved.expiresAtMs?.let { ((it - clockMs()) / 1000L).coerceAtLeast(0L) }
+                    val corrId = sabrHints?.sessionCorrelationId?.takeIf { it.isNotBlank() } ?: "none"
+                    diagnosticLogger.log(
+                        level = PluginLogLevel.INFO,
+                        category = PluginLogCategory.STREAM,
+                        pluginId = pluginId,
+                        event = "stream_resolved",
+                        message = "Resolved song=${song.id} format=${resolved.effectiveStreamFormat.wireKey} quality=${resolved.actualQuality.wireKey} mime=${resolved.mimeType ?: "unknown"} preview=${resolved.isPreview} (${durationMs}ms)",
+                        detail = "host=$sabrHost sabrVersion=${sabr?.version ?: 0} audioFormats=${sabr?.audioFormats?.size ?: 0} codecs=[$codecSummary] ttlSec=${ttlSec ?: -1} correlationId=$corrId headerKeys=[$headerKeys] preferChunkedRange=${resolved.effectivePreferChunkedRange}",
+                    )
+                } else {
+                    val drm = resolved.drm
+                    val drmDetail = if (drm != null) {
+                        val licenseHost = drm.licenseUrl
+                            ?.let { HostAllowlistMatcher.extractHost(it) }
+                            ?: "none"
+                        val licHeaderKeys = drm.licenseHeaders.keys.sorted().joinToString(",")
+                        "drm=${drm.scheme.wireKey}(hook=${drm.usePluginLicenseHook},licenseHost=$licenseHost,multiSession=${drm.multiSession},headerKeys=[$licHeaderKeys])"
+                    } else {
+                        "drm=none"
+                    }
+                    diagnosticLogger.log(
+                        level = PluginLogLevel.INFO,
+                        category = PluginLogCategory.STREAM,
+                        pluginId = pluginId,
+                        event = "stream_resolved",
+                        message = "Resolved song=${song.id} format=${resolved.effectiveStreamFormat.wireKey} quality=${resolved.actualQuality.wireKey} mime=${resolved.mimeType ?: "unknown"} preview=${resolved.isPreview} (${durationMs}ms)",
+                        detail = "url=${PluginDiagnosticRedactor.redactUrlHostAndPath(resolved.uri)} headerKeys=[$headerKeys] preferChunkedRange=${resolved.preferChunkedRange} $drmDetail",
+                    )
+                }
             } else {
                 diagnosticLogger.log(
                     level = PluginLogLevel.WARN,
@@ -258,7 +343,7 @@ internal class PluginStreamAndLyricsCoordinator(
                     pluginId = pluginId,
                     event = "stream_resolve_empty",
                     message = "resolveStream returned null for song=${song.id} tier=${qualityTier.wireKey} (${durationMs}ms)",
-                    detail = "forceRefresh=${effectiveHints.forceRefresh} preferCompatible=${effectiveHints.preferCompatibleAudio}",
+                    detail = "forceRefresh=$effectiveForceRefresh sabr=${sabrHints != null} preferCompatible=${effectiveHints.preferCompatibleAudio}",
                 )
             }
             resolved
@@ -370,7 +455,7 @@ internal class PluginStreamAndLyricsCoordinator(
         val now = clockMs()
         return synchronized(streamCacheLock) {
             val cached = streamCache[cacheKey] ?: return@synchronized null
-            if (!cached.allowUrlCache || cached.isExpiredAt(now)) {
+            if (cached.isSabr || !cached.allowUrlCache || cached.isExpiredAt(now)) {
                 streamCache.remove(cacheKey)
                 null
             } else {
@@ -380,7 +465,7 @@ internal class PluginStreamAndLyricsCoordinator(
     }
 
     private fun putCachedStream(cacheKey: StreamCacheKey, resolved: ResolvedStreamMedia) {
-        if (!resolved.allowUrlCache) return
+        if (resolved.isSabr || !resolved.allowUrlCache) return
         synchronized(streamCacheLock) {
             streamCache[cacheKey] = resolved
         }

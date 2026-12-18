@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.source.HostAccessDecision
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
 import com.amplayer.navidrome.core.source.INTERNAL_PLUGIN_SERVER_ID_HEADER
+import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
 import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import java.io.IOException
@@ -178,6 +179,36 @@ object PluginOkHttpClientFactory {
                     eventListenerFactory(eventListenerFactory)
                 }
             }
+            .build()
+    }
+
+    /**
+     * Derives a streaming [OkHttpClient] for SABR UMP POST requests via [OkHttpClient.newBuilder],
+     * sharing `@PluginOkHttpClient`'s HTTP/2 connection pool, dispatcher, DNS/SSRF/allowlist
+     * guards, and loopback proxy selector while letting the SABR session controller manage
+     * bounded redirects and domain-scoped header regeneration when [followRedirects] is `false`.
+     */
+    fun createSabrClient(
+        baseClient: OkHttpClient,
+        connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_SECONDS * 1_000L,
+        readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_SECONDS * 1_000L,
+        writeTimeoutMs: Long = DEFAULT_WRITE_TIMEOUT_SECONDS * 1_000L,
+        callTimeoutMs: Long = 0L,
+        followRedirects: Boolean = false,
+        retryOnConnectionFailure: Boolean = false,
+    ): OkHttpClient {
+        require(connectTimeoutMs > 0L) { "connectTimeoutMs must be > 0" }
+        require(readTimeoutMs > 0L) { "readTimeoutMs must be > 0" }
+        require(writeTimeoutMs > 0L) { "writeTimeoutMs must be > 0" }
+        require(callTimeoutMs >= 0L) { "callTimeoutMs must be >= 0" }
+        return baseClient.newBuilder()
+            .connectTimeout(connectTimeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(writeTimeoutMs, TimeUnit.MILLISECONDS)
+            .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
+            .followRedirects(followRedirects)
+            .followSslRedirects(followRedirects)
+            .retryOnConnectionFailure(retryOnConnectionFailure)
             .build()
     }
 }
@@ -481,20 +512,12 @@ private class CrossHostRedirectHeaderStripInterceptor : Interceptor {
         origin.crossedBoundary = true
         val builder = request.newBuilder()
         var stripped = false
-        for (headerName in SENSITIVE_REDIRECT_HEADERS) {
-            if (request.headers(headerName).isNotEmpty()) {
-                builder.removeHeader(headerName)
+        for (name in request.headers.names()) {
+            if (PluginDiagnosticRedactor.isSensitiveHeader(name)) {
+                builder.removeHeader(name)
                 stripped = true
             }
         }
         return chain.proceed(if (stripped) builder.build() else request)
-    }
-
-    private companion object {
-        val SENSITIVE_REDIRECT_HEADERS = listOf(
-            "Cookie",
-            "Authorization",
-            "Proxy-Authorization",
-        )
     }
 }

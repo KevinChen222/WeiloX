@@ -1,10 +1,11 @@
 /**
- * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.42)
+ * WeiloX Community Plugin SDK — TypeScript / JSDoc Type Declarations (v2.0.51)
  *
- * Clean-room type definitions matching WeiloX `:core:model`, `:core:source`, and `:core:plugin-runtime` v2.0.42
+ * Clean-room type definitions matching WeiloX `:core:model`, `:core:source`, and `:core:plugin-runtime` v2.0.51
  * (`isolatedProcess` QuickJS ES2020+ sandbox, supporting both multi-file `.zip`/`.wlxplugin`
  * modular plugin packages with `plugin.json` + relative `require('./...')` and classic single-file `.js` scripts,
- * including First-Class Podcasts, Declarative Library/Search/Home Extensions, HLS/DASH adaptive streams, and MediaDrm).
+ * including First-Class Podcasts, Declarative Library/Search/Home Extensions, HLS/DASH/SABR v1 VoD audio streams,
+ * MediaDrm, and native-grade authenticated HTTP/WebView/CookieJar parity).
  *
  * Zero-build IDE autocomplete in plain JavaScript plugins:
  * ```js
@@ -82,6 +83,10 @@ export type PluginQrStatus = "WAITING" | "SCANNED" | "EXPIRED" | "AUTHORIZED" | 
 export type PluginErrorCode =
   | "AUTH_REQUIRED"
   | "AUTH_EXPIRED"
+  | "VERIFICATION_REQUIRED"
+  | "SUBSCRIPTION_REQUIRED"
+  | "GEO_RESTRICTED"
+  | "STREAM_PROTECTION_REQUIRED"
   | "SETUP_REQUIRED"
   | "RATE_LIMITED"
   | "UNAVAILABLE"
@@ -93,11 +98,13 @@ export type PluginErrorCode =
 
 /**
  * Structured error recognized by WeiloX's sandbox bridge (`__hostRejectResult`).
- * Throw an `Error` with `err.code = "AUTH_EXPIRED"` or `"SETUP_REQUIRED"` so host UI surfaces
- * one-tap sign-in or plugin parameter remediation actions.
+ * Throw an `Error` with `err.code = "AUTH_EXPIRED"`, `"VERIFICATION_REQUIRED"`, or `"SETUP_REQUIRED"`
+ * so host UI (including Now Playing) surfaces one-tap sign-in, session verification, or parameter setup.
  */
 export interface PluginError extends Error {
   code: PluginErrorCode;
+  httpStatus?: number;
+  retryAfterMs?: number;
 }
 
 /**
@@ -187,6 +194,7 @@ export interface PluginUserVariableSpec {
 
 export interface PluginWebAuthSpec {
   loginUrl: string;
+  /** Optional custom User-Agent override. When omitted, WeiloX strips `; wv` / `Version/4.0` from the system WebView UA and shares the captured identity with subsequent plugin HTTP calls. */
   userAgent?: string;
   /** Prefer a single root parent domain (e.g. `["example.com"]`) to avoid duplicate cookies. */
   cookieDomains?: string[];
@@ -194,6 +202,10 @@ export interface PluginWebAuthSpec {
   captureCookies?: string[];
   targetCookieVariable?: string;
   hint?: string;
+  /** Optional URL prefix, substring, or `*` wildcard patterns that must match before automatic cookie capture triggers (manual Extract Session always remains available). */
+  successUrlPatterns?: string[];
+  /** Controls whether cookies are submitted automatically on page load/history updates (default `true`; set `false` for multi-step SSO/2FA/account-picker flows). */
+  autoCapture?: boolean;
 }
 
 export interface PluginAccountInfo {
@@ -658,6 +670,28 @@ export interface DeviceAudioCapabilities {
   supportsAlac: boolean;
   /** Sorted lowercase Android `MediaDrm` scheme keys supported on this device (e.g. `["clearkey", "widevine"]`). */
   drmSchemes: PluginDrmScheme[];
+  /** Host SABR protocol version supported by the playback pipeline (currently `1`), or `undefined` on older hosts. */
+  supportedSabrVersion?: number;
+  /** Canonical audio container MIME types supported for SABR VoD playback (e.g. `["audio/mp4", "audio/webm"]`). */
+  sabrAudioContainers?: string[];
+}
+
+/**
+ * Host-to-plugin SABR capability advertisement and active-session reload parameters passed inside
+ * `options.sabr` of `getMediaSource(item, quality, options)`.
+ * Present ONLY when the active playback pipeline supports SABR VoD audio.
+ */
+export interface SabrResolutionHints {
+  /** Supported SABR launch contract version (currently `1`). */
+  version: 1;
+  /** Supported audio container MIME types (canonical: `["audio/mp4", "audio/webm"]`). */
+  audioContainers: string[];
+  /** Current playback position in milliseconds when the host requests a SABR session reload. */
+  positionMs?: number;
+  /** Base64-encoded opaque `ReloadPlaybackContext` payload forwarded from a `RELOAD_PLAYER_RESPONSE` UMP part. */
+  reloadContextBase64?: string;
+  /** Decoded `reload_playback_params.token` convenience string extracted from `ReloadPlaybackContext`, if present. */
+  reloadToken?: string;
 }
 
 export interface MediaSourceOptions {
@@ -665,7 +699,7 @@ export interface MediaSourceOptions {
   qualityTier: AudioQualityTier;
   /** Alias matching `qualityTier`. */
   maxTier: AudioQualityTier;
-  /** `true` when the host requests a fresh resolution bypassing cached ephemeral URLs (e.g. single-shot automatic refresh after progressive or HLS/DASH HTTP 403/410 expiry, codec fallback retry, or user retry). */
+  /** `true` when the host requests a fresh resolution bypassing cached ephemeral URLs (e.g. single-shot automatic refresh after progressive or HLS/DASH HTTP 403/410 expiry, SABR reload, codec fallback retry, or user retry). */
   forceRefresh?: boolean;
   /** Lazily probed local device audio decoder & MediaDrm capabilities so plugins can pick playable codecs up front. */
   deviceAudioCapabilities?: DeviceAudioCapabilities;
@@ -673,9 +707,105 @@ export interface MediaSourceOptions {
   excludeCodecs?: string[];
   /** `true` during runtime codec-fallback retries when the host prefers broadly compatible stereo audio (e.g. AAC / FLAC / MP3) over specialized codecs. */
   preferCompatibleAudio?: boolean;
+  /** Present when the playback pipeline supports SABR v1 VoD audio; also carries `positionMs` / `reloadContextBase64` / `reloadToken` during session reloads. */
+  sabr?: SabrResolutionHints;
 }
 
-export type StreamMediaFormat = "progressive" | "hls" | "dash";
+export type StreamMediaFormat = "progressive" | "hls" | "dash" | "sabr";
+
+/**
+ * Client identification forwarded inside SABR `StreamerContext.client_info`.
+ */
+export interface PluginSabrClientInfo {
+  /** Positive integer upstream client identifier. */
+  clientName: number;
+  /** Non-blank client version string. */
+  clientVersion: string;
+  /** Optional BCP-47 language tag (e.g. `"en"`, `"zh-CN"`). */
+  hl?: string;
+  deviceMake?: string;
+  deviceModel?: string;
+  osName?: string;
+  osVersion?: string;
+}
+
+/**
+ * Single candidate VoD audio format descriptor inside `MediaSourceResult.sabr.audioFormats`.
+ * Unsigned 64-bit `lastModified` MUST be passed as a decimal string (`"0"`..`18446744073709551615`)
+ * so `"0"` is never confused with absent (`undefined`).
+ */
+export interface PluginSabrAudioFormat {
+  itag: number;
+  /** Unsigned 64-bit decimal string (e.g. `"1700000000000000"` or `"0"`); omit if absent. */
+  lastModified?: string;
+  xtags?: string;
+  /** Container MIME type (`"audio/mp4"` or `"audio/webm"`; embedded `; codecs="..."` is normalized by host). */
+  mimeType: string;
+  /** Codec string (e.g. `"mp4a.40.2"`, `"opus"`). */
+  codecs: string;
+  bitrateBps: number;
+  averageBitrateBps?: number;
+  sampleRateHz?: number;
+  channels?: number;
+  approxDurationMs?: number;
+  audioQuality?: string;
+  language?: string;
+  audioTrackId?: string;
+  audioTrackDisplayName?: string;
+  isOriginal?: boolean;
+  /** Preferred flag indicating the default audio track (alias: `isDefaultAudioTrack`). */
+  isDefault?: boolean;
+  isDefaultAudioTrack?: boolean;
+  isDrc?: boolean;
+  isVb?: boolean;
+  loudnessDb?: number;
+  contentLengthBytes?: number;
+  initRangeStart?: number;
+  initRangeEnd?: number;
+  indexRangeStart?: number;
+  indexRangeEnd?: number;
+}
+
+/**
+ * Optional bounded short-lived, memory-only initial SABR context entry.
+ * Never persisted to disk or written to diagnostic logs.
+ */
+export interface PluginSabrContextEntry {
+  type: number;
+  valueBase64: string;
+  sendByDefault?: boolean;
+}
+
+/**
+ * Read-only SABR v1 VoD audio launch configuration returned on `MediaSourceResult.sabr` when
+ * `streamFormat === "sabr"`.
+ *
+ * Host enforces strictly:
+ * - HTTPS-only `url` validated against `networkPolicy` & SSRF guard; explicit `expiresInSec >= 10` (clamped `<= 21600`).
+ * - `drm` must be omitted (non-DRM VoD MVP); live streams are unsupported.
+ * - Forced `no-store` for URL & audio bytes, `allowPreload = false`, `allowDownload = false`, `preferChunkedRange = false`.
+ * - Never include raw player JSON, browser cookies, OAuth refresh tokens, or executable scripts.
+ * - Decoded caps: `videoPlaybackUstreamerConfigBase64 <= 32 KiB`, `poTokenBase64 <= 8 KiB`,
+ *   `initialPlaybackCookieBase64 <= 8 KiB`, `initialSabrContexts <= 8` (`<= 8 KiB` each), `audioFormats` `1..64`.
+ */
+export interface PluginSabrConfig {
+  version: 1;
+  /** Non-blank media identifier (`1..128` chars). */
+  videoId: string;
+  /** Optional positive VoD duration in milliseconds. */
+  durationMs?: number;
+  /** Base64-encoded opaque `videoPlaybackUstreamerConfig` bytes (`<= 32 KiB` decoded). */
+  videoPlaybackUstreamerConfigBase64: string;
+  clientInfo: PluginSabrClientInfo;
+  /** At least 1 valid candidate audio format (`1..64`). */
+  audioFormats: PluginSabrAudioFormat[];
+  /** Optional short-lived Base64 integrity token (`<= 8 KiB` decoded), memory-only. */
+  poTokenBase64?: string;
+  /** Optional short-lived initial SABR context entries (`<= 8` entries, `<= 8 KiB` decoded each), memory-only. */
+  initialSabrContexts?: PluginSabrContextEntry[];
+  /** Optional short-lived Base64 initial playback cookie (`<= 8 KiB` decoded), memory-only. */
+  initialPlaybackCookieBase64?: string;
+}
 
 export type PluginDrmScheme = "widevine" | "clearkey";
 
@@ -758,14 +888,16 @@ export interface MediaSourceResult {
   urlCachePolicy?: UrlCachePolicy;
   /** Controls disk `SimpleCache` persistence for full non-preview, non-DRM progressive audio bytes (default `"allow"`). Strictly disabled (zero disk writes) for `drm != null` and `hls`/`dash` streams. */
   audioByteCachePolicy?: AudioByteCachePolicy;
-  /** Stream transport format (`"progressive"` | `"hls"` | `"dash"`; alias: `formatType`). Auto-inferred from `.m3u8`/`.mpd` or MIME when omitted. */
+  /** Stream transport format (`"progressive"` | `"hls"` | `"dash"` | `"sabr"`; alias: `formatType`). Explicit `"sabr"` requires a valid `sabr` launch config (never falls back to `"progressive"`); unknown non-blank formats fail with `UNSUPPORTED`. */
   streamFormat?: StreamMediaFormat;
   formatType?: StreamMediaFormat;
-  /** Optional Android MediaDrm (Widevine / ClearKey) configuration. */
+  /** Read-only SABR v1 VoD audio launch config (required when `streamFormat === "sabr"`). Forces `no-store`, `allowDownload = false`, `allowPreload = false`, `preferChunkedRange = false`, and HTTPS-only URL. */
+  sabr?: PluginSabrConfig;
+  /** Optional Android MediaDrm (Widevine / ClearKey) configuration (mutually exclusive with `sabr`). */
   drm?: PluginDrmConfig;
-  /** Per-track offline download opt-out (forced `false` for previews, HLS/DASH, and DRM streams). */
+  /** Per-track offline download opt-out (forced `false` for previews, HLS/DASH, SABR, and DRM streams). */
   allowDownload?: boolean;
-  /** Per-track next-track preload / RAM-only pre-warming opt-out (default `true`; `isPreview: true` always skips pre-warming). */
+  /** Per-track next-track preload / RAM-only pre-warming opt-out (default `true`; forced `false` for previews and SABR streams). */
   allowPreload?: boolean;
   /**
    * Controls bounded chunked HTTP `Range` fetching for seekable progressive HTTP(S) streams.
@@ -1302,6 +1434,18 @@ export interface WeiloXStorage {
   keys(): string[];
 }
 
+/**
+ * Read-only, host-enforced lookup into the plugin's encrypted `CookieJar` (`env.cookies`).
+ * Enforces `networkPolicy` allowlist and RFC 6265 domain/path/`Secure` matching, returning live
+ * cookies including values rotated by upstream `Set-Cookie` headers during the current call.
+ */
+export interface WeiloXCookies {
+  /** Returns matching cookie `name -> value` pairs for an allowed URL or domain. */
+  get(urlOrDomain: string): Record<string, string>;
+  /** Returns matching cookies serialized as a `k1=v1; k2=v2` header string (or `""` if none). */
+  getHeader(urlOrDomain: string): string;
+}
+
 export interface WeiloXEnv {
   readonly os: "android";
   /**
@@ -1309,10 +1453,16 @@ export interface WeiloXEnv {
    * the user switches language in Settings without reinstalling plugins.
    */
   readonly language: string;
+  /** Effective sanitized session/device browser `User-Agent` (matching `webAuth` login when captured). */
+  readonly userAgent: string;
+  /** Effective RFC 9110 `Accept-Language` header matching the active session/app locale. */
+  readonly acceptLanguage: string;
   /** Returns a shallow copy of the plugin's encrypted `userVariables`. */
   getUserVariables(): Record<string, string>;
   /** Encrypted persistent KV store piggybacked on IPC with zero extra round-trips. */
   readonly storage: WeiloXStorage;
+  /** Live, `networkPolicy`-scoped read-only lookup into the plugin's encrypted `CookieJar`. */
+  readonly cookies: WeiloXCookies;
   /**
    * Translates `text` (plain key or `@i18n:<key>`) against `locales/<lang>.json` / `module.exports.i18n`
    * for the active `env.language`, interpolating `{param}` placeholders.
@@ -1424,7 +1574,7 @@ export interface WeiloXAxiosConfig {
   headers?: Record<string, string>;
   params?: Record<string, unknown> | URLSearchParams;
   data?: unknown;
-  responseType?: "json" | "text" | "arraybuffer";
+  responseType?: "json" | "text" | "arraybuffer" | "bytes" | "uint8array";
   timeout?: number;
   maxRedirects?: number;
   validateStatus?: (status: number) => boolean;

@@ -33,12 +33,25 @@
     <string name="playback_error_drm_provisioning_network">Network unavailable for device DRM verification. Check your connection and retry (6002).</string>
     <string name="playback_error_drm_provisioning_tls">Secure connection certificate check failed during device DRM verification. Check system time or network and retry (6002).</string>
     <string name="playback_error_drm_provisioning_failed">Device DRM verification failed. Switch networks or retry later (6002).</string>
+    <string name="playback_error_drm_provision_request_failed">Device DRM module failed to create an activation request. Restart the device or retry later.</string>
+    <string name="playback_error_drm_provision_response_failed">Device DRM module could not apply the activation response. Check device integrity or retry later.</string>
+    <string name="playback_error_drm_session_failed">Device DRM session initialization failed (%1$d). Please retry playback.</string>
     <string name="playback_error_drm_scheme_unsupported">This device does not support the DRM scheme required for this track (%1$d).</string>
     <string name="playback_error_drm_license_denied">Track DRM authorization was denied. Check account access and retry (%1$d).</string>
     <string name="playback_error_drm_license_failed">Failed to acquire track DRM license. Please retry later (%1$d).</string>
     <string name="playback_error_network_offline">Network connection unavailable. Check your connection and retry (%1$d).</string>
     <string name="playback_error_network_tls">Secure connection certificate check failed. Check system time or network and retry (%1$d).</string>
     <string name="playback_error_audio_codec_unsupported">This device does not support the encrypted audio codec for this track.</string>
+    <string name="playback_error_sabr_stream_protection">Playback was rejected by upstream stream protection. Re-sign in or retry later.</string>
+    <string name="playback_error_sabr_session_expired">Streaming session expired. Please retry playback.</string>
+    <string name="playback_error_sabr_protocol_failed">Failed to stream adaptive audio from this source. Please retry.</string>
+    <string name="playback_error_sabr_unsupported_format">No supported audio format is available for this track.</string>
+    <string name="playback_error_plugin_auth_required">Sign in to this plugin source to play this track.</string>
+    <string name="playback_error_plugin_auth_expired">Your plugin sign-in session expired. Please sign in again.</string>
+    <string name="playback_error_plugin_verification_required">Additional account verification is required by this source. Open sign-in to verify.</string>
+    <string name="playback_error_plugin_subscription_required">This track requires an eligible subscription on this source.</string>
+    <string name="playback_error_plugin_geo_restricted">This track is not available in your current region.</string>
+    <string name="playback_error_plugin_rate_limited">Too many requests to this source. Please wait a moment and retry.</string>
 
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">Flat</string>

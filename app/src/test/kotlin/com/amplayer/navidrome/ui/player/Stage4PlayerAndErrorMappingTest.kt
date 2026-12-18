@@ -1,15 +1,23 @@
 package com.amplayer.navidrome.ui.player
 
 import androidx.compose.ui.text.AnnotatedString
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackAudioInput
 import com.amplayer.navidrome.core.playback.PlaybackAudioTelemetry
 import com.amplayer.navidrome.core.playback.PlaybackPcmChanges
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.common.ErrorMessages
+import com.amplayer.navidrome.ui.plugin.PluginAuthTab
+import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
+import com.amplayer.navidrome.ui.plugin.toPreferredAuthTab
+import com.amplayer.navidrome.ui.plugin.toRemediationActionLabelRes
 import java.net.ConnectException
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -165,5 +173,40 @@ class Stage4PlayerAndErrorMappingTest {
         actions.onDismissError()
         assertEquals(1, retried)
         assertEquals(1, dismissed)
+    }
+
+    @Test
+    fun expandedPluginErrorTaxonomyMapsToDistinctMessagesAndRemediation() {
+        val resolver: (Int, Array<out Any>) -> String = { resId, _ -> "res:$resId" }
+
+        assertEquals(
+            "res:${R.string.plugin_error_verification_required}",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.VERIFICATION_REQUIRED), resolver),
+        )
+        assertEquals(
+            "res:${R.string.plugin_error_subscription_required}",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.SUBSCRIPTION_REQUIRED), resolver),
+        )
+        assertEquals(
+            "res:${R.string.plugin_error_geo_restricted}",
+            ErrorMessages.formatDetailLoadError(PluginSourceException(PluginErrorCode.GEO_RESTRICTED), resolver),
+        )
+        assertEquals(
+            "res:${R.string.plugin_error_stream_protection_required}",
+            ErrorMessages.formatDetailLoadError(
+                PluginSourceException(PluginErrorCode.STREAM_PROTECTION_REQUIRED),
+                resolver,
+            ),
+        )
+
+        assertEquals(PluginErrorRemediation.SIGN_IN, resolvePluginErrorRemediation(PluginErrorCode.VERIFICATION_REQUIRED))
+        assertEquals(PluginErrorRemediation.SIGN_IN, resolvePluginErrorRemediation(PluginErrorCode.STREAM_PROTECTION_REQUIRED))
+        assertEquals(PluginAuthTab.WEB, PluginErrorCode.VERIFICATION_REQUIRED.toPreferredAuthTab())
+        assertEquals(PluginAuthTab.WEB, PluginErrorCode.STREAM_PROTECTION_REQUIRED.toPreferredAuthTab())
+        assertEquals(PluginAuthTab.VARIABLES, PluginErrorCode.SETUP_REQUIRED.toPreferredAuthTab())
+        assertEquals(R.string.plugin_error_action_verify, PluginErrorCode.VERIFICATION_REQUIRED.toRemediationActionLabelRes())
+        assertEquals(R.string.plugin_error_action_sign_in, PluginErrorCode.AUTH_EXPIRED.toRemediationActionLabelRes())
+        assertEquals(R.string.plugin_error_action_configure, PluginErrorCode.SETUP_REQUIRED.toRemediationActionLabelRes())
+        assertEquals(null, PluginErrorCode.GEO_RESTRICTED.toRemediationActionLabelRes())
     }
 }

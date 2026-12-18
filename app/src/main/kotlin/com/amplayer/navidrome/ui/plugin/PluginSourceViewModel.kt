@@ -23,6 +23,7 @@ import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginUpdateAvailability
 import com.amplayer.navidrome.core.source.PluginUpdateResult
+import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
 import com.amplayer.navidrome.core.subsonic.CoverArtworkCache
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.ui.ServerSessionCoordinator
@@ -489,9 +490,10 @@ class PluginSourceViewModel internal constructor(
         pluginId: String,
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
+        sessionMetadata: PluginWebAuthSessionMetadata? = null,
     ): Result<PluginAuthState> {
         val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
-        return manager.submitWebAuthCookies(pluginId, cookiesByDomain, rawCookieHeader)
+        return manager.submitWebAuthCookies(pluginId, cookiesByDomain, rawCookieHeader, sessionMetadata)
     }
 
     suspend fun getUserVariables(pluginId: String): Map<String, String> =

@@ -111,6 +111,7 @@ enum class StreamMediaFormat(val wireKey: String) {
     PROGRESSIVE("progressive"),
     HLS("hls"),
     DASH("dash"),
+    SABR("sabr"),
     ;
 
     companion object {
@@ -128,21 +129,23 @@ enum class StreamMediaFormat(val wireKey: String) {
                 "progressive", "direct", "http" -> PROGRESSIVE
                 "hls", "m3u8" -> HLS
                 "dash", "mpd" -> DASH
+                "sabr" -> SABR
                 else -> entries.firstOrNull { it.name.equals(cleaned, ignoreCase = true) }
             }
         }
 
         /**
-         * Resolves the effective [StreamMediaFormat]: explicit [HLS] or [DASH] declarations win;
-         * otherwise infers HLS from `.m3u8` / `application/x-mpegURL` / `application/vnd.apple.mpegurl`
-         * and DASH from `.mpd` / `application/dash+xml`, defaulting to [PROGRESSIVE].
+         * Resolves the effective [StreamMediaFormat]: explicit [HLS], [DASH], or [SABR]
+         * declarations win and are never downgraded; otherwise infers HLS from `.m3u8` /
+         * `application/x-mpegURL` / `application/vnd.apple.mpegurl` and DASH from `.mpd` /
+         * `application/dash+xml`, defaulting to [PROGRESSIVE].
          */
         fun infer(
             explicit: StreamMediaFormat?,
             mimeType: String?,
             uri: String?,
         ): StreamMediaFormat {
-            if (explicit == HLS || explicit == DASH) return explicit
+            if (explicit == HLS || explicit == DASH || explicit == SABR) return explicit
             val normalizedMime = mimeType
                 ?.substringBefore(';')
                 ?.trim()
@@ -197,7 +200,229 @@ data class PluginDrmConfig(
     val multiSession: Boolean = false,
     val usePluginLicenseHook: Boolean = false,
     val keyRequestContextJson: String? = null,
-)
+) {
+    override fun toString(): String =
+        "PluginDrmConfig(scheme=$scheme, hasLicenseUrl=${!licenseUrl.isNullOrBlank()}, " +
+            "licenseHeaderKeys=${licenseHeaders.keys.sorted()}, " +
+            "hasServerCertificate=${!serverCertificateBase64.isNullOrBlank()}, " +
+            "multiSession=$multiSession, usePluginLicenseHook=$usePluginLicenseHook, " +
+            "hasContext=${!keyRequestContextJson.isNullOrBlank()})"
+}
+
+/**
+ * Client identification forwarded in SABR `StreamerContext.client_info`.
+ */
+data class PluginSabrClientInfo(
+    val clientName: Int,
+    val clientVersion: String,
+    val hl: String? = null,
+    val deviceMake: String? = null,
+    val deviceModel: String? = null,
+    val osName: String? = null,
+    val osVersion: String? = null,
+) {
+    init {
+        require(clientName > 0) { "PluginSabrClientInfo clientName must be positive" }
+        require(clientVersion.isNotBlank()) { "PluginSabrClientInfo clientVersion must not be blank" }
+    }
+}
+
+/**
+ * Single candidate audio track descriptor inside [PluginSabrConfig].
+ *
+ * Unsigned 64-bit [lastModified] is carried across the JS boundary as a canonical decimal string
+ * (`"0"`..`18446744073709551615`), cleanly distinguishing absent (`null`) from explicit zero (`"0"`).
+ */
+data class PluginSabrAudioFormat(
+    val itag: Int,
+    val lastModified: String? = null,
+    val xtags: String = "",
+    val mimeType: String,
+    val codecs: String,
+    val bitrateBps: Int,
+    val averageBitrateBps: Int? = null,
+    val sampleRateHz: Int? = null,
+    val channels: Int? = null,
+    val approxDurationMs: Long? = null,
+    val audioQuality: String? = null,
+    val language: String? = null,
+    val audioTrackId: String? = null,
+    val audioTrackDisplayName: String? = null,
+    val isOriginal: Boolean? = null,
+    val isDefault: Boolean? = null,
+    val isDrc: Boolean = false,
+    val isVb: Boolean = false,
+    val loudnessDb: Double? = null,
+    val contentLengthBytes: Long? = null,
+    val initRangeStart: Long? = null,
+    val initRangeEnd: Long? = null,
+    val indexRangeStart: Long? = null,
+    val indexRangeEnd: Long? = null,
+) {
+    init {
+        require(itag > 0) { "PluginSabrAudioFormat itag must be positive" }
+        if (lastModified != null) {
+            require(isValidUint64Decimal(lastModified)) {
+                "PluginSabrAudioFormat lastModified must be a valid unsigned 64-bit decimal string"
+            }
+        }
+        require(mimeType.isNotBlank()) { "PluginSabrAudioFormat mimeType must not be blank" }
+        require(codecs.isNotBlank()) { "PluginSabrAudioFormat codecs must not be blank" }
+        require(bitrateBps > 0) { "PluginSabrAudioFormat bitrateBps must be positive" }
+    }
+
+    /**
+     * Parses [lastModified] into an unsigned 64-bit value (two's-complement bit pattern in Kotlin
+     * [Long], ready for Protobuf `uint64` varint encoding), or `null` when absent.
+     */
+    fun lastModifiedUint64OrNull(): Long? = lastModified?.let(java.lang.Long::parseUnsignedLong)
+
+    companion object {
+        fun isValidUint64Decimal(raw: String): Boolean {
+            if (raw.isEmpty() || raw.length > 20 || !raw.all { it in '0'..'9' }) return false
+            return runCatching { java.lang.Long.parseUnsignedLong(raw) }.isSuccess
+        }
+    }
+}
+
+/**
+ * Bounded short-lived, memory-only initial SABR context entry provided at session launch.
+ * Values are opaque Base64 payloads and must never be persisted or logged.
+ */
+data class PluginSabrContextEntry(
+    val type: Int,
+    val valueBase64: String,
+    val sendByDefault: Boolean = true,
+) {
+    init {
+        require(type > 0) { "PluginSabrContextEntry type must be positive" }
+        require(valueBase64.isNotBlank()) { "PluginSabrContextEntry valueBase64 must not be blank" }
+    }
+
+    override fun toString(): String =
+        "PluginSabrContextEntry(type=$type, value=[REDACTED len=${valueBase64.length}], sendByDefault=$sendByDefault)"
+}
+
+/**
+ * Immutable SABR v1 VoD audio launch configuration returned by a plugin's `getMediaSource`.
+ *
+ * Runtime request state (buffered ranges, active playback cookie, sequence counter, redirects, and
+ * context updates) belongs exclusively to the active playback instance in `:core:playback`.
+ * Instances must never be persisted to Room, queue snapshots, disk caches, or diagnostic logs.
+ */
+data class PluginSabrConfig(
+    val version: Int = SUPPORTED_VERSION,
+    val videoId: String,
+    val durationMs: Long? = null,
+    val videoPlaybackUstreamerConfigBase64: String,
+    val clientInfo: PluginSabrClientInfo,
+    val audioFormats: List<PluginSabrAudioFormat>,
+    val poTokenBase64: String? = null,
+    val initialSabrContexts: List<PluginSabrContextEntry> = emptyList(),
+    val initialPlaybackCookieBase64: String? = null,
+) {
+    init {
+        require(version == SUPPORTED_VERSION) { "Unsupported PluginSabrConfig version: $version" }
+        require(videoId.isNotBlank() && videoId.length <= MAX_VIDEO_ID_LENGTH) {
+            "PluginSabrConfig videoId must be 1..$MAX_VIDEO_ID_LENGTH characters"
+        }
+        if (durationMs != null) {
+            require(durationMs > 0L) { "PluginSabrConfig durationMs must be positive" }
+        }
+        require(videoPlaybackUstreamerConfigBase64.isNotBlank()) {
+            "PluginSabrConfig videoPlaybackUstreamerConfigBase64 must not be blank"
+        }
+        require(audioFormats.isNotEmpty() && audioFormats.size <= MAX_AUDIO_FORMATS) {
+            "PluginSabrConfig audioFormats must contain 1..$MAX_AUDIO_FORMATS items"
+        }
+        require(initialSabrContexts.size <= MAX_INITIAL_SABR_CONTEXTS) {
+            "PluginSabrConfig initialSabrContexts must contain at most $MAX_INITIAL_SABR_CONTEXTS items"
+        }
+    }
+
+    override fun toString(): String =
+        "PluginSabrConfig(version=$version, videoId=[REDACTED len=${videoId.length}], " +
+            "durationMs=$durationMs, ustreamerConfig=[REDACTED len=${videoPlaybackUstreamerConfigBase64.length}], " +
+            "clientInfo=$clientInfo, audioFormats=${audioFormats.size}, " +
+            "hasPoToken=${!poTokenBase64.isNullOrBlank()}, " +
+            "initialSabrContexts=${initialSabrContexts.size}, " +
+            "hasInitialPlaybackCookie=${!initialPlaybackCookieBase64.isNullOrBlank()})"
+
+    companion object {
+        const val SUPPORTED_VERSION: Int = 1
+        const val MAX_USTREAMER_CONFIG_DECODED_BYTES: Int = 32 * 1024
+        const val MAX_PO_TOKEN_DECODED_BYTES: Int = 8 * 1024
+        const val MAX_PLAYBACK_COOKIE_DECODED_BYTES: Int = 8 * 1024
+        const val MAX_INITIAL_SABR_CONTEXTS: Int = 8
+        const val MAX_SABR_CONTEXT_DECODED_BYTES: Int = 8 * 1024
+        const val MAX_AUDIO_FORMATS: Int = 64
+        const val MAX_VIDEO_ID_LENGTH: Int = 128
+        const val MIN_TTL_SECONDS: Long = 10L
+        const val MAX_TTL_SECONDS: Long = 6L * 3_600L
+    }
+}
+
+/**
+ * Host-to-plugin SABR capability advertisement and session-reload parameters passed inside
+ * [StreamResolutionHints.sabr].
+ *
+ * [sessionCorrelationId] is a host-internal per-playback-instance identifier used to prevent
+ * cross-session single-flight coalescing and correlate redacted diagnostic logs; it is never
+ * forwarded to plugin JavaScript.
+ */
+data class SabrResolutionHints(
+    val version: Int = SUPPORTED_VERSION,
+    val audioContainers: List<String> = DEFAULT_AUDIO_CONTAINERS,
+    val positionMs: Long? = null,
+    val reloadContextBase64: String? = null,
+    val reloadToken: String? = null,
+    val sessionCorrelationId: String? = null,
+) {
+    init {
+        require(version == SUPPORTED_VERSION) { "Unsupported SabrResolutionHints version: $version" }
+        if (positionMs != null) {
+            require(positionMs >= 0L) { "SabrResolutionHints positionMs must be >= 0" }
+        }
+    }
+
+    /** Canonicalized lowercase container MIME list (`audio/mp4`, `audio/webm`, ...). */
+    fun normalizedAudioContainers(): List<String> = audioContainers
+        .asSequence()
+        .mapNotNull(::normalizeContainerMime)
+        .distinct()
+        .sorted()
+        .toList()
+
+    /** True when this resolution request refreshes/reloads an active SABR playback session. */
+    val isReloadRequest: Boolean
+        get() = positionMs != null || !reloadContextBase64.isNullOrBlank() || !reloadToken.isNullOrBlank()
+
+    override fun toString(): String =
+        "SabrResolutionHints(version=$version, audioContainers=${normalizedAudioContainers()}, " +
+            "positionMs=$positionMs, hasReloadContext=${!reloadContextBase64.isNullOrBlank()}, " +
+            "hasReloadToken=${!reloadToken.isNullOrBlank()}, correlationId=${sessionCorrelationId ?: "none"})"
+
+    companion object {
+        const val SUPPORTED_VERSION: Int = 1
+        const val CONTAINER_AUDIO_MP4: String = "audio/mp4"
+        const val CONTAINER_AUDIO_WEBM: String = "audio/webm"
+        val DEFAULT_AUDIO_CONTAINERS: List<String> = listOf(CONTAINER_AUDIO_MP4, CONTAINER_AUDIO_WEBM)
+
+        /**
+         * Normalizes container MIME strings and common shorthand aliases (`mp4`/`m4a` -> `audio/mp4`,
+         * `webm` -> `audio/webm`) into canonical lowercase MIME types.
+         */
+        fun normalizeContainerMime(raw: String?): String? {
+            val cleaned = raw?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)
+                ?.takeIf { it.isNotEmpty() } ?: return null
+            return when (cleaned) {
+                "mp4", "m4a", "fmp4", "audio/mp4", "audio/m4a", "audio/x-m4a" -> CONTAINER_AUDIO_MP4
+                "webm", "audio/webm" -> CONTAINER_AUDIO_WEBM
+                else -> if (cleaned.startsWith("audio/")) cleaned else null
+            }
+        }
+    }
+}
 
 /**
  * Pure-JVM DRM license challenge passed from Media3's `MediaDrmCallback.executeKeyRequest` into
@@ -253,29 +478,43 @@ data class ResolvedStreamMedia(
     val audioByteCachePolicy: StreamCachePolicy = StreamCachePolicy.ALLOW,
     val streamFormat: StreamMediaFormat = StreamMediaFormat.PROGRESSIVE,
     val drm: PluginDrmConfig? = null,
-    val allowDownload: Boolean = drm == null,
-    val allowPreload: Boolean = drm == null,
+    val allowDownload: Boolean = drm == null && streamFormat != StreamMediaFormat.SABR,
+    val allowPreload: Boolean = drm == null && streamFormat != StreamMediaFormat.SABR,
     val preferChunkedRange: Boolean? = null,
     val chunkSizeBytes: Long? = null,
+    val sabr: PluginSabrConfig? = null,
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }
+        if (streamFormat == StreamMediaFormat.SABR) {
+            require(sabr != null) { "ResolvedStreamMedia with streamFormat=SABR requires non-null sabr config" }
+            require(drm == null) { "ResolvedStreamMedia with streamFormat=SABR does not support DRM" }
+        }
+        if (sabr != null) {
+            require(streamFormat == StreamMediaFormat.SABR) {
+                "ResolvedStreamMedia with non-null sabr config must declare streamFormat=SABR"
+            }
+        }
     }
 
     /** Effective stream container/manifest format after MIME and URI extension inference. */
     val effectiveStreamFormat: StreamMediaFormat
         get() = StreamMediaFormat.infer(streamFormat, mimeType, uri)
 
+    /** True when this resolved stream uses the stateful SABR audio transport. */
+    val isSabr: Boolean
+        get() = effectiveStreamFormat == StreamMediaFormat.SABR || sabr != null
+
     /** Whether the ephemeral stream URL itself may be reused beyond immediate open. */
     val allowUrlCache: Boolean
-        get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview
+        get() = cachePolicy == StreamCachePolicy.ALLOW && !isPreview && !isSabr
 
     /**
-     * Whether audio bytes may be persisted in Media3 `SimpleCache`. Preview clips and DRM-protected
-     * streams are always excluded regardless of [audioByteCachePolicy].
+     * Whether audio bytes may be persisted in Media3 `SimpleCache`. Preview clips, DRM-protected
+     * streams, and SABR streams are always excluded regardless of [audioByteCachePolicy].
      */
     val allowAudioByteCache: Boolean
-        get() = audioByteCachePolicy == StreamCachePolicy.ALLOW && !isPreview && drm == null
+        get() = audioByteCachePolicy == StreamCachePolicy.ALLOW && !isPreview && drm == null && !isSabr
 
     /** Alias for [allowAudioByteCache] used by `SimpleCache` routing and preload checks. */
     val allowDiskCache: Boolean
@@ -283,11 +522,19 @@ data class ResolvedStreamMedia(
 
     /** Whether progressive offline downloads are permitted for this resolved stream. */
     val effectiveAllowDownload: Boolean
-        get() = allowDownload && !isPreview && drm == null && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
+        get() = allowDownload && !isPreview && drm == null && !isSabr && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
 
     /** Whether progressive `CacheWriter` next-track preloading is permitted for this stream. */
     val effectiveAllowPreload: Boolean
-        get() = allowPreload && allowAudioByteCache && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
+        get() = allowPreload && allowAudioByteCache && !isSabr && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
+
+    /** Whether bounded chunked HTTP Range requests should be used (always `false` for non-progressive / SABR). */
+    val effectivePreferChunkedRange: Boolean
+        get() = if (isSabr || effectiveStreamFormat != StreamMediaFormat.PROGRESSIVE) {
+            false
+        } else {
+            preferChunkedRange ?: true
+        }
 
     /** Effective bounded Range chunk size (clamped to `[256 KiB, 4 MiB]`, default `1 MiB`). */
     val effectiveChunkSizeBytes: Long
@@ -334,6 +581,8 @@ data class DeviceAudioCapabilities(
     val supportsEac3: Boolean = false,
     val supportsAlac: Boolean = false,
     val drmSchemes: List<String> = emptyList(),
+    val supportedSabrVersion: Int? = null,
+    val sabrAudioContainers: List<String> = emptyList(),
 )
 
 /**
@@ -344,6 +593,7 @@ data class StreamResolutionHints(
     val deviceAudioCapabilities: DeviceAudioCapabilities? = null,
     val excludeCodecs: List<String> = emptyList(),
     val preferCompatibleAudio: Boolean = false,
+    val sabr: SabrResolutionHints? = null,
 ) {
     /** Canonicalized lowercase MIME list used for deduplication keys and plugin wire payloads. */
     fun normalizedExcludeCodecs(): List<String> = excludeCodecs

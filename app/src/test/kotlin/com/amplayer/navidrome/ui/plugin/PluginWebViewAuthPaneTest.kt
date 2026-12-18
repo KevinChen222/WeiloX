@@ -75,4 +75,41 @@ class PluginWebViewAuthPaneTest {
             urls,
         )
     }
+
+    @Test
+    fun sanitizeWebViewUserAgentStripsEmbeddedWebViewMarkers() {
+        val raw = "Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP3A.241005.015; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/131.0.6778.135 Mobile Safari/537.36"
+        val sanitized = sanitizeWebViewUserAgent(raw)
+        assertEquals(
+            "Mozilla/5.0 (Linux; Android 15; Pixel 9 Build/AP3A.241005.015) " +
+                "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.6778.135 Mobile Safari/537.36",
+            sanitized,
+        )
+        assertEquals(null, sanitizeWebViewUserAgent("   "))
+    }
+
+    @Test
+    fun buildWebAuthAcceptLanguageFormatsBcp47FallbackChain() {
+        assertEquals("zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7", buildWebAuthAcceptLanguage(java.util.Locale.SIMPLIFIED_CHINESE))
+        assertEquals("en-US,en;q=0.9", buildWebAuthAcceptLanguage(java.util.Locale.US))
+    }
+
+    @Test
+    fun shouldAutoCaptureHonorsAutoCaptureFlagAndSuccessUrlPatterns() {
+        val manualOnly = PluginWebAuthSpec(
+            loginUrl = "https://auth.example.com/login",
+            autoCapture = false,
+        )
+        assertFalse(shouldAutoCaptureWebAuth(manualOnly, "https://music.example.com/"))
+
+        val patternGated = PluginWebAuthSpec(
+            loginUrl = "https://auth.example.com/login",
+            successUrlPatterns = persistentListOf("https://music.example.com/*", "app.example.com/home*"),
+            autoCapture = true,
+        )
+        assertFalse(shouldAutoCaptureWebAuth(patternGated, "https://auth.example.com/login?step=2fa"))
+        assertTrue(shouldAutoCaptureWebAuth(patternGated, "https://music.example.com/library"))
+        assertTrue(shouldAutoCaptureWebAuth(patternGated, "https://app.example.com/home?tab=liked"))
+    }
 }

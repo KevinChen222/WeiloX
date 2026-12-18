@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.pluginruntime.di
 import android.app.LocaleManager
 import android.content.Context
 import android.os.Build
+import android.webkit.WebSettings
 import com.amplayer.navidrome.core.pluginruntime.adapter.LxEnhancerAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
@@ -107,12 +108,26 @@ internal object PluginRuntimeModule {
     @Provides
     @Singleton
     fun providePluginHttpProxy(
+        @ApplicationContext context: Context,
         cookieJarRegistry: PluginCookieJarRegistry,
         diagnosticLogger: PluginDiagnosticLogger,
-    ): PluginHttpProxy = OkHttpPluginHttpProxy(
-        cookieJarRegistry = cookieJarRegistry,
-        diagnosticLogger = diagnosticLogger,
-    )
+    ): PluginHttpProxy {
+        val defaultUserAgent = lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+            runCatching { WebSettings.getDefaultUserAgent(context) }
+                .getOrNull()
+                ?.let(OkHttpPluginHttpProxy::stripWebViewMarkerFromUserAgent)
+                ?.takeIf { it.isNotBlank() }
+                ?: OkHttpPluginHttpProxy.DEFAULT_USER_AGENT
+        }
+        return OkHttpPluginHttpProxy(
+            cookieJarRegistry = cookieJarRegistry,
+            diagnosticLogger = diagnosticLogger,
+            defaultUserAgentProvider = { defaultUserAgent.value },
+            defaultAcceptLanguageProvider = {
+                OkHttpPluginHttpProxy.formatAcceptLanguageHeader(resolveHostLocaleTag(context))
+            },
+        )
+    }
 
     @Provides
     @Singleton
@@ -220,8 +235,8 @@ internal object PluginRuntimeModule {
         diagnosticLogger = diagnosticLogger,
     )
 
-    private fun resolveHostLanguageTag(context: Context): String {
-        val locale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+    private fun resolveHostLocale(context: Context): Locale =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             runCatching {
                 val appLocales = context.getSystemService(LocaleManager::class.java)?.applicationLocales
                 if (appLocales != null && !appLocales.isEmpty) appLocales[0] else null
@@ -229,6 +244,15 @@ internal object PluginRuntimeModule {
         } else {
             null
         } ?: Locale.getDefault()
+
+    private fun resolveHostLocaleTag(context: Context): String =
+        resolveHostLocale(context)
+            .toLanguageTag()
+            .takeIf { it.isNotBlank() && !it.equals("und", ignoreCase = true) }
+            ?: resolveHostLanguageTag(context)
+
+    private fun resolveHostLanguageTag(context: Context): String {
+        val locale = resolveHostLocale(context)
         return if (locale.language.equals("zh", ignoreCase = true)) "zh-CN" else "en"
     }
 

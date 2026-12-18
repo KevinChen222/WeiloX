@@ -56,9 +56,7 @@ internal class PluginMethodInvoker(
                 entryModulePath = null,
                 packageModules = emptyMap(),
             )
-        val priority = if (methodPath == PluginHookRegistry.GET_MEDIA_SOURCE ||
-            methodPath == PluginHookRegistry.ACQUIRE_DRM_LICENSE
-        ) {
+        val priority = if (methodPath in HIGH_PRIORITY_METHODS) {
             PluginTrafficPriority.HIGH
         } else {
             PluginTrafficPriority.NORMAL
@@ -213,13 +211,14 @@ internal class PluginMethodInvoker(
 
     private companion object {
         const val SLOW_METHOD_THRESHOLD_MS: Long = 500L
-        val NOTABLE_METHODS: Set<String> = setOf(
+        val HIGH_PRIORITY_METHODS: Set<String> = setOf(
             PluginHookRegistry.GET_MEDIA_SOURCE,
             PluginHookRegistry.ACQUIRE_DRM_LICENSE,
-            "getAuthStatus",
+            PluginHookRegistry.GET_AUTH_STATUS,
+            PluginHookRegistry.LOGOUT,
             "qrAuth.createQr",
             "qrAuth.pollQr",
-            "logout",
         )
+        val NOTABLE_METHODS: Set<String> = HIGH_PRIORITY_METHODS
     }
 }

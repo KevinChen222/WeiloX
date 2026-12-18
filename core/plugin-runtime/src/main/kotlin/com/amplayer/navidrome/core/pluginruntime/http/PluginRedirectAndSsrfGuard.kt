@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.pluginruntime.http
 
 import com.amplayer.navidrome.core.source.HostAccessDecision
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
+import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import java.io.IOException
 import java.net.InetAddress
@@ -106,6 +107,11 @@ internal class PluginRedirectAndSsrfGuard(
     ): Request {
         val builder = previous.newBuilder().url(nextUrl)
         if (stripSensitiveHeaders) {
+            for (headerName in previous.headers.names()) {
+                if (PluginDiagnosticRedactor.isSensitiveHeader(headerName)) {
+                    builder.removeHeader(headerName)
+                }
+            }
             builder.removeHeader("Authorization")
             builder.removeHeader("Proxy-Authorization")
             builder.removeHeader("Cookie")

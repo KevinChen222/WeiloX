@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.diagnostics
 
+import com.amplayer.navidrome.core.source.PluginDiagnosticFailureSummary
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogEntry
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
@@ -12,7 +13,14 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import javax.inject.Singleton
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+
+@Serializable
+private data class PersistedFailureSummaryEnvelope(
+    val version: Int = 1,
+    val summaries: Map<String, PluginDiagnosticFailureSummary> = emptyMap(),
+)
 
 /**
  * Thread-safe bounded ring-buffer [PluginDiagnosticLogger] with asynchronous serialized JSONL
@@ -45,7 +53,9 @@ class PluginDiagnosticLogStore(
 
     private val lock = Any()
     private val entries = ArrayDeque<PluginDiagnosticLogEntry>(minOf(maxEntries, 256))
+    private val latestFailuresByScope = LinkedHashMap<String, PluginDiagnosticFailureSummary>()
     private var loadedFromDisk: Boolean = storageFile == null
+    private val failureSummaryFile: File? = storageFile?.parentFile?.let { File(it, FAILURE_SUMMARY_FILE_NAME) }
 
     private val ioExecutor: ExecutorService? = if (storageFile != null && asyncPersistence) {
         Executors.newSingleThreadExecutor { runnable ->
@@ -68,19 +78,23 @@ class PluginDiagnosticLogStore(
     ) {
         val normalizedPluginId = pluginId?.trim()?.takeIf { it.isNotEmpty() }
         val safeEvent = event.trim().ifEmpty { "event" }.take(MAX_EVENT_CHARS)
-        val safeMessage = PluginDiagnosticRedactor.redactText(message)
-            .replace('\r', ' ')
-            .replace('\n', ' ')
-            .trim()
-            .take(MAX_FIELD_CHARS)
+        val safeMessage = capFieldWithMarker(
+            PluginDiagnosticRedactor.redactText(message)
+                .replace('\r', ' ')
+                .replace('\n', ' ')
+                .trim(),
+            MAX_FIELD_CHARS,
+        )
         val safeDetail = detail
             ?.takeIf { it.isNotBlank() }
             ?.let { raw ->
-                PluginDiagnosticRedactor.redactText(raw)
-                    .replace('\r', ' ')
-                    .replace('\n', ' ')
-                    .trim()
-                    .take(MAX_FIELD_CHARS)
+                capFieldWithMarker(
+                    PluginDiagnosticRedactor.redactText(raw)
+                        .replace('\r', ' ')
+                        .replace('\n', ' ')
+                        .trim(),
+                    MAX_FIELD_CHARS,
+                )
             }
             ?.takeIf { it.isNotEmpty() }
 
@@ -141,22 +155,59 @@ class PluginDiagnosticLogStore(
         }
     }
 
+    override fun recordFailureSummary(summary: PluginDiagnosticFailureSummary) {
+        val safe = summary.sanitized()
+        val scopeKey = safe.pluginId ?: GLOBAL_FAILURE_SCOPE_KEY
+        val snapshot: Map<String, PluginDiagnosticFailureSummary>
+        val shouldMergeDisk: Boolean
+        synchronized(lock) {
+            latestFailuresByScope.remove(scopeKey)
+            latestFailuresByScope[scopeKey] = safe
+            trimFailureSummaries(latestFailuresByScope)
+            snapshot = LinkedHashMap(latestFailuresByScope)
+            shouldMergeDisk = !loadedFromDisk
+        }
+        if (failureSummaryFile != null) {
+            scheduleIo {
+                rewriteFailureSummariesToDisk(snapshot, mergeExistingOnDisk = shouldMergeDisk)
+            }
+        }
+    }
+
+    override fun latestFailureSummary(pluginId: String?): PluginDiagnosticFailureSummary? {
+        ensureLoadedFromDisk()
+        val normalizedPluginId = pluginId?.trim()?.takeIf { it.isNotEmpty() }
+        return synchronized(lock) {
+            if (normalizedPluginId != null) {
+                latestFailuresByScope[normalizedPluginId]
+            } else {
+                latestFailuresByScope.values.maxByOrNull { it.timestampEpochMs }
+            }
+        }
+    }
+
     override fun clear(pluginId: String?) {
         ensureLoadedFromDisk()
         val normalizedPluginId = pluginId?.trim()?.takeIf { it.isNotEmpty() }
         val remainingSnapshot: List<PluginDiagnosticLogEntry>
+        val remainingFailures: Map<String, PluginDiagnosticFailureSummary>
         synchronized(lock) {
             if (normalizedPluginId == null) {
                 entries.clear()
+                latestFailuresByScope.clear()
                 remainingSnapshot = emptyList()
+                remainingFailures = emptyMap()
             } else {
                 entries.removeAll { it.pluginId == normalizedPluginId }
+                latestFailuresByScope.remove(normalizedPluginId)
                 remainingSnapshot = entries.toList()
+                remainingFailures = LinkedHashMap(latestFailuresByScope)
             }
         }
         if (storageFile != null) {
             scheduleIo {
                 rewriteDiskSnapshot(remainingSnapshot)
+                rewriteFailureSummariesToDisk(remainingFailures, mergeExistingOnDisk = false)
             }
         }
     }
@@ -178,9 +229,19 @@ class PluginDiagnosticLogStore(
         // Drain any pending writes before hydrating so disk and memory stay consistent.
         flushPendingIo(timeoutMs = 2_000L)
         val diskEntries = readEntriesFromDisk(file)
+        val diskFailures = failureSummaryFile?.let(::readFailureSummariesFromDisk).orEmpty()
         synchronized(lock) {
             if (loadedFromDisk) return
             loadedFromDisk = true
+            if (diskFailures.isNotEmpty()) {
+                for ((scopeKey, diskSummary) in diskFailures) {
+                    val existing = latestFailuresByScope[scopeKey]
+                    if (existing == null || diskSummary.timestampEpochMs > existing.timestampEpochMs) {
+                        latestFailuresByScope[scopeKey] = diskSummary.sanitized()
+                    }
+                }
+                trimFailureSummaries(latestFailuresByScope)
+            }
             if (diskEntries.isEmpty()) return
             val inMemory = entries.toList()
             entries.clear()
@@ -296,6 +357,72 @@ class PluginDiagnosticLogStore(
         }
     }
 
+    private fun trimFailureSummaries(map: MutableMap<String, PluginDiagnosticFailureSummary>) {
+        while (map.size > MAX_FAILURE_SCOPES) {
+            val oldestKey = map.entries
+                .minByOrNull { it.value.timestampEpochMs }
+                ?.key ?: break
+            map.remove(oldestKey)
+        }
+    }
+
+    private fun readFailureSummariesFromDisk(file: File): Map<String, PluginDiagnosticFailureSummary> {
+        if (!file.isFile || file.length() <= 0L) return emptyMap()
+        return runCatching {
+            val raw = file.readText(Charsets.UTF_8)
+            json.decodeFromString(PersistedFailureSummaryEnvelope.serializer(), raw).summaries
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun rewriteFailureSummariesToDisk(
+        snapshot: Map<String, PluginDiagnosticFailureSummary>,
+        mergeExistingOnDisk: Boolean,
+    ) {
+        val file = failureSummaryFile ?: return
+        runCatching {
+            val effective = if (mergeExistingOnDisk) {
+                val merged = LinkedHashMap<String, PluginDiagnosticFailureSummary>()
+                for ((scopeKey, diskSummary) in readFailureSummariesFromDisk(file)) {
+                    merged[scopeKey] = diskSummary.sanitized()
+                }
+                for ((scopeKey, liveSummary) in snapshot) {
+                    merged[scopeKey] = liveSummary
+                }
+                trimFailureSummaries(merged)
+                merged
+            } else {
+                snapshot
+            }
+            if (effective.isEmpty()) {
+                if (file.exists()) {
+                    file.delete()
+                }
+                return
+            }
+            val parent = file.parentFile
+            parent?.mkdirs()
+            val tempFile = File(parent, "${file.name}.tmp")
+            val serialized = json.encodeToString(
+                PersistedFailureSummaryEnvelope.serializer(),
+                PersistedFailureSummaryEnvelope(summaries = effective),
+            )
+            FileOutputStream(tempFile, false).use { out ->
+                out.write(serialized.toByteArray(Charsets.UTF_8))
+            }
+            if (!tempFile.renameTo(file)) {
+                tempFile.copyTo(file, overwrite = true)
+                tempFile.delete()
+            }
+        }
+    }
+
+    private fun capFieldWithMarker(raw: String, maxChars: Int): String =
+        if (raw.length <= maxChars) {
+            raw
+        } else {
+            raw.take((maxChars - FIELD_TRUNCATED_SUFFIX.length).coerceAtLeast(1)) + FIELD_TRUNCATED_SUFFIX
+        }
+
     private fun scheduleIo(task: () -> Unit) {
         val executor = ioExecutor
         if (executor != null) {
@@ -308,10 +435,14 @@ class PluginDiagnosticLogStore(
     companion object {
         const val DIAGNOSTICS_DIR_NAME: String = "plugin_diagnostics"
         const val LOG_FILE_NAME: String = "plugin_runtime.jsonl"
+        const val FAILURE_SUMMARY_FILE_NAME: String = "latest_failures.json"
         const val DEFAULT_MAX_ENTRIES: Int = 1_500
         const val DEFAULT_MAX_FILE_BYTES: Long = 1024L * 1024L // 1 MiB
+        private const val GLOBAL_FAILURE_SCOPE_KEY: String = "__global__"
+        private const val MAX_FAILURE_SCOPES: Int = 16
         private const val MAX_EVENT_CHARS: Int = 96
         private const val MAX_FIELD_CHARS: Int = 1_024
+        private const val FIELD_TRUNCATED_SUFFIX: String = "...[truncated]"
     }
 }
 

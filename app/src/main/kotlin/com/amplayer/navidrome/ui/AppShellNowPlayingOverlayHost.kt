@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
@@ -52,6 +53,7 @@ internal fun AppShellPlayerOverlayHost(
     backdropDarknessProvider: () -> Float? = { null },
     miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
     isOccludedByModal: Boolean = false,
+    onRemediatePluginPlaybackError: ((ServerId, PluginErrorCode) -> Unit)? = null,
 ) {
     val amColors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
@@ -128,6 +130,7 @@ internal fun AppShellPlayerOverlayHost(
             expandProgress = expandProgress,
             isExpanded = isExpanded,
             isWideLayout = isWideLayout,
+            onRemediatePluginPlaybackError = onRemediatePluginPlaybackError,
         )
     }
 }
@@ -147,6 +150,7 @@ private fun NowPlayingFullScreenHost(
     expandProgress: () -> Float,
     isExpanded: Boolean,
     isWideLayout: Boolean,
+    onRemediatePluginPlaybackError: ((ServerId, PluginErrorCode) -> Unit)? = null,
 ) {
     val playbackState by libraryBrowseViewModel.nowPlayingPlaybackState.collectAsStateWithLifecycle()
     val positionSource = remember(libraryBrowseViewModel) {
@@ -172,7 +176,7 @@ private fun NowPlayingFullScreenHost(
         albumZoomController = albumZoomController,
     )
 
-    val transportActions = remember(libraryBrowseViewModel) {
+    val transportActions = remember(libraryBrowseViewModel, onRemediatePluginPlaybackError) {
         NowPlayingTransportActions(
             onTogglePlayPause = libraryBrowseViewModel::togglePlayPause,
             onSkipPrevious = libraryBrowseViewModel::skipToPrevious,
@@ -185,6 +189,7 @@ private fun NowPlayingFullScreenHost(
             onToggleFavoriteCurrent = libraryBrowseViewModel::toggleFavoriteCurrent,
             onDismissError = libraryBrowseViewModel::clearPlaybackError,
             onRetryPlayback = libraryBrowseViewModel::retryPlayback,
+            onRemediatePluginError = onRemediatePluginPlaybackError,
         )
     }
     val queueActions = remember(libraryBrowseViewModel, songActions) {

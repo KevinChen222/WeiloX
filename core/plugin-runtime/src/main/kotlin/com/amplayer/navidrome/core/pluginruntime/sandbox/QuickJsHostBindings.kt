@@ -16,6 +16,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
 
@@ -29,6 +30,8 @@ internal data class SandboxEnvInitPayload(
     val lxFallbackRawScript: String? = null,
     val packageJsonModulesJson: String? = null,
     val registerQueuePaths: List<String> = emptyList(),
+    val clientUserAgent: String? = null,
+    val clientAcceptLanguage: String? = null,
 )
 
 @Serializable
@@ -61,6 +64,7 @@ internal class QuickJsHostBindings(
     private val cryptoBridge: PluginCryptoBridge,
 ) {
     private val stringListSerializer = ListSerializer(String.serializer())
+    private val stringMapSerializer = MapSerializer(String.serializer(), String.serializer())
 
     fun bind(
         qjs: QuickJs,
@@ -105,6 +109,18 @@ internal class QuickJsHostBindings(
                 httpBridge.cancelHttp(reqId)
             }
             Unit
+        }
+
+        qjs.function("__hostGetCookies") { args ->
+            val targetUrl = args.getOrNull(0)?.toString().orEmpty()
+            if (targetUrl.isBlank()) {
+                "{}"
+            } else {
+                val cookies = runCatching {
+                    httpBridge.getCookiesForUrl(pluginId = pluginId, url = targetUrl)
+                }.getOrDefault(emptyMap())
+                if (cookies.isEmpty()) "{}" else json.encodeToString(stringMapSerializer, cookies)
+            }
         }
 
         qjs.asyncFunction("__hostDelay") { args ->

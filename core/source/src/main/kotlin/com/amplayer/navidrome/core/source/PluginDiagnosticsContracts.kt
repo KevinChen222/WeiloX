@@ -71,8 +71,21 @@ interface PluginDiagnosticLogger {
 
     fun clear(pluginId: String? = null)
 
+    /**
+     * Retains the latest structured DRM or playback failure summary independently of the rolling
+     * log ring buffer so subsequent browsing/network traffic cannot evict root-cause details.
+     */
+    fun recordFailureSummary(summary: PluginDiagnosticFailureSummary) = Unit
+
+    /**
+     * Returns the latest retained [PluginDiagnosticFailureSummary] matching [pluginId] (or across
+     * all scopes when [pluginId] is `null`), or `null` if none recorded.
+     */
+    fun latestFailureSummary(pluginId: String? = null): PluginDiagnosticFailureSummary? = null
+
     companion object {
         const val DEFAULT_SNAPSHOT_LIMIT: Int = 1_000
+        const val DEFAULT_EXPORT_SNAPSHOT_LIMIT: Int = 1_500
     }
 }
 
@@ -127,6 +140,9 @@ object PluginDiagnosticRedactor {
         "x-secret",
         "x-signature",
         "x-weilox-internal-server-id",
+        "x-visitor-id",
+        "x-authuser",
+        "x-pageid",
     )
 
     private val SENSITIVE_HEADER_KEYWORDS: List<String> = listOf(
@@ -141,6 +157,16 @@ object PluginDiagnosticRedactor {
         "session",
         "signature",
         "credential",
+        "visitor-id",
+        "visitor_id",
+        "authuser",
+        "pageid",
+        "potoken",
+        "po-token",
+        "po_token",
+        "ustreamer",
+        "sapisid",
+        "reload-token",
     )
 
     private val SENSITIVE_QUERY_KEYS: Set<String> = setOf(
@@ -179,6 +205,26 @@ object PluginDiagnosticRedactor {
         "credentials",
         "jwt",
         "bearer",
+        "pot",
+        "po_token",
+        "potoken",
+        "lsig",
+        "sabr_token",
+        "reload_token",
+        "reload_context",
+        "ustreamer",
+        "ustreamer_config",
+        "playback_cookie",
+        "visitor_data",
+        "sapisidhash",
+        "sapisid",
+        "psid",
+        "ei",
+        "ip",
+        "device_unique_id",
+        "provisioning_id",
+        "key_request",
+        "license_response",
     )
 
     private val SENSITIVE_QUERY_KEYWORDS: List<String> = listOf(
@@ -193,6 +239,11 @@ object PluginDiagnosticRedactor {
         "auth",
         "session",
         "credential",
+        "potoken",
+        "ustreamer",
+        "reload_context",
+        "visitor_data",
+        "sapisid",
     )
 
     private val COOKIE_METADATA_ATTRIBUTES: Set<String> = setOf(
@@ -217,10 +268,10 @@ object PluginDiagnosticRedactor {
         """(?i)\b(set-cookie|cookie)\s*[:=]\s*([^\r\n;]+(?:;\s*[^\r\n;]+)*)""",
     )
     private val SENSITIVE_JSON_FIELD_REGEX = Regex(
-        """(?i)"(authorization|proxy-authorization|cookie|set-cookie|media-user-token|music-user-token|x-apple-music-user-token|media_user_token|music_user_token|x-api-key|api-key|apikey|api_key|x-token|x-auth-token|access_token|refresh_token|dev_token|developer_token|password|passwd|secret|signature|session_token|csrf_token|x-csrf-token|token)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""",
+        """(?i)"(authorization|proxy-authorization|cookie|set-cookie|media-user-token|music-user-token|x-apple-music-user-token|media_user_token|music_user_token|x-api-key|api-key|apikey|api_key|x-token|x-auth-token|access_token|refresh_token|dev_token|developer_token|password|passwd|secret|signature|session_token|csrf_token|x-csrf-token|token|videoPlaybackUstreamerConfigBase64|videoPlaybackUstreamerConfig|ustreamerConfig|poTokenBase64|poToken|po_token|playbackCookieBase64|playbackCookie|playback_cookie|initialPlaybackCookieBase64|reloadContextBase64|reloadContext|reloadToken|sabrContextUpdate|sabrContexts|sabrContext|serviceIntegrityDimensions|serverAbrStreamingUrl|visitorData|visitor_data|sapisid|sapisidhash|authuser|deviceUniqueId|device_unique_id|provisioningId|provisioning_id|keyRequestBase64|keyRequest|key_request|licenseResponse|licenseBase64|signedRequest|drmSessionId|drm_session_id|rawSessionId)"\s*:\s*"([^"\\]*(?:\\.[^"\\]*)*)"""",
     )
     private val SENSITIVE_KV_FIELD_REGEX = Regex(
-        """(?i)\b(authorization|proxy-authorization|media-user-token|music-user-token|x-apple-music-user-token|media_user_token|music_user_token|x-api-key|api-key|apikey|api_key|x-token|x-auth-token|access_token|refresh_token|dev_token|developer_token|password|passwd|secret|x-csrf-token)\s*[:=]\s*([^\s,;"'&}\]]+)""",
+        """(?i)\b(authorization|proxy-authorization|media-user-token|music-user-token|x-apple-music-user-token|media_user_token|music_user_token|x-api-key|api-key|apikey|api_key|x-token|x-auth-token|access_token|refresh_token|dev_token|developer_token|password|passwd|secret|x-csrf-token|videoPlaybackUstreamerConfigBase64|videoPlaybackUstreamerConfig|ustreamerConfig|poTokenBase64|poToken|po_token|playbackCookieBase64|playbackCookie|playback_cookie|initialPlaybackCookieBase64|reloadContextBase64|reloadContext|reloadToken|sabrContextUpdate|sabrContexts|sabrContext|serviceIntegrityDimensions|serverAbrStreamingUrl|visitorData|visitor_data|sapisid|sapisidhash|authuser|deviceUniqueId|device_unique_id|provisioningId|provisioning_id|keyRequestBase64|keyRequest|key_request|licenseResponse|licenseBase64|signedRequest|drmSessionId|drm_session_id|rawSessionId)\s*[:=]\s*([^\s,;"'&}\]]+)""",
     )
 
     fun isSensitiveHeader(name: String): Boolean {
@@ -521,6 +572,8 @@ data class PluginDiagnosticPluginSummary(
  */
 object PluginDiagnosticReportFormatter {
 
+    const val DEFAULT_MAX_TIMELINE_BYTES: Int = PluginDiagnosticFailureFormatter.DEFAULT_MAX_TIMELINE_BYTES
+
     private val UTC_FORMATTER: DateTimeFormatter = DateTimeFormatter.ISO_INSTANT
     private val LOCAL_FORMATTER: DateTimeFormatter = DateTimeFormatter.ISO_OFFSET_DATE_TIME
 
@@ -531,6 +584,9 @@ object PluginDiagnosticReportFormatter {
         targetPluginId: String? = null,
         exportedAtEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
+        latestFailure: PluginDiagnosticFailureSummary? = null,
+        totalRecordedEntries: Int? = null,
+        maxTimelineBytes: Int = DEFAULT_MAX_TIMELINE_BYTES,
     ): String {
         val instant = Instant.ofEpochMilli(exportedAtEpochMs)
         val utcStamp = UTC_FORMATTER.format(instant)
@@ -566,6 +622,10 @@ object PluginDiagnosticReportFormatter {
 
             appendLine("[Device Audio & DRM Capabilities]")
             appendLine("DrmSchemes: ${caps.drmSchemes.ifEmpty { listOf("none") }.joinToString(", ")}")
+            if (caps.supportedSabrVersion != null) {
+                val sabrContainers = caps.sabrAudioContainers.ifEmpty { listOf("none") }.joinToString(", ")
+                appendLine("SabrSupport: v${caps.supportedSabrVersion} (containers=$sabrContainers)")
+            }
             appendLine(
                 "CodecFlags: dolbyAtmos=${caps.supportsDolbyAtmos}, eac3=${caps.supportsEac3}, " +
                     "ac3=${caps.supportsAc3}, ac4=$supportsAc4, alac=${caps.supportsAlac}, flac=$supportsFlac",
@@ -621,25 +681,20 @@ object PluginDiagnosticReportFormatter {
             }
             appendLine()
 
-            appendLine("[Diagnostic Log Timeline (${filteredEntries.size} entries)]")
-            if (filteredEntries.isEmpty()) {
-                appendLine("(no diagnostic log entries recorded)")
-            } else {
-                for (entry in filteredEntries) {
-                    val ts = UTC_FORMATTER.format(Instant.ofEpochMilli(entry.timestampEpochMs).atOffset(ZoneOffset.UTC))
-                    val pluginTag = entry.pluginId?.takeIf { it.isNotBlank() } ?: "-"
-                    val safeMsg = sanitizeSingleLine(PluginDiagnosticRedactor.redactText(entry.message))
-                    val safeDetail = entry.detail?.takeIf { it.isNotBlank() }?.let {
-                        sanitizeSingleLine(PluginDiagnosticRedactor.redactText(it))
-                    }
-                    append("[$ts] [${entry.level.name}] [${entry.category.name}] [$pluginTag] ${entry.event}: $safeMsg")
-                    if (safeDetail != null) {
-                        append(" | ")
-                        append(safeDetail)
-                    }
-                    appendLine()
-                }
+            val scopedFailure = latestFailure?.takeIf { failure ->
+                normalizedTarget == null || failure.pluginId == normalizedTarget
             }
+            if (scopedFailure != null) {
+                PluginDiagnosticFailureFormatter.appendLatestFailureSection(this, scopedFailure)
+            }
+
+            PluginDiagnosticFailureFormatter.appendTimelineSection(
+                out = this,
+                filteredEntries = filteredEntries,
+                latestFailure = scopedFailure,
+                totalRecordedEntries = totalRecordedEntries,
+                maxTimelineBytes = maxTimelineBytes,
+            )
         }
     }
 

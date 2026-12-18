@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import kotlinx.collections.immutable.ImmutableList
 
@@ -32,6 +33,7 @@ data class NowPlayingTransportActions(
     val onToggleFavoriteCurrent: () -> Unit,
     val onDismissError: () -> Unit,
     val onRetryPlayback: () -> Unit = {},
+    val onRemediatePluginError: ((ServerId, PluginErrorCode) -> Unit)? = null,
 )
 
 /**

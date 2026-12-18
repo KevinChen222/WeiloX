@@ -154,7 +154,7 @@ internal class PluginStreamResolutionCache(
      * hooks (auth change, logout, uninstall, force refresh, clear).
      */
     fun recordPrewarmedAdaptiveResolution(request: PlaybackStreamRequest, media: ResolvedStreamMedia) {
-        if (media.isPreview) return
+        if (media.isPreview || media.isSabr) return
         val isAdaptiveOrDrm = media.effectiveStreamFormat != StreamMediaFormat.PROGRESSIVE || media.drm != null
         if (!isAdaptiveOrDrm) return
         val key = request.toCacheKey()
@@ -207,6 +207,14 @@ internal class PluginStreamResolutionCache(
     }
 
     private fun cacheResolvedStream(key: StreamCacheKey, media: ResolvedStreamMedia) {
+        // Stateful SABR launch configs are strictly no-store (0s reuse) and never need the
+        // progressive 30s single-open handoff cache.
+        if (media.isSabr) {
+            synchronized(streamCacheLock) {
+                resolvedStreams.remove(key)
+            }
+            return
+        }
         val now = nowMs()
         // Decouple ephemeral URL reuse (`cachePolicy`) from `SimpleCache` audio-byte caching:
         // URLs with `cachePolicy == NO_STORE` are held only for a brief single-open handoff so

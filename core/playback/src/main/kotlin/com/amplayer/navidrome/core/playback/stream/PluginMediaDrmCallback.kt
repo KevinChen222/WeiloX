@@ -15,6 +15,12 @@ import androidx.media3.exoplayer.drm.MediaDrmCallback
 import androidx.media3.exoplayer.drm.MediaDrmCallbackException
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.stream.drm.DrmNativeStageException
+import com.amplayer.navidrome.core.playback.stream.drm.DrmOperationStage
+import com.amplayer.navidrome.core.playback.stream.drm.DrmSessionDiagnosticTracker
+import com.amplayer.navidrome.core.playback.stream.drm.DrmSessionSecurityLevel
+import com.amplayer.navidrome.core.playback.stream.drm.MediaDrmErrorExtractor
+import com.amplayer.navidrome.core.playback.stream.drm.ObservingExoMediaDrm
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmConfig
@@ -315,38 +321,6 @@ internal class DrmKeySessionMetadataStore(
     }
 }
 
-@UnstableApi
-internal class MetadataCapturingExoMediaDrm(
-    private val delegate: ExoMediaDrm,
-    private val metadataStore: DrmKeySessionMetadataStore,
-) : ExoMediaDrm by delegate {
-    override fun getKeyRequest(
-        scope: ByteArray,
-        schemeDatas: List<DrmInitData.SchemeData>?,
-        keyType: Int,
-        optionalParameters: HashMap<String, String>?,
-    ): ExoMediaDrm.KeyRequest {
-        val keyRequest = delegate.getKeyRequest(scope, schemeDatas, keyType, optionalParameters)
-        val firstWithInitData = schemeDatas?.firstOrNull { it.data != null && it.data!!.isNotEmpty() }
-        val initData = firstWithInitData?.data
-        val initDataBase64 = initData?.let { Base64.getEncoder().encodeToString(it) }
-        val keyIds = initData?.let(DrmKeySessionMetadataStore::extractKeyIdsFromPssh).orEmpty()
-        val keyServerUrl = keyRequest.licenseServerUrl.trim().takeIf { it.isNotEmpty() }
-            ?: firstWithInitData?.licenseServerUrl?.trim()?.takeIf { it.isNotEmpty() }
-        if (initDataBase64 != null || keyIds.isNotEmpty() || keyServerUrl != null) {
-            metadataStore.record(
-                challenge = keyRequest.data,
-                metadata = DrmKeySessionMetadata(
-                    initDataBase64 = initDataBase64,
-                    keyIds = keyIds,
-                    keyServerUrl = keyServerUrl,
-                ),
-            )
-        }
-        return keyRequest
-    }
-}
-
 /**
  * Bounded Media3 [LoadErrorHandlingPolicy] for DRM provisioning and license requests.
  *
@@ -400,8 +374,11 @@ internal class PluginDrmLoadErrorHandlingPolicy(
         }
 
         internal fun isRetryableDrmException(exception: Throwable): Boolean {
-            val chain = generateSequence(exception) { it.cause }.take(12).toList()
+            val chain = MediaDrmErrorExtractor.walkCauseChain(exception)
 
+            if (chain.any { it is DrmNativeStageException || MediaDrmErrorExtractor.isMediaDrmStateThrowable(it) }) {
+                return false
+            }
             if (chain.any { it is DrmCallbackStageException && it.isCanceled }) return false
             if (chain.any { it is CancellationException }) return false
             if (chain.any {
@@ -483,6 +460,7 @@ internal class PluginMediaDrmCallback(
     private val elapsedMsProvider: () -> Long = { System.nanoTime() / 1_000_000L },
     private val metadataStore: DrmKeySessionMetadataStore? = null,
     private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val diagnosticTracker: DrmSessionDiagnosticTracker? = null,
 ) : MediaDrmCallback {
 
     private val canceled = AtomicBoolean(false)
@@ -511,12 +489,28 @@ internal class PluginMediaDrmCallback(
         uuid: UUID,
         request: ExoMediaDrm.ProvisionRequest,
     ): MediaDrmCallback.Response {
+        val defaultUrl = request.defaultUrl.trim()
+        if (defaultUrl == DrmSessionDiagnosticTracker.LOCAL_PROVISION_FAILURE_SENTINEL) {
+            val nativeFailure = diagnosticTracker?.consumePendingProvisionFailure()
+                ?: DrmNativeStageException(
+                    correlationId = diagnosticTracker?.correlationId ?: DrmSessionDiagnosticTracker.newCorrelationId(),
+                    stage = DrmOperationStage.GET_PROVISION_REQUEST,
+                    scheme = drmConfig.scheme,
+                    sessionSecurityLevel = diagnosticTracker?.currentSecurityLevel()
+                        ?: DrmSessionSecurityLevel.SessionNotOpened,
+                    stageSequence = diagnosticTracker?.stageSequenceSnapshot().orEmpty(),
+                    rootCauseName = "MediaDrmStateException",
+                )
+            throw createCallbackException(
+                uriString = REDACTED_PROVISION_URI,
+                cause = nativeFailure,
+            )
+        }
         val attempt = provisionAttempts.incrementAndGet()
         val startMs = elapsedMsProvider()
         if (canceled.get()) {
             throw buildCanceledException(DrmRequestPhase.PROVISIONING, attempt, 0L)
         }
-        val defaultUrl = request.defaultUrl.trim()
         val httpRequest = try {
             val separator = if ('?' in defaultUrl) "&" else "?"
             val signedPayload = String(request.data, Charsets.UTF_8)
@@ -944,6 +938,22 @@ internal class PluginMediaDrmCallback(
                 "elapsedMs=$elapsedMs httpStatus=${httpStatus ?: "none"} canceled=$isCanceled " +
                 "result=error error=$errorName"
         }
+        val opStage = if (phase == DrmRequestPhase.PROVISIONING) {
+            DrmOperationStage.PROVISION_HTTP
+        } else {
+            DrmOperationStage.LICENSE_HTTP
+        }
+        val outcomeToken = if (errorName == null) {
+            "ok:${httpStatus ?: "none"}"
+        } else {
+            "FAILED:$errorName:${httpStatus ?: stage.name}"
+        }
+        diagnosticTracker?.recordStageEvent(
+            stage = opStage,
+            outcome = outcomeToken,
+            level = if (errorName == null) PluginLogLevel.INFO else PluginLogLevel.ERROR,
+            detail = "attempt=$attempt elapsedMs=$elapsedMs stage=${stage.name}",
+        )
         runCatching { diagnosticsLogger(line) }
         diagnosticLogger.log(
             level = if (errorName == null) PluginLogLevel.INFO else PluginLogLevel.ERROR,
@@ -1083,14 +1093,23 @@ internal object PluginDrmSessionManagerFactory {
         serverCertificateBytes: ByteArray?,
         metadataStore: DrmKeySessionMetadataStore?,
         baseProvider: ExoMediaDrm.Provider = FrameworkMediaDrm.DEFAULT_PROVIDER,
+        diagnosticTracker: DrmSessionDiagnosticTracker? = null,
     ): ExoMediaDrm.Provider {
-        if ((serverCertificateBytes == null || uuid != C.WIDEVINE_UUID) && metadataStore == null) {
+        if ((serverCertificateBytes == null || uuid != C.WIDEVINE_UUID) &&
+            metadataStore == null &&
+            diagnosticTracker == null
+        ) {
             return baseProvider
         }
         return ExoMediaDrm.Provider { requestedUuid ->
             val baseDrm = try {
                 baseProvider.acquireExoMediaDrm(requestedUuid)
-            } catch (_: Throwable) {
+            } catch (error: Exception) {
+                diagnosticTracker?.buildAndRecordStageFailure(
+                    stage = DrmOperationStage.INIT_DRM,
+                    cause = error,
+                    recordSummary = true,
+                )
                 DummyExoMediaDrm()
             }
             if (baseDrm is DummyExoMediaDrm) {
@@ -1100,12 +1119,27 @@ internal object PluginDrmSessionManagerFactory {
                 requestedUuid == C.WIDEVINE_UUID &&
                 baseDrm is FrameworkMediaDrm
             ) {
-                runCatching {
+                try {
                     baseDrm.setPropertyByteArray("serviceCertificate", serverCertificateBytes)
+                    diagnosticTracker?.recordStageEvent(
+                        stage = DrmOperationStage.INIT_DRM,
+                        outcome = "serviceCertificate_ok",
+                        level = PluginLogLevel.DEBUG,
+                    )
+                } catch (error: Exception) {
+                    diagnosticTracker?.recordStageEvent(
+                        stage = DrmOperationStage.INIT_DRM,
+                        outcome = "serviceCertificate_error:${error.javaClass.simpleName}",
+                        level = PluginLogLevel.WARN,
+                    )
                 }
             }
-            if (metadataStore != null) {
-                MetadataCapturingExoMediaDrm(baseDrm, metadataStore)
+            if (metadataStore != null || diagnosticTracker != null) {
+                ObservingExoMediaDrm(
+                    delegate = baseDrm,
+                    metadataStore = metadataStore,
+                    tracker = diagnosticTracker,
+                )
             } else {
                 baseDrm
             }
@@ -1117,6 +1151,7 @@ internal object PluginDrmSessionManagerFactory {
         callback: MediaDrmCallback,
         loadErrorHandlingPolicy: LoadErrorHandlingPolicy = PluginDrmLoadErrorHandlingPolicy(),
         metadataStore: DrmKeySessionMetadataStore? = null,
+        diagnosticTracker: DrmSessionDiagnosticTracker? = null,
     ): DrmSessionManager {
         val uuid = uuidFor(drmConfig.scheme)
         val serverCertificateBytes = decodeServerCertificate(drmConfig.serverCertificateBase64)
@@ -1124,10 +1159,12 @@ internal object PluginDrmSessionManagerFactory {
             uuid = uuid,
             serverCertificateBytes = serverCertificateBytes,
             metadataStore = metadataStore,
+            diagnosticTracker = diagnosticTracker,
         )
         return DefaultDrmSessionManager.Builder()
             .setUuidAndExoMediaDrmProvider(uuid, provider)
             .setMultiSession(drmConfig.multiSession)
+            .setSessionKeepaliveMs(C.TIME_UNSET)
             .setLoadErrorHandlingPolicy(loadErrorHandlingPolicy)
             .build(callback)
     }

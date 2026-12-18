@@ -65,6 +65,7 @@ import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginHostVersionComparator
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
+import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
@@ -102,6 +103,7 @@ internal fun PluginDetailScreen(
         pluginId: String,
         cookiesByDomain: Map<String, Map<String, String>>,
         rawCookieHeader: String?,
+        sessionMetadata: PluginWebAuthSessionMetadata?,
     ) -> Result<PluginAuthState>,
     onLoadUserVariables: suspend (pluginId: String) -> Map<String, String>,
     onSaveUserVariables: suspend (pluginId: String, values: Map<String, String>) -> Result<PluginAuthState>,

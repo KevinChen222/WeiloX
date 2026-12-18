@@ -77,6 +77,10 @@ data class PluginJsEvalRequest(
     val omitCodePayload: Boolean = false,
     /** Host HTTP proxy traffic lane priority for outbound calls issued during this evaluation. */
     val priority: PluginTrafficPriority = PluginTrafficPriority.NORMAL,
+    /** Effective host HTTP `User-Agent` exposed read-only via `env.userAgent`. */
+    val clientUserAgent: String? = null,
+    /** Effective host HTTP `Accept-Language` exposed read-only via `env.acceptLanguage`. */
+    val clientAcceptLanguage: String? = null,
 )
 
 @Serializable

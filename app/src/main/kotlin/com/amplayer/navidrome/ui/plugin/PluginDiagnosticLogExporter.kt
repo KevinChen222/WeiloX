@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticPluginSummary
 import com.amplayer.navidrome.core.source.PluginDiagnosticReportFormatter
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.SabrResolutionHints
 import java.io.File
 import java.time.Instant
 import java.time.ZoneId
@@ -56,9 +57,18 @@ internal object PluginDiagnosticLogExporter {
         appVersion: String = BuildConfig.VERSION_NAME,
         exportedAtEpochMs: Long = System.currentTimeMillis(),
         zoneId: ZoneId = ZoneId.systemDefault(),
+        maxTimelineBytes: Int = PluginDiagnosticReportFormatter.DEFAULT_MAX_TIMELINE_BYTES,
     ): String {
-        val audioCaps = runCatching { pluginManager?.deviceAudioCapabilities() }
+        val probedCaps = runCatching { pluginManager?.deviceAudioCapabilities() }
             .getOrNull() ?: DeviceAudioCapabilities()
+        val audioCaps = if (probedCaps.supportedSabrVersion == null) {
+            probedCaps.copy(
+                supportedSabrVersion = SabrResolutionHints.SUPPORTED_VERSION,
+                sabrAudioContainers = SabrResolutionHints.DEFAULT_AUDIO_CONTAINERS,
+            )
+        } else {
+            probedCaps
+        }
         val deviceInfo = PluginDiagnosticDeviceInfo(
             appVersion = appVersion,
             androidVersion = Build.VERSION.RELEASE.orEmpty().ifBlank { "unknown" },
@@ -81,8 +91,10 @@ internal object PluginDiagnosticLogExporter {
         }
         val entries = diagnosticLogger?.snapshot(
             pluginId = targetPluginId,
-            limit = PluginDiagnosticLogger.DEFAULT_SNAPSHOT_LIMIT,
+            limit = PluginDiagnosticLogger.DEFAULT_EXPORT_SNAPSHOT_LIMIT,
         ).orEmpty()
+        val totalRecordedEntries = diagnosticLogger?.entryCount(targetPluginId)
+        val latestFailure = diagnosticLogger?.latestFailureSummary(targetPluginId)
 
         return PluginDiagnosticReportFormatter.formatReport(
             deviceInfo = deviceInfo,
@@ -91,6 +103,9 @@ internal object PluginDiagnosticLogExporter {
             targetPluginId = targetPluginId,
             exportedAtEpochMs = exportedAtEpochMs,
             zoneId = zoneId,
+            latestFailure = latestFailure,
+            totalRecordedEntries = totalRecordedEntries,
+            maxTimelineBytes = maxTimelineBytes,
         )
     }
 

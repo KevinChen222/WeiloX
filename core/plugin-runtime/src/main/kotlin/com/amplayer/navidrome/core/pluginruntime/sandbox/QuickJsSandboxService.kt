@@ -16,6 +16,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
@@ -240,6 +242,14 @@ class QuickJsSandboxService : Service() {
 
                     override fun cancelHttp(requestId: String) {
                         runCatching { hostBridge.cancelHttp(requestId) }
+                    }
+
+                    override fun getCookiesForUrl(pluginId: String, url: String): Map<String, String> {
+                        val raw = runCatching { hostBridge.getCookiesForUrl(url) }.getOrNull()
+                            ?.takeIf { it.isNotBlank() } ?: return emptyMap()
+                        return runCatching {
+                            json.decodeFromString(MapSerializer(String.serializer(), String.serializer()), raw)
+                        }.getOrDefault(emptyMap())
                     }
                 }
 

@@ -75,6 +75,8 @@ private data class PersistedWebAuthDto(
     val captureCookies: List<String> = emptyList(),
     val targetCookieVariable: String? = null,
     val hint: String? = null,
+    val successUrlPatterns: List<String> = emptyList(),
+    val autoCapture: Boolean = true,
 )
 
 @Serializable
@@ -247,6 +249,7 @@ internal class PluginRegistryStore(
             }
             httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
             httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
+            syncPluginSessionIdentity(installed)
         }
         rebuildPublishedStateLocked()
 
@@ -355,6 +358,7 @@ internal class PluginRegistryStore(
         recordsById[installed.pluginId] = installed
         httpProxy.updatePluginPolicy(installed.pluginId, installed.requestPolicy)
         httpProxy.updatePluginNetworkPolicy(installed.pluginId, installed.networkPolicy)
+        syncPluginSessionIdentity(installed)
         onServerStreamsInvalidated(installed.serverId)
         persistAndPublishLocked()
         PluginImportResult(plugin = installed, replacedExisting = existing != null, warnings = preview.warnings)
@@ -603,7 +607,7 @@ internal class PluginRegistryStore(
                 } else {
                     preview.capabilities
                 }
-                recordsById[candidate.pluginId] = latest.copy(
+                val updated = latest.copy(
                     name = preview.name,
                     author = preview.author ?: latest.author,
                     version = preview.version ?: latest.version,
@@ -628,8 +632,10 @@ internal class PluginRegistryStore(
                     ),
                     updatedAtEpochMs = clockMs(),
                 )
+                recordsById[candidate.pluginId] = updated
                 httpProxy.updatePluginPolicy(candidate.pluginId, normalizedPolicy)
                 httpProxy.updatePluginNetworkPolicy(candidate.pluginId, normalizedNetworkPolicy)
+                syncPluginSessionIdentity(updated)
                 anyUpdated = true
             }
         }
@@ -643,6 +649,18 @@ internal class PluginRegistryStore(
                 persistRegistryLocked(version = fallbackVersion)
             }
         }
+    }
+
+    private fun syncPluginSessionIdentity(plugin: InstalledPlugin) {
+        val persistedMeta = authCoordinator.loadPersistedSessionMetadata(plugin.pluginId)
+        val effectiveUa = persistedMeta?.userAgent
+            ?: plugin.authSpec.webAuth?.userAgent?.trim()?.takeIf { it.isNotEmpty() }
+        val effectiveLang = persistedMeta?.acceptLanguage
+        httpProxy.updatePluginSessionIdentity(
+            pluginId = plugin.pluginId,
+            userAgent = effectiveUa,
+            acceptLanguage = effectiveLang,
+        )
     }
 
     companion object {
@@ -690,6 +708,8 @@ private fun InstalledPlugin.toDto(
                 captureCookies = it.captureCookies.toList(),
                 targetCookieVariable = it.targetCookieVariable,
                 hint = it.hint,
+                successUrlPatterns = it.successUrlPatterns.toList(),
+                autoCapture = it.autoCapture,
             )
         },
         qrAuth = authSpec.qrAuth?.let {
@@ -770,6 +790,8 @@ private fun PersistedPluginRecordDto.toDomain(
                 captureCookies = it.captureCookies.toList().toImmutableList(),
                 targetCookieVariable = it.targetCookieVariable,
                 hint = it.hint,
+                successUrlPatterns = it.successUrlPatterns.toImmutableList(),
+                autoCapture = it.autoCapture,
             )
         },
         qrAuth = authSpec.qrAuth?.let {
