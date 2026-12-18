@@ -1428,9 +1428,11 @@ class LiquidGlassSafetyAndLensTest {
     @Test
     fun `SharedBlurredBackdrop preserves slots while strip is paused and forces one pre-draw commit on dynamic slot change past idle grace`() {
         val t0 = 20_000_000_000L
+        assertEquals(140_000_000L, LAYER0_DRAW_ACTIVITY_GRACE_NS)
+        assertEquals(450_000_000L, LAYER0_SCROLL_ACTIVITY_GRACE_NS)
         val activeUntil = t0 + LAYER0_DRAW_ACTIVITY_GRACE_NS
 
-        // Past the 650ms grace window with no epoch bump, pendingSlotRebake = true MUST still trigger
+        // Past the 140ms grace window with no epoch bump, pendingSlotRebake = true MUST still trigger
         // one clean pre-draw commit so dynamically registered capsules never stall transparent on API 37.
         assertTrue(
             shouldRefreshSharedBackdropOnPreDraw(

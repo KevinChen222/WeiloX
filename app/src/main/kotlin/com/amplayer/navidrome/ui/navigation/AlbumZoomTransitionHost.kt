@@ -46,6 +46,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp as lerpColor
 import androidx.compose.ui.graphics.painter.BitmapPainter
@@ -78,6 +79,7 @@ import com.amplayer.navidrome.core.contextmenu.resolveAmContextMenuPreviewScrimA
 import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.AmImmersiveColorBackdrop
+import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.cover.cachedHeroPreview
@@ -155,6 +157,7 @@ internal val LocalAlbumZoomHeroPreview = compositionLocalOf<AlbumZoomHeroPreview
 
 private class ClosingDetailRecordState {
     var hasRecorded: Boolean = false
+    var recordedSize: IntSize = IntSize.Zero
 }
 
 private data class MatchedAlbumCacheEntry(
@@ -226,6 +229,18 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         controller.isHostComposed = true
         onDispose {
             controller.isHostComposed = false
+        }
+    }
+
+    val dockScrollSignal = LocalAmDockBackdropScrollSignal.current
+    val albumZoomSignalKey = remember { Any() }
+    val isZoomTransitioning = controller.isTransitioning || controller.retiringFlights.isNotEmpty()
+    // Pause behind-dock GPU luminance readbacks (`probeLayer.toImageBitmap()`) while album zoom
+    // transitions are active so no mid-flight GPU pipeline stall drops frames.
+    DisposableEffect(dockScrollSignal, albumZoomSignalKey, isZoomTransitioning) {
+        dockScrollSignal?.setSourceScrolling(albumZoomSignalKey, isZoomTransitioning)
+        onDispose {
+            dockScrollSignal?.clearSource(albumZoomSignalKey)
         }
     }
 
@@ -696,7 +711,9 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         }
         val sharedShadowPainter = remember { AmGaussianShadowPainter() }
 
-        val closingDetailLayer = rememberGraphicsLayer()
+        val closingDetailLayer = rememberGraphicsLayer().apply {
+            compositingStrategy = CompositingStrategy.Offscreen
+        }
         val closingDetailRecorded = remember { ClosingDetailRecordState() }
 
         val measuredHeroRect = controller.heroArtworkBoundsInRoot?.takeIf { !it.isEmpty }
@@ -723,6 +740,12 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
         val isHandingOffToNavPush = controller.isHandingOffToNavPush
         val isClosingDetailFadeActive = controller.isClosingDetailFadeActive
         val shouldMountDetailContent = !isClosing || isClosingDetailFadeActive
+        SideEffect {
+            if (!isClosing) {
+                closingDetailRecorded.hasRecorded = false
+                closingDetailRecorded.recordedSize = IntSize.Zero
+            }
+        }
 
         // Layer A (zIndex = 0.5f, 0 pointerInput): Backdrop dim scrim + clipped full-bleed album
         // gradient backing beneath the detail screen and shared cover.
@@ -916,16 +939,27 @@ internal fun BoxWithConstraintsScope.AlbumZoomTransitionHost(
                     .drawWithCache {
                         val widthPx = size.width.roundToInt()
                         val heightPx = size.height.roundToInt()
+                        val currentSize = IntSize(widthPx, heightPx)
                         onDrawWithContent {
                             if (!controller.isSessionActive(sessionId)) return@onDrawWithContent
                             if (isClosing) {
-                                if (widthPx > 0 && heightPx > 0) {
-                                    closingDetailLayer.record(size = IntSize(widthPx, heightPx)) {
+                                if (
+                                    widthPx > 0 &&
+                                    heightPx > 0 &&
+                                    (
+                                        !closingDetailRecorded.hasRecorded ||
+                                            closingDetailRecorded.recordedSize != currentSize
+                                        )
+                                ) {
+                                    closingDetailLayer.record(size = currentSize) {
                                         this@onDrawWithContent.drawContent()
                                     }
                                     closingDetailRecorded.hasRecorded = true
+                                    closingDetailRecorded.recordedSize = currentSize
                                 }
                             } else {
+                                closingDetailRecorded.hasRecorded = false
+                                closingDetailRecorded.recordedSize = IntSize.Zero
                                 drawContent()
                             }
                         }

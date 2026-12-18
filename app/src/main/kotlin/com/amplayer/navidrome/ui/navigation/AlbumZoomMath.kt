@@ -749,3 +749,42 @@ internal fun evaluateAlbumPagePullDismissLock(
     }
     return AlbumPagePullDismissDecision.YIELD
 }
+
+internal const val BROWSE_BACKDROP_CLOSE_TAIL_FREEZE_PROGRESS: Float = 0.06f
+internal const val BROWSE_BACKDROP_ABOVE_DOCK_FREEZE_PROGRESS: Float = 0.22f
+
+/**
+ * Decides whether Layer 0's full-screen `liquidBackdrop` should freeze recording during a quiet
+ * zoom or anchor close tail so sub-pixel cover landing does not trigger 120Hz full-screen
+ * re-records and bottom-dock blur/lens re-bakes:
+ * - Always returns `false` when not closing, when the user is actively scrolling Layer 0, or when
+ *   [closeProgress] is non-finite.
+ * - Returns `true` during the final sub-pixel landing window (`closeProgress <= 0.06f`), where
+ *   remaining motion is imperceptible through the dock blur.
+ * - Returns `true` during `closeProgress <= 0.22f` when the closing detail page has already faded
+ *   out and the landing target card sits strictly above the bottom dock exclusion band.
+ */
+internal fun shouldFreezeBrowseBackdropDuringCloseTail(
+    isClosing: Boolean,
+    closeProgress: Float,
+    isUserScrolling: Boolean,
+    targetBottomInHostPx: Float,
+    viewportHeightPx: Float,
+    dockExclusionHeightPx: Float,
+): Boolean {
+    if (!isClosing || isUserScrolling || !closeProgress.isFinite()) return false
+    val p = closeProgress.coerceIn(0f, 1f)
+    if (p <= BROWSE_BACKDROP_CLOSE_TAIL_FREEZE_PROGRESS) return true
+    if (
+        p <= BROWSE_BACKDROP_ABOVE_DOCK_FREEZE_PROGRESS &&
+        targetBottomInHostPx.isFinite() &&
+        viewportHeightPx.isFinite() &&
+        viewportHeightPx > 1f &&
+        dockExclusionHeightPx.isFinite() &&
+        dockExclusionHeightPx >= 0f &&
+        targetBottomInHostPx < viewportHeightPx - dockExclusionHeightPx
+    ) {
+        return true
+    }
+    return false
+}

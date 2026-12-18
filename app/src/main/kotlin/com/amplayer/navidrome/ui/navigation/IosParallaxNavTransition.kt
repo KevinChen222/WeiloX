@@ -42,9 +42,11 @@ import androidx.compose.ui.geometry.isSpecified
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -58,6 +60,7 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
+import com.amplayer.navidrome.core.designsystem.components.AmGaussianShadowPainter
 import com.amplayer.navidrome.core.designsystem.components.LocalAmDockBackdropScrollSignal
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
@@ -92,6 +95,29 @@ private data class NavRenderLayer<T>(
 
 private class ClosingAnchorRecordState {
     var hasRecorded: Boolean = false
+    var recordedSize: IntSize = IntSize.Zero
+}
+
+private fun DrawScope.drawAnchorCardGaussianShadow(
+    painter: AmGaussianShadowPainter,
+    rect: Rect,
+    cornerRadiusPx: Float,
+    elevationDp: Float,
+    shellAlpha: Float,
+) {
+    val safeElevation = if (elevationDp.isFinite()) elevationDp.coerceAtLeast(0f) else 0f
+    val safeAlpha = if (shellAlpha.isFinite()) shellAlpha.coerceIn(0f, 1f) else 0f
+    if (safeElevation <= 0.1f || safeAlpha <= 0.002f) return
+    val elevationFraction = (safeElevation / AnchorCardTransitionSpec.CARD_MAX_ELEVATION_DP)
+        .coerceIn(0f, 1f)
+    painter.draw(
+        drawScope = this,
+        rect = rect,
+        cornerRadiusPx = cornerRadiusPx,
+        blurRadiusPx = (safeElevation * 1.25f).dp.toPx(),
+        offsetYPx = (safeElevation * 0.45f).dp.toPx(),
+        alpha = 0.24f * elevationFraction * safeAlpha,
+    )
 }
 
 /**
@@ -378,8 +404,11 @@ fun <T> IosParallaxNavHost(
     }
     val progress = remember { Animatable(1f) }
     var animatedVersion by remember { mutableIntStateOf(0) }
-    val closingAnchorLayer = rememberGraphicsLayer()
+    val closingAnchorLayer = rememberGraphicsLayer().apply {
+        compositingStrategy = CompositingStrategy.Offscreen
+    }
     val closingAnchorRecordState = remember { ClosingAnchorRecordState() }
+    val anchorCardShadowPainter = remember { AmGaussianShadowPainter() }
     val collapseDissolveAlpha = remember { Animatable(1f) }
 
     val readProgress: () -> Float = remember(navState, progress) {
@@ -432,6 +461,7 @@ fun <T> IosParallaxNavHost(
         )
         if (started) {
             closingAnchorRecordState.hasRecorded = false
+            closingAnchorRecordState.recordedSize = IntSize.Zero
             val resolvedAnchor = navState.activeAnchorRect
             val flightKey = resolvedAnchor?.anchorKey
             if (!reduceMotion &&
@@ -464,8 +494,8 @@ fun <T> IosParallaxNavHost(
                 activeCommitStart = commitStart
                 val hasCoverBridgeOnStart = resolvedAnchor.isHeroCard && (
                     (resolvedAnchor.hasEditorialBridge &&
-                        anchorRegistry?.resolveHeroBridge(flightKey)?.painter != null) ||
-                        anchorRegistry?.resolvePainter(flightKey) != null
+                        anchorRegistry?.resolveHeroBridge(flightKey, resolvedAnchor.sourceId)?.painter != null) ||
+                        anchorRegistry?.resolvePainter(flightKey, resolvedAnchor.sourceId) != null
                     )
                 anchorRegistry?.beginFlight(
                     key = flightKey,
@@ -649,10 +679,13 @@ fun <T> IosParallaxNavHost(
     val heroBridge = remember(
         anchorRegistry,
         activeAnchor?.anchorKey,
+        activeAnchor?.sourceId,
         activeAnchor?.hasEditorialBridge,
     ) {
         if (activeAnchor?.hasEditorialBridge == true) {
-            activeAnchor.anchorKey?.let { key -> anchorRegistry?.resolveHeroBridge(key) }
+            activeAnchor.anchorKey?.let { key ->
+                anchorRegistry?.resolveHeroBridge(key, activeAnchor.sourceId)
+            }
         } else {
             null
         }
@@ -660,11 +693,14 @@ fun <T> IosParallaxNavHost(
     val bridgePainter = remember(
         anchorRegistry,
         activeAnchor?.anchorKey,
+        activeAnchor?.sourceId,
         activeAnchor?.isHeroCard,
         heroBridge,
     ) {
         if (activeAnchor?.isHeroCard == true) {
-            heroBridge?.painter ?: activeAnchor.anchorKey?.let { anchorRegistry?.resolvePainter(it) }
+            heroBridge?.painter ?: activeAnchor.anchorKey?.let { key ->
+                anchorRegistry?.resolvePainter(key, activeAnchor.sourceId)
+            }
         } else {
             null
         }
@@ -894,7 +930,7 @@ fun <T> IosParallaxNavHost(
                                     scaleY = scale
                                     translationX = 0f
                                 }
-                                .mochiBlur(continuous = true, overflow = 16.dp) {
+                                .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
                                     AnchorCardTransitionSpec.anchorUnderlayBlurDp(
                                         expandFraction =
                                             AnchorCardTransitionSpec
@@ -921,33 +957,34 @@ fun <T> IosParallaxNavHost(
                         }
 
                         // Parked closing anchor route (zIndex = -1f): records its unscaled display
-                        // list into closingAnchorLayer while contentAlpha > 0f and skips direct
-                        // screen draw; the zIndex = 1f visual overlay replays it without blocking
-                        // touch events on the returning screen at zIndex = 0f.
+                        // list once into offscreen closingAnchorLayer and skips direct screen draw;
+                        // the zIndex = 1f visual overlay replays the cached texture without
+                        // re-traversing the detail tree or blocking touches on Layer 0.
                         isParkedClosingAnchor -> Modifier.drawWithCache {
                             val widthPx = size.width.roundToInt()
                             val heightPx = size.height.roundToInt()
+                            val currentSize = IntSize(widthPx, heightPx)
                             onDrawWithContent {
-                                val expand = readExpandFraction()
-                                val contentAlpha = AnchorCardTransitionSpec.anchorCardContentAlpha(
-                                    expandFraction = expand,
-                                    isClosing = true,
-                                )
                                 if (
                                     widthPx > 0 &&
                                     heightPx > 0 &&
-                                    (contentAlpha > 0.001f || !closingAnchorRecordState.hasRecorded)
+                                    (
+                                        !closingAnchorRecordState.hasRecorded ||
+                                            closingAnchorRecordState.recordedSize != currentSize
+                                        )
                                 ) {
-                                    closingAnchorLayer.record(size = IntSize(widthPx, heightPx)) {
+                                    closingAnchorLayer.record(size = currentSize) {
                                         this@onDrawWithContent.drawContent()
                                     }
                                     closingAnchorRecordState.hasRecorded = true
+                                    closingAnchorRecordState.recordedSize = currentSize
                                 }
                             }
                         }
 
                         // Expanded page itself: hardware rounded-rect clip growing from the source
-                        // card rect, with a colour-blended opaque surface and no border stroke.
+                        // card rect, with a colour-blended opaque surface, analytical Gaussian
+                        // drop shadow (zero per-frame shadow mesh tessellation), and no border stroke.
                         isAnchorMode && isTopMovingSheet && activeAnchor != null -> {
                             val anchor = activeAnchor
                             val revealShape = remember(
@@ -977,14 +1014,38 @@ fun <T> IosParallaxNavHost(
                                 )
                             }
                             Modifier
+                                .drawBehind {
+                                    val expand = readExpandFraction()
+                                    val elevationDp =
+                                        AnchorCardTransitionSpec.anchorCardElevationDp(expand)
+                                    if (elevationDp <= 0.1f) return@drawBehind
+                                    val currentAnchor = liveAnchorFor(anchor)
+                                    val shellAlpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
+                                        expandFraction = expand,
+                                        hasSourceBridge = hasCoverBridge,
+                                        isClosing =
+                                            mode == NavTransitionMode.ANCHOR_COLLAPSE,
+                                    )
+                                    drawAnchorCardGaussianShadow(
+                                        painter = anchorCardShadowPainter,
+                                        rect = resolveAnchorRevealRect(
+                                            anchor = currentAnchor,
+                                            fullWidth = size.width,
+                                            fullHeight = size.height,
+                                            expandFraction = expand,
+                                        ),
+                                        cornerRadiusPx = resolveAnchorRevealCornerDp(
+                                            anchor = currentAnchor,
+                                            expandFraction = expand,
+                                        ).dp.toPx(),
+                                        elevationDp = elevationDp,
+                                        shellAlpha = shellAlpha,
+                                    )
+                                }
                                 .graphicsLayer {
                                     val expand = readExpandFraction()
                                     shape = revealShape
                                     clip = true
-                                    shadowElevation =
-                                        AnchorCardTransitionSpec.anchorCardElevationDp(expand)
-                                            .dp
-                                            .toPx()
                                     alpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
                                         expandFraction = expand,
                                         hasSourceBridge = hasCoverBridge,
@@ -1034,7 +1095,7 @@ fun <T> IosParallaxNavHost(
                                 scaleY = scale
                                 translationX = 0f
                             }
-                            .mochiBlur(continuous = true, overflow = 16.dp) {
+                            .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
                                 val dissolve = if (isInterruptibleAnchorCollapse) {
                                     collapseDissolveAlpha.value.coerceIn(0f, 1f)
                                 } else {
@@ -1450,15 +1511,39 @@ fun <T> IosParallaxNavHost(
                     modifier = Modifier
                         .fillMaxSize()
                         .zIndex(1f)
+                        .drawBehind {
+                            val expand = readExpandFraction()
+                            val dissolve = collapseDissolveAlpha.value.coerceIn(0f, 1f)
+                            val elevationDp =
+                                AnchorCardTransitionSpec.anchorCardElevationDp(expand) * dissolve
+                            if (elevationDp <= 0.1f) return@drawBehind
+                            val currentAnchor = liveAnchorFor(anchor)
+                            val shellAlpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
+                                expandFraction = expand,
+                                hasSourceBridge = hasCoverBridge,
+                                isClosing = true,
+                            ) * dissolve
+                            drawAnchorCardGaussianShadow(
+                                painter = anchorCardShadowPainter,
+                                rect = resolveAnchorRevealRect(
+                                    anchor = currentAnchor,
+                                    fullWidth = size.width,
+                                    fullHeight = size.height,
+                                    expandFraction = expand,
+                                ),
+                                cornerRadiusPx = resolveAnchorRevealCornerDp(
+                                    anchor = currentAnchor,
+                                    expandFraction = expand,
+                                ).dp.toPx(),
+                                elevationDp = elevationDp,
+                                shellAlpha = shellAlpha,
+                            )
+                        }
                         .graphicsLayer {
                             val expand = readExpandFraction()
                             val dissolve = collapseDissolveAlpha.value.coerceIn(0f, 1f)
                             shape = closingRevealShape
                             clip = true
-                            shadowElevation =
-                                AnchorCardTransitionSpec.anchorCardElevationDp(expand)
-                                    .dp
-                                    .toPx() * dissolve
                             alpha = AnchorCardTransitionSpec.anchorCardShellAlpha(
                                 expandFraction = expand,
                                 hasSourceBridge = hasCoverBridge,

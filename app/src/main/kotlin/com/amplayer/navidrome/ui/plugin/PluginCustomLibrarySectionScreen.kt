@@ -817,8 +817,12 @@ private fun PluginPlaylistGridCard(
         modifier = modifier
             .testTag("custom_section_playlist_card_${playlist.id}")
             .amContextMenuAnchorTrigger(
-                onTap = { onOpenPlaylist(playlist) },
+                onTap = {
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    onOpenPlaylist(playlist)
+                },
                 onOpenMenu = { anchorY, anchorBounds ->
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
                     val artworkBounds = coverCoordsRef[0]
                         ?.takeIf { it.isAttached }
                         ?.unclippedBoundsInRoot()
@@ -866,7 +870,7 @@ private fun PluginPlaylistGridCard(
             deferColdLoad = isNavTransitioning,
             onPainterLoaded = { painter ->
                 if (!isNavTransitioning) {
-                    anchorRegistry?.updatePainter(anchorKey, painter)
+                    anchorRegistry?.updatePainter(anchorKey, painter, sourceId = sourceKey)
                 }
             },
             modifier = Modifier
@@ -877,6 +881,7 @@ private fun PluginPlaylistGridCard(
                     cornerRadiusDp = AmArtworkRadii.GridCardDp.dp,
                     isHeroCard = true,
                     hasEditorialBridge = false,
+                    sourceId = sourceKey,
                 )
                 .onPlaced { coords ->
                     if (coords.isAttached) {

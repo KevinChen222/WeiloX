@@ -92,7 +92,7 @@ internal fun resolveBackdropRecordHeightPx(
     return if (cap > 0 && cap < fullHeightPx) cap else fullHeightPx
 }
 
-internal const val LAYER0_DRAW_ACTIVITY_GRACE_NS: Long = 650_000_000L
+internal const val LAYER0_DRAW_ACTIVITY_GRACE_NS: Long = 140_000_000L
 internal const val LAYER0_SCROLL_ACTIVITY_GRACE_NS: Long = 450_000_000L
 internal const val LAYER0_INITIAL_WARMUP_GRACE_NS: Long = 2_500_000_000L
 

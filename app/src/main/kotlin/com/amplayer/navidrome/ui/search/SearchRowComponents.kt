@@ -70,6 +70,7 @@ import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.common.formatPodcastSubtitle
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.unclippedBoundsInRoot
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -691,9 +692,13 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
     ) { index, playlist ->
         val colors = AmTheme.colors
         val rowContext = LocalContext.current
+        val anchorRegistry = LocalAnchorCardRegistry.current
         val playlistRowInteraction = remember { MutableInteractionSource() }
         val anchorKey = remember(playlist.serverId, playlist.id) {
             AnchorCardKey.Playlist(playlist.serverId, playlist.id)
+        }
+        val sourceKey = remember(keyPrefix, index, playlist.id) {
+            "${keyPrefix}_${index}_${playlist.id}"
         }
         Row(
             modifier = Modifier
@@ -701,12 +706,16 @@ internal fun LazyListScope.pluginSearchPlaylistItems(
                 .anchorCardSource(
                     key = anchorKey,
                     cornerRadiusDp = AmArtworkRadii.ListThumbDp.dp,
+                    sourceId = sourceKey,
                 )
                 .weiloTrackRowPressFeedback(interactionSource = playlistRowInteraction)
                 .clickable(
                     interactionSource = playlistRowInteraction,
                     indication = null,
-                ) { onOpenPlaylist(playlist) }
+                ) {
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    onOpenPlaylist(playlist)
+                }
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(12.dp),

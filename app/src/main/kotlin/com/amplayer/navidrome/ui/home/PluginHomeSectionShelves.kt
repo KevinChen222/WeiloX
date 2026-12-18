@@ -566,11 +566,23 @@ internal fun HomeShelfPlaylistCard(
         "${section.testTagPrefix}playlist_${playlist.id}"
     }
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
-    val onTapPlaylist = remember(playlist, onOpenPlaylist) {
-        { onOpenPlaylist(playlist) }
+    val onTapPlaylist = remember(anchorRegistry, anchorKey, sourceKey, playlist, onOpenPlaylist) {
+        {
+            anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+            onOpenPlaylist(playlist)
+        }
     }
-    val onOpenPlaylistCardMenu = remember(playlist, sourceKey, item.subtitle, onPlaylistLongPress, boundsRef) {
+    val onOpenPlaylistCardMenu = remember(
+        anchorRegistry,
+        anchorKey,
+        playlist,
+        sourceKey,
+        item.subtitle,
+        onPlaylistLongPress,
+        boundsRef,
+    ) {
         { anchorY: Float, anchorBounds: Rect ->
+            anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
             val artworkBounds = boundsRef.currentUnclippedBoundsInRoot()
                 ?: Rect(
                     anchorBounds.left,
@@ -608,7 +620,7 @@ internal fun HomeShelfPlaylistCard(
             shape = HomeArtworkCardShape,
             onPainterLoaded = { painter ->
                 if (!isNavTransitioning) {
-                    anchorRegistry?.updatePainter(anchorKey, painter)
+                    anchorRegistry?.updatePainter(anchorKey, painter, sourceId = sourceKey)
                 }
             },
             modifier = Modifier
@@ -618,6 +630,7 @@ internal fun HomeShelfPlaylistCard(
                     cornerRadiusDp = AmArtworkRadii.GridCardDp.dp,
                     isHeroCard = true,
                     hasEditorialBridge = false,
+                    sourceId = sourceKey,
                 )
                 .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
                 .weiloCardPressFeedback(shape = HomeArtworkCardShape),

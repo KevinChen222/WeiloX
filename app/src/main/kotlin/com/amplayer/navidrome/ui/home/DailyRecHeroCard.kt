@@ -437,13 +437,14 @@ internal fun HomeHeroPlaylistCard(
     LaunchedEffect(
         anchorRegistry,
         anchorKey,
+        sourceKey,
         resolvedBridgePainter,
         editorialOverlay,
         bottomBlurEffect,
         isNavTransitioning,
     ) {
         if (isNavTransitioning) return@LaunchedEffect
-        anchorRegistry?.updatePainter(anchorKey, resolvedBridgePainter)
+        anchorRegistry?.updatePainter(anchorKey, resolvedBridgePainter, sourceId = sourceKey)
         anchorRegistry?.updateHeroBridge(
             anchorKey,
             AnchorHeroBridgeVisual(
@@ -452,6 +453,7 @@ internal fun HomeHeroPlaylistCard(
                 bottomBlurEffect = bottomBlurEffect,
                 showPlayButton = true,
             ),
+            sourceId = sourceKey,
         )
     }
 
@@ -465,12 +467,19 @@ internal fun HomeHeroPlaylistCard(
                 cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,
                 isHeroCard = true,
                 hasEditorialBridge = true,
+                sourceId = sourceKey,
             )
             .albumZoomSourceArtwork(sourceKey = sourceKey, boundsRef = boundsRef)
             .amContextMenuAnchorTrigger(
-                onTap = onClick,
+                onTap = {
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    onClick()
+                },
                 anchorId = sourceKey,
-                onOpenMenu = onLongPress,
+                onOpenMenu = { anchorY, anchorBounds ->
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    onLongPress(anchorY, anchorBounds)
+                },
             )
             .weiloCardPressFeedback(shape = HomeHeroCardShape, follow = 0.dp)
             .clip(HomeHeroCardShape)
@@ -716,7 +725,11 @@ internal fun HomeDailyRecommendationsHeroCard(
         isNavTransitioning,
     ) {
         if (isNavTransitioning) return@LaunchedEffect
-        anchorRegistry?.updatePainter(AnchorCardKey.DailyRecommendations, resolvedBridgePainter)
+        anchorRegistry?.updatePainter(
+            AnchorCardKey.DailyRecommendations,
+            resolvedBridgePainter,
+            sourceId = "home_daily_recommendations",
+        )
         anchorRegistry?.updateHeroBridge(
             AnchorCardKey.DailyRecommendations,
             AnchorHeroBridgeVisual(
@@ -725,6 +738,7 @@ internal fun HomeDailyRecommendationsHeroCard(
                 bottomBlurEffect = bottomBlurEffect,
                 showPlayButton = showPlayButtonVisual,
             ),
+            sourceId = "home_daily_recommendations",
         )
     }
 
@@ -737,6 +751,7 @@ internal fun HomeDailyRecommendationsHeroCard(
                 key = AnchorCardKey.DailyRecommendations,
                 cornerRadiusDp = AmArtworkRadii.HeroCardDp.dp,
                 isHeroCard = true,
+                sourceId = "home_daily_recommendations",
             )
             .weiloCardPressFeedback(shape = HomeHeroCardShape, enabled = enabled)
             .clip(HomeHeroCardShape)
@@ -747,7 +762,13 @@ internal fun HomeDailyRecommendationsHeroCard(
                 enabled = enabled,
                 role = Role.Button,
                 onClickLabel = openClickLabel,
-                onClick = onOpen,
+                onClick = {
+                    anchorRegistry?.selectSourceForNextTransition(
+                        AnchorCardKey.DailyRecommendations,
+                        "home_daily_recommendations",
+                    )
+                    onOpen()
+                },
             ),
     ) {
         if (leadSong == null || !isCoverLoaded) {

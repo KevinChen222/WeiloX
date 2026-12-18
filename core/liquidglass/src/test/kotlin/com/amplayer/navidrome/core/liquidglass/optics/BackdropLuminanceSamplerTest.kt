@@ -639,4 +639,85 @@ class BackdropLuminanceSamplerTest {
         assertTrue(drained[3] is BackdropTransitionPreviewState.Command.ClearParentSnapshot)
         assertTrue("Second drain must be empty", state.drainCommands().isEmpty())
     }
+
+    @Test
+    fun `resolveEffectiveGpuSampleDelayMs enforces post-transition settle debounce while keeping idle discrete changes fast`() {
+        val cfg = BackdropLuminanceConfig.Default
+
+        // SCROLL_SETTLE always enforces at least SCROLL_SETTLE_GPU_DEBOUNCE_MS (320ms)
+        assertEquals(
+            SCROLL_SETTLE_GPU_DEBOUNCE_MS,
+            resolveEffectiveGpuSampleDelayMs(
+                reason = BackdropSampleTriggerReason.SCROLL_SETTLE,
+                baseSettleDelayMs = cfg.scrollSettleDelayMs,
+                nowUptimeMs = 5_000L,
+                lastMotionEndUptimeMs = 5_000L,
+            ),
+        )
+
+        // DISCRETE_CHANGE right when a transition/scroll releases waits >= 180ms (POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS)
+        assertTrue(POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS >= 180L)
+        assertEquals(
+            POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS,
+            resolveEffectiveGpuSampleDelayMs(
+                reason = BackdropSampleTriggerReason.DISCRETE_CHANGE,
+                baseSettleDelayMs = cfg.discreteTriggerSettleDelayMs,
+                nowUptimeMs = 10_000L,
+                lastMotionEndUptimeMs = 10_000L,
+            ),
+        )
+
+        // Secondary DISCRETE_CHANGE 50ms after transition end still waits the remaining post-transition window
+        assertEquals(
+            POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS - 50L,
+            resolveEffectiveGpuSampleDelayMs(
+                reason = BackdropSampleTriggerReason.DISCRETE_CHANGE,
+                baseSettleDelayMs = cfg.discreteTriggerSettleDelayMs,
+                nowUptimeMs = 10_050L,
+                lastMotionEndUptimeMs = 10_000L,
+            ),
+        )
+
+        // Idle DISCRETE_CHANGE (no recent scroll/transition, or long after motion ended) keeps snappy 32ms delay
+        assertEquals(
+            cfg.discreteTriggerSettleDelayMs,
+            resolveEffectiveGpuSampleDelayMs(
+                reason = BackdropSampleTriggerReason.DISCRETE_CHANGE,
+                baseSettleDelayMs = cfg.discreteTriggerSettleDelayMs,
+                nowUptimeMs = 10_000L,
+                lastMotionEndUptimeMs = 0L,
+            ),
+        )
+        assertEquals(
+            cfg.discreteTriggerSettleDelayMs,
+            resolveEffectiveGpuSampleDelayMs(
+                reason = BackdropSampleTriggerReason.DISCRETE_CHANGE,
+                baseSettleDelayMs = cfg.discreteTriggerSettleDelayMs,
+                nowUptimeMs = 10_500L,
+                lastMotionEndUptimeMs = 10_000L,
+            ),
+        )
+
+        // SHEET_CLOSED waits at least POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS
+        assertEquals(
+            POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS,
+            resolveEffectiveGpuSampleDelayMs(
+                reason = BackdropSampleTriggerReason.SHEET_CLOSED,
+                baseSettleDelayMs = cfg.scrollSettleDelayMs,
+                nowUptimeMs = 10_000L,
+                lastMotionEndUptimeMs = 0L,
+            ),
+        )
+
+        // INITIAL_SETTLE preserves base settle delay unchanged
+        assertEquals(
+            cfg.scrollSettleDelayMs,
+            resolveEffectiveGpuSampleDelayMs(
+                reason = BackdropSampleTriggerReason.INITIAL_SETTLE,
+                baseSettleDelayMs = cfg.scrollSettleDelayMs,
+                nowUptimeMs = 1_000L,
+                lastMotionEndUptimeMs = 0L,
+            ),
+        )
+    }
 }

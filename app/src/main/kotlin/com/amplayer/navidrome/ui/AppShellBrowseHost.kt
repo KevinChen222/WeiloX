@@ -70,6 +70,7 @@ import com.amplayer.navidrome.ui.navigation.NavStackEntry
 import com.amplayer.navidrome.ui.navigation.anchorCardKeyForBrowseRoute
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayBlurDp
 import com.amplayer.navidrome.ui.navigation.computeAlbumZoomUnderlayScale
+import com.amplayer.navidrome.ui.navigation.shouldFreezeBrowseBackdropDuringCloseTail
 import com.amplayer.navidrome.ui.navigation.rememberBrowseDetailScrollStates
 import com.amplayer.navidrome.ui.navigation.rememberBrowseNavigator
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
@@ -96,6 +97,10 @@ import kotlinx.coroutines.launch
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.content.mochiBlur
 
+private class BrowseAnchorRegistryHolder {
+    var registry: AnchorCardRegistry? by mutableStateOf(null)
+}
+
 /**
  * Layer 0 main browse stage. Keeps onboarding vs signed-in route subscriptions strictly scoped
  * inside their respective child hosts so tab/route/search/download updates never recompose the
@@ -118,6 +123,9 @@ internal fun AppShellBrowseHost(
     val scrollSignal = LocalAmDockBackdropScrollSignal.current
     val browseScope = rememberCoroutineScope()
     val nestedScrollKey = remember { Any() }
+    val density = LocalDensity.current
+    val anchorRegistryHolder = remember { BrowseAnchorRegistryHolder() }
+    var isLayer0UserScrolling by remember { mutableStateOf(false) }
 
     val browseNestedScrollConnection = remember(scrollSignal, browseScope, nestedScrollKey) {
         var idleWatcherJob: Job? = null
@@ -125,11 +133,11 @@ internal fun AppShellBrowseHost(
         var markedActive = false
         val idleTimeoutNanos = 80_000_000L
         fun markScrollingActive() {
-            if (scrollSignal == null) return
             lastScrollNanos = System.nanoTime()
             if (!markedActive) {
                 markedActive = true
-                scrollSignal.setSourceScrolling(nestedScrollKey, true)
+                isLayer0UserScrolling = true
+                scrollSignal?.setSourceScrolling(nestedScrollKey, true)
             }
             if (idleWatcherJob?.isActive != true) {
                 idleWatcherJob = browseScope.launch {
@@ -140,14 +148,15 @@ internal fun AppShellBrowseHost(
                         delay(remainingMs.coerceAtLeast(16L))
                     }
                     markedActive = false
-                    scrollSignal.setSourceScrolling(nestedScrollKey, false)
+                    isLayer0UserScrolling = false
+                    scrollSignal?.setSourceScrolling(nestedScrollKey, false)
                     idleWatcherJob = null
                 }
             }
         }
         object : NestedScrollConnection {
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
-                if (available.y != 0f) {
+                if (available != Offset.Zero) {
                     markScrollingActive()
                 }
                 return Offset.Zero
@@ -158,7 +167,7 @@ internal fun AppShellBrowseHost(
                 available: Offset,
                 source: NestedScrollSource,
             ): Offset {
-                if (consumed.y != 0f || available.y != 0f) {
+                if (consumed != Offset.Zero || available != Offset.Zero) {
                     markScrollingActive()
                 }
                 return Offset.Zero
@@ -169,6 +178,7 @@ internal fun AppShellBrowseHost(
                 idleWatcherJob = null
                 if (markedActive) {
                     markedActive = false
+                    isLayer0UserScrolling = false
                     scrollSignal?.setSourceScrolling(nestedScrollKey, false)
                 }
                 return Velocity.Zero
@@ -177,11 +187,65 @@ internal fun AppShellBrowseHost(
     }
 
     DisposableEffect(scrollSignal, nestedScrollKey) {
-        onDispose { scrollSignal?.clearSource(nestedScrollKey) }
+        onDispose {
+            isLayer0UserScrolling = false
+            scrollSignal?.clearSource(nestedScrollKey)
+        }
     }
 
-    val freezeBrowseBackdrop = remember(contextMenuState) {
-        { contextMenuState.isOverlayActive }
+    val dockExclusionHeightPx = with(density) { 176.dp.toPx() }
+    val freezeBrowseBackdrop = remember(
+        contextMenuState,
+        albumZoomController,
+        anchorRegistryHolder,
+        dockExclusionHeightPx,
+    ) {
+        {
+            if (contextMenuState.isOverlayActive) {
+                true
+            } else if (isLayer0UserScrolling) {
+                false
+            } else {
+                val isAlbumClosing = albumZoomController.phase == JellyZoomPhase.CLOSING &&
+                    albumZoomController.retiringFlights.isEmpty()
+                val freezeForAlbum = if (isAlbumClosing) {
+                    val anchor = albumZoomController.activeAnchor
+                    val targetBottomInHostPx = if (anchor != null) {
+                        albumZoomController.resolvedAnchorBoundsInRoot(anchor).bottom -
+                            albumZoomController.hostOriginInRoot.y
+                    } else {
+                        Float.NaN
+                    }
+                    shouldFreezeBrowseBackdropDuringCloseTail(
+                        isClosing = true,
+                        closeProgress = albumZoomController.progress,
+                        isUserScrolling = false,
+                        targetBottomInHostPx = targetBottomInHostPx,
+                        viewportHeightPx = albumZoomController.hostViewportSize.height,
+                        dockExclusionHeightPx = dockExclusionHeightPx,
+                    )
+                } else {
+                    false
+                }
+                if (freezeForAlbum) {
+                    true
+                } else {
+                    val registry = anchorRegistryHolder.registry
+                    if (registry != null && registry.isActiveFlightClosing) {
+                        shouldFreezeBrowseBackdropDuringCloseTail(
+                            isClosing = true,
+                            closeProgress = registry.observeTopChromeMotionFrame(),
+                            isUserScrolling = false,
+                            targetBottomInHostPx = registry.liveActiveAnchorHostRect?.bottom ?: Float.NaN,
+                            viewportHeightPx = registry.hostViewportSize.height,
+                            dockExclusionHeightPx = dockExclusionHeightPx,
+                        )
+                    } else {
+                        false
+                    }
+                }
+            }
+        }
     }
 
     Box(
@@ -190,8 +254,8 @@ internal fun AppShellBrowseHost(
             .nestedScroll(browseNestedScrollConnection)
             // Pause full-screen Layer-0 backdrop capture while opaque Now Playing or a settled
             // Layer-1.5 modal fully occludes the browse stage; freeze offscreen recording while a
-            // context menu overlay is active so source-card hiding/revealing never re-records
-            // Layer 0 or re-bakes the dock blur.
+            // context menu overlay is active or during a quiet close tail above the dock so
+            // sub-pixel card landing never re-records Layer 0 or re-bakes the dock blur.
             .liquidGlassSource(
                 backdrop = liquidBackdrop,
                 enabled = !playerSheetState.isSettledExpanded && !isOccludedByModal,
@@ -215,6 +279,7 @@ internal fun AppShellBrowseHost(
                     playerSheetState = playerSheetState,
                     albumZoomController = albumZoomController,
                     contextMenuState = contextMenuState,
+                    anchorRegistryHolder = anchorRegistryHolder,
                 )
             }
         }
@@ -281,6 +346,7 @@ private fun SignedInBrowseHost(
     playerSheetState: PlayerSheetState,
     albumZoomController: AlbumZoomController,
     contextMenuState: AmContextMenuState,
+    anchorRegistryHolder: BrowseAnchorRegistryHolder,
 ) {
     val signedInServer = serverSessionViewModel.activeServer.collectAsStateWithLifecycle().value ?: return
     val pluginAuthLauncher = remember(signedInServer.id) { PluginAuthLauncher(signedInServer.id) }
@@ -394,6 +460,14 @@ private fun SignedInBrowseHost(
     var browseStageOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var browseStageSizePx by remember { mutableStateOf(IntSize.Zero) }
     val anchorCardRegistry = remember(signedInServer.id) { AnchorCardRegistry() }
+    DisposableEffect(anchorRegistryHolder, anchorCardRegistry) {
+        anchorRegistryHolder.registry = anchorCardRegistry
+        onDispose {
+            if (anchorRegistryHolder.registry === anchorCardRegistry) {
+                anchorRegistryHolder.registry = null
+            }
+        }
+    }
     val reduceMotion = mochiReduceMotion()
     val currentSlowMotionFactor by rememberUpdatedState(LocalAmMotionConfig.current.slowMotionFactor)
     val density = LocalDensity.current
@@ -622,7 +696,7 @@ private fun SignedInBrowseHost(
                         scaleX = s
                         scaleY = s
                     }
-                    .mochiBlur(continuous = true, overflow = 16.dp) {
+                    .mochiBlur(continuous = true, overflow = 16.dp, minDownsample = 4) {
                         computeAlbumZoomUnderlayBlurDp(
                             isActive = albumZoomController.isActive,
                             phase = albumZoomController.phase,

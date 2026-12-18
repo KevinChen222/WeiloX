@@ -1918,4 +1918,134 @@ class AlbumZoomControllerTransitionTest {
             scope.cancel()
         }
     }
+
+    @Test
+    fun `shouldFreezeBrowseBackdropDuringCloseTail freezes quiet close tail and unfreezes immediately on scroll or dock overlap`() {
+        val viewportH = 3120f
+        val dockExclusionH = 660f // 176dp at 3.75x density -> dock top at 2460px
+        val aboveDockBottom = 1400f
+        val behindDockBottom = 2650f
+
+        // 1. Not closing -> never freeze even at 0 progress
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = false,
+                closeProgress = 0.0f,
+                isUserScrolling = false,
+                targetBottomInHostPx = aboveDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+
+        // 2. Active user scroll -> immediately unfreezes even in final sub-pixel tail
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.01f,
+                isUserScrolling = true,
+                targetBottomInHostPx = aboveDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+
+        // 3. Early closing (> 0.22f) -> never freeze even when target is well above dock
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.23f,
+                isUserScrolling = false,
+                targetBottomInHostPx = aboveDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+
+        // 4. Mid close tail (0.06f < p <= 0.22f) -> freezes iff target sits strictly above dock
+        assertTrue(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.22f,
+                isUserScrolling = false,
+                targetBottomInHostPx = aboveDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.15f,
+                isUserScrolling = false,
+                targetBottomInHostPx = behindDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.15f,
+                isUserScrolling = false,
+                targetBottomInHostPx = Float.NaN,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.15f,
+                isUserScrolling = false,
+                targetBottomInHostPx = aboveDockBottom,
+                viewportHeightPx = 0f,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+
+        // 5. Final sub-pixel landing window (<= 0.06f) -> freezes even when card overlaps dock
+        assertTrue(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.06f,
+                isUserScrolling = false,
+                targetBottomInHostPx = behindDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+        assertTrue(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = 0.02f,
+                isUserScrolling = false,
+                targetBottomInHostPx = Float.NaN,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+
+        // 6. Non-finite progress -> never freeze
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = Float.NaN,
+                isUserScrolling = false,
+                targetBottomInHostPx = aboveDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+        assertFalse(
+            shouldFreezeBrowseBackdropDuringCloseTail(
+                isClosing = true,
+                closeProgress = Float.NEGATIVE_INFINITY,
+                isUserScrolling = false,
+                targetBottomInHostPx = aboveDockBottom,
+                viewportHeightPx = viewportH,
+                dockExclusionHeightPx = dockExclusionH,
+            ),
+        )
+    }
 }

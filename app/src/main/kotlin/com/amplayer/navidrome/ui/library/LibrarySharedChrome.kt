@@ -38,6 +38,7 @@ import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AnchorCardKey
+import com.amplayer.navidrome.ui.navigation.LocalAnchorCardRegistry
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import ui.feice.mochi.basic.MochiButtonStyle
@@ -58,6 +59,7 @@ internal fun LibraryPlaylistRow(
     leadingBadgeIcon: ImageVector? = null,
 ) {
     val colors = AmTheme.colors
+    val anchorRegistry = LocalAnchorCardRegistry.current
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
     val anchorKey = remember(playlist.serverId, playlist.id) {
         AnchorCardKey.Playlist(playlist.serverId, playlist.id)
@@ -69,13 +71,18 @@ internal fun LibraryPlaylistRow(
             .anchorCardSource(
                 key = anchorKey,
                 cornerRadiusDp = AmArtworkRadii.ListThumbDp.dp,
+                sourceId = sourceKey,
             )
             .clip(AmHardwareShapes.ListThumb)
             .weiloTrackRowPressFeedback(shape = AmHardwareShapes.ListThumb)
             .amContextMenuAnchorTrigger(
-                onTap = onTap,
+                onTap = {
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
+                    onTap()
+                },
                 anchorId = sourceKey,
                 onOpenMenu = { anchorY, anchorBounds ->
+                    anchorRegistry?.selectSourceForNextTransition(anchorKey, sourceKey)
                     val artworkBounds = boundsRef.currentUnclippedBoundsInRoot() ?: anchorBounds
                     onOpenMenu(anchorY, anchorBounds, artworkBounds)
                 },

@@ -62,32 +62,57 @@ import ui.feice.mochi.theme.MochiGraphics
  *   想让模糊外溢的那圈也被裁掉，把裁剪放在它外面，想让外溢的软边留着，把裁剪放在它里面
  * - [overflow]：内容画出自己边界的距离（玻璃的外阴影，见 [ui.feice.mochi.effect.glass.mochiGlassOverflow]）。
  *   模糊图层按这一圈往外多录，模糊时外面的阴影不会被切成直角矩形；默认 0，只录内容自己的范围
+ * - [minDownsample]：连续模式下的最小降采样倍数（1..8，默认 1 保持原逻辑）。设为 > 1（如整页底图模糊传 4）时，
+ *   小半径收尾阶段不再回退到低倍或原分辨率重分配离屏缓冲，而是在低分辨率下限半径 0.5px 处保持固定降采样并通过 alpha 平滑淡出回清晰画面
  */
-public fun Modifier.mochiBlur(continuous: Boolean = false, overflow: Dp = 0.dp, radius: () -> Dp): Modifier =
+public fun Modifier.mochiBlur(
+    continuous: Boolean = false,
+    overflow: Dp = 0.dp,
+    minDownsample: Int = 1,
+    radius: () -> Dp,
+): Modifier =
     // 仅在模糊生效时给内部内容垫一层独立图层（换档重画只录图层引用）；半径为 0 静止时走 place(0, 0) 不建任何硬件图层
-    this then CachedBlurElement(radius, continuous, overflow) then BlurContentLayerElement(radius)
+    this then CachedBlurElement(radius, continuous, overflow, minDownsample) then
+        BlurContentLayerElement(radius, continuous, minDownsample)
 
-private class BlurContentLayerElement(val radius: () -> Dp) : ModifierNodeElement<BlurContentLayerNode>() {
-    override fun create(): BlurContentLayerNode = BlurContentLayerNode(radius)
+private class BlurContentLayerElement(
+    val radius: () -> Dp,
+    val continuous: Boolean,
+    val minDownsample: Int,
+) : ModifierNodeElement<BlurContentLayerNode>() {
+    override fun create(): BlurContentLayerNode = BlurContentLayerNode(radius, continuous, minDownsample)
 
     override fun update(node: BlurContentLayerNode) {
-        if (node.radius != radius) {
-            node.radius = radius
+        val changed = node.radius != radius || node.continuous != continuous || node.minDownsample != minDownsample
+        node.radius = radius
+        node.continuous = continuous
+        node.minDownsample = minDownsample
+        if (changed) {
             node.invalidateActive()
         }
     }
 
-    override fun hashCode(): Int = radius.hashCode()
+    override fun hashCode(): Int =
+        (radius.hashCode() * 31 + continuous.hashCode()) * 31 + minDownsample.hashCode()
 
-    override fun equals(other: Any?): Boolean = other is BlurContentLayerElement && other.radius == radius
+    override fun equals(other: Any?): Boolean =
+        other is BlurContentLayerElement &&
+            other.radius == radius &&
+            other.continuous == continuous &&
+            other.minDownsample == minDownsample
 
     override fun InspectorInfo.inspectableProperties() {
         name = "mochiBlurContentLayer"
+        properties["continuous"] = continuous
+        properties["minDownsample"] = minDownsample
     }
 }
 
-private class BlurContentLayerNode(var radius: () -> Dp) :
-    Modifier.Node(),
+private class BlurContentLayerNode(
+    var radius: () -> Dp,
+    var continuous: Boolean,
+    var minDownsample: Int,
+) : Modifier.Node(),
     LayoutModifierNode {
     private var cachedDensity by mutableFloatStateOf(1f)
     private var activeState: State<Boolean>? = null
@@ -103,7 +128,11 @@ private class BlurContentLayerNode(var radius: () -> Dp) :
         val st = activeState ?: derivedStateOf {
             val dp = this@BlurContentLayerNode.radius()
             val px = if (dp.value.isFinite()) dp.value * cachedDensity else 0f
-            MochiGraphics.blur && px * MochiGraphics.blurScale >= 0.75f
+            if (continuous && minDownsample > 1) {
+                continuousPlan(px, minDownsample) != null
+            } else {
+                MochiGraphics.blur && px * MochiGraphics.blurScale >= 0.75f
+            }
         }.also { activeState = it }
         return st.value
     }
@@ -125,37 +154,63 @@ private class BlurContentLayerNode(var radius: () -> Dp) :
     }
 }
 
-private class CachedBlurElement(val radius: () -> Dp, val continuous: Boolean, val overflow: Dp) : ModifierNodeElement<CachedBlurNode>() {
-    override fun create(): CachedBlurNode = CachedBlurNode(radius, continuous, overflow)
+private class CachedBlurElement(
+    val radius: () -> Dp,
+    val continuous: Boolean,
+    val overflow: Dp,
+    val minDownsample: Int,
+) : ModifierNodeElement<CachedBlurNode>() {
+    override fun create(): CachedBlurNode = CachedBlurNode(radius, continuous, overflow, minDownsample)
 
     override fun update(node: CachedBlurNode) {
         val radiusChanged = node.radius != radius
-        val structuralChanged = node.continuous != continuous || node.overflow != overflow
+        val structuralChanged =
+            node.continuous != continuous ||
+                node.overflow != overflow ||
+                node.minDownsample != minDownsample
         node.radius = radius
         node.continuous = continuous
         node.overflow = overflow
+        node.minDownsample = minDownsample
         if (radiusChanged || structuralChanged) {
             node.invalidatePlan()
         }
     }
 
-    override fun hashCode(): Int = (radius.hashCode() * 31 + continuous.hashCode()) * 31 + overflow.hashCode()
+    override fun hashCode(): Int =
+        ((radius.hashCode() * 31 + continuous.hashCode()) * 31 + overflow.hashCode()) * 31 +
+            minDownsample.hashCode()
 
     override fun equals(other: Any?): Boolean =
-        other is CachedBlurElement && other.radius == radius && other.continuous == continuous && other.overflow == overflow
+        other is CachedBlurElement &&
+            other.radius == radius &&
+            other.continuous == continuous &&
+            other.overflow == overflow &&
+            other.minDownsample == minDownsample
 
     override fun InspectorInfo.inspectableProperties() {
         name = "mochiBlur"
         properties["continuous"] = continuous
         properties["overflow"] = overflow
+        properties["minDownsample"] = minDownsample
     }
 }
 
-/** 这一刻怎么模糊：原分辨率下的半径 [radius]（px）、降采样倍数 [k]、低分辨率上实际用的半径 [low] */
-internal data class BlurPlan(val radius: Float, val k: Int, val low: Float, val sharedEffect: BlurEffect? = null)
+/** 这一刻怎么模糊：原分辨率下的半径 [radius]（px）、降采样倍数 [k]、低分辨率上实际用的半径 [low]、淡出透明度 [alpha] */
+internal data class BlurPlan(
+    val radius: Float,
+    val k: Int,
+    val low: Float,
+    val sharedEffect: BlurEffect? = null,
+    val alpha: Float = 1f,
+)
 
-private class CachedBlurNode(radius: () -> Dp, var continuous: Boolean, var overflow: Dp) :
-    Modifier.Node(),
+private class CachedBlurNode(
+    radius: () -> Dp,
+    var continuous: Boolean,
+    var overflow: Dp,
+    var minDownsample: Int,
+) : Modifier.Node(),
     DrawModifierNode {
     // lambda 变更时由 Element.update 重置 plan 并重绘，避免捕获非 State 参数的旧值滞留
     var radius: () -> Dp = radius
@@ -180,7 +235,7 @@ private class CachedBlurNode(radius: () -> Dp, var continuous: Boolean, var over
         return plan ?: derivedStateOf {
             val dp = this@CachedBlurNode.radius()
             val px = if (dp.value.isFinite()) dp.value * cachedDensity else 0f
-            if (continuous) continuousPlan(px) else steppedPlan(px)
+            if (continuous) continuousPlan(px, minDownsample) else steppedPlan(px)
         }.also { plan = it }
     }
 
@@ -216,6 +271,14 @@ private class CachedBlurNode(radius: () -> Dp, var continuous: Boolean, var over
         }
         if (i.renderEffect !== e) {
             i.renderEffect = e
+        }
+        val targetAlpha = if (p.alpha < 0.999f) p.alpha else 1f
+        if (continuous && targetAlpha < 0.999f) {
+            // 小半径收尾淡出阶段：先在底画清晰原图，再按 p.alpha 叠加固定降采样离屏模糊层，平滑过渡回清晰画面
+            drawContent()
+        }
+        if (i.alpha != targetAlpha) {
+            i.alpha = targetAlpha
         }
         i.record(IntSize(w, h)) {
             translate(over.toFloat(), over.toFloat()) {
@@ -297,14 +360,42 @@ private fun steppedPlan(px: Float): BlurPlan? {
     }
 }
 
+/**
+ * 降采样倍数 [minK] 下使低分辨率模糊半径刚好到达 0.5px 下限的原分辨率等效半径（px）。
+ */
+internal fun minRadiusForDownsample(minK: Int): Float {
+    val k = minK.coerceIn(1, 8)
+    if (k <= 1) return 0.75f
+    val lowSigma = blurSigma(0.5f)
+    val interp = k / 2.45f
+    val sigmaFloor = sqrt((lowSigma * k) * (lowSigma * k) + interp * interp)
+    return (sigmaFloor - 0.5f) / 0.57735f
+}
+
 /** 连续：半径照实算，低分辨率上的半径按 1/4 px 取整（再细肉眼看不出，只会多重画） */
-private fun continuousPlan(px: Float): BlurPlan? {
+internal fun continuousPlan(px: Float, minDownsample: Int = 1): BlurPlan? {
     if (!MochiGraphics.blur) return null
+    if (!px.isFinite()) return null
     val r = px * MochiGraphics.blurScale
-    if (r < 0.75f) return null
-    val k = continuousBlurDownsample(r)
-    val low = (lowRadius(r, k) * 4f).roundToInt() / 4f
-    return BlurPlan(r, k, low)
+    if (!r.isFinite() || r <= 0f) return null
+    if (minDownsample <= 1) {
+        if (r < 0.75f) return null
+        val k = continuousBlurDownsample(r)
+        val low = (lowRadius(r, k) * 4f).roundToInt() / 4f
+        return BlurPlan(r, k, low)
+    }
+    val minK = minDownsample.coerceIn(1, 8)
+    val rFloor = minRadiusForDownsample(minK)
+    if (r >= rFloor) {
+        val k = maxOf(continuousBlurDownsample(r), minK)
+        val low = (lowRadius(r, k) * 4f).roundToInt() / 4f
+        return BlurPlan(r, k, low, alpha = 1f)
+    }
+    val t = (r / rFloor).coerceIn(0f, 1f)
+    val rawAlpha = t * t * (3f - 2f * t)
+    val alpha = (rawAlpha * 64f).roundToInt() / 64f
+    if (alpha < 0.015f) return null
+    return BlurPlan(rFloor, minK, 0.5f, alpha = alpha)
 }
 
 /** 系统把模糊半径换成高斯 sigma 的方式 */

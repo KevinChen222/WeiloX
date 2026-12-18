@@ -240,6 +240,8 @@ fun rememberAdaptiveDockBackdropState(
     val currentSampleRegions by rememberUpdatedState(sampleRegions)
     val currentSurfaceVeil by rememberUpdatedState(surfaceVeil)
     val lastGpuSampleUptimeMs = remember { LongArray(1) { 0L } }
+    val wasScrollingOrTransitioning = remember { BooleanArray(1) { isScrolling } }
+    val lastMotionEndUptimeMs = remember { LongArray(1) { 0L } }
 
     val initialTone = if (isDarkTheme || dynamicPalette != null) {
         AdaptiveBackdropTone.DARK_BACKDROP
@@ -375,6 +377,14 @@ fun rememberAdaptiveDockBackdropState(
         sampleTriggerKey,
         probeBounds.hasValidBounds,
     ) {
+        val nowUptimeMs = SystemClock.uptimeMillis()
+        if (isScrolling) {
+            wasScrollingOrTransitioning[0] = true
+        } else if (wasScrollingOrTransitioning[0]) {
+            wasScrollingOrTransitioning[0] = false
+            lastMotionEndUptimeMs[0] = nowUptimeMs
+        }
+
         val sheetProgressNow = if (isSheetBlockingSample) 1f else currentSheetExpandProgress()
         val schedule = samplingGate.evaluate(
             isScrolling = isScrolling,
@@ -387,13 +397,15 @@ fun rememberAdaptiveDockBackdropState(
         )
         if (!schedule.shouldSample) return@LaunchedEffect
 
-        // Aggressive settle debounce & cooldown on scroll-settle so rapid up/down scroll
-        // reversals NEVER trigger repeated 24x8 ImageReader GPU readbacks.
-        val effectiveDelayMs = when (schedule.reason) {
-            BackdropSampleTriggerReason.SCROLL_SETTLE ->
-                max(schedule.settleDelayMs, SCROLL_SETTLE_GPU_DEBOUNCE_MS)
-            else -> schedule.settleDelayMs
-        }
+        // Aggressive settle debounce & cooldown on scroll-settle and post-transition landings so
+        // rapid scroll reversals and route/zoom close tails NEVER trigger synchronous GPU readbacks
+        // while final frames or dock bakes are still draining.
+        val effectiveDelayMs = resolveEffectiveGpuSampleDelayMs(
+            reason = schedule.reason,
+            baseSettleDelayMs = schedule.settleDelayMs,
+            nowUptimeMs = nowUptimeMs,
+            lastMotionEndUptimeMs = lastMotionEndUptimeMs[0],
+        )
         delay(effectiveDelayMs)
         if (currentIsScrolling) return@LaunchedEffect
 
@@ -666,6 +678,44 @@ private suspend fun captureSettledBackdropSample(
     return null
 }
 
+/**
+ * Resolves the effective debounce window (ms) before issuing a hardware `probeLayer.toImageBitmap()`
+ * readback.
+ *
+ * - [BackdropSampleTriggerReason.SCROLL_SETTLE]: enforces [SCROLL_SETTLE_GPU_DEBOUNCE_MS] so rapid
+ *   scroll reversals never trigger repeated readbacks.
+ * - [BackdropSampleTriggerReason.DISCRETE_CHANGE]: when following a scroll or navigation/zoom
+ *   transition (`isScrolling` transitioning `true -> false`), waits for the remainder of
+ *   [POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS] so GPU readbacks run strictly after landing
+ *   frames and dock bakes drain; idle discrete triggers keep [baseSettleDelayMs] unchanged.
+ * - [BackdropSampleTriggerReason.SHEET_CLOSED]: waits at least
+ *   [POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS] after the player sheet lands closed.
+ */
+internal fun resolveEffectiveGpuSampleDelayMs(
+    reason: BackdropSampleTriggerReason?,
+    baseSettleDelayMs: Long,
+    nowUptimeMs: Long,
+    lastMotionEndUptimeMs: Long,
+): Long {
+    val safeBase = baseSettleDelayMs.coerceAtLeast(0L)
+    return when (reason) {
+        BackdropSampleTriggerReason.SCROLL_SETTLE ->
+            max(safeBase, SCROLL_SETTLE_GPU_DEBOUNCE_MS)
+        BackdropSampleTriggerReason.SHEET_CLOSED ->
+            max(safeBase, POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS)
+        BackdropSampleTriggerReason.DISCRETE_CHANGE -> {
+            val elapsedSinceMotionEndMs = nowUptimeMs - lastMotionEndUptimeMs
+            val remainingPostMotionSettleMs = if (lastMotionEndUptimeMs > 0L && elapsedSinceMotionEndMs >= 0L) {
+                (POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS - elapsedSinceMotionEndMs).coerceAtLeast(0L)
+            } else {
+                0L
+            }
+            max(safeBase, remainingPostMotionSettleMs)
+        }
+        else -> safeBase
+    }
+}
+
 private const val LAYER_PROBE_WIDTH: Int = 24
 private const val LAYER_PROBE_HEIGHT: Int = 8
 private const val PIXEL_COPY_PROBE_WIDTH: Int = 24
@@ -674,5 +724,6 @@ private const val PIXEL_COPY_PROBE_BAND_DP: Float = 14f
 internal const val SHEET_SAMPLING_PAUSE_THRESHOLD: Float = 0.25f
 internal const val SHEET_SAMPLING_RESUME_THRESHOLD: Float = 0.02f
 private const val MAX_LAYER_CAPTURE_ATTEMPTS: Int = 3
-private const val SCROLL_SETTLE_GPU_DEBOUNCE_MS: Long = 320L
+internal const val SCROLL_SETTLE_GPU_DEBOUNCE_MS: Long = 320L
+internal const val POST_TRANSITION_DISCRETE_SETTLE_GPU_DEBOUNCE_MS: Long = 220L
 private const val MIN_SCROLL_GPU_READBACK_INTERVAL_MS: Long = 650L

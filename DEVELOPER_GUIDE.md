@@ -6,20 +6,18 @@
 
 ## 0. 新会话开工速查（硬性工作节奏，必读）
 
-> - 若根目录存在未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时须**一并读取并遵守**其中的本机交付、设备调试与协作约定；严禁将本机路径、端口、密钥或私有工作流写回本公开文档。
-> - **文档保鲜与零截断纪律（硬性）**：**每次功能/架构/配置更新均须同步更新本文档**；**凡涉及插件契约、运行时、网络/DRM/自适应流、预热或插件 UI/导航行为的改动，必须同步更新中英双语插件指南与 SDK 类型/Schema**；更新时须删除过时、被替代或重复的旧述，将现行架构直接融入主体章节，**全篇严格控制在 `<= 42 KB` 且 `<= 400` 行**以保证单次读取零截断。
+> - 若根目录存在未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时须一并遵守；严禁将本机路径、端口、密钥或私有工作流写回本公开文档。
+> - **文档保鲜与零截断纪律**：每次功能/架构/配置更新均须同步更新本文档；凡涉及插件契约、运行时、网络/DRM/自适应流、预热或插件 UI/导航行为的改动，必同步更新中英双语插件指南与 SDK Schema/类型；删除过时旧述，**全篇严控 `<= 42 KB` 且 `<= 400` 行**。
 
-1. **当前版本与递增**：当前版本 **`2.0.49`**（`versionCode = 114`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。日常功能/动效更新交付时自动递增 `versionName` 末位并同步 `versionCode` **`+1`**，同时同步精简本文档。
+1. **当前版本与递增**：当前 **`2.0.50`**（`versionCode = 115`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。日常交付递增 `versionName` 末位与 `versionCode` `+1` 并同步精简本文档。
 2. **标准构建与发布顺序**：
-   - ① 本地运行相关/全模块 JVM 单测，默认仅编译 `arm64-v8a` Release APK + `:app:lintVitalRelease`（仅调试/Motion Lab 必要时再编 Debug）；有未入库 `keystore.properties`（或 `SIGNING_KEYSTORE_*`）时自动正式签名（v2+v3），否则回退 `debug` 签名由 CI 重签；
-   - ② 同步更新 `DEVELOPER_GUIDE.md`，commit 说明简述本次变更，**默认仅推送至 `origin/main`**（`https://github.com/KevinChen222/WeiloX`），**不自动触发 `gh workflow run "Build APK"`**；
-   - ③ **仅在用户明确要求发布 GitHub Release 时**，再手动触发 `Build APK`（`workflow_dispatch`，`publish_release=true`）：强制 `:app:lintVitalRelease`、校验正式证书 SHA-256（拒签 Debug）、防覆盖既有 tag；`-f release_notes="..."` 须完整汇总自上一 Release 至当前版本的全部更新（仅附 Release APK + `SHA256SUMS.txt`；CI 严禁加 `push`/`pull_request` 自动触发）。
-3. **模拟器与真机性能/功耗验收**：
-   - 多设备并存时**严禁裸 `adb`**，一律显式带 `-s <serial>`；[scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 严格绑定目标 `emulator-*` 不跨设备回退。启动模拟器**须带 `-no-window` 后台无头守护运行**。
-   - **必跑核查**：安装启动 + 新增功能生效 + 主页上下/左右滑动 `framestats` + **前台静置 3–5s `gfxinfo`（`≈0` 帧）与 `top -H` 逐线程 CPU 归零** + `logcat` **`0` 崩溃 / `0` ANR / `0` 条 `SQLiteConnectionPool` 阻塞警告** + `dumpsys meminfo` 内存水位。
-4. **视觉/动效与净室安全纪律**：
-   - 改动 UI 控件与动效前先检查 `third-party/mochi-compose` 既有实现并优先复用；WeiloX 拥有独立自有视觉与动效体系，不设第三方应用标杆，细节未明确时**先向用户索要短参考视频逐帧对齐**。
-   - 全仓净室 Kotlin/Compose 编写；严禁将真实服务器密码、API Key、本机路径/端口、keystore 凭据或私网/Tailscale IP 写入仓库。
+   - ① 跑全模块 JVM 单测，默认仅编 `arm64-v8a` Release APK + `:app:lintVitalRelease`（仅调试/Motion Lab 必要时编 Debug）；有未入库 `keystore.properties`（或 `SIGNING_KEYSTORE_*`）时自动正式签名（v2+v3），否则回退 `debug` 由 CI 重签；
+   - ② 同步本文档并**默认仅推送 `origin/main`**（`https://github.com/KevinChen222/WeiloX`），**不自动触发 `gh workflow run "Build APK"`**；
+   - ③ **仅用户明确要求发布 GitHub Release 时**手动触发 `Build APK`（`workflow_dispatch`，`publish_release=true`）：跑 `lintVitalRelease`、校验正式证书 SHA-256、防覆盖 tag，`-f release_notes="..."` 汇总自上一 Release 全部更新（仅附 Release APK + `SHA256SUMS.txt`；禁 `push`/`pull_request` 自动触发）。
+3. **模拟器与真机验收**：
+   - 多设备并存**严禁裸 `adb`**，一律带 `-s <serial>`；[scripts/run-emulator-test.sh](scripts/run-emulator-test.sh) 绑定目标 `emulator-*`；模拟器须带 `-no-window` 后台无头运行。
+   - **必跑核查**：安装启动 + 新功能生效 + 滑动/转场 `framestats` + **前台静置 3–5s `gfxinfo`（`≈0` 帧）与 `top -H` CPU 归零** + `logcat` `0` 崩溃/`0` ANR/`0` `SQLiteConnectionPool` 警告 + `dumpsys meminfo`。
+4. **视觉/动效与净室安全**：改动 UI/动效前优先复用 `third-party/mochi-compose`；WeiloX 保持自有视觉体系，细节未明确时向用户索要参考视频逐帧对齐；全仓净室 Kotlin/Compose，严禁写入密码、API Key、本机路径/端口、keystore 凭据或私网 IP。
 
 ---
 
@@ -158,7 +156,7 @@ flowchart TD
 
 ### 3.6 `:app` & `:benchmark`
 - **入口、语言与壳层**：`AmPlayerApp`（`if (Process.isIsolated()) return`，严禁字段级 `@Inject`，主进程 `onTrimMemory` 级联清理）、`MainActivity`、`AppLocaleController`（Android 14+ `LocaleManager`）、`AppUiPreferences`（`ULTRA_LIQUID_GLASS` 透明默认 / `BALANCED_HAZE` 着色、`glass_blur_strength` `[0f, 2f]`、`AppLanguagePreference`）、`UiSettingsViewModel`、`AppleMusicAppShell`、`AppShellBrowseHost`、`AppShellOverlayHosts`（`BottomDock`/`ModalSheets`/`NowPlayingOverlay`）、`TrackSwipeActionRow`（右滑插播 `#626FFE`，左滑队尾 `#FF9F0A`）。
-- **导航与容器转场 (`ui/navigation/`)**：`AppShellNavigationState`、`BrowseBackStack`、`BrowseNavigator`、`DockScrollMinimization`、**`AnchorCardTransition.kt`** & **`IosParallaxNavTransition.kt`**（`Modifier.Node` `anchorCardSource` 覆盖日推、全部非专辑歌单/播放列表及资料库分类；可打断收起 `zIndex = -1f` + `GraphicsLayer` 回放，120Hz 实时追踪滚动目标与滚出渐隐，列表行底层常驻不透明零文字/分割线闪现，支持任意栈深预测性返回悬浮卡与单一无条件组合槽位）、**`AlbumZoom*`**（专辑专属，并行退场 `<=3`、C0 底层缩放、连续 `k<=4` 底层 `mochiBlur` 与 `shouldProxySourceTopChrome`）。
+- **导航与容器转场 (`ui/navigation/`)**：`AppShellNavigationState`、`BrowseBackStack`、`BrowseNavigator`、`DockScrollMinimization`、**`AnchorCardTransition.kt`** & **`IosParallaxNavTransition.kt`**（`Modifier.Node` `anchorCardSource` 覆盖日推、全部非专辑歌单与资料库分类，按 `sourceId` 多实例追踪与点击源钉选防止跨货架重复歌单碰撞/乱飞/回退；可打断收起 `zIndex = -1f` + `Offscreen` 单次快照回放、`AmGaussianShadowPainter` 解析阴影、120Hz 实时追踪滚动与离屏渐隐、零闪现列表行收起及全栈深预测性返回）、**`AlbumZoom*`**（专辑专属，并行退场 `<=3`、`Offscreen` 单次关闭快照、C0 底层缩放、`mochiBlur(minDownsample = 4)` 与 `shouldProxySourceTopChrome`）。
 - **业务、页面与生态**：`ui/plugin/*`（插件管理/导入/三态登录/扩展/`PluginDiagnosticLogExporter` 单/全插件脱敏日志导出）、`ui/browse/*`（`PluginLibraryCoordinator` 代际令牌） & `LibraryBrowseViewModel`、`DailyRecommendations*`、`ListenNowScreen`/`LibraryScreen`/`SearchScreen`（根页统一 `AmPinnedGlassTopBar(useProgressiveScrim=true)` + 搜索活跃态顶栏渐变模糊）/`AlbumDetailScreen`（动态 ≥100 轨号槽宽）/`ArtistDetailScreen`/`PlaylistDetailScreen`/`PodcastDetailScreen`/`LocalFolderBrowserScreen`/`DetailCornerGlassControls`（统一 `DetailCorner{Back,Circle,More,Pill,MenuPill}Button` + `AmTopProgressiveScrim`）、`ServerManagementSheet`/`SettingsCenterSheet`（Clear/Tinted、模糊滑块、弹层冻结态顶栏渐变模糊保活、日志导出）/`AppleMusicContextMenus`、`ui/player/*`（播放页/队列/HifiDspSheet/Dolby Atmos 中轴对齐）、`widget/`、`shortcuts/`、`backup/` v5、`res/values{,-zh-rCN}/strings*.xml`、`debug/` 与 `release/` 空桩。
 - **`:benchmark`**：`BenchmarkMockSubsonicServer`、`BenchmarkJourneys`、`BenchmarkJourneyContractTest`、`BaselineProfileGenerator`、`StartupAndMotionBenchmark`。
 
@@ -187,8 +185,8 @@ flowchart LR
 4. **歌词自动预加载、负缓存与 120Hz 渲染**：`LyricsViewModel` 在起播/缓冲即预加载（插件音源延后至 `STATE_READY` 避让首帧取流，仅歌词面板显式可见时立即拉取；200ms 快速切歌去抖、点开 0ms 唤醒、冷启暂停维持 `CACHE_ONLY`）；`@IntoSet` 多源回退落库并维护负缓存；UI 由稳定 `PositionProvider` 驱动，`LyricsWaveSpringChain` GPU `translationY` 波浪弹簧（`112dp` `keepAliveZone`，0 `LookaheadScope`/热路径 `BoxWithConstraints`）+ `LyricsLineLayoutCache` + 4 槽 `KaraokeSweepShaderPool` + 封顶 `MAX_RENDER_BLUR_PX = 18f`（`1.5px` 步进/`TileMode.Clamp`）景深模糊池 + 歌词稳定期 ~5Hz `activeNowPlayingBackdrop` 节流 + 双 5s 自动隐藏；M4A 原文件探测延迟至打开音频质量弹窗按需触发并 LRU 缓存。
 5. **分体底栏 4 态搜索 + 果冻/容器转场 + 统一 Liquid Glass 与全量 G2 圆角**：
    - **搜索 4 态**：常规 `[主页|资料库][🔍]` ↔ 搜索浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、`7dp` 间距、不强弹键盘）↔ 输入态 `[搜索框][✕]`（隐藏左圆钮与 MiniPlayer，layout phase `offset` 零重组跟键盘）↔ 收键盘活跃态 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。
-   - **页面与播放页转场**：MiniPlayer ↔ 全屏播放页由单一 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动等比飞行封面与 `finalizeCollapseHandoff` 同帧原子切换；日推、全部非专辑歌单/播放列表及资料库分类走 `AnchorCardTransition`（支持可打断滚动实时追踪目标、离屏渐隐、零闪现列表行收起与全栈深预测性返回）；专辑卡维持独立 `AlbumZoom`（并行退场 `<=3`、C0 底层缩放与连续 `k<=4` 底层模糊）。
-   - **Liquid Glass 分层隔离与全量 G2 圆角**：Layer 0（稳定弹窗/全屏展开停录）、`topBarBackdrop`（`maxRecordHeightPxProvider` + 滚停门控）、详情页、弹层/设置页（`ProvideWeiloMochiBackdrop` + `LocalModalBackdropDemandTracker`）与播放页独立维护 `LiquidBackdrop`；默认 **Clear（透明）**（可选 **Tinted**）+ **0%–200%** 模糊滑块；API 33+ 两级混合金字塔（`1.0x` L0 锐利边缘 + `0.5x` L1/L2 模糊 + `SrcOver` 免 `mask0`）配合全仓 `MochiContinuity` 凸路径 G2 圆角、抗过曝 roll-off 与防递归守卫，全程 120Hz 通透零闪烁。
+   - **页面与播放页转场**：MiniPlayer ↔ 全屏播放页由单一 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动等比飞行封面与 `finalizeCollapseHandoff` 同帧原子切换；日推、全部非专辑歌单与资料库分类走 `AnchorCardTransition`（多实例 `sourceId` 精准绑定点击源、可打断滚动追踪、离屏渐隐、零闪现列表行收起与全栈深预测性返回）；专辑卡维持独立 `AlbumZoom`（并行退场 `<=3`、C0 底层缩放与 `minDownsample = 4` 底层模糊）。
+   - **Liquid Glass 分层隔离与全量 G2 圆角**：Layer 0（稳定弹窗/全屏展开停录）、`topBarBackdrop`（`maxRecordHeightPxProvider` + 滚停门控）、详情页、弹层/设置页（`ProvideWeiloMochiBackdrop` + `LocalModalBackdropDemandTracker`）与播放页独立维护 `LiquidBackdrop`；默认 **Clear（透明）**（可选 **Tinted**）+ **0%–200%** 模糊滑块；API 33+ 两级混合金字塔（`1.0x` L0 + `0.5x` L1/L2 + `SrcOver`）配全仓 `MochiContinuity` 凸路径 G2 圆角、抗过曝 roll-off 与防递归守卫。
 6. **每日推荐与多端云同步**：
    - **纯函数排序（v3）**：融合事件、收藏/歌单及服务器 `playedAtEpochMs`/`userRating`（`max()` 去重），永久 `DISLIKE` 不受 90 天窗口限制始终硬过滤；24 首按「前 6 探索 + 熟悉 10/邻近 8 交替」排布，严控艺人/专辑/流派上限与近 7 天轮换，按流派占比做专属度折减；点踩/秒切/短试听累积负分（已喜欢休 21 天，未喜欢 90 天冷却），过滤未交互 Remix/Live/伴奏/Demo，歌单曲 30 天硬排除、新曲 30 天/熟悉曲 7 天冷却后线性恢复；本地定向召回走索引 rowid 窗口。
    - **04:00 跨日与隐私锁**：逻辑日由 `DailyRecommendationRollover` 按本地 04:00 切分，当日快照落盘 Room 零重建；服务器信号 6h 节流刷新；`DailyRecommendationCloudSync` 维护隐藏私有歌单 **`WeiloX·每日推荐`**（按 `alg→ord→at→gen` 幂等收敛，离线待补报落 `SharedPrefsDailyRecommendationPendingSyncStore`）与 **`WeiloX·不推荐`**（双向同步永久 `DISLIKE`），全程强制 `!isPublic`，写后若检出公开立即在 `NonCancellable` 锁回私有并抛 `PlaylistPrivacyException`。
@@ -219,10 +217,10 @@ flowchart LR
 
 ### 5.2 120Hz 零掉帧与低发热红线（不可违背）
 
-1. **零高频顶层重组、零 `composed{}` 热点与零滚动期坐标遍历**：进度、弹簧、亮度与 IME 高度经稳定 lambda 延迟到 `graphicsLayer`/`offset { }`/`drawBehind` 读取；列表卡片（`albumZoomSourceArtwork`、`anchorCardSource`、`LiquidMenuAnchorTrigger`）一律用 **`Modifier.Node`** 零空闲 `graphicsLayer`，`onPlaced` 仅缓存 `LayoutCoordinates`，点击/长按/转场时再算 `boundsInRoot()`，`onDetach()` 清理注册；转场宿主（`IosParallaxNavTransition`）须保持单一无条件组合槽位，禁止按模式 `if/else` 拆毁子页状态。
-2. **单 Pass 录制、两级混合金字塔玻璃与 GPU 凸路径 G2 圆角**：Layer 0 `FreezableLayerBackdropNode` 单 Pass 录制并锁 `scale = 1.0f`；`topBarBackdrop` 启用 `maxRecordHeightPxProvider` 裁剪与滚停门控；`AppShellBrowseHost` 在全屏展开与弹窗遮挡下停录底层，弹层与设置页经 `LocalModalBackdropDemandTracker` 按需激活；API 33+ WeiloX 与非实时 Mochi `GlassBody` 用**两级混合金字塔（`1.0x` L0 锐利边缘 + `0.5x` L1/L2 模糊 + `SrcOver` 免 `mask0`）**与 AABB/SDF 早退（底栏三胶囊全档位共用 `LocalSharedBlurredBackdrop` 并批处理合帧，`LiquidMorphVesselBackdropNode` 三层预烘焙零每帧模糊，`LiveScreenSpaceGlassNode` 走 `0.5x` Stage-1 + 实时折射），静置跳过重烘焙；AGSL 守预乘 Alpha 与 FP16 防 NaN；全应用采用 `MochiContinuity` 凸路径 G2 圆角（0.5px 量化 128 槽 LRU + 2-hit 过滤，Skia `isConvex=true` 零 CPU Path Mask 上传）。
-3. **重型底栏跨 IME 常驻、纵向门控与遮挡停采**：`AmSplitGlassBottomDock` 在键盘弹起期间常驻挂载仅靠偏移/透明度切换；`browseNestedScrollConnection` 仅纵向滚动触发底栏亮度采样（横滑零回读），全屏播放页遮挡后 `canSampleBackdrop` 暂停采样。
-4. **单 Pass GPU 模糊、低耗流体、遮挡停摆、沙箱动态保活/45s 归零与 `onTrimMemory`**：复用 `rememberQuantizedBlurEffectPool()`，歌词景深模糊封顶 `18f`（`1.5px` 步进/`TileMode.Clamp`）退场归零；`FluidArtworkProcessor` 合成 `RGBA_F16` `48×48` 流体纹理，歌词稳定期 `activeNowPlayingBackdrop` ~5Hz 节流；遮挡/后台/暂停态停摆跑马灯、EQ 柱与流体时钟确保静置 ≈0 帧；`:source_sandbox` 活跃插件播放期保活 10 分钟、暂停/停止/切非插件源后 45s 解绑归 0 MB，`AmPlayerApp.onTrimMemory` 级联清缓存；Room 大库估算走 `WITH` CTE + 单飞合并。
+1. **零高频顶层重组、零 `composed{}` 热点与零滚动期坐标遍历**：进度/弹簧/亮度/IME 经稳定 lambda 延迟到 `graphicsLayer`/`offset`/`drawBehind` 读取；列表卡片（`albumZoomSourceArtwork`、`anchorCardSource`、`LiquidMenuAnchorTrigger`）一律用 `Modifier.Node` 零空闲 `graphicsLayer`，`onPlaced` 仅缓存 `LayoutCoordinates`，点击/转场时算 `boundsInRoot()`，`onDetach()` 清理；`IosParallaxNavTransition` 保持单一无条件组合槽位。
+2. **单 Pass 录制、两级混合金字塔玻璃、关闭尾段防抖与 G2 圆角**：Layer 0 `FreezableLayerBackdropNode` 单 Pass 录制（`LAYER0_DRAW_ACTIVITY_GRACE_NS = 140ms`，关闭尾段静态冻结 `liquidBackdrop` 免 120Hz 重烘，滚动或落位解冻）；`topBarBackdrop` 带 `maxRecordHeightPxProvider` 与滚停门控；`AppShellBrowseHost` 在全屏展开/弹窗遮挡下停录底层；全屏底层 `mochiBlur` 锁 `minDownsample = 4`（低半径恒定 `Offscreen` 平滑淡出，杜绝 `k=1` 5MP FBO 与三倍重算），静态关闭页 `Offscreen` 单次快照且 `AnchorCard` 用 `AmGaussianShadowPainter` 替代动态 `shadowElevation`；API 33+ 两级混合金字塔 + 共享底栏条带批处理 + AGSL 预乘/FP16 守卫 + 全仓 `MochiContinuity` 凸路径 G2 圆角。
+3. **重型底栏跨 IME 常驻、纵向门控与遮挡/转场停采**：`AmSplitGlassBottomDock` 键盘期常驻仅偏移动画；`browseNestedScrollConnection` 仅纵向滚动触发底栏采样，全屏播放页、`IosParallaxNavHost` 与 `AlbumZoom` 转场期间暂停 `toImageBitmap()`，落位后经 `220ms` 静置防抖再采样。
+4. **单 Pass GPU 模糊、低耗流体、遮挡停摆、沙箱保活/45s 归零与 `onTrimMemory`**：复用 `rememberQuantizedBlurEffectPool()`，歌词景深模糊封顶 `18f`（`1.5px` 步进/`Clamp`）；`FluidArtworkProcessor` 用 `RGBA_F16` `48×48`，歌词稳定期 ~5Hz 节流；遮挡/后台/暂停态停摆跑马灯、EQ 柱与流体时钟确保静置 ≈0 帧；`:source_sandbox` 活跃播放保活 10 分钟、空闲 45s 归 0 MB，`AmPlayerApp.onTrimMemory` 级联清缓存；Room 大库估算走 `WITH` CTE + 单飞合并。
 5. **不降级玻璃白闪**：形变与转场期间保持连续液态玻璃，依靠安全钳位、空 `lensEffect` 回退与递归守卫防闪烁崩溃。
 6. **APK 体积与并发预算**：Release `arm64-v8a` `< 30 MB`（含 FFmpeg `.so` 与 Baseline Profile）；单服跨通道并发严格 **`<= 4`**（`SubsonicRequestBudget`）。
 
@@ -286,7 +284,7 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 | 页面组装 / 路由 / ViewModel / 入口 | `:app`（薄壳） | 单文件目标 300–500 行，新状态域建独立 State Holder / ViewModel |
 
 ### 7.2 高频扩展要点
-- **插件改动必同步双语插件指南**：涉及契约、垫片、网络/DRM/自适应流、预热或插件 UI/导航行为时，先在 `:core:source` 声明契约并补齐 `InProcessQuickJsEngine` + `MockWebServer` JVM 单测，同步更新 [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)、[docs/PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) 及 SDK Schema/`weilox-plugin.d.ts`/demo，运行 `verifyPluginScript` / `packPluginZip`。
+- **插件改动必同步双语插件指南**：涉及契约、垫片、网络/DRM/自适应流、预热或插件 UI/导航行为时，先在 `:core:source` 声明契约并补 `InProcessQuickJsEngine` + `MockWebServer` 单测，同步更新 [docs/PLUGIN_DEVELOPMENT_GUIDE.md](docs/PLUGIN_DEVELOPMENT_GUIDE.md)、[docs/PLUGIN_DEVELOPMENT_GUIDE.en.md](docs/PLUGIN_DEVELOPMENT_GUIDE.en.md) 及 SDK Schema/`weilox-plugin.d.ts`/demo，跑 `verifyPluginScript` / `packPluginZip`。
 - **新增 OpenSubsonic 接口**：`SubsonicDtos`（全字段默认值）→ `SubsonicMappers` → `SubsonicApiClient` → `DefaultSubsonicApiClient`（经 `httpExecutor.execute` 继承动态盐与容灾）→ `MockWebServer` 单测。
 - **新增 Room Schema 迁移**：Entity/DAO 必须含 `serverId` → 升版本号 → `DatabaseMigrations.kt` 显式 SQL（禁破坏性迁移）→ `clearServerData()` 同步清理 → 导出并核对 `schemas/*.json`。
 - **新增 `@IntoSet` 歌词源 / 状态栏歌词 Sink**：歌词源在 `:core:lyrics/provider/` 实现并 `@IntoSet` 绑定（外部源受开关门控）；状态栏 Sink 在 `:core:playback/lyrics/StatusBarLyricsSinks.kt` 实现，`runCatching` 包裹 IPC 并默认关闭 0 IPC。
