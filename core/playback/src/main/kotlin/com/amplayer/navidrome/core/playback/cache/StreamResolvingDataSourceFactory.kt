@@ -11,6 +11,10 @@ import androidx.media3.datasource.okhttp.OkHttpDataSource
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.SourceCapabilities
@@ -54,6 +58,7 @@ class StreamResolvingDataSourceFactory internal constructor(
     private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS,
     private val uriParser: (String) -> Uri = Uri::parse,
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : DataSource.Factory, Closeable {
 
     constructor(
@@ -63,6 +68,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         sourceCapabilitiesLookup: (ServerId) -> SourceCapabilities? = { null },
         songLookup: suspend (ServerId, String) -> Song? = { _, _ -> null },
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
+        diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
     ) : this(
         subsonicFactory = subsonicFactory,
         pluginUpstreamFactory = OkHttpDataSource.Factory(
@@ -72,6 +78,7 @@ class StreamResolvingDataSourceFactory internal constructor(
         sourceCapabilitiesLookup = sourceCapabilitiesLookup,
         songLookup = songLookup,
         adaptivePrefetchCache = adaptivePrefetchCache,
+        diagnosticLogger = diagnosticLogger,
     )
 
     private val resolutionCache = PluginStreamResolutionCache(
@@ -88,6 +95,11 @@ class StreamResolvingDataSourceFactory internal constructor(
 
     private val pendingForceRefreshKeys = ConcurrentHashMap.newKeySet<Pair<ServerId, String>>()
     private val pendingCompatibleFallbacks = ConcurrentHashMap<Pair<ServerId, String>, PendingCompatibleFallback>()
+    private val chunkedRangeUnsupportedLock = Any()
+    private val chunkedRangeUnsupportedUris = object : LinkedHashMap<String, Boolean>(16, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Boolean>?): Boolean =
+            size > MAX_CHUNKED_UNSUPPORTED_URIS
+    }
 
     /**
      * Records a plugin [Song] (preserving `sourcePayloadJson`) in a bounded hot map before
@@ -190,6 +202,9 @@ class StreamResolvingDataSourceFactory internal constructor(
         subsonicFactory.close()
         pendingForceRefreshKeys.clear()
         pendingCompatibleFallbacks.clear()
+        synchronized(chunkedRangeUnsupportedLock) {
+            chunkedRangeUnsupportedUris.clear()
+        }
         adaptivePrefetchCache?.clear()
         resolutionCache.clear()
     }
@@ -298,6 +313,13 @@ class StreamResolvingDataSourceFactory internal constructor(
             "Interrupted while resolving plugin stream for server=${request.serverId.value}",
         ).apply { initCause(interrupted) }
     } catch (timeout: TimeoutCancellationException) {
+        diagnosticLogger.log(
+            level = PluginLogLevel.ERROR,
+            category = PluginLogCategory.STREAM,
+            pluginId = request.serverId.pluginIdOrNull,
+            event = "stream_resolve_timeout",
+            message = "Timed out resolving plugin stream for song=${request.songId} (${resolveTimeoutMs}ms)",
+        )
         throw IOException(
             "Timed out resolving plugin stream for server=${request.serverId.value}",
             timeout,
@@ -338,13 +360,28 @@ class StreamResolvingDataSourceFactory internal constructor(
         return try {
             attemptOpen(initial, mergeHttpHeaders(existingHeaders, initial.headers))
         } catch (error: Throwable) {
-            if (!isReResolvableHttpStatus(error)) throw error
+            val statusCode = extractReResolvableHttpStatus(error) ?: throw error
+            val pluginId = request.serverId.pluginIdOrNull
+            diagnosticLogger.log(
+                level = PluginLogLevel.WARN,
+                category = PluginLogCategory.PLAYBACK,
+                pluginId = pluginId,
+                event = "stream_reresolve_retry",
+                message = "Stream open returned HTTP $statusCode for song=${request.songId}; forcing single re-resolve",
+            )
             resolutionCache.removeStream(request)
             streamUrlResolver?.invalidateCachedStream(request.serverId, request.songId)
 
             val refreshed = try {
                 resolvePluginStreamBlocking(request, forceRefresh = true)
-            } catch (_: Throwable) {
+            } catch (refreshErr: Throwable) {
+                diagnosticLogger.log(
+                    level = PluginLogLevel.ERROR,
+                    category = PluginLogCategory.PLAYBACK,
+                    pluginId = pluginId,
+                    event = "stream_reresolve_failed",
+                    message = "Forced re-resolve failed for song=${request.songId}: ${refreshErr.javaClass.simpleName}: ${refreshErr.message.orEmpty()}",
+                )
                 null
             } ?: throw error
 
@@ -375,7 +412,24 @@ class StreamResolvingDataSourceFactory internal constructor(
                 existingHeaders = dataSpec.httpRequestHeaders,
             ) { resolved, mergedHeaders ->
                 val attemptSpec = buildPluginAttemptSpec(dataSpec, request, resolved, mergedHeaders)
-                openDelegate(pluginDataSourceFactory, attemptSpec)
+                val targetFactory = selectPluginDataSourceFactory(resolved)
+                openDelegate(targetFactory, attemptSpec)
+            }
+        }
+
+        private fun selectPluginDataSourceFactory(resolved: ResolvedStreamMedia): DataSource.Factory {
+            val useChunkedRange = resolved.effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE &&
+                resolved.preferChunkedRange != false &&
+                isHttpOrHttpsUrl(resolved.uri) &&
+                !isChunkedRangeKnownUnsupported(resolved.uri)
+            if (!useChunkedRange) return pluginDataSourceFactory
+            val chunkBytes = resolved.effectiveChunkSizeBytes
+            return DataSource.Factory {
+                ChunkedRangeDataSource(
+                    delegateFactory = pluginDataSourceFactory,
+                    chunkSizeBytes = chunkBytes,
+                    onChunkingUnsupported = { markChunkedRangeUnsupported(resolved.uri) },
+                )
             }
         }
 
@@ -426,11 +480,25 @@ class StreamResolvingDataSourceFactory internal constructor(
         }
     }
 
+    private fun isChunkedRangeKnownUnsupported(rawUri: String): Boolean =
+        synchronized(chunkedRangeUnsupportedLock) { chunkedRangeUnsupportedUris.containsKey(rawUri) }
+
+    private fun markChunkedRangeUnsupported(rawUri: String) {
+        synchronized(chunkedRangeUnsupportedLock) {
+            chunkedRangeUnsupportedUris[rawUri] = true
+        }
+    }
+
     companion object {
         const val DEFAULT_SHORT_TTL_MS: Long = 2 * 60_000L
         const val MAX_SHORT_TTL_MS: Long = 15 * 60_000L
         const val DEFAULT_NO_STORE_URL_HANDOFF_TTL_MS: Long = 30_000L
         const val DEFAULT_RESOLVE_TIMEOUT_MS: Long = 20_000L
+        private const val MAX_CHUNKED_UNSUPPORTED_URIS: Int = 64
+
+        private fun isHttpOrHttpsUrl(rawUri: String): Boolean =
+            rawUri.startsWith("http://", ignoreCase = true) ||
+                rawUri.startsWith("https://", ignoreCase = true)
 
         internal fun mergeHttpHeaders(
             existingHeaders: Map<String, String>,
@@ -443,7 +511,10 @@ class StreamResolvingDataSourceFactory internal constructor(
             return merged
         }
 
-        internal fun isReResolvableHttpStatus(root: Throwable): Boolean {
+        internal fun isReResolvableHttpStatus(root: Throwable): Boolean =
+            extractReResolvableHttpStatus(root) != null
+
+        internal fun extractReResolvableHttpStatus(root: Throwable): Int? {
             val visited = Collections.newSetFromMap(IdentityHashMap<Throwable, Boolean>())
             val queue = ArrayDeque<Throwable>()
             if (visited.add(root)) queue.addLast(root)
@@ -452,12 +523,12 @@ class StreamResolvingDataSourceFactory internal constructor(
                 if (current is HttpDataSource.InvalidResponseCodeException &&
                     (current.responseCode == 403 || current.responseCode == 410)
                 ) {
-                    return true
+                    return current.responseCode
                 }
                 current.cause?.let { if (visited.add(it)) queue.addLast(it) }
                 current.suppressed.forEach { if (visited.add(it)) queue.addLast(it) }
             }
-            return false
+            return null
         }
     }
 }

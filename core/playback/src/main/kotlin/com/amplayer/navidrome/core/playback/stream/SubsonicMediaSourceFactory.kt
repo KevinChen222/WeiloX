@@ -31,6 +31,8 @@ import com.amplayer.navidrome.core.playback.media.dsd.DsdExtractor
 import com.amplayer.navidrome.core.playback.media.opus.OggOpusPaddingExtractor
 import com.amplayer.navidrome.core.playback.media.wavpack.WavPackExtractor
 import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import okhttp3.OkHttpClient
 
@@ -52,6 +54,7 @@ class SubsonicMediaSourceFactory(
     private val pluginOkHttpClient: OkHttpClient? = null,
     private val drmLicenseResolver: PluginDrmLicenseResolver? = null,
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : MediaSource.Factory {
 
     private var drmSessionManagerProvider: DrmSessionManagerProvider? = null
@@ -98,13 +101,35 @@ class SubsonicMediaSourceFactory(
 
         // For non-downloaded plugin streams, use PluginAdaptiveMediaSource so HLS/DASH manifests
         // and Widevine/ClearKey MediaDrm configs are resolved asynchronously before child attach.
+        // Bypass PluginAdaptiveMediaSource (zero QuickJS / network calls) when:
+        // - track is permanently downloaded (`LOCAL_OFFLINE_FILE`), OR
+        // - offline mode is active (`STREAM_CACHE_ONLY_OFFLINE` / `OFFLINE_OFFSET_UNAVAILABLE`), OR
+        // - a cacheable progressive stream is 100% present in SimpleCache (full contentLength,
+        //   strictly excluding partial 15s preloads from NextTrackStreamPreloader).
+        var bypassedCompletePluginCache = false
         if (request != null &&
             request.serverId.isPluginId &&
             streamResolvingFactory != null &&
             pluginOkHttpClient != null
         ) {
             val prePlan = routingFactory?.resolvePlan(uriString)
-            if (prePlan?.target != AudioRouteTarget.LOCAL_OFFLINE_FILE) {
+            val bypassAdaptive = when (prePlan?.target) {
+                AudioRouteTarget.LOCAL_OFFLINE_FILE,
+                AudioRouteTarget.STREAM_CACHE_ONLY_OFFLINE,
+                AudioRouteTarget.OFFLINE_OFFSET_UNAVAILABLE,
+                -> true
+                AudioRouteTarget.STREAM_CACHE_WITH_NETWORK ->
+                    !request.isOffsetStream &&
+                        routingFactory.isCompletelyCached(
+                            rawUri = uriString,
+                            explicitKey = mediaItem.localConfiguration?.customCacheKey,
+                        )
+                else -> false
+            }
+            if (bypassAdaptive) {
+                bypassedCompletePluginCache = prePlan?.target == AudioRouteTarget.STREAM_CACHE_WITH_NETWORK ||
+                    prePlan?.target == AudioRouteTarget.STREAM_CACHE_ONLY_OFFLINE
+            } else {
                 val observedCacheableFactory = if (sourceObservation != null && routingFactory != null) {
                     DataSource.Factory {
                         routingFactory.createDataSource { plan ->
@@ -134,8 +159,18 @@ class SubsonicMediaSourceFactory(
                     extractorsFactory = extractorsFactory,
                     sourceObservation = sourceObservation,
                     adaptivePrefetchCache = adaptivePrefetchCache,
+                    diagnosticLogger = diagnosticLogger,
                 )
             }
+        }
+
+        val effectiveMediaItem = if (bypassedCompletePluginCache &&
+            request != null &&
+            mediaItem.localConfiguration?.customCacheKey.isNullOrBlank()
+        ) {
+            mediaItem.buildUpon().setCustomCacheKey(request.cacheKey).build()
+        } else {
+            mediaItem
         }
 
         val baseSource = if (sourceObservation != null && routingFactory != null) {
@@ -148,9 +183,9 @@ class SubsonicMediaSourceFactory(
                     )
                 }
             }
-            progressiveSources(observedDataSource).createMediaSource(mediaItem)
+            progressiveSources(observedDataSource).createMediaSource(effectiveMediaItem)
         } else {
-            sourceFactory.createMediaSource(mediaItem)
+            sourceFactory.createMediaSource(effectiveMediaItem)
         }
 
         if (request == null || request.durationMs <= 0L) {

@@ -116,7 +116,6 @@ import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.abs
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -126,6 +125,7 @@ import ui.feice.mochi.anim.LocalMochiReduceMotion
 import ui.feice.mochi.anim.mochiReduceMotion
 import ui.feice.mochi.effect.content.MochiBlurCrossfade
 import ui.feice.mochi.effect.content.MochiBlurTransitions
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Standalone floating Liquid Glass MiniPlayer capsule (`44dp` regular & inline compact).
@@ -654,7 +654,7 @@ fun MiniPlayerBar(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val miniArtworkShape = remember {
-            ContinuousRoundedRectangle(MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP.dp)
+            MochiRoundedRectangle(MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP.dp)
         }
         MiniPlayerZeroCrossfadeArtwork(
             request = state.coverRequest,

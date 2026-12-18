@@ -1070,6 +1070,7 @@ class PlaybackEngineTest {
         onNetworkSwitched: (() -> Unit)? = null,
         networkPolicy: FakeNetworkStreamPolicy = FakeNetworkStreamPolicy(),
         onUpdatePlaybackSpeed: (suspend (Float) -> Unit)? = null,
+        pluginSandboxKeepAlive: com.amplayer.navidrome.core.source.PluginSandboxKeepAlive? = null,
     ): TestHarness {
         val dispatcher = StandardTestDispatcher(scheduler)
         val managerScope = CoroutineScope(SupervisorJob() + dispatcher)
@@ -1181,6 +1182,7 @@ class PlaybackEngineTest {
             onPluginRetryCurrentTrack = onPluginRetryCurrentTrack,
             onPluginCompatibleFallback = onPluginCompatibleFallback,
             onNetworkSwitched = onNetworkSwitched,
+            pluginSandboxKeepAlive = pluginSandboxKeepAlive,
         )
         return TestHarness(
             engine = engine,
@@ -3367,6 +3369,119 @@ class PlaybackEngineTest {
             assertTrue(harness.engine.uiState.value.isPodcastOnlySpeedEnabled)
             assertEquals(1.0f, harness.settingsRepo.current.playbackSpeed, 1e-4f)
             assertEquals(1.5f, harness.settingsRepo.current.perPodcastPlaybackSpeeds[resolvePodcastSpeedKey(epA)!!]!!, 1e-4f)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun pluginTrackDefersExternalLyricsUntilStateReadyAndClearsPreviousTrackImmediately() = runTest {
+        val pluginServerId = ServerId.forPlugin("lyrics_defer_plugin")
+        val subsonicServerId = ServerId("srv-sub")
+        val observedSongs = mutableListOf<String>()
+        val cancelledSongs = mutableListOf<String>()
+        val source = object : ExternalLyricsSource {
+            override fun observeLyrics(song: Song, allowOnline: Boolean): Flow<ExternalLyricsSnapshot> =
+                kotlinx.coroutines.flow.flow {
+                    observedSongs += song.id
+                    emit(ExternalLyricsSnapshot(track = null, showTranslation = true))
+                    try {
+                        kotlinx.coroutines.awaitCancellation()
+                    } finally {
+                        cancelledSongs += song.id
+                    }
+                }
+        }
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(statusBarLyricsEnabled = true),
+            externalLyricsSource = source,
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            // Start on Subsonic song -> starts external lyrics immediately.
+            val subSong = song(subsonicServerId, "sub-1")
+            harness.engine.playSongs(listOf(subSong))
+            testScheduler.runCurrent()
+            assertEquals(listOf("sub-1"), observedSongs)
+
+            // Switch to plugin song while player is buffering (not STATE_READY):
+            // previous track's observation must cancel immediately, and plugin track must NOT start yet!
+            harness.player.setPlaybackStateForTest(Player.STATE_BUFFERING)
+            val pluginSong = song(pluginServerId, "plg-1")
+            // Simulate player staying in STATE_BUFFERING when new plugin item is loaded.
+            harness.engine.playSongs(listOf(pluginSong))
+            testScheduler.runCurrent()
+            // Note: RecordingExoPlayer.prepare() jumps to STATE_READY when emitPlaybackEvents=true,
+            // so explicitly verify deferral on track transition while STATE_BUFFERING as well:
+            harness.player.setPlaybackStateForTest(Player.STATE_BUFFERING)
+            val pluginSong2 = song(pluginServerId, "plg-2")
+            harness.engine.playNext(listOf(pluginSong2))
+            testScheduler.runCurrent()
+            harness.player.transitionTo(1)
+            testScheduler.runCurrent()
+
+            assertTrue("Previous song lyrics observation must be cancelled", "sub-1" in cancelledSongs)
+            assertFalse("Buffering plugin track must defer external lyrics until STATE_READY", "plg-2" in observedSongs)
+
+            // Entering STATE_READY starts external lyrics for plg-2 immediately.
+            harness.player.setPlaybackStateForTest(Player.STATE_READY)
+            testScheduler.runCurrent()
+            assertTrue("STATE_READY must start deferred plugin external lyrics", "plg-2" in observedSongs)
+        } finally {
+            harness.close()
+        }
+    }
+
+    @Test
+    fun playbackEngineDrivesPluginSandboxKeepAliveAcrossPlayPauseSwitchAndStop() = runTest {
+        val pluginServerId = ServerId.forPlugin("keepalive_plugin")
+        val subsonicServerId = ServerId("srv-sub")
+        val keepAliveEvents = mutableListOf<Boolean>()
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = null,
+            emitPlaybackEvents = true,
+            pluginSandboxKeepAlive = com.amplayer.navidrome.core.source.PluginSandboxKeepAlive { active ->
+                keepAliveEvents += active
+            },
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            // Playing a plugin song activates sandbox keep-alive.
+            harness.engine.playSongs(listOf(song(pluginServerId, "p1")))
+            testScheduler.runCurrent()
+            assertEquals(listOf(true), keepAliveEvents)
+
+            // Pausing disables sandbox keep-alive (fast 45s reclaim).
+            harness.engine.pause()
+            testScheduler.runCurrent()
+            assertEquals(listOf(true, false), keepAliveEvents)
+
+            // Resuming re-enables sandbox keep-alive.
+            harness.engine.play()
+            testScheduler.runCurrent()
+            assertEquals(listOf(true, false, true), keepAliveEvents)
+
+            // Switching to a Subsonic song disables sandbox keep-alive even while playing.
+            harness.engine.playSongs(listOf(song(subsonicServerId, "s1")))
+            testScheduler.runCurrent()
+            assertEquals(listOf(true, false, true, false), keepAliveEvents)
+
+            // Playing plugin song again then stopping/clearing disables keep-alive.
+            harness.engine.playSongs(listOf(song(pluginServerId, "p2")))
+            testScheduler.runCurrent()
+            assertEquals(listOf(true, false, true, false, true), keepAliveEvents)
+
+            harness.engine.stopAndClearQueue()
+            testScheduler.runCurrent()
+            assertEquals(listOf(true, false, true, false, true, false), keepAliveEvents)
         } finally {
             harness.close()
         }

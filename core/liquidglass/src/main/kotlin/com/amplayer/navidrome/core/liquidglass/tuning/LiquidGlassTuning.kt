@@ -608,7 +608,7 @@ data class LiquidOpticsPresets(
             pinnedTopBar = TintedPinnedTopBarSpec,
         )
 
-        val Default: LiquidOpticsPresets = TintedDefault
+        val Default: LiquidOpticsPresets = ClearDefault
     }
 }
 

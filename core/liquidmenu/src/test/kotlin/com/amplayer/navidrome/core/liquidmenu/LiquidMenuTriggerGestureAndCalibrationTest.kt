@@ -2,11 +2,14 @@ package com.amplayer.navidrome.core.liquidmenu
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Shape
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
+import com.kyant.capsule.ContinuousRoundedRectangle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 
 class LiquidMenuTriggerGestureAndCalibrationTest {
@@ -770,13 +773,23 @@ class LiquidMenuTriggerGestureAndCalibrationTest {
         assertEquals(0f, invalid.specularTopLeftAlpha, 1e-5f)
         assertEquals(0f, invalid.innerVignetteAlpha, 1e-5f)
         assertEquals(0f, invalid.stretchGlintAlpha, 1e-5f)
+    }
 
-        // Shape holder stays RoundedCornerShape continuously and reuses instances at settled radius
+    @Test
+    fun cachedMenuShapeHolder_usesContinuousRoundedRectangleAndReusesSettledInstance() {
+        // kyant0:capsule:2.1.3 ships classfile version 65 (JVM 21); skip Capsule instantiation on JVM 17.
+        val jvmMajor = System.getProperty("java.specification.version")?.substringBefore('.')?.toIntOrNull() ?: 0
+        Assume.assumeTrue(
+            "Requires JVM 21+ to load com.kyant.capsule.ContinuousRoundedRectangle (class file version 65.0)",
+            jvmMajor >= 21,
+        )
+        // Shape holder stays ContinuousRoundedRectangle continuously and reuses instances at settled radius
         val holder = CachedMenuShapeHolder()
-        val shapeDuringMorph = holder.get(32f)
-        val shapeAtRest = holder.get(32f)
+        val shapeDuringMorph: Shape = holder.get(32f)
+        val shapeAtRest: Shape = holder.get(32f)
+        assertTrue(shapeDuringMorph is ContinuousRoundedRectangle)
         assertTrue(
-            "CachedMenuShapeHolder must reuse identical RoundedCornerShape instance at resting radius",
+            "CachedMenuShapeHolder must reuse identical ContinuousRoundedRectangle instance at resting radius",
             shapeDuringMorph === shapeAtRest,
         )
         val clamped = holder.get(Float.NaN)

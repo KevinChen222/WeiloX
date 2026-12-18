@@ -516,6 +516,7 @@ class PluginRuntimeV2032Test {
             """.trimIndent()
             val installed = manager.confirmInstallPlugin(manager.previewPluginFromSource(script).getOrThrow()).getOrThrow().plugin
             manager.search(installed.serverId, "write:runtime_kv_secret_99", com.amplayer.navidrome.core.source.PluginSearchType.SONG, 1).getOrThrow()
+            encryptedStorage.flushAll()
 
             // Verify raw disk file is encrypted and contains no plaintext secret.
             val rawKvFile = File(filesRootDir, "secrets/${installed.pluginId}/kv_storage.enc")

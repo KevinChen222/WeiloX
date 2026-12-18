@@ -15,11 +15,15 @@ import androidx.media3.exoplayer.drm.MediaDrmCallback
 import androidx.media3.exoplayer.drm.MediaDrmCallbackException
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmConfig
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginDrmScheme
 import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.subsonic.PluginOkHttpClientFactory
@@ -478,6 +482,7 @@ internal class PluginMediaDrmCallback(
     private val diagnosticsLogger: (String) -> Unit = { line -> Log.i(LOG_TAG, line) },
     private val elapsedMsProvider: () -> Long = { System.nanoTime() / 1_000_000L },
     private val metadataStore: DrmKeySessionMetadataStore? = null,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : MediaDrmCallback {
 
     private val canceled = AtomicBoolean(false)
@@ -940,6 +945,14 @@ internal class PluginMediaDrmCallback(
                 "result=error error=$errorName"
         }
         runCatching { diagnosticsLogger(line) }
+        diagnosticLogger.log(
+            level = if (errorName == null) PluginLogLevel.INFO else PluginLogLevel.ERROR,
+            category = PluginLogCategory.DRM,
+            pluginId = serverId.pluginIdOrNull,
+            event = "drm_${phase.name.lowercase()}",
+            message = line,
+            detail = "scheme=${drmConfig.scheme.wireKey} hook=${drmConfig.usePluginLicenseHook}",
+        )
     }
 
     private fun createCallbackException(

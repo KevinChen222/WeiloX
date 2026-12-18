@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -26,7 +25,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
@@ -54,7 +52,8 @@ import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
-import com.kyant.capsule.ContinuousRoundedRectangle
+import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
+import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
 import kotlin.math.roundToInt
 import kotlinx.coroutines.delay
 import ui.feice.mochi.anim.mochiReduceMotion
@@ -354,14 +353,13 @@ fun AmNowPlayingArtwork(
                 ),
             contentAlignment = Alignment.Center,
         ) {
-            // Restore continuous G2 squircle corners for the settled hero artwork while caching
-            // the Outline inside drawWithCache (0 per-frame Path allocations; UnifiedMiniPlayerHost
-            // owns the flying hardware-rounded cover during expand/collapse transitions).
+            // Continuous G2 squircle corners backed by MochiContinuity (GPU-convex paths +
+            // quantized shape/outline caches) for both static and animated corner radii.
             val heroShape = remember(shape, cornerRadius) {
                 if (shape == AmShapes.ArtworkHero && cornerRadius != 12.dp) {
-                    ContinuousRoundedRectangle(cornerRadius)
+                    cachedMochiRoundedRectangle(cornerRadius)
                 } else {
-                    shape
+                    shape.toHardwareClipShape()
                 }
             }
             Box(
@@ -377,27 +375,14 @@ fun AmNowPlayingArtwork(
                     .background(placeholderColor)
                     .drawWithCache {
                         val stroke = Stroke(width = 1.dp.toPx())
-                        if (heroShape is RoundedCornerShape) {
-                            val crPx = cornerRadius.toPx().coerceAtMost(size.minDimension * 0.5f)
-                            val corner = CornerRadius(crPx, crPx)
-                            onDrawWithContent {
-                                drawContent()
-                                drawRoundRect(
-                                    color = borderColor,
-                                    cornerRadius = corner,
-                                    style = stroke,
-                                )
-                            }
-                        } else {
-                            val outline = heroShape.createOutline(size, layoutDirection, this)
-                            onDrawWithContent {
-                                drawContent()
-                                drawOutline(
-                                    outline = outline,
-                                    color = borderColor,
-                                    style = stroke,
-                                )
-                            }
+                        val outline = heroShape.createOutline(size, layoutDirection, this)
+                        onDrawWithContent {
+                            drawContent()
+                            drawOutline(
+                                outline = outline,
+                                color = borderColor,
+                                style = stroke,
+                            )
                         }
                     },
                 contentAlignment = Alignment.Center,

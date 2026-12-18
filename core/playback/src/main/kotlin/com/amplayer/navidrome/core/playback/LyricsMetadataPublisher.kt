@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.playback
 
 import androidx.annotation.MainThread
 import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.amplayer.navidrome.core.model.LyricsTrack
@@ -252,9 +253,24 @@ internal class LyricsMetadataPublisher(
         }
 
         val allowOnline = !currentSettings.offlineMode && hasNetworkProvider()
-        if (!forceRestart &&
+        val alreadyObservingCurrentTrack = !forceRestart &&
             externalLyricsJob?.isActive == true &&
-            externalLyricsQueueItemId == currentItem.queueItemId &&
+            externalLyricsQueueItemId == currentItem.queueItemId
+        // Defer plugin external lyrics sync until the player reaches STATE_READY so getLyric
+        // never contends with getMediaSource on track start, while still clearing stale lyrics
+        // from the previous track immediately.
+        if (currentItem.song.serverId.isPluginId &&
+            !alreadyObservingCurrentTrack &&
+            exo.playbackState != Player.STATE_READY
+        ) {
+            cancelExternalLyricsObservation()
+            latestExternalLyricsTrack = null
+            latestExternalLyricsQueueItemId = null
+            syncLockscreenLyricsScheduler()
+            return
+        }
+
+        if (alreadyObservingCurrentTrack &&
             externalLyricsAllowOnline == allowOnline
         ) {
             if (currentSettings.statusBarLyricsEnabled && latestExternalLyricsQueueItemId == currentItem.queueItemId) {

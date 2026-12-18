@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
 import com.amplayer.navidrome.core.source.PluginCatalogPage
@@ -23,6 +24,7 @@ import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
 import com.amplayer.navidrome.core.source.PluginCustomSectionPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginLibrarySectionSpec
@@ -66,11 +68,12 @@ class MusicFreePluginAdapter(
     hostVersionProvider: () -> String = { DEFAULT_HOST_VERSION },
     languageProvider: () -> String = { currentHostLanguageTag() },
     deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
+    diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
     private val payloadCodec = PluginPayloadCodec(json)
     private val entityMapper = PluginEntityMapper(payloadCodec)
-    private val methodInvoker = PluginMethodInvoker(jsEngine, limits, encryptedStorage, languageProvider, json)
+    private val methodInvoker = PluginMethodInvoker(jsEngine, limits, encryptedStorage, languageProvider, json, diagnosticLogger)
     private val inspector = PluginInspector(jsEngine, limits, hostVersionProvider, languageProvider, json)
     private val catalogDelegate = PluginCatalogDelegate(methodInvoker, entityMapper, payloadCodec)
     private val accountDelegate = PluginAccountLibraryDelegate(methodInvoker, entityMapper, payloadCodec, clockMs)

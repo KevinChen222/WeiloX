@@ -1,11 +1,11 @@
-# WeiloX 音源插件开发指南（精简完整规范 · v2.0.42）
+# WeiloX 音源插件开发指南（精简完整规范 · v2.0.48）
 
 > **Language / 语言**：简体中文（当前） · [English Guide (`PLUGIN_DEVELOPMENT_GUIDE.en.md`)](./PLUGIN_DEVELOPMENT_GUIDE.en.md)
 
 > [!IMPORTANT]
 > **净室声明与配套 SDK**
 > - **纯开源播放器宿主**：WeiloX 仅提供开源播放器宿主与隔离脚本运行时，不内置、不托管任何第三方平台脚本或音源接口；所有插件均由开发者或用户自主编写导入。文档中 `*.example.com` 均为虚构占位域名。
-> - **100% 独立自包含规范（v2.0.42）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**42 项运行时钩子**、播客与灵活扩展、HLS/DASH 与 MediaDrm、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
+> - **100% 独立自包含规范（v2.0.48）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**42 项运行时钩子**、播客与灵活扩展、HLS/DASH 与 MediaDrm、分段 `Range` 读取、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
 > - **官方净室配套**：Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 模块化示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 
 ---
@@ -77,7 +77,7 @@ my-plugin-pkg/
 
 插件运行在独立隔离进程 `:source_sandbox`（`isolatedProcess="true"`）的 QuickJS ES2020+ 沙箱中，**每次钩子调用均在全新隔离 VM 执行**（模块级全局变量不跨次保留）。
 
-### 2.1 运行时看门狗与硬配额
+### 2.1 运行时看门狗、线程池与硬配额
 
 | 约束项 | 硬限额 | 超限错误码 / 行为 |
 | :--- | :--- | :--- |
@@ -85,6 +85,8 @@ my-plugin-pkg/
 | 单次调用总墙钟 | **`20,000 ms`**（含多跳 HTTP） | 终止进程，抛 `WATCHDOG_TOTAL_TIMEOUT` |
 | JS 堆 / 调用栈 / IPC 帧 | **`32 MiB`** / **`1 MiB`** / **`12 MiB`** | `JS_OUT_OF_MEMORY` / `JS_STACK_OVERFLOW` |
 | 单次 HTTP 超时 / 响应体 | 钳位 **`500–15,000 ms`**（默认 10s）/ **`8 MiB`** | 按调用独立取消在途 HTTP，不误伤并发调用 |
+
+- **沙箱性能机制**：`:source_sandbox` 内置 **4 线程 QuickJS 工作池**（`MAX_WORKER_THREADS = 4`）并发执行；多文件模块按包级 `(codeSha256, modulePath)` 键复用 QuickJS 字节码缓存；插件曲目活跃播放时沙箱空闲保活自动延长至 **10 分钟**（暂停、停止或切回非插件源后重新计时 **45 秒**释放进程）；`env.storage` 采用异步合并刷盘以减少加密 I/O 抖动。
 
 ### 2.2 `networkPolicy`（强制白名单与 SSRF 防护）
 
@@ -137,7 +139,10 @@ my-plugin-pkg/
 | `streamFormat` | `formatType` | `"progressive"` \| `"hls"` \| `"dash"`（缺省按 `.m3u8`/`.mpd` 或 `mimeType` 自动识别） |
 | `drm` | — | `{ scheme: "widevine"\|"clearkey", licenseUrl\|url?, licenseHeaders\|headers?, serverCertificateBase64\|serverCertificate?, multiSession?, usePluginLicenseHook?, context\|keyRequestContextJson? }`；`licenseUrl` 受 `networkPolicy` 校验；启用 DRM 强制禁磁盘缓存与下载 |
 | `allowDownload` / `allowPreload` | — | 单曲覆盖（非试听自适应/DRM 支持受限纯内存下一曲预热：`<= 1` 曲、`<= 4 MiB`、零磁盘写入） |
+| `preferChunkedRange` / `chunkSizeBytes` | — | 渐进 HTTP(S) 流分段 `Range` 读取开关与分片字节数：`preferChunkedRange` 缺省（`null`/`true`）启用分段 `Range` 并对 `200 OK` 无感回退，设 `false` 强制单次无界 `GET`；`chunkSizeBytes` 钳位 **`[256 KiB, 4 MiB]`**（默认 **`1 MiB`**） |
 | `expiresInSec`, `quality`, `mimeType`, `bitrateBps`, `sampleRateHz`, `bitDepth` | `expires`, `contentType`, `bitrate`/`br`/`bitrateKbps`(×1000), `sampleRate`/`sr`, `bitsPerSample` | 有效期（默认 600s，宿主内存钳位 15m 提前 10s 过期）与信号路径元数据 |
+
+- **完整缓存直通与歌词延迟预载**：当渐进流已 **100% 完整命中 `SimpleCache`** 时，播放直接读本地缓存并绕过 `getMediaSource`（仅 15s 局部预载绝不绕过）；自动歌词预载延迟至播放器进入 `STATE_READY` 后触发，避免首帧与取流争抢带宽。
 
 - **`acquireDrmLicense(request)`**：当 `drm.usePluginLicenseHook === true` 时**必须导出**（否则报 `UNSUPPORTED`）。Widevine 设备激活（Provisioning）始终由宿主原生执行，绝不调用此钩子；仅歌曲密钥挑战路由至此。`request = { scheme, keyRequestBase64, defaultUrl, requestType, context, licenseUrl?, keyServerUrl?, initDataBase64?, keyIds? }`，返回 Base64 字符串或 `{ licenseBase64 | license }`（全程脱敏不打日志；`cbcs` 全零 `default_KID` 宿主自动从 PSSH 回退替换）。
 
@@ -205,9 +210,9 @@ my-plugin-pkg/
 
 ---
 
-## 6. 并发控制与防风控（`requestPolicy`）
+## 6. 并发控制、高优先通道与防风控（`requestPolicy`）
 
-宿主内置三层防护：每插件独立并发信号量（默认 3，钳位 `1..8`）、宿主级单飞去重（同曲同档取流/取歌词合并）与 HTTP 429 `Retry-After` 自动冷却（上限 `10,000 ms`）。可通过 `requestPolicy` 细调 `maxConcurrentRequests`、`minRequestIntervalMs`（`0..5000`）、`respectRetryAfter`、`allowPreload`、`allowDownload`。列表页严禁 `Promise.all` 批量预调 `getMediaSource`。
+宿主内置多层防护与调度：每插件独立并发信号量（默认 3，钳位 `1..8`）、**播放高优先通道**（`getMediaSource`、`acquireDrmLicense` 与 LX `musicUrl` 优先于后台 `getLyric` / 目录请求并保留专属高优槽位）、**引用计数取消传播的宿主级单飞去重**（同曲同档取流/取歌词合并，全部等待者取消时级联取消在途执行）与 HTTP 429 `Retry-After` 自动冷却（上限 `10,000 ms`）。可通过 `requestPolicy` 细调 `maxConcurrentRequests`、`minRequestIntervalMs`（`0..5000`）、`respectRetryAfter`、`allowPreload`、`allowDownload`。列表页严禁 `Promise.all` 批量预调 `getMediaSource`。
 
 ---
 
@@ -218,7 +223,7 @@ my-plugin-pkg/
   - `crypto-js`（Java JCA 原生实现）：`MD5`/`SHA1`/`SHA256`/`SHA384`/`SHA512`、`Hmac*`、`PBKDF2`（上限 500k 轮）、`AES`（模式 `CBC`/`ECB`/`CTR`/`CFB`/`OFB`/`GCM`；填充 `Pkcs7`/`NoPadding`/`ZeroPadding`/`Iso10126`/`Iso97971`）、`enc.{Utf8,Hex,Base64,Base64url,Latin1}`、`format.{OpenSSL,Hex}`、`lib.{WordArray,CipherParams}`、`algo.*`；以及 **19 个精确子路径**：`crypto-js/{md5,sha1,sha256,sha512,hmac-md5,hmac-sha1,hmac-sha256,hmac-sha512,aes,enc-utf8,enc-hex,enc-base64,enc-latin1,mode-cbc,mode-ecb,mode-ctr,pad-pkcs7,pad-nopadding,pad-zeropadding}`。
   - `cheerio`（Jsoup 原生，单次最多 32 份文档）：`load`、选择器与常用遍历/取值方法。
   - `qs` / `querystring`、`he`、`dayjs`、`big-integer`（ES2020 `BigInt`）、`buffer`（`{ Buffer }`）、`url`（`{ URL, URLSearchParams }`）。
-- **全局对象**：`env`（`os`, `language`, `getUserVariables()`, `t()`, `storage`）、`fetch`（HLS/DASH MIME 按 UTF-8 文本解码）、`Headers`（含 `getSetCookie()`）、`Response`、`AbortController` / `AbortSignal`（含 `.abort`/`.timeout`）、`Buffer`、`URL`（`hostname` 规范小写）/ `URLSearchParams`、`TextEncoder` / `TextDecoder`、`atob` / `btoa`、`setTimeout` / `clearTimeout`（`0..5000 ms`，最多 64 个）、`process`（`env`/`version`/`platform`/`nextTick`）、`console`（保留最近 64 条、单条 512 字符）、`__filename` / `__dirname`、`lx`（含原生 `lx.utils.zlib.{inflate, deflate}`）。
+- **全局对象**：`env`（`os`, `language`, `getUserVariables()`, `t()`, `storage`）、`fetch`（HLS/DASH MIME 按 UTF-8 文本解码）、`Headers`（含 `getSetCookie()`）、`Response`、`AbortController` / `AbortSignal`（含 `.abort`/`.timeout`）、`Buffer`、`URL`（`hostname` 规范小写）/ `URLSearchParams`、`TextEncoder` / `TextDecoder`、`atob` / `btoa`、`setTimeout` / `clearTimeout`（`0..5000 ms`，最多 64 个）、`process`（`env`/`version`/`platform`/`nextTick`）、`console`（`log`/`info`/`warn`/`error`/`debug`，单次调用保留最近 64 条、单条上限 **1024 字符**并自动归入宿主诊断日志）、`__filename` / `__dirname`、`lx`（含原生 `lx.utils.zlib.{inflate, deflate}`）。
 - **明确禁用 / 不存在**：`fs`、`path`、`os`、`child_process`、`cluster`、`vm`、`worker_threads`、`stream`、`events`、`zlib`（`require('zlib')` 不可用；需要解压可用 `lx.utils.zlib` 或纯 JS 实现）、`net`、`tls`、`http`、`https`、`dns`、`dgram`、Node 原生 `crypto`、`XMLHttpRequest`、`WebSocket`、`ReadableStream`、`window`、`document`、`localStorage`、`sessionStorage`、`navigator`、`crypto.subtle`、`setInterval`/`clearInterval`。
 
 ---
@@ -236,7 +241,7 @@ node -e 'JSON.parse(require("fs").readFileSync("my-plugin-pkg/plugin.json","utf8
 (cd my-plugin-pkg && zip -r -X ../my-plugin.zip plugin.json icon.png locales src -x "*.DS_Store" "*__MACOSX*" "*Thumbs.db")
 
 # 3. WeiloX 真实 JVM QuickJS 沙箱离线校验（支持目录、.zip/.wlxplugin、.js）
-./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -PhostVersion=2.0.42 -Plang=zh-CN --no-daemon
+./gradlew :core:plugin-runtime:verifyPluginScript -PpluginFile=docs/plugin-sdk/demo-plugin-pkg -PhostVersion=2.0.48 -Plang=zh-CN --no-daemon
 
 # 4. 校验并确定性打包 .zip（有错误自动拒绝打包）
 ./gradlew :core:plugin-runtime:packPluginZip -PpluginDir=docs/plugin-sdk/demo-plugin-pkg -PoutputZip=/tmp/demo-plugin.zip --no-daemon
@@ -248,7 +253,15 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
   --outfile=dist/src/index.js
 ```
 
-### 8.2 高频故障速查
+### 8.2 运行时诊断日志导出与自动脱敏（远程排障）
+
+- **自动采集范围**：宿主环形缓冲（最近 `1,500` 条，滚动持久化于应用缓存目录约 `1 MiB`，跨重启与沙箱异常保留）持续采集 JS `console.{log,info,warn,error,debug}`、沙箱绑定/超时/方法异常、HTTP 状态码/耗时/白名单与 SSRF 拦截/429 冷却、认证流程摘要、流解析摘要、DRM 阶段/HTTP 状态与 ExoPlayer 播放/解码回退事件；报告头部自动附带宿主版本、Android/设备/ABI、`DeviceAudioCapabilities`（Widevine/ClearKey/Atmos/EAC3/AC3/ALAC/FLAC 支持）及已装插件清单。
+- **零泄密脱敏规则**：入库与导出双重脱敏，自动将敏感请求头（`Authorization`、`Cookie`、`Set-Cookie`、`Media-User-Token`、`Music-User-Token`、`X-API-Key` 等）、URL 敏感查询参数（`token`、`key`、`auth`、`sig`、`password`、`secret`、`cookie`、`mut` 等）、`Bearer`/`Basic` 令牌、JWT 及 Cookie 键值对替换为 `[REDACTED len=N]`；`userVariables` 仅输出键名与 `SET`/`EMPTY` 状态，绝不输出明文值。
+- **用户导出入口**：
+  - 单插件排障：**音源管理 → 插件详情 → 诊断日志**（一键分享 `.log` 文件、SAF 保存到本地文件、清空该插件日志）。
+  - 全局排障：**设置 → 系统 → 导出全部插件运行日志**（一键分享、保存到文件或清空全部日志）。
+
+### 8.3 高频故障速查
 
 | 现象 / 错误 | 根因与修复 |
 | :--- | :--- |
@@ -261,7 +274,7 @@ npx esbuild src/index.ts --bundle --platform=neutral --format=cjs --target=es202
 | 扫码风控或假阳性 | 扫码请求必设 `withCredentials: false, saveResponseCookies: false, headers: { Cookie: "" }`；`cookieDomains` 仅单一父域 |
 | 播客锁集播短提示语音 | 检测锁集标志/异常短时长直接抛 `UNAVAILABLE`，试听显式标 `isPreview: true, audioByteCachePolicy: "no-store"` |
 
-### 8.3 交付前自检清单
+### 8.4 交付前自检清单
 
 - [ ] `plugin.json` 合法（`schemaVersion: 1`、合理 `minHostVersion`、无尾逗号/注释）、图标 PNG/WebP/JPEG `<= 128 KiB`、无禁止后缀与垃圾文件。
 - [ ] `locales/zh-CN.json` 与 `locales/en.json` 键完整对齐；运行期文案全部走 `env.t(...)`，无硬编码单语种。

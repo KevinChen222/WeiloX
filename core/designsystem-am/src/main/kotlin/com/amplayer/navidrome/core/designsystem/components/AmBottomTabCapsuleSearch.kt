@@ -289,7 +289,7 @@ internal fun AmLiquidGlassSearchCapsule(
                     faceDarkFraction = backdropDarkness?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f,
                     faceDarkFractionProvider = { readSearchDarkness()?.coerceIn(0f, 1f) ?: if (colors.isDark) 1f else 0f },
                 )
-                .clip(CircleShape)
+                .clip(AmShapes.Pill)
                 .drawWithContent {
                     drawContent()
                     if (buttonState.pressProgress > 0.002f) {

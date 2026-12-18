@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.ui.server
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -9,6 +11,12 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +43,7 @@ import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginUpdateResult
 import com.amplayer.navidrome.ui.plugin.PluginAuthSheet
 import com.amplayer.navidrome.ui.plugin.PluginDetailScreen
+import com.amplayer.navidrome.ui.plugin.PluginDiagnosticLogExporter
 import com.amplayer.navidrome.ui.plugin.PluginIconBadge
 import com.amplayer.navidrome.ui.plugin.PluginImportConfirmDialog
 import com.amplayer.navidrome.ui.plugin.PluginImportOrigin
@@ -42,6 +51,9 @@ import com.amplayer.navidrome.ui.plugin.PluginImportUiState
 import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.PluginUrlImportDialog
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.MochiListSectionHeader
@@ -205,8 +217,38 @@ internal fun ServerPluginDetailRouteHost(
 ) {
     val context = LocalContext.current
     val toastController = LocalWeiloToastController.current
+    val scope = rememberCoroutineScope()
     val pluginUninstalledMsg = stringResource(R.string.plugin_detail_uninstalled)
     val pluginRouteLabel = stringResource(R.string.plugin_section_header)
+    val shareChooserTitle = stringResource(R.string.plugin_diag_share_chooser_title)
+    val exportSuccessMsg = stringResource(R.string.plugin_diag_export_success)
+    val exportFailedMsg = stringResource(R.string.plugin_diag_export_failed)
+    val shareFailedMsg = stringResource(R.string.plugin_diag_share_failed)
+    val clearedToastMsg = stringResource(R.string.plugin_diag_cleared_toast)
+
+    var diagnosticLogCount by remember(targetPlugin.pluginId) { mutableIntStateOf(0) }
+    LaunchedEffect(targetPlugin.pluginId, targetPlugin.updatedAtEpochMs) {
+        diagnosticLogCount = pluginViewModel.getDiagnosticLogCount(targetPlugin.pluginId)
+    }
+
+    val exportLogLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(PluginDiagnosticLogExporter.FILE_MIME_TYPE),
+    ) { targetUri ->
+        if (targetUri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            val writeResult = runCatching {
+                val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
+                withContext(Dispatchers.IO) {
+                    PluginDiagnosticLogExporter.writeReportToUri(context, targetUri, reportText).getOrThrow()
+                }
+            }
+            writeResult.onSuccess {
+                toastController.showSuccess(exportSuccessMsg)
+            }.onFailure {
+                toastController.showError(exportFailedMsg)
+            }
+        }
+    }
 
     PluginDetailScreen(
         plugin = targetPlugin,
@@ -279,6 +321,43 @@ internal fun ServerPluginDetailRouteHost(
         onRefreshAuthStatus = pluginViewModel::refreshAuthStatus,
         onLogout = pluginViewModel::logoutPlugin,
         onAuthChanged = { onPluginAuthChanged(targetPlugin.serverId) },
+        diagnosticLogCount = diagnosticLogCount,
+        onShareDiagnosticLog = {
+            scope.launch {
+                val shareResult = runCatching {
+                    val fileName = pluginViewModel.suggestedDiagnosticFileName(targetPlugin.pluginId)
+                    val reportText = pluginViewModel.buildDiagnosticReport(targetPlugin.pluginId)
+                    withContext(Dispatchers.IO) {
+                        PluginDiagnosticLogExporter.writeShareFileAndCreateIntent(
+                            context = context,
+                            fileName = fileName,
+                            reportText = reportText,
+                            chooserTitle = shareChooserTitle,
+                        )
+                    }
+                }
+                shareResult.onSuccess { intent ->
+                    runCatching { context.startActivity(intent) }
+                        .onFailure { toastController.showError(shareFailedMsg) }
+                }.onFailure {
+                    toastController.showError(shareFailedMsg)
+                }
+            }
+        },
+        onExportDiagnosticLogToFile = {
+            runCatching {
+                exportLogLauncher.launch(pluginViewModel.suggestedDiagnosticFileName(targetPlugin.pluginId))
+            }.onFailure {
+                toastController.showError(exportFailedMsg)
+            }
+        },
+        onClearDiagnosticLogs = {
+            scope.launch {
+                pluginViewModel.clearDiagnosticLogs(targetPlugin.pluginId)
+                diagnosticLogCount = 0
+                toastController.showInfo(clearedToastMsg)
+            }
+        },
         modifier = Modifier.fillMaxSize(),
     )
 }

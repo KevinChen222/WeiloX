@@ -23,6 +23,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
@@ -44,11 +45,11 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiChip
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
-import androidx.compose.foundation.shape.RoundedCornerShape
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.list.mochiReorderable
 import ui.feice.mochi.list.rememberMochiReorderState
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
@@ -64,11 +65,11 @@ import com.amplayer.navidrome.ui.ServerFormCard
 import com.amplayer.navidrome.ui.ServerFormContract
 import com.amplayer.navidrome.ui.ServerFormTextField
 import com.amplayer.navidrome.ui.ServerHttpToggleRow
-import com.kyant.capsule.ContinuousCapsule
-import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.collections.immutable.persistentListOf
 
-private val EndpointCardShape = RoundedCornerShape(14.dp)
+private val EndpointCardShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    MochiRoundedRectangle(14.dp)
+}
 
 /**
  * Top status & routing control panel rendered on the single-server detail page when editing an

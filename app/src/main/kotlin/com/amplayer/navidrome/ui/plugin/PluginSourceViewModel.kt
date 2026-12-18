@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.PlaybackCacheController
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginKind
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginPermissionDiff
@@ -82,11 +83,13 @@ class PluginSourceViewModel internal constructor(
     private val clearImageMemoryCache: () -> Unit = {},
     private val resolveUriDisplayName: suspend (Uri) -> String? = { null },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val diagnosticLogger: PluginDiagnosticLogger? = null,
 ) : ViewModel() {
 
     @Inject
     constructor(
         optionalPluginManager: Optional<PluginManager>,
+        optionalDiagnosticLogger: Optional<PluginDiagnosticLogger>,
         serverRepository: ServerRepository,
         libraryRepository: LibraryRepository,
         sessionCoordinator: ServerSessionCoordinator,
@@ -106,6 +109,7 @@ class PluginSourceViewModel internal constructor(
         clearOtherCacheForServer = { serverId -> otherCacheRepository.clearRemoteOtherCache(serverId) },
         clearImageMemoryCache = { clearCoilMemoryCache(context) },
         resolveUriDisplayName = { uri -> resolveDocumentDisplayName(context, uri) },
+        diagnosticLogger = optionalDiagnosticLogger.orElse(null),
     )
 
     val isPluginRuntimeAvailable: Boolean
@@ -510,6 +514,25 @@ class PluginSourceViewModel internal constructor(
         val manager = pluginManager ?: return Result.failure(IllegalStateException("Plugin runtime unavailable"))
         return manager.logoutPlugin(pluginId)
     }
+
+    suspend fun getDiagnosticLogCount(pluginId: String? = null): Int = withContext(ioDispatcher) {
+        diagnosticLogger?.entryCount(pluginId) ?: 0
+    }
+
+    suspend fun buildDiagnosticReport(pluginId: String? = null): String = withContext(ioDispatcher) {
+        PluginDiagnosticLogExporter.buildReportText(
+            pluginManager = pluginManager,
+            diagnosticLogger = diagnosticLogger,
+            targetPluginId = pluginId,
+        )
+    }
+
+    suspend fun clearDiagnosticLogs(pluginId: String? = null) = withContext(ioDispatcher) {
+        diagnosticLogger?.clear(pluginId)
+    }
+
+    fun suggestedDiagnosticFileName(pluginId: String? = null): String =
+        PluginDiagnosticLogExporter.suggestedFileName(pluginId)
 
     internal class PluginImportTooLargeException :
         IllegalArgumentException("Plugin file exceeds max size")

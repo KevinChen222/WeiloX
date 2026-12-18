@@ -9,7 +9,6 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
@@ -64,12 +63,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
- * Hardware-accelerated (`Outline.Rounded`) clip shape applied to the sliding track row only while
- * actively dragged, matching WeiloX's `AmShapes.ContextMenuInnerRadius` (`22.dp`) and the floating
- * swipe capsule tile's curvature.
+ * G2 continuous clip shape (`AmShapes.ContextMenuInner`, `22.dp`) applied to the sliding track row
+ * only while actively dragged, matching the floating swipe capsule tile's curvature.
  */
-private val TrackSwipeActiveRowShape: RoundedCornerShape =
-    RoundedCornerShape(AmShapes.ContextMenuInnerRadius)
+private val TrackSwipeActiveRowShape: Shape
+    get() = AmShapes.ContextMenuInner
 
 /**
  * Pure gesture arbitration, rubber-band mapping, floating capsule tile geometry, and threshold
@@ -518,8 +516,8 @@ private class TrackSwipeRowState(
  * Zero-idle-layer offset & hardware-rounded-clip modifier for the sliding track row:
  * - At rest (`!rowState.isOffsetActive`): uses plain `place(0, 0)` with zero `graphicsLayer`
  *   allocation to preserve 120Hz scrolling performance across large track lists.
- * - While actively swiping: promotes the single active row into `placeWithLayer` with hardware
- *   `RoundedCornerShape` (`Outline.Rounded`) clip and draw-phase `translationX`.
+ * - While actively swiping: promotes the single active row into `placeWithLayer` with G2
+ *   `AmShapes.ContextMenuInner` clip and draw-phase `translationX`.
  */
 private data class TrackSwipeOffsetElement(
     val rowState: TrackSwipeRowState,

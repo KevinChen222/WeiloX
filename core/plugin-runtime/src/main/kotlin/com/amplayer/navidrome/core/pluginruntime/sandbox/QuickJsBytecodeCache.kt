@@ -51,6 +51,9 @@ internal class QuickJsBytecodeCache(
     private val bootstrapMisses = AtomicLong(0L)
     private val scriptHits = AtomicLong(0L)
     private val scriptMisses = AtomicLong(0L)
+    private val contentHashComputations = AtomicLong(0L)
+
+    internal fun contentHashComputationsForTesting(): Long = contentHashComputations.get()
 
     fun getOrCompileCoreBytecode(qjs: QuickJs): CoreRuntimeBytecode {
         synchronized(lock) {
@@ -95,8 +98,14 @@ internal class QuickJsBytecodeCache(
 
     fun getOrCompilePluginBytecode(qjs: QuickJs, request: PluginJsEvalRequest): ByteArray {
         val isRaw = request.mode == PluginEvalMode.EVAL_RAW
-        val cleaned = request.scriptCode.removePrefix("\uFEFF")
-        val cacheKey = (if (isRaw) "raw:" else "cjs:") + sha256Hex(cleaned)
+        val trimmedSha = request.codeSha256?.trim()?.takeIf { it.isNotEmpty() }
+        val cacheKey = if (trimmedSha != null) {
+            (if (isRaw) "raw:" else "cjs:") + trimmedSha
+        } else {
+            val cleanedForHash = request.scriptCode.removePrefix("\uFEFF")
+            contentHashComputations.incrementAndGet()
+            (if (isRaw) "raw:" else "cjs:") + sha256Hex(cleanedForHash)
+        }
         synchronized(lock) {
             scriptBytecodeLru[cacheKey]?.let {
                 scriptHits.incrementAndGet()
@@ -104,6 +113,7 @@ internal class QuickJsBytecodeCache(
             }
         }
         scriptMisses.incrementAndGet()
+        val cleaned = request.scriptCode.removePrefix("\uFEFF")
         val wrapped = if (isRaw) {
             "globalThis.__pluginEntry = function(require, env, process, Buffer, URL, URLSearchParams, lx, console) {\n$cleaned\n};"
         } else {
@@ -121,9 +131,16 @@ internal class QuickJsBytecodeCache(
         qjs: QuickJs,
         modulePath: String,
         sourceCode: String,
+        packageCodeSha256: String? = null,
     ): ByteArray {
-        val cleaned = sourceCode.removePrefix("\uFEFF")
-        val cacheKey = "mod:" + sha256Hex(cleaned)
+        val trimmedPkgSha = packageCodeSha256?.trim()?.takeIf { it.isNotEmpty() }
+        val cacheKey = if (trimmedPkgSha != null) {
+            "pkgmod:$trimmedPkgSha:$modulePath"
+        } else {
+            val cleanedForHash = sourceCode.removePrefix("\uFEFF")
+            contentHashComputations.incrementAndGet()
+            "mod:" + sha256Hex(cleanedForHash)
+        }
         synchronized(lock) {
             moduleBytecodeLru[cacheKey]?.let {
                 scriptHits.incrementAndGet()
@@ -131,6 +148,7 @@ internal class QuickJsBytecodeCache(
             }
         }
         scriptMisses.incrementAndGet()
+        val cleaned = sourceCode.removePrefix("\uFEFF")
         val wrapped =
             "globalThis.__registerLastModule(function(module, exports, require, __filename, __dirname, env, process, Buffer, URL, URLSearchParams, lx, console) {\n$cleaned\n});"
         val compiled = qjs.compile(wrapped, filename = modulePath, asModule = false)
@@ -159,6 +177,7 @@ internal class QuickJsBytecodeCache(
         bootstrapMisses.set(0L)
         scriptHits.set(0L)
         scriptMisses.set(0L)
+        contentHashComputations.set(0L)
     }
 
     companion object {

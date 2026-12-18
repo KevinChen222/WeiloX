@@ -11,7 +11,6 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -45,6 +44,7 @@ import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.mochi.PreviewChromeOccluderZone
 import com.amplayer.navidrome.core.designsystem.mochi.previewChromeCapsuleOccluder
 import com.amplayer.navidrome.core.designsystem.theme.AmColors
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
@@ -263,7 +263,7 @@ internal fun AmCircularGlassTabButton(
                     scaleY = s
                     alpha = p.coerceIn(0f, 1f)
                 }
-                .clip(CircleShape)
+                .clip(AmShapes.Pill)
                 .drawBehind {
                     val activeCircleFill = resolveTabLensSurfaceTokens(
                         isDark = colors.isDark,

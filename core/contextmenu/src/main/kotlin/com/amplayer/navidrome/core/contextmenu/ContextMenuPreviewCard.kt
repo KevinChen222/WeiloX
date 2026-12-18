@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.layout.wrapContentSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
@@ -67,7 +66,9 @@ import com.amplayer.navidrome.core.designsystem.theme.AmDarkColors
 import com.amplayer.navidrome.core.designsystem.theme.AmLightColors
 import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.kyant.capsule.ContinuousRoundedRectangle
 import java.io.File
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 internal const val AM_CONTEXT_MENU_PREVIEW_ARTWORK_INSET_DP: Float = 12f
 internal const val AM_CONTEXT_MENU_PREVIEW_FOOTER_HEIGHT_DP: Float = 64f
@@ -181,11 +182,11 @@ private class AnalyticPreviewRoundedRectShape(
 }
 
 private class HalfDpRoundedShapeCache {
-    private val cache = HashMap<Int, RoundedCornerShape>(32)
+    private val cache = HashMap<Int, ContinuousRoundedRectangle>(32)
 
-    fun get(radiusDp: Float): RoundedCornerShape {
+    fun get(radiusDp: Float): ContinuousRoundedRectangle {
         val bucket = (radiusDp.coerceAtLeast(0f) * 2f).roundToInt()
-        return cache.getOrPut(bucket) { RoundedCornerShape((bucket * 0.5f).dp) }
+        return cache.getOrPut(bucket) { MochiRoundedRectangle((bucket * 0.5f).dp) }
     }
 }
 

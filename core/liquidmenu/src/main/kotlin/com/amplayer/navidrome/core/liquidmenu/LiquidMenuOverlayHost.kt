@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.statusBars
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -46,22 +45,25 @@ import com.amplayer.navidrome.core.liquidglass.optics.rememberQuantizedBlurEffec
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassEnvironment
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlinx.coroutines.flow.first
 import kotlin.math.roundToInt
 
 private class CachedInnerClipShapeHolder {
     private var lastKey: Int = Int.MIN_VALUE
-    private var cached: RoundedCornerShape =
-        RoundedCornerShape(LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP.dp)
+    private var cached: ContinuousRoundedRectangle? = null
 
-    fun get(radiusDp: Float): RoundedCornerShape {
+    fun get(radiusDp: Float): ContinuousRoundedRectangle {
         val safe = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(1f) else LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
         val key = (safe * 4f).roundToInt()
-        if (key != lastKey) {
+        val existing = cached
+        if (key != lastKey || existing == null) {
             lastKey = key
-            cached = RoundedCornerShape((key * 0.25f).dp)
+            val created = ContinuousRoundedRectangle((key * 0.25f).dp)
+            cached = created
+            return created
         }
-        return cached
+        return existing
     }
 }
 
@@ -584,7 +586,7 @@ fun LiquidMenuOverlayHost(
                     CompositionLocalProvider(
                         LocalLiquidMenuTargetRegistry provides targetRegistry,
                     ) {
-                        // Hardware analytical Outline.Rounded clip (zero CPU SW Path Mask)
+                        // G2 ContinuousRoundedRectangle clip (0.25dp quantized cache)
                         // wrapping the inner portal-zoomed & transiently blurred menu content.
                         Box(
                             modifier = Modifier.graphicsLayer {

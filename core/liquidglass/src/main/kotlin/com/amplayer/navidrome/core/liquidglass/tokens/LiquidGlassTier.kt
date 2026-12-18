@@ -26,7 +26,7 @@ enum class LiquidGlassTier {
     fun isTintedStyle(): Boolean = normalizedMode() == BALANCED_HAZE
 
     companion object {
-        val Default: LiquidGlassTier = BALANCED_HAZE
+        val Default: LiquidGlassTier = ULTRA_LIQUID_GLASS
 
         /** Maps a persisted enum name back to the current tier model, tolerating legacy names. */
         fun fromPersistedName(name: String?): LiquidGlassTier = when (name) {
@@ -65,6 +65,6 @@ fun resolveGlassEngine(
 }
 
 val LocalLiquidGlassTier: ProvidableCompositionLocal<LiquidGlassTier> =
-    staticCompositionLocalOf { LiquidGlassTier.BALANCED_HAZE }
+    staticCompositionLocalOf { LiquidGlassTier.ULTRA_LIQUID_GLASS }
 
 private const val ANDROID_13_API: Int = 33

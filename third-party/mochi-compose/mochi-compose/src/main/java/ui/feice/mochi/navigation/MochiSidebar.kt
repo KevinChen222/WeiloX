@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
@@ -77,6 +76,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.math.abs
 import kotlin.math.min
@@ -95,6 +95,7 @@ import ui.feice.mochi.basic.MochiSearchBarDefaults
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.shadow.drawMochiShadow
 import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiContinuity
 import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.theme.MochiTheme
@@ -331,7 +332,13 @@ public fun MochiSidebarLayout(
                     val top = FloatingTopCorner
                     val radius = with(density) { (bl - insetPx).toDp() }.coerceAtLeast(top)
                     val shape = remember(radius) {
-                        RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = radius, bottomStart = radius)
+                        ContinuousRoundedRectangle(
+                            topStart = top,
+                            topEnd = top,
+                            bottomEnd = radius,
+                            bottomStart = radius,
+                            continuity = MochiContinuity,
+                        )
                     }
                     val dark = MochiTheme.colorScheme.isDark
                     val shadow = MochiTheme.shadows.floating

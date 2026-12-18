@@ -170,7 +170,7 @@ class PlaybackSettingsAndNetworkPolicyTest {
         assertEquals(12 * 1024 * 1024, AmLoadControlFactory.TARGET_BUFFER_BYTES)
         assertEquals(15_000, AmLoadControlFactory.MIN_BUFFER_MS)
         assertEquals(60_000, AmLoadControlFactory.MAX_BUFFER_MS)
-        assertEquals(1_500, AmLoadControlFactory.BUFFER_FOR_PLAYBACK_MS)
+        assertEquals(900, AmLoadControlFactory.BUFFER_FOR_PLAYBACK_MS)
         assertEquals(3_000, AmLoadControlFactory.BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS)
         assertFalse(AmLoadControlFactory.PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS)
         AmLoadControlFactory.create(AudioBufferProfile.STANDARD)

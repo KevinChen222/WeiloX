@@ -232,6 +232,52 @@ class LyricsViewModelDemandTest {
     }
 
     @Test
+    fun pluginTrackDefersBackgroundAndStatusBarLyricsWhileBufferingButLoadsImmediatelyWhenPanelVisible() = runBlocking {
+        withTimeout(5_000L) {
+            val pluginSong = Song(
+                id = "plg-1",
+                serverId = ServerId.forPlugin("demo_plugin"),
+                title = "Plugin Track",
+                displayArtist = "Plugin Artist",
+            )
+            val repo = RecordingRepository()
+            withLyricsViewModel(repo, preloadDebounceMs = 20L) { viewModel, playbackState ->
+                // Buffering plugin track with panel closed (and even statusBarLyricsEnabled = true) must stay CACHE_ONLY.
+                viewModel.setLyricsPanelVisible(false)
+                playbackState.value = PlaybackUiState(
+                    currentSong = pluginSong,
+                    isPlaying = false,
+                    isBuffering = true,
+                    statusBarLyricsEnabled = true,
+                )
+                assertEquals(pluginSong to LyricsLookupMode.CACHE_ONLY, repo.observations.receive())
+                delay(60L)
+                assertTrue("Buffering plugin track must not start ONLINE getLyric", repo.observations.tryReceive().isFailure)
+
+                // Once ready and playing, ONLINE lookup fires immediately.
+                playbackState.value = PlaybackUiState(
+                    currentSong = pluginSong,
+                    isPlaying = true,
+                    isBuffering = false,
+                    statusBarLyricsEnabled = true,
+                )
+                assertEquals(pluginSong to LyricsLookupMode.ONLINE, repo.observations.receive())
+
+                // Next plugin track starts buffering with lyrics panel explicitly visible -> loads ONLINE immediately.
+                val secondPluginSong = pluginSong.copy(id = "plg-2", title = "Plugin Track 2")
+                viewModel.setLyricsPanelVisible(true)
+                playbackState.value = PlaybackUiState(
+                    currentSong = secondPluginSong,
+                    isPlaying = false,
+                    isBuffering = true,
+                    statusBarLyricsEnabled = false,
+                )
+                assertEquals(secondPluginSong to LyricsLookupMode.ONLINE, repo.observations.receive())
+            }
+        }
+    }
+
+    @Test
     fun rapidAdjustmentsWhileFirstWriteAndFlowEchoAreDelayedAccumulateWithoutLostUpdates() = runBlocking {
         withTimeout(5_000L) {
             val firstWriteStarted = CompletableDeferred<Unit>()

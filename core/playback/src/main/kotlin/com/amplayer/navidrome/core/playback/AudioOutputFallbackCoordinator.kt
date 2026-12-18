@@ -38,6 +38,10 @@ import com.amplayer.navidrome.core.playback.stream.PlaybackStringResolver
 import com.amplayer.navidrome.core.playback.stream.TranscodeSeekPlan
 import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import java.io.IOException
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
@@ -69,6 +73,7 @@ internal class AudioOutputFallbackCoordinator(
     private val onPluginCompatibleFallback: (
         (serverId: ServerId, songId: String, excludeCodecs: List<String>, qualityOverride: AudioQualityTier?) -> Unit
     )? = null,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     private enum class CompatibleFallbackOutcome {
         SCHEDULED,
@@ -494,6 +499,18 @@ internal class AudioOutputFallbackCoordinator(
             compatibleOutcome == CompatibleFallbackOutcome.IN_FLIGHT ||
             adaptiveRetrying
         val snapshot = host.queueManager.currentSnapshot
+        val failingSong = snapshot.currentItem?.song
+        if (failingSong != null && failingSong.serverId.isPluginId) {
+            val rootCause = generateSequence<Throwable>(error) { it.cause }.lastOrNull()
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.PLAYBACK,
+                pluginId = failingSong.serverId.pluginIdOrNull,
+                event = "player_error",
+                message = "PlaybackException code=${error.errorCode}(${error.errorCodeName}) song=${failingSong.id} retrying=$retrying",
+                detail = "cause=${rootCause?.javaClass?.simpleName}:${rootCause?.message.orEmpty()} ffmpeg=$ffmpegRetrying codecFallback=${compatibleOutcome.name} adaptiveRefresh=$adaptiveRetrying",
+            )
+        }
         updateInterpolatorOnError(snapshot, retrying)
         val errorMessage = when {
             retrying -> null
@@ -858,6 +875,14 @@ internal class AudioOutputFallbackCoordinator(
                             "step=$compatibleAudioFallbackStep codecs=$redactedCodecs",
                     )
                 }
+                diagnosticLogger.log(
+                    level = PluginLogLevel.ERROR,
+                    category = PluginLogCategory.PLAYBACK,
+                    pluginId = queueItem.song.serverId.pluginIdOrNull,
+                    event = "codec_fallback_exhausted",
+                    message = "Compatible audio fallback exhausted for song=${queueItem.song.id} step=$compatibleAudioFallbackStep",
+                    detail = "excludedCodecs=[$redactedCodecs]",
+                )
                 nextTrackPreloader?.cancel()
                 stopProgressTicker()
                 host.effects.onPlaybackInterrupted()
@@ -955,6 +980,14 @@ internal class AudioOutputFallbackCoordinator(
                     "qualityOverride=${qualityOverride?.wireKey ?: "same"}",
             )
         }
+        diagnosticLogger.log(
+            level = PluginLogLevel.WARN,
+            category = PluginLogCategory.PLAYBACK,
+            pluginId = queueItem.song.serverId.pluginIdOrNull,
+            event = "codec_fallback_step",
+            message = "Scheduling compatible audio fallback step=$nextStep for song=${queueItem.song.id}",
+            detail = "excludeCodecs=[${excludeCodecsSnapshot.joinToString(",")}] qualityOverride=${qualityOverride?.wireKey ?: "same"}",
+        )
 
         host.mainScope.launch {
             try {
@@ -1033,6 +1066,13 @@ internal class AudioOutputFallbackCoordinator(
             fallbackPositionMs = host.queueManager.currentSnapshot.positionMs,
         )
         adaptiveUrlRefreshAttemptedQueueItemId = queueItem.queueItemId
+        diagnosticLogger.log(
+            level = PluginLogLevel.WARN,
+            category = PluginLogCategory.PLAYBACK,
+            pluginId = queueItem.song.serverId.pluginIdOrNull,
+            event = "adaptive_url_refresh_retry",
+            message = "Scheduling single adaptive URL refresh retry for song=${queueItem.song.id}",
+        )
 
         host.mainScope.launch {
             yield()

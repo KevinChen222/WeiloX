@@ -7,6 +7,9 @@
         name="debug_logs"
         path="debug_logs/" />
     <cache-path
+        name="plugin_diagnostics"
+        path="plugin_diagnostics/" />
+    <cache-path
         name="shared_cache"
         path="." />
 </paths>

@@ -123,6 +123,13 @@ class LiquidProgressiveBlurTest {
             val totalWeight = w0 + 2.0 * pairWeights.sum()
             assertEquals("Gaussian kernel weights must sum to 1.0", 1.0, totalWeight, 1e-5)
         }
+
+        // 16-halfTap shader includes adaptive low-sigma 5-tap & 9-tap branches with strict SkSL compliance
+        val fullAgsl = buildProgressiveTopBlurAgsl(16)
+        assertTrue(fullAgsl.contains("if (s < 1.5)"))
+        assertTrue(fullAgsl.contains("if (s < 3.6)"))
+        assertFalse(Regex("""\b\d+\.\d+h\b""").containsMatchIn(fullAgsl))
+        assertFalse(Regex("""\bvec[234]\b""").containsMatchIn(fullAgsl))
     }
 
     @Test

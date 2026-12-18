@@ -29,6 +29,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
@@ -68,6 +69,37 @@ internal val ALBUM_TRACK_DIVIDER_START_INDENT =
 internal val ALBUM_TRACK_ROW_HEIGHT = 52.dp
 internal val ALBUM_TRACK_MORE_END_PADDING = 10.dp
 
+/**
+ * Computes the horizontal track-number slot width for an album so 3-digit (`100+`) and 4-digit
+ * (`1000+`) tabular indices never clip while preserving the `22.dp` layout for standard 1–2 digit
+ * albums.
+ */
+internal fun resolveAlbumTrackNumberSlotWidth(maxTrackNumberLabelLength: Int): Dp = when {
+    maxTrackNumberLabelLength <= 2 -> ALBUM_TRACK_NUMBER_SLOT_WIDTH
+    maxTrackNumberLabelLength == 3 -> 34.dp
+    maxTrackNumberLabelLength == 4 -> 44.dp
+    else -> (44 + (maxTrackNumberLabelLength.coerceAtMost(6) - 4) * 10).dp
+}
+
+internal fun resolveAlbumTrackNumberSlotWidthForDiscGroups(
+    discGroups: List<Map.Entry<Int, List<Song>>>,
+): Dp {
+    var maxDigits = 0
+    discGroups.forEach { (_, discSongs) ->
+        discSongs.forEachIndexed { localIdx, song ->
+            val labelLen = AlbumMetadataFormatter.formatTrackNumber(
+                trackNumber = song.trackNumber,
+                fallbackZeroBasedIndex = localIdx,
+            ).length
+            if (labelLen > maxDigits) maxDigits = labelLen
+        }
+    }
+    return resolveAlbumTrackNumberSlotWidth(maxDigits)
+}
+
+internal fun resolveAlbumTrackDividerStartIndent(trackNumberSlotWidth: Dp): Dp =
+    ALBUM_CONTENT_HORIZONTAL_PADDING + trackNumberSlotWidth + ALBUM_TRACK_NUMBER_TITLE_GAP
+
 private class TrackRowBoundsHolder {
     var centerYFraction: Float = 0.45f
     var boundsInRoot: Rect? = null
@@ -103,6 +135,7 @@ internal fun AlbumTrackSwipeRowItem(
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
     onShowMediaInfo: (Song) -> Unit,
     onOpenLyricsShare: ((Song) -> Unit)?,
+    trackNumberSlotWidth: Dp = ALBUM_TRACK_NUMBER_SLOT_WIDTH,
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
@@ -187,6 +220,7 @@ internal fun AlbumTrackSwipeRowItem(
                 trackNumber = song.trackNumber,
                 fallbackZeroBasedIndex = localIdx,
             ),
+            trackNumberSlotWidth = trackNumberSlotWidth,
             song = song,
             isCurrent = isCurrent,
             isPlaying = isPlaying,
@@ -200,7 +234,7 @@ internal fun AlbumTrackSwipeRowItem(
     }
     if (showBottomDivider) {
         AmHairlineDivider(
-            startIndent = ALBUM_TRACK_DIVIDER_START_INDENT,
+            startIndent = resolveAlbumTrackDividerStartIndent(trackNumberSlotWidth),
             endIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
             color = hairlineDivider,
         )
@@ -220,6 +254,7 @@ internal fun ImmersiveAlbumTrackRow(
     isLightBackdrop: Boolean,
     onPlay: () -> Unit,
     onOpenContextMenu: (Float, Rect?, String?) -> Unit,
+    trackNumberSlotWidth: Dp = ALBUM_TRACK_NUMBER_SLOT_WIDTH,
 ) {
     val view = LocalView.current
     val boundsHolder = remember { TrackRowBoundsHolder() }
@@ -281,9 +316,9 @@ internal fun ImmersiveAlbumTrackRow(
                 }
             }
 
-            // Track number slot centered at x=31dp (20..42dp), followed by 10dp gap so title starts at x=52dp
+            // Track number slot centered within [trackNumberSlotWidth], followed by 10dp gap before title
             Box(
-                modifier = Modifier.width(ALBUM_TRACK_NUMBER_SLOT_WIDTH),
+                modifier = Modifier.width(trackNumberSlotWidth),
                 contentAlignment = Alignment.Center,
             ) {
                 if (isCurrent) {

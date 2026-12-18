@@ -7,6 +7,7 @@ import com.amplayer.navidrome.core.pluginruntime.adapter.LxEnhancerAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
 import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
+import com.amplayer.navidrome.core.pluginruntime.diagnostics.PluginDiagnosticLogStore
 import com.amplayer.navidrome.core.pluginruntime.http.OkHttpPluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.manager.DefaultPluginManager
@@ -21,9 +22,11 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.pluginruntime.security.PluginSecretCipher
 import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
 import com.amplayer.navidrome.core.source.ArtworkUrlResolver
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
+import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
 import com.amplayer.navidrome.core.source.PluginSessionIsolator
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
@@ -86,19 +89,48 @@ internal object PluginRuntimeModule {
 
     @Provides
     @Singleton
+    fun providePluginDiagnosticLogStore(
+        @ApplicationContext context: Context,
+    ): PluginDiagnosticLogStore = PluginDiagnosticLogStore(
+        storageFile = File(
+            File(context.cacheDir, PluginDiagnosticLogStore.DIAGNOSTICS_DIR_NAME),
+            PluginDiagnosticLogStore.LOG_FILE_NAME,
+        ),
+    )
+
+    @Provides
+    @Singleton
+    fun providePluginDiagnosticLogger(
+        store: PluginDiagnosticLogStore,
+    ): PluginDiagnosticLogger = store
+
+    @Provides
+    @Singleton
     fun providePluginHttpProxy(
         cookieJarRegistry: PluginCookieJarRegistry,
-    ): PluginHttpProxy = OkHttpPluginHttpProxy(cookieJarRegistry)
+        diagnosticLogger: PluginDiagnosticLogger,
+    ): PluginHttpProxy = OkHttpPluginHttpProxy(
+        cookieJarRegistry = cookieJarRegistry,
+        diagnosticLogger = diagnosticLogger,
+    )
 
     @Provides
     @Singleton
     fun providePluginJsEngine(
         @ApplicationContext context: Context,
         httpProxy: PluginHttpProxy,
+        diagnosticLogger: PluginDiagnosticLogger,
     ): PluginJsEngine = IsolatedSandboxPluginJsEngine(
         context = context,
         httpProxy = httpProxy,
+        diagnosticLogger = diagnosticLogger,
     )
+
+    @Provides
+    @Singleton
+    fun providePluginSandboxKeepAlive(
+        jsEngine: PluginJsEngine,
+    ): PluginSandboxKeepAlive = (jsEngine as? PluginSandboxKeepAlive) ?: PluginSandboxKeepAlive { }
 
     @Provides
     @Singleton
@@ -112,12 +144,14 @@ internal object PluginRuntimeModule {
         jsEngine: PluginJsEngine,
         encryptedStorage: PluginEncryptedStorage,
         deviceAudioCapabilitiesProvider: DeviceAudioCapabilitiesProvider,
+        diagnosticLogger: PluginDiagnosticLogger,
     ): MusicFreePluginAdapter = MusicFreePluginAdapter(
         jsEngine = jsEngine,
         encryptedStorage = encryptedStorage,
         hostVersionProvider = { resolveHostVersionName(context) },
         languageProvider = { resolveHostLanguageTag(context) },
         deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider::invoke,
+        diagnosticLogger = diagnosticLogger,
     )
 
     @Provides
@@ -126,10 +160,12 @@ internal object PluginRuntimeModule {
         @ApplicationContext context: Context,
         jsEngine: PluginJsEngine,
         encryptedStorage: PluginEncryptedStorage,
+        diagnosticLogger: PluginDiagnosticLogger,
     ): LxEnhancerAdapter = LxEnhancerAdapter(
         jsEngine = jsEngine,
         encryptedStorage = encryptedStorage,
         languageProvider = { resolveHostLanguageTag(context) },
+        diagnosticLogger = diagnosticLogger,
     )
 
     @Provides
@@ -139,11 +175,13 @@ internal object PluginRuntimeModule {
         fileStore: PluginEncryptedFileStore,
         cookieJarRegistry: PluginCookieJarRegistry,
         userVariablesStore: PluginUserVariablesStore,
+        diagnosticLogger: PluginDiagnosticLogger,
     ): PluginAuthCoordinator = PluginAuthCoordinator(
         adapter = adapter,
         fileStore = fileStore,
         cookieJarRegistry = cookieJarRegistry,
         userVariablesStore = userVariablesStore,
+        diagnosticLogger = diagnosticLogger,
     )
 
     @Provides
@@ -167,6 +205,7 @@ internal object PluginRuntimeModule {
         encryptedStorage: PluginEncryptedStorage,
         uninstallCleanupListeners: Set<@JvmSuppressWildcards PluginUninstallCleanupListener>,
         deviceAudioCapabilitiesProvider: DeviceAudioCapabilitiesProvider,
+        diagnosticLogger: PluginDiagnosticLogger,
     ): DefaultPluginManager = DefaultPluginManager(
         fileStore = fileStore,
         jsEngine = jsEngine,
@@ -178,6 +217,7 @@ internal object PluginRuntimeModule {
         encryptedStorage = encryptedStorage,
         initialUninstallCleanupListeners = uninstallCleanupListeners,
         deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider::invoke,
+        diagnosticLogger = diagnosticLogger,
     )
 
     private fun resolveHostLanguageTag(context: Context): String {

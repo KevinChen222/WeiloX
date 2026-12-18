@@ -327,7 +327,7 @@ internal fun canUseSharedBlurredBackdrop(
     extraMarginPx: Float,
 ): Boolean {
     if (!sameSource || !hasRecorded || isLayerReleased || chromaticAberration) return false
-    if (!requestedBlurPx.isFinite() || !stripBlurPx.isFinite() || stripBlurPx < HALF_RES_BACKDROP_MIN_BLUR_PX) {
+    if (!requestedBlurPx.isFinite() || !stripBlurPx.isFinite() || requestedBlurPx < 0f || stripBlurPx < 0f) {
         return false
     }
     if (abs(requestedBlurPx - stripBlurPx) > 1.5f) return false
@@ -467,6 +467,7 @@ private class SharedBlurredBackdropNode(
     GlobalPositionAwareModifierNode,
     CompositionLocalConsumerModifierNode {
 
+    private var halfBlurSourceLayer: GraphicsLayer? = null
     private var blurSourceLayer: GraphicsLayer? = null
     private var bakedBlurredLayer: GraphicsLayer? = null
     private var attachedView: View? = null
@@ -474,23 +475,41 @@ private class SharedBlurredBackdropNode(
     private var lastPosInWindow: Offset = Offset.Unspecified
     private var lastCoordSize: IntSize = IntSize.Zero
     private var lastLayerSize: IntSize = IntSize.Zero
+    private var lastHalfLayerSize: IntSize = IntSize.Zero
+    private var lastBlurScale: Float = 1f
     private var lastScaledBlur: Float = 0f
+    private var lastRecordedWidth: Float = Float.NaN
+    private var lastRecordedHeight: Float = Float.NaN
+    private var lastRecordedBlurPx: Float = Float.NaN
+    private var lastRecordedMarginPx: Float = Float.NaN
     private var lastBakedLayer0DrawEpoch: Long = -1L
     private var pendingFullRecord: Boolean = true
     private var pendingSlotRebake: Boolean = false
-    private var cachedBlurKey: Int = -1
-    private var cachedBlurEffect: AndroidRenderEffect? = null
+    private var didBakeOnCurrentPreDraw: Boolean = false
+    private var isDrawingChildren: Boolean = false
+    private var slotsChangedDuringDraw: Boolean = false
+    private var cachedFullResBlurKey: Int = -1
+    private var cachedFullResMidBlur: AndroidRenderEffect? = null
+    private var cachedFullResFullBlur: AndroidRenderEffect? = null
+    private var cachedHalfResBlurKey: Int = -1
+    private var cachedHalfResMidBlur: AndroidRenderEffect? = null
+    private var cachedHalfResFullBlur: AndroidRenderEffect? = null
     private var multiLensShader: RuntimeShader? = null
-    private var pyramidMask0: RuntimeShader? = null
     private var pyramidMask1: RuntimeShader? = null
     private var pyramidMask2: RuntimeShader? = null
-    private var cachedComposedEffect: RenderEffect? = null
+    private var cachedHalfOverlayEffect: RenderEffect? = null
+    private var cachedPreRefractEffect: RenderEffect? = null
+    private var cachedHalfLayerActive: Boolean = false
     private var cachedEffectValid: Boolean = false
-    private val slotEffectKeyBuf: IntArray = IntArray(4 + MAX_SHARED_BACKDROP_CAPSULES * 26)
-    private val cachedSlotEffectKey: IntArray = IntArray(4 + MAX_SHARED_BACKDROP_CAPSULES * 26)
+    private val slotEffectKeyBuf: IntArray = IntArray(5 + MAX_SHARED_BACKDROP_CAPSULES * 26)
+    private val cachedSlotEffectKey: IntArray = IntArray(5 + MAX_SHARED_BACKDROP_CAPSULES * 26)
 
     private val slotsChangedCallback: () -> Unit = {
-        syncMultiCapsuleEffectAndRebake()
+        if (isDrawingChildren) {
+            slotsChangedDuringDraw = true
+        } else {
+            syncMultiCapsuleEffectAndRebake()
+        }
     }
 
     /**
@@ -501,6 +520,7 @@ private class SharedBlurredBackdropNode(
      * frames stay at 0Hz while active scroll frames update the single shared `VkImage` exactly once.
      */
     private val preDrawListener = ViewTreeObserver.OnPreDrawListener {
+        didBakeOnCurrentPreDraw = false
         if (
             isAttached &&
             !pendingFullRecord &&
@@ -512,12 +532,15 @@ private class SharedBlurredBackdropNode(
         ) {
             val baked = bakedBlurredLayer
             val blurSrc = blurSourceLayer
+            val halfBlurSrc = halfBlurSourceLayer
             val rawSource = sourceBackdrop.raw
             if (
                 baked != null &&
                 !baked.isReleased &&
                 blurSrc != null &&
                 !blurSrc.isReleased &&
+                halfBlurSrc != null &&
+                !halfBlurSrc.isReleased &&
                 canSampleFreezableBackdrop(
                     isSourceEnabled = rawSource.isSourceEnabled,
                     hasRecorded = rawSource.hasRecorded,
@@ -531,15 +554,17 @@ private class SharedBlurredBackdropNode(
                     pendingSlotRebake = pendingSlotRebake,
                 )
             ) {
-                if (pendingSlotRebake && lastScaledBlur > 0.05f) {
-                    val composedEffect = obtainComposedStripEffect(
+                if (pendingSlotRebake) {
+                    applyComposedStripEffects(
+                        halfBlurSrc = halfBlurSrc,
+                        blurSrc = blurSrc,
                         scaledBlur = lastScaledBlur,
+                        blurScale = lastBlurScale,
                         layerW = lastLayerSize.width,
                         layerH = lastLayerSize.height,
+                        halfW = lastHalfLayerSize.width,
+                        halfH = lastHalfLayerSize.height,
                     )
-                    if (blurSrc.renderEffect !== composedEffect) {
-                        blurSrc.renderEffect = composedEffect
-                    }
                 }
                 baked.record(
                     density = requireDensity(),
@@ -550,6 +575,7 @@ private class SharedBlurredBackdropNode(
                 }
                 lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
                 pendingSlotRebake = false
+                didBakeOnCurrentPreDraw = true
             }
         }
         true
@@ -574,12 +600,16 @@ private class SharedBlurredBackdropNode(
 
     override fun onAttach() {
         val graphicsContext = requireGraphicsContext()
+        val halfBlurSrc = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
+        }
         val blurSrc = graphicsContext.createGraphicsLayer().apply {
             compositingStrategy = LayerCompositingStrategy.Auto
         }
         val baked = graphicsContext.createGraphicsLayer().apply {
             compositingStrategy = LayerCompositingStrategy.Offscreen
         }
+        halfBlurSourceLayer = halfBlurSrc
         blurSourceLayer = blurSrc
         bakedBlurredLayer = baked
         sharedBackdrop.blurredLayer = baked
@@ -587,6 +617,9 @@ private class SharedBlurredBackdropNode(
         sharedBackdrop.onSlotsChanged = slotsChangedCallback
         pendingFullRecord = true
         pendingSlotRebake = false
+        didBakeOnCurrentPreDraw = false
+        isDrawingChildren = false
+        slotsChangedDuringDraw = false
         cachedEffectValid = false
         val view = runCatching { currentValueOf(LocalView) }.getOrNull()
         attachedView = view
@@ -614,23 +647,39 @@ private class SharedBlurredBackdropNode(
         val graphicsContext = requireGraphicsContext()
         bakedBlurredLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
         blurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        halfBlurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
         bakedBlurredLayer = null
         blurSourceLayer = null
+        halfBlurSourceLayer = null
         stripCoords = null
         lastPosInWindow = Offset.Unspecified
         lastCoordSize = IntSize.Zero
         lastLayerSize = IntSize.Zero
+        lastHalfLayerSize = IntSize.Zero
+        lastBlurScale = 1f
         lastScaledBlur = 0f
+        lastRecordedWidth = Float.NaN
+        lastRecordedHeight = Float.NaN
+        lastRecordedBlurPx = Float.NaN
+        lastRecordedMarginPx = Float.NaN
         lastBakedLayer0DrawEpoch = -1L
         pendingFullRecord = true
         pendingSlotRebake = false
-        cachedBlurEffect = null
-        cachedBlurKey = -1
+        didBakeOnCurrentPreDraw = false
+        isDrawingChildren = false
+        slotsChangedDuringDraw = false
+        cachedFullResBlurKey = -1
+        cachedFullResMidBlur = null
+        cachedFullResFullBlur = null
+        cachedHalfResBlurKey = -1
+        cachedHalfResMidBlur = null
+        cachedHalfResFullBlur = null
         multiLensShader = null
-        pyramidMask0 = null
         pyramidMask1 = null
         pyramidMask2 = null
-        cachedComposedEffect = null
+        cachedHalfOverlayEffect = null
+        cachedPreRefractEffect = null
+        cachedHalfLayerActive = false
         cachedEffectValid = false
     }
 
@@ -653,6 +702,7 @@ private class SharedBlurredBackdropNode(
     }
 
     override fun ContentDrawScope.draw() {
+        val halfBlurSrc = halfBlurSourceLayer
         val blurSrc = blurSourceLayer
         val baked = bakedBlurredLayer
         val targetCoords = stripCoords
@@ -660,16 +710,14 @@ private class SharedBlurredBackdropNode(
         val sourceCoords = rawSource.layerCoordinates
         val width = size.width
         val height = size.height
-        val blurPx = blurRadius.toPx()
-        val samplingScale = resolveBackdropSamplingScale(
-            blurRadiusPx = blurPx,
-            chromaticAberration = false,
-            allowHalfRes = !(
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    blurPx >= HALF_RES_BACKDROP_MIN_BLUR_PX
-                ),
-        )
+        val blurPx = blurRadius.toPx().let { if (it.isFinite()) it.coerceAtLeast(0f) else 0f }
+        // Keep L0 (sharp clear rim) and multi-capsule lens at native 1.0x while running L1/L2
+        // Gaussian blur pyramid levels on a Nyquist-lossless 0.5x halfBlurSourceLayer (4x fewer px).
+        val samplingScale = 1f
+        val blurScale = resolvePyramidBlurLayerScale(fullBlurPx = blurPx, chromaticAberration = false)
         val canRecord = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            halfBlurSrc != null &&
+            !halfBlurSrc.isReleased &&
             blurSrc != null &&
             !blurSrc.isReleased &&
             baked != null &&
@@ -685,7 +733,6 @@ private class SharedBlurredBackdropNode(
             ) &&
             !LiquidBackdropRecordingGuard.isRecording(sourceBackdrop.recordingToken) &&
             width.isFinite() && height.isFinite() && width >= 4f && height >= 4f &&
-            blurPx >= HALF_RES_BACKDROP_MIN_BLUR_PX &&
             (canSampleBackdrop?.invoke() != false)
 
         if (canRecord) {
@@ -698,54 +745,99 @@ private class SharedBlurredBackdropNode(
             val layerW = scaledW + scaledPad * 2
             val layerH = scaledH + scaledPad * 2
             val layerSize = IntSize(layerW, layerH)
+            val halfW = ceil(layerW * blurScale).toInt().coerceAtLeast(1)
+            val halfH = ceil(layerH * blurScale).toInt().coerceAtLeast(1)
+            val halfLayerSize = IntSize(halfW, halfH)
 
-            lastScaledBlur = scaledBlur
-            val composedEffect = obtainComposedStripEffect(
-                scaledBlur = scaledBlur,
-                layerW = layerW,
-                layerH = layerH,
-            )
-            if (blurSrc.renderEffect !== composedEffect) {
-                blurSrc.renderEffect = composedEffect
-            }
-            if (baked.renderEffect != null) {
-                baked.renderEffect = null
-            }
+            val alreadyBakedThisFrame = didBakeOnCurrentPreDraw &&
+                !pendingFullRecord &&
+                lastLayerSize == layerSize &&
+                lastHalfLayerSize == halfLayerSize &&
+                lastBlurScale == blurScale &&
+                lastRecordedWidth == width &&
+                lastRecordedHeight == height &&
+                lastRecordedBlurPx == blurPx &&
+                lastRecordedMarginPx == marginPx
 
-            val topLeft = try {
-                sourceCoords.localPositionOf(targetCoords, Offset.Zero)
-            } catch (_: Exception) {
-                targetCoords.positionInWindow() - sourceCoords.positionInWindow()
-            }
-            val bottomRight = try {
-                sourceCoords.localPositionOf(targetCoords, Offset(width, height))
-            } catch (_: Exception) {
-                topLeft + Offset(width, height)
-            }
-            val spanX = bottomRight.x - topLeft.x
-            val spanY = bottomRight.y - topLeft.y
-            val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
-            val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
+            if (!alreadyBakedThisFrame) {
+                lastScaledBlur = scaledBlur
+                lastBlurScale = blurScale
+                lastLayerSize = layerSize
+                lastHalfLayerSize = halfLayerSize
+                applyComposedStripEffects(
+                    halfBlurSrc = halfBlurSrc,
+                    blurSrc = blurSrc,
+                    scaledBlur = scaledBlur,
+                    blurScale = blurScale,
+                    layerW = layerW,
+                    layerH = layerH,
+                    halfW = halfW,
+                    halfH = halfH,
+                )
+                if (baked.renderEffect != null) {
+                    baked.renderEffect = null
+                }
 
-            blurSrc.record(size = layerSize) {
+                val topLeft = try {
+                    sourceCoords.localPositionOf(targetCoords, Offset.Zero)
+                } catch (_: Exception) {
+                    targetCoords.positionInWindow() - sourceCoords.positionInWindow()
+                }
+                val bottomRight = try {
+                    sourceCoords.localPositionOf(targetCoords, Offset(width, height))
+                } catch (_: Exception) {
+                    topLeft + Offset(width, height)
+                }
+                val spanX = bottomRight.x - topLeft.x
+                val spanY = bottomRight.y - topLeft.y
+                val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
+                val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
                 val invSx = samplingScale / liveScaleX
                 val invSy = samplingScale / liveScaleY
-                withTransform({
-                    translate(left = scaledPad.toFloat(), top = scaledPad.toFloat())
-                    scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
-                    translate(left = -topLeft.x, top = -topLeft.y)
-                }) {
-                    drawLayer(rawSource.graphicsLayer)
-                }
-            }
-            baked.record(size = layerSize) {
-                drawLayer(blurSrc)
-            }
 
-            lastLayerSize = layerSize
-            lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
-            pendingFullRecord = false
-            pendingSlotRebake = false
+                if (blurScale < 0.99f) {
+                    val halfPad = scaledPad * blurScale
+                    halfBlurSrc.record(size = halfLayerSize) {
+                        withTransform({
+                            translate(left = halfPad, top = halfPad)
+                            scale(scaleX = invSx * blurScale, scaleY = invSy * blurScale, pivot = Offset.Zero)
+                            translate(left = -topLeft.x, top = -topLeft.y)
+                        }) {
+                            drawLayer(rawSource.graphicsLayer)
+                        }
+                    }
+                }
+
+                blurSrc.record(size = layerSize) {
+                    withTransform({
+                        translate(left = scaledPad.toFloat(), top = scaledPad.toFloat())
+                        scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
+                        translate(left = -topLeft.x, top = -topLeft.y)
+                    }) {
+                        drawLayer(rawSource.graphicsLayer)
+                    }
+                    if (blurScale < 0.99f) {
+                        val invBlurScale = 1f / blurScale
+                        withTransform({
+                            scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
+                        }) {
+                            drawLayer(halfBlurSrc)
+                        }
+                    }
+                }
+                baked.record(size = layerSize) {
+                    drawLayer(blurSrc)
+                }
+
+                lastRecordedWidth = width
+                lastRecordedHeight = height
+                lastRecordedBlurPx = blurPx
+                lastRecordedMarginPx = marginPx
+                lastBakedLayer0DrawEpoch = rawSource.layer0DrawEpoch
+                pendingFullRecord = false
+                pendingSlotRebake = false
+            }
+            didBakeOnCurrentPreDraw = false
             sharedBackdrop.sourceBackdrop = sourceBackdrop
             sharedBackdrop.blurredLayer = baked
             sharedBackdrop.stripSize = size
@@ -756,41 +848,54 @@ private class SharedBlurredBackdropNode(
             sharedBackdrop.hasRecorded = true
         } else {
             lastLayerSize = IntSize.Zero
+            lastHalfLayerSize = IntSize.Zero
             pendingFullRecord = false
+            didBakeOnCurrentPreDraw = false
             sharedBackdrop.hasRecorded = false
         }
 
-        drawContent()
+        isDrawingChildren = true
+        slotsChangedDuringDraw = false
+        try {
+            drawContent()
+        } finally {
+            isDrawingChildren = false
+        }
+        if (slotsChangedDuringDraw) {
+            slotsChangedDuringDraw = false
+            syncMultiCapsuleEffectAndRebake()
+        }
     }
 
     /**
-     * Called synchronously during child capsule `draw()` whenever a capsule registers, updates its
-     * geometry/optics, or detaches. Updates [blurSourceLayer]'s chained multi-capsule shader and
-     * re-records [bakedBlurredLayer]'s 1-op DisplayList before RenderThread sync, guaranteeing
-     * zero 1-frame lag on initial mount and across every spring-morph frame.
+     * Commits updated capsule slots into [halfBlurSourceLayer] and [blurSourceLayer] and re-records
+     * [bakedBlurredLayer]'s 1-op DisplayList before RenderThread sync, batching sibling slot updates
+     * that occur during the same `drawContent()` pass into a single rebuild and bake.
      */
     private fun syncMultiCapsuleEffectAndRebake() {
         if (
             !isAttached ||
             !sharedBackdrop.hasRecorded ||
             lastLayerSize.width <= 0 ||
-            lastLayerSize.height <= 0 ||
-            lastScaledBlur <= 0.05f
+            lastLayerSize.height <= 0
         ) {
             return
         }
+        val halfBlurSrc = halfBlurSourceLayer ?: return
         val blurSrc = blurSourceLayer ?: return
         val baked = bakedBlurredLayer ?: return
-        if (blurSrc.isReleased || baked.isReleased) return
+        if (halfBlurSrc.isReleased || blurSrc.isReleased || baked.isReleased) return
 
-        val composedEffect = obtainComposedStripEffect(
+        applyComposedStripEffects(
+            halfBlurSrc = halfBlurSrc,
+            blurSrc = blurSrc,
             scaledBlur = lastScaledBlur,
+            blurScale = lastBlurScale,
             layerW = lastLayerSize.width,
             layerH = lastLayerSize.height,
+            halfW = lastHalfLayerSize.width.coerceAtLeast(1),
+            halfH = lastHalfLayerSize.height.coerceAtLeast(1),
         )
-        if (blurSrc.renderEffect !== composedEffect) {
-            blurSrc.renderEffect = composedEffect
-        }
         baked.record(
             density = requireDensity(),
             layoutDirection = requireLayoutDirection(),
@@ -800,21 +905,108 @@ private class SharedBlurredBackdropNode(
         }
         // Schedule one clean pre-draw / host-draw commit outside child RenderNode recording so
         // Android 17 HWUI always flushes the updated Offscreen VkImage even past the 650ms idle grace.
-        pendingSlotRebake = true
-        invalidateDraw()
+        if (!pendingSlotRebake) {
+            pendingSlotRebake = true
+            invalidateDraw()
+        }
     }
 
-    private fun obtainComposedStripEffect(
+    private fun applyComposedStripEffects(
+        halfBlurSrc: GraphicsLayer,
+        blurSrc: GraphicsLayer,
         scaledBlur: Float,
+        blurScale: Float,
         layerW: Int,
         layerH: Int,
-    ): RenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        halfW: Int,
+        halfH: Int,
+    ) {
+        updateCachedStripEffects(
+            scaledBlur = scaledBlur,
+            blurScale = blurScale,
+            layerW = layerW,
+            layerH = layerH,
+            halfW = halfW,
+            halfH = halfH,
+        )
+        val targetHalfAlpha = if (cachedHalfLayerActive) 1f else 0f
+        if (halfBlurSrc.alpha != targetHalfAlpha) {
+            halfBlurSrc.alpha = targetHalfAlpha
+        }
+        val targetHalfEffect = if (cachedHalfLayerActive) cachedHalfOverlayEffect else null
+        if (halfBlurSrc.renderEffect !== targetHalfEffect) {
+            halfBlurSrc.renderEffect = targetHalfEffect
+        }
+        if (blurSrc.renderEffect !== cachedPreRefractEffect) {
+            blurSrc.renderEffect = cachedPreRefractEffect
+        }
+    }
+
+    private fun obtainCachedFullResBlurs(
+        scaledBlur: Float,
+        blurKey: Int,
+    ): Pair<AndroidRenderEffect, AndroidRenderEffect> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            error("obtainCachedFullResBlurs requires API 33+")
+        }
+        val existingMid = cachedFullResMidBlur
+        val existingFull = cachedFullResFullBlur
+        if (blurKey == cachedFullResBlurKey && existingMid != null && existingFull != null) {
+            return existingMid to existingFull
+        }
+        val clampedFull = scaledBlur.coerceAtLeast(0.5f)
+        val midBlur = resolvePyramidMidBlurPx(clampedFull)
+        val mid = AndroidRenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP)
+        val full = AndroidRenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
+        cachedFullResBlurKey = blurKey
+        cachedFullResMidBlur = mid
+        cachedFullResFullBlur = full
+        return mid to full
+    }
+
+    private fun obtainCachedHalfResBlurs(
+        halfBlurPx: Float,
+        halfBlurKey: Int,
+    ): Pair<AndroidRenderEffect, AndroidRenderEffect> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            error("obtainCachedHalfResBlurs requires API 33+")
+        }
+        val existingMid = cachedHalfResMidBlur
+        val existingFull = cachedHalfResFullBlur
+        if (halfBlurKey == cachedHalfResBlurKey && existingMid != null && existingFull != null) {
+            return existingMid to existingFull
+        }
+        val clampedFull = halfBlurPx.coerceAtLeast(0.5f)
+        val midBlur = resolvePyramidMidBlurPx(clampedFull)
+        val mid = AndroidRenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP)
+        val full = AndroidRenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
+        cachedHalfResBlurKey = halfBlurKey
+        cachedHalfResMidBlur = mid
+        cachedHalfResFullBlur = full
+        return mid to full
+    }
+
+    private fun updateCachedStripEffects(
+        scaledBlur: Float,
+        blurScale: Float,
+        layerW: Int,
+        layerH: Int,
+        halfW: Int,
+        halfH: Int,
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            cachedHalfLayerActive = false
+            cachedHalfOverlayEffect = null
+            cachedPreRefractEffect = null
+            return
+        }
         val blurKey = quantizeQuarterPx(scaledBlur)
+        val blurScaleKey = (blurScale * 100f).roundToInt()
         val slots = sharedBackdrop.slots
         var activeCount = 0
         var k = 0
         slotEffectKeyBuf[k++] = blurKey
+        slotEffectKeyBuf[k++] = blurScaleKey
         slotEffectKeyBuf[k++] = layerW
         slotEffectKeyBuf[k++] = layerH
         val countSlotIdx = k++
@@ -856,60 +1048,26 @@ private class SharedBlurredBackdropNode(
         }
 
         if (cachedEffectValid && slotEffectKeyBuf.contentEquals(cachedSlotEffectKey)) {
-            return cachedComposedEffect
+            return
         }
 
-        val pyramidBlurEffect = if (activeCount > 0 && scaledBlur > 0.05f) {
-            runCatching {
-                val m0 = pyramidMask0 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask0 = it }
-                val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
-                val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
-                configureMultiCapsulePyramidMaskShader(
-                    shader = m0,
-                    activeCount = activeCount,
-                    layerW = layerW,
-                    layerH = layerH,
-                    slots = slots,
-                    level = 0f,
-                )
-                configureMultiCapsulePyramidMaskShader(
-                    shader = m1,
-                    activeCount = activeCount,
-                    layerW = layerW,
-                    layerH = layerH,
-                    slots = slots,
-                    level = 1f,
-                )
-                configureMultiCapsulePyramidMaskShader(
-                    shader = m2,
-                    activeCount = activeCount,
-                    layerW = layerW,
-                    layerH = layerH,
-                    slots = slots,
-                    level = 2f,
-                )
-                buildLiquidPyramidBlurEffect(m0, m1, m2, scaledBlur)
-            }.getOrNull()
-        } else {
-            null
-        }
+        val hasBlur = scaledBlur > LIQUID_GLASS_MIN_BLUR_PX
+        val useHalfResBlur = hasBlur && blurScale < 0.99f && activeCount > 0
 
-        val blurEffect = pyramidBlurEffect ?: if (blurKey == cachedBlurKey && cachedBlurEffect != null) {
-            cachedBlurEffect!!
-        } else {
-            AndroidRenderEffect.createBlurEffect(
-                scaledBlur,
-                scaledBlur,
-                Shader.TileMode.CLAMP,
-            ).also {
-                cachedBlurKey = blurKey
-                cachedBlurEffect = it
+        if (activeCount == 0) {
+            cachedHalfLayerActive = false
+            cachedHalfOverlayEffect = null
+            cachedPreRefractEffect = if (hasBlur) {
+                obtainCachedFullResBlurs(scaledBlur, blurKey).second.asComposeRenderEffect()
+            } else {
+                null
             }
+            slotEffectKeyBuf.copyInto(cachedSlotEffectKey)
+            cachedEffectValid = true
+            return
         }
 
-        val finalAndroidEffect = if (activeCount == 0) {
-            blurEffect
-        } else {
+        val lensEffect = run {
             val shader = multiLensShader ?: runCatching {
                 RuntimeShader(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL)
             }.getOrNull()?.also { multiLensShader = it }
@@ -927,19 +1085,105 @@ private class SharedBlurredBackdropNode(
                     clearPackedSlotUniforms(shader, packedIdx)
                     packedIdx++
                 }
-                val lensEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
-                AndroidRenderEffect.createChainEffect(lensEffect, blurEffect)
+                AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
             } else {
                 sharedBackdrop.multiCapsuleShaderAvailable = false
-                blurEffect
+                null
             }
         }
 
-        val composed = finalAndroidEffect.asComposeRenderEffect()
+        var nextHalfActive = false
+        var nextHalfOverlay: RenderEffect? = null
+        var nextPreRefractAndroid: AndroidRenderEffect? = null
+
+        if (useHalfResBlur) {
+            val halfBlurPx = scaledBlur * blurScale
+            val halfBlurKey = quantizeQuarterPx(halfBlurPx)
+            val (halfMidBlur, halfFullBlur) = obtainCachedHalfResBlurs(halfBlurPx, halfBlurKey)
+            val halfOverlayAndroid = runCatching {
+                val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
+                val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
+                configureMultiCapsulePyramidMaskShader(
+                    shader = m1,
+                    activeCount = activeCount,
+                    layerW = halfW,
+                    layerH = halfH,
+                    slots = slots,
+                    level = 1f,
+                    coordScale = blurScale,
+                )
+                configureMultiCapsulePyramidMaskShader(
+                    shader = m2,
+                    activeCount = activeCount,
+                    layerW = halfW,
+                    layerH = halfH,
+                    slots = slots,
+                    level = 2f,
+                    coordScale = blurScale,
+                )
+                buildLiquidPyramidBlurOverlayEffect(
+                    mask1 = m1,
+                    mask2 = m2,
+                    fullBlurPx = halfBlurPx,
+                    cachedMidBlur = halfMidBlur,
+                    cachedFullBlur = halfFullBlur,
+                )
+            }.getOrNull()
+            if (halfOverlayAndroid != null) {
+                nextHalfActive = true
+                nextHalfOverlay = halfOverlayAndroid.asComposeRenderEffect()
+                nextPreRefractAndroid = lensEffect
+            }
+        }
+
+        if (!nextHalfActive) {
+            val blurEffect = if (hasBlur) {
+                val (midBlur, fullBlur) = obtainCachedFullResBlurs(scaledBlur, blurKey)
+                runCatching {
+                    val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
+                    val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
+                    configureMultiCapsulePyramidMaskShader(
+                        shader = m1,
+                        activeCount = activeCount,
+                        layerW = layerW,
+                        layerH = layerH,
+                        slots = slots,
+                        level = 1f,
+                        coordScale = 1f,
+                    )
+                    configureMultiCapsulePyramidMaskShader(
+                        shader = m2,
+                        activeCount = activeCount,
+                        layerW = layerW,
+                        layerH = layerH,
+                        slots = slots,
+                        level = 2f,
+                        coordScale = 1f,
+                    )
+                    buildLiquidPyramidBlurEffect(
+                        mask1 = m1,
+                        mask2 = m2,
+                        fullBlurPx = scaledBlur,
+                        cachedMidBlur = midBlur,
+                        cachedFullBlur = fullBlur,
+                    )
+                }.getOrNull() ?: fullBlur
+            } else {
+                null
+            }
+            nextPreRefractAndroid = when {
+                lensEffect != null && blurEffect != null ->
+                    AndroidRenderEffect.createChainEffect(lensEffect, blurEffect)
+                lensEffect != null -> lensEffect
+                else -> blurEffect
+            }
+        }
+
         slotEffectKeyBuf.copyInto(cachedSlotEffectKey)
-        cachedComposedEffect = composed
+        cachedHalfLayerActive = nextHalfActive
+        cachedHalfOverlayEffect = nextHalfOverlay
+        cachedPreRefractEffect = nextPreRefractAndroid?.asComposeRenderEffect()
         cachedEffectValid = true
-        return composed
     }
 
     private fun configureMultiCapsulePyramidMaskShader(
@@ -949,6 +1193,7 @@ private class SharedBlurredBackdropNode(
         layerH: Int,
         slots: Array<SharedBackdropCapsuleSlot>,
         level: Float,
+        coordScale: Float = 1f,
     ) {
         shader.setFloatUniform("uCount", activeCount.toFloat())
         shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
@@ -957,7 +1202,7 @@ private class SharedBlurredBackdropNode(
         for (i in 0 until MAX_SHARED_BACKDROP_CAPSULES) {
             val slot = slots[i]
             if (slot.active) {
-                setPackedPyramidMaskUniforms(shader, packedIdx, slot)
+                setPackedPyramidMaskUniforms(shader, packedIdx, slot, coordScale)
                 packedIdx++
             }
         }
@@ -971,27 +1216,38 @@ private class SharedBlurredBackdropNode(
         shader: RuntimeShader,
         index: Int,
         slot: SharedBackdropCapsuleSlot,
+        coordScale: Float,
     ) {
+        val left = slot.rectLeft * coordScale
+        val top = slot.rectTop * coordScale
+        val w = slot.rectWidth * coordScale
+        val h = slot.rectHeight * coordScale
+        val c0 = slot.c0 * coordScale
+        val c1 = slot.c1 * coordScale
+        val c2 = slot.c2 * coordScale
+        val c3 = slot.c3 * coordScale
+        val edgeClear = slot.edgeClearPx * coordScale
+        val edgeFadeEnd = slot.edgeFadeEndPx * coordScale
         when (index) {
             0 -> {
-                shader.setFloatUniform("uRect0", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
-                shader.setFloatUniform("uRadii0", slot.c0, slot.c1, slot.c2, slot.c3)
-                shader.setFloatUniform("uEdge0", slot.edgeClearPx, slot.edgeFadeEndPx)
+                shader.setFloatUniform("uRect0", left, top, w, h)
+                shader.setFloatUniform("uRadii0", c0, c1, c2, c3)
+                shader.setFloatUniform("uEdge0", edgeClear, edgeFadeEnd)
             }
             1 -> {
-                shader.setFloatUniform("uRect1", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
-                shader.setFloatUniform("uRadii1", slot.c0, slot.c1, slot.c2, slot.c3)
-                shader.setFloatUniform("uEdge1", slot.edgeClearPx, slot.edgeFadeEndPx)
+                shader.setFloatUniform("uRect1", left, top, w, h)
+                shader.setFloatUniform("uRadii1", c0, c1, c2, c3)
+                shader.setFloatUniform("uEdge1", edgeClear, edgeFadeEnd)
             }
             2 -> {
-                shader.setFloatUniform("uRect2", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
-                shader.setFloatUniform("uRadii2", slot.c0, slot.c1, slot.c2, slot.c3)
-                shader.setFloatUniform("uEdge2", slot.edgeClearPx, slot.edgeFadeEndPx)
+                shader.setFloatUniform("uRect2", left, top, w, h)
+                shader.setFloatUniform("uRadii2", c0, c1, c2, c3)
+                shader.setFloatUniform("uEdge2", edgeClear, edgeFadeEnd)
             }
             3 -> {
-                shader.setFloatUniform("uRect3", slot.rectLeft, slot.rectTop, slot.rectWidth, slot.rectHeight)
-                shader.setFloatUniform("uRadii3", slot.c0, slot.c1, slot.c2, slot.c3)
-                shader.setFloatUniform("uEdge3", slot.edgeClearPx, slot.edgeFadeEndPx)
+                shader.setFloatUniform("uRect3", left, top, w, h)
+                shader.setFloatUniform("uRadii3", c0, c1, c2, c3)
+                shader.setFloatUniform("uEdge3", edgeClear, edgeFadeEnd)
             }
         }
     }
@@ -1161,25 +1417,29 @@ half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
     if (sampled.a <= half(0.004)) {
         return half4(0.0);
     }
-    float3 c = clamp(float3(sampled.rgb) / float(sampled.a), float3(0.0), float3(1.0));
-    float Y = dot(c, float3(0.2126, 0.7152, 0.0722));
-    if (faceParams.w > 0.0001) {
-        float scale = 1.0 / (1.0 + Y * faceParams.w * 2.2);
-        float compressedY = Y * scale;
+    half3 c = clamp(sampled.rgb / sampled.a, half3(0.0), half3(1.0));
+    half3 lumaW = half3(0.2126, 0.7152, 0.0722);
+    half Y = dot(c, lumaW);
+    half4 fp = half4(faceParams);
+    half4 ff = half4(faceFill);
+    if (fp.w > half(0.0001)) {
+        half scale = half(1.0) / (half(1.0) + Y * fp.w * half(2.2));
+        half compressedY = Y * scale;
         c = c * scale;
-        float chromaDamp = clamp(1.0 - Y * faceParams.w * 0.25, 0.70, 1.0);
-        c = mix(float3(compressedY), c, chromaDamp);
+        half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));
+        c = mix(half3(compressedY), c, chromaDamp);
         Y = compressedY;
     }
-    c = (Y * (faceParams.z - faceParams.y) + faceParams.y) + (c - float3(Y)) * faceParams.x;
-    float maxC = max(c.r, max(c.g, c.b));
-    if (maxC > 1.0) {
+    half mappedY = Y * (fp.z - fp.y) + fp.y;
+    c = half3(mappedY) + (c - half3(Y)) * fp.x;
+    half maxC = max(c.r, max(c.g, c.b));
+    if (maxC > half(1.0)) {
         c = c / maxC;
     }
-    c = max(c, float3(0.0));
-    c = mix(c, faceFill.rgb, faceFill.a);
-    c = clamp(c, float3(0.0), float3(1.0));
-    return half4(half3(c * float(sampled.a)), sampled.a);
+    c = max(c, half3(0.0));
+    c = mix(c, ff.rgb, ff.a);
+    c = clamp(c, half3(0.0), half3(1.0));
+    return half4(c * sampled.a, sampled.a);
 }
 
 half4 evalCapsule(
@@ -1199,13 +1459,16 @@ half4 evalCapsule(
         : (centered.y < 0.0 ? radii.y : radii.z);
     r = min(r, min(halfSize.x, halfSize.y));
     float sd = sdRoundedRect(centered, halfSize, r);
+    if (sd > 4.0) {
+        return half4(0.0);
+    }
     float2 sampleCoord = coord;
     float2 grad = float2(0.0);
     bool hasGrad = false;
     if (params.x > 0.5 && abs(params.y) > 0.5 && sd < 0.0 && -sd < params.x) {
         float h = max(params.x, 1.0);
-        float circleH = h + sd;
-        float d = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (h * h)))) * params.y;
+        float t = (h + sd) / h;
+        float d = (1.0 - sqrt(max(0.0, 1.0 - t * t))) * params.y;
         grad = gradSdRoundedRect(centered, halfSize, r);
         hasGrad = true;
         float cLen = length(centered);

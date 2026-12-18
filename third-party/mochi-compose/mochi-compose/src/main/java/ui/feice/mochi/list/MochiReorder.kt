@@ -6,7 +6,6 @@ package ui.feice.mochi.list
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -21,6 +20,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
@@ -42,6 +42,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import ui.feice.mochi.anim.MochiMotionTokens
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.utils.MochiHapticProfile
 import ui.feice.mochi.utils.MochiHaptics
 
@@ -458,7 +459,7 @@ private class ReorderNode(
     }
 }
 
-// 拖起来的那一行：使用硬件原生圆角矩形投射阴影，避免对 Outline.Generic G2 路径走慢路径阴影计算
-private val RowShape = RoundedCornerShape(12.dp)
+// 拖起来的那一行：使用 MochiContinuity G2 凸路径投射阴影与裁切
+private val RowShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) { MochiRoundedRectangle(12.dp) }
 
 private val LiftSpotShadow = Color.Black.copy(alpha = 0.4f)

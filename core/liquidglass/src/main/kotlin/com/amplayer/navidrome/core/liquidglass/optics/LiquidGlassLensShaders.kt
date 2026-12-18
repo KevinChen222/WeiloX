@@ -47,6 +47,24 @@ internal fun resolvePyramidMidBlurPx(fullBlurPx: Float): Float =
         0f
     }
 
+/**
+ * Resolves the Nyquist-lossless resolution scale for the blurred interior pyramid levels (`L1` mid
+ * blur and `L2` full blur) while keeping `L0` (the sharp edge-clear rim) at native `1.0x`:
+ * - When [fullBlurPx] >= [HALF_RES_BACKDROP_MIN_BLUR_PX] (e.g. Clear `6dp` = `22.5px` or Tinted
+ *   `14dp` = `52.5px` at 600dpi) and [chromaticAberration] is off, both `L1` and `L2` are low-pass
+ *   band-limited Gaussian textures whose `0.5x` Nyquist frequency is attenuated by >10^-9, cutting
+ *   Gaussian blur, pyramid mask, and blend GPU fill-rate by 4x with zero visible softness on `L0`.
+ * - Below `8px` blur or when chromatic aberration is enabled, keeps `1.0f`.
+ */
+internal fun resolvePyramidBlurLayerScale(
+    fullBlurPx: Float,
+    chromaticAberration: Boolean = false,
+): Float {
+    if (chromaticAberration) return 1f
+    if (!fullBlurPx.isFinite() || fullBlurPx < HALF_RES_BACKDROP_MIN_BLUR_PX) return 1f
+    return 0.5f
+}
+
 internal const val LIQUID_GLASS_PLANAR_FACE_AGSL: String = """
 uniform shader content;
 uniform float4 uFaceParams;
@@ -143,6 +161,9 @@ half4 applyGlasmioFace(half4 sampled, float4 faceParams, float4 faceFill) {
 
 half4 main(float2 coord) {
     float2 local = coord + uOffset;
+    if (local.x < -4.0 || local.y < -4.0 || local.x > uSize.x + 4.0 || local.y > uSize.y + 4.0) {
+        return half4(0.0);
+    }
     float2 halfSize = uSize * 0.5;
     float2 centered = local - halfSize;
     float r = centered.x < 0.0
@@ -150,13 +171,16 @@ half4 main(float2 coord) {
         : (centered.y < 0.0 ? uCornerRadii.y : uCornerRadii.z);
     r = min(r, min(halfSize.x, halfSize.y));
     float sd = sdRoundedRect(centered, halfSize, r);
+    if (sd > 4.0) {
+        return half4(0.0);
+    }
     float2 sampleCoord = coord;
     float2 grad = float2(0.0);
     bool hasGrad = false;
     if (sd < 0.0 && -sd < uRefractionHeight) {
         float h = max(uRefractionHeight, 1.0);
-        float circleH = h + sd;
-        float d = (1.0 - sqrt(max(0.0, 1.0 - (circleH * circleH) / (h * h)))) * uRefractionAmount;
+        float t = (h + sd) / h;
+        float d = (1.0 - sqrt(max(0.0, 1.0 - t * t))) * uRefractionAmount;
         grad = gradSdRoundedRect(centered, halfSize, r);
         hasGrad = true;
         float cLen = length(centered);
@@ -256,6 +280,9 @@ float sdRoundedRect(float2 p, float2 b, float r) {
 
 half4 main(float2 coord) {
     float2 local = coord + uOffset;
+    if (uLevel >= 0.5 && (local.x < 0.0 || local.y < 0.0 || local.x > uSize.x || local.y > uSize.y)) {
+        return half4(0.0);
+    }
     float2 halfSize = uSize * 0.5;
     float2 centered = local - halfSize;
     float r = centered.x < 0.0
@@ -267,7 +294,8 @@ half4 main(float2 coord) {
     float fade = smoothstep(uEdgeClearPx, max(uEdgeFadeEndPx, uEdgeClearPx + 1.0), d);
     float u01 = smoothstep(0.0, 0.5, fade);
     float u12 = smoothstep(0.5, 1.0, fade);
-    float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : u12);
+    // Levels: 0 = sharp (1 - u01), 1 = mid (u01 - u12), 2 = full (u12), 3 = cumulative mid (u01) for SrcOver.
+    float w = uLevel < 0.5 ? (1.0 - u01) : (uLevel < 1.5 ? (u01 - u12) : (uLevel < 2.5 ? u12 : u01));
     if (w <= 0.0005) {
         return half4(0.0);
     }
@@ -322,16 +350,25 @@ half4 main(float2 coord) {
                 radii = uRadii3;
                 edge = uEdge3;
             }
-            float2 halfSize = rect.zw * 0.5;
-            float2 centered = coord - (rect.xy + halfSize);
-            float r = centered.x < 0.0
-                ? (centered.y < 0.0 ? radii.x : radii.w)
-                : (centered.y < 0.0 ? radii.y : radii.z);
-            r = min(r, min(halfSize.x, halfSize.y));
-            float sd = sdRoundedRect(centered, halfSize, r);
-            float d = max(0.0, -sd);
-            maxFade = max(maxFade, smoothstep(edge.x, max(edge.y, edge.x + 1.0), d));
+            if (
+                rect.z > 1.0 && rect.w > 1.0 &&
+                coord.x >= rect.x && coord.x <= rect.x + rect.z &&
+                coord.y >= rect.y && coord.y <= rect.y + rect.w
+            ) {
+                float2 halfSize = rect.zw * 0.5;
+                float2 centered = coord - (rect.xy + halfSize);
+                float r = centered.x < 0.0
+                    ? (centered.y < 0.0 ? radii.x : radii.w)
+                    : (centered.y < 0.0 ? radii.y : radii.z);
+                r = min(r, min(halfSize.x, halfSize.y));
+                float sd = sdRoundedRect(centered, halfSize, r);
+                float d = max(0.0, -sd);
+                maxFade = max(maxFade, smoothstep(edge.x, max(edge.y, edge.x + 1.0), d));
+            }
         }
+    }
+    if (maxFade <= 0.0005 && uLevel >= 0.5) {
+        return half4(0.0);
     }
     float u01 = smoothstep(0.0, 0.5, maxFade);
     float u12 = smoothstep(0.5, 1.0, maxFade);
@@ -343,20 +380,50 @@ half4 main(float2 coord) {
 }
 """
 
+/**
+ * Builds the `L1 + L2` premultiplied blurred overlay (`w1 * I1 + w2 * I2`, with alpha
+ * `w1 + w2 = u01 = 1 - w0`). Compositing this overlay over sharp native-resolution `I0` with
+ * standard `BlendMode.SrcOver` produces the exact 3-level partition-of-unity pyramid
+ * `w0 * I0 + w1 * I1 + w2 * I2` while eliminating the `mask0` shader pass completely and allowing
+ * `L1`/`L2` to execute on a `0.5x` Nyquist-safe layer (4x fewer pixels).
+ */
 @RequiresApi(Build.VERSION_CODES.TIRAMISU)
-internal fun buildLiquidPyramidBlurEffect(
-    mask0: RuntimeShader,
+internal fun buildLiquidPyramidBlurOverlayEffect(
     mask1: RuntimeShader,
     mask2: RuntimeShader,
     fullBlurPx: Float,
+    cachedMidBlur: RenderEffect? = null,
+    cachedFullBlur: RenderEffect? = null,
 ): RenderEffect {
     val clampedFull = fullBlurPx.coerceAtLeast(0.5f)
     val midBlur = resolvePyramidMidBlurPx(clampedFull)
-    val m0 = RenderEffect.createRuntimeShaderEffect(mask0, "content")
-    val l1 = RenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP)
+    val l1 = cachedMidBlur ?: RenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP)
     val m1 = RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(mask1, "content"), l1)
-    val l2 = RenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
+    val l2 = cachedFullBlur ?: RenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
     val m2 = RenderEffect.createChainEffect(RenderEffect.createRuntimeShaderEffect(mask2, "content"), l2)
-    val blend01 = RenderEffect.createBlendModeEffect(m0, m1, android.graphics.BlendMode.PLUS)
-    return RenderEffect.createBlendModeEffect(blend01, m2, android.graphics.BlendMode.PLUS)
+    return RenderEffect.createBlendModeEffect(m1, m2, android.graphics.BlendMode.PLUS)
+}
+
+/**
+ * Single-DAG 3-level pyramid blur (`SrcOver(I0, PLUS(w1 * I1, w2 * I2))`) used when `fullBlurPx`
+ * is below the half-res threshold (`< 8px`): avoids the `mask0` RuntimeShader pass entirely by
+ * feeding the identity pass-through `createOffsetEffect(0, 0)` directly into `BlendMode.SRC_OVER`.
+ */
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+internal fun buildLiquidPyramidBlurEffect(
+    mask1: RuntimeShader,
+    mask2: RuntimeShader,
+    fullBlurPx: Float,
+    cachedMidBlur: RenderEffect? = null,
+    cachedFullBlur: RenderEffect? = null,
+): RenderEffect {
+    val overlay = buildLiquidPyramidBlurOverlayEffect(
+        mask1 = mask1,
+        mask2 = mask2,
+        fullBlurPx = fullBlurPx,
+        cachedMidBlur = cachedMidBlur,
+        cachedFullBlur = cachedFullBlur,
+    )
+    val identity = RenderEffect.createOffsetEffect(0f, 0f)
+    return RenderEffect.createBlendModeEffect(identity, overlay, android.graphics.BlendMode.SRC_OVER)
 }

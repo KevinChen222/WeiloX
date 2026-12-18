@@ -288,4 +288,24 @@
     <string name="plugin_runtime_unavailable">插件运行时不可用</string>
     <string name="plugin_artist_albums_count">%1$d 张专辑</string>
     <string name="plugin_daily_playlists_title">每日推荐歌单</string>
+
+    <!-- Plugin Runtime Diagnostic Log Export -->
+    <string name="plugin_diag_section_header">诊断日志</string>
+    <string name="plugin_diag_entries_count">%1$d 条记录</string>
+    <string name="plugin_diag_share_plugin_action">分享插件诊断日志</string>
+    <string name="plugin_diag_export_file_action">导出诊断日志到文件</string>
+    <string name="plugin_diag_clear_plugin_action">清空该插件日志</string>
+    <string name="plugin_diag_clear_all_action">清空全部插件日志</string>
+    <string name="plugin_diag_settings_row_title">导出全部插件运行日志</string>
+    <string name="plugin_diag_settings_row_subtitle">分享或保存已自动脱敏的插件运行、网络、流与 DRM 诊断日志</string>
+    <string name="plugin_diag_dialog_title">插件运行诊断日志</string>
+    <string name="plugin_diag_dialog_message">当前共记录 %1$d 条日志。导出前将自动脱敏凭据、令牌、Cookie 及认证请求头。</string>
+    <string name="plugin_diag_dialog_share_action">分享日志文件 (.log)</string>
+    <string name="plugin_diag_dialog_save_action">保存到文件 (.log)</string>
+    <string name="plugin_diag_privacy_footer">导出时将自动脱敏凭据、令牌、Cookie 及认证请求头，不会泄露隐私信息。</string>
+    <string name="plugin_diag_share_chooser_title">分享诊断日志</string>
+    <string name="plugin_diag_export_success">诊断日志已保存</string>
+    <string name="plugin_diag_export_failed">导出诊断日志失败</string>
+    <string name="plugin_diag_share_failed">分享诊断日志失败</string>
+    <string name="plugin_diag_cleared_toast">诊断日志已清空</string>
 </resources>

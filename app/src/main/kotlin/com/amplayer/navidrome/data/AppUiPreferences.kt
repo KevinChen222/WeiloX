@@ -192,7 +192,7 @@ data class AppUiPrefsSnapshot(
 
     companion object {
         const val DEFAULT_THEME_MODE_NAME = "SYSTEM"
-        const val DEFAULT_GLASS_TIER_NAME = "BALANCED_HAZE"
+        const val DEFAULT_GLASS_TIER_NAME = "ULTRA_LIQUID_GLASS"
         const val DEFAULT_GLASS_BLUR_STRENGTH: Float = 1.0f
         const val MIN_GLASS_BLUR_STRENGTH: Float = 0.0f
         const val MAX_GLASS_BLUR_STRENGTH: Float = 2.0f

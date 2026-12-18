@@ -32,7 +32,11 @@ import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
 import com.amplayer.navidrome.core.playback.cache.ResolvedPluginStreamTelemetry
 import com.amplayer.navidrome.core.playback.cache.StreamResolvingDataSourceFactory
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamMediaFormat
@@ -81,6 +85,7 @@ internal class PluginAdaptiveMediaSource(
     private val resolveTimeoutMs: Long = StreamResolvingDataSourceFactory.DEFAULT_RESOLVE_TIMEOUT_MS,
     private val playbackThreadPoster: ((() -> Unit) -> Unit)? = null,
     private val adaptivePrefetchCache: InMemoryAdaptivePrefetchCache? = null,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : CompositeMediaSource<Unit>() {
 
     private var currentMediaItem: MediaItem = mediaItem
@@ -176,6 +181,13 @@ internal class PluginAdaptiveMediaSource(
                 outcome.onSuccess { resolved ->
                     attachResolvedChildSourceOnPlaybackThread(resolved)
                 }.onFailure { error ->
+                    diagnosticLogger.log(
+                        level = PluginLogLevel.ERROR,
+                        category = PluginLogCategory.STREAM,
+                        pluginId = request.serverId.pluginIdOrNull,
+                        event = "adaptive_prepare_failed",
+                        message = "Failed preparing plugin media source for song=${request.songId}: ${error.javaClass.simpleName}: ${error.message.orEmpty()}",
+                    )
                     preparationError = error as? IOException
                         ?: IOException(error.message ?: error.javaClass.simpleName, error)
                 }
@@ -259,6 +271,7 @@ internal class PluginAdaptiveMediaSource(
                 pluginOkHttpClient = pluginOkHttpClient,
                 drmLicenseResolver = drmLicenseResolver,
                 metadataStore = metadataStore,
+                diagnosticLogger = diagnosticLogger,
             )
             activeDrmCallback = callback
             activeDrmMetadataStore = metadataStore
@@ -271,6 +284,14 @@ internal class PluginAdaptiveMediaSource(
 
         val activeItem = getMediaItem()
         val effectiveFormat = resolved.effectiveStreamFormat
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.PLAYBACK,
+            pluginId = request.serverId.pluginIdOrNull,
+            event = "media_source_attach",
+            message = "Attaching ${effectiveFormat.wireKey} MediaSource for song=${request.songId}",
+            detail = "quality=${resolved.actualQuality.wireKey} drm=${drmConfig?.scheme?.wireKey ?: "none"} preview=${resolved.isPreview} mime=${resolved.mimeType ?: "unknown"}",
+        )
         val childBase: MediaSource = when (effectiveFormat) {
             StreamMediaFormat.HLS -> {
                 val segmentFactory = createDirectSegmentDataSourceFactory(resolved, StreamMediaFormat.HLS)
@@ -374,6 +395,7 @@ internal class PluginAdaptiveMediaSource(
                 songId = request.songId,
                 qualityTier = request.effectiveQualityTier,
                 prefetchCache = adaptivePrefetchCache,
+                pluginDiagnosticLogger = diagnosticLogger,
             )
         }
     }
@@ -456,6 +478,7 @@ internal class PluginDirectSegmentDataSource(
     private val diagnosticsLogger: (String) -> Unit = { message ->
         runCatching { Log.i(TAG, message) }
     },
+    private val pluginDiagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : DataSource {
 
     private val transferListeners = ArrayList<TransferListener>(2)
@@ -522,6 +545,13 @@ internal class PluginDirectSegmentDataSource(
             delegate.open(guardedSpec)
         } catch (e: HttpDataSource.InvalidResponseCodeException) {
             if (e.responseCode == 403 || e.responseCode == 410) {
+                pluginDiagnosticLogger.log(
+                    level = PluginLogLevel.WARN,
+                    category = PluginLogCategory.PLAYBACK,
+                    pluginId = serverId.pluginIdOrNull,
+                    event = "adaptive_url_expired",
+                    message = "Adaptive ${streamFormat.wireKey} fetch returned HTTP ${e.responseCode} for song=${songId.orEmpty()}",
+                )
                 throw AdaptiveMediaUrlExpiredException(
                     streamFormat = streamFormat,
                     responseCode = e.responseCode,

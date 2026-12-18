@@ -1,6 +1,13 @@
 package com.amplayer.navidrome.core.pluginruntime.security
 
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -16,6 +23,9 @@ import kotlinx.serialization.json.jsonObject
  * via `{storage:<key>}`.
  *
  * Uses per-plugin `ConcurrentHashMap` locks so concurrent plugins never contend on a global lock.
+ * Writes validate quotas and update the in-memory cache synchronously, then enqueue a coalesced,
+ * strictly serialized AES-GCM encryption + atomic disk flush on [flushDispatcher] (`Dispatchers.IO`)
+ * so rapid `env.storage` mutations never block playback resolution paths.
  *
  * Enforces hard per-plugin quotas:
  * - Total serialized UTF-8 size <= `256 KiB` ([MAX_TOTAL_BYTES])
@@ -24,8 +34,26 @@ import kotlinx.serialization.json.jsonObject
  */
 class PluginEncryptedStorage(
     private val store: PluginEncryptedFileStore,
+    flushDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private data class PendingFlush(
+        val pluginId: String,
+        val generation: Long,
+        val serialized: String?,
+    )
+
+    private class PluginFlushState {
+        val diskLock: Any = Any()
+        var latestGeneration: Long = 0L
+        var flushedGeneration: Long = 0L
+        var pending: PendingFlush? = null
+        var activeJob: Job? = null
+        val flushWaiters: MutableList<Pair<Long, CompletableDeferred<Unit>>> = mutableListOf()
+    }
+
+    private val flushScope = CoroutineScope(SupervisorJob() + flushDispatcher)
     private val locks = ConcurrentHashMap<String, Any>()
+    private val flushStates = ConcurrentHashMap<String, PluginFlushState>()
     private val json = Json {
         ignoreUnknownKeys = true
         isLenient = true
@@ -130,9 +158,55 @@ class PluginEncryptedStorage(
         }
     }
 
-    fun clear(pluginId: String) = synchronized(lockFor(pluginId)) {
-        cache.remove(pluginId)
-        store.deleteFile(pluginId, KV_STORAGE_FILE_NAME)
+    fun clear(pluginId: String) {
+        val state = flushStateFor(pluginId)
+        val lock = lockFor(pluginId)
+        // Lock ordering is always diskLock -> lock to guarantee serialized file deletion with zero deadlock.
+        synchronized(state.diskLock) {
+            synchronized(lock) {
+                cache.remove(pluginId)
+                state.pending = null
+                state.latestGeneration += 1L
+                state.flushedGeneration = state.latestGeneration
+                completeWaitersLocked(state)
+            }
+            store.deleteFile(pluginId, KV_STORAGE_FILE_NAME)
+        }
+    }
+
+    /** Suspends until all pending async disk writes for [pluginId] up to this point have completed. */
+    suspend fun flushPlugin(pluginId: String) {
+        val key = PluginEncryptedFileStore.sanitizeSegment(pluginId)
+        val state = flushStates[key] ?: return
+        val lock = locks[key] ?: return
+        val waiter: CompletableDeferred<Unit>? = synchronized(lock) {
+            if (state.pending == null && state.activeJob == null && state.flushedGeneration >= state.latestGeneration) {
+                null
+            } else {
+                CompletableDeferred<Unit>().also { deferred ->
+                    state.flushWaiters.add(state.latestGeneration to deferred)
+                }
+            }
+        }
+        waiter?.await()
+    }
+
+    /** Suspends until all pending async disk writes across every plugin have completed. */
+    suspend fun flushAll() {
+        for (sanitizedKey in flushStates.keys.toList()) {
+            val state = flushStates[sanitizedKey] ?: continue
+            val lock = locks[sanitizedKey] ?: continue
+            val waiter: CompletableDeferred<Unit>? = synchronized(lock) {
+                if (state.pending == null && state.activeJob == null && state.flushedGeneration >= state.latestGeneration) {
+                    null
+                } else {
+                    CompletableDeferred<Unit>().also { deferred ->
+                        state.flushWaiters.add(state.latestGeneration to deferred)
+                    }
+                }
+            }
+            waiter?.await()
+        }
     }
 
     private fun loadLocked(pluginId: String): Map<String, JsonElement> {
@@ -160,15 +234,79 @@ class PluginEncryptedStorage(
             "Storage total size ($byteLen bytes) exceeds $MAX_TOTAL_BYTES bytes limit"
         }
         cache[pluginId] = LinkedHashMap(next)
-        if (next.isEmpty()) {
-            store.deleteFile(pluginId, KV_STORAGE_FILE_NAME)
-        } else {
-            store.writeEncryptedText(pluginId, KV_STORAGE_FILE_NAME, serialized)
+
+        val state = flushStateFor(pluginId)
+        val nextGen = ++state.latestGeneration
+        state.pending = PendingFlush(
+            pluginId = pluginId,
+            generation = nextGen,
+            serialized = if (next.isEmpty()) null else serialized,
+        )
+        if (state.activeJob == null) {
+            val lock = lockFor(pluginId)
+            state.activeJob = flushScope.launch {
+                drainFlushQueue(state, lock)
+            }
+        }
+    }
+
+    private fun drainFlushQueue(state: PluginFlushState, lock: Any) {
+        while (true) {
+            val next = synchronized(lock) {
+                val pending = state.pending
+                if (pending == null) {
+                    state.activeJob = null
+                    completeWaitersLocked(state)
+                    null
+                } else {
+                    state.pending = null
+                    pending
+                }
+            } ?: return
+
+            synchronized(state.diskLock) {
+                val shouldWrite = synchronized(lock) {
+                    next.generation > state.flushedGeneration &&
+                        (state.pending == null || state.pending!!.generation <= next.generation)
+                }
+                if (shouldWrite) {
+                    runCatching {
+                        if (next.serialized == null) {
+                            store.deleteFile(next.pluginId, KV_STORAGE_FILE_NAME)
+                        } else {
+                            store.writeEncryptedText(next.pluginId, KV_STORAGE_FILE_NAME, next.serialized)
+                        }
+                    }
+                    synchronized(lock) {
+                        if (next.generation > state.flushedGeneration) {
+                            state.flushedGeneration = next.generation
+                        }
+                        completeWaitersLocked(state)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun completeWaitersLocked(state: PluginFlushState) {
+        if (state.flushWaiters.isEmpty()) return
+        val iterator = state.flushWaiters.iterator()
+        while (iterator.hasNext()) {
+            val (targetGen, deferred) = iterator.next()
+            if (state.flushedGeneration >= targetGen ||
+                (state.pending == null && state.activeJob == null)
+            ) {
+                deferred.complete(Unit)
+                iterator.remove()
+            }
         }
     }
 
     private fun lockFor(pluginId: String): Any =
         locks.computeIfAbsent(PluginEncryptedFileStore.sanitizeSegment(pluginId)) { Any() }
+
+    private fun flushStateFor(pluginId: String): PluginFlushState =
+        flushStates.computeIfAbsent(PluginEncryptedFileStore.sanitizeSegment(pluginId)) { PluginFlushState() }
 
     companion object {
         const val KV_STORAGE_FILE_NAME: String = "kv_storage.enc"

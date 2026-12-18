@@ -4,14 +4,12 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
@@ -25,8 +23,8 @@ import coil3.compose.AsyncImage
 import coil3.memory.MemoryCache
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
-import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
  * Apple Music style square album/artist artwork container using Kyant0/Capsule G2 continuous
@@ -44,7 +42,7 @@ fun AmCoverArtwork(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
-    shape: Shape = MochiRoundedRectangle(cornerRadius),
+    shape: Shape = cachedMochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
@@ -85,28 +83,14 @@ fun AmCoverArtwork(
             .background(placeholderColor)
             .drawWithCache {
                 val stroke = Stroke(width = 1.dp.toPx())
-                if (clipShape is RoundedCornerShape) {
-                    val crPx = clipShape.topStart.toPx(size, this)
-                        .coerceIn(0f, size.minDimension * 0.5f)
-                    val corner = CornerRadius(crPx, crPx)
-                    onDrawWithContent {
-                        drawContent()
-                        drawRoundRect(
-                            color = borderColor,
-                            cornerRadius = corner,
-                            style = stroke,
-                        )
-                    }
-                } else {
-                    val outline = clipShape.createOutline(size, layoutDirection, this)
-                    onDrawWithContent {
-                        drawContent()
-                        drawOutline(
-                            outline = outline,
-                            color = borderColor,
-                            style = stroke,
-                        )
-                    }
+                val outline = clipShape.createOutline(size, layoutDirection, this)
+                onDrawWithContent {
+                    drawContent()
+                    drawOutline(
+                        outline = outline,
+                        color = borderColor,
+                        style = stroke,
+                    )
                 }
             },
         contentAlignment = Alignment.Center,
@@ -126,8 +110,7 @@ fun AmCoverArtwork(
 }
 
 /**
- * Converts G2 continuous shapes (`ContinuousRoundedRectangle`, `ContinuousCapsule`, `MochiCapsule`)
- * into hardware-accelerated [RoundedCornerShape] / `CircleShape` so scrolling cover tiles use GPU
- * `RenderNode.setClipToOutline` + analytic `drawRoundRect` borders instead of CPU Skia `Path` masks.
+ * Normalizes artwork clip shapes to G2 continuous shapes backed by `MochiContinuity` via
+ * [toHardwareClipShape] for GPU-convex clipping and cached outlines.
  */
 internal fun resolveHardwareArtworkShape(shape: Shape): Shape = shape.toHardwareClipShape()

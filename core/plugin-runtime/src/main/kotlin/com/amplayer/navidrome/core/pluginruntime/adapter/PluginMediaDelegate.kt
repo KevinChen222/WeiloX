@@ -153,6 +153,8 @@ internal class PluginMediaDelegate(
         }
         val explicitAllowDownload = obj.bool("allowDownload") ?: true
         val explicitAllowPreload = obj.bool("allowPreload") ?: true
+        val preferChunkedRange = obj.bool("preferChunkedRange")
+        val chunkSizeBytes = obj.long("chunkSizeBytes")?.takeIf { it > 0L }
 
         return ResolvedStreamMedia(
             uri = url,
@@ -170,6 +172,8 @@ internal class PluginMediaDelegate(
             drm = drm,
             allowDownload = if (drm != null) false else explicitAllowDownload,
             allowPreload = if (drm != null) false else explicitAllowPreload,
+            preferChunkedRange = preferChunkedRange,
+            chunkSizeBytes = chunkSizeBytes,
         )
     }
 

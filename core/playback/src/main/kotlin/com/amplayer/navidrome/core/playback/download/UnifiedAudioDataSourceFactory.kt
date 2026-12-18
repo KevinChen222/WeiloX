@@ -11,6 +11,7 @@ import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.cache.CacheKeyFactory
+import androidx.media3.datasource.cache.ContentMetadata
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.cache.AudioCacheKeyFactory
 import com.amplayer.navidrome.core.playback.cache.PlaybackStreamRequest
@@ -228,7 +229,33 @@ class UnifiedAudioDataSourceFactory internal constructor(
         }
     }
 
+    /**
+     * Returns `true` strictly when [simpleCache] contains the entire byte span `[0, contentLength)`
+     * with a positive known `ContentMetadata` length. Partial preloads (e.g., 15-second prefixes
+     * written by `NextTrackStreamPreloader`) or entries with unknown length return `false`.
+     */
+    internal fun isCompletelyCached(
+        rawUri: String,
+        explicitKey: String? = null,
+    ): Boolean {
+        val cacheKey = explicitKey?.takeIf { it.isNotBlank() }
+            ?: AudioCacheKeyFactory.buildCacheKeyFromUri(rawUri)
+        return isCompletelyCachedByKey(simpleCache, cacheKey)
+    }
+
     companion object {
+        /**
+         * Pure check verifying that [cache] holds all `contentLength` bytes of [cacheKey] starting
+         * from offset 0. Never returns `true` for partial prefixes or unknown content lengths.
+         */
+        internal fun isCompletelyCachedByKey(cache: Cache, cacheKey: String): Boolean = runCatching {
+            val contentLength = ContentMetadata.getContentLength(cache.getContentMetadata(cacheKey))
+            if (contentLength <= 0L || contentLength == C.LENGTH_UNSET.toLong()) {
+                return@runCatching false
+            }
+            cache.getCachedLength(cacheKey, 0L, contentLength) >= contentLength
+        }.getOrDefault(false)
+
         /**
          * Pure-Kotlin routing decision helper for deterministic unit tests and diagnostics.
          */

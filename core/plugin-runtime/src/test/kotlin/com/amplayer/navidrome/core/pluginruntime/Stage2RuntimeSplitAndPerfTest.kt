@@ -667,7 +667,7 @@ class Stage2RuntimeSplitAndPerfTest {
                 override fun cancelHttp(requestId: String) = Unit
             }
             try {
-                assertEquals(2, executor.maxWorkerThreads())
+                assertEquals(4, executor.maxWorkerThreads())
                 repeat(12) { idx ->
                     val r = executor.execute(
                         request = PluginJsEvalRequest("pool_test", PluginEvalMode.EVAL_RAW, "return $idx;"),
@@ -676,8 +676,8 @@ class Stage2RuntimeSplitAndPerfTest {
                     assertTrue(r.ok)
                 }
                 assertTrue(
-                    "Reusable bounded 2-thread worker pool should spawn <= 2 threads across 12 sequential calls, spawned ${executor.createdWorkerThreadCount()}",
-                    executor.createdWorkerThreadCount() in 1..2,
+                    "Reusable bounded 4-thread worker pool should spawn <= 4 threads across 12 sequential calls, spawned ${executor.createdWorkerThreadCount()}",
+                    executor.createdWorkerThreadCount() in 1..4,
                 )
             } finally {
                 executor.shutdown()

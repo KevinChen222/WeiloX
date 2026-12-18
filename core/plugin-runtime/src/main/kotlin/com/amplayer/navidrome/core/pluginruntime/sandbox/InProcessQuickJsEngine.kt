@@ -1,11 +1,15 @@
 package com.amplayer.navidrome.core.pluginruntime.sandbox
 
 import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCryptoBridge
+import com.amplayer.navidrome.core.pluginruntime.diagnostics.PluginDiagnosticConsoleForwarder
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpProxy
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -19,6 +23,7 @@ class InProcessQuickJsEngine(
     private val httpProxy: PluginHttpProxy,
     cryptoBridge: PluginCryptoBridge = PluginCryptoBridge(),
     bundleCacheCapacity: Int = SandboxBundleCache.DEFAULT_MAX_ENTRIES,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : PluginJsEngine {
 
     private val executor = QuickJsScriptExecutor(
@@ -50,12 +55,27 @@ class InProcessQuickJsEngine(
         }
         val currentJob = coroutineContext[Job]
         if (currentJob != null) jobs.add(currentJob)
+        val cancelled = AtomicBoolean(false)
         try {
-            executor.execute(
+            val result = executor.execute(
                 request = evalRequest,
                 httpBridge = httpBridge,
+                isCancelled = cancelled::get,
             )
+            if (result.consoleLogs.isNotEmpty()) {
+                val contextLabel = evalRequest.methodPath
+                    ?: evalRequest.lxAction?.let { "lx:$it" }
+                    ?: evalRequest.mode.name
+                PluginDiagnosticConsoleForwarder.recordEvalConsoleLogs(
+                    logger = diagnosticLogger,
+                    pluginId = evalRequest.pluginId,
+                    contextLabel = contextLabel,
+                    consoleLogs = result.consoleLogs,
+                )
+            }
+            result
         } catch (t: CancellationException) {
+            cancelled.set(true)
             httpProxy.cancelEval(evalId)
             throw t
         } finally {

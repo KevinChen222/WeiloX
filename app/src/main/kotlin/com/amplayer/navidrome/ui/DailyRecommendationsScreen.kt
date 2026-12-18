@@ -25,6 +25,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -211,6 +212,20 @@ internal fun pluginDailyRecommendationsHeroSubtitle(
     }
 }
 
+internal fun shouldTriggerPluginDailyRecommendationsLoad(
+    serverId: ServerId,
+    pluginLibrary: PluginLibraryState,
+): Boolean = pluginLibrary.serverId == serverId &&
+    (!pluginLibrary.supportsUserAuth || pluginLibrary.isLoggedIn) &&
+    pluginLibrary.capabilities.supportsDailyRecommendSongs &&
+    pluginLibrary.dailySongs == null &&
+    !pluginLibrary.isLoadingDailySongs &&
+    pluginLibrary.dailySongsError == null
+
+internal fun isPluginDailyMoreMenuEnabled(
+    isExposed: Boolean,
+): Boolean = isExposed
+
 /**
  * Native Daily Recommendations screen fed purely from in-memory [PluginLibraryState.dailySongs]
  * (zero Room `DailyRecommendationStore` dependency) reusing the exact layout, buttons, track rows,
@@ -228,6 +243,17 @@ internal fun PluginDailyRecommendationsRouteHost(
     onScrollMinimizedChanged: (Boolean) -> Unit,
     onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
 ) {
+    LaunchedEffect(
+        activeServer.id,
+        pluginLibrary.serverId,
+        pluginLibrary.isLoggedIn,
+        pluginLibrary.authRevision,
+        pluginLibrary.capabilities.supportsDailyRecommendSongs,
+    ) {
+        if (shouldTriggerPluginDailyRecommendationsLoad(activeServer.id, pluginLibrary)) {
+            libraryBrowseViewModel.refreshPluginDailyRecommendations()
+        }
+    }
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
     val contextMenu = LocalAmContextMenuState.current
     val context = LocalContext.current
@@ -265,14 +291,15 @@ internal fun PluginDailyRecommendationsRouteHost(
         )
     }
 
+    val canOpenMoreMenu = isPluginDailyMoreMenuEnabled(isExposed)
     DailyRecommendationsGlassScaffold(
         title = title,
         listState = listState,
         onBack = onBack,
-        moreEnabled = isExposed && !pluginLibrary.isLoadingDailySongs,
+        moreEnabled = canOpenMoreMenu,
         moreContentDescription = overflowLabel,
         onOpenMoreMenu = { anchorY, anchorBounds ->
-            if (contextMenu != null && !pluginLibrary.isLoadingDailySongs) {
+            if (contextMenu != null && canOpenMoreMenu) {
                 contextMenu.show(
                     actions = persistentListOf(
                         AmContextMenuAction("plugin_daily_refresh", refreshLabel, refreshIcon),

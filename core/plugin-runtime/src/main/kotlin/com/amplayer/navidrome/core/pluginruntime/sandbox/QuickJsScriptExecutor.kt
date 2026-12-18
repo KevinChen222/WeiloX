@@ -34,7 +34,7 @@ interface SandboxHttpBridge {
  * Core QuickJS evaluation engine shared by [QuickJsSandboxService] (`:source_sandbox` isolated
  * process) and [InProcessQuickJsEngine] (JVM unit tests).
  *
- * Enforces `32 MiB` heap and `1 MiB` JS call-stack quotas on a reusable bounded 2-thread `2 MiB`
+ * Enforces `32 MiB` heap and `1 MiB` JS call-stack quotas on a reusable bounded 4-thread `2 MiB`
  * OS-stack worker pool, dual single-turn (`3s`) and total (`20s`) watchdogs, precompiled
  * bootstrap/runner bytecode via [QuickJsBytecodeCache], and fresh per-call [QuickJs] VM isolation.
  */
@@ -175,6 +175,7 @@ class QuickJsScriptExecutor(
                     qjs = qjs,
                     pluginId = request.pluginId,
                     evalId = request.evalId,
+                    priority = request.priority,
                     envInitJson = envInitJson,
                     runnerConfigJson = runnerConfigJson,
                     httpBridge = httpBridge,
@@ -196,7 +197,12 @@ class QuickJsScriptExecutor(
                     jsTurnStartNanos.set(System.nanoTime())
                     if (multiFile) {
                         for ((path, source) in jsModules) {
-                            val modBytecode = bytecodeCache.getOrCompilePackageModuleBytecode(qjs, path, source)
+                            val modBytecode = bytecodeCache.getOrCompilePackageModuleBytecode(
+                                qjs = qjs,
+                                modulePath = path,
+                                sourceCode = source,
+                                packageCodeSha256 = request.codeSha256,
+                            )
                             qjs.evaluate<Any?>(modBytecode)
                         }
                     } else {
@@ -380,7 +386,7 @@ class QuickJsScriptExecutor(
     private companion object {
         const val WATCHDOG_POLL_MS: Long = 50L
         const val WORKER_OS_STACK_BYTES: Long = 2L * 1024L * 1024L
-        const val MAX_WORKER_THREADS: Int = 2
+        const val MAX_WORKER_THREADS: Int = 4
         const val WORKER_KEEP_ALIVE_SECONDS: Long = 30L
     }
 }

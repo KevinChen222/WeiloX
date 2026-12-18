@@ -49,9 +49,11 @@ class LyricsControlsSheetTest {
     }
 
     @Test
-    fun `lyrics sheet and button optics presets match Glasmio 14dp tinted regular and 6dp on-artwork blur`() {
-        assertEquals(14.dp, LiquidOpticsPresets.Default.surfaceDefault.blurRadius)
-        assertEquals(6.dp, LiquidOpticsPresets.Default.onArtworkButton.blurRadius)
+    fun `lyrics sheet and button optics presets match Clear default and Tinted regular vs on-artwork blur`() {
+        assertEquals(6.dp, LiquidOpticsPresets.Default.surfaceDefault.blurRadius)
+        assertEquals(2.dp, LiquidOpticsPresets.Default.onArtworkButton.blurRadius)
+        assertEquals(14.dp, LiquidOpticsPresets.TintedDefault.surfaceDefault.blurRadius)
+        assertEquals(6.dp, LiquidOpticsPresets.TintedDefault.onArtworkButton.blurRadius)
     }
 
     @Test

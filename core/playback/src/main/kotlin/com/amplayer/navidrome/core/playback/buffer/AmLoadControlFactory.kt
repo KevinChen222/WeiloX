@@ -15,7 +15,7 @@ object AmLoadControlFactory {
     const val TARGET_BUFFER_BYTES: Int = PlaybackModuleContract.AUDIO_BUFFER_TARGET_BYTES
     const val MIN_BUFFER_MS: Int = 15_000
     const val MAX_BUFFER_MS: Int = 60_000
-    const val BUFFER_FOR_PLAYBACK_MS: Int = 1_500
+    const val BUFFER_FOR_PLAYBACK_MS: Int = 900
     const val BUFFER_FOR_PLAYBACK_AFTER_REBUFFER_MS: Int = 3_000
     const val PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS: Boolean = false
 
@@ -26,7 +26,7 @@ object AmLoadControlFactory {
                 profile.minBufferMs,
                 profile.maxBufferMs,
                 profile.bufferForPlaybackMs,
-                profile.bufferForPlaybackMs * 2,
+                profile.bufferForPlaybackAfterRebufferMs,
             )
             .setPrioritizeTimeOverSizeThresholds(PRIORITIZE_TIME_OVER_SIZE_THRESHOLDS)
             .build()

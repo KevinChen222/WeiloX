@@ -11,9 +11,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.kyant.capsule.ContinuousCapsule
 import com.kyant.capsule.ContinuousRoundedRectangle
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.roundToInt
 import ui.feice.mochi.shape.MochiCapsule
 import ui.feice.mochi.shape.MochiConcentric
 import ui.feice.mochi.shape.MochiConcentricContainer
+import ui.feice.mochi.shape.MochiContinuity
 import ui.feice.mochi.shape.MochiRoundedRectangle
 
 /**
@@ -54,20 +57,36 @@ object AmArtworkRadii {
         mochiG2Shape(DetailHeroDp.dp)
     }
     val GridCardShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        RoundedCornerShape(GridCardDp.dp)
+        mochiG2Shape(GridCardDp.dp)
     }
     val ListThumbShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        RoundedCornerShape(ListThumbDp.dp)
+        mochiG2Shape(ListThumbDp.dp)
     }
     val QueueThumbShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        RoundedCornerShape(QueueThumbDp.dp)
+        mochiG2Shape(QueueThumbDp.dp)
     }
     val MiniPlayerThumbShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        RoundedCornerShape(MiniPlayerThumbDp.dp)
+        mochiG2Shape(MiniPlayerThumbDp.dp)
     }
 }
 
 private fun mochiG2Shape(radius: Dp): Shape = MochiRoundedRectangle(radius)
+
+private val quantizedMochiShapeCache = ConcurrentHashMap<Int, ContinuousRoundedRectangle>(32)
+
+/**
+ * Returns a cached [MochiRoundedRectangle] quantized to `0.25.dp` steps so dynamic or animated
+ * corner radii reuse identical G2 [ContinuousRoundedRectangle] instances backed by
+ * [MochiContinuity] with zero per-frame allocations.
+ */
+fun cachedMochiRoundedRectangle(radius: Dp): ContinuousRoundedRectangle {
+    val safeDp = if (radius.value.isFinite()) radius.value.coerceAtLeast(0f) else 0f
+    val bucket = (safeDp * 4f).roundToInt()
+    if (bucket > 2048) return MochiRoundedRectangle((bucket * 0.25f).dp)
+    return quantizedMochiShapeCache[bucket] ?: MochiRoundedRectangle((bucket * 0.25f).dp).also {
+        quantizedMochiShapeCache.putIfAbsent(bucket, it)
+    }
+}
 
 /**
  * Global iOS 26 / Mochi G2 continuous curvature (Squircle) shape tokens backed by
@@ -154,14 +173,14 @@ object AmShapes {
         mochiG2Shape(MultilineInputRadius)
     }
 
-    /** Compact search input field (`10.dp` hardware RRect; single-line Mochi inputs use [Capsule]). */
+    /** Compact search input field (`10.dp`, G2; single-line Mochi inputs use [Capsule]). */
     val SearchField: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        RoundedCornerShape(SearchFieldRadius)
+        mochiG2Shape(SearchFieldRadius)
     }
 
-    /** Lossless / Hi-Res audio quality micro badge (`5.dp` hardware RRect). */
+    /** Lossless / Hi-Res audio quality micro badge (`5.dp`, G2). */
     val Badge: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
-        RoundedCornerShape(BadgeRadius)
+        mochiG2Shape(BadgeRadius)
     }
 
     /** Full continuous capsule (`MochiCapsule`) for pills, buttons, dock capsules, switches, and segmented controls. */
@@ -174,43 +193,62 @@ object AmShapes {
 }
 
 /**
- * Hardware-accelerated (`Outline.Rounded`) clip shapes matching [AmArtworkRadii] and [AmShapes]
- * radii 1:1. Use these on high-frequency scrolling covers, list rows, chips, and full-screen
- * scrolling sheets so Android HWUI uses `RenderNode.setClipToOutline` instead of uploading per-frame
- * Skia CPU `SW Path Mask` textures.
+ * G2 continuous curvature clip shapes backed by [MochiContinuity] (Skia GPU-convex paths + 0.5px
+ * quantized LRU outline cache) matching [AmArtworkRadii] and [AmShapes] radii 1:1.
  */
 @Immutable
 object AmHardwareShapes {
-    val HeroCard: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.HeroCardDp.dp)
-    val DetailHero: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.DetailHeroDp.dp)
-    val GridCard: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.GridCardDp.dp)
-    val ListThumb: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.ListThumbDp.dp)
-    val QueueThumb: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.QueueThumbDp.dp)
-    val MiniPlayerThumb: RoundedCornerShape = RoundedCornerShape(AmArtworkRadii.MiniPlayerThumbDp.dp)
-    val SheetTop: RoundedCornerShape = RoundedCornerShape(
-        topStart = AmShapes.SheetTopRadius,
-        topEnd = AmShapes.SheetTopRadius,
-    )
-    val SettingsSectionCard: RoundedCornerShape = RoundedCornerShape(AmShapes.SettingsSectionCardRadius)
-    val SearchField: RoundedCornerShape = RoundedCornerShape(AmShapes.SearchFieldRadius)
-    val Badge: RoundedCornerShape = RoundedCornerShape(AmShapes.BadgeRadius)
-    val Capsule: RoundedCornerShape = CircleShape
+    val HeroCard: Shape
+        get() = AmArtworkRadii.HeroCardShape
+    val DetailHero: Shape
+        get() = AmArtworkRadii.DetailHeroShape
+    val GridCard: Shape
+        get() = AmArtworkRadii.GridCardShape
+    val ListThumb: Shape
+        get() = AmArtworkRadii.ListThumbShape
+    val QueueThumb: Shape
+        get() = AmArtworkRadii.QueueThumbShape
+    val MiniPlayerThumb: Shape
+        get() = AmArtworkRadii.MiniPlayerThumbShape
+    val SheetTop: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
+        ContinuousRoundedRectangle(
+            topStart = AmShapes.SheetTopRadius,
+            topEnd = AmShapes.SheetTopRadius,
+            bottomEnd = 0.dp,
+            bottomStart = 0.dp,
+            continuity = MochiContinuity,
+        )
+    }
+    val SettingsSectionCard: Shape
+        get() = AmShapes.SettingsSectionCard
+    val SearchField: Shape
+        get() = AmShapes.SearchField
+    val Badge: Shape
+        get() = AmShapes.Badge
+    val Capsule: Shape
+        get() = MochiCapsule
 }
 
 /**
- * Converts G2 continuous shapes ([ContinuousRoundedRectangle], [ContinuousCapsule], [MochiCapsule])
- * into hardware-accelerated [RoundedCornerShape] / [CircleShape] (`Outline.Rounded`) so scrolling
- * surfaces use GPU `RenderNode.setClipToOutline` instead of CPU-rasterized Skia `SW Path Mask`s.
+ * Preserves G2 continuous shapes backed by [MochiContinuity] ([ContinuousRoundedRectangle],
+ * [MochiCapsule]) without downgrading them to circular arcs, and upgrades plain
+ * [RoundedCornerShape], [CircleShape], or default-continuity [ContinuousRoundedRectangle] instances
+ * to [MochiContinuity] G2 shapes for GPU-convex clipping and cached outlines.
  */
 fun Shape.toHardwareClipShape(): Shape = when {
-    this is RoundedCornerShape -> this
     this === RectangleShape -> this
-    this == ContinuousCapsule || this == MochiCapsule -> CircleShape
-    this is ContinuousRoundedRectangle -> RoundedCornerShape(
+    this === MochiCapsule -> this
+    this == ContinuousCapsule -> MochiCapsule
+    this is ContinuousRoundedRectangle -> {
+        if (continuity === MochiContinuity) this else copy(continuity = MochiContinuity)
+    }
+    this == CircleShape -> MochiCapsule
+    this is RoundedCornerShape -> ContinuousRoundedRectangle(
         topStart = topStart,
         topEnd = topEnd,
         bottomEnd = bottomEnd,
         bottomStart = bottomStart,
+        continuity = MochiContinuity,
     )
     else -> this
 }

@@ -3,7 +3,6 @@ package com.amplayer.navidrome.core.liquidmenu
 import android.graphics.Paint as AndroidPaint
 import android.graphics.RuntimeShader
 import android.os.Build
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
@@ -46,6 +45,7 @@ import com.amplayer.navidrome.core.liquidglass.tokens.ResolvedGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
+import com.kyant.capsule.ContinuousRoundedRectangle
 
 private val ReusablePanelEdgeGlowPath: ThreadLocal<Path> = object : ThreadLocal<Path>() {
     override fun initialValue(): Path = Path()
@@ -222,10 +222,9 @@ internal data class LiquidMenuRimSpec(
 /**
  * Renders the Liquid Menu panel's localized frosted glass surface via `:core:liquidglass`
  * [Modifier.liquidBackdropSurface] at live physical dimensions:
- * - Hardware analytical rounded silhouette (`RoundedCornerShape(cornerRadiusDp.dp)`) morphing
+ * - Continuous G2 rounded silhouette (`ContinuousRoundedRectangle(cornerRadiusDp.dp)`) morphing
  *   continuously from overrounded droplet to final resting corner radius with zero post-settle
- *   corner jump and exact geometric alignment across backdrop clip, lens SDF, rim stroke, inner
- *   content clip, and exterior analytical drop shadow.
+ *   corner jump.
  * - Calibrated translucent glass fill (`0.44f–0.48f` dark, `0.58f–0.54f` light; `0.86f` dark /
  *   `0.86f–0.84f` light on API 29-32 fallback) allowing live 4dp artwork refraction around the
  *   curved perimeter while keeping menu text crisp across busy backdrops.
@@ -293,9 +292,8 @@ fun Modifier.liquidMenuGlassPanel(
             if (it.isFinite()) it.coerceAtLeast(1f) else LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
         }
 
-    // Keep hardware analytical RoundedCornerShape invariant across morphing and settled rest so
-    // backdrop clip, lens SDF, drawRoundRect rim, inner clip, and exterior shadow share the exact
-    // same corner geometry with zero post-settle corner jump and zero SW Path Mask upload.
+    // Keep G2 ContinuousRoundedRectangle invariant across morphing and settled rest with
+    // 0.25dp quantized caching so the panel silhouette never snaps between corner curves.
     fun readSafeShape(): Shape = shapeCache.get(radiusDp = readSafeCornerRadiusDp())
 
     val useAnalyticalBackdropShadow = analyticalShadowShader != null &&
@@ -429,17 +427,19 @@ fun Modifier.liquidMenuGlassPanel(
 
 internal class CachedMenuShapeHolder {
     private var lastRadiusKey: Int = Int.MIN_VALUE
-    private var cachedShape: RoundedCornerShape =
-        RoundedCornerShape(LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP.dp)
+    private var cachedShape: ContinuousRoundedRectangle? = null
 
-    fun get(radiusDp: Float): RoundedCornerShape {
+    fun get(radiusDp: Float): ContinuousRoundedRectangle {
         val safeRadius = if (radiusDp.isFinite()) radiusDp.coerceAtLeast(1f) else LiquidMenuAnchor.DEFAULT_CORNER_RADIUS_DP
         val key = (safeRadius * 4f).toInt()
-        if (key != lastRadiusKey) {
+        val existing = cachedShape
+        if (key != lastRadiusKey || existing == null) {
             lastRadiusKey = key
-            cachedShape = RoundedCornerShape((key * 0.25f).dp)
+            val created = ContinuousRoundedRectangle((key * 0.25f).dp)
+            cachedShape = created
+            return created
         }
-        return cachedShape
+        return existing
     }
 }
 

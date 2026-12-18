@@ -18,6 +18,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmOledBlackColors
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.designsystem.theme.amConcentricInnerRadius
+import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.createAmTypography
 import com.amplayer.navidrome.core.designsystem.theme.scaledMochiSpring
 import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
@@ -31,18 +32,25 @@ import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsSpec
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.resolveLiquidGlassTuning
+import com.kyant.capsule.ContinuousCapsule
+import com.kyant.capsule.ContinuousRoundedRectangle
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Shape
 import ui.feice.mochi.basic.menu.MochiCoverDismissPolicy
 import ui.feice.mochi.basic.menu.MochiReopenSuppressionGuard
 import ui.feice.mochi.icons.MochiIconStyle
+import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiContinuity
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiGraphicsLevel
 import ui.feice.mochi.theme.defaultMotionScheme
 import ui.feice.mochi.theme.defaultTextStyles
@@ -280,65 +288,65 @@ class WeiloMochiThemeBridgeTest {
     @Test
     fun glassTuningBridge_alignsWithLiquidGlassTuningAndDisablesPollingLuma() {
         val defaultMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
-        // Tinted preset pass-through with zero artificial blur/refraction floors.
-        assertEquals(14.dp, defaultMochiTuning.regularBlurRadius)
-        assertEquals(18.dp, defaultMochiTuning.thickBlurRadius)
-        assertEquals(25.2f, defaultMochiTuning.frostedBlurRadius.value, 0.01f)
-        assertEquals(8.dp, defaultMochiTuning.refractionHeight)
-        assertEquals(8.dp, defaultMochiTuning.refractionAmount)
-        assertEquals(18.dp, defaultMochiTuning.thickRefractionHeight)
-        assertEquals(34.dp, defaultMochiTuning.thickRefractionAmount)
-        // Tinted veil alphas
-        assertEquals(0.28f, defaultMochiTuning.regularTintAlphaLight, 0.001f)
-        assertEquals(0.24f, defaultMochiTuning.regularTintAlphaDark, 0.001f)
-        assertEquals(0.26f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
-        assertEquals(0.26f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
-        assertEquals(0.64f, defaultMochiTuning.frostedTintAlphaLight, 0.001f)
-        assertEquals(0.56f, defaultMochiTuning.frostedTintAlphaDark, 0.001f)
+        // Clear preset pass-through (app default) with zero artificial blur/refraction floors.
+        assertEquals(6.dp, defaultMochiTuning.regularBlurRadius)
+        assertEquals(8.dp, defaultMochiTuning.thickBlurRadius)
+        assertEquals(10.8f, defaultMochiTuning.frostedBlurRadius.value, 0.01f)
+        assertEquals(10.dp, defaultMochiTuning.refractionHeight)
+        assertEquals(16.dp, defaultMochiTuning.refractionAmount)
+        assertEquals(20.dp, defaultMochiTuning.thickRefractionHeight)
+        assertEquals(42.dp, defaultMochiTuning.thickRefractionAmount)
+        // Clear veil alphas
+        assertEquals(0.04f, defaultMochiTuning.regularTintAlphaLight, 0.001f)
+        assertEquals(0.04f, defaultMochiTuning.regularTintAlphaDark, 0.001f)
+        assertEquals(0.08f, defaultMochiTuning.thickTintAlphaLight, 0.001f)
+        assertEquals(0.08f, defaultMochiTuning.thickTintAlphaDark, 0.001f)
+        assertEquals(0.54f, defaultMochiTuning.frostedTintAlphaLight, 0.001f)
+        assertEquals(0.44f, defaultMochiTuning.frostedTintAlphaDark, 0.001f)
         assertEquals(24.dp, defaultMochiTuning.shadowRadius)
         assertEquals(8.dp, defaultMochiTuning.shadowOffsetY)
         assertEquals(0.16f, defaultMochiTuning.shadowAlphaLight, 0.001f)
         assertEquals(0.22f, defaultMochiTuning.shadowAlphaDark, 0.001f)
         assertEquals(0f, defaultMochiTuning.highlightAngle, 0.001f)
 
-        // Light face mirrors LightRegularTinted (Tinted default).
-        val lightFace = LiquidGlassFaceRecipe.LightRegularTinted
+        // Light face mirrors LightRegular (Clear default).
+        val lightFace = LiquidGlassFaceRecipe.LightRegular
         assertEquals(lightFace.saturation, defaultMochiTuning.faceSaturationLight, 0.001f)
-        assertEquals(1.08f, defaultMochiTuning.faceSaturationLight, 0.001f)
+        assertEquals(1.15f, defaultMochiTuning.faceSaturationLight, 0.001f)
         assertEquals(lightFace.black, defaultMochiTuning.faceBlackLight, 0.001f)
-        assertEquals(0.48f, defaultMochiTuning.faceBlackLight, 0.001f)
+        assertEquals(0.36f, defaultMochiTuning.faceBlackLight, 0.001f)
         assertEquals(lightFace.white, defaultMochiTuning.faceWhiteLight, 0.001f)
         assertEquals(1.00f, defaultMochiTuning.faceWhiteLight, 0.001f)
         assertEquals(lightFace.faceFillAlpha, defaultMochiTuning.faceWhiteFillLight, 0.001f)
-        assertEquals(0.44f, defaultMochiTuning.faceWhiteFillLight, 0.001f)
+        assertEquals(0.22f, defaultMochiTuning.faceWhiteFillLight, 0.001f)
 
-        // Dark regular/thick faces mirror DarkSmallTinted / DarkLargeTinted.
+        // Dark regular/thick faces mirror DarkSmall / DarkLarge.
         val darkRegularFace = LiquidGlassFaceRecipe.resolve(
             isDark = true,
             isOled = false,
             isLarge = false,
-            isTinted = true,
+            isTinted = false,
         )
         val darkThickFace = LiquidGlassFaceRecipe.resolve(
             isDark = true,
             isOled = false,
             isLarge = true,
-            isTinted = true,
+            isTinted = false,
         )
         assertEquals(darkRegularFace.saturation, defaultMochiTuning.faceSaturationDark, 0.001f)
-        assertEquals(1.12f, defaultMochiTuning.faceSaturationDark, 0.001f)
+        assertEquals(1.18f, defaultMochiTuning.faceSaturationDark, 0.001f)
         assertEquals(darkRegularFace.black, defaultMochiTuning.faceBlackDark, 0.001f)
-        assertEquals(0.05f, defaultMochiTuning.faceBlackDark, 0.001f)
+        assertEquals(0.06f, defaultMochiTuning.faceBlackDark, 0.001f)
         assertEquals(darkRegularFace.white, defaultMochiTuning.faceWhiteDark, 0.001f)
-        assertEquals(0.80f, defaultMochiTuning.faceWhiteDark, 0.001f)
+        assertEquals(0.92f, defaultMochiTuning.faceWhiteDark, 0.001f)
         assertEquals(darkRegularFace.lumaRollOff, defaultMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
-        assertEquals(0.78f, defaultMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
+        assertEquals(0.55f, defaultMochiTuning.faceLumaRollOffDarkRegular, 0.001f)
         assertEquals(darkThickFace.lumaRollOff, defaultMochiTuning.faceLumaRollOffDarkThick, 0.001f)
-        assertEquals(0.90f, defaultMochiTuning.faceLumaRollOffDarkThick, 0.001f)
+        assertEquals(0.72f, defaultMochiTuning.faceLumaRollOffDarkThick, 0.001f)
         assertEquals(darkThickFace.saturation, defaultMochiTuning.faceSaturationDarkThick, 0.001f)
-        assertEquals(1.20f, defaultMochiTuning.faceSaturationDarkThick, 0.001f)
+        assertEquals(1.22f, defaultMochiTuning.faceSaturationDarkThick, 0.001f)
         assertEquals(darkThickFace.black, defaultMochiTuning.faceBlackDarkThick, 0.001f)
-        assertEquals(0.025f, defaultMochiTuning.faceBlackDarkThick, 0.001f)
+        assertEquals(0.03f, defaultMochiTuning.faceBlackDarkThick, 0.001f)
         assertEquals(darkThickFace.white, defaultMochiTuning.faceWhiteDarkThick, 0.001f)
 
         assertTrue(defaultMochiTuning.depthEffect)
@@ -350,7 +358,11 @@ class WeiloMochiThemeBridgeTest {
             defaultMochiTuning.allowAdaptiveLumaSampling,
         )
 
-        val oledMochiTuning = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default, isOled = true)
+        val oledMochiTuning = buildWeiloMochiGlassTuning(
+            resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE),
+            isOled = true,
+            isTinted = true,
+        )
         val oledDarkRegularFace = LiquidGlassFaceRecipe.resolve(
             isDark = true,
             isOled = true,
@@ -363,6 +375,7 @@ class WeiloMochiThemeBridgeTest {
             isLarge = true,
             isTinted = true,
         )
+        val tintedLightFace = LiquidGlassFaceRecipe.LightRegularTinted
         assertEquals(oledDarkRegularFace.saturation, oledMochiTuning.faceSaturationDark, 0.001f)
         assertEquals(1.10f, oledMochiTuning.faceSaturationDark, 0.001f)
         assertEquals(oledDarkRegularFace.black, oledMochiTuning.faceBlackDark, 0.001f)
@@ -378,7 +391,7 @@ class WeiloMochiThemeBridgeTest {
         assertEquals(oledDarkThickFace.black, oledMochiTuning.faceBlackDarkThick, 0.001f)
         assertEquals(0.02f, oledMochiTuning.faceBlackDarkThick, 0.001f)
         assertEquals(oledDarkThickFace.white, oledMochiTuning.faceWhiteDarkThick, 0.001f)
-        assertEquals(lightFace.black, oledMochiTuning.faceBlackLight, 0.001f)
+        assertEquals(tintedLightFace.black, oledMochiTuning.faceBlackLight, 0.001f)
         assertFalse(oledMochiTuning.allowAdaptiveLumaSampling)
 
         val customLiquidTuning = LiquidGlassTuning(
@@ -406,7 +419,7 @@ class WeiloMochiThemeBridgeTest {
                 ),
             ),
         )
-        val customMochiTuning = buildWeiloMochiGlassTuning(customLiquidTuning)
+        val customMochiTuning = buildWeiloMochiGlassTuning(customLiquidTuning, isTinted = true)
         assertEquals(6.dp, customMochiTuning.regularBlurRadius)
         assertEquals(12.dp, customMochiTuning.thickBlurRadius)
         assertEquals(10.8f, customMochiTuning.frostedBlurRadius.value, 0.01f)
@@ -424,10 +437,20 @@ class WeiloMochiThemeBridgeTest {
 
     @Test
     fun glassTuningBridge_clearVsTintedSeparatesAlphasAndZeroBlurStrengthHasNoFloor() {
-        // Tinted is the default bridge style; Clear explicitly drops the veil/tint recipes.
-        val tinted = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
-        val clear = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default, isTinted = false)
+        // Clear is the default bridge style; Tinted explicitly raises the veil/tint recipes.
+        val clear = buildWeiloMochiGlassTuning(LiquidGlassTuning.Default)
+        val tinted = buildWeiloMochiGlassTuning(
+            resolveLiquidGlassTuning(tier = LiquidGlassTier.BALANCED_HAZE),
+            isTinted = true,
+        )
 
+        assertEquals(14.dp, tinted.regularBlurRadius)
+        assertEquals(18.dp, tinted.thickBlurRadius)
+        assertEquals(25.2f, tinted.frostedBlurRadius.value, 0.01f)
+        assertEquals(8.dp, tinted.refractionHeight)
+        assertEquals(8.dp, tinted.refractionAmount)
+        assertEquals(18.dp, tinted.thickRefractionHeight)
+        assertEquals(34.dp, tinted.thickRefractionAmount)
         assertEquals(0.28f, tinted.regularTintAlphaLight, 0.001f)
         assertEquals(0.24f, tinted.regularTintAlphaDark, 0.001f)
         assertEquals(0.26f, tinted.thickTintAlphaLight, 0.001f)
@@ -703,35 +726,80 @@ class WeiloMochiThemeBridgeTest {
     }
 
     @Test
-    fun hardwareClipShapeTokens_alignWithArtworkRadiiAndPassThroughHardwareOutlines() {
-        assertEquals(RoundedCornerShape(AmArtworkRadii.HeroCardDp.dp), AmHardwareShapes.HeroCard)
-        assertEquals(RoundedCornerShape(AmArtworkRadii.DetailHeroDp.dp), AmHardwareShapes.DetailHero)
-        assertEquals(RoundedCornerShape(AmArtworkRadii.GridCardDp.dp), AmHardwareShapes.GridCard)
-        assertEquals(RoundedCornerShape(AmArtworkRadii.ListThumbDp.dp), AmHardwareShapes.ListThumb)
-        assertEquals(RoundedCornerShape(AmArtworkRadii.QueueThumbDp.dp), AmHardwareShapes.QueueThumb)
-        assertEquals(RoundedCornerShape(AmArtworkRadii.MiniPlayerThumbDp.dp), AmHardwareShapes.MiniPlayerThumb)
-        assertEquals(RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp), AmHardwareShapes.SheetTop)
-        assertEquals(RoundedCornerShape(AmShapes.SettingsSectionCardRadius), AmHardwareShapes.SettingsSectionCard)
-        assertEquals(RoundedCornerShape(AmShapes.SearchFieldRadius), AmHardwareShapes.SearchField)
-        assertEquals(RoundedCornerShape(AmShapes.BadgeRadius), AmHardwareShapes.Badge)
-        assertEquals(CircleShape, AmHardwareShapes.Capsule)
-
-        // Already-hardware shapes return identically without allocating
-        val r16 = RoundedCornerShape(16.dp)
-        assertSame(r16, r16.toHardwareClipShape())
-        assertSame(CircleShape, CircleShape.toHardwareClipShape())
+    fun hardwareClipShapeTokens_passThroughRectangleShapeAndPreserveRadiusTokens() {
         assertSame(RectangleShape, RectangleShape.toHardwareClipShape())
-
-        // Small <=10dp shapes use hardware RoundedCornerShape to eliminate CPU SW Path Mask explosion
-        // and stay instantiable on JDK 17 JVM without loading JDK 21 Capsule Continuity bytecode.
-        assertTrue(AmArtworkRadii.GridCardShape is RoundedCornerShape)
-        assertTrue(AmArtworkRadii.ListThumbShape is RoundedCornerShape)
-        assertTrue(AmArtworkRadii.QueueThumbShape is RoundedCornerShape)
-        assertTrue(AmArtworkRadii.MiniPlayerThumbShape is RoundedCornerShape)
-        assertTrue(AmShapes.SearchField is RoundedCornerShape)
-        assertTrue(AmShapes.Badge is RoundedCornerShape)
         assertEquals(16f, AmArtworkRadii.HeroCardDp, 1e-4f)
         assertEquals(12f, AmArtworkRadii.DetailHeroDp, 1e-4f)
         assertEquals(26.dp, AmShapes.SettingsSectionCardRadius)
     }
+
+    @Test
+    fun artworkAndHardwareShapes_useMochiContinuityG2AndNeverDowngradeToCircularArcs() {
+        // kyant0:capsule:2.1.3 ships classfile version 65 (JVM 21); skip Capsule instantiation on JVM 17.
+        val jvmMajor = System.getProperty("java.specification.version")?.substringBefore('.')?.toIntOrNull() ?: 0
+        Assume.assumeTrue(
+            "Requires JVM 21+ to load com.kyant.capsule.* (class file version 65.0)",
+            jvmMajor >= 21,
+        )
+        verifyMochiContinuityG2Shapes()
+    }
+}
+
+private fun verifyMochiContinuityG2Shapes() {
+    fun assertMochiG2(expected: Shape, actual: Shape) {
+        assertTrue("Expected ContinuousRoundedRectangle but was ${actual::class.java.name}", actual is ContinuousRoundedRectangle)
+        val rect = actual as ContinuousRoundedRectangle
+        assertSame("Expected MochiContinuity", MochiContinuity, rect.continuity)
+        assertEquals(expected, rect)
+    }
+
+    // All AmArtworkRadii shapes use G2 MochiContinuity
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.HeroCardDp.dp), AmArtworkRadii.HeroCardShape)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.DetailHeroDp.dp), AmArtworkRadii.DetailHeroShape)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.GridCardDp.dp), AmArtworkRadii.GridCardShape)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.ListThumbDp.dp), AmArtworkRadii.ListThumbShape)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.QueueThumbDp.dp), AmArtworkRadii.QueueThumbShape)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.MiniPlayerThumbDp.dp), AmArtworkRadii.MiniPlayerThumbShape)
+
+    // AmShapes small tokens also use G2 MochiContinuity
+    assertMochiG2(MochiRoundedRectangle(AmShapes.SearchFieldRadius), AmShapes.SearchField)
+    assertMochiG2(MochiRoundedRectangle(AmShapes.BadgeRadius), AmShapes.Badge)
+
+    // All AmHardwareShapes properties use G2 MochiContinuity / MochiCapsule
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.HeroCardDp.dp), AmHardwareShapes.HeroCard)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.DetailHeroDp.dp), AmHardwareShapes.DetailHero)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.GridCardDp.dp), AmHardwareShapes.GridCard)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.ListThumbDp.dp), AmHardwareShapes.ListThumb)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.QueueThumbDp.dp), AmHardwareShapes.QueueThumb)
+    assertMochiG2(MochiRoundedRectangle(AmArtworkRadii.MiniPlayerThumbDp.dp), AmHardwareShapes.MiniPlayerThumb)
+    assertMochiG2(
+        ContinuousRoundedRectangle(
+            topStart = 32.dp,
+            topEnd = 32.dp,
+            bottomEnd = 0.dp,
+            bottomStart = 0.dp,
+            continuity = MochiContinuity,
+        ),
+        AmHardwareShapes.SheetTop,
+    )
+    assertMochiG2(MochiRoundedRectangle(AmShapes.SettingsSectionCardRadius), AmHardwareShapes.SettingsSectionCard)
+    assertMochiG2(MochiRoundedRectangle(AmShapes.SearchFieldRadius), AmHardwareShapes.SearchField)
+    assertMochiG2(MochiRoundedRectangle(AmShapes.BadgeRadius), AmHardwareShapes.Badge)
+    assertSame(MochiCapsule, AmHardwareShapes.Capsule)
+
+    // toHardwareClipShape preserves MochiContinuity G2 shapes identically and upgrades plain circular shapes
+    val g2 = MochiRoundedRectangle(16.dp)
+    assertSame(g2, g2.toHardwareClipShape())
+    assertSame(MochiCapsule, MochiCapsule.toHardwareClipShape())
+    assertSame(MochiCapsule, ContinuousCapsule.toHardwareClipShape())
+    assertSame(MochiCapsule, CircleShape.toHardwareClipShape())
+    assertSame(RectangleShape, RectangleShape.toHardwareClipShape())
+    assertMochiG2(MochiRoundedRectangle(16.dp), RoundedCornerShape(16.dp).toHardwareClipShape())
+    assertMochiG2(MochiRoundedRectangle(12.dp), ContinuousRoundedRectangle(12.dp).toHardwareClipShape())
+
+    // Quantized cache reuses identical G2 instances for dynamic radii
+    val q1 = cachedMochiRoundedRectangle(12.dp)
+    val q2 = cachedMochiRoundedRectangle(12.05.dp)
+    assertSame(q1, q2)
+    assertSame(MochiContinuity, q1.continuity)
 }

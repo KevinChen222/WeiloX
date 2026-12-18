@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -66,6 +65,7 @@ import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.anchorCardSource
 import com.amplayer.navidrome.ui.navigation.libraryCategoryKeyToSubPage
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.roundToInt
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -77,6 +77,8 @@ import ui.feice.mochi.list.MochiListColors
 import ui.feice.mochi.list.MochiReorderState
 import ui.feice.mochi.list.mochiListDivider
 import ui.feice.mochi.list.mochiReorderable
+import ui.feice.mochi.shape.MochiContinuity
+import ui.feice.mochi.shape.MochiRoundedRectangle
 
 @Composable
 internal fun LibraryCategoryReorderCard(
@@ -159,13 +161,19 @@ internal fun LibraryCategoryReorderCard(
                 val rowShape: Shape = remember(index, displayedCategories.size) {
                     when {
                         displayedCategories.size == 1 -> AmHardwareShapes.SettingsSectionCard
-                        index == 0 -> RoundedCornerShape(
+                        index == 0 -> ContinuousRoundedRectangle(
                             topStart = LibraryCategoryCardCorner,
                             topEnd = LibraryCategoryCardCorner,
+                            bottomEnd = 0.dp,
+                            bottomStart = 0.dp,
+                            continuity = MochiContinuity,
                         )
-                        index == displayedCategories.lastIndex -> RoundedCornerShape(
-                            bottomStart = LibraryCategoryCardCorner,
+                        index == displayedCategories.lastIndex -> ContinuousRoundedRectangle(
+                            topStart = 0.dp,
+                            topEnd = 0.dp,
                             bottomEnd = LibraryCategoryCardCorner,
+                            bottomStart = LibraryCategoryCardCorner,
+                            continuity = MochiContinuity,
                         )
                         else -> RectangleShape
                     }
@@ -314,13 +322,19 @@ internal fun PluginCustomLibrarySectionsCard(
                 val rowShape: Shape = remember(index, pluginCustomSections.size) {
                     when {
                         pluginCustomSections.size == 1 -> AmHardwareShapes.SettingsSectionCard
-                        index == 0 -> RoundedCornerShape(
+                        index == 0 -> ContinuousRoundedRectangle(
                             topStart = LibraryCategoryCardCorner,
                             topEnd = LibraryCategoryCardCorner,
+                            bottomEnd = 0.dp,
+                            bottomStart = 0.dp,
+                            continuity = MochiContinuity,
                         )
-                        index == pluginCustomSections.lastIndex -> RoundedCornerShape(
-                            bottomStart = LibraryCategoryCardCorner,
+                        index == pluginCustomSections.lastIndex -> ContinuousRoundedRectangle(
+                            topStart = 0.dp,
+                            topEnd = 0.dp,
                             bottomEnd = LibraryCategoryCardCorner,
+                            bottomStart = LibraryCategoryCardCorner,
+                            continuity = MochiContinuity,
                         )
                         else -> RectangleShape
                     }
@@ -415,7 +429,7 @@ private fun LibraryCategoryRow(
         previousVisible = isVisible
     }
 
-    val dragShape: Shape = remember { RoundedCornerShape(12.dp) }
+    val dragShape: Shape = remember { MochiRoundedRectangle(12.dp) }
     val activeShape = if (isDragging) dragShape else rowShape
     Row(
         modifier = modifier

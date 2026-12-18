@@ -434,6 +434,7 @@ class Stage2ManagerAndCacheSplitTest {
                 }
                 jobs.awaitAll()
             }
+            encryptedStorage.flushAll()
 
             val reloadedVars = PluginUserVariablesStore(fileStore)
             val reloadedStorage = PluginEncryptedStorage(fileStore)

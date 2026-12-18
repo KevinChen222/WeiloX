@@ -34,19 +34,25 @@ import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackB
 import com.amplayer.navidrome.core.liquidglass.components.resolveStaticFallbackGlassMaxAlpha
 import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
 import com.amplayer.navidrome.core.liquidglass.physics.computeFeatheredGlassVeilEffectiveAlphas
+import com.amplayer.navidrome.core.liquidglass.physics.isHardwareRoundedShape
+import com.amplayer.navidrome.core.liquidglass.physics.isPillOrCircleShape
 import com.amplayer.navidrome.core.liquidglass.physics.resolveDualContrastGlassContourParams
 import com.amplayer.navidrome.core.liquidglass.tokens.GlassSurfaceRole
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
+import com.amplayer.navidrome.core.liquidglass.tuning.LiquidOpticsPresets
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import com.amplayer.navidrome.core.liquidglass.tuning.MAX_EFFECTIVE_GLASS_BLUR_DP
 import com.amplayer.navidrome.core.liquidglass.tuning.evaluateLiquidGlassFaceLuma
 import com.amplayer.navidrome.core.liquidglass.tuning.resolveLiquidGlassTuning
+import com.kyant.capsule.ContinuousCapsule
+import com.kyant.capsule.ContinuousRoundedRectangle
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assume
 import org.junit.Test
 
 class LiquidGlassSafetyAndLensTest {
@@ -1053,7 +1059,7 @@ class LiquidGlassSafetyAndLensTest {
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uOuter3;"))
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uFace3;"))
         assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("uniform float4 uFaceFill3;"))
-        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("float3(0.2126, 0.7152, 0.0722)"))
+        assertTrue(LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL.contains("half3(0.2126, 0.7152, 0.0722)"))
     }
 
     @Test
@@ -1877,13 +1883,15 @@ class LiquidGlassSafetyAndLensTest {
     }
 
     @Test
-    fun `multi-capsule refraction face uses low-alpha guard and preserve-hue soft-knee compression`() {
+    fun `multi-capsule refraction face uses FP16 half3 low-alpha guard and preserve-hue soft-knee compression`() {
         val src = LIQUID_GLASS_MULTI_CAPSULE_REFRACTION_AGSL
         assertTrue(src.contains("if (sampled.a <= half(0.004))"))
-        assertTrue(src.contains("float scale = 1.0 / (1.0 + Y * faceParams.w * 2.2);"))
-        assertTrue(src.contains("float compressedY = Y * scale;"))
+        assertTrue(src.contains("half scale = half(1.0) / (half(1.0) + Y * fp.w * half(2.2));"))
+        assertTrue(src.contains("half compressedY = Y * scale;"))
         assertFalse("Must avoid speculative 0/0 division", src.contains("compressedY / Y"))
-        assertTrue(src.contains("float chromaDamp = clamp(1.0 - Y * faceParams.w * 0.25, 0.70, 1.0)"))
+        assertTrue(src.contains("half chromaDamp = clamp(half(1.0) - Y * fp.w * half(0.25), half(0.70), half(1.0));"))
+        assertTrue(src.contains("return half4(c * sampled.a, sampled.a);"))
+        assertTrue("Multi-capsule shader must skip dead corner triangles outside capsules", src.contains("if (sd > 4.0)"))
         assertFalse(src.contains("float gain = clamp(1.0 - Y * faceParams.w, 0.0, 1.0)"))
 
         listOf(LIQUID_GLASS_PLANAR_FACE_AGSL, LIQUID_GLASS_ROUNDED_REFRACTION_AGSL).forEach { faceSrc ->
@@ -1891,5 +1899,123 @@ class LiquidGlassSafetyAndLensTest {
             assertTrue(faceSrc.contains("half compressedY = Y * scale;"))
             assertFalse("Face shader must avoid speculative 0/0 division", faceSrc.contains("compressedY / Y"))
         }
+        assertTrue(
+            "Single-capsule refraction shader must reject pad pixels outside capsule bounds",
+            LIQUID_GLASS_ROUNDED_REFRACTION_AGSL.contains("if (sd > 4.0)"),
+        )
+    }
+
+    @Test
+    fun `Two-Tier Hybrid pyramid blur scale, low-blur shared strip support, and G2 shapes stay calibrated`() {
+        // Default optics preset is Clear (ULTRA_LIQUID_GLASS)
+        assertEquals(LiquidOpticsPresets.ClearDefault, LiquidOpticsPresets.Default)
+
+        // Two-Tier Hybrid blur layer scale: 0.5x at >= 8px (Clear 6dp = 22.5px & Tinted 14dp = 52.5px at 600dpi)
+        assertEquals(0.5f, resolvePyramidBlurLayerScale(fullBlurPx = 22.5f), 1e-5f)
+        assertEquals(0.5f, resolvePyramidBlurLayerScale(fullBlurPx = 52.5f), 1e-5f)
+        assertEquals(0.5f, resolvePyramidBlurLayerScale(fullBlurPx = HALF_RES_BACKDROP_MIN_BLUR_PX), 1e-5f)
+        assertEquals(1.0f, resolvePyramidBlurLayerScale(fullBlurPx = 7.9f), 1e-5f)
+        assertEquals(1.0f, resolvePyramidBlurLayerScale(fullBlurPx = 0f), 1e-5f)
+        assertEquals(1.0f, resolvePyramidBlurLayerScale(fullBlurPx = Float.NaN), 1e-5f)
+        assertEquals(1.0f, resolvePyramidBlurLayerScale(fullBlurPx = 22.5f, chromaticAberration = true), 1e-5f)
+
+        // Shared strip stays active for Clear mode even at low/zero blurStrength (no 3-layer fallback)
+        assertTrue(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 6.75f,
+                stripBlurPx = 6.75f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 1080f,
+                relBottom = 210f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        assertTrue(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = 0f,
+                stripBlurPx = 0f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 1080f,
+                relBottom = 210f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+        assertFalse(
+            canUseSharedBlurredBackdrop(
+                sameSource = true,
+                hasRecorded = true,
+                isLayerReleased = false,
+                requestedBlurPx = -1f,
+                stripBlurPx = -1f,
+                chromaticAberration = false,
+                relLeft = 10f,
+                relTop = 10f,
+                relRight = 200f,
+                relBottom = 200f,
+                stripWidth = 1320f,
+                stripHeight = 390f,
+                extraMarginPx = 67.5f,
+            ),
+        )
+
+        // Sequential SrcOver cumulative mid-weight mode (uLevel == 3) and AABB early-out guards
+        assertTrue(LIQUID_GLASS_PYRAMID_MASK_AGSL.contains("if (uLevel >= 0.5 && (local.x < 0.0"))
+        assertTrue(LIQUID_GLASS_MULTI_PYRAMID_MASK_AGSL.contains("if (maxFade <= 0.0005 && uLevel >= 0.5)"))
+
+        // Standard Compose rounded shape classification (runs on JDK 17+)
+        assertTrue(isHardwareRoundedShape(RoundedCornerShape(12.dp)))
+        assertTrue(isHardwareRoundedShape(CircleShape))
+        assertFalse(isHardwareRoundedShape(RectangleShape))
+        assertTrue(isPillOrCircleShape(CircleShape))
+        assertFalse(isPillOrCircleShape(RoundedCornerShape(12.dp)))
+    }
+
+    @Test
+    fun `G2 ContinuousRoundedRectangle and ContinuousCapsule shapes integrate cleanly with lens, contour, and corner radii`() {
+        // kyant0:capsule:2.1.3 ships classfile v65 (Java 21)
+        val jvmMajor = System.getProperty("java.specification.version")
+            ?.substringBefore('.')
+            ?.toIntOrNull()
+            ?: 0
+        Assume.assumeTrue("Capsule 2.1.3 requires JVM 21+", jvmMajor >= 21)
+
+        val g2Rect = ContinuousRoundedRectangle(16.dp)
+        val g2Capsule = ContinuousCapsule
+        assertTrue(isLiquidGlassLensSupportedShape(g2Rect))
+        assertTrue(isLiquidGlassLensSupportedShape(g2Capsule))
+        assertTrue(isHardwareRoundedShape(g2Rect))
+        assertTrue(isHardwareRoundedShape(g2Capsule))
+
+        // Only true CircleShape takes the circular drawRoundRect shortcut; G2 capsules stroke true G2 outline
+        assertFalse(isPillOrCircleShape(g2Capsule))
+        assertFalse(isPillOrCircleShape(g2Rect))
+
+        // resolveCornerRadiiInto resolves G2 continuous shapes accurately
+        val radii = FloatArray(4)
+        resolveCornerRadiiInto(g2Rect, Size(300f, 120f), Density(3f), radii)
+        assertEquals(48f, radii[0], 1e-3f)
+        assertEquals(48f, radii[1], 1e-3f)
+        assertEquals(48f, radii[2], 1e-3f)
+        assertEquals(48f, radii[3], 1e-3f)
+
+        resolveCornerRadiiInto(g2Capsule, Size(300f, 120f), Density(3f), radii)
+        assertEquals(60f, radii[0], 1e-3f)
+        assertEquals(60f, radii[1], 1e-3f)
+        assertEquals(60f, radii[2], 1e-3f)
+        assertEquals(60f, radii[3], 1e-3f)
     }
 }

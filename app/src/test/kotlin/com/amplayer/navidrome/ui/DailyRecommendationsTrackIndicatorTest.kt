@@ -1,6 +1,13 @@
 package com.amplayer.navidrome.ui
 
+import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.ui.plugin.PluginLibraryState
+import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class DailyRecommendationsTrackIndicatorTest {
@@ -62,5 +69,57 @@ class DailyRecommendationsTrackIndicatorTest {
         val darkSpec = resolveDailyRecommendationsCornerGlassSpec(isDarkTheme = true)
         assertEquals(DetailCornerGlassMode.DARK_TRANSLUCENT, darkSpec.mode)
         assertEquals(false, darkSpec.isLightSurface)
+    }
+
+    @Test
+    fun `plugin daily on-demand fallback triggers only when server matches, allowed, idle, unloaded, and error-free`() {
+        val serverId = ServerId("plugin:netease")
+        val capsWithDaily = SourceCapabilities.PLUGIN_DEFAULT.copy(
+            supportsUserAuth = true,
+            supportsDailyRecommendSongs = true,
+        )
+        val readyIdle = PluginLibraryState(
+            serverId = serverId,
+            isLoggedIn = true,
+            supportsUserAuth = true,
+            capabilities = capsWithDaily,
+            dailySongs = null,
+            isLoadingDailySongs = false,
+            dailySongsError = null,
+        )
+
+        assertTrue(shouldTriggerPluginDailyRecommendationsLoad(serverId, readyIdle))
+        assertTrue(
+            shouldTriggerPluginDailyRecommendationsLoad(
+                serverId,
+                readyIdle.copy(
+                    supportsUserAuth = false,
+                    isLoggedIn = false,
+                    capabilities = capsWithDaily.copy(supportsUserAuth = false),
+                ),
+            ),
+        )
+        assertFalse(shouldTriggerPluginDailyRecommendationsLoad(ServerId("plugin:other"), readyIdle))
+        assertFalse(shouldTriggerPluginDailyRecommendationsLoad(serverId, readyIdle.copy(isLoggedIn = false)))
+        assertFalse(
+            shouldTriggerPluginDailyRecommendationsLoad(
+                serverId,
+                readyIdle.copy(capabilities = capsWithDaily.copy(supportsDailyRecommendSongs = false)),
+            ),
+        )
+        assertFalse(shouldTriggerPluginDailyRecommendationsLoad(serverId, readyIdle.copy(isLoadingDailySongs = true)))
+        assertFalse(shouldTriggerPluginDailyRecommendationsLoad(serverId, readyIdle.copy(dailySongsError = "boom")))
+        assertFalse(
+            shouldTriggerPluginDailyRecommendationsLoad(
+                serverId,
+                readyIdle.copy(dailySongs = PluginDailyRecommendSongs(songs = persistentListOf())),
+            ),
+        )
+    }
+
+    @Test
+    fun `plugin daily overflow menu remains enabled while exposed so users can force-refresh stuck skeletons`() {
+        assertTrue(isPluginDailyMoreMenuEnabled(isExposed = true))
+        assertFalse(isPluginDailyMoreMenuEnabled(isExposed = false))
     }
 }

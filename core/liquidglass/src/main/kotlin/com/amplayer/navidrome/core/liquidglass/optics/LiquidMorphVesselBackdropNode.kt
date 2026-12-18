@@ -9,8 +9,8 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.RenderEffect
 import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
@@ -24,11 +24,9 @@ import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.IntSize
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
-import com.kyant.backdrop.effects.blur
-import com.kyant.backdrop.effects.effect
-import com.kyant.backdrop.effects.lens
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -123,8 +121,13 @@ internal class LiquidMorphVesselBackdropNode(
     var lensFrameProvider: () -> LiquidMorphVesselLensFrame?,
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
-    private var blurSourceLayer: GraphicsLayer? = null
-    private var cachedBlurredLayer: GraphicsLayer? = null
+    private var cachedRawLayer: GraphicsLayer? = null
+    private var midBlurSourceLayer: GraphicsLayer? = null
+    private var cachedMidLayer: GraphicsLayer? = null
+    private var fullBlurSourceLayer: GraphicsLayer? = null
+    private var cachedFullLayer: GraphicsLayer? = null
+    private var midMaskLayer: GraphicsLayer? = null
+    private var fullMaskLayer: GraphicsLayer? = null
     private var lensLayer: GraphicsLayer? = null
     private var targetCoordinates: LayoutCoordinates? = null
 
@@ -132,33 +135,38 @@ internal class LiquidMorphVesselBackdropNode(
     private var lastLayerWidth: Int = -1
     private var lastLayerHeight: Int = -1
     private var lastBlurKey: Int = -1
-    private var lastApplyVibrancy: Boolean = false
-    private var lastFaceRecipeKey: Int = -1
-    private var lastBakedRawForVarBlur: Boolean = false
+    private var lastBlurScale: Float = 1f
+    private var lastHasBlur: Boolean = false
     private var lastBakedLayer0DrawEpoch: Long = -1L
 
+    private var cachedStaticBlurKey: Int = -1
+    private var cachedStaticMidBlur: RenderEffect? = null
+    private var cachedStaticFullBlur: RenderEffect? = null
+
     private var planarFaceShader: RuntimeShader? = null
-    private var cachedBlurEffect: RenderEffect? = null
-    private var cachedBlurEffectKey: Int = -1
-    private var cachedBlurEffectVibrancy: Boolean = false
-    private var cachedBlurEffectFaceKey: Int = -1
-    private var cachedBlurEffectValid: Boolean = false
     private var cachedPlanarFaceEffect: RenderEffect? = null
     private var cachedPlanarFaceKey: Int = -1
     private var cachedPlanarFaceValid: Boolean = false
 
-    private var lensShader: RuntimeShader? = null
-    private var pyramidMask0: RuntimeShader? = null
     private var pyramidMask1: RuntimeShader? = null
     private var pyramidMask2: RuntimeShader? = null
+    private var cachedMidMaskEffect: RenderEffect? = null
+    private var cachedFullMaskEffect: RenderEffect? = null
+    private var cachedMasksValid: Boolean = false
+    private var cachedMaskBlurScaleKey: Int = -1
+    private var cachedMaskLayerW: Int = -1
+    private var cachedMaskLayerH: Int = -1
+    private var cachedMaskEdgeClearKey: Int = -1
+    private var cachedMaskEdgeFadeKey: Int = -1
+    private var cachedMaskSizeXKey: Int = -1
+    private var cachedMaskSizeYKey: Int = -1
+    private var cachedMaskOffsetXKey: Int = -1
+    private var cachedMaskOffsetYKey: Int = -1
+    private var cachedMaskCornerKey: Int = -1
+
+    private var lensShader: RuntimeShader? = null
     private var cachedLensEffect: RenderEffect? = null
     private var cachedLensEffectValid: Boolean = false
-    private var cachedLensVarBlur: Boolean = false
-    private var cachedLensBlurKey: Int = -1
-    private var cachedLensLayerW: Int = -1
-    private var cachedLensLayerH: Int = -1
-    private var cachedLensEdgeClearKey: Int = -1
-    private var cachedLensEdgeFadeKey: Int = -1
     private var cachedLensSizeXKey: Int = -1
     private var cachedLensSizeYKey: Int = -1
     private var cachedLensOffsetXKey: Int = -1
@@ -176,47 +184,75 @@ internal class LiquidMorphVesselBackdropNode(
 
     override fun onAttach() {
         val graphicsContext = requireGraphicsContext()
-        blurSourceLayer = graphicsContext.createGraphicsLayer().apply {
+        cachedRawLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Offscreen
+        }
+        midBlurSourceLayer = graphicsContext.createGraphicsLayer().apply {
             compositingStrategy = LayerCompositingStrategy.Auto
         }
-        cachedBlurredLayer = graphicsContext.createGraphicsLayer().apply {
+        cachedMidLayer = graphicsContext.createGraphicsLayer().apply {
             compositingStrategy = LayerCompositingStrategy.Offscreen
+        }
+        fullBlurSourceLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
+        }
+        cachedFullLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Offscreen
+        }
+        midMaskLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
+        }
+        fullMaskLayer = graphicsContext.createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
         }
         lensLayer = graphicsContext.createGraphicsLayer().apply {
             compositingStrategy = LayerCompositingStrategy.Auto
         }
         hasBakedBlur = false
-        cachedBlurEffectValid = false
         cachedPlanarFaceValid = false
+        cachedMasksValid = false
         cachedLensEffectValid = false
     }
 
     override fun onDetach() {
         val graphicsContext = requireGraphicsContext()
         lensLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
-        cachedBlurredLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
-        blurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        fullMaskLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        midMaskLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        cachedFullLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        fullBlurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        cachedMidLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        midBlurSourceLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        cachedRawLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
         lensLayer = null
-        cachedBlurredLayer = null
-        blurSourceLayer = null
+        fullMaskLayer = null
+        midMaskLayer = null
+        cachedFullLayer = null
+        fullBlurSourceLayer = null
+        cachedMidLayer = null
+        midBlurSourceLayer = null
+        cachedRawLayer = null
         targetCoordinates = null
         hasBakedBlur = false
         lastLayerWidth = -1
         lastLayerHeight = -1
         lastBlurKey = -1
-        lastFaceRecipeKey = -1
-        lastBakedRawForVarBlur = false
+        lastBlurScale = 1f
+        lastHasBlur = false
         lastBakedLayer0DrawEpoch = -1L
+        cachedStaticBlurKey = -1
+        cachedStaticMidBlur = null
+        cachedStaticFullBlur = null
         planarFaceShader = null
-        cachedBlurEffect = null
-        cachedBlurEffectValid = false
         cachedPlanarFaceEffect = null
         cachedPlanarFaceKey = -1
         cachedPlanarFaceValid = false
-        lensShader = null
-        pyramidMask0 = null
         pyramidMask1 = null
         pyramidMask2 = null
+        cachedMidMaskEffect = null
+        cachedFullMaskEffect = null
+        cachedMasksValid = false
+        lensShader = null
         cachedLensEffect = null
         cachedLensEffectValid = false
         cachedLensFaceActive = false
@@ -240,20 +276,27 @@ internal class LiquidMorphVesselBackdropNode(
         val validBounds = width.isFinite() &&
             height.isFinite() &&
             min(width, height) >= LIQUID_GLASS_MIN_DIMENSION_PX
-        val blurSrc = blurSourceLayer
-        val cachedBlurred = cachedBlurredLayer
+        val rawLayer = cachedRawLayer
+        val midSrc = midBlurSourceLayer
+        val midLayer = cachedMidLayer
+        val fullSrc = fullBlurSourceLayer
+        val fullLayer = cachedFullLayer
+        val midMask = midMaskLayer
+        val fullMask = fullMaskLayer
         val lens = lensLayer
         val rawBackdrop = backdrop.raw
         val sourceCoords = rawBackdrop.layerCoordinates
         val targetCoords = targetCoordinates
         val canSample = validBounds &&
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            blurSrc != null &&
-            !blurSrc.isReleased &&
-            cachedBlurred != null &&
-            !cachedBlurred.isReleased &&
-            lens != null &&
-            !lens.isReleased &&
+            rawLayer != null && !rawLayer.isReleased &&
+            midSrc != null && !midSrc.isReleased &&
+            midLayer != null && !midLayer.isReleased &&
+            fullSrc != null && !fullSrc.isReleased &&
+            fullLayer != null && !fullLayer.isReleased &&
+            midMask != null && !midMask.isReleased &&
+            fullMask != null && !fullMask.isReleased &&
+            lens != null && !lens.isReleased &&
             !LiquidBackdropRecordingGuard.isRecording(backdrop.recordingToken) &&
             canSampleFreezableBackdrop(
                 isSourceEnabled = rawBackdrop.isSourceEnabled,
@@ -271,78 +314,38 @@ internal class LiquidMorphVesselBackdropNode(
             } else {
                 0f
             }
-            val samplingScale = resolveBackdropSamplingScale(
-                blurRadiusPx = safeBlurPx,
-                chromaticAberration = false,
-                allowHalfRes = !(
-                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        safeBlurPx > LIQUID_GLASS_MIN_BLUR_PX
-                    ),
-            )
-            val scaledW = ceil(width * samplingScale).toInt().coerceAtLeast(1)
-            val scaledH = ceil(height * samplingScale).toInt().coerceAtLeast(1)
-            val scaledBlur = safeBlurPx * samplingScale
-            val blurKey = (scaledBlur * 4f).roundToInt()
-            val lensFrame = lensFrameProvider()
-            val uniforms = if (lensFrame != null) {
-                computeMorphVesselLensUniforms(
-                    rect = lensFrame.rect,
-                    cornerRadiusPx = lensFrame.cornerRadiusPx,
-                    lensWeight = lensFrame.lensWeight,
-                    samplingScale = samplingScale,
-                    blurRadiusPx = safeBlurPx,
-                    refractionHeightPx = refractionHeightPx,
-                    refractionAmountPx = refractionAmountPx,
-                    depthEffect = depthEffect,
-                )
+            val fullW = ceil(width).toInt().coerceAtLeast(1)
+            val fullH = ceil(height).toInt().coerceAtLeast(1)
+            val hasBlur = safeBlurPx > LIQUID_GLASS_MIN_BLUR_PX
+            val blurScale = if (hasBlur) {
+                resolvePyramidBlurLayerScale(fullBlurPx = safeBlurPx, chromaticAberration = false)
             } else {
-                MorphVesselLensUniforms(active = false)
+                1f
             }
-            val useVariableBlur = uniforms.active &&
-                safeBlurPx > LIQUID_GLASS_MIN_BLUR_PX &&
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-            val dynamicFaceProvider = faceRecipeProvider
-            val useDynamicFace = dynamicFaceProvider != null
-            val bakeVibrancy = !useVariableBlur && !useDynamicFace && applyVibrancy
-            val bakeFaceRecipe = if (bakeVibrancy) faceRecipe else LiquidGlassFaceRecipe.Disabled
-            val faceKey = if (bakeVibrancy && bakeFaceRecipe.enabled) bakeFaceRecipe.quantizedHashKey() else 0
+            val blurW = ceil(fullW * blurScale).toInt().coerceAtLeast(1)
+            val blurH = ceil(fullH * blurScale).toInt().coerceAtLeast(1)
+            val scaledBlur = safeBlurPx * blurScale
+            val blurKey = if (hasBlur) (scaledBlur * 4f).roundToInt() else 0
 
+            // Pre-bake raw 1.0x + mid-blurred 0.5x + full-blurred 0.5x ONCE per mount / Layer-0 epoch.
+            // Every subsequent 120Hz morph frame executes ZERO Gaussian blurs and ZERO mid-morph rebakes.
             if (
                 shouldRebakeMorphVesselBlur(
                     hasBakedBlur = hasBakedBlur,
-                    layerWidth = scaledW,
-                    layerHeight = scaledH,
+                    layerWidth = fullW,
+                    layerHeight = fullH,
                     lastLayerWidth = lastLayerWidth,
                     lastLayerHeight = lastLayerHeight,
                     blurKey = blurKey,
                     lastBlurKey = lastBlurKey,
-                    applyVibrancy = bakeVibrancy,
-                    lastApplyVibrancy = lastApplyVibrancy,
+                    applyVibrancy = hasBlur,
+                    lastApplyVibrancy = lastHasBlur,
                     layer0DrawEpoch = rawBackdrop.layer0DrawEpoch,
                     lastBakedLayer0DrawEpoch = lastBakedLayer0DrawEpoch,
-                    faceRecipeKey = faceKey,
-                    lastFaceRecipeKey = lastFaceRecipeKey,
-                ) ||
-                lastBakedRawForVarBlur != useVariableBlur
+                    faceRecipeKey = (blurScale * 100f).roundToInt(),
+                    lastFaceRecipeKey = (lastBlurScale * 100f).roundToInt(),
+                )
             ) {
-                val blurEffect = if (useVariableBlur) {
-                    null
-                } else {
-                    obtainCachedBlurVibrancyEffect(
-                        scaledBlur = scaledBlur,
-                        blurKey = blurKey,
-                        vibrancy = bakeVibrancy,
-                        recipe = bakeFaceRecipe,
-                        faceKey = faceKey,
-                    )
-                }
-                if (blurSrc.renderEffect !== blurEffect) {
-                    blurSrc.renderEffect = blurEffect
-                }
-                if (cachedBlurred.renderEffect != null) {
-                    cachedBlurred.renderEffect = null
-                }
-
                 val topLeft = try {
                     sourceCoords.localPositionOf(targetCoords, Offset.Zero)
                 } catch (_: Exception) {
@@ -357,11 +360,12 @@ internal class LiquidMorphVesselBackdropNode(
                 val spanY = bottomRight.y - topLeft.y
                 val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
                 val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
+                val invSx = 1f / liveScaleX
+                val invSy = 1f / liveScaleY
 
-                val layerSize = IntSize(scaledW, scaledH)
-                blurSrc.record(size = layerSize) {
-                    val invSx = samplingScale / liveScaleX
-                    val invSy = samplingScale / liveScaleY
+                val fullSize = IntSize(fullW, fullH)
+                if (rawLayer.renderEffect != null) rawLayer.renderEffect = null
+                rawLayer.record(size = fullSize) {
                     withTransform({
                         scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
                         translate(left = -topLeft.x, top = -topLeft.y)
@@ -369,157 +373,218 @@ internal class LiquidMorphVesselBackdropNode(
                         drawLayer(rawBackdrop.graphicsLayer)
                     }
                 }
-                cachedBlurred.record(size = layerSize) {
-                    drawLayer(blurSrc)
-                }
-                lens.record(size = layerSize) {
-                    drawLayer(cachedBlurred)
+
+                if (hasBlur) {
+                    val (midBlurEff, fullBlurEff) = obtainCachedStaticBlurEffects(scaledBlur, blurKey)
+                    if (midSrc.renderEffect !== midBlurEff) midSrc.renderEffect = midBlurEff
+                    if (fullSrc.renderEffect !== fullBlurEff) fullSrc.renderEffect = fullBlurEff
+                    if (midLayer.renderEffect != null) midLayer.renderEffect = null
+                    if (fullLayer.renderEffect != null) fullLayer.renderEffect = null
+                    val blurSize = IntSize(blurW, blurH)
+                    midSrc.record(size = blurSize) {
+                        withTransform({
+                            scale(scaleX = blurScale, scaleY = blurScale, pivot = Offset.Zero)
+                        }) {
+                            drawLayer(rawLayer)
+                        }
+                    }
+                    midLayer.record(size = blurSize) {
+                        drawLayer(midSrc)
+                    }
+                    fullSrc.record(size = blurSize) {
+                        withTransform({
+                            scale(scaleX = blurScale, scaleY = blurScale, pivot = Offset.Zero)
+                        }) {
+                            drawLayer(rawLayer)
+                        }
+                    }
+                    fullLayer.record(size = blurSize) {
+                        drawLayer(fullSrc)
+                    }
+                    midMask.record(size = blurSize) {
+                        drawLayer(midLayer)
+                    }
+                    fullMask.record(size = blurSize) {
+                        drawLayer(fullLayer)
+                    }
                 }
 
                 hasBakedBlur = true
-                lastLayerWidth = scaledW
-                lastLayerHeight = scaledH
+                lastLayerWidth = fullW
+                lastLayerHeight = fullH
                 lastBlurKey = blurKey
-                lastApplyVibrancy = bakeVibrancy
-                lastFaceRecipeKey = faceKey
-                lastBakedRawForVarBlur = useVariableBlur
+                lastBlurScale = blurScale
+                lastHasBlur = hasBlur
                 lastBakedLayer0DrawEpoch = rawBackdrop.layer0DrawEpoch
             }
 
-            val liveFace = when {
-                useDynamicFace && applyVibrancy -> dynamicFaceProvider.invoke()
-                useVariableBlur && applyVibrancy -> faceRecipe
-                else -> LiquidGlassFaceRecipe.Disabled
+            val lensFrame = lensFrameProvider()
+            val uniforms = if (lensFrame != null) {
+                computeMorphVesselLensUniforms(
+                    rect = lensFrame.rect,
+                    cornerRadiusPx = lensFrame.cornerRadiusPx,
+                    lensWeight = lensFrame.lensWeight,
+                    samplingScale = 1f,
+                    blurRadiusPx = safeBlurPx,
+                    refractionHeightPx = refractionHeightPx,
+                    refractionAmountPx = refractionAmountPx,
+                    depthEffect = depthEffect,
+                )
+            } else {
+                MorphVesselLensUniforms(active = false)
             }
-            val liveFaceActive = applyVibrancy && (useDynamicFace || useVariableBlur) && liveFace.enabled
-            val layerToDraw = if (uniforms.active) {
-                if (cachedBlurred.renderEffect != null) {
-                    cachedBlurred.renderEffect = null
+
+            val liveFace = if (applyVibrancy) {
+                faceRecipeProvider?.invoke() ?: faceRecipe
+            } else {
+                LiquidGlassFaceRecipe.Disabled
+            }
+            val liveFaceActive = applyVibrancy && liveFace.enabled
+
+            if (uniforms.active && lensFrame != null) {
+                val useVarBlur = hasBlur
+                var masksReady = false
+                if (useVarBlur) {
+                    masksReady = updateCachedMorphPyramidMasks(
+                        uniforms = uniforms,
+                        blurScale = blurScale,
+                        density = density,
+                        blurLayerW = blurW,
+                        blurLayerH = blurH,
+                    )
+                    if (masksReady) {
+                        if (midMask.renderEffect !== cachedMidMaskEffect) {
+                            midMask.renderEffect = cachedMidMaskEffect
+                        }
+                        if (fullMask.renderEffect !== cachedFullMaskEffect) {
+                            fullMask.renderEffect = cachedFullMaskEffect
+                        }
+                    }
                 }
-                val lensEffect = obtainCachedLensEffect(
+
+                val lensEffect = obtainCachedLensOnlyEffect(
                     uniforms = uniforms,
                     dynamicFace = liveFace,
                     dynamicFaceActive = liveFaceActive,
-                    safeBlurPx = safeBlurPx,
-                    samplingScale = samplingScale,
-                    density = density,
-                    layerW = scaledW,
-                    layerH = scaledH,
-                    useVariableBlur = useVariableBlur,
                 )
                 if (lensEffect != null) {
                     if (lens.renderEffect !== lensEffect) {
                         lens.renderEffect = lensEffect
                     }
-                    lens
+                    // Clip tightly to the morphing capsule + refraction pad so the 1.0x composite
+                    // only touches the visible capsule rather than the full 1440x3120 viewport.
+                    val refrPad = max(refractionAmountPx.let { if (it.isFinite()) it else 0f }, 8f) + 8f
+                    val clipL = (lensFrame.rect.left - refrPad).coerceIn(0f, width)
+                    val clipT = (lensFrame.rect.top - refrPad).coerceIn(0f, height)
+                    val clipR = (lensFrame.rect.right + refrPad).coerceIn(clipL, width)
+                    val clipB = (lensFrame.rect.bottom + refrPad).coerceIn(clipT, height)
+                    lens.record(size = IntSize(fullW, fullH)) {
+                        clipRect(clipL, clipT, clipR, clipB) {
+                            if (useVarBlur && masksReady) {
+                                // Exact 3-level partition of unity via sequential in-tile SrcOver:
+                                // SrcOver(SrcOver(I0, I1 * u01), I2 * u12) == w0*I0 + w1*I1 + w2*I2.
+                                drawLayer(rawLayer)
+                                val invBlurScale = 1f / blurScale
+                                withTransform({
+                                    scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
+                                }) {
+                                    drawLayer(midMask)
+                                    drawLayer(fullMask)
+                                }
+                            } else if (hasBlur) {
+                                val invBlurScale = 1f / blurScale
+                                withTransform({
+                                    scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
+                                }) {
+                                    drawLayer(fullLayer)
+                                }
+                            } else {
+                                drawLayer(rawLayer)
+                            }
+                        }
+                    }
+                    drawLayer(lens)
                 } else {
-                    val fallbackEffect = if (useVariableBlur) {
-                        obtainCachedBlurVibrancyEffect(
-                            scaledBlur = scaledBlur,
-                            blurKey = blurKey,
-                            vibrancy = liveFaceActive,
-                            recipe = liveFace,
-                            faceKey = if (liveFaceActive) liveFace.quantizedHashKey() else 0,
-                        )
-                    } else if (liveFaceActive) {
-                        obtainCachedPlanarFaceEffect(liveFace)
-                    } else {
-                        null
-                    }
-                    if (cachedBlurred.renderEffect !== fallbackEffect) {
-                        cachedBlurred.renderEffect = fallbackEffect
-                    }
-                    cachedBlurred
+                    drawSettledBlurOrRaw(
+                        hasBlur = hasBlur,
+                        blurScale = blurScale,
+                        liveFace = liveFace,
+                        liveFaceActive = liveFaceActive,
+                        rawLayer = rawLayer,
+                        fullMask = fullMask,
+                        lens = lens,
+                        fullSize = IntSize(fullW, fullH),
+                    )
                 }
             } else {
-                val targetEffect = if (liveFaceActive) {
-                    obtainCachedPlanarFaceEffect(liveFace)
-                } else {
-                    null
-                }
-                if (cachedBlurred.renderEffect !== targetEffect) {
-                    cachedBlurred.renderEffect = targetEffect
-                }
-                cachedBlurred
-            }
-
-            val invScale = 1f / samplingScale
-            withTransform({
-                scale(scaleX = invScale, scaleY = invScale, pivot = Offset.Zero)
-            }) {
-                drawLayer(layerToDraw)
+                drawSettledBlurOrRaw(
+                    hasBlur = hasBlur,
+                    blurScale = blurScale,
+                    liveFace = liveFace,
+                    liveFaceActive = liveFaceActive,
+                    rawLayer = rawLayer,
+                    fullMask = fullMask,
+                    lens = lens,
+                    fullSize = IntSize(fullW, fullH),
+                )
             }
         }
 
         drawContent()
     }
 
-    private fun obtainCachedBlurVibrancyEffect(
-        scaledBlur: Float,
-        blurKey: Int,
-        vibrancy: Boolean,
-        recipe: LiquidGlassFaceRecipe,
-        faceKey: Int,
-    ): RenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        if (
-            cachedBlurEffectValid &&
-            cachedBlurEffectKey == blurKey &&
-            cachedBlurEffectVibrancy == vibrancy &&
-            cachedBlurEffectFaceKey == faceKey
-        ) {
-            return cachedBlurEffect
-        }
-        val blurEffect = if (scaledBlur > LIQUID_GLASS_MIN_BLUR_PX) {
-            AndroidRenderEffect.createBlurEffect(
-                scaledBlur,
-                scaledBlur,
-                Shader.TileMode.CLAMP,
-            )
-        } else {
-            null
-        }
-        val faceEffect = if (vibrancy && recipe.enabled) {
-            val shader = planarFaceShader ?: runCatching {
-                RuntimeShader(LIQUID_GLASS_PLANAR_FACE_AGSL)
-            }.getOrNull()?.also { planarFaceShader = it }
-            if (shader != null) {
-                shader.setFloatUniform(
-                    "uFaceParams",
-                    recipe.saturation,
-                    recipe.black,
-                    recipe.white,
-                    recipe.lumaRollOff,
-                )
-                shader.setFloatUniform(
-                    "uFaceFill",
-                    recipe.faceFillRed,
-                    recipe.faceFillGreen,
-                    recipe.faceFillBlue,
-                    recipe.faceFillAlpha,
-                )
-                AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
-            } else {
-                null
+    private fun ContentDrawScope.drawSettledBlurOrRaw(
+        hasBlur: Boolean,
+        blurScale: Float,
+        liveFace: LiquidGlassFaceRecipe,
+        liveFaceActive: Boolean,
+        rawLayer: GraphicsLayer,
+        fullMask: GraphicsLayer,
+        lens: GraphicsLayer,
+        fullSize: IntSize,
+    ) {
+        val faceEffect = if (liveFaceActive) obtainCachedPlanarFaceEffect(liveFace) else null
+        if (hasBlur) {
+            if (fullMask.renderEffect !== faceEffect) {
+                fullMask.renderEffect = faceEffect
+            }
+            val invBlurScale = 1f / blurScale
+            withTransform({
+                scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
+            }) {
+                drawLayer(fullMask)
             }
         } else {
-            null
+            if (faceEffect != null) {
+                if (lens.renderEffect !== faceEffect) {
+                    lens.renderEffect = faceEffect
+                }
+                lens.record(size = fullSize) {
+                    drawLayer(rawLayer)
+                }
+                drawLayer(lens)
+            } else {
+                drawLayer(rawLayer)
+            }
         }
-        // Match SharedBlurredBackdropNode's exact blur -> Glasmio face transfer order.
-        val chained = when {
-            blurEffect != null && faceEffect != null ->
-                AndroidRenderEffect.createChainEffect(faceEffect, blurEffect)
-            blurEffect != null -> blurEffect
-            faceEffect != null -> faceEffect
-            else -> null
+    }
+
+    private fun obtainCachedStaticBlurEffects(
+        scaledBlur: Float,
+        blurKey: Int,
+    ): Pair<RenderEffect?, RenderEffect?> {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null to null
+        if (blurKey == cachedStaticBlurKey && cachedStaticMidBlur != null && cachedStaticFullBlur != null) {
+            return cachedStaticMidBlur to cachedStaticFullBlur
         }
-        val composed = chained?.asComposeRenderEffect()
-        cachedBlurEffect = composed
-        cachedBlurEffectKey = blurKey
-        cachedBlurEffectVibrancy = vibrancy
-        cachedBlurEffectFaceKey = faceKey
-        cachedBlurEffectValid = true
-        return composed
+        val clampedFull = scaledBlur.coerceAtLeast(0.5f)
+        val midBlur = resolvePyramidMidBlurPx(clampedFull)
+        val mid = AndroidRenderEffect.createBlurEffect(midBlur, midBlur, Shader.TileMode.CLAMP).asComposeRenderEffect()
+        val full = AndroidRenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP).asComposeRenderEffect()
+        cachedStaticBlurKey = blurKey
+        cachedStaticMidBlur = mid
+        cachedStaticFullBlur = full
+        return mid to full
     }
 
     private fun obtainCachedPlanarFaceEffect(recipe: LiquidGlassFaceRecipe): RenderEffect? {
@@ -552,23 +617,106 @@ internal class LiquidMorphVesselBackdropNode(
         return composed
     }
 
-    private fun obtainCachedLensEffect(
+    private fun updateCachedMorphPyramidMasks(
+        uniforms: MorphVesselLensUniforms,
+        blurScale: Float,
+        density: Float,
+        blurLayerW: Int,
+        blurLayerH: Int,
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return false
+        val edgeBand = resolveEdgeClearBlurBand(min(uniforms.uSizeX, uniforms.uSizeY), density)
+        val scaledEdgeClear = edgeBand.clearRimPx * blurScale
+        val scaledEdgeFade = edgeBand.fadeEndPx * blurScale
+        val scaledSizeX = uniforms.uSizeX * blurScale
+        val scaledSizeY = uniforms.uSizeY * blurScale
+        val scaledOffsetX = uniforms.uOffsetX * blurScale
+        val scaledOffsetY = uniforms.uOffsetY * blurScale
+        val scaledCorner = uniforms.cornerRadiusScaled * blurScale
+
+        val scaleKey = (blurScale * 100f).roundToInt()
+        val edgeClearKey = (scaledEdgeClear * 4f).roundToInt()
+        val edgeFadeKey = (scaledEdgeFade * 4f).roundToInt()
+        val sizeXKey = (scaledSizeX * 4f).roundToInt()
+        val sizeYKey = (scaledSizeY * 4f).roundToInt()
+        val offsetXKey = (scaledOffsetX * 4f).roundToInt()
+        val offsetYKey = (scaledOffsetY * 4f).roundToInt()
+        val cornerKey = (scaledCorner * 4f).roundToInt()
+
+        if (
+            cachedMasksValid &&
+            cachedMaskBlurScaleKey == scaleKey &&
+            cachedMaskLayerW == blurLayerW &&
+            cachedMaskLayerH == blurLayerH &&
+            cachedMaskEdgeClearKey == edgeClearKey &&
+            cachedMaskEdgeFadeKey == edgeFadeKey &&
+            cachedMaskSizeXKey == sizeXKey &&
+            cachedMaskSizeYKey == sizeYKey &&
+            cachedMaskOffsetXKey == offsetXKey &&
+            cachedMaskOffsetYKey == offsetYKey &&
+            cachedMaskCornerKey == cornerKey
+        ) {
+            return cachedMidMaskEffect != null && cachedFullMaskEffect != null
+        }
+
+        val built = runCatching {
+            val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
+            val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
+            // Level 3 = cumulative u01 weight for sequential SrcOver(I0, I1 * u01).
+            configureMorphPyramidMaskShader(
+                shader = m1,
+                sizeX = scaledSizeX,
+                sizeY = scaledSizeY,
+                offsetX = scaledOffsetX,
+                offsetY = scaledOffsetY,
+                cornerRadius = scaledCorner,
+                layerW = blurLayerW,
+                layerH = blurLayerH,
+                edgeClearPx = scaledEdgeClear,
+                edgeFadeEndPx = scaledEdgeFade,
+                level = 3f,
+            )
+            // Level 2 = u12 weight for sequential SrcOver(..., I2 * u12).
+            configureMorphPyramidMaskShader(
+                shader = m2,
+                sizeX = scaledSizeX,
+                sizeY = scaledSizeY,
+                offsetX = scaledOffsetX,
+                offsetY = scaledOffsetY,
+                cornerRadius = scaledCorner,
+                layerW = blurLayerW,
+                layerH = blurLayerH,
+                edgeClearPx = scaledEdgeClear,
+                edgeFadeEndPx = scaledEdgeFade,
+                level = 2f,
+            )
+            val midEff = AndroidRenderEffect.createRuntimeShaderEffect(m1, "content").asComposeRenderEffect()
+            val fullEff = AndroidRenderEffect.createRuntimeShaderEffect(m2, "content").asComposeRenderEffect()
+            midEff to fullEff
+        }.getOrNull()
+
+        cachedMidMaskEffect = built?.first
+        cachedFullMaskEffect = built?.second
+        cachedMasksValid = true
+        cachedMaskBlurScaleKey = scaleKey
+        cachedMaskLayerW = blurLayerW
+        cachedMaskLayerH = blurLayerH
+        cachedMaskEdgeClearKey = edgeClearKey
+        cachedMaskEdgeFadeKey = edgeFadeKey
+        cachedMaskSizeXKey = sizeXKey
+        cachedMaskSizeYKey = sizeYKey
+        cachedMaskOffsetXKey = offsetXKey
+        cachedMaskOffsetYKey = offsetYKey
+        cachedMaskCornerKey = cornerKey
+        return built != null
+    }
+
+    private fun obtainCachedLensOnlyEffect(
         uniforms: MorphVesselLensUniforms,
         dynamicFace: LiquidGlassFaceRecipe,
         dynamicFaceActive: Boolean,
-        safeBlurPx: Float,
-        samplingScale: Float,
-        density: Float,
-        layerW: Int,
-        layerH: Int,
-        useVariableBlur: Boolean,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        val scaledBlur = safeBlurPx * samplingScale
-        val blurKey = (scaledBlur * 4f).roundToInt()
-        val edgeBand = resolveEdgeClearBlurBand(min(uniforms.uSizeX, uniforms.uSizeY), density)
-        val edgeClearKey = (edgeBand.clearRimPx * 4f).roundToInt()
-        val edgeFadeKey = (edgeBand.fadeEndPx * 4f).roundToInt()
         val sizeXKey = (uniforms.uSizeX * 4f).roundToInt()
         val sizeYKey = (uniforms.uSizeY * 4f).roundToInt()
         val offsetXKey = (uniforms.uOffsetX * 4f).roundToInt()
@@ -580,12 +728,6 @@ internal class LiquidMorphVesselBackdropNode(
 
         if (
             cachedLensEffectValid &&
-            cachedLensVarBlur == useVariableBlur &&
-            cachedLensBlurKey == blurKey &&
-            cachedLensLayerW == layerW &&
-            cachedLensLayerH == layerH &&
-            cachedLensEdgeClearKey == edgeClearKey &&
-            cachedLensEdgeFadeKey == edgeFadeKey &&
             cachedLensSizeXKey == sizeXKey &&
             cachedLensSizeYKey == sizeYKey &&
             cachedLensOffsetXKey == offsetXKey &&
@@ -603,49 +745,6 @@ internal class LiquidMorphVesselBackdropNode(
         val shader = lensShader ?: runCatching {
             RuntimeShader(LIQUID_GLASS_ROUNDED_REFRACTION_AGSL)
         }.getOrNull()?.also { lensShader = it } ?: return null
-
-        val variableBlurEffect = if (useVariableBlur) {
-            runCatching {
-                val m0 = pyramidMask0 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask0 = it }
-                val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
-                val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
-                configurePyramidMaskShader(
-                    shader = m0,
-                    uniforms = uniforms,
-                    layerW = layerW,
-                    layerH = layerH,
-                    edgeBand = edgeBand,
-                    level = 0f,
-                )
-                configurePyramidMaskShader(
-                    shader = m1,
-                    uniforms = uniforms,
-                    layerW = layerW,
-                    layerH = layerH,
-                    edgeBand = edgeBand,
-                    level = 1f,
-                )
-                configurePyramidMaskShader(
-                    shader = m2,
-                    uniforms = uniforms,
-                    layerW = layerW,
-                    layerH = layerH,
-                    edgeBand = edgeBand,
-                    level = 2f,
-                )
-                buildLiquidPyramidBlurEffect(m0, m1, m2, scaledBlur)
-            }.getOrNull() ?: if (scaledBlur > 0.05f) {
-                AndroidRenderEffect.createBlurEffect(
-                    scaledBlur,
-                    scaledBlur,
-                    Shader.TileMode.CLAMP,
-                )
-            } else {
-                null
-            }
-        } else {
-            null
-        }
 
         shader.setFloatUniform("uSize", uniforms.uSizeX, uniforms.uSizeY)
         shader.setFloatUniform("uOffset", uniforms.uOffsetX, uniforms.uOffsetY)
@@ -674,26 +773,12 @@ internal class LiquidMorphVesselBackdropNode(
         } else {
             shader.setFloatUniform("uFaceParams", 1f, 0f, 1f, 0f)
             shader.setFloatUniform("uFaceFill", 0f, 0f, 0f, 0f)
-            // Glasmio face transfer is already baked into cachedBlurredLayer when faceRecipeProvider is null.
             shader.setFloatUniform("uVibrancy", 0f)
         }
 
-        // Create a fresh RenderEffect wrapper on quantized uniform changes so Android 13-16 HWUI snapshots uniforms.
-        val lensEffect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
-        val chained = if (variableBlurEffect != null) {
-            AndroidRenderEffect.createChainEffect(lensEffect, variableBlurEffect)
-        } else {
-            lensEffect
-        }
-        val effect = chained.asComposeRenderEffect()
+        val effect = AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         cachedLensEffect = effect
         cachedLensEffectValid = true
-        cachedLensVarBlur = useVariableBlur
-        cachedLensBlurKey = blurKey
-        cachedLensLayerW = layerW
-        cachedLensLayerH = layerH
-        cachedLensEdgeClearKey = edgeClearKey
-        cachedLensEdgeFadeKey = edgeFadeKey
         cachedLensSizeXKey = sizeXKey
         cachedLensSizeYKey = sizeYKey
         cachedLensOffsetXKey = offsetXKey
@@ -707,21 +792,25 @@ internal class LiquidMorphVesselBackdropNode(
         return effect
     }
 
-    private fun configurePyramidMaskShader(
+    private fun configureMorphPyramidMaskShader(
         shader: RuntimeShader,
-        uniforms: MorphVesselLensUniforms,
+        sizeX: Float,
+        sizeY: Float,
+        offsetX: Float,
+        offsetY: Float,
+        cornerRadius: Float,
         layerW: Int,
         layerH: Int,
-        edgeBand: EdgeClearBlurBand,
+        edgeClearPx: Float,
+        edgeFadeEndPx: Float,
         level: Float,
     ) {
-        shader.setFloatUniform("uSize", uniforms.uSizeX, uniforms.uSizeY)
-        shader.setFloatUniform("uOffset", uniforms.uOffsetX, uniforms.uOffsetY)
-        val r = uniforms.cornerRadiusScaled
-        shader.setFloatUniform("uCornerRadii", r, r, r, r)
+        shader.setFloatUniform("uSize", sizeX, sizeY)
+        shader.setFloatUniform("uOffset", offsetX, offsetY)
+        shader.setFloatUniform("uCornerRadii", cornerRadius, cornerRadius, cornerRadius, cornerRadius)
         shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
-        shader.setFloatUniform("uEdgeClearPx", edgeBand.clearRimPx)
-        shader.setFloatUniform("uEdgeFadeEndPx", edgeBand.fadeEndPx)
+        shader.setFloatUniform("uEdgeClearPx", edgeClearPx)
+        shader.setFloatUniform("uEdgeFadeEndPx", edgeFadeEndPx)
         shader.setFloatUniform("uLevel", level)
     }
 }

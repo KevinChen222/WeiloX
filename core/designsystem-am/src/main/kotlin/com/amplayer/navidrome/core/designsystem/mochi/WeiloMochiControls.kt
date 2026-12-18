@@ -62,6 +62,7 @@ import ui.feice.mochi.effect.elastic.MochiPressDefaults
 import ui.feice.mochi.effect.elastic.mochiPressDeform
 import ui.feice.mochi.effect.glow.MochiGlowDefaults
 import ui.feice.mochi.effect.glow.mochiLazyPressGlow
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.theme.MochiDefaults
 import ui.feice.mochi.utils.MochiHapticProfile
@@ -655,7 +656,7 @@ fun WeiloMochiRadioRow(
         )
     }
 
-    val rowShape = remember { androidx.compose.foundation.shape.RoundedCornerShape(14.dp) }
+    val rowShape = remember { MochiRoundedRectangle(14.dp) }
 
     Row(
         modifier = modifier

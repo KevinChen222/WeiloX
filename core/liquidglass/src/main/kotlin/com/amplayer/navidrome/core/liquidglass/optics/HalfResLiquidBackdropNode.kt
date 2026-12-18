@@ -5,11 +5,10 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
-import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.RenderEffect
@@ -20,6 +19,7 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
 import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -32,11 +32,11 @@ import androidx.compose.ui.node.requireGraphicsContext
 import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import kotlin.math.abs
 import kotlin.math.ceil
-import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
 
@@ -142,26 +142,50 @@ internal class HalfResLiquidBackdropNode(
 ) : Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode {
 
     private var backdropLayer: GraphicsLayer? = null
+    private var halfBlurLayer: GraphicsLayer? = null
     private var targetCoordinates: LayoutCoordinates? = null
     private var lastPosInWindow: Offset = Offset.Unspecified
     private var lastCoordSize: IntSize = IntSize.Zero
 
     private val cornerRadiiBuf = FloatArray(4)
-    private val clipPath = Path()
+    private val fallbackClipPath = Path()
+    private var cachedClipPath: Path? = null
+    private var cachedClipShape: Shape? = null
     private var cachedClipWidth: Float = Float.NaN
     private var cachedClipHeight: Float = Float.NaN
-    private var cachedClipC0: Float = Float.NaN
-    private var cachedClipC1: Float = Float.NaN
-    private var cachedClipC2: Float = Float.NaN
-    private var cachedClipC3: Float = Float.NaN
+    private var cachedClipLayoutDirection: LayoutDirection? = null
+    private var cachedClipDensity: Float = Float.NaN
+    private var cachedClipFontScale: Float = Float.NaN
 
     private var lensShader: RuntimeShader? = null
     private var planarFaceShader: RuntimeShader? = null
-    private var pyramidMask0: RuntimeShader? = null
     private var pyramidMask1: RuntimeShader? = null
     private var pyramidMask2: RuntimeShader? = null
+    private var cachedFullBlurKey: Int = -1
+    private var cachedFullMidBlur: AndroidRenderEffect? = null
+    private var cachedFullDeepBlur: AndroidRenderEffect? = null
+    private var cachedHalfBlurKey: Int = -1
+    private var cachedHalfMidBlur: AndroidRenderEffect? = null
+    private var cachedHalfDeepBlur: AndroidRenderEffect? = null
+
+    private var cachedHalfOverlayEffect: RenderEffect? = null
+    private var cachedHalfOverlayValid: Boolean = false
+    private var cachedHalfOverlayWKey: Int = -1
+    private var cachedHalfOverlayHKey: Int = -1
+    private var cachedHalfOverlayPadKey: Int = -1
+    private var cachedHalfOverlayLayerW: Int = -1
+    private var cachedHalfOverlayLayerH: Int = -1
+    private var cachedHalfOverlayBlurKey: Int = -1
+    private var cachedHalfOverlayEdgeClearKey: Int = -1
+    private var cachedHalfOverlayEdgeFadeKey: Int = -1
+    private var cachedHalfOverlayC0Key: Int = -1
+    private var cachedHalfOverlayC1Key: Int = -1
+    private var cachedHalfOverlayC2Key: Int = -1
+    private var cachedHalfOverlayC3Key: Int = -1
+
     private var cachedEffect: RenderEffect? = null
     private var cachedEffectValid: Boolean = false
+    private var cachedEffectIncludeBlur: Boolean = false
     private var cachedEffectScale: Float = Float.NaN
     private var cachedEffectScaledW: Int = -1
     private var cachedEffectScaledH: Int = -1
@@ -192,16 +216,33 @@ internal class HalfResLiquidBackdropNode(
 
     override fun onDetach() {
         sharedBlurredBackdrop?.unregisterCapsule(this)
-        backdropLayer?.let { requireGraphicsContext().releaseGraphicsLayer(it) }
+        val graphicsContext = requireGraphicsContext()
+        backdropLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
+        halfBlurLayer?.let { graphicsContext.releaseGraphicsLayer(it) }
         backdropLayer = null
+        halfBlurLayer = null
         targetCoordinates = null
         lastPosInWindow = Offset.Unspecified
         lastCoordSize = IntSize.Zero
+        cachedClipPath = null
+        cachedClipShape = null
+        cachedClipWidth = Float.NaN
+        cachedClipHeight = Float.NaN
+        cachedClipLayoutDirection = null
+        cachedClipDensity = Float.NaN
+        cachedClipFontScale = Float.NaN
         cachedEffect = null
         cachedEffectValid = false
+        cachedHalfOverlayEffect = null
+        cachedHalfOverlayValid = false
+        cachedFullBlurKey = -1
+        cachedFullMidBlur = null
+        cachedFullDeepBlur = null
+        cachedHalfBlurKey = -1
+        cachedHalfMidBlur = null
+        cachedHalfDeepBlur = null
         lensShader = null
         planarFaceShader = null
-        pyramidMask0 = null
         pyramidMask1 = null
         pyramidMask2 = null
     }
@@ -211,6 +252,15 @@ internal class HalfResLiquidBackdropNode(
         if (existing != null && !existing.isReleased) return existing
         if (!isAttached) return null
         return requireGraphicsContext().createGraphicsLayer().also { backdropLayer = it }
+    }
+
+    private fun obtainOrCreateHalfBlurLayer(): GraphicsLayer? {
+        val existing = halfBlurLayer
+        if (existing != null && !existing.isReleased) return existing
+        if (!isAttached) return null
+        return requireGraphicsContext().createGraphicsLayer().apply {
+            compositingStrategy = LayerCompositingStrategy.Auto
+        }.also { halfBlurLayer = it }
     }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
@@ -245,7 +295,7 @@ internal class HalfResLiquidBackdropNode(
 
         val currentShape = shape()
         resolveCornerRadiiInto(currentShape, size, this, cornerRadiiBuf)
-        updateHardwareClipPath(width, height, cornerRadiiBuf)
+        val activeClipPath = resolveClipPath(currentShape, size, layoutDirection, this)
 
         val rawBackdrop = backdrop.raw
         val sourceCoords = rawBackdrop.layerCoordinates
@@ -268,7 +318,7 @@ internal class HalfResLiquidBackdropNode(
             0f
         }
 
-        clipPath(clipPath) {
+        clipPath(activeClipPath) {
             var registeredInSharedStrip = false
             if (canSample && alpha > 0.001f) {
                 val safeSourceCoords = sourceCoords
@@ -434,20 +484,43 @@ internal class HalfResLiquidBackdropNode(
                         if (!usedSharedStrip) {
                             val safeLayer = obtainOrCreateBackdropLayer()
                             if (safeLayer != null) {
-                                val samplingScale = resolveBackdropSamplingScale(
-                                    blurRadiusPx = safe.blurRadiusPx,
-                                    chromaticAberration = fx.chromaticAberration,
-                                    allowHalfRes = !(
-                                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                            safe.blurRadiusPx > LIQUID_GLASS_MIN_BLUR_PX
-                                        ),
-                                )
+                                // Keep L0 (sharp clear rim) & lens at 1.0x while running L1/L2
+                                // Gaussian pyramid levels at 0.5x whenever blur >= 8px.
+                                val samplingScale = 1f
                                 val scaledW = ceil(width * samplingScale).toInt().coerceAtLeast(1)
                                 val scaledH = ceil(height * samplingScale).toInt().coerceAtLeast(1)
                                 val scaledBlur = safe.blurRadiusPx * samplingScale
                                 val scaledPad = if (scaledBlur > 0f) ceil(scaledBlur).toInt().coerceAtLeast(1) else 0
                                 val layerW = scaledW + scaledPad * 2
                                 val layerH = scaledH + scaledPad * 2
+
+                                val blurScale = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    resolvePyramidBlurLayerScale(
+                                        fullBlurPx = scaledBlur,
+                                        chromaticAberration = fx.chromaticAberration,
+                                    )
+                                } else {
+                                    1f
+                                }
+                                val halfW = ceil(layerW * blurScale).toInt().coerceAtLeast(1)
+                                val halfH = ceil(layerH * blurScale).toInt().coerceAtLeast(1)
+                                val halfLayer = if (blurScale < 0.99f) obtainOrCreateHalfBlurLayer() else null
+                                val halfOverlayEffect = if (halfLayer != null && blurScale < 0.99f) {
+                                    obtainCachedHalfBlurOverlayEffect(
+                                        scaledW = scaledW,
+                                        scaledH = scaledH,
+                                        scaledPad = scaledPad,
+                                        scaledBlur = scaledBlur,
+                                        blurScale = blurScale,
+                                        radii = cornerRadiiBuf,
+                                        density = density,
+                                        halfLayerW = halfW,
+                                        halfLayerH = halfH,
+                                    )
+                                } else {
+                                    null
+                                }
+                                val useTwoTierHalfBlur = halfLayer != null && halfOverlayEffect != null
 
                                 val renderEffect = obtainCachedRenderEffect(
                                     samplingScale = samplingScale,
@@ -469,6 +542,7 @@ internal class HalfResLiquidBackdropNode(
                                     density = density,
                                     layerW = layerW,
                                     layerH = layerH,
+                                    includePyramidBlur = !useTwoTierHalfBlur,
                                 )
                                 if (safeLayer.renderEffect !== renderEffect) {
                                     safeLayer.renderEffect = renderEffect
@@ -491,16 +565,41 @@ internal class HalfResLiquidBackdropNode(
                                 val spanY = bottomRight.y - topLeft.y
                                 val liveScaleX = if (spanX.isFinite() && abs(spanX) > 1f) spanX / width else 1f
                                 val liveScaleY = if (spanY.isFinite() && abs(spanY) > 1f) spanY / height else 1f
+                                val invSx = samplingScale / liveScaleX
+                                val invSy = samplingScale / liveScaleY
+
+                                if (useTwoTierHalfBlur) {
+                                    val safeHalfLayer = halfLayer
+                                    if (safeHalfLayer.renderEffect !== halfOverlayEffect) {
+                                        safeHalfLayer.renderEffect = halfOverlayEffect
+                                    }
+                                    val halfPad = scaledPad * blurScale
+                                    safeHalfLayer.record(size = IntSize(halfW, halfH)) {
+                                        withTransform({
+                                            translate(left = halfPad, top = halfPad)
+                                            scale(scaleX = invSx * blurScale, scaleY = invSy * blurScale, pivot = Offset.Zero)
+                                            translate(left = -topLeft.x, top = -topLeft.y)
+                                        }) {
+                                            drawLayer(rawBackdrop.graphicsLayer)
+                                        }
+                                    }
+                                }
 
                                 safeLayer.record(size = IntSize(layerW, layerH)) {
-                                    val invSx = samplingScale / liveScaleX
-                                    val invSy = samplingScale / liveScaleY
                                     withTransform({
                                         translate(left = scaledPad.toFloat(), top = scaledPad.toFloat())
                                         scale(scaleX = invSx, scaleY = invSy, pivot = Offset.Zero)
                                         translate(left = -topLeft.x, top = -topLeft.y)
                                     }) {
                                         drawLayer(rawBackdrop.graphicsLayer)
+                                    }
+                                    if (useTwoTierHalfBlur) {
+                                        val invBlurScale = 1f / blurScale
+                                        withTransform({
+                                            scale(scaleX = invBlurScale, scaleY = invBlurScale, pivot = Offset.Zero)
+                                        }) {
+                                            drawLayer(halfLayer)
+                                        }
                                     }
                                 }
 
@@ -534,36 +633,174 @@ internal class HalfResLiquidBackdropNode(
         onDrawFront?.invoke(this)
     }
 
-    private fun updateHardwareClipPath(width: Float, height: Float, radii: FloatArray) {
+    /**
+     * Resolves and caches the exact clip [Path] for [shape], preserving G2 continuous curvature
+     * convex paths (`Outline.Generic` from `MochiRoundedRectangle` / `MochiCapsule` /
+     * `ContinuousRoundedRectangle`) with zero per-frame allocations when geometry matches.
+     */
+    private fun resolveClipPath(
+        shape: Shape,
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Path {
+        val existing = cachedClipPath
         if (
-            cachedClipWidth == width &&
-            cachedClipHeight == height &&
-            cachedClipC0 == radii[0] &&
-            cachedClipC1 == radii[1] &&
-            cachedClipC2 == radii[2] &&
-            cachedClipC3 == radii[3]
+            existing != null &&
+            cachedClipShape == shape &&
+            cachedClipWidth == size.width &&
+            cachedClipHeight == size.height &&
+            cachedClipLayoutDirection == layoutDirection &&
+            cachedClipDensity == density.density &&
+            cachedClipFontScale == density.fontScale
         ) {
-            return
+            return existing
         }
-        clipPath.rewind()
-        clipPath.addRoundRect(
-            RoundRect(
-                left = 0f,
-                top = 0f,
-                right = width,
-                bottom = height,
-                topLeftCornerRadius = CornerRadius(radii[0], radii[0]),
-                topRightCornerRadius = CornerRadius(radii[1], radii[1]),
-                bottomRightCornerRadius = CornerRadius(radii[2], radii[2]),
-                bottomLeftCornerRadius = CornerRadius(radii[3], radii[3]),
-            ),
-        )
-        cachedClipWidth = width
-        cachedClipHeight = height
-        cachedClipC0 = radii[0]
-        cachedClipC1 = radii[1]
-        cachedClipC2 = radii[2]
-        cachedClipC3 = radii[3]
+        val resolved = when (val outline = shape.createOutline(size, layoutDirection, density)) {
+            is Outline.Generic -> outline.path
+            is Outline.Rounded -> fallbackClipPath.apply {
+                rewind()
+                addRoundRect(outline.roundRect)
+            }
+            is Outline.Rectangle -> fallbackClipPath.apply {
+                rewind()
+                addRect(outline.rect)
+            }
+        }
+        cachedClipPath = resolved
+        cachedClipShape = shape
+        cachedClipWidth = size.width
+        cachedClipHeight = size.height
+        cachedClipLayoutDirection = layoutDirection
+        cachedClipDensity = density.density
+        cachedClipFontScale = density.fontScale
+        return resolved
+    }
+
+    private fun obtainCachedHalfBlurOverlayEffect(
+        scaledW: Int,
+        scaledH: Int,
+        scaledPad: Int,
+        scaledBlur: Float,
+        blurScale: Float,
+        radii: FloatArray,
+        density: Float,
+        halfLayerW: Int,
+        halfLayerH: Int,
+    ): RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val halfBlurPx = scaledBlur * blurScale
+        if (halfBlurPx <= LIQUID_GLASS_MIN_BLUR_PX) return null
+        val halfW = scaledW * blurScale
+        val halfH = scaledH * blurScale
+        val halfPad = scaledPad * blurScale
+        val edgeBand = resolveEdgeClearBlurBand(min(scaledW.toFloat(), scaledH.toFloat()), density)
+        val halfEdgeClear = edgeBand.clearRimPx * blurScale
+        val halfEdgeFadeEnd = edgeBand.fadeEndPx * blurScale
+        val c0 = radii[0] * blurScale
+        val c1 = radii[1] * blurScale
+        val c2 = radii[2] * blurScale
+        val c3 = radii[3] * blurScale
+
+        val wKey = (halfW * 4f).roundToInt()
+        val hKey = (halfH * 4f).roundToInt()
+        val padKey = (halfPad * 4f).roundToInt()
+        val blurKey = (halfBlurPx * 4f).roundToInt()
+        val clearKey = (halfEdgeClear * 4f).roundToInt()
+        val fadeKey = (halfEdgeFadeEnd * 4f).roundToInt()
+        val c0Key = (c0 * 4f).roundToInt()
+        val c1Key = (c1 * 4f).roundToInt()
+        val c2Key = (c2 * 4f).roundToInt()
+        val c3Key = (c3 * 4f).roundToInt()
+
+        if (
+            cachedHalfOverlayValid &&
+            cachedHalfOverlayWKey == wKey &&
+            cachedHalfOverlayHKey == hKey &&
+            cachedHalfOverlayPadKey == padKey &&
+            cachedHalfOverlayLayerW == halfLayerW &&
+            cachedHalfOverlayLayerH == halfLayerH &&
+            cachedHalfOverlayBlurKey == blurKey &&
+            cachedHalfOverlayEdgeClearKey == clearKey &&
+            cachedHalfOverlayEdgeFadeKey == fadeKey &&
+            cachedHalfOverlayC0Key == c0Key &&
+            cachedHalfOverlayC1Key == c1Key &&
+            cachedHalfOverlayC2Key == c2Key &&
+            cachedHalfOverlayC3Key == c3Key
+        ) {
+            return cachedHalfOverlayEffect
+        }
+
+        val (midBlur, deepBlur) = if (blurKey == cachedHalfBlurKey && cachedHalfMidBlur != null && cachedHalfDeepBlur != null) {
+            cachedHalfMidBlur!! to cachedHalfDeepBlur!!
+        } else {
+            val clampedFull = halfBlurPx.coerceAtLeast(0.5f)
+            val mid = resolvePyramidMidBlurPx(clampedFull)
+            val midEff = AndroidRenderEffect.createBlurEffect(mid, mid, Shader.TileMode.CLAMP)
+            val deepEff = AndroidRenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
+            cachedHalfBlurKey = blurKey
+            cachedHalfMidBlur = midEff
+            cachedHalfDeepBlur = deepEff
+            midEff to deepEff
+        }
+
+        val overlay = runCatching {
+            val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
+            val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
+            configurePyramidMaskShader(
+                shader = m1,
+                widthPx = halfW,
+                heightPx = halfH,
+                padPx = halfPad,
+                c0 = c0,
+                c1 = c1,
+                c2 = c2,
+                c3 = c3,
+                layerW = halfLayerW,
+                layerH = halfLayerH,
+                edgeClearPx = halfEdgeClear,
+                edgeFadeEndPx = halfEdgeFadeEnd,
+                level = 1f,
+            )
+            configurePyramidMaskShader(
+                shader = m2,
+                widthPx = halfW,
+                heightPx = halfH,
+                padPx = halfPad,
+                c0 = c0,
+                c1 = c1,
+                c2 = c2,
+                c3 = c3,
+                layerW = halfLayerW,
+                layerH = halfLayerH,
+                edgeClearPx = halfEdgeClear,
+                edgeFadeEndPx = halfEdgeFadeEnd,
+                level = 2f,
+            )
+            buildLiquidPyramidBlurOverlayEffect(
+                mask1 = m1,
+                mask2 = m2,
+                fullBlurPx = halfBlurPx,
+                cachedMidBlur = midBlur,
+                cachedFullBlur = deepBlur,
+            ).asComposeRenderEffect()
+        }.getOrNull()
+
+        cachedHalfOverlayEffect = overlay
+        cachedHalfOverlayValid = true
+        cachedHalfOverlayWKey = wKey
+        cachedHalfOverlayHKey = hKey
+        cachedHalfOverlayPadKey = padKey
+        cachedHalfOverlayLayerW = halfLayerW
+        cachedHalfOverlayLayerH = halfLayerH
+        cachedHalfOverlayBlurKey = blurKey
+        cachedHalfOverlayEdgeClearKey = clearKey
+        cachedHalfOverlayEdgeFadeKey = fadeKey
+        cachedHalfOverlayC0Key = c0Key
+        cachedHalfOverlayC1Key = c1Key
+        cachedHalfOverlayC2Key = c2Key
+        cachedHalfOverlayC3Key = c3Key
+        return overlay
     }
 
     private fun obtainCachedRenderEffect(
@@ -586,9 +823,10 @@ internal class HalfResLiquidBackdropNode(
         density: Float,
         layerW: Int,
         layerH: Int,
+        includePyramidBlur: Boolean = true,
     ): RenderEffect? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        val blurKey = (scaledBlur * 4f).roundToInt()
+        val blurKey = if (includePyramidBlur) (scaledBlur * 4f).roundToInt() else 0
         val refrHKey = (scaledRefrH * 4f).roundToInt()
         val refrAmtKey = (scaledRefrAmt * 4f).roundToInt()
         val outerHKey = (scaledOuterH * 4f).roundToInt()
@@ -605,11 +843,12 @@ internal class HalfResLiquidBackdropNode(
         val c2Key = (c2 * 4f).roundToInt()
         val c3Key = (c3 * 4f).roundToInt()
         val edgeBand = resolveEdgeClearBlurBand(min(scaledW.toFloat(), scaledH.toFloat()), density)
-        val edgeClearKey = (edgeBand.clearRimPx * 4f).roundToInt()
-        val edgeFadeKey = (edgeBand.fadeEndPx * 4f).roundToInt()
+        val edgeClearKey = if (includePyramidBlur) (edgeBand.clearRimPx * 4f).roundToInt() else 0
+        val edgeFadeKey = if (includePyramidBlur) (edgeBand.fadeEndPx * 4f).roundToInt() else 0
 
         if (
             cachedEffectValid &&
+            cachedEffectIncludeBlur == includePyramidBlur &&
             cachedEffectScale == samplingScale &&
             cachedEffectScaledW == scaledW &&
             cachedEffectScaledH == scaledH &&
@@ -649,60 +888,61 @@ internal class HalfResLiquidBackdropNode(
         val faceFusedIntoLens = effectiveFaceActive && shader != null
 
         var current: AndroidRenderEffect? = null
-        if (scaledBlur > 0.05f) {
+        if (includePyramidBlur && scaledBlur > 0.05f) {
+            val (midBlur, deepBlur) = if (blurKey == cachedFullBlurKey && cachedFullMidBlur != null && cachedFullDeepBlur != null) {
+                cachedFullMidBlur!! to cachedFullDeepBlur!!
+            } else {
+                val clampedFull = scaledBlur.coerceAtLeast(0.5f)
+                val mid = resolvePyramidMidBlurPx(clampedFull)
+                val midEff = AndroidRenderEffect.createBlurEffect(mid, mid, Shader.TileMode.CLAMP)
+                val deepEff = AndroidRenderEffect.createBlurEffect(clampedFull, clampedFull, Shader.TileMode.CLAMP)
+                cachedFullBlurKey = blurKey
+                cachedFullMidBlur = midEff
+                cachedFullDeepBlur = deepEff
+                midEff to deepEff
+            }
             val pyramidBlur = runCatching {
-                val m0 = pyramidMask0 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask0 = it }
                 val m1 = pyramidMask1 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask1 = it }
                 val m2 = pyramidMask2 ?: RuntimeShader(LIQUID_GLASS_PYRAMID_MASK_AGSL).also { pyramidMask2 = it }
                 configurePyramidMaskShader(
-                    shader = m0,
-                    scaledW = scaledW,
-                    scaledH = scaledH,
-                    scaledPad = scaledPad,
-                    c0 = c0,
-                    c1 = c1,
-                    c2 = c2,
-                    c3 = c3,
-                    layerW = layerW,
-                    layerH = layerH,
-                    edgeBand = edgeBand,
-                    level = 0f,
-                )
-                configurePyramidMaskShader(
                     shader = m1,
-                    scaledW = scaledW,
-                    scaledH = scaledH,
-                    scaledPad = scaledPad,
+                    widthPx = scaledW.toFloat(),
+                    heightPx = scaledH.toFloat(),
+                    padPx = scaledPad.toFloat(),
                     c0 = c0,
                     c1 = c1,
                     c2 = c2,
                     c3 = c3,
                     layerW = layerW,
                     layerH = layerH,
-                    edgeBand = edgeBand,
+                    edgeClearPx = edgeBand.clearRimPx,
+                    edgeFadeEndPx = edgeBand.fadeEndPx,
                     level = 1f,
                 )
                 configurePyramidMaskShader(
                     shader = m2,
-                    scaledW = scaledW,
-                    scaledH = scaledH,
-                    scaledPad = scaledPad,
+                    widthPx = scaledW.toFloat(),
+                    heightPx = scaledH.toFloat(),
+                    padPx = scaledPad.toFloat(),
                     c0 = c0,
                     c1 = c1,
                     c2 = c2,
                     c3 = c3,
                     layerW = layerW,
                     layerH = layerH,
-                    edgeBand = edgeBand,
+                    edgeClearPx = edgeBand.clearRimPx,
+                    edgeFadeEndPx = edgeBand.fadeEndPx,
                     level = 2f,
                 )
-                buildLiquidPyramidBlurEffect(m0, m1, m2, scaledBlur)
+                buildLiquidPyramidBlurEffect(
+                    mask1 = m1,
+                    mask2 = m2,
+                    fullBlurPx = scaledBlur,
+                    cachedMidBlur = midBlur,
+                    cachedFullBlur = deepBlur,
+                )
             }.getOrNull()
-            current = pyramidBlur ?: AndroidRenderEffect.createBlurEffect(
-                scaledBlur,
-                scaledBlur,
-                Shader.TileMode.CLAMP,
-            )
+            current = pyramidBlur ?: deepBlur
         }
         if (shader != null) {
             shader.setFloatUniform("uSize", scaledW.toFloat(), scaledH.toFloat())
@@ -764,6 +1004,7 @@ internal class HalfResLiquidBackdropNode(
         val composed = current?.asComposeRenderEffect()
         cachedEffect = composed
         cachedEffectValid = true
+        cachedEffectIncludeBlur = includePyramidBlur
         cachedEffectScale = samplingScale
         cachedEffectScaledW = scaledW
         cachedEffectScaledH = scaledH
@@ -792,24 +1033,25 @@ internal class HalfResLiquidBackdropNode(
 
     private fun configurePyramidMaskShader(
         shader: RuntimeShader,
-        scaledW: Int,
-        scaledH: Int,
-        scaledPad: Int,
+        widthPx: Float,
+        heightPx: Float,
+        padPx: Float,
         c0: Float,
         c1: Float,
         c2: Float,
         c3: Float,
         layerW: Int,
         layerH: Int,
-        edgeBand: EdgeClearBlurBand,
+        edgeClearPx: Float,
+        edgeFadeEndPx: Float,
         level: Float,
     ) {
-        shader.setFloatUniform("uSize", scaledW.toFloat(), scaledH.toFloat())
-        shader.setFloatUniform("uOffset", -scaledPad.toFloat(), -scaledPad.toFloat())
+        shader.setFloatUniform("uSize", widthPx, heightPx)
+        shader.setFloatUniform("uOffset", -padPx, -padPx)
         shader.setFloatUniform("uCornerRadii", c0, c1, c2, c3)
         shader.setFloatUniform("uLayerBounds", layerW - 1f, layerH - 1f)
-        shader.setFloatUniform("uEdgeClearPx", edgeBand.clearRimPx)
-        shader.setFloatUniform("uEdgeFadeEndPx", edgeBand.fadeEndPx)
+        shader.setFloatUniform("uEdgeClearPx", edgeClearPx)
+        shader.setFloatUniform("uEdgeFadeEndPx", edgeFadeEndPx)
         shader.setFloatUniform("uLevel", level)
     }
 }

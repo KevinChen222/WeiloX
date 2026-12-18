@@ -78,7 +78,13 @@ class HiFiAudioModelsTest {
         assertEquals(12 * 1024 * 1024, AudioBufferProfile.STANDARD.targetBufferBytes)
         assertEquals(32 * 1024 * 1024, AudioBufferProfile.HIRES_RESILIENT.targetBufferBytes)
         assertEquals(15_000, AudioBufferProfile.STANDARD.minBufferMs)
+        assertEquals(60_000, AudioBufferProfile.STANDARD.maxBufferMs)
+        assertEquals(900, AudioBufferProfile.STANDARD.bufferForPlaybackMs)
+        assertEquals(3_000, AudioBufferProfile.STANDARD.bufferForPlaybackAfterRebufferMs)
         assertEquals(30_000, AudioBufferProfile.HIRES_RESILIENT.minBufferMs)
+        assertEquals(120_000, AudioBufferProfile.HIRES_RESILIENT.maxBufferMs)
+        assertEquals(2_500, AudioBufferProfile.HIRES_RESILIENT.bufferForPlaybackMs)
+        assertEquals(5_000, AudioBufferProfile.HIRES_RESILIENT.bufferForPlaybackAfterRebufferMs)
 
         val defaultDsp = DspSettings()
         assertFalse(defaultDsp.hasActiveProcessing)

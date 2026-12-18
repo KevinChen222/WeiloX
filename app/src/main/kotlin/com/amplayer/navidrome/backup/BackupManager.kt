@@ -33,7 +33,7 @@ data class AmPlayerBackupPayload(
     val schemaVersion: Int = CURRENT_SCHEMA_VERSION,
     val exportedAtEpochMs: Long = 0L,
     val themeModeName: String = "SYSTEM",
-    val glassTierName: String = "BALANCED_HAZE",
+    val glassTierName: String = "ULTRA_LIQUID_GLASS",
     val wifiProfileKey: String = "raw:0",
     val cellularProfileKey: String = "opus:160",
     val streamingQualityCeilingKey: String? = null,

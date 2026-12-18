@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -38,6 +39,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
@@ -305,7 +307,7 @@ internal fun NowPlayingProgressSection(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(20.dp),
+                .heightIn(min = 20.dp),
             contentAlignment = Alignment.Center,
         ) {
             NowPlayingTimestampRow(
@@ -342,7 +344,7 @@ internal fun NowPlayingProgressSection(
                 val badgeModifier = Modifier
                     .fillMaxWidth(0.64f)
                     .wrapContentWidth()
-                    .height(20.dp)
+                    .heightIn(min = 20.dp)
                     .onGloballyPositioned { coords ->
                         if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
                             onQualityBadgeBoundsChanged?.invoke(coords.boundsInRoot())
@@ -387,13 +389,25 @@ internal fun NowPlayingProgressSection(
                         }
                         when {
                             snapshot.isAtmos -> {
+                                val fontScale = LocalDensity.current.fontScale
+                                val atmosMetrics = remember(fontScale) {
+                                    NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
+                                        referenceFontSizeSp = 11.5f,
+                                        fontScale = fontScale,
+                                        heightToFontRatio = 1.09f,
+                                        extraBaselineBiasFraction = -0.024f,
+                                    )
+                                }
                                 Image(
                                     painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
                                     contentDescription = snapshot.label.text,
                                     colorFilter = ColorFilter.tint(snapshotTint),
                                     modifier = Modifier
-                                        .size(width = 88.5.dp, height = 12.5.dp)
-                                        .offset(y = 1.dp),
+                                        .size(
+                                            width = atmosMetrics.widthDp.dp,
+                                            height = atmosMetrics.heightDp.dp,
+                                        )
+                                        .offset(y = atmosMetrics.verticalOffsetDp.dp),
                                 )
                             }
                             snapshot.isLossless -> {

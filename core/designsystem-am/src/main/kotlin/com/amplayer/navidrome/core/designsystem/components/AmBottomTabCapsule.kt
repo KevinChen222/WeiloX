@@ -885,7 +885,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                     faceDarkFraction = effectiveBackdropDarkness,
                     faceDarkFractionProvider = readEffectiveBackdropDarkness,
                 )
-                .clip(CircleShape)
+                .clip(AmShapes.Pill)
                 .drawWithContent {
                     drawContent()
                     val pressLift = pressProgress.value.coerceIn(0f, 1f)
@@ -1094,7 +1094,7 @@ internal fun AmLiquidGlassPrimaryTabCapsule(
                                 scaleY = pressScaleY * trailGeom.heightThinningScale * presenceScale
                                 alpha = (currentAlpha * maskAlpha).coerceIn(0f, 1f)
                             }
-                            .clip(CircleShape)
+                            .clip(AmShapes.Pill)
                             .drawBehind {
                                 val liveRestingFill = resolveTabLensSurfaceTokens(
                                     isDark = colors.isDark,

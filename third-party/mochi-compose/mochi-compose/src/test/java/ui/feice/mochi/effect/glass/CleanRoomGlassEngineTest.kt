@@ -385,6 +385,14 @@ class CleanRoomGlassEngineTest {
             "Live lens shader must clamp UV sampling strictly inside ROI texture bounds",
             MOCHI_LIVE_LENS_AGSL.contains("clamp(sampleCoord, float2(0.5), uTexBounds)"),
         )
+        assertTrue(
+            "Live lens shader must early-exit dead ROI pixels outside the live rect",
+            MOCHI_LIVE_LENS_AGSL.contains("if (sd > 4.0)"),
+        )
+        assertTrue(
+            "Pyramid mask shader must early-exit padding pixels for blurred levels",
+            MOCHI_PYRAMID_MASK_AGSL.contains("if (uLevel >= 0.5 && (local.x < 0.0"),
+        )
     }
 
     @Test

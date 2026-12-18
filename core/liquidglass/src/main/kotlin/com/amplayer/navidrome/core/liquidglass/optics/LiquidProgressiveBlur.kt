@@ -560,6 +560,37 @@ internal fun sanitizeProgressiveAlpha(raw: Float): Float =
  */
 internal fun buildProgressiveTopBlurAgsl(halfTaps: Int): String {
     require(halfTaps > 0 && halfTaps % 2 == 0) { "halfTaps must be a positive even integer" }
+    fun buildBilinearTapKernel(
+        kernelHalfTaps: Int,
+        accName: String,
+        stepName: String,
+    ): Pair<String, String> {
+        val stepFactor = 3.0 / kernelHalfTaps
+        val raw = DoubleArray(kernelHalfTaps + 1) { i ->
+            val x = i * stepFactor
+            exp(-0.5 * x * x)
+        }
+        var sum = raw[0]
+        for (i in 1..kernelHalfTaps) {
+            sum += 2.0 * raw[i]
+        }
+        val w0Str = String.format(Locale.US, "%.8f", raw[0] / sum)
+        val stepStr = String.format(Locale.US, "%.6f", stepFactor)
+        val pairs = kernelHalfTaps / 2
+        val taps = (0 until pairs).joinToString("\n        ") { pair ->
+            val i1 = pair * 2 + 1
+            val i2 = i1 + 1
+            val w1 = raw[i1]
+            val w2 = raw[i2]
+            val wPair = (w1 + w2) / sum
+            val offset = (i1 * w1 + i2 * w2) / (w1 + w2)
+            val wStr = String.format(Locale.US, "%.8f", wPair)
+            val oStr = String.format(Locale.US, "%.6f", offset)
+            "$accName += tap(p, $stepName * $oStr, lo, hi) * half($wStr);"
+        }
+        return "$w0Str|$stepStr" to taps
+    }
+
     val stepFactor = 3.0 / halfTaps
     val raw = DoubleArray(halfTaps + 1) { i ->
         val x = i * stepFactor
@@ -584,6 +615,29 @@ internal fun buildProgressiveTopBlurAgsl(halfTaps: Int): String {
         val wStr = String.format(Locale.US, "%.8f", wPair)
         val oStr = String.format(Locale.US, "%.6f", offset)
         "acc += tap(p, stepVec * $oStr, lo, hi) * half($wStr);"
+    }
+    val adaptiveLowSigmaBranches = if (halfTaps > 8) {
+        val (meta4, taps4) = buildBilinearTapKernel(kernelHalfTaps = 4, accName = "fast4", stepName = "step4")
+        val (w04, step4) = meta4.split("|")
+        val (meta8, taps8) = buildBilinearTapKernel(kernelHalfTaps = 8, accName = "fast8", stepName = "step8")
+        val (w08, step8) = meta8.split("|")
+        """
+    if (s < 1.5) {
+        float2 step4 = uDir * (s * $step4);
+        half4 c4 = content.eval(clamp(p, lo, hi));
+        half4 fast4 = c4 * half($w04);
+        $taps4
+        return fast4 * fade;
+    }
+    if (s < 3.6) {
+        float2 step8 = uDir * (s * $step8);
+        half4 c8 = content.eval(clamp(p, lo, hi));
+        half4 fast8 = c8 * half($w08);
+        $taps8
+        return fast8 * fade;
+    }"""
+    } else {
+        ""
     }
     return """
 uniform shader content;
@@ -625,7 +679,7 @@ half4 main(float2 p) {
     float s = uMaxSigma * float(blurMask(t));
     if (s < $minSigmaStr) {
         return content.eval(clamp(p, lo, hi)) * fade;
-    }
+    }$adaptiveLowSigmaBranches
     float2 stepVec = uDir * (s * $stepStr);
     half4 acc = content.eval(clamp(p, lo, hi)) * half($w0);
     $unrolledTaps

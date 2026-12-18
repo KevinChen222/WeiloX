@@ -8,8 +8,8 @@ import org.junit.Test
 class LiquidGlassTierTest {
 
     @Test
-    fun `default tier is Balanced Haze and legacy Feather Static normalizes onto it`() {
-        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.Default)
+    fun `default tier is Clear Ultra Liquid Glass while Balanced Haze and legacy Feather Static stay tinted`() {
+        assertEquals(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.Default)
 
         assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.BALANCED_HAZE.normalizedMode())
         assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.FEATHER_STATIC.normalizedMode())
@@ -25,9 +25,9 @@ class LiquidGlassTierTest {
         assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName("BALANCED_HAZE"))
         assertEquals(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.fromPersistedName("ULTRA_LIQUID_GLASS"))
         assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName("FEATHER_STATIC"))
-        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName("LEGACY_FROSTED"))
-        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName(""))
-        assertEquals(LiquidGlassTier.BALANCED_HAZE, LiquidGlassTier.fromPersistedName(null))
+        assertEquals(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.fromPersistedName("LEGACY_FROSTED"))
+        assertEquals(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.fromPersistedName(""))
+        assertEquals(LiquidGlassTier.ULTRA_LIQUID_GLASS, LiquidGlassTier.fromPersistedName(null))
     }
 
     @Test

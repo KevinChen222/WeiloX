@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginBundleDigest
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
@@ -9,6 +10,10 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginLxEnhancerInfo
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
@@ -45,6 +50,7 @@ class LxEnhancerAdapter(
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val encryptedStorage: PluginEncryptedStorage? = null,
     private val languageProvider: () -> String = { MusicFreePluginAdapter.currentHostLanguageTag() },
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     private val json = Json {
         ignoreUnknownKeys = true
@@ -73,6 +79,7 @@ class LxEnhancerAdapter(
             put("musicInfo", buildLxMusicInfo(song, payloadObj, sourceKey))
         }
 
+        val startNanos = System.nanoTime()
         val eval = jsEngine.evaluate(
             PluginJsEvalRequest(
                 pluginId = enhancerInfo.pluginId,
@@ -90,10 +97,30 @@ class LxEnhancerAdapter(
                 packageLocalesJson = codeBundle?.packageLocalesJson,
                 limits = limits,
                 codeSha256 = resolveBundleSha256(effectiveScriptCode, codeBundle),
+                priority = PluginTrafficPriority.HIGH,
             ),
         )
+        val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
         runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
-        if (!eval.ok || eval.resultJson.isNullOrBlank()) return null
+        if (!eval.ok || eval.resultJson.isNullOrBlank()) {
+            diagnosticLogger.log(
+                level = if (eval.ok) PluginLogLevel.WARN else PluginLogLevel.ERROR,
+                category = PluginLogCategory.SANDBOX,
+                pluginId = enhancerInfo.pluginId,
+                event = "lx_musicUrl_failed",
+                message = "lx.request(musicUrl) failed (${durationMs}ms): ${eval.errorMessage ?: "empty result"}",
+                detail = "source=$sourceKey tier=${effectiveTier.wireKey} code=${eval.errorCode ?: "EMPTY"}",
+            )
+            return null
+        }
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.SANDBOX,
+            pluginId = enhancerInfo.pluginId,
+            event = "lx_musicUrl_ok",
+            message = "lx.request(musicUrl) completed (${durationMs}ms)",
+            detail = "source=$sourceKey tier=${effectiveTier.wireKey}",
+        )
 
         val parsed = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() ?: return null
         return when (parsed) {
@@ -141,6 +168,8 @@ class LxEnhancerAdapter(
                         parsed.str("audioByteCachePolicy"),
                     ) ?: defaultAudioByteCachePolicy
                 }
+                val preferChunkedRange = parsed.bool("preferChunkedRange")
+                val chunkSizeBytes = parsed.long("chunkSizeBytes")?.takeIf { it > 0L }
                 ResolvedStreamMedia(
                     uri = url,
                     headers = headers,
@@ -153,6 +182,8 @@ class LxEnhancerAdapter(
                     sampleRateHz = sampleRateHz,
                     bitDepth = bitDepth,
                     audioByteCachePolicy = effectiveAudioBytePolicy,
+                    preferChunkedRange = preferChunkedRange,
+                    chunkSizeBytes = chunkSizeBytes,
                 )
             }
             else -> null
@@ -174,6 +205,7 @@ class LxEnhancerAdapter(
         val infoJson = buildJsonObject {
             put("musicInfo", buildLxMusicInfo(song, payloadObj, sourceKey))
         }
+        val startNanos = System.nanoTime()
         val eval = jsEngine.evaluate(
             PluginJsEvalRequest(
                 pluginId = enhancerInfo.pluginId,
@@ -191,10 +223,24 @@ class LxEnhancerAdapter(
                 packageLocalesJson = codeBundle?.packageLocalesJson,
                 limits = limits,
                 codeSha256 = resolveBundleSha256(effectiveScriptCode, codeBundle),
+                priority = PluginTrafficPriority.NORMAL,
             ),
         )
+        val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
         runCatching { encryptedStorage?.applyPatchJson(enhancerInfo.pluginId, eval.storagePatchJson) }
-        if (!eval.ok || eval.resultJson.isNullOrBlank()) return null
+        if (!eval.ok || eval.resultJson.isNullOrBlank()) {
+            if (!eval.ok) {
+                diagnosticLogger.log(
+                    level = PluginLogLevel.WARN,
+                    category = PluginLogCategory.SANDBOX,
+                    pluginId = enhancerInfo.pluginId,
+                    event = "lx_lyric_failed",
+                    message = "lx.request(lyric) failed (${durationMs}ms): ${eval.errorMessage ?: "error"}",
+                    detail = "source=$sourceKey code=${eval.errorCode ?: "JS_ERROR"}",
+                )
+            }
+            return null
+        }
         val obj = runCatching { json.parseToJsonElement(eval.resultJson) }.getOrNull() as? JsonObject
             ?: return null
         val lyrics = PluginRawLyrics(

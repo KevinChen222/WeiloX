@@ -21,15 +21,20 @@ import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.EpisodeResumeProgress
 import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAuthState
 import com.amplayer.navidrome.core.source.PluginBackupEntry
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
 import com.amplayer.navidrome.core.source.PluginDrmLicenseRequest
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginHomeShelfFeed
 import com.amplayer.navidrome.core.source.PluginImportResult
 import com.amplayer.navidrome.core.source.PluginKind
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginLyricsResolver
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
@@ -83,6 +88,7 @@ class DefaultPluginManager(
     initialUninstallCleanupListeners: Set<PluginUninstallCleanupListener> = emptySet(),
     private val clockMs: () -> Long = System::currentTimeMillis,
     private val deviceAudioCapabilitiesProvider: () -> DeviceAudioCapabilities = { DeviceAudioCapabilities() },
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : PluginManager,
     SourceRegistry,
     StreamUrlResolver,
@@ -126,6 +132,7 @@ class DefaultPluginManager(
         flightScope = flightScope,
         clockMs = clockMs,
         deviceAudioCapabilitiesProvider = deviceAudioCapabilitiesProvider,
+        diagnosticLogger = diagnosticLogger,
     )
 
     private val remoteUpdater = PluginRemoteUpdater(
@@ -176,12 +183,24 @@ class DefaultPluginManager(
         snapshotCacheStore?.trimMemory(keepActivePluginId)
     }
 
+    override fun deviceAudioCapabilities(): DeviceAudioCapabilities =
+        deviceAudioCapabilitiesProvider()
+
     // ==================== PluginManager ====================
 
     override suspend fun previewPluginFromSource(sourceCode: String, srcUrl: String?): Result<PluginPreviewInfo> =
         runCatching {
             val existingIds = registryStore.withLock { registryStore.recordsById.keys.toSet() }
             musicFreeAdapter.inspectScript(sourceCode, srcUrl, existingIds)
+        }.onFailure { err ->
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.LIFECYCLE,
+                pluginId = null,
+                event = "preview_source_failed",
+                message = "Plugin script preview failed: ${err.message ?: err.javaClass.simpleName}",
+                detail = srcUrl?.let { "srcUrl=${PluginDiagnosticRedactor.redactUrl(it)}" },
+            )
         }
 
     override suspend fun previewPluginFromBytes(
@@ -204,23 +223,82 @@ class DefaultPluginManager(
             }
             previewPluginFromSource(bytes.toString(Charsets.UTF_8), srcUrl).getOrThrow()
         }
+    }.onFailure { err ->
+        diagnosticLogger.log(
+            level = PluginLogLevel.ERROR,
+            category = PluginLogCategory.LIFECYCLE,
+            pluginId = null,
+            event = "preview_bytes_failed",
+            message = "Plugin package preview failed (${fileName ?: "unknown"}): ${err.message ?: err.javaClass.simpleName}",
+        )
     }
 
     override suspend fun previewPluginFromUrl(url: String): Result<PluginPreviewInfo> =
-        remoteUpdater.previewPluginFromUrl(url)
+        remoteUpdater.previewPluginFromUrl(url).onFailure { err ->
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.LIFECYCLE,
+                pluginId = null,
+                event = "preview_url_failed",
+                message = "Remote plugin preview failed: ${err.message ?: err.javaClass.simpleName}",
+                detail = "url=${PluginDiagnosticRedactor.redactUrl(url)}",
+            )
+        }
 
     override suspend fun confirmInstallPlugin(preview: PluginPreviewInfo): Result<PluginImportResult> = runCatching {
         registryStore.installConfirmed(preview) { serverId ->
             streamCoordinator.invalidateStreamsForServer(serverId)
             streamCoordinator.cancelFlightsForServer(serverId)
         }
+    }.onSuccess { result ->
+        val p = result.plugin
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.LIFECYCLE,
+            pluginId = p.pluginId,
+            event = if (result.replacedExisting) "plugin_upgraded" else "plugin_installed",
+            message = "${if (result.replacedExisting) "Upgraded" else "Installed"} '${p.name}' v${p.version ?: "unknown"} (${p.packageFormat.name}, files=${p.packageFileCount})",
+            detail = "kind=${p.kind.name} minHost=${p.minHostVersion ?: "none"} domains=${p.declaredDomains.size}",
+        )
+    }.onFailure { err ->
+        diagnosticLogger.log(
+            level = PluginLogLevel.ERROR,
+            category = PluginLogCategory.LIFECYCLE,
+            pluginId = preview.pluginId,
+            event = "plugin_install_failed",
+            message = "Failed to install '${preview.name}': ${err.message ?: err.javaClass.simpleName}",
+        )
     }
 
     override suspend fun updatePluginFromUrl(pluginId: String): Result<PluginImportResult> =
-        remoteUpdater.updatePluginFromUrl(pluginId)
+        remoteUpdater.updatePluginFromUrl(pluginId).onFailure { err ->
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.LIFECYCLE,
+                pluginId = pluginId,
+                event = "plugin_update_failed",
+                message = "Remote plugin update failed: ${err.message ?: err.javaClass.simpleName}",
+            )
+        }
 
     override suspend fun checkPluginUpdateFromUrl(pluginId: String): Result<PluginUpdateResult> =
-        remoteUpdater.checkPluginUpdateFromUrl(pluginId)
+        remoteUpdater.checkPluginUpdateFromUrl(pluginId).onSuccess { outcome ->
+            diagnosticLogger.log(
+                level = PluginLogLevel.INFO,
+                category = PluginLogCategory.LIFECYCLE,
+                pluginId = pluginId,
+                event = "plugin_update_check",
+                message = "Remote update check outcome=${outcome::class.java.simpleName}",
+            )
+        }.onFailure { err ->
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.LIFECYCLE,
+                pluginId = pluginId,
+                event = "plugin_update_check_failed",
+                message = "Remote update check failed: ${err.message ?: err.javaClass.simpleName}",
+            )
+        }
 
     override suspend fun confirmPluginUpdate(preview: PluginPreviewInfo): Result<PluginImportResult> =
         remoteUpdater.confirmPluginUpdate(preview)
@@ -234,6 +312,14 @@ class DefaultPluginManager(
             streamCoordinator.invalidateStreamsForServer(serverId)
             streamCoordinator.cancelFlightsForServer(serverId)
         }
+    }.onSuccess {
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.LIFECYCLE,
+            pluginId = pluginId,
+            event = "plugin_enabled_changed",
+            message = "Plugin enabled=$enabled",
+        )
     }
 
     override suspend fun uninstallPlugin(pluginId: String): Result<Unit> = runCatching {
@@ -253,10 +339,26 @@ class DefaultPluginManager(
                 runCatching { listener.onPluginUninstalled(pluginId, removedServerId) }
             }
         }
+    }.onSuccess {
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.LIFECYCLE,
+            pluginId = pluginId,
+            event = "plugin_uninstalled",
+            message = "Plugin uninstalled and local state cleared",
+        )
     }
 
     override suspend fun attachEnhancer(primaryPluginId: String, enhancerPluginId: String?): Result<Unit> = runCatching {
         registryStore.attachEnhancer(primaryPluginId, enhancerPluginId, streamCoordinator::invalidateStreamsForServer)
+    }.onSuccess {
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.LIFECYCLE,
+            pluginId = primaryPluginId,
+            event = "enhancer_attached",
+            message = "Attached enhancer=${enhancerPluginId ?: "none"}",
+        )
     }
 
     override suspend fun getUserVariables(pluginId: String): Map<String, String> =

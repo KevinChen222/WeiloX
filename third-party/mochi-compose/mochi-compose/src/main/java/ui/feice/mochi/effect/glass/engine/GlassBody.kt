@@ -608,6 +608,9 @@ float sdRoundedRect(float2 p, float2 b, float r) {
 
 half4 main(float2 coord) {
     float2 local = coord + uOffset;
+    if (uLevel >= 0.5 && (local.x < 0.0 || local.y < 0.0 || local.x > uSize.x || local.y > uSize.y)) {
+        return half4(0.0);
+    }
     float2 halfSize = uSize * 0.5;
     float2 centered = local - halfSize;
     float r = centered.x < 0.0
@@ -632,9 +635,12 @@ half4 main(float2 coord) {
  * [RuntimeShader] so a single shader is never bound to two pyramid passes at once.
  */
 private class MochiVarBlurShaderCache {
-    private var maskL0: RuntimeShader? = null
     private var maskL1: RuntimeShader? = null
     private var maskL2: RuntimeShader? = null
+
+    private var cachedBlurKeyForFilters: Int = -1
+    private var cachedMidBlurFilter: AndroidRenderEffect? = null
+    private var cachedDeepBlurFilter: AndroidRenderEffect? = null
 
     private var cachedEffectValid: Boolean = false
     private var cachedEffect: AndroidRenderEffect? = null
@@ -652,18 +658,34 @@ private class MochiVarBlurShaderCache {
     fun obtain(level: Int): RuntimeShader? {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
         val cached = when (level) {
-            0 -> maskL0
             1 -> maskL1
             else -> maskL2
         }
         if (cached != null) return cached
         val created = runCatching { RuntimeShader(MOCHI_PYRAMID_MASK_AGSL) }.getOrNull() ?: return null
         when (level) {
-            0 -> maskL0 = created
             1 -> maskL1 = created
             else -> maskL2 = created
         }
         return created
+    }
+
+    fun obtainBlurFilters(
+        blurKey: Int,
+        midBlurPx: Float,
+        fullBlurPx: Float,
+    ): Pair<AndroidRenderEffect, AndroidRenderEffect> {
+        val existingMid = cachedMidBlurFilter
+        val existingDeep = cachedDeepBlurFilter
+        if (blurKey == cachedBlurKeyForFilters && existingMid != null && existingDeep != null) {
+            return existingMid to existingDeep
+        }
+        val mid = AndroidRenderEffect.createBlurEffect(midBlurPx, midBlurPx, Shader.TileMode.CLAMP)
+        val deep = AndroidRenderEffect.createBlurEffect(fullBlurPx, fullBlurPx, Shader.TileMode.CLAMP)
+        cachedBlurKeyForFilters = blurKey
+        cachedMidBlurFilter = mid
+        cachedDeepBlurFilter = deep
+        return mid to deep
     }
 
     fun getCachedEffectIfMatch(
@@ -791,22 +813,8 @@ private fun buildMochiVariableBlurEffect(
         fadeKey = fadeKey,
     )?.let { return it }
 
-    val maskL0 = cache.obtain(level = 0) ?: return null
     val maskL1 = cache.obtain(level = 1) ?: return null
     val maskL2 = cache.obtain(level = 2) ?: return null
-    configureMochiPyramidMaskShader(
-        shader = maskL0,
-        panelWidthPx = panelWidthPx,
-        panelHeightPx = panelHeightPx,
-        panelOffsetXPx = panelOffsetXPx,
-        panelOffsetYPx = panelOffsetYPx,
-        cornerRadiusPx = cornerRadiusPx,
-        layerW = layerW,
-        layerH = layerH,
-        edgeClearPx = edgeClearPx,
-        edgeFadeEndPx = edgeFadeEndPx,
-        level = 0,
-    )
     configureMochiPyramidMaskShader(
         shader = maskL1,
         panelWidthPx = panelWidthPx,
@@ -833,22 +841,23 @@ private fun buildMochiVariableBlurEffect(
         edgeFadeEndPx = edgeFadeEndPx,
         level = 2,
     )
-    val sharp = AndroidRenderEffect.createRuntimeShaderEffect(maskL0, "content")
-    val midBlur = AndroidRenderEffect.createBlurEffect(midBlurPx, midBlurPx, Shader.TileMode.CLAMP)
+    val (midBlur, deepBlur) = cache.obtainBlurFilters(
+        blurKey = blurKey,
+        midBlurPx = midBlurPx,
+        fullBlurPx = fullBlurPx,
+    )
     val mid = AndroidRenderEffect.createChainEffect(
         AndroidRenderEffect.createRuntimeShaderEffect(maskL1, "content"),
         midBlur,
     )
-    val deepBlur = AndroidRenderEffect.createBlurEffect(fullBlurPx, fullBlurPx, Shader.TileMode.CLAMP)
     val deep = AndroidRenderEffect.createChainEffect(
         AndroidRenderEffect.createRuntimeShaderEffect(maskL2, "content"),
         deepBlur,
     )
-    val effect = AndroidRenderEffect.createBlendModeEffect(
-        AndroidRenderEffect.createBlendModeEffect(sharp, mid, AndroidBlendMode.PLUS),
-        deep,
-        AndroidBlendMode.PLUS,
-    )
+    // SrcOver(I0, PLUS(w1 * I1, w2 * I2)) == w0 * I0 + w1 * I1 + w2 * I2 without a mask0 pass.
+    val overlay = AndroidRenderEffect.createBlendModeEffect(mid, deep, AndroidBlendMode.PLUS)
+    val identity = AndroidRenderEffect.createOffsetEffect(0f, 0f)
+    val effect = AndroidRenderEffect.createBlendModeEffect(identity, overlay, AndroidBlendMode.SRC_OVER)
     return cache.storeEffect(
         wKey = wKey,
         hKey = hKey,
@@ -1609,10 +1618,12 @@ private class LiveScreenSpaceGlassNode(
         )
         heldRoi = roi
 
+        // Uniform Stage-1 Gaussian blur is Nyquist-lossless at 0.5x for blurPx >= 8px (4x fewer
+        // Stage-1 blur and Stage-2 lens pixels); keep 1.0x when metaball draws its own AA rim.
         val samplingScale = resolveLiveGlassSamplingScale(
             blurPx = blurPx,
             chromaticAberration = tuning.chromaticAberration,
-            allowHalfRes = isFrosted,
+            allowHalfRes = isFrosted || !isMetaballActive,
         )
         val scaledW = ceil(roi.width * samplingScale).toInt().coerceAtLeast(1)
         val scaledH = ceil(roi.height * samplingScale).toInt().coerceAtLeast(1)
@@ -2421,10 +2432,16 @@ half4 main(float2 coord) {
     if (uMetaballMode > 0.5) {
         return metaballLens(coord);
     }
+    if (local.x < -4.0 || local.y < -4.0 || local.x > uSize.x + 4.0 || local.y > uSize.y + 4.0) {
+        return half4(0.0);
+    }
     float2 halfSize = uSize * 0.5;
     float2 centered = local - halfSize;
     float r = min(uCornerRadius, min(halfSize.x, halfSize.y));
     float sd = sdRoundedRect(centered, halfSize, r);
+    if (sd > 4.0) {
+        return half4(0.0);
+    }
     float2 sampleCoord = coord;
     if (sd < 0.0 && -sd < uRefractionHeight) {
         float h = max(uRefractionHeight, 1.0);

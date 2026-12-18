@@ -14,7 +14,6 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.unit.Density
-import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -200,7 +199,7 @@ internal fun resolveCornerRadiiInto(
     out: FloatArray,
 ) {
     val maxR = min(size.width, size.height) * 0.5f
-    if (shape == CircleShape || shape == ContinuousCapsule) {
+    if (shape == CircleShape) {
         out[0] = maxR
         out[1] = maxR
         out[2] = maxR

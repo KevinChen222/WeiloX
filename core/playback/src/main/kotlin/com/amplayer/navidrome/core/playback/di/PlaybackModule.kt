@@ -64,8 +64,11 @@ import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.sync.WorkManagerOfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDrmLicenseResolver
 import com.amplayer.navidrome.core.source.PluginManager
+import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.PluginUninstallCleanupListener
 import com.amplayer.navidrome.core.source.SourceRegistry
@@ -120,6 +123,12 @@ internal abstract class PlaybackOptionalBindingsModule {
 
     @BindsOptionalOf
     abstract fun bindOptionalPluginManager(): PluginManager
+
+    @BindsOptionalOf
+    abstract fun bindOptionalPluginSandboxKeepAlive(): PluginSandboxKeepAlive
+
+    @BindsOptionalOf
+    abstract fun bindOptionalPluginDiagnosticLogger(): PluginDiagnosticLogger
 }
 
 internal class OfflineModeFlagHolder(
@@ -252,6 +261,7 @@ internal object PlaybackModule {
         sourceRegistry: Optional<SourceRegistry>,
         downloadStore: OfflineDownloadStore,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
+        diagnosticLogger: Optional<PluginDiagnosticLogger>,
     ): StreamResolvingDataSourceFactory {
         val registry = sourceRegistry.orElse(null)
         return StreamResolvingDataSourceFactory(
@@ -261,6 +271,7 @@ internal object PlaybackModule {
             sourceCapabilitiesLookup = { serverId -> registry?.capabilitiesFor(serverId) },
             songLookup = downloadStore::getSong,
             adaptivePrefetchCache = adaptivePrefetchCache,
+            diagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
         )
     }
 
@@ -387,6 +398,7 @@ internal object PlaybackModule {
         @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         drmLicenseResolver: Optional<PluginDrmLicenseResolver>,
         adaptivePrefetchCache: InMemoryAdaptivePrefetchCache,
+        diagnosticLogger: Optional<PluginDiagnosticLogger>,
     ): SubsonicMediaSourceFactory = SubsonicMediaSourceFactory(
         unifiedDataSourceFactory = unifiedDataSourceFactory,
         loadErrorHandlingPolicy = NasResilientLoadErrorPolicy(),
@@ -394,6 +406,7 @@ internal object PlaybackModule {
         pluginOkHttpClient = pluginOkHttpClient,
         drmLicenseResolver = drmLicenseResolver.orElse(null),
         adaptivePrefetchCache = adaptivePrefetchCache,
+        diagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
     )
 
     @Provides
@@ -545,6 +558,8 @@ internal object PlaybackModule {
         @PluginOkHttpClient pluginOkHttpClient: OkHttpClient,
         podcastResumeTracker: PodcastResumeTracker,
         pluginManager: Optional<PluginManager>,
+        pluginSandboxKeepAlive: Optional<PluginSandboxKeepAlive>,
+        diagnosticLogger: Optional<PluginDiagnosticLogger>,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -609,6 +624,8 @@ internal object PlaybackModule {
         onNetworkSwitched = {
             pluginOkHttpClient.connectionPool.evictAll()
         },
+        pluginSandboxKeepAlive = pluginSandboxKeepAlive.orElse(null),
+        pluginDiagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
     )
 
     @Provides

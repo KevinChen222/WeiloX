@@ -22,13 +22,15 @@ enum class AudioBufferProfile(
     val maxBufferMs: Int,
     val bufferForPlaybackMs: Int,
     val targetBufferBytes: Int,
+    val bufferForPlaybackAfterRebufferMs: Int = bufferForPlaybackMs * 2,
 ) {
     STANDARD(
         displayName = "Standard (Low Overhead)",
         minBufferMs = 15_000,
         maxBufferMs = 60_000,
-        bufferForPlaybackMs = 1_500,
+        bufferForPlaybackMs = 900,
         targetBufferBytes = 12 * 1024 * 1024,
+        bufferForPlaybackAfterRebufferMs = 3_000,
     ),
     HIRES_RESILIENT(
         displayName = "Hi-Res Resilient",
@@ -36,6 +38,7 @@ enum class AudioBufferProfile(
         maxBufferMs = 120_000,
         bufferForPlaybackMs = 2_500,
         targetBufferBytes = 32 * 1024 * 1024,
+        bufferForPlaybackAfterRebufferMs = 5_000,
     ),
 }
 

@@ -19,19 +19,19 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
@@ -49,14 +49,14 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -80,10 +80,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
-import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
-import com.amplayer.navidrome.core.liquidmenu.liquidMenuTrigger
-import com.amplayer.navidrome.core.liquidmenu.rememberLiquidMenuTriggerBloomState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.AudioQualityBadge
@@ -416,14 +413,27 @@ internal fun AlbumHeroSection(
                 if (qualityLabel != null) {
                     when {
                         isDolbyAtmosQuality -> {
-                            // Borderless Apple Music-style Dolby Atmos vector wordmark (`DD Dolby Atmos`).
+                            // Borderless Apple Music-style Dolby Atmos vector wordmark (`DD Dolby Atmos`),
+                            // scaled with system fontScale to stay proportional to sibling year/genre text.
+                            val fontScale = LocalDensity.current.fontScale
+                            val atmosMetrics = remember(fontScale) {
+                                NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
+                                    referenceFontSizeSp = 12.5f,
+                                    fontScale = fontScale,
+                                    heightToFontRatio = 1.07f,
+                                    extraBaselineBiasFraction = 0.035f,
+                                )
+                            }
                             Image(
                                 painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
                                 contentDescription = qualityLabel,
                                 colorFilter = ColorFilter.tint(metaInk),
                                 modifier = Modifier
-                                    .size(width = 92.dp, height = 13.dp)
-                                    .offset(y = 1.dp),
+                                    .size(
+                                        width = atmosMetrics.widthDp.dp,
+                                        height = atmosMetrics.heightDp.dp,
+                                    )
+                                    .offset(y = atmosMetrics.verticalOffsetDp.dp),
                             )
                         }
                         isLosslessQuality -> {
@@ -458,11 +468,11 @@ internal fun AlbumHeroSection(
 
         Spacer(modifier = Modifier.height(16.dp))
 
-        // Action Bar: centered [48dp shuffle] [160x48dp Play] (MochiButtonGroup) + [48dp +/check]
+        // Action Bar: centered [48dp shuffle] [160x48dp Play] [48dp +/check] inside one MochiButtonGroup
         val playEnabled = songs.isNotEmpty()
         val actionHighlightColor = if (isLightBackdrop) Color.Black else Color.White
         val baseTonal = weiloMochiButtonColors(style = MochiButtonStyle.Tonal)
-        val shuffleColors = remember(
+        val secondaryActionColors = remember(
             baseTonal,
             actionCircleFill,
             actionCircleBorder,
@@ -511,188 +521,145 @@ internal fun AlbumHeroSection(
         } else {
             albumBackdrop.backgroundColor.copy(alpha = if (playEnabled) 1f else 0.72f)
         }
+        val secondaryIconInk = if (playEnabled) primaryInk else primaryInk.copy(alpha = 0.45f)
         val playLabel = stringResource(R.string.bm_play)
         val shuffleLabel = stringResource(R.string.bm_shuffle)
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            WeiloMochiButtonGroup(spacing = 14.dp) {
-                WeiloMochiIconButton(
-                    onClick = { onPlayAlbum(album, songs, 0, true) },
-                    contentDescription = shuffleLabel,
-                    enabled = playEnabled,
-                    size = ALBUM_ACTION_BUTTON_HEIGHT,
-                    style = MochiButtonStyle.Tonal,
-                    yieldToScroll = true,
-                    colors = shuffleColors,
-                    modifier = Modifier.testTag("album_shuffle_button"),
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AlbumDetailIcons.Shuffle),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(
-                            if (playEnabled) primaryInk else primaryInk.copy(alpha = 0.45f),
-                        ),
-                        modifier = Modifier.size(24.dp),
-                    )
-                }
-
-                WeiloMochiButton(
-                    onClick = { onPlayAlbum(album, songs, 0, false) },
-                    enabled = playEnabled,
-                    style = if (isLightBackdrop) MochiButtonStyle.Tonal else MochiButtonStyle.Filled,
-                    yieldToScroll = true,
-                    minHeight = ALBUM_ACTION_BUTTON_HEIGHT,
-                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                    colors = playColors,
-                    modifier = Modifier
-                        .width(ALBUM_PLAY_BUTTON_WIDTH)
-                        .height(ALBUM_ACTION_BUTTON_HEIGHT)
-                        .testTag("album_play_button")
-                        .semantics { contentDescription = playLabel },
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(AlbumDetailIcons.Play),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(playInk),
-                        modifier = Modifier.size(19.dp),
-                    )
-                    Text(
-                        text = playLabel,
-                        style = AmTheme.typography.headline.copy(
-                            fontSize = 16.5.sp,
-                            fontWeight = FontWeight.Bold,
-                        ),
-                        color = playInk,
-                    )
-                }
+        val allDownloaded = songs.isNotEmpty() && songs.all { it.id in downloadedSongIds }
+        val alreadyCachedToast = stringResource(R.string.bm_album_already_cached)
+        val downloadedDesc = stringResource(R.string.bm_album_downloaded_a11y)
+        val downloadAlbumDesc = stringResource(R.string.bm_album_download_a11y)
+        var downloadButtonBounds by remember { mutableStateOf<Rect?>(null) }
+        val openCacheConfirmMenu: (Rect) -> Unit = { bounds ->
+            val rootHeight = view.height.coerceAtLeast(1).toFloat()
+            val anchorY = if (bounds.isEmpty || !bounds.center.y.isFinite()) {
+                0.5f
+            } else {
+                (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
+            }
+            contextMenu?.show(
+                header = null,
+                promptTitle = context.getString(R.string.bm_album_download_prompt_title),
+                actions = persistentListOf(),
+                quickActions = persistentListOf(
+                    AmContextMenuAction(
+                        id = ALBUM_CACHE_ACTION_YES,
+                        label = context.getString(R.string.bm_yes),
+                        isActive = true,
+                        activeTint = colors.brandPrimary,
+                        testTag = "album_cache_confirm_yes",
+                    ),
+                    AmContextMenuAction(
+                        id = ALBUM_CACHE_ACTION_NO,
+                        label = context.getString(R.string.bm_no),
+                        testTag = "album_cache_confirm_no",
+                    ),
+                ),
+                anchorYFraction = anchorY,
+                anchorBoundsInRoot = bounds,
+                anchorId = ALBUM_DETAIL_CACHE_ANCHOR_ID,
+                isDarkSurface = !isLightBackdrop,
+                ambientPalette = ambientPalette,
+                backdrop = appMenuBackdrop,
+                preferredWidthDp = 196f,
+                cornerRadiusDp = 28f,
+                anchorGapDp = 8f,
+                hideTriggerSource = false,
+                panelTestTag = "album_cache_confirm_menu",
+                onAction = { selected ->
+                    if (selected.id == ALBUM_CACHE_ACTION_YES) {
+                        val outcome = resolveAlbumCacheConfirmOutcome(
+                            isLocalFolder = album.serverId.isLocalFolderId,
+                            allDownloaded = allDownloaded,
+                            hasSongs = songs.isNotEmpty(),
+                            canDownload = onDownloadAlbum != null,
+                        )
+                        if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
+                            onDownloadAlbum?.invoke(album, songs)
+                        }
+                        outcome.showNotice(toastController, context)
+                    }
+                },
+            )
+        }
+        WeiloMochiButtonGroup(spacing = 14.dp) {
+            WeiloMochiIconButton(
+                onClick = { onPlayAlbum(album, songs, 0, true) },
+                contentDescription = shuffleLabel,
+                enabled = playEnabled,
+                size = ALBUM_ACTION_BUTTON_HEIGHT,
+                style = MochiButtonStyle.Tonal,
+                yieldToScroll = true,
+                colors = secondaryActionColors,
+                modifier = Modifier.testTag("album_shuffle_button"),
+            ) {
+                Image(
+                    painter = rememberVectorPainter(AlbumDetailIcons.Shuffle),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(secondaryIconInk),
+                    modifier = Modifier.size(24.dp),
+                )
             }
 
-            val allDownloaded = songs.isNotEmpty() && songs.all { it.id in downloadedSongIds }
-            if (allDownloaded) {
-                val alreadyCachedToast = stringResource(R.string.bm_album_already_cached)
-                Box(
-                    modifier = Modifier
-                        .size(ALBUM_ACTION_BUTTON_HEIGHT)
-                        .testTag("album_download_button")
-                        .liquidInteractiveGlass(
-                            onClick = {
-                                toastController.showInfo(alreadyCachedToast)
-                            },
-                            shape = CircleShape,
-                            enabled = playEnabled,
-                            allowVerticalScrollYield = true,
-                            highlightColor = actionHighlightColor,
-                            isLightSurface = isLightBackdrop,
-                            contentDescription = stringResource(R.string.bm_album_downloaded_a11y),
-                        )
-                        .clip(CircleShape)
-                        .background(actionCircleFill, CircleShape)
-                        .drawWithContent {
-                            drawContent()
-                            drawCircle(
-                                color = actionCircleBorder,
-                                style = Stroke(width = 0.5.dp.toPx()),
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(WeiloMochiIcons.checkmark()),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(primaryInk),
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            } else {
-                val cacheTriggerBloom = rememberLiquidMenuTriggerBloomState()
-                val openCacheConfirmMenu: (Rect) -> Unit = { bounds ->
-                    val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                    val anchorY = (bounds.center.y / rootHeight).coerceIn(0.05f, 0.95f)
-                    contextMenu?.show(
-                        header = null,
-                        promptTitle = context.getString(R.string.bm_album_download_prompt_title),
-                        actions = persistentListOf(),
-                        quickActions = persistentListOf(
-                            AmContextMenuAction(
-                                id = ALBUM_CACHE_ACTION_YES,
-                                label = context.getString(R.string.bm_yes),
-                                isActive = true,
-                                activeTint = colors.brandPrimary,
-                                testTag = "album_cache_confirm_yes",
-                            ),
-                            AmContextMenuAction(
-                                id = ALBUM_CACHE_ACTION_NO,
-                                label = context.getString(R.string.bm_no),
-                                testTag = "album_cache_confirm_no",
-                            ),
-                        ),
-                        anchorYFraction = anchorY,
-                        anchorBoundsInRoot = bounds,
-                        anchorId = ALBUM_DETAIL_CACHE_ANCHOR_ID,
-                        isDarkSurface = !isLightBackdrop,
-                        ambientPalette = ambientPalette,
-                        backdrop = appMenuBackdrop,
-                        preferredWidthDp = 196f,
-                        cornerRadiusDp = 28f,
-                        anchorGapDp = 8f,
-                        hideTriggerSource = false,
-                        panelTestTag = "album_cache_confirm_menu",
-                        onAction = { selected ->
-                            if (selected.id == ALBUM_CACHE_ACTION_YES) {
-                                val outcome = resolveAlbumCacheConfirmOutcome(
-                                    isLocalFolder = album.serverId.isLocalFolderId,
-                                    allDownloaded = allDownloaded,
-                                    hasSongs = songs.isNotEmpty(),
-                                    canDownload = onDownloadAlbum != null,
-                                )
-                                if (outcome == AlbumCacheConfirmOutcome.START_DOWNLOAD) {
-                                    onDownloadAlbum?.invoke(album, songs)
-                                }
-                                outcome.showNotice(toastController, context)
-                            }
-                        },
-                    )
-                }
-                val downloadAlbumDesc = stringResource(R.string.bm_album_download_a11y)
-                Box(
-                    modifier = Modifier
-                        .size(ALBUM_ACTION_BUTTON_HEIGHT)
-                        .testTag("album_download_button")
-                        .semantics {
-                            role = Role.Button
-                            contentDescription = downloadAlbumDesc
+            WeiloMochiButton(
+                onClick = { onPlayAlbum(album, songs, 0, false) },
+                enabled = playEnabled,
+                style = if (isLightBackdrop) MochiButtonStyle.Tonal else MochiButtonStyle.Filled,
+                yieldToScroll = true,
+                minHeight = ALBUM_ACTION_BUTTON_HEIGHT,
+                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
+                colors = playColors,
+                modifier = Modifier
+                    .width(ALBUM_PLAY_BUTTON_WIDTH)
+                    .height(ALBUM_ACTION_BUTTON_HEIGHT)
+                    .testTag("album_play_button")
+                    .semantics { contentDescription = playLabel },
+            ) {
+                Image(
+                    painter = rememberVectorPainter(AlbumDetailIcons.Play),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(playInk),
+                    modifier = Modifier.size(19.dp),
+                )
+                Text(
+                    text = playLabel,
+                    style = AmTheme.typography.headline.copy(
+                        fontSize = 16.5.sp,
+                        fontWeight = FontWeight.Bold,
+                    ),
+                    color = playInk,
+                )
+            }
+
+            WeiloMochiIconButton(
+                onClick = {
+                    if (allDownloaded) {
+                        toastController.showInfo(alreadyCachedToast)
+                    } else {
+                        openCacheConfirmMenu(downloadButtonBounds ?: Rect.Zero)
+                    }
+                },
+                contentDescription = if (allDownloaded) downloadedDesc else downloadAlbumDesc,
+                enabled = playEnabled,
+                size = ALBUM_ACTION_BUTTON_HEIGHT,
+                style = MochiButtonStyle.Tonal,
+                yieldToScroll = true,
+                colors = secondaryActionColors,
+                modifier = Modifier
+                    .onGloballyPositioned { coords ->
+                        if (coords.isAttached) {
+                            downloadButtonBounds = coords.boundsInRoot()
                         }
-                        .liquidMenuTrigger(
-                            enabled = playEnabled,
-                            isInScrollableContainer = true,
-                            bloomShape = CircleShape,
-                            bloomLiftScale = 1.10f,
-                            anchorId = ALBUM_DETAIL_CACHE_ANCHOR_ID,
-                            bloomState = cacheTriggerBloom,
-                            onOpen = openCacheConfirmMenu,
-                        )
-                        .clip(CircleShape)
-                        .background(actionCircleFill, CircleShape)
-                        .drawWithContent {
-                            drawContent()
-                            drawCircle(
-                                color = actionCircleBorder,
-                                style = Stroke(width = 0.5.dp.toPx()),
-                            )
-                        },
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Image(
-                        painter = rememberVectorPainter(WeiloMochiIcons.add()),
-                        contentDescription = null,
-                        colorFilter = ColorFilter.tint(
-                            if (playEnabled) primaryInk else primaryInk.copy(alpha = 0.45f),
-                        ),
-                        modifier = Modifier.size(22.dp),
-                    )
-                }
+                    }
+                    .testTag("album_download_button"),
+            ) {
+                Image(
+                    painter = rememberVectorPainter(
+                        if (allDownloaded) AlbumDetailIcons.Checkmark else AlbumDetailIcons.Add,
+                    ),
+                    contentDescription = null,
+                    colorFilter = ColorFilter.tint(secondaryIconInk),
+                    modifier = Modifier.size(24.dp),
+                )
             }
         }
 
@@ -716,12 +683,14 @@ internal fun AlbumHeroSection(
 internal object AlbumDetailIcons {
     private const val VIEWPORT = 24f
 
+    internal const val ACTION_STROKE_WIDTH: Float = 2.45f
+
     /** Bold crossing S-curves with solid rounded triangular arrowheads matching the reference shuffle glyph. */
     val Shuffle: ImageVector by lazy {
         iconBuilder("AlbumShuffle").apply {
             path(
                 stroke = SolidColor(Color.Black),
-                strokeLineWidth = 2.45f,
+                strokeLineWidth = ACTION_STROKE_WIDTH,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             ) {
@@ -741,6 +710,39 @@ internal object AlbumDetailIcons {
             path(fill = SolidColor(Color.Black)) {
                 addSolidRightArrowhead(baseX = 16.4f, tipX = 21.6f, cy = 7.3f, halfH = 3.25f)
                 addSolidRightArrowhead(baseX = 16.4f, tipX = 21.6f, cy = 16.7f, halfH = 3.25f)
+            }
+        }.build()
+    }
+
+    /** Bold rounded `+` glyph calibrated to [Shuffle]'s exact `2.45f` stroke weight and optical span. */
+    val Add: ImageVector by lazy {
+        iconBuilder("AlbumAdd").apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = ACTION_STROKE_WIDTH,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(12.0f, 5.2f)
+                verticalLineTo(18.8f)
+                moveTo(5.2f, 12.0f)
+                horizontalLineTo(18.8f)
+            }
+        }.build()
+    }
+
+    /** Bold rounded checkmark calibrated to [Shuffle]'s exact `2.45f` stroke weight and optical span. */
+    val Checkmark: ImageVector by lazy {
+        iconBuilder("AlbumCheckmark").apply {
+            path(
+                stroke = SolidColor(Color.Black),
+                strokeLineWidth = ACTION_STROKE_WIDTH,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round,
+            ) {
+                moveTo(5.2f, 12.6f)
+                lineTo(9.8f, 17.2f)
+                lineTo(19.0f, 7.2f)
             }
         }.build()
     }

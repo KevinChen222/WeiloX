@@ -108,6 +108,10 @@ internal fun PluginDetailScreen(
     onRefreshAuthStatus: suspend (pluginId: String) -> Result<PluginAuthState>,
     onLogout: suspend (pluginId: String) -> Result<PluginAuthState>,
     onAuthChanged: () -> Unit = {},
+    diagnosticLogCount: Int = 0,
+    onShareDiagnosticLog: () -> Unit = {},
+    onExportDiagnosticLogToFile: () -> Unit = {},
+    onClearDiagnosticLogs: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val colors = AmTheme.colors
@@ -533,6 +537,76 @@ internal fun PluginDetailScreen(
                             value = policySummary,
                         )
                     }
+                }
+            }
+
+            // Diagnostic Logs section
+            item(key = "plugin_diagnostics_section") {
+                WeiloMochiListSection(
+                    header = stringResource(R.string.plugin_diag_section_header),
+                    footer = stringResource(R.string.plugin_diag_privacy_footer),
+                ) {
+                    WeiloMochiListRow(
+                        title = stringResource(R.string.plugin_diag_share_plugin_action),
+                        value = stringResource(R.string.plugin_diag_entries_count, diagnosticLogCount),
+                        chevron = true,
+                        leading = {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .background(colors.brandContainer, tileShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiIcon(
+                                    spec = WeiloMochiIcons.Share,
+                                    tint = colors.brandPrimary,
+                                    size = 16.dp,
+                                )
+                            }
+                        },
+                        onClick = onShareDiagnosticLog,
+                        modifier = Modifier.testTag("plugin_detail_share_logs_row"),
+                    )
+                    WeiloMochiListRow(
+                        title = stringResource(R.string.plugin_diag_export_file_action),
+                        chevron = true,
+                        leading = {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .background(colors.surfaceElevated, tileShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiIcon(
+                                    spec = WeiloMochiIcons.DocumentText,
+                                    tint = colors.labelPrimary,
+                                    size = 16.dp,
+                                )
+                            }
+                        },
+                        onClick = onExportDiagnosticLogToFile,
+                        modifier = Modifier.testTag("plugin_detail_export_logs_row"),
+                    )
+                    WeiloMochiListRow(
+                        title = stringResource(R.string.plugin_diag_clear_plugin_action),
+                        enabled = diagnosticLogCount > 0,
+                        leading = {
+                            Box(
+                                modifier = Modifier
+                                    .size(28.dp)
+                                    .background(colors.surfaceElevated, tileShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                WeiloMochiIcon(
+                                    spec = WeiloMochiIcons.Trash,
+                                    tint = if (diagnosticLogCount > 0) colors.destructive else colors.labelTertiary,
+                                    size = 16.dp,
+                                )
+                            }
+                        },
+                        onClick = onClearDiagnosticLogs,
+                        modifier = Modifier.testTag("plugin_detail_clear_logs_row"),
+                    )
                 }
             }
 

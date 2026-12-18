@@ -11,9 +11,13 @@ import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistr
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
 import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAccountInfo
 import com.amplayer.navidrome.core.source.PluginAuthSpec
 import com.amplayer.navidrome.core.source.PluginAuthState
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginQrStatus
@@ -77,6 +81,7 @@ class PluginAuthCoordinator(
     private val cookieJarRegistry: PluginCookieJarRegistry,
     private val userVariablesStore: PluginUserVariablesStore,
     private val clockMs: () -> Long = System::currentTimeMillis,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     private val json = Json { ignoreUnknownKeys = true }
 
@@ -97,6 +102,16 @@ class PluginAuthCoordinator(
         values: Map<String, String>,
         codeBundle: PluginCodeBundle? = null,
     ): PluginAuthState {
+        val nonEmptyCount = values.values.count { it.isNotBlank() }
+        val keyNames = values.keys.sorted().joinToString(",")
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.AUTH,
+            pluginId = pluginId,
+            event = "save_user_variables",
+            message = "Saved user variables (keys=${values.size}, nonEmpty=$nonEmptyCount)",
+            detail = if (keyNames.isNotEmpty()) "keys=[$keyNames]" else "keys=[]",
+        )
         userVariablesStore.saveVariables(pluginId, values)
         syncManualVariablesIntoCookieJar(pluginId, authSpec, values)
         return refreshAuthStatus(pluginId, scriptCode, authSpec, codeBundle = codeBundle)
@@ -124,6 +139,15 @@ class PluginAuthCoordinator(
         if (!rawCookieHeader.isNullOrBlank()) {
             flatCookies.putAll(PluginEncryptedCookieJar.parseCookieHeaderPairs(rawCookieHeader))
         }
+        val allDomains = (cookiesByDomain.keys + defaultDomains).distinct().sorted()
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.AUTH,
+            pluginId = pluginId,
+            event = "web_auth_cookies",
+            message = "Submitted WebView auth cookies (domains=${allDomains.size}, cookies=${flatCookies.size})",
+            detail = "domains=[${allDomains.joinToString(",")}]",
+        )
         syncCapturedCookiesToUserVariables(
             pluginId = pluginId,
             authSpec = authSpec,
@@ -141,14 +165,25 @@ class PluginAuthCoordinator(
         codeBundle: PluginCodeBundle? = null,
     ): PluginQrSession {
         val vars = userVariablesStore.getVariables(pluginId)
-        val raw = adapter.callMethod(
-            pluginId = pluginId,
-            scriptCode = scriptCode,
-            userVariables = vars,
-            methodPath = "qrAuth.createQr",
-            args = JsonArray(emptyList()),
-            codeBundle = codeBundle,
-        )
+        val raw = try {
+            adapter.callMethod(
+                pluginId = pluginId,
+                scriptCode = scriptCode,
+                userVariables = vars,
+                methodPath = "qrAuth.createQr",
+                args = JsonArray(emptyList()),
+                codeBundle = codeBundle,
+            )
+        } catch (t: Throwable) {
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.AUTH,
+                pluginId = pluginId,
+                event = "qr_login_start_failed",
+                message = "QR login start failed: ${t.message ?: t.javaClass.simpleName}",
+            )
+            throw t
+        }
         val obj = raw as? JsonObject
             ?: throw PluginScriptException("qrAuth.createQr() returned empty result")
         val key = obj.str("key")?.takeIf { it.isNotBlank() }
@@ -156,6 +191,13 @@ class PluginAuthCoordinator(
         val qrUrl = obj.str("qrUrl")?.takeIf { it.isNotBlank() }
             ?: throw PluginScriptException("qrAuth.createQr() missing 'qrUrl'")
         val expiresInSec = obj.int("expiresInSec")
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.AUTH,
+            pluginId = pluginId,
+            event = "qr_login_start",
+            message = "QR login session created (expiresInSec=${expiresInSec ?: "unknown"})",
+        )
         return PluginQrSession(key = key, qrUrl = qrUrl, expiresInSec = expiresInSec)
     }
 
@@ -256,6 +298,17 @@ class PluginAuthCoordinator(
             }
         }
 
+        if (status != PluginQrStatus.WAITING) {
+            diagnosticLogger.log(
+                level = if (status == PluginQrStatus.ERROR) PluginLogLevel.WARN else PluginLogLevel.INFO,
+                category = PluginLogCategory.AUTH,
+                pluginId = pluginId,
+                event = "qr_login_poll",
+                message = "QR poll status=${status.name} hasAccount=${account != null}",
+                detail = message?.takeIf { it.isNotBlank() },
+            )
+        }
+
         return PluginQrPollResult(
             status = status,
             message = message,
@@ -305,6 +358,17 @@ class PluginAuthCoordinator(
         }
 
         persistAuthState(pluginId, state)
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.AUTH,
+            pluginId = pluginId,
+            event = "auth_status",
+            message = "Auth status refreshed: loggedIn=${state.loggedIn}",
+            detail = listOfNotNull(
+                state.account?.nickname?.takeIf { it.isNotBlank() }?.let { "account=$it" },
+                state.message?.takeIf { it.isNotBlank() }?.let { "msg=$it" },
+            ).joinToString(" ").takeIf { it.isNotEmpty() },
+        )
         return state
     }
 
@@ -343,6 +407,13 @@ class PluginAuthCoordinator(
         userVariablesStore.clearVariables(pluginId)
         val cleared = PluginAuthState(loggedIn = false, account = null, message = null, updatedAtMs = clockMs())
         persistAuthState(pluginId, cleared)
+        diagnosticLogger.log(
+            level = PluginLogLevel.INFO,
+            category = PluginLogCategory.AUTH,
+            pluginId = pluginId,
+            event = "logout",
+            message = "Plugin signed out and local credentials cleared",
+        )
         return cleared
     }
 

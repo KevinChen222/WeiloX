@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.wrapContentWidth
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
@@ -39,6 +38,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import android.content.Context
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -101,14 +101,21 @@ import ui.feice.mochi.effect.mask.mochiScrollFadeMask
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 import ui.feice.mochi.list.MochiListStatusChip
 import ui.feice.mochi.shape.MochiCapsule
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
 
 private val SignalEmerald = Color(0xFF30D158)
 private val SignalSkyBlue = Color(0xFF64D2FF)
 private val SignalAmber = Color(0xFFFF9F0A)
 private val SignalNeutral = Color(0xB8FFFFFF)
-private val SignalBadgeShape: Shape = RoundedCornerShape(6.dp)
-private val SignalOverviewShape: Shape = RoundedCornerShape(16.dp)
+private object AudioQualityDialogShapes {
+    val Badge: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) { MochiRoundedRectangle(6.dp) }
+    val Overview: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) { MochiRoundedRectangle(16.dp) }
+}
+private val SignalBadgeShape: Shape
+    get() = AudioQualityDialogShapes.Badge
+private val SignalOverviewShape: Shape
+    get() = AudioQualityDialogShapes.Overview
 private const val SIGNAL_PATH_QUALITY_ANCHOR_ID = "signal_path_quality_ceiling_menu"
 private const val SIGNAL_CEILING_ACTION_PREFIX = "signal_ceiling:"
 private const val SIGNAL_TRANSCODE_ACTION_PREFIX = "signal_transcode:"
@@ -333,7 +340,7 @@ internal fun NowPlayingMediaInfoDialog(
                     val badgeContainerModifier = if (mediaInfo.isAtmos) {
                         Modifier
                             .wrapContentWidth()
-                            .height(22.dp)
+                            .heightIn(min = 22.dp)
                     } else {
                         Modifier
                             .wrapContentWidth()
@@ -348,13 +355,24 @@ internal fun NowPlayingMediaInfoDialog(
                         horizontalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
                         if (mediaInfo.isAtmos) {
+                            val fontScale = LocalDensity.current.fontScale
+                            val atmosMetrics = remember(fontScale) {
+                                NowPlayingIcons.computeDolbyAtmosWordmarkMetrics(
+                                    referenceFontSizeSp = 12.5f,
+                                    fontScale = fontScale,
+                                    heightToFontRatio = 1.04f,
+                                )
+                            }
                             Image(
                                 painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
                                 contentDescription = badgeLabel.text,
                                 colorFilter = ColorFilter.tint(badgeTint),
                                 modifier = Modifier
-                                    .size(width = 92.dp, height = 13.dp)
-                                    .offset(y = 1.dp),
+                                    .size(
+                                        width = atmosMetrics.widthDp.dp,
+                                        height = atmosMetrics.heightDp.dp,
+                                    )
+                                    .offset(y = atmosMetrics.verticalOffsetDp.dp),
                             )
                         } else {
                             if (mediaInfo.isLosslessBadge) {

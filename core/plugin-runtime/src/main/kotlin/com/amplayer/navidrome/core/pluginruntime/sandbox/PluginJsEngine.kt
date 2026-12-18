@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.sandbox
 
+import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
 import kotlinx.serialization.Serializable
 
 /**
@@ -74,6 +75,8 @@ data class PluginJsEvalRequest(
     val codeSha256: String? = null,
     /** When true, `scriptCode` and `packageModules` are omitted over IPC and hydrated from sandbox cache. */
     val omitCodePayload: Boolean = false,
+    /** Host HTTP proxy traffic lane priority for outbound calls issued during this evaluation. */
+    val priority: PluginTrafficPriority = PluginTrafficPriority.NORMAL,
 )
 
 @Serializable

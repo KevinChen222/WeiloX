@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.core.liquidglass.physics
 
+import androidx.compose.foundation.shape.AbsoluteCutCornerShape
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.shape.CornerBasedShape
+import androidx.compose.foundation.shape.CutCornerShape
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
 import androidx.compose.ui.geometry.CornerRadius
@@ -25,7 +27,6 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
-import com.kyant.capsule.ContinuousCapsule
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -309,11 +310,24 @@ class LiquidGlassOutlineCache {
     }
 }
 
-internal fun isPillOrCircleShape(shape: Shape): Boolean =
-    shape == ContinuousCapsule || shape == CircleShape
+/**
+ * Returns `true` strictly for true circular/G1 pills ([CircleShape]) where analytic `drawRoundRect`
+ * matches the clip path 1:1. G2 continuous capsules (`MochiCapsule`, `ContinuousCapsule`) return
+ * `false` so their specular contour and contact hairline stroke the cached G2 [Outline] matching
+ * [HalfResLiquidBackdropNode]'s G2 clip path.
+ */
+internal fun isPillOrCircleShape(shape: Shape): Boolean = shape == CircleShape
 
+/**
+ * Returns `true` for rounded and G2 continuous [CornerBasedShape]s (`RoundedCornerShape`,
+ * `CircleShape`, `AbsoluteRoundedCornerShape`, `ContinuousRoundedRectangle` including
+ * `MochiRoundedRectangle` and `MochiCapsule`, and `AbsoluteContinuousRoundedRectangle`),
+ * excluding chamfered cut-corner shapes.
+ */
 internal fun isHardwareRoundedShape(shape: Shape): Boolean =
-    shape is RoundedCornerShape || shape == CircleShape || shape == ContinuousCapsule
+    shape is CornerBasedShape &&
+        shape !is CutCornerShape &&
+        shape !is AbsoluteCutCornerShape
 
 /**
  * Draws the zero-lag fingertip radial specular glow + directional edge highlight inside [shape].

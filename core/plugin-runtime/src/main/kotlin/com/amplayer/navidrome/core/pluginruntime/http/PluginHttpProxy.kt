@@ -6,6 +6,15 @@ import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import kotlinx.serialization.Serializable
 
 @Serializable
+enum class PluginTrafficPriority {
+    /** High-priority interactive playback operations (e.g. `getMediaSource`, DRM license). */
+    HIGH,
+
+    /** Default priority for lyrics, catalog browsing, search, and background work. */
+    NORMAL,
+}
+
+@Serializable
 data class PluginHttpRequest(
     val pluginId: String = "",
     val requestId: String = "",
@@ -20,6 +29,7 @@ data class PluginHttpRequest(
     val followRedirects: Boolean = true,
     val sendCookies: Boolean = true,
     val saveResponseCookies: Boolean? = null,
+    val priority: PluginTrafficPriority = PluginTrafficPriority.NORMAL,
 ) {
     companion object {
         const val DEFAULT_TIMEOUT_MS: Long = 10_000L

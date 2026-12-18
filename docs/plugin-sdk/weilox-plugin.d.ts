@@ -767,6 +767,14 @@ export interface MediaSourceResult {
   allowDownload?: boolean;
   /** Per-track next-track preload / RAM-only pre-warming opt-out (default `true`; `isPreview: true` always skips pre-warming). */
   allowPreload?: boolean;
+  /**
+   * Controls bounded chunked HTTP `Range` fetching for seekable progressive HTTP(S) streams.
+   * Default (`undefined`/`true`) enables chunked `Range` requests with seamless `200 OK` fallback;
+   * set `false` to force a single unbounded `GET`.
+   */
+  preferChunkedRange?: boolean;
+  /** Optional positive chunk size in bytes when `preferChunkedRange !== false` (clamped to `[256 KiB, 4 MiB]`, default `1 MiB`). */
+  chunkSizeBytes?: number;
   expiresInSec?: number;
   expires?: number;
   quality?: AudioQualityTier | MusicFreeQuality | LxAudioQuality | string;
@@ -1187,6 +1195,10 @@ export type LxMusicUrlResult =
       cacheControl?: UrlCachePolicy;
       urlCachePolicy?: UrlCachePolicy;
       audioByteCachePolicy?: AudioByteCachePolicy;
+      /** Default (`undefined`/`true`) enables bounded chunked `Range` fetching with `200 OK` fallback; set `false` for single unbounded GET. */
+      preferChunkedRange?: boolean;
+      /** Optional positive chunk size in bytes (clamped to `[256 KiB, 4 MiB]`, default `1 MiB`). */
+      chunkSizeBytes?: number;
       mimeType?: string;
       bitrateBps?: number;
       bitrate?: number;
@@ -1453,6 +1465,17 @@ export interface WeiloXAxiosInstance {
 declare global {
   const env: WeiloXEnv;
   const lx: LxGlobal;
+  /**
+   * Sandbox console captured per evaluation (up to 64 lines, 1024 chars/line) and forwarded into
+   * WeiloX's privacy-redacted Plugin Runtime Diagnostic Log (exportable in Plugin Detail & Settings).
+   */
+  const console: {
+    log(...args: unknown[]): void;
+    info(...args: unknown[]): void;
+    warn(...args: unknown[]): void;
+    error(...args: unknown[]): void;
+    debug(...args: unknown[]): void;
+  };
   /** Current module's POSIX path inside a multi-file `.zip` package (e.g. `"src/catalog.js"`). */
   const __filename: string;
   /** Current module's POSIX directory inside a multi-file `.zip` package (e.g. `"src"`). */

@@ -278,7 +278,7 @@ fun buildWeiloMochiMotionScheme(timeScale: Float): MochiMotionScheme {
 fun buildWeiloMochiGlassTuning(
     liquidTuning: LiquidGlassTuning,
     isOled: Boolean = false,
-    isTinted: Boolean = true,
+    isTinted: Boolean = false,
 ): MochiGlassTuning {
     val surfaceOptics = liquidTuning.optics.surfaceDefault
     val menuOptics = liquidTuning.optics.contextMenuPanel

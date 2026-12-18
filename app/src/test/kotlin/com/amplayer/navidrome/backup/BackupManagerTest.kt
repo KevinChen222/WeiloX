@@ -359,6 +359,7 @@ class BackupManagerTest {
         }
         BackupManager.restoreServers(AmPlayerBackupPayload(), target)
         assertEquals(0, target.restoreCalls)
+        assertEquals("ULTRA_LIQUID_GLASS", AmPlayerBackupPayload().glassTierName)
     }
 
     @Test

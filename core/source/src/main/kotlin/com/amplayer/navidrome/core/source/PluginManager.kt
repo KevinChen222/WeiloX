@@ -310,6 +310,12 @@ interface PluginManager : PluginSessionIsolator, PluginSnapshotStorageController
      * inactive plugin SWR snapshot memory slots) while keeping disk files warm.
      */
     fun trimMemory(keepActivePluginId: String? = null) {}
+
+    /**
+     * Returns the probed local device audio decoder and MediaDrm capability snapshot used during
+     * plugin stream resolution and diagnostic reporting.
+     */
+    fun deviceAudioCapabilities(): DeviceAudioCapabilities = DeviceAudioCapabilities()
 }
 
 fun List<InstalledPlugin>.primarySources(): List<InstalledPlugin> =

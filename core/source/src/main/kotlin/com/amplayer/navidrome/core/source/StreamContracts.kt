@@ -255,6 +255,8 @@ data class ResolvedStreamMedia(
     val drm: PluginDrmConfig? = null,
     val allowDownload: Boolean = drm == null,
     val allowPreload: Boolean = drm == null,
+    val preferChunkedRange: Boolean? = null,
+    val chunkSizeBytes: Long? = null,
 ) {
     init {
         require(uri.isNotBlank()) { "ResolvedStreamMedia uri must not be blank" }
@@ -287,6 +289,11 @@ data class ResolvedStreamMedia(
     val effectiveAllowPreload: Boolean
         get() = allowPreload && allowAudioByteCache && effectiveStreamFormat == StreamMediaFormat.PROGRESSIVE
 
+    /** Effective bounded Range chunk size (clamped to `[256 KiB, 4 MiB]`, default `1 MiB`). */
+    val effectiveChunkSizeBytes: Long
+        get() = (chunkSizeBytes ?: DEFAULT_CHUNKED_RANGE_BYTES)
+            .coerceIn(MIN_CHUNKED_RANGE_BYTES, MAX_CHUNKED_RANGE_BYTES)
+
     fun isExpiredAt(
         nowEpochMs: Long,
         safetyWindowMs: Long = DEFAULT_EXPIRY_SAFETY_WINDOW_MS,
@@ -297,6 +304,9 @@ data class ResolvedStreamMedia(
 
     companion object {
         const val DEFAULT_EXPIRY_SAFETY_WINDOW_MS: Long = 10_000L
+        const val DEFAULT_CHUNKED_RANGE_BYTES: Long = 1_048_576L // 1 MiB
+        const val MIN_CHUNKED_RANGE_BYTES: Long = 262_144L // 256 KiB
+        const val MAX_CHUNKED_RANGE_BYTES: Long = 4L * 1_048_576L // 4 MiB
     }
 }
 
@@ -391,4 +401,13 @@ interface ArtworkUrlResolver {
         coverArtId: String,
         sizePx: Int? = null,
     ): ResolvedArtworkMedia?
+}
+
+/**
+ * Signals whether a plugin source track is actively playing so the isolated JS sandbox process
+ * can retain an extended idle keep-alive window during playback and drop back to fast memory
+ * reclamation once playback pauses, stops, or switches to a non-plugin source.
+ */
+fun interface PluginSandboxKeepAlive {
+    fun setPluginPlaybackActive(active: Boolean)
 }

@@ -4,6 +4,7 @@ import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCheerioBridge
 import com.amplayer.navidrome.core.pluginruntime.bridge.PluginCryptoBridge
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
 import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpResponse
+import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
 import com.dokar.quickjs.QuickJs
 import com.dokar.quickjs.binding.asyncFunction
 import com.dokar.quickjs.binding.function
@@ -65,6 +66,7 @@ internal class QuickJsHostBindings(
         qjs: QuickJs,
         pluginId: String,
         evalId: String = "",
+        priority: PluginTrafficPriority = PluginTrafficPriority.NORMAL,
         envInitJson: String,
         runnerConfigJson: String,
         httpBridge: SandboxHttpBridge,
@@ -82,7 +84,7 @@ internal class QuickJsHostBindings(
             if (isCancelled()) throw CancellationException("Sandbox evaluation cancelled")
             val rawReqJson = args.getOrNull(0)?.toString().orEmpty()
             val parsedReq = json.decodeFromString(PluginHttpRequest.serializer(), rawReqJson)
-                .copy(pluginId = pluginId, evalId = evalId)
+                .copy(pluginId = pluginId, evalId = evalId, priority = priority)
             val reqId = parsedReq.requestId
             if (reqId.isNotEmpty()) activeRequestIds.add(reqId)
             activeHostIo.incrementAndGet()

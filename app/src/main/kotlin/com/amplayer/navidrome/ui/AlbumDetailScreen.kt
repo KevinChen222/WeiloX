@@ -79,6 +79,7 @@ import com.amplayer.navidrome.ui.album.AlbumDiscHeader
 import com.amplayer.navidrome.ui.album.AlbumHeroSection
 import com.amplayer.navidrome.ui.album.AlbumSongsPaginationFooter
 import com.amplayer.navidrome.ui.album.AlbumTrackSwipeRowItem
+import com.amplayer.navidrome.ui.album.resolveAlbumTrackNumberSlotWidthForDiscGroups
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
@@ -360,6 +361,9 @@ fun AlbumDetailScreen(
         songs.groupBy { it.discNumber }.toSortedMap().entries.toList()
     }
     val hasMultipleDiscs = discGroups.size > 1
+    val trackNumberSlotWidth = remember(discGroups) {
+        resolveAlbumTrackNumberSlotWidthForDiscGroups(discGroups)
+    }
 
     // Cover-luminance-driven foreground hierarchy: deep black ink over light covers (white / pastel
     // matcha green), crisp white ink over dark covers — invariant across Light / Dark / OLED themes.
@@ -646,6 +650,7 @@ fun AlbumDetailScreen(
                                             onGoToArtists = onGoToArtists,
                                             onShowMediaInfo = onShowMediaInfo,
                                             onOpenLyricsShare = onOpenLyricsShare,
+                                            trackNumberSlotWidth = trackNumberSlotWidth,
                                         )
                                     }
                                 }

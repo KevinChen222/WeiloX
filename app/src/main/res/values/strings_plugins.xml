@@ -288,4 +288,24 @@
     <string name="plugin_runtime_unavailable">Plugin runtime unavailable</string>
     <string name="plugin_artist_albums_count">%1$d albums</string>
     <string name="plugin_daily_playlists_title">Daily Recommended Playlists</string>
+
+    <!-- Plugin Runtime Diagnostic Log Export -->
+    <string name="plugin_diag_section_header">Diagnostic Logs</string>
+    <string name="plugin_diag_entries_count">%1$d entries</string>
+    <string name="plugin_diag_share_plugin_action">Share Plugin Diagnostic Log</string>
+    <string name="plugin_diag_export_file_action">Export Diagnostic Log to File</string>
+    <string name="plugin_diag_clear_plugin_action">Clear Plugin Logs</string>
+    <string name="plugin_diag_clear_all_action">Clear All Plugin Logs</string>
+    <string name="plugin_diag_settings_row_title">Export All Plugin Runtime Logs</string>
+    <string name="plugin_diag_settings_row_subtitle">Share or save redacted runtime, HTTP, stream, and DRM logs</string>
+    <string name="plugin_diag_dialog_title">Plugin Runtime Diagnostic Logs</string>
+    <string name="plugin_diag_dialog_message">Recorded %1$d entries. Credentials, tokens, cookies, and authorization headers are automatically redacted before export.</string>
+    <string name="plugin_diag_dialog_share_action">Share Log File (.log)</string>
+    <string name="plugin_diag_dialog_save_action">Save to File (.log)</string>
+    <string name="plugin_diag_privacy_footer">Credentials, tokens, cookies, and authorization headers are automatically redacted before export.</string>
+    <string name="plugin_diag_share_chooser_title">Share Diagnostic Log</string>
+    <string name="plugin_diag_export_success">Diagnostic log saved</string>
+    <string name="plugin_diag_export_failed">Could not export diagnostic log</string>
+    <string name="plugin_diag_share_failed">Could not share diagnostic log</string>
+    <string name="plugin_diag_cleared_toast">Diagnostic logs cleared</string>
 </resources>

@@ -61,6 +61,9 @@ import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.ImmutableList
@@ -135,6 +138,8 @@ internal class PlaybackEngine(
         (serverId: ServerId, songId: String, excludeCodecs: List<String>, qualityOverride: AudioQualityTier?) -> Unit
     )? = null,
     private val onNetworkSwitched: (() -> Unit)? = null,
+    private val pluginSandboxKeepAlive: PluginSandboxKeepAlive? = null,
+    private val pluginDiagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -200,6 +205,7 @@ internal class PlaybackEngine(
     private var pendingPriorGlobalSpeed: PendingPriorGlobalSpeed? = null
     private var latestSpeedMutationSeq: Long = 0L
     private val completedSpeedMutationSeq = AtomicLong(0L)
+    private var lastReportedPluginSandboxKeepAlive: Boolean = false
 
     @Volatile
     private var hasNetwork: Boolean = true
@@ -301,6 +307,7 @@ internal class PlaybackEngine(
         resolveString = resolveString,
         onPluginRetryCurrentTrack = onPluginRetryCurrentTrack,
         onPluginCompatibleFallback = onPluginCompatibleFallback,
+        diagnosticLogger = pluginDiagnosticLogger,
     )
 
     var onOutputBackendConfigChanged: (() -> Unit)?
@@ -359,6 +366,7 @@ internal class PlaybackEngine(
             audioAnalytics = normalizedPromoted.audioAnalytics
             audioAnalytics?.onTelemetryChanged = { refreshUiState() }
             decoderRetry = normalizedPromoted.decoderRetry
+            syncPluginSandboxKeepAlive()
         },
         runPromotionPlaylistMutation = { promotedExo, mutation ->
             isInternalMutation = true
@@ -392,6 +400,7 @@ internal class PlaybackEngine(
             }
             statusBarLyricsBridge.onPlaybackStateChanged(isPlaying)
             lyricsMetadataPublisher.syncLockscreenLyricsScheduler()
+            syncPluginSandboxKeepAlive()
             refreshUiState()
             if (isPlaying) {
                 crossfadeAndTicker.start()
@@ -424,7 +433,9 @@ internal class PlaybackEngine(
             }
             if (playbackState == Player.STATE_READY) {
                 player?.currentTracks?.let(audioOutputFallbackCoordinator::evaluateUnsupportedAudioTracks)
+                lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack()
             }
+            syncPluginSandboxKeepAlive()
             refreshUiState()
         }
 
@@ -682,6 +693,7 @@ internal class PlaybackEngine(
             queueRestoreCoordinator.reconcileAfterServiceAttach(appliedAction, exoPlayer)
 
             notifySessionCustomLayout(queueManager.currentSnapshot)
+            syncPluginSandboxKeepAlive()
             refreshUiState()
             if (exoPlayer.isPlaying) crossfadeAndTicker.start()
         }
@@ -714,6 +726,7 @@ internal class PlaybackEngine(
         onPrimaryPlayerPromotedCallback = null
         crossfadeAndTicker.resetScreenInteractiveProvider()
         sessionLayoutUpdater = null
+        syncPluginSandboxKeepAlive()
         refreshUiState(forceSnapClock = true)
     }
 
@@ -936,6 +949,7 @@ internal class PlaybackEngine(
         syncActiveTrackSpeed(cleared)
         statusBarLyricsBridge.onPlaybackStateChanged(false)
         statusBarLyricsBridge.onTrackChanged(null, null)
+        syncPluginSandboxKeepAlive()
         notifySessionCustomLayout(cleared)
         refreshUiState(forceSnapClock = true)
     }
@@ -1343,8 +1357,19 @@ internal class PlaybackEngine(
         } else {
             lyricsMetadataPublisher.onNoActiveTrack()
         }
+        syncPluginSandboxKeepAlive()
 
         autoplayQueueFeeder.maybeFetchAutoplayTracks(snapshot)
+    }
+
+    private fun syncPluginSandboxKeepAlive() {
+        val keepAlive = pluginSandboxKeepAlive ?: return
+        val currentSong = queueManager.currentSnapshot.currentItem?.song
+        val active = player?.isPlaying == true && currentSong?.serverId?.isPluginId == true
+        if (active != lastReportedPluginSandboxKeepAlive) {
+            lastReportedPluginSandboxKeepAlive = active
+            keepAlive.setPluginPlaybackActive(active)
+        }
     }
 
     private fun refreshUiState(forceSnapClock: Boolean = false, progressOnly: Boolean = false) =

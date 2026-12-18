@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.pluginruntime.adapter
 
+import com.amplayer.navidrome.core.pluginruntime.http.PluginTrafficPriority
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginBundleDigest
 import com.amplayer.navidrome.core.pluginruntime.pkg.PluginCodeBundle
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
@@ -8,7 +9,11 @@ import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginScriptException
 import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginWatchdogLimits
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedStorage
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginSourceException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -30,6 +35,7 @@ internal class PluginMethodInvoker(
     private val encryptedStorage: PluginEncryptedStorage?,
     private val languageProvider: () -> String,
     val json: Json,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) {
     fun currentLanguage(): String = languageProvider()
 
@@ -50,27 +56,58 @@ internal class PluginMethodInvoker(
                 entryModulePath = null,
                 packageModules = emptyMap(),
             )
-        val eval = jsEngine.evaluate(
-            PluginJsEvalRequest(
-                pluginId = pluginId,
-                mode = PluginEvalMode.CALL_MUSICFREE_METHOD,
-                scriptCode = effectiveScriptCode,
-                methodPath = methodPath,
-                argsJson = json.encodeToString(JsonArray.serializer(), args),
-                userVariablesJson = varsJson,
-                storageJson = storageJson,
-                language = languageProvider(),
-                entryModulePath = codeBundle?.entryModulePath,
-                packageModules = codeBundle?.packageModules.orEmpty(),
-                packageLocalesJson = codeBundle?.packageLocalesJson,
-                limits = limits,
-                codeSha256 = codeSha256,
-            ),
-        )
+        val priority = if (methodPath == PluginHookRegistry.GET_MEDIA_SOURCE ||
+            methodPath == PluginHookRegistry.ACQUIRE_DRM_LICENSE
+        ) {
+            PluginTrafficPriority.HIGH
+        } else {
+            PluginTrafficPriority.NORMAL
+        }
+        val startNanos = System.nanoTime()
+        val eval = try {
+            jsEngine.evaluate(
+                PluginJsEvalRequest(
+                    pluginId = pluginId,
+                    mode = PluginEvalMode.CALL_MUSICFREE_METHOD,
+                    scriptCode = effectiveScriptCode,
+                    methodPath = methodPath,
+                    argsJson = json.encodeToString(JsonArray.serializer(), args),
+                    userVariablesJson = varsJson,
+                    storageJson = storageJson,
+                    language = languageProvider(),
+                    entryModulePath = codeBundle?.entryModulePath,
+                    packageModules = codeBundle?.packageModules.orEmpty(),
+                    packageLocalesJson = codeBundle?.packageLocalesJson,
+                    limits = limits,
+                    codeSha256 = codeSha256,
+                    priority = priority,
+                ),
+            )
+        } catch (t: Throwable) {
+            val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
+            if (t !is kotlinx.coroutines.CancellationException) {
+                diagnosticLogger.log(
+                    level = PluginLogLevel.ERROR,
+                    category = PluginLogCategory.SANDBOX,
+                    pluginId = pluginId,
+                    event = "method_exception",
+                    message = "$methodPath threw ${t.javaClass.simpleName} (${durationMs}ms): ${t.message.orEmpty()}",
+                )
+            }
+            throw t
+        }
+        val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
         if (!eval.storagePatchJson.isNullOrBlank()) {
             try {
                 encryptedStorage?.applyPatchJson(pluginId, eval.storagePatchJson)
             } catch (quotaErr: IllegalArgumentException) {
+                diagnosticLogger.log(
+                    level = PluginLogLevel.WARN,
+                    category = PluginLogCategory.STORAGE,
+                    pluginId = pluginId,
+                    event = "storage_quota_exceeded",
+                    message = "env.storage quota exceeded during $methodPath: ${quotaErr.message.orEmpty()}",
+                )
                 if (eval.ok) {
                     throw PluginScriptException(
                         message = quotaErr.message ?: "Plugin storage quota exceeded",
@@ -83,6 +120,20 @@ internal class PluginMethodInvoker(
         }
         if (!eval.ok) {
             val msg = eval.errorMessage ?: "Plugin method '$methodPath' failed"
+            val stackSnippet = eval.consoleLogs.lastOrNull { it.contains("[stack]") }
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.SANDBOX,
+                pluginId = pluginId,
+                event = "method_failed",
+                message = "$methodPath failed (${durationMs}ms): $msg",
+                detail = buildString {
+                    append("code=${eval.errorCode ?: "JS_ERROR"}")
+                    if (!stackSnippet.isNullOrBlank()) {
+                        append(" stack=$stackSnippet")
+                    }
+                },
+            )
             val structuredCode = PluginErrorCode.fromWireKey(eval.errorCode)
             if (structuredCode != null) {
                 throw PluginSourceException(code = structuredCode, message = msg)
@@ -93,6 +144,15 @@ internal class PluginMethodInvoker(
                 consoleLogs = eval.consoleLogs,
             )
         }
+        val isNotableMethod = methodPath in NOTABLE_METHODS || durationMs >= SLOW_METHOD_THRESHOLD_MS
+        diagnosticLogger.log(
+            level = if (isNotableMethod) PluginLogLevel.INFO else PluginLogLevel.DEBUG,
+            category = PluginLogCategory.SANDBOX,
+            pluginId = pluginId,
+            event = "method_ok",
+            message = "$methodPath completed (${durationMs}ms)",
+            detail = if (durationMs >= SLOW_METHOD_THRESHOLD_MS) "slow=true priority=${priority.name}" else null,
+        )
         val rawText = eval.resultJson?.takeIf { it.isNotBlank() } ?: return JsonNull
         return runCatching { json.parseToJsonElement(rawText) }.getOrDefault(JsonNull)
     }
@@ -149,5 +209,17 @@ internal class PluginMethodInvoker(
             }
             else -> Unit
         }
+    }
+
+    private companion object {
+        const val SLOW_METHOD_THRESHOLD_MS: Long = 500L
+        val NOTABLE_METHODS: Set<String> = setOf(
+            PluginHookRegistry.GET_MEDIA_SOURCE,
+            PluginHookRegistry.ACQUIRE_DRM_LICENSE,
+            "getAuthStatus",
+            "qrAuth.createQr",
+            "qrAuth.pollQr",
+            "logout",
+        )
     }
 }

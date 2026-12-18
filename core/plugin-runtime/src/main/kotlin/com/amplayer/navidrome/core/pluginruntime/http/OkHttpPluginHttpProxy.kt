@@ -3,7 +3,12 @@ package com.amplayer.navidrome.core.pluginruntime.http
 import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
 import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedCookieJar
 import com.amplayer.navidrome.core.source.HostAllowlistMatcher
+import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
+import com.amplayer.navidrome.core.source.PluginDiagnosticRedactor
 import com.amplayer.navidrome.core.source.PluginLocalHelperUnavailableException
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginRequestPolicy
 import java.io.IOException
@@ -55,12 +60,14 @@ class OkHttpPluginHttpProxy(
     allowLoopbackForTests: Boolean = false,
     dns: Dns = baseClient.dns,
     private val proxySelectorProvider: () -> ProxySelector? = ProxySelector::getDefault,
+    private val diagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
 ) : PluginHttpProxy {
 
     private val trafficController = PluginTrafficController(
         clockMs = clockMs,
         delayFn = delayFn,
         maxRetryAfterMs = maxRetryAfterMs,
+        diagnosticLogger = diagnosticLogger,
     )
     private val redirectAndSsrfGuard = PluginRedirectAndSsrfGuard(
         baseDns = dns,
@@ -86,18 +93,34 @@ class OkHttpPluginHttpProxy(
 
     override suspend fun execute(request: PluginHttpRequest): PluginHttpResponse = withContext(Dispatchers.IO) {
         val parsedUrl = request.url.trim().toHttpUrlOrNull()
-            ?: return@withContext PluginHttpResponse(
-                status = 0,
-                error = "Invalid HTTP URL: ${request.url}",
-            )
+            ?: run {
+                diagnosticLogger.log(
+                    level = PluginLogLevel.WARN,
+                    category = PluginLogCategory.HTTP,
+                    pluginId = request.pluginId,
+                    event = "http_blocked",
+                    message = "Invalid HTTP URL: ${PluginDiagnosticRedactor.redactUrl(request.url)}",
+                )
+                return@withContext PluginHttpResponse(
+                    status = 0,
+                    error = "Invalid HTTP URL: ${request.url}",
+                )
+            }
         if (parsedUrl.scheme != "http" && parsedUrl.scheme != "https") {
+            diagnosticLogger.log(
+                level = PluginLogLevel.WARN,
+                category = PluginLogCategory.HTTP,
+                pluginId = request.pluginId,
+                event = "http_blocked",
+                message = "Blocked non-HTTP(S) scheme '${parsedUrl.scheme}'",
+            )
             return@withContext PluginHttpResponse(
                 status = 0,
                 error = "Blocked non-HTTP(S) scheme: ${parsedUrl.scheme}",
             )
         }
 
-        trafficController.withPermitAndPacing(request.pluginId) { gate ->
+        trafficController.withPermitAndPacing(request.pluginId, request.priority) { gate ->
             executeGuarded(request, parsedUrl, gate)
         }
     }
@@ -195,11 +218,20 @@ class OkHttpPluginHttpProxy(
             replaceCookieHeader = replaceCookieHeader,
         )
         var crossedOrigin = false
+        val startNanos = System.nanoTime()
 
         try {
             var redirectCount = 0
             while (true) {
                 redirectAndSsrfGuard.validateTargetUrl(currentUrl, networkPolicy)?.let { blockedError ->
+                    diagnosticLogger.log(
+                        level = PluginLogLevel.WARN,
+                        category = PluginLogCategory.HTTP,
+                        pluginId = request.pluginId,
+                        event = "http_blocked",
+                        message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} blocked",
+                        detail = blockedError,
+                    )
                     return PluginHttpResponse(
                         status = 0,
                         url = currentUrl.toString(),
@@ -218,6 +250,13 @@ class OkHttpPluginHttpProxy(
                         response.close()
 
                         if (nextUrl == null) {
+                            diagnosticLogger.log(
+                                level = PluginLogLevel.WARN,
+                                category = PluginLogCategory.HTTP,
+                                pluginId = request.pluginId,
+                                event = "http_redirect_blocked",
+                                message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(currentUrl.toString())} -> $redirectCode invalid Location",
+                            )
                             return PluginHttpResponse(
                                 status = 0,
                                 url = currentUrl.toString(),
@@ -225,6 +264,13 @@ class OkHttpPluginHttpProxy(
                             )
                         }
                         if (nextUrl.scheme != "http" && nextUrl.scheme != "https") {
+                            diagnosticLogger.log(
+                                level = PluginLogLevel.WARN,
+                                category = PluginLogCategory.HTTP,
+                                pluginId = request.pluginId,
+                                event = "http_redirect_blocked",
+                                message = "$normalizedMethod redirect blocked: non-HTTP(S) scheme '${nextUrl.scheme}'",
+                            )
                             return PluginHttpResponse(
                                 status = 0,
                                 url = nextUrl.toString(),
@@ -232,6 +278,13 @@ class OkHttpPluginHttpProxy(
                             )
                         }
                         if (redirectCount >= PluginRedirectAndSsrfGuard.MAX_REDIRECTS) {
+                            diagnosticLogger.log(
+                                level = PluginLogLevel.WARN,
+                                category = PluginLogCategory.HTTP,
+                                pluginId = request.pluginId,
+                                event = "http_redirect_blocked",
+                                message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(nextUrl.toString())} exceeded max redirects (${PluginRedirectAndSsrfGuard.MAX_REDIRECTS})",
+                            )
                             return PluginHttpResponse(
                                 status = 0,
                                 url = nextUrl.toString(),
@@ -239,6 +292,14 @@ class OkHttpPluginHttpProxy(
                             )
                         }
                         redirectAndSsrfGuard.validateTargetUrl(nextUrl, networkPolicy)?.let { blockedError ->
+                            diagnosticLogger.log(
+                                level = PluginLogLevel.WARN,
+                                category = PluginLogCategory.HTTP,
+                                pluginId = request.pluginId,
+                                event = "http_redirect_blocked",
+                                message = "$normalizedMethod redirect to ${PluginDiagnosticRedactor.redactUrl(nextUrl.toString())} blocked",
+                                detail = blockedError,
+                            )
                             return PluginHttpResponse(
                                 status = 0,
                                 url = nextUrl.toString(),
@@ -276,12 +337,14 @@ class OkHttpPluginHttpProxy(
 
                 return response.use { res ->
                     trafficController.recordRetryAfterIfApplicable(
+                        pluginId = request.pluginId,
                         gate = gate,
                         statusCode = res.code,
                         retryAfterHeader = res.header("Retry-After"),
                     )
 
                     val rawBytes = readBoundedResponseBytes(res)
+                    val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
                     val multiMap = LinkedHashMap<String, MutableList<String>>()
                     val singleMap = LinkedHashMap<String, String>()
                     for (i in 0 until res.headers.size) {
@@ -296,6 +359,17 @@ class OkHttpPluginHttpProxy(
                             values.joinToString(", ")
                         }
                     }
+
+                    val contentTypeShort = singleMap["content-type"]?.substringBefore(';')?.trim().orEmpty()
+                    val finalRedactedUrl = PluginDiagnosticRedactor.redactUrl(res.request.url.toString())
+                    diagnosticLogger.log(
+                        level = if (res.code >= 400) PluginLogLevel.WARN else PluginLogLevel.INFO,
+                        category = PluginLogCategory.HTTP,
+                        pluginId = request.pluginId,
+                        event = "http_response",
+                        message = "$normalizedMethod $finalRedactedUrl -> ${res.code} (${durationMs}ms)",
+                        detail = "contentType=${contentTypeShort.ifEmpty { "unknown" }} bytes=${rawBytes.size} redirects=$redirectCount",
+                    )
 
                     val encodeAsBinary = when {
                         request.responseType.equals("arraybuffer", ignoreCase = true) -> true
@@ -316,6 +390,7 @@ class OkHttpPluginHttpProxy(
             }
         } catch (t: Throwable) {
             if (t is CancellationException) throw t
+            val durationMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(0L)
             val isLoopback = HostAllowlistMatcher.isLoopbackHost(currentUrl.host)
             val safeUrl = if (isLoopback) {
                 "${currentUrl.scheme}://${currentUrl.host}:${currentUrl.port}"
@@ -329,6 +404,14 @@ class OkHttpPluginHttpProxy(
             } else {
                 t.message ?: t::class.java.simpleName
             }
+            diagnosticLogger.log(
+                level = PluginLogLevel.ERROR,
+                category = PluginLogCategory.HTTP,
+                pluginId = request.pluginId,
+                event = "http_error",
+                message = "$normalizedMethod ${PluginDiagnosticRedactor.redactUrl(safeUrl)} failed (${durationMs}ms): ${t::class.java.simpleName}",
+                detail = safeError,
+            )
             return PluginHttpResponse(
                 status = 0,
                 url = safeUrl,

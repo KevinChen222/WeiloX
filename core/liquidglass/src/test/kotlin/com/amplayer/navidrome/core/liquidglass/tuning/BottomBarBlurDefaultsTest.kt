@@ -82,29 +82,38 @@ class BottomBarBlurDefaultsTest {
         assertEquals(5.dp, LiquidOpticsPresets.UNIFIED_BLUR_RADIUS)
         assertTrue("Resting dock lens gating defaults to true for quiet resting mask", optics.gateDockRestingLens)
 
-        // Tinted default presets unify Regular/dock to 14dp blur (18dp menu); Clear onArtworkButton uses 6dp blur with zero outer ray
-        assertEquals(14.dp, optics.surfaceDefault.blurRadius)
-        assertEquals(14.dp, optics.buttonDefault.blurRadius)
-        assertEquals(14.dp, optics.circleButtonDefault.blurRadius)
-        assertEquals(6.dp, optics.onArtworkButton.blurRadius)
+        // Clear default presets (ULTRA_LIQUID_GLASS): 6dp capsule / 8dp menu / 2dp onArtwork with pronounced dual-ray refraction
+        assertEquals(6.dp, optics.surfaceDefault.blurRadius)
+        assertEquals(6.dp, optics.buttonDefault.blurRadius)
+        assertEquals(6.dp, optics.circleButtonDefault.blurRadius)
+        assertEquals(2.dp, optics.onArtworkButton.blurRadius)
         assertEquals(0f, optics.onArtworkButton.outerRefractionOpacity, 1e-5f)
-        assertEquals(14.dp, optics.dockCapsule.blurRadius)
-        assertEquals(14.dp, optics.miniPlayerCapsule.blurRadius)
-        assertEquals(18.dp, optics.contextMenuPanel.blurRadius)
-        assertEquals(14.dp, optics.pinnedTopBar.blurRadius)
+        assertEquals(6.dp, optics.dockCapsule.blurRadius)
+        assertEquals(6.dp, optics.miniPlayerCapsule.blurRadius)
+        assertEquals(8.dp, optics.contextMenuPanel.blurRadius)
+        assertEquals(6.dp, optics.pinnedTopBar.blurRadius)
 
-        // Calibrated Tinted dock & mini-player dual-ray refraction presets
-        assertEquals(8.dp, optics.dockCapsule.refractionHeight)
-        assertEquals(8.dp, optics.dockCapsule.refractionAmount)
-        assertEquals(8.dp, optics.dockCapsule.outerRefractionHeight)
-        assertEquals(6.dp, optics.dockCapsule.outerRefractionAmount)
-        assertEquals(0.35f, optics.dockCapsule.outerRefractionOpacity, 1e-5f)
-        assertEquals(8.dp, optics.miniPlayerCapsule.refractionHeight)
-        assertEquals(8.dp, optics.miniPlayerCapsule.refractionAmount)
+        // Calibrated Clear dock & mini-player dual-ray refraction presets
+        assertEquals(10.dp, optics.dockCapsule.refractionHeight)
+        assertEquals(16.dp, optics.dockCapsule.refractionAmount)
+        assertEquals(12.dp, optics.dockCapsule.outerRefractionHeight)
+        assertEquals(10.dp, optics.dockCapsule.outerRefractionAmount)
+        assertEquals(0.48f, optics.dockCapsule.outerRefractionOpacity, 1e-5f)
+        assertEquals(10.dp, optics.miniPlayerCapsule.refractionHeight)
+        assertEquals(16.dp, optics.miniPlayerCapsule.refractionAmount)
 
         // Context menu optical depth & vibrancy (chromatic aberration globally disabled)
-        assertEquals(18.dp, optics.contextMenuPanel.refractionHeight)
-        assertEquals(34.dp, optics.contextMenuPanel.refractionAmount)
+        assertEquals(20.dp, optics.contextMenuPanel.refractionHeight)
+        assertEquals(42.dp, optics.contextMenuPanel.refractionAmount)
+
+        // Tinted Balanced-Haze preset preserves its denser frosted parameters
+        val tintedOptics = LiquidOpticsPresets.TintedDefault
+        assertEquals(14.dp, tintedOptics.dockCapsule.blurRadius)
+        assertEquals(18.dp, tintedOptics.contextMenuPanel.blurRadius)
+        assertEquals(6.dp, tintedOptics.onArtworkButton.blurRadius)
+        assertEquals(8.dp, tintedOptics.dockCapsule.refractionHeight)
+        assertEquals(8.dp, tintedOptics.dockCapsule.refractionAmount)
+        assertEquals(0.35f, tintedOptics.dockCapsule.outerRefractionOpacity, 1e-5f)
         assertTrue(optics.contextMenuPanel.vibrancy)
         assertFalse(optics.contextMenuPanel.chromaticAberration)
         assertFalse(optics.surfaceDefault.chromaticAberration)

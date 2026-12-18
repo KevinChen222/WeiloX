@@ -1,6 +1,8 @@
 package com.amplayer.navidrome.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -26,13 +28,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.rememberLazyListState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -69,11 +71,14 @@ import com.amplayer.navidrome.core.designsystem.components.AmTopProgressiveScrim
 import com.amplayer.navidrome.core.designsystem.mochi.LocalModalBackdropDemandTracker
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.mochi.ProvideWeiloMochiBackdrop
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialog
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.mochi.rememberModalBackdropDemandTracker
+import com.amplayer.navidrome.core.designsystem.mochi.weiloDialogAction
 import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
+import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.AmThemeMode
 import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassCircleButton
@@ -107,6 +112,8 @@ import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
 import com.amplayer.navidrome.ui.navigation.IosParallaxNavHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.plugin.PluginDiagnosticLogExporter
+import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.settings.ColorOsKeepAliveHelper
 import com.amplayer.navidrome.ui.settings.HifiDspSettingsPage
 import com.amplayer.navidrome.ui.settings.HifiOutputSection
@@ -121,7 +128,10 @@ import dagger.hilt.internal.GeneratedComponentManagerHolder
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import ui.feice.mochi.basic.MochiDialogActionRole
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 
@@ -201,13 +211,30 @@ fun SettingsCenterScreen(
     val density = LocalDensity.current
     val colors = AmTheme.colors
     val toastController = LocalWeiloToastController.current
-    // Hardware RoundedCornerShape fast path avoids 1440x3000 SW Path Mask rasterization per scroll frame.
+    // G2 continuous top-corner clip backed by MochiContinuity convex fast path.
     val sheetShape = AmHardwareShapes.SheetTop
     val viewModelStoreOwner = LocalViewModelStoreOwner.current
     val perSourceStorageViewModel: UiSettingsViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
         viewModel()
     } else {
         null
+    }
+    val pluginSourceViewModel: PluginSourceViewModel? = if (viewModelStoreOwner is GeneratedComponentManagerHolder) {
+        viewModel()
+    } else {
+        null
+    }
+    var showPluginDiagnosticsDialog by remember { mutableStateOf(false) }
+    var allPluginLogCount by remember { mutableIntStateOf(0) }
+    val diagShareChooserTitle = stringResource(R.string.plugin_diag_share_chooser_title)
+    val diagExportSuccessMsg = stringResource(R.string.plugin_diag_export_success)
+    val diagExportFailedMsg = stringResource(R.string.plugin_diag_export_failed)
+    val diagShareFailedMsg = stringResource(R.string.plugin_diag_share_failed)
+    val diagClearedToastMsg = stringResource(R.string.plugin_diag_cleared_toast)
+    LaunchedEffect(pluginSourceViewModel, showPluginDiagnosticsDialog) {
+        if (pluginSourceViewModel != null && pluginSourceViewModel.isPluginRuntimeAvailable) {
+            allPluginLogCount = pluginSourceViewModel.getDiagnosticLogCount(pluginId = null)
+        }
     }
     val vmAppLanguage = perSourceStorageViewModel?.appLanguage?.collectAsStateWithLifecycle()?.value
     val resolvedAppLanguage = appLanguage
@@ -243,6 +270,25 @@ fun SettingsCenterScreen(
     val sheetOverscroll = rememberMochiOverscrollEffect()
     val dragOffsetPx = remember { Animatable(0f) }
     val dragScope = rememberCoroutineScope()
+    val exportAllPluginLogsLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument(PluginDiagnosticLogExporter.FILE_MIME_TYPE),
+    ) { targetUri ->
+        val vm = pluginSourceViewModel ?: return@rememberLauncherForActivityResult
+        if (targetUri == null) return@rememberLauncherForActivityResult
+        dragScope.launch {
+            val writeResult = runCatching {
+                val reportText = vm.buildDiagnosticReport(pluginId = null)
+                withContext(Dispatchers.IO) {
+                    PluginDiagnosticLogExporter.writeReportToUri(context, targetUri, reportText).getOrThrow()
+                }
+            }
+            writeResult.onSuccess {
+                toastController.showSuccess(diagExportSuccessMsg)
+            }.onFailure {
+                toastController.showError(diagExportFailedMsg)
+            }
+        }
+    }
     val dismissThresholdPx = with(density) { 110.dp.toPx() }
     val maxScrimFadePx = with(density) { 320.dp.toPx() }.coerceAtLeast(1f)
     LaunchedEffect(dragOffsetPx.value, onDismissDragProgress, maxScrimFadePx) {
@@ -564,6 +610,16 @@ fun SettingsCenterScreen(
                                                             }
                                                         },
                                                     )
+                                                    if (pluginSourceViewModel?.isPluginRuntimeAvailable == true) {
+                                                        WeiloMochiListRow(
+                                                            title = stringResource(R.string.plugin_diag_settings_row_title),
+                                                            subtitle = stringResource(R.string.plugin_diag_settings_row_subtitle),
+                                                            value = stringResource(R.string.plugin_diag_entries_count, allPluginLogCount),
+                                                            chevron = true,
+                                                            onClick = { showPluginDiagnosticsDialog = true },
+                                                            modifier = Modifier.testTag("settings_export_plugin_logs"),
+                                                        )
+                                                    }
                                                 }
                                             }
 
@@ -633,8 +689,8 @@ fun SettingsCenterScreen(
                                                     modifier = Modifier
                                                         .width(36.dp)
                                                         .height(4.5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(colors.labelTertiary.copy(alpha = 0.45f), CircleShape),
+                                                        .clip(AmShapes.Capsule)
+                                                        .background(colors.labelTertiary.copy(alpha = 0.45f), AmShapes.Capsule),
                                                 )
                                                 Spacer(modifier = Modifier.height(6.dp))
                                                 Box(
@@ -701,6 +757,85 @@ fun SettingsCenterScreen(
                     onDismiss = { showRebuildIndexConfirm = false },
                     onRebuildCatalogIndex = onRebuildCatalogIndex,
                 )
+                if (pluginSourceViewModel?.isPluginRuntimeAvailable == true) {
+                    val diagActions = buildList {
+                        add(
+                            weiloDialogAction(
+                                label = stringResource(R.string.plugin_diag_dialog_share_action),
+                                role = MochiDialogActionRole.Primary,
+                                onClick = {
+                                    showPluginDiagnosticsDialog = false
+                                    dragScope.launch {
+                                        val shareResult = runCatching {
+                                            val fileName = pluginSourceViewModel.suggestedDiagnosticFileName(pluginId = null)
+                                            val reportText = pluginSourceViewModel.buildDiagnosticReport(pluginId = null)
+                                            withContext(Dispatchers.IO) {
+                                                PluginDiagnosticLogExporter.writeShareFileAndCreateIntent(
+                                                    context = context,
+                                                    fileName = fileName,
+                                                    reportText = reportText,
+                                                    chooserTitle = diagShareChooserTitle,
+                                                )
+                                            }
+                                        }
+                                        shareResult.onSuccess { intent ->
+                                            runCatching { context.startActivity(intent) }
+                                                .onFailure { toastController.showError(diagShareFailedMsg) }
+                                        }.onFailure {
+                                            toastController.showError(diagShareFailedMsg)
+                                        }
+                                    }
+                                },
+                            ),
+                        )
+                        add(
+                            weiloDialogAction(
+                                label = stringResource(R.string.plugin_diag_dialog_save_action),
+                                role = MochiDialogActionRole.Default,
+                                onClick = {
+                                    showPluginDiagnosticsDialog = false
+                                    runCatching {
+                                        exportAllPluginLogsLauncher.launch(
+                                            pluginSourceViewModel.suggestedDiagnosticFileName(pluginId = null),
+                                        )
+                                    }.onFailure {
+                                        toastController.showError(diagExportFailedMsg)
+                                    }
+                                },
+                            ),
+                        )
+                        if (allPluginLogCount > 0) {
+                            add(
+                                weiloDialogAction(
+                                    label = stringResource(R.string.plugin_diag_clear_all_action),
+                                    role = MochiDialogActionRole.Destructive,
+                                    onClick = {
+                                        showPluginDiagnosticsDialog = false
+                                        dragScope.launch {
+                                            pluginSourceViewModel.clearDiagnosticLogs(pluginId = null)
+                                            allPluginLogCount = 0
+                                            toastController.showInfo(diagClearedToastMsg)
+                                        }
+                                    },
+                                ),
+                            )
+                        }
+                        add(
+                            weiloDialogAction(
+                                label = stringResource(R.string.server_settings_cancel),
+                                role = MochiDialogActionRole.Cancel,
+                            ),
+                        )
+                    }
+                    WeiloMochiDialog(
+                        visible = showPluginDiagnosticsDialog,
+                        onDismissRequest = { showPluginDiagnosticsDialog = false },
+                        title = stringResource(R.string.plugin_diag_dialog_title),
+                        message = stringResource(R.string.plugin_diag_dialog_message, allPluginLogCount),
+                        actions = diagActions,
+                        modifier = Modifier.testTag("settings_plugin_diagnostics_dialog"),
+                    )
+                }
             }
         }
     }

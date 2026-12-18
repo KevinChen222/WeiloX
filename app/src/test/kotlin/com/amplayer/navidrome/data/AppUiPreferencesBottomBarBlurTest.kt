@@ -28,7 +28,7 @@ class AppUiPreferencesBottomBarBlurTest {
         val snapshot = AppUiPrefsSnapshot()
         assertEquals(AppUiPrefsSnapshot.DEFAULT_THEME_MODE_NAME, snapshot.themeModeName)
         assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_TIER_NAME, snapshot.glassTierName)
-        assertEquals("BALANCED_HAZE", snapshot.glassTierName)
+        assertEquals("ULTRA_LIQUID_GLASS", snapshot.glassTierName)
         assertEquals(1.0f, snapshot.glassBlurStrength, 1e-5f)
         assertEquals(AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH, snapshot.glassBlurStrength, 1e-5f)
         assertNull(snapshot.customFontPath)
@@ -36,29 +36,29 @@ class AppUiPreferencesBottomBarBlurTest {
     }
 
     @Test
-    fun `glass tier persists supported styles and normalizes legacy or unknown names to Balanced Haze`() = runBlocking {
+    fun `glass tier persists supported styles and normalizes legacy or unknown names safely`() = runBlocking {
         val file = File(folder.root, "glass_tier_round_trip.preferences_pb")
         withDataStore(file) { store ->
             val repo = AppUiPreferencesRepository(dataStore = store, context = null)
-            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
-
-            repo.setGlassTierName("ULTRA_LIQUID_GLASS")
             assertEquals("ULTRA_LIQUID_GLASS", repo.preferences.first().glassTierName)
 
             repo.setGlassTierName("BALANCED_HAZE")
             assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
 
+            repo.setGlassTierName("ULTRA_LIQUID_GLASS")
+            assertEquals("ULTRA_LIQUID_GLASS", repo.preferences.first().glassTierName)
+
             repo.setGlassTierName("FEATHER_STATIC")
             assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
 
             repo.setGlassTierName("LEGACY_FROSTED")
-            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
+            assertEquals("ULTRA_LIQUID_GLASS", repo.preferences.first().glassTierName)
         }
 
         // Re-open DataStore to verify the normalized value survived on disk.
         withDataStore(file) { store ->
             val repo = AppUiPreferencesRepository(dataStore = store, context = null)
-            assertEquals("BALANCED_HAZE", repo.preferences.first().glassTierName)
+            assertEquals("ULTRA_LIQUID_GLASS", repo.preferences.first().glassTierName)
         }
     }
 

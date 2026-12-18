@@ -10,7 +10,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
@@ -26,7 +25,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
@@ -54,6 +52,8 @@ import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
+import com.amplayer.navidrome.core.designsystem.theme.toHardwareClipShape
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.AuthMode
 import com.amplayer.navidrome.core.model.Playlist
@@ -63,7 +63,6 @@ import com.amplayer.navidrome.data.CustomArtworkState
 import com.amplayer.navidrome.ui.CustomArtworkFeedbackMessage
 import java.io.File
 import kotlinx.coroutines.flow.Flow
-import ui.feice.mochi.shape.MochiRoundedRectangle
 
 @Stable
 interface CustomArtworkController {
@@ -178,7 +177,7 @@ fun CustomOverrideArtwork(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
-    shape: Shape = MochiRoundedRectangle(cornerRadius),
+    shape: Shape = cachedMochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
@@ -236,34 +235,22 @@ fun CustomOverrideArtwork(
         }
     }
 
+    val resolvedShape = remember(shape) { shape.toHardwareClipShape() }
+
     Box(
         modifier = (if (enforceSquare) modifier.aspectRatio(1f) else modifier)
-            .clip(shape)
+            .clip(resolvedShape)
             .background(placeholderColor)
             .drawWithCache {
                 val stroke = Stroke(width = 1.dp.toPx())
-                if (shape is RoundedCornerShape) {
-                    val crPx = shape.topStart.toPx(size, this)
-                        .coerceIn(0f, size.minDimension * 0.5f)
-                    val corner = CornerRadius(crPx, crPx)
-                    onDrawWithContent {
-                        drawContent()
-                        drawRoundRect(
-                            color = borderColor,
-                            cornerRadius = corner,
-                            style = stroke,
-                        )
-                    }
-                } else {
-                    val outline = shape.createOutline(size, layoutDirection, this)
-                    onDrawWithContent {
-                        drawContent()
-                        drawOutline(
-                            outline = outline,
-                            color = borderColor,
-                            style = stroke,
-                        )
-                    }
+                val outline = resolvedShape.createOutline(size, layoutDirection, this)
+                onDrawWithContent {
+                    drawContent()
+                    drawOutline(
+                        outline = outline,
+                        color = borderColor,
+                        style = stroke,
+                    )
                 }
             },
         contentAlignment = Alignment.Center,
@@ -294,7 +281,7 @@ fun PlaylistCoverArtwork(
     modifier: Modifier = Modifier,
     contentDescription: String? = playlist.name,
     cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
-    shape: Shape = MochiRoundedRectangle(cornerRadius),
+    shape: Shape = cachedMochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,
@@ -329,7 +316,7 @@ fun ArtistAvatarArtwork(
     modifier: Modifier = Modifier,
     contentDescription: String? = artist.name,
     cornerRadius: Dp = AmArtworkRadii.GridCardDp.dp,
-    shape: Shape = MochiRoundedRectangle(cornerRadius),
+    shape: Shape = cachedMochiRoundedRectangle(cornerRadius),
     placeholderColor: Color = AmTheme.colors.artworkPlaceholder,
     borderColor: Color = AmTheme.colors.artworkBorder,
     enforceSquare: Boolean = true,

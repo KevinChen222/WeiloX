@@ -96,7 +96,8 @@ class LyricsViewModel internal constructor(
         .map { playback ->
             PlaybackLyricsSignal(
                 song = playback.currentSong,
-                isPlaybackActive = playback.isPlaying || playback.isBuffering,
+                isPlaying = playback.isPlaying,
+                isBuffering = playback.isBuffering,
                 statusBarEnabled = playback.statusBarLyricsEnabled,
                 offlineMode = playback.offlineMode,
             )
@@ -114,7 +115,9 @@ class LyricsViewModel internal constructor(
                 panelVisible = visible,
                 statusBarEnabled = signal.statusBarEnabled,
                 remoteAllowed = remoteAllowed && !signal.offlineMode,
-                isPlaybackActive = signal.isPlaybackActive,
+                isPlaybackActive = signal.isPlaying || signal.isBuffering,
+                isPlaying = signal.isPlaying,
+                isBuffering = signal.isBuffering,
                 preloadDebounceMs = preloadDebounceMs,
             )
         }
@@ -266,7 +269,8 @@ class LyricsViewModel internal constructor(
 
     private data class PlaybackLyricsSignal(
         val song: Song?,
-        val isPlaybackActive: Boolean,
+        val isPlaying: Boolean,
+        val isBuffering: Boolean,
         val statusBarEnabled: Boolean,
         val offlineMode: Boolean,
     )
@@ -307,11 +311,26 @@ internal data class LyricsRequest(
             statusBarEnabled: Boolean,
             remoteAllowed: Boolean,
             isPlaybackActive: Boolean = false,
+            isPlaying: Boolean = isPlaybackActive,
+            isBuffering: Boolean = false,
             preloadDebounceMs: Long = LYRICS_PRELOAD_DEBOUNCE_MS,
         ): LyricsRequest {
             val mode = if (remoteAllowed) LyricsLookupMode.ONLINE else LyricsLookupMode.LOCAL_ONLY
-            val immediateDemand = panelVisible == true || statusBarEnabled
-            val shouldAutoLoad = immediateDemand || isPlaybackActive
+            // Defer background plugin lyrics lookups until audio is actually ready/playing so
+            // getLyric never contends with getMediaSource during buffering/resolution, unless
+            // the user explicitly has the lyrics panel open.
+            val isPluginReady = isPlaying && !isBuffering
+            val immediateDemand = if (song.serverId.isPluginId) {
+                panelVisible == true || (statusBarEnabled && isPluginReady)
+            } else {
+                panelVisible == true || statusBarEnabled
+            }
+            val effectivePlaybackActive = if (song.serverId.isPluginId) {
+                isPluginReady
+            } else {
+                isPlaybackActive || isPlaying || isBuffering
+            }
+            val shouldAutoLoad = immediateDemand || effectivePlaybackActive
             return LyricsRequest(
                 song = song,
                 automaticMode = if (shouldAutoLoad) mode else LyricsLookupMode.CACHE_ONLY,

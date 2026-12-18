@@ -1,0 +1,284 @@
+package com.amplayer.navidrome.core.pluginruntime.diagnostics
+
+import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
+import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
+import com.amplayer.navidrome.core.pluginruntime.http.OkHttpPluginHttpProxy
+import com.amplayer.navidrome.core.pluginruntime.http.PluginHttpRequest
+import com.amplayer.navidrome.core.pluginruntime.sandbox.InProcessQuickJsEngine
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginEvalMode
+import com.amplayer.navidrome.core.pluginruntime.sandbox.PluginJsEvalRequest
+import com.amplayer.navidrome.core.pluginruntime.security.AesGcmJvmPluginSecretCipher
+import com.amplayer.navidrome.core.pluginruntime.security.PluginCookieJarRegistry
+import com.amplayer.navidrome.core.pluginruntime.security.PluginEncryptedFileStore
+import com.amplayer.navidrome.core.pluginruntime.security.PluginUserVariablesStore
+import com.amplayer.navidrome.core.source.PluginAuthSpec
+import com.amplayer.navidrome.core.source.PluginLogCategory
+import com.amplayer.navidrome.core.source.PluginLogLevel
+import com.amplayer.navidrome.core.source.PluginNetworkPolicy
+import com.amplayer.navidrome.core.source.PluginUserVariableSpec
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicLong
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+class PluginDiagnosticLogStoreAndInstrumentationTest {
+
+    private lateinit var tempDir: File
+
+    @Before
+    fun setUp() {
+        tempDir = Files.createTempDirectory("weilox-plugin-diag-test").toFile()
+    }
+
+    @After
+    fun tearDown() {
+        tempDir.deleteRecursively()
+    }
+
+    @Test
+    fun `store enforces ring buffer cap filters by pluginId clears selectively and reloads persisted jsonl`() {
+        val file = File(tempDir, "plugin_diagnostics/plugin_runtime.jsonl")
+        val clock = AtomicLong(1_700_000_000_000L)
+        val store = PluginDiagnosticLogStore(
+            storageFile = file,
+            maxEntries = 5,
+            maxFileBytes = 64 * 1024L,
+            clockMs = { clock.getAndAdd(1_000L) },
+            asyncPersistence = false,
+        )
+
+        store.log(PluginLogLevel.INFO, PluginLogCategory.HTTP, "p1", "e1", "m1 Authorization: Bearer secretToken123")
+        store.log(PluginLogLevel.WARN, PluginLogCategory.AUTH, "p2", "e2", "m2")
+        store.log(PluginLogLevel.INFO, PluginLogCategory.STREAM, "p1", "e3", "m3")
+        store.log(PluginLogLevel.ERROR, PluginLogCategory.DRM, "p2", "e4", "m4")
+        store.log(PluginLogLevel.INFO, PluginLogCategory.PLAYBACK, "p1", "e5", "m5")
+        store.log(PluginLogLevel.DEBUG, PluginLogCategory.JS_CONSOLE, "p1", "e6", "m6")
+
+        assertEquals(5, store.entryCount())
+        assertEquals(3, store.entryCount("p1"))
+        assertEquals(2, store.entryCount("p2"))
+        // Oldest entry e1 was evicted by ring cap 5
+        assertEquals(listOf("e2", "e3", "e4", "e5", "e6"), store.snapshot().map { it.event })
+
+        // Verify persisted file never contains raw secret
+        val rawFileText = file.readText(Charsets.UTF_8)
+        assertFalse(rawFileText.contains("secretToken123"))
+
+        // Reload in a brand new store instance
+        val reloaded = PluginDiagnosticLogStore(
+            storageFile = file,
+            maxEntries = 5,
+            maxFileBytes = 64 * 1024L,
+            asyncPersistence = false,
+        )
+        assertEquals(5, reloaded.entryCount())
+        assertEquals(listOf("e3", "e5", "e6"), reloaded.snapshot("p1").map { it.event })
+
+        // Clear only p1
+        reloaded.clear("p1")
+        assertEquals(0, reloaded.entryCount("p1"))
+        assertEquals(2, reloaded.entryCount("p2"))
+
+        val reloadedAfterSelectiveClear = PluginDiagnosticLogStore(
+            storageFile = file,
+            maxEntries = 5,
+            maxFileBytes = 64 * 1024L,
+            asyncPersistence = false,
+        )
+        assertEquals(listOf("e2", "e4"), reloadedAfterSelectiveClear.snapshot().map { it.event })
+
+        // Clear all
+        reloadedAfterSelectiveClear.clear(null)
+        assertEquals(0, reloadedAfterSelectiveClear.entryCount())
+        assertFalse(file.exists())
+    }
+
+    @Test
+    fun `in process quickjs engine forwards console log warn error debug and redacts secrets`() = runBlocking {
+        val logStore = PluginDiagnosticLogStore(storageFile = null, asyncPersistence = false)
+        val fileStore = PluginEncryptedFileStore(File(tempDir, "enc"), AesGcmJvmPluginSecretCipher())
+        val httpProxy = OkHttpPluginHttpProxy(PluginCookieJarRegistry(fileStore), diagnosticLogger = logStore)
+        val engine = InProcessQuickJsEngine(httpProxy = httpProxy, diagnosticLogger = logStore)
+
+        try {
+            val script = """
+                module.exports = {
+                  platform: "ConsoleDemo",
+                  async getMediaSource(item) {
+                    console.debug("debug check", item.id);
+                    console.log("resolving with Authorization: Bearer superSecretJsBearer999");
+                    console.warn("fallback warning media-user-token=appleMutSecretInJs");
+                    console.error("fatal detail https://cdn.example.com/a.m3u8?token=urlSecret777&lang=en");
+                    return { url: "https://cdn.example.com/audio.mp3" };
+                  }
+                };
+            """.trimIndent()
+
+            val result = engine.evaluate(
+                PluginJsEvalRequest(
+                    pluginId = "mf_console_demo",
+                    mode = PluginEvalMode.CALL_MUSICFREE_METHOD,
+                    scriptCode = script,
+                    methodPath = "getMediaSource",
+                    argsJson = """[{"id":"song-1"}]""",
+                ),
+            )
+            assertTrue(result.ok)
+
+            val consoleEntries = logStore.snapshot("mf_console_demo")
+                .filter { it.category == PluginLogCategory.JS_CONSOLE }
+            assertEquals(4, consoleEntries.size)
+            assertEquals(PluginLogLevel.DEBUG, consoleEntries[0].level)
+            assertEquals(PluginLogLevel.INFO, consoleEntries[1].level)
+            assertEquals(PluginLogLevel.WARN, consoleEntries[2].level)
+            assertEquals(PluginLogLevel.ERROR, consoleEntries[3].level)
+
+            val joined = consoleEntries.joinToString("\n") { it.message }
+            assertFalse(joined.contains("superSecretJsBearer999"))
+            assertFalse(joined.contains("appleMutSecretInJs"))
+            assertFalse(joined.contains("urlSecret777"))
+            assertTrue(joined.contains("lang=en"))
+            assertTrue(joined.contains("[REDACTED len="))
+        } finally {
+            engine.close()
+        }
+    }
+
+    @Test
+    fun `http proxy logs responses allowlist blocks and 429 cooldowns without leaking secrets`() = runBlocking {
+        val logStore = PluginDiagnosticLogStore(storageFile = null, asyncPersistence = false)
+        val fileStore = PluginEncryptedFileStore(File(tempDir, "enc_http"), AesGcmJvmPluginSecretCipher())
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val code = if (req.url.encodedPath.contains("rate")) 429 else 200
+                Response.Builder()
+                    .request(req)
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(code)
+                    .message(if (code == 429) "Too Many Requests" else "OK")
+                    .apply {
+                        if (code == 429) header("Retry-After", "2")
+                    }
+                    .body("""{"ok":true}""".toResponseBody("application/json".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val proxy = OkHttpPluginHttpProxy(
+            cookieJarRegistry = PluginCookieJarRegistry(fileStore),
+            baseClient = fakeClient,
+            delayFn = {},
+            diagnosticLogger = logStore,
+        )
+        proxy.updatePluginNetworkPolicy(
+            pluginId = "mf_apple",
+            policy = PluginNetworkPolicy(
+                allowedHosts = persistentListOf("api.example.com"),
+                allowPrivateNetwork = false,
+            ),
+        )
+
+        // 1) Allowed request with sensitive header + query param
+        val okResp = proxy.execute(
+            PluginHttpRequest(
+                pluginId = "mf_apple",
+                url = "https://api.example.com/v1/song?id=10&token=secretQueryTok",
+                method = "GET",
+                headers = mapOf(
+                    "Authorization" to "Bearer secretHeaderBearer",
+                    "Media-User-Token" to "secretAppleMutHeader",
+                ),
+            ),
+        )
+        assertEquals(200, okResp.status)
+
+        // 2) Blocked host by allowlist
+        val blockedResp = proxy.execute(
+            PluginHttpRequest(
+                pluginId = "mf_apple",
+                url = "https://evil.other.com/steal?key=secretKey",
+                method = "GET",
+            ),
+        )
+        assertEquals(0, blockedResp.status)
+
+        // 3) 429 rate-limited response
+        val rateResp = proxy.execute(
+            PluginHttpRequest(
+                pluginId = "mf_apple",
+                url = "https://api.example.com/v1/rate",
+                method = "GET",
+            ),
+        )
+        assertEquals(429, rateResp.status)
+
+        val entries = logStore.snapshot("mf_apple")
+        val allText = entries.joinToString("\n") { "${it.event}: ${it.message} | ${it.detail.orEmpty()}" }
+        assertTrue(entries.any { it.event == "http_response" && it.message.contains("-> 200") })
+        assertTrue(entries.any { it.event == "http_blocked" && it.level == PluginLogLevel.WARN })
+        assertTrue(entries.any { it.event == "http_rate_limited" && it.level == PluginLogLevel.WARN })
+        assertTrue(allText.contains("id=10"))
+        assertFalse(allText.contains("secretQueryTok"))
+        assertFalse(allText.contains("secretHeaderBearer"))
+        assertFalse(allText.contains("secretAppleMutHeader"))
+        assertFalse(allText.contains("secretKey"))
+    }
+
+    @Test
+    fun `auth coordinator logs user variable key names and counts without leaking values`() = runBlocking {
+        val logStore = PluginDiagnosticLogStore(storageFile = null, asyncPersistence = false)
+        val fileStore = PluginEncryptedFileStore(File(tempDir, "enc_auth"), AesGcmJvmPluginSecretCipher())
+        val cookieRegistry = PluginCookieJarRegistry(fileStore)
+        val varsStore = PluginUserVariablesStore(fileStore)
+        val httpProxy = OkHttpPluginHttpProxy(cookieRegistry, diagnosticLogger = logStore)
+        val engine = InProcessQuickJsEngine(httpProxy = httpProxy, diagnosticLogger = logStore)
+        val adapter = MusicFreePluginAdapter(jsEngine = engine, diagnosticLogger = logStore)
+        val authCoordinator = PluginAuthCoordinator(
+            adapter = adapter,
+            fileStore = fileStore,
+            cookieJarRegistry = cookieRegistry,
+            userVariablesStore = varsStore,
+            diagnosticLogger = logStore,
+        )
+
+        try {
+            val authSpec = PluginAuthSpec(
+                userVariables = persistentListOf(
+                    PluginUserVariableSpec(key = "media_user_token", name = "Media User Token", secret = true),
+                    PluginUserVariableSpec(key = "storefront", name = "Storefront", secret = false),
+                ),
+            )
+            authCoordinator.saveUserVariables(
+                pluginId = "mf_auth_test",
+                scriptCode = "module.exports = { platform: 'AuthTest' };",
+                authSpec = authSpec,
+                values = mapOf(
+                    "media_user_token" to "SUPER_PRIVATE_APPLE_MUT_VALUE",
+                    "storefront" to "us",
+                ),
+            )
+
+            val entries = logStore.snapshot("mf_auth_test").filter { it.category == PluginLogCategory.AUTH }
+            val allText = entries.joinToString("\n") { "${it.event}: ${it.message} | ${it.detail.orEmpty()}" }
+            assertTrue(entries.any { it.event == "save_user_variables" })
+            assertTrue(allText.contains("media_user_token"))
+            assertTrue(allText.contains("storefront"))
+            assertFalse(allText.contains("SUPER_PRIVATE_APPLE_MUT_VALUE"))
+        } finally {
+            engine.close()
+        }
+    }
+}

@@ -10,7 +10,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -22,6 +21,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -36,11 +36,14 @@ import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.model.ParametricEqSettings
 import kotlin.math.hypot
 import ui.feice.mochi.basic.Text
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.theme.MochiTheme
 
 private val EqChartGridFreqsHz = listOf(60.0, 250.0, 1_000.0, 4_000.0, 16_000.0)
 private val EqChartGridLabels = listOf("60", "250", "1k", "4k", "16k")
-private val EqChartShape = RoundedCornerShape(16.dp)
+private val EqChartShape: Shape by lazy(LazyThreadSafetyMode.PUBLICATION) {
+    MochiRoundedRectangle(16.dp)
+}
 
 @Composable
 internal fun PeqFrequencyResponseChart(

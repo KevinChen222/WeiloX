@@ -10,7 +10,7 @@
   };
 
   var MAX_CONSOLE_LOGS = 64;
-  var MAX_CONSOLE_LINE_CHARS = 512;
+  var MAX_CONSOLE_LINE_CHARS = 1024;
   var _logs = [];
 
   function pushRawLogLine(line) {
