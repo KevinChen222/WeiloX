@@ -58,6 +58,8 @@ data class AmPlayerBackupPayload(
     val dsdOutputModeName: String? = null,
     val perDeviceProfilesEnabled: Boolean? = null,
     val localScannerConfig: LocalScannerConfig? = null,
+    val swipeRightAction: String? = null,
+    val swipeLeftAction: String? = null,
 ) {
     companion object {
         const val LEGACY_V1_SCHEMA_VERSION = 1

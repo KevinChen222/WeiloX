@@ -315,7 +315,7 @@ internal class DailyRecommendationSnapshotReader(
         val heroAlbumIds = resolvedSongs
             .mapNotNull { it.albumId?.takeIf(String::isNotBlank) }
             .distinct()
-            .take(MAX_HERO_ALBUMS)
+            .take(MAX_HERO_ALBUMS + HERO_ALBUM_DEDUPE_BUFFER)
         val resolvedAlbums = readScopedAlbums(server, heroAlbumIds)
         val itemLanes = itemKeys.associate { it.songId to it.lane }.filterValues { it.isNotBlank() }
         val itemReasonCodes = itemKeys.mapNotNull { key ->
@@ -653,6 +653,7 @@ internal class DailyRecommendationSnapshotReader(
         const val COLD_START_EVENT_THRESHOLD = 10
         const val MAX_POSITIVE_EVENTS_PER_SONG_DAY = 3
         const val MAX_HERO_ALBUMS = 8
+        const val HERO_ALBUM_DEDUPE_BUFFER = 2
         const val EXPOSURE_DAYS = 45L
         const val SNAPSHOT_EXPORT_MAX_BATCH = 1000
         const val LEGACY_HISTORY_RETENTION_MS = 180L * DailyRecommendationStore.DAY_MS

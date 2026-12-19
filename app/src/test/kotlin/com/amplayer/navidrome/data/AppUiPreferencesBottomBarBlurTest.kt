@@ -197,6 +197,43 @@ class AppUiPreferencesBottomBarBlurTest {
         }
     }
 
+    @Test
+    fun `track swipe actions default to PLAY_NEXT and PLAY_LATER, persist round-trip, and fall back safely`() = runBlocking {
+        val defaults = AppUiPrefsSnapshot()
+        assertEquals(TrackSwipeAction.PLAY_NEXT, defaults.swipeRightAction)
+        assertEquals(TrackSwipeAction.PLAY_LATER, defaults.swipeLeftAction)
+
+        assertEquals(TrackSwipeAction.TOGGLE_FAVORITE, TrackSwipeAction.fromWireKey("toggle_favorite", TrackSwipeAction.DefaultRight))
+        assertEquals(TrackSwipeAction.ADD_TO_PLAYLIST, TrackSwipeAction.fromWireKey("ADD_TO_PLAYLIST", TrackSwipeAction.DefaultLeft))
+        assertEquals(TrackSwipeAction.PLAY_NEXT, TrackSwipeAction.fromWireKey("bogus_action", TrackSwipeAction.DefaultRight))
+        assertEquals(TrackSwipeAction.PLAY_LATER, TrackSwipeAction.fromWireKey(null, TrackSwipeAction.DefaultLeft))
+        assertNull(TrackSwipeAction.fromWireKeyOrNull("unknown_swipe_action"))
+
+        val file = File(folder.root, "track_swipe_actions.preferences_pb")
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            assertEquals(TrackSwipeAction.PLAY_NEXT, repo.preferences.first().swipeRightAction)
+            assertEquals(TrackSwipeAction.PLAY_LATER, repo.preferences.first().swipeLeftAction)
+
+            repo.setSwipeRightAction(TrackSwipeAction.TOGGLE_FAVORITE)
+            repo.setSwipeLeftAction(TrackSwipeAction.DOWNLOAD_OFFLINE)
+            val updated = repo.preferences.first()
+            assertEquals(TrackSwipeAction.TOGGLE_FAVORITE, updated.swipeRightAction)
+            assertEquals(TrackSwipeAction.DOWNLOAD_OFFLINE, updated.swipeLeftAction)
+        }
+
+        // Re-open DataStore to verify disk persistence
+        withDataStore(file) { store ->
+            val repo = AppUiPreferencesRepository(dataStore = store, context = null)
+            val reopened = repo.preferences.first()
+            assertEquals(TrackSwipeAction.TOGGLE_FAVORITE, reopened.swipeRightAction)
+            assertEquals(TrackSwipeAction.DOWNLOAD_OFFLINE, reopened.swipeLeftAction)
+
+            repo.setSwipeRightAction(TrackSwipeAction.NONE)
+            assertEquals(TrackSwipeAction.NONE, repo.preferences.first().swipeRightAction)
+        }
+    }
+
     private suspend fun withDataStore(file: File, block: suspend (DataStore<Preferences>) -> Unit) {
         val job = Job()
         try {

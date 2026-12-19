@@ -86,8 +86,10 @@ import com.amplayer.navidrome.ui.common.CustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.LocalTrackSwipeConfig
 import com.amplayer.navidrome.ui.common.LocalWritablePlaylistIdsObserver
 import com.amplayer.navidrome.ui.common.SongActions
+import com.amplayer.navidrome.ui.common.TrackSwipeConfig
 import com.amplayer.navidrome.ui.common.toStringRes
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.lyrics.LyricsViewModel
@@ -314,6 +316,15 @@ fun AppleMusicAppShell(
             }
         }
 
+        val swipeRightAction by uiSettingsViewModel.swipeRightAction.collectAsStateWithLifecycle()
+        val swipeLeftAction by uiSettingsViewModel.swipeLeftAction.collectAsStateWithLifecycle()
+        val trackSwipeConfig = remember(swipeRightAction, swipeLeftAction) {
+            TrackSwipeConfig(
+                rightAction = swipeRightAction,
+                leftAction = swipeLeftAction,
+            )
+        }
+
         CompositionLocalProvider(
             LocalCustomAvatarPath provides uiSettingsViewModel.customAvatarPath.collectAsStateWithLifecycle().value,
             LocalCustomArtworkState provides uiSettingsViewModel.customArtworkState.collectAsStateWithLifecycle().value,
@@ -323,6 +334,7 @@ fun AppleMusicAppShell(
             LocalCelebrationEdgeGlow provides celebrationEdgeGlowController,
             LocalPlaylistActions provides playlistEditorViewModel.editor,
             LocalSongActions provides songActions,
+            LocalTrackSwipeConfig provides trackSwipeConfig,
             LocalAmBottomChromePadding provides bottomChromeClearance,
             LocalAmBrowseBackdropAllowed provides isBrowseBackdropAllowed,
             LocalAmDockBackdropScrollSignal provides dockBackdropScrollSignal,

@@ -51,6 +51,7 @@ import com.amplayer.navidrome.data.CustomFontManager
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
+import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
@@ -294,6 +295,24 @@ class UiSettingsViewModel internal constructor(
             initialValue = NowPlayingBadgeMode.Default,
         )
 
+    val swipeRightAction: StateFlow<TrackSwipeAction> = uiPrefs
+        .map { it.swipeRightAction }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = TrackSwipeAction.DefaultRight,
+        )
+
+    val swipeLeftAction: StateFlow<TrackSwipeAction> = uiPrefs
+        .map { it.swipeLeftAction }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = TrackSwipeAction.DefaultLeft,
+        )
+
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
         .map { it.recentSearches }
         .distinctUntilChanged()
@@ -370,6 +389,18 @@ class UiSettingsViewModel internal constructor(
     fun setNowPlayingBadgeMode(mode: NowPlayingBadgeMode) {
         scope.launch {
             uiPreferencesRepository.setNowPlayingBadgeMode(mode)
+        }
+    }
+
+    fun setSwipeRightAction(action: TrackSwipeAction) {
+        scope.launch {
+            uiPreferencesRepository.setSwipeRightAction(action)
+        }
+    }
+
+    fun setSwipeLeftAction(action: TrackSwipeAction) {
+        scope.launch {
+            uiPreferencesRepository.setSwipeLeftAction(action)
         }
     }
 

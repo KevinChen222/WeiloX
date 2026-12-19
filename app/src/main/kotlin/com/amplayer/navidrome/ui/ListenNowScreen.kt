@@ -238,6 +238,8 @@ fun ListenNowScreen(
     onOpenServerManager: () -> Unit = {},
     reselectEvents: Flow<AmTabDestination>? = null,
     dailyRecommendationsHeroCard: (@Composable (bottomBlurEffect: RenderEffect?, placeholderIcon: ImageVector) -> Unit)? = null,
+    dailyRecommendationsLeadAlbumId: String? = null,
+    dailyRecommendationsLeadCoverArtId: String? = null,
     recommendedHeroAlbums: ImmutableList<Album> = persistentListOf(),
     pluginHomeError: PluginUiError? = null,
     onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
@@ -512,16 +514,26 @@ fun ListenNowScreen(
             ?.toImmutableList()
             ?: persistentListOf()
     }
+    val hasDailyHeroCard = dailyRecommendationsHeroCard != null
+    val excludedLeadAlbumId = if (hasDailyHeroCard) dailyRecommendationsLeadAlbumId else null
+    val excludedLeadCoverArtId = if (hasDailyHeroCard) dailyRecommendationsLeadCoverArtId else null
     val effectiveNewest = if (listenNow.newestAlbums.isNotEmpty()) listenNow.newestAlbums else pagedSnapshot
-    val displayedHeroItems = remember(listenNow, effectiveNewest, recommendedHeroAlbums) {
+    val displayedHeroItems = remember(
+        listenNow,
+        effectiveNewest,
+        recommendedHeroAlbums,
+        excludedLeadAlbumId,
+        excludedLeadCoverArtId,
+    ) {
         resolveListenNowHeroItems(
             listenNow = listenNow,
             effectiveNewest = effectiveNewest,
             recommendedHeroAlbums = recommendedHeroAlbums,
+            excludedLeadAlbumId = excludedLeadAlbumId,
+            excludedLeadCoverArtId = excludedLeadCoverArtId,
         )
     }
 
-    val hasDailyHeroCard = dailyRecommendationsHeroCard != null
     LaunchedEffect(activeServer.id, hasDailyHeroCard) {
         val transitionedToDaily = hasDailyHeroCard && !scrollStates.lastHasDailyHeroCard
         scrollStates.lastHasDailyHeroCard = hasDailyHeroCard

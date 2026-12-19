@@ -397,6 +397,10 @@ private fun SettingsModalHost(
         onRebuildCatalogIndex = libraryBrowseViewModel::rebuildActiveServerCatalogIndex,
         showBackdropScrim = false,
         onDismissDragProgress = onDismissDragProgress,
+        swipeRightAction = uiPrefs.swipeRightAction,
+        swipeLeftAction = uiPrefs.swipeLeftAction,
+        onSelectSwipeRightAction = uiSettingsViewModel::setSwipeRightAction,
+        onSelectSwipeLeftAction = uiSettingsViewModel::setSwipeLeftAction,
     )
 }
 

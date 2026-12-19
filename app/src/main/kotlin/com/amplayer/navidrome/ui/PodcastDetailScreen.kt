@@ -707,8 +707,11 @@ fun PodcastDetailScreen(
                             Column(modifier = Modifier.fillMaxWidth()) {
                                 TrackSwipeActionRow(
                                     itemKey = "podcast_ep_${index}_${episode.id}",
+                                    song = episode,
                                     onPlayNext = { onPlayNext(episode) },
                                     onPlayLater = { onPlayLater(episode) },
+                                    onToggleFavorite = { onToggleStar(episode) },
+                                    onAddToPlaylist = { playlistActions.add(listOf(episode)) },
                                 ) {
                                     Row(
                                         modifier = Modifier

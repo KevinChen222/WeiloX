@@ -348,6 +348,8 @@ internal fun buildHomeRecentlyPlayedShelfItems(
     return items.toImmutableList()
 }
 
+private const val HERO_RECOMMENDED_ALBUM_LIMIT = 8
+
 private fun HomeShelfItem.withSanitizedHeroEyebrow(): HomeShelfItem {
     val sanitized = sanitizeHeroCardEyebrow(eyebrow)
     if (sanitized == eyebrow) return this
@@ -360,9 +362,50 @@ private fun HomeShelfItem.withSanitizedHeroEyebrow(): HomeShelfItem {
     }
 }
 
+private fun HomeShelfItem.heroAlbumIdOrNull(): String? = when (this) {
+    is HomeShelfItem.Album -> album.id.trim().takeIf { it.isNotEmpty() }
+    is HomeShelfItem.SongItem -> song.albumId?.trim()?.takeIf { it.isNotEmpty() }
+    is HomeShelfItem.Playlist,
+    is HomeShelfItem.Podcast,
+    is HomeShelfItem.ArtistItem,
+    -> null
+}
+
+private fun HomeShelfItem.heroCoverArtIdOrNull(): String? = when (this) {
+    is HomeShelfItem.Album -> album.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+    is HomeShelfItem.Playlist -> playlist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+    is HomeShelfItem.Podcast -> podcast.coverArt?.trim()?.takeIf { it.isNotEmpty() }
+    is HomeShelfItem.SongItem -> song.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+    is HomeShelfItem.ArtistItem -> artist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+}
+
+private fun filterAndDeduplicateHeroItems(
+    items: List<HomeShelfItem>,
+    excludedLeadAlbumId: String?,
+    excludedLeadCoverArtId: String?,
+    limit: Int? = null,
+): List<HomeShelfItem> {
+    val seenCoverArtIds = HashSet<String>(items.size)
+    val result = ArrayList<HomeShelfItem>(limit?.let { minOf(items.size, it) } ?: items.size)
+    for (item in items) {
+        val albumId = item.heroAlbumIdOrNull()
+        if (excludedLeadAlbumId != null && albumId == excludedLeadAlbumId) continue
+        val coverArtId = item.heroCoverArtIdOrNull()
+        if (excludedLeadCoverArtId != null && coverArtId == excludedLeadCoverArtId) continue
+        if (coverArtId != null && !seenCoverArtIds.add(coverArtId)) continue
+        result.add(item.withSanitizedHeroEyebrow())
+        if (limit != null && result.size >= limit) break
+    }
+    return result
+}
+
 /**
  * Resolves the Hero carousel cards rendered in slots `1..N` (after slot 0's Daily Recommendations),
- * ensuring no Hero card in slots `1..N` carries a Daily Recommendations eyebrow or badge.
+ * ensuring no Hero card in slots `1..N` carries a Daily Recommendations eyebrow/badge, duplicates
+ * Slot 0's lead album/cover art, or repeats identical cover art across hero cards.
+ *
+ * When excluding Slot 0's lead album/cover empties a non-empty list (e.g. a 1-album library),
+ * falls back safely to the unfiltered cover-deduplicated list so the Hero shelf stays populated.
  *
  * Priority:
  * 1. Explicit [ListenNowSectionsState.heroItems] when supplied (supports mixed Album & Playlist cards).
@@ -374,16 +417,56 @@ internal fun resolveListenNowHeroItems(
     listenNow: ListenNowSectionsState,
     effectiveNewest: ImmutableList<DomainAlbum>,
     recommendedHeroAlbums: ImmutableList<DomainAlbum> = persistentListOf(),
+    excludedLeadAlbumId: String? = null,
+    excludedLeadCoverArtId: String? = null,
 ): ImmutableList<HomeShelfItem> {
-    val raw: ImmutableList<HomeShelfItem> = when {
-        listenNow.heroItems.isNotEmpty() -> listenNow.heroItems
-        recommendedHeroAlbums.isNotEmpty() -> recommendedHeroAlbums.toHomeAlbumShelfItems()
-        listenNow.heroAlbums.isNotEmpty() -> listenNow.heroAlbums.toHomeAlbumShelfItems()
-        effectiveNewest.isNotEmpty() -> effectiveNewest.take(ListenNowLoader.HOME_HERO_LIMIT).toHomeAlbumShelfItems()
-        else -> persistentListOf()
+    val normLeadAlbumId = excludedLeadAlbumId?.trim()?.takeIf { it.isNotEmpty() }
+    val normLeadCoverArtId = excludedLeadCoverArtId?.trim()?.takeIf { it.isNotEmpty() }
+
+    val raw: ImmutableList<HomeShelfItem>
+    val resultLimit: Int?
+    when {
+        listenNow.heroItems.isNotEmpty() -> {
+            raw = listenNow.heroItems
+            resultLimit = null
+        }
+        recommendedHeroAlbums.isNotEmpty() -> {
+            raw = recommendedHeroAlbums.toHomeAlbumShelfItems()
+            resultLimit = HERO_RECOMMENDED_ALBUM_LIMIT
+        }
+        listenNow.heroAlbums.isNotEmpty() -> {
+            raw = listenNow.heroAlbums.toHomeAlbumShelfItems()
+            resultLimit = null
+        }
+        effectiveNewest.isNotEmpty() -> {
+            raw = effectiveNewest.toHomeAlbumShelfItems()
+            resultLimit = ListenNowLoader.HOME_HERO_LIMIT
+        }
+        else -> return persistentListOf()
     }
-    if (raw.none { isDailyRecommendationHeroLabel(it.eyebrow) }) return raw
-    return raw.map { it.withSanitizedHeroEyebrow() }.toImmutableList()
+
+    val filtered = filterAndDeduplicateHeroItems(
+        items = raw,
+        excludedLeadAlbumId = normLeadAlbumId,
+        excludedLeadCoverArtId = normLeadCoverArtId,
+        limit = resultLimit,
+    )
+    val resolved = if (filtered.isEmpty() && (normLeadAlbumId != null || normLeadCoverArtId != null)) {
+        filterAndDeduplicateHeroItems(
+            items = raw,
+            excludedLeadAlbumId = null,
+            excludedLeadCoverArtId = null,
+            limit = resultLimit,
+        )
+    } else {
+        filtered
+    }
+
+    // Preserve exact reference when no item was filtered, truncated, or mutated.
+    if (resolved.size == raw.size && resolved.indices.all { resolved[it] === raw[it] }) {
+        return raw
+    }
+    return resolved.toImmutableList()
 }
 
 /**

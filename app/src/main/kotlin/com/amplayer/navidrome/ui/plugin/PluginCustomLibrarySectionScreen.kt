@@ -523,8 +523,10 @@ internal fun LazyGridScope.pluginCustomLibrarySectionGridItems(
                 Column(modifier = Modifier.fillMaxWidth()) {
                     TrackSwipeActionRow(
                         itemKey = "csec_${section.id}_${index}_${song.id}",
+                        song = song,
                         onPlayNext = { songActions.playNext(song) },
                         onPlayLater = { songActions.playLater(song) },
+                        onAddToPlaylist = { playlistActions.add(listOf(song)) },
                     ) {
                         Row(
                             modifier = Modifier

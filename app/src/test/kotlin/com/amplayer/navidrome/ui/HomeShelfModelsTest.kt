@@ -361,4 +361,98 @@ class HomeShelfModelsTest {
         )
         assertTrue(combined.all { it is HomeShelfItem.Album || it is HomeShelfItem.Playlist })
     }
+
+    @Test
+    fun `hero resolution excludes Slot 0 lead album by albumId and backfills from extra candidates`() {
+        val recommended = persistentListOf(
+            sampleAlbum("r1"),
+            sampleAlbum("r2"),
+            sampleAlbum("r3"),
+            sampleAlbum("r4"),
+            sampleAlbum("r5"),
+            sampleAlbum("r6"),
+            sampleAlbum("r7"),
+            sampleAlbum("r8"),
+            sampleAlbum("r9"),
+            sampleAlbum("r10"),
+        )
+
+        val resolved = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(),
+            effectiveNewest = persistentListOf(),
+            recommendedHeroAlbums = recommended,
+            excludedLeadAlbumId = "r1",
+            excludedLeadCoverArtId = "al-r1",
+        )
+
+        assertEquals(8, resolved.size)
+        assertEquals(
+            listOf("album:r2", "album:r3", "album:r4", "album:r5", "album:r6", "album:r7", "album:r8", "album:r9"),
+            resolved.map { it.stableKey },
+        )
+    }
+
+    @Test
+    fun `hero resolution excludes different album sharing Slot 0 coverArtId and deduplicates repeated covers`() {
+        val sharedCoverWithLead = sampleAlbum("a-other").copy(coverArtId = "shared-lead-art")
+        val dupCoverFirst = sampleAlbum("a-dup-1").copy(coverArtId = "dup-art")
+        val dupCoverSecond = sampleAlbum("a-dup-2").copy(coverArtId = "dup-art")
+        val distinctAlbum = sampleAlbum("a-unique").copy(coverArtId = "unique-art")
+        val noArtA = sampleAlbum("a-noart-1").copy(coverArtId = null)
+        val noArtB = sampleAlbum("a-noart-2").copy(coverArtId = "")
+
+        val resolved = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(),
+            effectiveNewest = persistentListOf(),
+            recommendedHeroAlbums = persistentListOf(
+                sharedCoverWithLead,
+                dupCoverFirst,
+                dupCoverSecond,
+                distinctAlbum,
+                noArtA,
+                noArtB,
+            ),
+            excludedLeadAlbumId = "lead-different-id",
+            excludedLeadCoverArtId = "shared-lead-art",
+        )
+
+        assertEquals(
+            listOf("album:a-dup-1", "album:a-unique", "album:a-noart-1", "album:a-noart-2"),
+            resolved.map { it.stableKey },
+        )
+    }
+
+    @Test
+    fun `hero resolution falls back safely when excluding Slot 0 lead empties a single-album library`() {
+        val onlyAlbum = sampleAlbum("only-1")
+
+        val resolved = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(),
+            effectiveNewest = persistentListOf(onlyAlbum),
+            recommendedHeroAlbums = persistentListOf(onlyAlbum),
+            excludedLeadAlbumId = "only-1",
+            excludedLeadCoverArtId = "al-only-1",
+        )
+
+        assertEquals(listOf("album:only-1"), resolved.map { it.stableKey })
+    }
+
+    @Test
+    fun `hero resolution keeps plugin heroItems intact when no daily rec Slot 0 is present`() {
+        val pluginItems = persistentListOf<HomeShelfItem>(
+            HomeShelfItem.Playlist(samplePlaylist("p1", name = "Daily Hot", coverArtId = "cov-p1"), eyebrow = "CHART"),
+            HomeShelfItem.Album(sampleAlbum("a1").copy(coverArtId = "cov-a1")),
+            HomeShelfItem.Playlist(samplePlaylist("p2", name = "Duplicate Cover", coverArtId = "cov-p1"), eyebrow = "MIX"),
+        )
+
+        val resolved = resolveListenNowHeroItems(
+            listenNow = ListenNowSectionsState(heroItems = pluginItems),
+            effectiveNewest = persistentListOf(),
+            excludedLeadAlbumId = null,
+            excludedLeadCoverArtId = null,
+        )
+
+        // Slot 0 exclusion is inactive, so p1 & a1 remain while duplicate cover p2 is removed
+        assertEquals(listOf("playlist:p1", "album:a1"), resolved.map { it.stableKey })
+    }
 }

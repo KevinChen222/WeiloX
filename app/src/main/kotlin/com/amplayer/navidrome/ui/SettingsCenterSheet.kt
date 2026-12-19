@@ -102,6 +102,7 @@ import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
@@ -118,6 +119,7 @@ import com.amplayer.navidrome.ui.settings.HifiOutputSection
 import com.amplayer.navidrome.ui.settings.LocalSettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.NetworkQualitySection
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
+import com.amplayer.navidrome.ui.settings.PersonalizationSettingsPage
 import com.amplayer.navidrome.ui.settings.PlaybackSettingsSection
 import com.amplayer.navidrome.ui.settings.SettingsPopoverBackdropTracker
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
@@ -136,6 +138,7 @@ import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
 private enum class SettingsSubPage {
     ROOT,
     HIFI_DSP,
+    CUSTOMIZATION,
 }
 
 @Composable
@@ -206,6 +209,10 @@ fun SettingsCenterScreen(
     onDismissDragProgress: ((Float) -> Unit)? = null,
     appLanguage: AppLanguagePreference? = null,
     onSelectAppLanguage: ((AppLanguagePreference) -> Unit)? = null,
+    swipeRightAction: TrackSwipeAction? = null,
+    swipeLeftAction: TrackSwipeAction? = null,
+    onSelectSwipeRightAction: ((TrackSwipeAction) -> Unit)? = null,
+    onSelectSwipeLeftAction: ((TrackSwipeAction) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -257,9 +264,20 @@ fun SettingsCenterScreen(
     LaunchedEffect(perSourceStorageViewModel, storageStats.statsGeneration, activeServer?.id) {
         perSourceStorageViewModel?.refreshPerSourceStorageStats()
     }
+    val vmSwipeRightAction = perSourceStorageViewModel?.swipeRightAction?.collectAsStateWithLifecycle()?.value
+    val vmSwipeLeftAction = perSourceStorageViewModel?.swipeLeftAction?.collectAsStateWithLifecycle()?.value
+    val resolvedSwipeRightAction = swipeRightAction ?: vmSwipeRightAction ?: TrackSwipeAction.DefaultRight
+    val resolvedSwipeLeftAction = swipeLeftAction ?: vmSwipeLeftAction ?: TrackSwipeAction.DefaultLeft
+    val resolvedOnSelectSwipeRightAction: (TrackSwipeAction) -> Unit = onSelectSwipeRightAction ?: { next ->
+        perSourceStorageViewModel?.setSwipeRightAction(next)
+    }
+    val resolvedOnSelectSwipeLeftAction: (TrackSwipeAction) -> Unit = onSelectSwipeLeftAction ?: { next ->
+        perSourceStorageViewModel?.setSwipeLeftAction(next)
+    }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var subPageNavForward by remember { mutableStateOf(true) }
     val hifiDspListState = rememberLazyListState()
+    val personalizationListState = rememberLazyListState()
     var showRebuildIndexConfirm by remember { mutableStateOf(false) }
     val settingsContextMenuState = rememberAmContextMenuState()
     val settingsMenuBackdrop = rememberLiquidBackdrop()
@@ -517,6 +535,11 @@ fun SettingsCenterScreen(
                                                     onSelectGlassTier = onSelectGlassTier,
                                                     glassBlurStrength = glassBlurStrength,
                                                     onSetGlassBlurStrength = onSetGlassBlurStrength,
+                                                    onOpenPersonalization = {
+                                                        dragScope.launch { dragOffsetPx.snapTo(0f) }
+                                                        subPageNavForward = true
+                                                        activeSubPage = SettingsSubPage.CUSTOMIZATION
+                                                    },
                                                 )
                                             }
 
@@ -754,6 +777,21 @@ fun SettingsCenterScreen(
                                         },
                                         onCloseSettings = onBack,
                                         listState = hifiDspListState,
+                                    )
+                                }
+
+                                SettingsSubPage.CUSTOMIZATION -> {
+                                    PersonalizationSettingsPage(
+                                        swipeRightAction = resolvedSwipeRightAction,
+                                        swipeLeftAction = resolvedSwipeLeftAction,
+                                        onSelectSwipeRightAction = resolvedOnSelectSwipeRightAction,
+                                        onSelectSwipeLeftAction = resolvedOnSelectSwipeLeftAction,
+                                        onBack = {
+                                            subPageNavForward = false
+                                            activeSubPage = SettingsSubPage.ROOT
+                                        },
+                                        onCloseSettings = onBack,
+                                        listState = personalizationListState,
                                     )
                                 }
                             }

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="settings_personalization_title">Personalization</string>
+    <string name="settings_personalization_back_desc">Back to Settings</string>
+    <string name="settings_personalization_swipe_section_header">Track Swipe Gestures</string>
+    <string name="settings_personalization_swipe_section_footer">Customize the actions triggered when swiping right or left on a track row.</string>
+    <string name="settings_personalization_swipe_right">Swipe Right</string>
+    <string name="settings_personalization_swipe_left">Swipe Left</string>
+
+    <string name="swipe_action_play_next">Play Next</string>
+    <string name="swipe_action_play_later">Play Later</string>
+    <string name="swipe_action_toggle_favorite">Favorite</string>
+    <string name="swipe_action_add_to_playlist">Add to Playlist</string>
+    <string name="swipe_action_download_offline">Save Offline</string>
+    <string name="swipe_action_none">Disabled</string>
+    <string name="swipe_toast_download_started">Started offline download</string>
+</resources>

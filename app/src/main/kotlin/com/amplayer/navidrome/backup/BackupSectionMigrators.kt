@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
 import com.amplayer.navidrome.core.subsonic.validateServerBackup
+import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.local.LocalScannerConfig
 import java.util.Base64
 import java.util.Locale
@@ -67,6 +68,8 @@ internal data class ValidatedBackupRestorePlan(
     val lyricsEnableAmllTtmlDb: Boolean,
     val otherCacheLimitMb: Int? = null,
     val cacheRefreshPreset: CacheRefreshPreset? = null,
+    val swipeRightAction: TrackSwipeAction? = null,
+    val swipeLeftAction: TrackSwipeAction? = null,
     val serverEntries: List<ServerBackupEntry>,
     val localScannerConfig: LocalScannerConfig? = null,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
@@ -188,6 +191,8 @@ internal object BackupSectionMigrators {
             dsdOutputModeName = null,
             perDeviceProfilesEnabled = null,
             localScannerConfig = null,
+            swipeRightAction = null,
+            swipeLeftAction = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -257,6 +262,14 @@ internal object BackupSectionMigrators {
             }
         }
         val cacheRefreshPreset = payload.cacheRefreshPresetName?.let(::decodeBackupCacheRefreshPreset)
+        val swipeRightAction = payload.swipeRightAction
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { decodeBackupTrackSwipeAction(it, "swipeRightAction") }
+        val swipeLeftAction = payload.swipeLeftAction
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { decodeBackupTrackSwipeAction(it, "swipeLeftAction") }
         val serverEntries = validatedEntries(payload)
         val listeningProfiles = validatedListeningProfiles(payload)
         val plugins = validatedPlugins(payload)
@@ -285,6 +298,8 @@ internal object BackupSectionMigrators {
             lyricsEnableAmllTtmlDb = payload.lyricsEnableAmllTtmlDb,
             otherCacheLimitMb = otherCacheLimitMb,
             cacheRefreshPreset = cacheRefreshPreset,
+            swipeRightAction = swipeRightAction,
+            swipeLeftAction = swipeLeftAction,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             listeningProfiles = listeningProfiles,

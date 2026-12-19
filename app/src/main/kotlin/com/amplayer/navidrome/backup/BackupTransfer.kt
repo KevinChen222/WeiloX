@@ -251,6 +251,8 @@ internal class BackupTransfer internal constructor(
             lyricsEnableAmllTtmlDb = lyricsPrefs?.enableAmllTtmlDb ?: defaults.lyricsEnableAmllTtmlDb,
             otherCacheLimitMb = ui?.otherCacheLimitMb,
             cacheRefreshPresetName = ui?.cacheRefreshPreset?.let(::encodeBackupCacheRefreshPreset),
+            swipeRightAction = ui?.swipeRightAction?.let(::encodeBackupTrackSwipeAction),
+            swipeLeftAction = ui?.swipeLeftAction?.let(::encodeBackupTrackSwipeAction),
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             listeningProfiles = listeningProfiles,
@@ -293,6 +295,8 @@ internal class BackupTransfer internal constructor(
                 uiPreferences.setGlassTierName(plan.glassTierName)
                 plan.otherCacheLimitMb?.let { uiPreferences.setOtherCacheLimitMb(it) }
                 plan.cacheRefreshPreset?.let { uiPreferences.setCacheRefreshPreset(it) }
+                plan.swipeRightAction?.let { uiPreferences.setSwipeRightAction(it) }
+                plan.swipeLeftAction?.let { uiPreferences.setSwipeLeftAction(it) }
                 plan.audioCacheLimitMb?.let { playback.updateCacheSizeLimitMb(it) }
             }
             applied += BackupRestoreStage.APPEARANCE

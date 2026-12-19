@@ -167,6 +167,12 @@ internal fun ListenNowTabHost(
         scopedPluginLibrary.isLoggedIn &&
         scopedPluginLibrary.capabilities.supportsDailyRecommendSongs &&
         (!scopedPluginLibrary.hasLoadedDailySongs || scopedPluginLibrary.dailySongs?.isEmpty == false)
+    val dailyHeroLeadSong = when {
+        activeServer.isPlugin && showPluginDailyHero && scopedPluginLibrary != null ->
+            scopedPluginLibrary.dailySongs?.songs?.firstOrNull()
+        activeServer.isPlugin -> null
+        else -> scopedDailyState.songs.firstOrNull()
+    }
 
     ListenNowScreen(
         activeServer = activeServer,
@@ -332,6 +338,8 @@ internal fun ListenNowTabHost(
                 }
             }
         },
+        dailyRecommendationsLeadAlbumId = dailyHeroLeadSong?.albumId,
+        dailyRecommendationsLeadCoverArtId = dailyHeroLeadSong?.coverArtId,
         recommendedHeroAlbums = heroRecommendedAlbums,
         scrollStates = scrollStates,
         servers = servers,

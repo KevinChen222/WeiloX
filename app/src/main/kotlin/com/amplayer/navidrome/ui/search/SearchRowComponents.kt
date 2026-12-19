@@ -460,8 +460,13 @@ internal fun LazyListScope.pluginSearchPodcastEpisodeItems(
         }
         TrackSwipeActionRow(
             itemKey = "${keyPrefix}_${index}_${episode.id}",
+            song = episode,
             onPlayNext = { onPlayNextSong(episode) },
             onPlayLater = { onPlayLaterSong(episode) },
+            onAddToPlaylist = {
+                onDismissKeyboard()
+                playlistActions.add(listOf(episode))
+            },
         ) {
             Row(
                 modifier = Modifier

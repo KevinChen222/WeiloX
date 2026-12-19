@@ -151,6 +151,34 @@ enum class NowPlayingBadgeMode {
     }
 }
 
+enum class TrackSwipeAction(
+    val wireKey: String,
+) {
+    PLAY_NEXT("play_next"),
+    PLAY_LATER("play_later"),
+    TOGGLE_FAVORITE("toggle_favorite"),
+    ADD_TO_PLAYLIST("add_to_playlist"),
+    DOWNLOAD_OFFLINE("download_offline"),
+    NONE("none"),
+    ;
+
+    companion object {
+        val DefaultRight: TrackSwipeAction = PLAY_NEXT
+        val DefaultLeft: TrackSwipeAction = PLAY_LATER
+
+        fun fromWireKey(raw: String?, default: TrackSwipeAction): TrackSwipeAction =
+            fromWireKeyOrNull(raw) ?: default
+
+        fun fromWireKeyOrNull(raw: String?): TrackSwipeAction? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull {
+                it.wireKey.equals(trimmed, ignoreCase = true) ||
+                    it.name.equals(trimmed, ignoreCase = true)
+            }
+        }
+    }
+}
+
 data class AppUiPrefsSnapshot(
     val themeModeName: String = DEFAULT_THEME_MODE_NAME,
     val appLanguage: AppLanguagePreference = AppLanguagePreference.SYSTEM,
@@ -172,6 +200,8 @@ data class AppUiPrefsSnapshot(
     val localDirectorySortOrder: LocalDirectorySortOrder = LocalDirectorySortOrder.Default,
     val librarySongSortOrder: LibrarySongSortOrder = LibrarySongSortOrder.Default,
     val nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
+    val swipeRightAction: TrackSwipeAction = TrackSwipeAction.DefaultRight,
+    val swipeLeftAction: TrackSwipeAction = TrackSwipeAction.DefaultLeft,
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -275,6 +305,14 @@ class AppUiPreferencesRepository internal constructor(
             val nowPlayingBadgeMode = NowPlayingBadgeMode.fromNameOrDefault(
                 prefs[KEY_NOW_PLAYING_BADGE_MODE],
             )
+            val swipeRightAction = TrackSwipeAction.fromWireKey(
+                prefs[KEY_SWIPE_RIGHT_ACTION],
+                default = TrackSwipeAction.DefaultRight,
+            )
+            val swipeLeftAction = TrackSwipeAction.fromWireKey(
+                prefs[KEY_SWIPE_LEFT_ACTION],
+                default = TrackSwipeAction.DefaultLeft,
+            )
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -316,6 +354,8 @@ class AppUiPreferencesRepository internal constructor(
                 localDirectorySortOrder = localDirectorySortOrder,
                 librarySongSortOrder = librarySongSortOrder,
                 nowPlayingBadgeMode = nowPlayingBadgeMode,
+                swipeRightAction = swipeRightAction,
+                swipeLeftAction = swipeLeftAction,
             )
         }
 
@@ -512,6 +552,18 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun setSwipeRightAction(action: TrackSwipeAction) {
+        dataStore.edit { prefs ->
+            prefs[KEY_SWIPE_RIGHT_ACTION] = action.wireKey
+        }
+    }
+
+    suspend fun setSwipeLeftAction(action: TrackSwipeAction) {
+        dataStore.edit { prefs ->
+            prefs[KEY_SWIPE_LEFT_ACTION] = action.wireKey
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -544,6 +596,8 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_LOCAL_DIRECTORY_SORT_ORDER = stringPreferencesKey("local_directory_sort_order")
         internal val KEY_LIBRARY_SONG_SORT_ORDER = stringPreferencesKey("library_song_sort_order")
         internal val KEY_NOW_PLAYING_BADGE_MODE = stringPreferencesKey("now_playing_badge_mode")
+        internal val KEY_SWIPE_RIGHT_ACTION = stringPreferencesKey("swipe_right_action")
+        internal val KEY_SWIPE_LEFT_ACTION = stringPreferencesKey("swipe_left_action")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")

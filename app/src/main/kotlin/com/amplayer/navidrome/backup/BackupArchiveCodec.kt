@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.data.TrackSwipeAction
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import kotlinx.serialization.encodeToString
@@ -45,6 +46,8 @@ internal object BackupArchiveCodec {
         "otherCacheLimitMb",
         "cacheRefreshPresetName",
         "imageCacheLimitMb",
+        "swipeRightAction",
+        "swipeLeftAction",
     )
 
     private val json = Json {
@@ -199,6 +202,13 @@ internal fun decodeBackupCacheRefreshPreset(raw: String): CacheRefreshPreset = w
     "DATA_SAVER" -> CacheRefreshPreset.DATA_SAVER
     else -> throw IllegalArgumentException("Unsupported backup cacheRefreshPresetName")
 }
+
+internal fun encodeBackupTrackSwipeAction(action: TrackSwipeAction): String = action.wireKey
+
+internal fun decodeBackupTrackSwipeAction(raw: String, fieldName: String): TrackSwipeAction =
+    requireNotNull(TrackSwipeAction.fromWireKeyOrNull(raw)) {
+        "Unsupported backup $fieldName"
+    }
 
 internal fun encodeBackupRouteMode(mode: EndpointRouteMode): String = when (mode) {
     EndpointRouteMode.AUTO -> "AUTO"

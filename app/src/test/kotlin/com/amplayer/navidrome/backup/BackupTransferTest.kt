@@ -39,6 +39,7 @@ import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.local.LocalScannerConfig
 import com.amplayer.navidrome.ui.settings.formatBackupRestoreFailureMessage
 import com.amplayer.navidrome.ui.settings.formatV2DowngradeWarningMessage
@@ -1172,6 +1173,89 @@ class BackupTransferTest {
             events.forEach { map[it.eventId] = it }
             return events.size
         }
+    }
+
+    @Test
+    fun backupV5RoundTripsTrackSwipeActionsAndOlderBackupsWithoutSwipeKeysRestoreSafely() = withTempUiPrefs { sourceUiPrefs ->
+        sourceUiPrefs.setSwipeRightAction(TrackSwipeAction.TOGGLE_FAVORITE)
+        sourceUiPrefs.setSwipeLeftAction(TrackSwipeAction.ADD_TO_PLAYLIST)
+
+        val sourceTransfer = BackupTransfer(
+            uiPreferences = sourceUiPrefs,
+            playback = InMemoryPlaybackSettingsRepository(),
+            lyrics = InMemoryLyricsPreferencesRepository(),
+            servers = IdempotentServerRepository(),
+        )
+        val exported = sourceTransfer.snapshot(BackupSectionSelection.All)
+        assertEquals("toggle_favorite", exported.swipeRightAction)
+        assertEquals("add_to_playlist", exported.swipeLeftAction)
+
+        val wireJson = BackupManager.encode(exported)
+        val decoded = BackupManager.decode(wireJson).getOrThrow()
+        assertEquals("toggle_favorite", decoded.swipeRightAction)
+        assertEquals("add_to_playlist", decoded.swipeLeftAction)
+
+        runWithTempUiPrefs { targetUiPrefs ->
+            val targetTransfer = BackupTransfer(
+                uiPreferences = targetUiPrefs,
+                playback = InMemoryPlaybackSettingsRepository(),
+                lyrics = InMemoryLyricsPreferencesRepository(),
+                servers = IdempotentServerRepository(),
+            )
+            targetTransfer.restore(decoded)
+            val restored = targetUiPrefs.preferences.first()
+            assertEquals(TrackSwipeAction.TOGGLE_FAVORITE, restored.swipeRightAction)
+            assertEquals(TrackSwipeAction.ADD_TO_PLAYLIST, restored.swipeLeftAction)
+        }
+
+        // Legacy backup JSON omitting swipeRightAction/swipeLeftAction restores cleanly with defaults intact
+        val legacyJsonWithoutSwipe = """
+            {
+              "schemaVersion": 5,
+              "exportedAtEpochMs": 1735000000000,
+              "themeModeName": "DARK",
+              "servers": []
+            }
+        """.trimIndent()
+        val legacyDecoded = BackupManager.decode(legacyJsonWithoutSwipe).getOrThrow()
+        assertEquals(null, legacyDecoded.swipeRightAction)
+        assertEquals(null, legacyDecoded.swipeLeftAction)
+
+        runWithTempUiPrefs { legacyTargetUiPrefs ->
+            val legacyTransfer = BackupTransfer(
+                uiPreferences = legacyTargetUiPrefs,
+                playback = InMemoryPlaybackSettingsRepository(),
+                lyrics = InMemoryLyricsPreferencesRepository(),
+                servers = IdempotentServerRepository(),
+            )
+            legacyTransfer.restore(legacyDecoded)
+            val prefs = legacyTargetUiPrefs.preferences.first()
+            assertEquals("DARK", prefs.themeModeName)
+            assertEquals(TrackSwipeAction.PLAY_NEXT, prefs.swipeRightAction)
+            assertEquals(TrackSwipeAction.PLAY_LATER, prefs.swipeLeftAction)
+        }
+
+        // Unknown swipe action values in tampered backups are rejected before mutation
+        assertTrue(
+            BackupManager.decode(
+                """
+                {
+                  "schemaVersion": 5,
+                  "exportedAtEpochMs": 1735000000000,
+                  "themeModeName": "DARK",
+                  "swipeRightAction": "unsupported_gesture",
+                  "servers": []
+                }
+                """.trimIndent(),
+            ).isFailure,
+        )
+
+        // V2 downgrade strips v5-only swipe keys cleanly
+        val v2Assessment = BackupManager.assessV2Export(exported)
+        assertTrue(v2Assessment is V2ExportAssessment.Lossless)
+        val v2Payload = (v2Assessment as V2ExportAssessment.Lossless).payload
+        assertEquals(null, v2Payload.swipeRightAction)
+        assertEquals(null, v2Payload.swipeLeftAction)
     }
 
     private fun withTempUiPrefs(block: suspend (AppUiPreferencesRepository) -> Unit) = runBlocking {

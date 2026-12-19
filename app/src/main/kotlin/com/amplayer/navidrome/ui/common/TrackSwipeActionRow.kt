@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.common
 
+import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animateFloatAsState
@@ -19,6 +20,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
@@ -55,11 +57,16 @@ import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
 import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
+import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.data.TrackSwipeAction
+import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import kotlin.math.abs
 import kotlin.math.min
 import kotlinx.coroutines.CoroutineScope
@@ -74,10 +81,26 @@ private val TrackSwipeActiveRowShape: Shape
     get() = AmShapes.ContextMenuInner
 
 /**
+ * User-configured bidirectional track swipe actions propagated via [LocalTrackSwipeConfig] so
+ * every list screen inherits preference changes without per-screen parameter threading.
+ */
+@Immutable
+data class TrackSwipeConfig(
+    val rightAction: TrackSwipeAction = TrackSwipeAction.DefaultRight,
+    val leftAction: TrackSwipeAction = TrackSwipeAction.DefaultLeft,
+) {
+    companion object {
+        val Default: TrackSwipeConfig = TrackSwipeConfig()
+    }
+}
+
+internal val LocalTrackSwipeConfig = staticCompositionLocalOf { TrackSwipeConfig.Default }
+
+/**
  * Pure gesture arbitration, rubber-band mapping, floating capsule tile geometry, and threshold
- * state machine for bidirectional track row swipe actions:
- * - Swipe right (`offsetX > 0`): Play Next (`AmIcons.PlayNextQueue`)
- * - Swipe left (`offsetX < 0`): Add to Queue / Play Later (`AmIcons.PlayLaterQueue`)
+ * state machine for configurable bidirectional track row swipe actions:
+ * - Default swipe right (`offsetX > 0`): Play Next (`AmIcons.PlayNextQueue`)
+ * - Default swipe left (`offsetX < 0`): Play Later (`AmIcons.PlayLaterQueue`)
  */
 internal object TrackSwipeActionMath {
     const val LEFT_EDGE_GUARD_DP: Float = 24f
@@ -96,11 +119,20 @@ internal object TrackSwipeActionMath {
     const val SWIPE_SPRING_DAMPING: Float = 0.82f
     const val SWIPE_SPRING_STIFFNESS: Float = 480f
 
-    /** Trigger fill color (`#626FFE`) for the Play Next (swipe-right) floating capsule tile. */
+    /** Trigger fill color (`#626FFE`) for the Play Next floating capsule tile. */
     val PLAY_NEXT_TILE_COLOR: Color = Color(0xFF626FFE)
 
-    /** Trigger fill color (`#FF9F0A`) for the Play Later / Add to Queue End (swipe-left) floating capsule tile. */
+    /** Trigger fill color (`#FF9F0A`) for the Play Later / Add to Queue End floating capsule tile. */
     val PLAY_LATER_TILE_COLOR: Color = Color(0xFFFF9F0A)
+
+    /** Trigger fill color (`#FA2D48`) for the Toggle Favorite floating capsule tile. */
+    val FAVORITE_TILE_COLOR: Color = Color(0xFFFA2D48)
+
+    /** Trigger fill color (`#34C759`) for the Add to Playlist floating capsule tile. */
+    val ADD_TO_PLAYLIST_TILE_COLOR: Color = Color(0xFF34C759)
+
+    /** Trigger fill color (`#007AFF`) for the Save Offline floating capsule tile. */
+    val DOWNLOAD_OFFLINE_TILE_COLOR: Color = Color(0xFF007AFF)
 
     /** High-contrast foreground icon tint inside the armed floating capsule tile. */
     val TRIGGER_ICON_COLOR: Color = Color.White
@@ -118,6 +150,101 @@ internal object TrackSwipeActionMath {
         SwipeDirection.PLAY_NEXT -> PLAY_NEXT_TILE_COLOR
         SwipeDirection.PLAY_LATER -> PLAY_LATER_TILE_COLOR
         SwipeDirection.NONE -> Color.Transparent
+    }
+
+    /**
+     * Resolves the armed floating capsule tile fill color for a configured [TrackSwipeAction].
+     */
+    fun resolveArmedTileColor(
+        action: TrackSwipeAction,
+        playNextOverride: Color = PLAY_NEXT_TILE_COLOR,
+        playLaterOverride: Color = PLAY_LATER_TILE_COLOR,
+    ): Color = when (action) {
+        TrackSwipeAction.PLAY_NEXT -> playNextOverride
+        TrackSwipeAction.PLAY_LATER -> playLaterOverride
+        TrackSwipeAction.TOGGLE_FAVORITE -> FAVORITE_TILE_COLOR
+        TrackSwipeAction.ADD_TO_PLAYLIST -> ADD_TO_PLAYLIST_TILE_COLOR
+        TrackSwipeAction.DOWNLOAD_OFFLINE -> DOWNLOAD_OFFLINE_TILE_COLOR
+        TrackSwipeAction.NONE -> Color.Transparent
+    }
+
+    /**
+     * Resolves the dynamic vector icon for a configured [TrackSwipeAction].
+     * Reflects [isStarred] for [TrackSwipeAction.TOGGLE_FAVORITE] and returns `null` for [TrackSwipeAction.NONE].
+     */
+    fun resolveActionIcon(
+        action: TrackSwipeAction,
+        isStarred: Boolean = false,
+        downloadIcon: ImageVector = AmIcons.AddCircleFilled,
+    ): ImageVector? = when (action) {
+        TrackSwipeAction.PLAY_NEXT -> AmIcons.PlayNextQueue
+        TrackSwipeAction.PLAY_LATER -> AmIcons.PlayLaterQueue
+        TrackSwipeAction.TOGGLE_FAVORITE -> if (isStarred) AmIcons.StarFilled else AmIcons.StarOutline
+        TrackSwipeAction.ADD_TO_PLAYLIST -> AmIcons.PlaylistAdd
+        TrackSwipeAction.DOWNLOAD_OFFLINE -> downloadIcon
+        TrackSwipeAction.NONE -> null
+    }
+
+    /** Resolves the localized Settings & accessibility label string resource for [action]. */
+    @StringRes
+    fun resolveActionLabelRes(action: TrackSwipeAction): Int = when (action) {
+        TrackSwipeAction.PLAY_NEXT -> R.string.swipe_action_play_next
+        TrackSwipeAction.PLAY_LATER -> R.string.swipe_action_play_later
+        TrackSwipeAction.TOGGLE_FAVORITE -> R.string.swipe_action_toggle_favorite
+        TrackSwipeAction.ADD_TO_PLAYLIST -> R.string.swipe_action_add_to_playlist
+        TrackSwipeAction.DOWNLOAD_OFFLINE -> R.string.swipe_action_download_offline
+        TrackSwipeAction.NONE -> R.string.swipe_action_none
+    }
+
+    /**
+     * Resolves the Dynamic Island confirmation Toast title resource for [action], or `null` when
+     * the action opens its own modal flow (such as Add to Playlist) or is disabled.
+     */
+    @StringRes
+    fun resolveActionToastRes(
+        action: TrackSwipeAction,
+        isStarredBeforeToggle: Boolean = false,
+    ): Int? = when (action) {
+        TrackSwipeAction.PLAY_NEXT -> R.string.bm_toast_added_play_next
+        TrackSwipeAction.PLAY_LATER -> R.string.bm_toast_added_play_later
+        TrackSwipeAction.TOGGLE_FAVORITE ->
+            if (isStarredBeforeToggle) R.string.bm_toast_unfavorited else R.string.bm_toast_favorited
+        TrackSwipeAction.ADD_TO_PLAYLIST -> null
+        TrackSwipeAction.DOWNLOAD_OFFLINE -> R.string.swipe_toast_download_started
+        TrackSwipeAction.NONE -> null
+    }
+
+    /** Maps a swipe [direction] (`PLAY_NEXT` = right, `PLAY_LATER` = left) to the configured action. */
+    fun resolveConfiguredAction(
+        direction: SwipeDirection,
+        config: TrackSwipeConfig,
+    ): TrackSwipeAction = when (direction) {
+        SwipeDirection.PLAY_NEXT -> config.rightAction
+        SwipeDirection.PLAY_LATER -> config.leftAction
+        SwipeDirection.NONE -> TrackSwipeAction.NONE
+    }
+
+    /**
+     * Returns `true` when [action] is enabled and executable for the current track & source.
+     * Gracefully disables swipe in directions bound to [TrackSwipeAction.NONE], local tracks when
+     * bound to [TrackSwipeAction.DOWNLOAD_OFFLINE], or missing callbacks.
+     */
+    fun isActionAvailable(
+        action: TrackSwipeAction,
+        hasPlayNext: Boolean,
+        hasPlayLater: Boolean,
+        hasToggleFavorite: Boolean,
+        hasAddToPlaylist: Boolean,
+        hasDownloadOffline: Boolean,
+        isLocalFolderSong: Boolean = false,
+        isDownloadSupported: Boolean = true,
+    ): Boolean = when (action) {
+        TrackSwipeAction.PLAY_NEXT -> hasPlayNext
+        TrackSwipeAction.PLAY_LATER -> hasPlayLater
+        TrackSwipeAction.TOGGLE_FAVORITE -> hasToggleFavorite
+        TrackSwipeAction.ADD_TO_PLAYLIST -> hasAddToPlaylist
+        TrackSwipeAction.DOWNLOAD_OFFLINE -> hasDownloadOffline && !isLocalFolderSong && isDownloadSupported
+        TrackSwipeAction.NONE -> false
     }
 
     enum class GestureLockDecision {
@@ -477,6 +604,63 @@ internal object TrackSwipeActionMath {
         }
         SwipeDirection.NONE -> false
     }
+
+    /**
+     * Executes the configured [TrackSwipeAction] for [direction] and emits a single Dynamic Island
+     * confirmation toast when [showToast] is enabled and [toastTitleForAction] yields a title.
+     */
+    fun dispatchConfiguredAction(
+        direction: SwipeDirection,
+        config: TrackSwipeConfig,
+        onPlayNext: (() -> Unit)?,
+        onPlayLater: (() -> Unit)?,
+        onToggleFavorite: (() -> Unit)? = null,
+        onAddToPlaylist: (() -> Unit)? = null,
+        onDownloadOffline: (() -> Unit)? = null,
+        isLocalFolderSong: Boolean = false,
+        isDownloadSupported: Boolean = true,
+        toastController: WeiloToastController? = null,
+        toastTitleForAction: (TrackSwipeAction) -> String? = { null },
+        toastSubtitle: String? = null,
+        showToast: Boolean = true,
+    ): Boolean {
+        val action = resolveConfiguredAction(direction, config)
+        val available = isActionAvailable(
+            action = action,
+            hasPlayNext = onPlayNext != null,
+            hasPlayLater = onPlayLater != null,
+            hasToggleFavorite = onToggleFavorite != null,
+            hasAddToPlaylist = onAddToPlaylist != null,
+            hasDownloadOffline = onDownloadOffline != null,
+            isLocalFolderSong = isLocalFolderSong,
+            isDownloadSupported = isDownloadSupported,
+        )
+        if (!available) return false
+
+        val callback = when (action) {
+            TrackSwipeAction.PLAY_NEXT -> onPlayNext
+            TrackSwipeAction.PLAY_LATER -> onPlayLater
+            TrackSwipeAction.TOGGLE_FAVORITE -> onToggleFavorite
+            TrackSwipeAction.ADD_TO_PLAYLIST -> onAddToPlaylist
+            TrackSwipeAction.DOWNLOAD_OFFLINE -> onDownloadOffline
+            TrackSwipeAction.NONE -> null
+        } ?: return false
+
+        // Resolve toast title before executing callback so favorite state reflects pre-toggle value.
+        val toastTitle = if (showToast) {
+            toastTitleForAction(action)?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        callback.invoke()
+        if (toastTitle != null) {
+            toastController?.showSuccess(
+                title = toastTitle,
+                subtitle = toastSubtitle,
+            )
+        }
+        return true
+    }
 }
 
 @Stable
@@ -625,6 +809,12 @@ internal fun TrackSwipeActionRow(
     onPlayNext: (() -> Unit)?,
     onPlayLater: (() -> Unit)?,
     modifier: Modifier = Modifier,
+    song: Song? = null,
+    onToggleFavorite: (() -> Unit)? = null,
+    onAddToPlaylist: (() -> Unit)? = null,
+    onDownloadOffline: (() -> Unit)? = null,
+    isDownloadSupported: Boolean = song?.serverId?.isLocalFolderId != true,
+    swipeConfig: TrackSwipeConfig = LocalTrackSwipeConfig.current,
     idleIconTint: Color = AmTheme.colors.labelPrimary.copy(alpha = 0.72f),
     @Suppress("UNUSED_PARAMETER")
     armedIconTint: Color = TrackSwipeActionMath.TRIGGER_ICON_COLOR,
@@ -632,7 +822,7 @@ internal fun TrackSwipeActionRow(
     playLaterTileColor: Color = TrackSwipeActionMath.PLAY_LATER_TILE_COLOR,
     actionIconTint: Color = TrackSwipeActionMath.TRIGGER_ICON_COLOR,
     showActionToast: Boolean = true,
-    toastSubtitle: String? = null,
+    toastSubtitle: String? = song?.title,
     content: @Composable () -> Unit,
 ) {
     val context = LocalContext.current
@@ -642,8 +832,36 @@ internal fun TrackSwipeActionRow(
     val contextMenuState = LocalAmContextMenuState.current
     val liquidMenuDragSession = LocalLiquidMenuDragSession.current
     val toastController = LocalWeiloToastController.current
+    val songActions = LocalSongActions.current
+    val hasShellSongActions = songActions !== NoOpSongActions
+    val needsDefaultPlaylistAction = song != null && onAddToPlaylist == null &&
+        (swipeConfig.rightAction == TrackSwipeAction.ADD_TO_PLAYLIST ||
+            swipeConfig.leftAction == TrackSwipeAction.ADD_TO_PLAYLIST)
+    val playlistActions = if (needsDefaultPlaylistAction) LocalPlaylistActions.current else null
     val haptics = rememberAmHaptics()
     val scope = rememberCoroutineScope()
+
+    val isLocalFolderSong = song?.serverId?.isLocalFolderId == true
+    val songIsStarred = song?.isStarred == true
+    val effectivePlayNext = onPlayNext ?: song?.takeIf { hasShellSongActions }?.let { target ->
+        { songActions.playNext(target) }
+    }
+    val effectivePlayLater = onPlayLater ?: song?.takeIf { hasShellSongActions }?.let { target ->
+        { songActions.playLater(target) }
+    }
+    val effectiveToggleFavorite = onToggleFavorite ?: song?.takeIf { hasShellSongActions }?.let { target ->
+        { songActions.toggleStar(target) }
+    }
+    val effectiveAddToPlaylist = onAddToPlaylist ?: song?.let { target ->
+        playlistActions?.let { actions -> { actions.add(listOf(target)) } }
+    }
+    val effectiveDownloadOffline = if (isDownloadSupported && !isLocalFolderSong) {
+        onDownloadOffline ?: song?.takeIf { hasShellSongActions }?.let { target ->
+            { songActions.downloadSong(target) }
+        }
+    } else {
+        null
+    }
 
     val leftEdgeGuardPx = with(density) { TrackSwipeActionMath.LEFT_EDGE_GUARD_DP.dp.toPx() }
     val triggerThresholdPx = with(density) { TrackSwipeActionMath.TRIGGER_THRESHOLD_DP.dp.toPx() }
@@ -660,8 +878,15 @@ internal fun TrackSwipeActionRow(
 
     val rowState = remember(itemKey) { TrackSwipeRowState(scope) }
 
-    val latestOnPlayNext by rememberUpdatedState(onPlayNext)
-    val latestOnPlayLater by rememberUpdatedState(onPlayLater)
+    val latestSwipeConfig by rememberUpdatedState(swipeConfig)
+    val latestOnPlayNext by rememberUpdatedState(effectivePlayNext)
+    val latestOnPlayLater by rememberUpdatedState(effectivePlayLater)
+    val latestOnToggleFavorite by rememberUpdatedState(effectiveToggleFavorite)
+    val latestOnAddToPlaylist by rememberUpdatedState(effectiveAddToPlaylist)
+    val latestOnDownloadOffline by rememberUpdatedState(effectiveDownloadOffline)
+    val latestIsLocalFolderSong by rememberUpdatedState(isLocalFolderSong)
+    val latestIsDownloadSupported by rememberUpdatedState(isDownloadSupported)
+    val latestSongIsStarred by rememberUpdatedState(songIsStarred)
     val latestStiffness by rememberUpdatedState(stiffness)
     val latestContextMenuState by rememberUpdatedState(contextMenuState)
     val latestLiquidMenuDragSession by rememberUpdatedState(liquidMenuDragSession)
@@ -669,10 +894,58 @@ internal fun TrackSwipeActionRow(
     val latestContext by rememberUpdatedState(context)
     val latestShowActionToast by rememberUpdatedState(showActionToast)
     val latestToastSubtitle by rememberUpdatedState(toastSubtitle)
-    val enablePlayNext = onPlayNext != null
-    val enablePlayLater = onPlayLater != null
+
+    val enablePlayNext = TrackSwipeActionMath.isActionAvailable(
+        action = swipeConfig.rightAction,
+        hasPlayNext = effectivePlayNext != null,
+        hasPlayLater = effectivePlayLater != null,
+        hasToggleFavorite = effectiveToggleFavorite != null,
+        hasAddToPlaylist = effectiveAddToPlaylist != null,
+        hasDownloadOffline = effectiveDownloadOffline != null,
+        isLocalFolderSong = isLocalFolderSong,
+        isDownloadSupported = isDownloadSupported,
+    )
+    val enablePlayLater = TrackSwipeActionMath.isActionAvailable(
+        action = swipeConfig.leftAction,
+        hasPlayNext = effectivePlayNext != null,
+        hasPlayLater = effectivePlayLater != null,
+        hasToggleFavorite = effectiveToggleFavorite != null,
+        hasAddToPlaylist = effectiveAddToPlaylist != null,
+        hasDownloadOffline = effectiveDownloadOffline != null,
+        isLocalFolderSong = isLocalFolderSong,
+        isDownloadSupported = isDownloadSupported,
+    )
     val latestEnablePlayNext by rememberUpdatedState(enablePlayNext)
     val latestEnablePlayLater by rememberUpdatedState(enablePlayLater)
+
+    val downloadIcon = if (
+        swipeConfig.rightAction == TrackSwipeAction.DOWNLOAD_OFFLINE ||
+        swipeConfig.leftAction == TrackSwipeAction.DOWNLOAD_OFFLINE
+    ) {
+        rememberWeiloMochiIcon(WeiloMochiIcons.CloudDownload) ?: AmIcons.AddCircleFilled
+    } else {
+        AmIcons.AddCircleFilled
+    }
+    val rightActionIcon = TrackSwipeActionMath.resolveActionIcon(
+        action = swipeConfig.rightAction,
+        isStarred = songIsStarred,
+        downloadIcon = downloadIcon,
+    )
+    val leftActionIcon = TrackSwipeActionMath.resolveActionIcon(
+        action = swipeConfig.leftAction,
+        isStarred = songIsStarred,
+        downloadIcon = downloadIcon,
+    )
+    val rightActionTileColor = TrackSwipeActionMath.resolveArmedTileColor(
+        action = swipeConfig.rightAction,
+        playNextOverride = playNextTileColor,
+        playLaterOverride = playLaterTileColor,
+    )
+    val leftActionTileColor = TrackSwipeActionMath.resolveArmedTileColor(
+        action = swipeConfig.leftAction,
+        playNextOverride = playNextTileColor,
+        playLaterOverride = playLaterTileColor,
+    )
 
     fun isMenuInteractionActive(): Boolean = TrackSwipeActionMath.shouldYieldToMenuInteraction(
         isContextMenuVisible = latestContextMenuState?.isVisible == true,
@@ -750,13 +1023,23 @@ internal fun TrackSwipeActionRow(
                                         offsetPx = rowState.currentOffsetPx(),
                                         triggerThresholdPx = triggerThresholdPx,
                                     )
-                                    val dispatched = TrackSwipeActionMath.dispatchTriggeredAction(
+                                    val dispatched = TrackSwipeActionMath.dispatchConfiguredAction(
                                         direction = releaseAction,
+                                        config = latestSwipeConfig,
                                         onPlayNext = latestOnPlayNext,
                                         onPlayLater = latestOnPlayLater,
+                                        onToggleFavorite = latestOnToggleFavorite,
+                                        onAddToPlaylist = latestOnAddToPlaylist,
+                                        onDownloadOffline = latestOnDownloadOffline,
+                                        isLocalFolderSong = latestIsLocalFolderSong,
+                                        isDownloadSupported = latestIsDownloadSupported,
                                         toastController = latestToastController,
-                                        playNextToastTitle = latestContext.getString(R.string.bm_toast_added_play_next),
-                                        playLaterToastTitle = latestContext.getString(R.string.bm_toast_added_play_later),
+                                        toastTitleForAction = { action ->
+                                            TrackSwipeActionMath.resolveActionToastRes(
+                                                action = action,
+                                                isStarredBeforeToggle = latestSongIsStarred,
+                                            )?.let(latestContext::getString)
+                                        },
                                         toastSubtitle = latestToastSubtitle,
                                         showToast = latestShowActionToast,
                                     )
@@ -852,9 +1135,9 @@ internal fun TrackSwipeActionRow(
                 }
             },
     ) {
-        if (enablePlayNext && showPlayNext) {
+        if (enablePlayNext && showPlayNext && rightActionIcon != null) {
             TrackSwipeActionTileRevealLayer(
-                icon = AmIcons.PlayNextQueue,
+                icon = rightActionIcon,
                 direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
                 isArmed = armedDirection == TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
                 triggerThresholdPx = triggerThresholdPx,
@@ -866,15 +1149,15 @@ internal fun TrackSwipeActionRow(
                 revealDeadzonePx = revealDeadzonePx,
                 idleIconTint = idleIconTint,
                 idleTileColor = idleTileColor,
-                armedTileColor = playNextTileColor,
+                armedTileColor = rightActionTileColor,
                 armedIconTint = actionIconTint,
                 offsetProvider = { rowState.currentOffsetPx() },
                 modifier = Modifier.matchParentSize(),
             )
         }
-        if (enablePlayLater && showPlayLater) {
+        if (enablePlayLater && showPlayLater && leftActionIcon != null) {
             TrackSwipeActionTileRevealLayer(
-                icon = AmIcons.PlayLaterQueue,
+                icon = leftActionIcon,
                 direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
                 isArmed = armedDirection == TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
                 triggerThresholdPx = triggerThresholdPx,
@@ -886,7 +1169,7 @@ internal fun TrackSwipeActionRow(
                 revealDeadzonePx = revealDeadzonePx,
                 idleIconTint = idleIconTint,
                 idleTileColor = idleTileColor,
-                armedTileColor = playLaterTileColor,
+                armedTileColor = leftActionTileColor,
                 armedIconTint = actionIconTint,
                 offsetProvider = { rowState.currentOffsetPx() },
                 modifier = Modifier.matchParentSize(),

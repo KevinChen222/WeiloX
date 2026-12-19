@@ -99,8 +99,8 @@ class DailyRecommendationStoreTest {
             notify()
 
             val snap1 = requireNotNull(store.observe(serverA, "all", day, null, emptyList()).first())
-            // Max 8 distinct albums, exact ranked order, foreign serverB album never leaks
-            assertEquals(listOf("alb-9", "alb-1", "alb-7", "alb-5", "alb-3", "alb-2", "alb-4", "alb-6"), snap1.albums.map { it.id })
+            // Max 10 (MAX_HERO_ALBUMS + 2) distinct candidate albums so Slot 0 dedupe still fills the shelf; foreign serverB never leaks
+            assertEquals(listOf("alb-9", "alb-1", "alb-7", "alb-5", "alb-3", "alb-2", "alb-4", "alb-6", "alb-8"), snap1.albums.map { it.id })
             assertEquals("Artist 1", snap1.albums[1].albumArtists.single().name)
             assertEquals(listOf("Jazz"), snap1.albums[1].genres.toList())
             assertEquals("STARRED", snap1.itemReasonCodes["s-9"])

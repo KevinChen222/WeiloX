@@ -803,8 +803,11 @@ fun PlaylistDetailScreen(
                         }
                         TrackSwipeActionRow(
                             itemKey = trackRowKey,
+                            song = song,
                             onPlayNext = { onPlayNext(song) },
                             onPlayLater = { onPlayLater(song) },
+                            onToggleFavorite = { onToggleStar(song) },
+                            onAddToPlaylist = { playlistActions.add(listOf(song)) },
                             idleIconTint = colors.labelPrimary.copy(alpha = 0.72f),
                             armedIconTint = colors.brandPrimary,
                         ) {

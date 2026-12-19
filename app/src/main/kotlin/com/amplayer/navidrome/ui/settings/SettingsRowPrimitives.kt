@@ -172,6 +172,7 @@ internal fun SettingsAppearanceSection(
     onSelectGlassTier: (LiquidGlassTier) -> Unit = {},
     glassBlurStrength: Float = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
     onSetGlassBlurStrength: (Float) -> Unit = {},
+    onOpenPersonalization: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val toastController = LocalWeiloToastController.current
@@ -285,6 +286,15 @@ internal fun SettingsAppearanceSection(
             tag = "settings_glass_blur_strength",
             modifier = Modifier.padding(horizontal = 16.dp),
         )
+
+        if (onOpenPersonalization != null) {
+            SettingsNavigationRow(
+                title = stringResource(R.string.settings_personalization_title),
+                titleColor = AmTheme.colors.labelPrimary,
+                testTag = "settings_open_personalization",
+                onClick = onOpenPersonalization,
+            )
+        }
     }
 }
 

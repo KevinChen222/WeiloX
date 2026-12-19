@@ -230,8 +230,13 @@ internal fun AlbumTrackSwipeRowItem(
     }
     TrackSwipeActionRow(
         itemKey = rowKey,
+        song = song,
         onPlayNext = { onPlayNext(song) },
         onPlayLater = { onPlayLater(song) },
+        onToggleFavorite = { onToggleStar(song) },
+        onAddToPlaylist = { playlistActions.add(listOf(song)) },
+        onDownloadOffline = onDownloadSong?.let { download -> { download(song) } },
+        isDownloadSupported = onDownloadSong != null && !song.serverId.isLocalFolderId,
         idleIconTint = primaryInk.copy(alpha = 0.78f),
         armedIconTint = colors.brandPrimary,
     ) {
