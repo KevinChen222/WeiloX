@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="song_rating_menu_label">评分</string>
+    <string name="song_rating_unrated">未评分</string>
+    <string name="song_rating_dialog_title">为歌曲评分</string>
+    <string name="song_rating_dialog_clear">清除评分</string>
+    <string name="song_rating_dialog_cancel">取消</string>
+    <string name="song_rating_star_count">%1$d / 5 星</string>
+    <string name="song_rating_tap_again_hint">再次点按已选星级可清除评分</string>
+    <string name="song_rating_a11y_star">评为 %1$d 星（满分 5 星）</string>
+    <string name="song_rating_a11y_clear_star">清除 %1$d 星评分</string>
+    <string name="song_rating_saved_toast">已评 %1$d 星</string>
+    <string name="song_rating_cleared_toast">已清除评分</string>
+    <string name="song_rating_offline_toast">离线模式下无法同步歌曲评分</string>
+    <string name="song_rating_failed_toast">更新歌曲评分失败</string>
+    <string name="song_rating_unsupported_toast">当前音源不支持歌曲评分</string>
+</resources>

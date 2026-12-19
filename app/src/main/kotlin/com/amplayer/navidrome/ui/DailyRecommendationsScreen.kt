@@ -90,6 +90,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -406,6 +407,7 @@ internal fun PluginDailyRecommendationsRouteHost(
                         },
                         onGoToArtists = songActions::goToArtists,
                         onShowMediaInfo = songActions::showMediaInfo,
+                        onRateSong = songActions.rateSongCallbackFor(song),
                     )
                 }
                 val playbackIndicator = resolveDailyTrackIndicator(
@@ -636,6 +638,11 @@ internal fun DailyRecommendationsRouteHost(
                         },
                         onGoToArtists = { serverId, refs -> if (canActOnSong(song)) songActions.goToArtists(serverId, refs) },
                         onShowMediaInfo = { if (canActOnSong(it)) songActions.showMediaInfo(it) },
+                        onRateSong = if (songActions.canRateSong(song)) {
+                            { target -> if (canActOnSong(target)) songActions.requestRateSong(target) }
+                        } else {
+                            null
+                        },
                         leadingActions = listOf(
                             AmContextMenuAction(
                                 id = "daily_not_interested",

@@ -46,6 +46,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageLargeTitle
 import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.local.localFolderBrowserItems
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
@@ -190,6 +191,7 @@ internal fun LibraryMusicFoldersScreen(
                             onGoToAlbum = songActions::goToAlbum,
                             onGoToArtists = songActions::goToArtists,
                             onShowMediaInfo = songActions::showMediaInfo,
+                            onRateSong = songActions.rateSongCallbackFor(song),
                         )
                     },
                     onOpenSourceManagement = onOpenLocalSourceManagement,

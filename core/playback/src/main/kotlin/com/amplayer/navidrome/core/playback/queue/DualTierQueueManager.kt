@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.QueueSourceContext
 import com.amplayer.navidrome.core.model.RepeatMode
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -482,6 +483,26 @@ class DualTierQueueManager(
                         starredAtEpochMs = if (isStarred) starredAtEpochMs else null,
                     ),
                 )
+            } else {
+                item
+            }
+        }
+        return publish(current.copy(items = updated.toImmutableList()))
+    }
+
+    fun updateSongRating(
+        serverId: ServerId,
+        songId: String,
+        rating: Int?,
+    ): PlaybackQueueSnapshot {
+        val normalizedRating = rating?.takeIf { it in 1..5 }
+        val current = _snapshot.value
+        if (current.items.none { it.song.serverId == serverId && it.song.id == songId }) {
+            return current
+        }
+        val updated = current.items.map { item ->
+            if (item.song.serverId == serverId && item.song.id == songId) {
+                item.copy(song = item.song.copy(userRating = normalizedRating))
             } else {
                 item
             }

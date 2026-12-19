@@ -186,6 +186,12 @@ interface PlaybackTransportController {
 
     fun toggleFavoriteArtist(artist: Artist)
 
+    fun updateSongRating(
+        serverId: ServerId,
+        songId: String,
+        rating: Int?,
+    ) = Unit
+
     fun clearError()
 
     /**

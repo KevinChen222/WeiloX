@@ -31,6 +31,8 @@ data class NowPlayingTransportActions(
     val onCycleRepeatMode: () -> Unit,
     val onToggleAutoplay: () -> Unit,
     val onToggleFavoriteCurrent: () -> Unit,
+    val canRateSong: (Song) -> Boolean = { false },
+    val onRateSong: (Song, Int) -> Unit = { _, _ -> },
     val onDismissError: () -> Unit,
     val onRetryPlayback: () -> Unit = {},
     val onRemediatePluginError: ((ServerId, PluginErrorCode) -> Unit)? = null,

@@ -211,6 +211,8 @@ fun NowPlayingFullScreen(
     val currentSong = playbackState.currentSong
     var showQualityDialog by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
     var showArtworkViewer by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
+    var showRatingPopover by remember(currentSong?.serverId, currentSong?.id) { mutableStateOf(false) }
+    var ratingAnchorRect by remember { mutableStateOf<Rect?>(null) }
     var showExtrasSheet by rememberSaveable { mutableStateOf(false) }
     var showHifiDspSheet by rememberSaveable { mutableStateOf(false) }
     var showGoToSheet by rememberSaveable { mutableStateOf(false) }
@@ -220,6 +222,7 @@ fun NowPlayingFullScreen(
     var showShareSheet by rememberSaveable { mutableStateOf(false) }
     var showLyricsControlsSheet by rememberSaveable { mutableStateOf(false) }
     var isQualityOverlayMounted by remember { mutableStateOf(false) }
+    var isRatingOverlayMounted by remember { mutableStateOf(false) }
     var isExtrasOverlayMounted by remember { mutableStateOf(false) }
     var isHifiDspOverlayMounted by remember { mutableStateOf(false) }
     var isShareOverlayMounted by remember { mutableStateOf(false) }
@@ -278,6 +281,7 @@ fun NowPlayingFullScreen(
     val currentOnLyricsPanelVisibleChanged by rememberUpdatedState(lyricsActions.onPanelVisibleChanged)
     val hasAnyModalOverlayOpen = (showGoToSheet && !isNavigatingGoToCollapse) ||
         showQualityDialog ||
+        showRatingPopover ||
         showExtrasSheet ||
         showHifiDspSheet ||
         showShareSheet ||
@@ -286,6 +290,7 @@ fun NowPlayingFullScreen(
     val isSubViewActiveForSheet = isPortraitSubViewActive || hasAnyModalOverlayOpen
     val isPortraitLyricsActive = !isWideLayout && subView == NowPlayingSubView.LYRICS
     val isLyricsAutoHideBlocked = showGoToSheet ||
+        showRatingPopover ||
         showHifiDspSheet ||
         showArtworkViewer ||
         LyricsControlsAutoHideMath.isAutoHideBlocked(
@@ -341,6 +346,7 @@ fun NowPlayingFullScreen(
         }
         if (!isExpanded) {
             showQualityDialog = false
+            showRatingPopover = false
             showArtworkViewer = false
             showExtrasSheet = false
             showHifiDspSheet = false
@@ -377,6 +383,7 @@ fun NowPlayingFullScreen(
         enabled = isExpanded &&
             showGoToSheet &&
             !showQualityDialog &&
+            !showRatingPopover &&
             !showExtrasSheet &&
             !showHifiDspSheet &&
             !showShareSheet &&
@@ -392,6 +399,7 @@ fun NowPlayingFullScreen(
             showLyricsControlsSheet &&
             !showShareSheet &&
             !showQualityDialog &&
+            !showRatingPopover &&
             !showExtrasSheet &&
             !showHifiDspSheet &&
             !showArtworkViewer &&
@@ -462,6 +470,17 @@ fun NowPlayingFullScreen(
         )
     }
 
+    val canRateCurrentSong = currentSong != null && transportActions.canRateSong(currentSong)
+    val openFavoriteLongPressRating: ((Rect?) -> Unit)? = if (canRateCurrentSong) {
+        { anchor ->
+            ratingAnchorRect = anchor
+            lyricsControlsInteractionEpoch += 1
+            showRatingPopover = true
+        }
+    } else {
+        null
+    }
+
     val menuHandlers = rememberNowPlayingMenuHandlers(
         currentSong = currentSong,
         lyricsState = lyricsState,
@@ -497,10 +516,17 @@ fun NowPlayingFullScreen(
             goToOpenedFromCompactHeader = fromCompactHeader
             showGoToSheet = true
         },
+        canRateSong = transportActions.canRateSong,
+        onOpenRatingPopover = {
+            ratingAnchorRect = null
+            lyricsControlsInteractionEpoch += 1
+            showRatingPopover = true
+        },
     )
 
     val glassPalette = remember(ambient.palette) { ambient.palette.toLiquidGlassPalette() }
     val isAnchoredOverlayMounted = isQualityOverlayMounted ||
+        isRatingOverlayMounted ||
         isExtrasOverlayMounted ||
         isHifiDspOverlayMounted
     val isMenuBackdropActive = NowPlayingGlassOverlayMath.shouldKeepMenuBackdropActive(
@@ -512,6 +538,8 @@ fun NowPlayingFullScreen(
         isExtrasOverlayMounted = isExtrasOverlayMounted,
         showHifiDspSheet = showHifiDspSheet,
         isHifiDspOverlayMounted = isHifiDspOverlayMounted,
+        showRatingPopover = showRatingPopover,
+        isRatingOverlayMounted = isRatingOverlayMounted,
     )
     val shouldFreezeMenuBackdrop = NowPlayingGlassOverlayMath.shouldFreezeAnchoredOverlayBackdrop(
         isContextMenuActive = contextMenu?.isOverlayActive == true,
@@ -742,6 +770,7 @@ fun NowPlayingFullScreen(
                                     onQualityBadgeClick = { showQualityDialog = true },
                                     onQualityBadgeBoundsChanged = { qualityBadgeAnchorRect = it },
                                     onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
+                                    onLongPressFavorite = openFavoriteLongPressRating,
                                     onOpenGoToMenu = menuHandlers.openGoToMenu,
                                     onOpenGoToSheet = menuHandlers.openGoToSheet,
                                     onHeroArtworkBoundsChanged = morphCallbacks.onHeroArtworkBoundsChanged,
@@ -807,6 +836,7 @@ fun NowPlayingFullScreen(
                                         }
                                     },
                                     onOpenMoreMenu = menuHandlers.openCurrentSongMenu,
+                                    onLongPressFavorite = openFavoriteLongPressRating,
                                     onOpenGoToMenu = menuHandlers.openGoToMenu,
                                     onOpenGoToSheet = menuHandlers.openGoToSheet,
                                     onLyricsControlsInteraction = { lyricsControlsInteractionEpoch += 1 },
@@ -905,6 +935,11 @@ fun NowPlayingFullScreen(
                     onShareOverlayMountedChanged = { isShareOverlayMounted = it },
                     showArtworkViewer = showArtworkViewer,
                     onDismissArtworkViewer = { showArtworkViewer = false },
+                    showRatingPopover = showRatingPopover,
+                    ratingAnchorRect = ratingAnchorRect,
+                    onSelectSongRating = transportActions.onRateSong,
+                    onDismissRatingPopover = { showRatingPopover = false },
+                    onRatingOverlayMountedChanged = { isRatingOverlayMounted = it },
                 )
             }
         }

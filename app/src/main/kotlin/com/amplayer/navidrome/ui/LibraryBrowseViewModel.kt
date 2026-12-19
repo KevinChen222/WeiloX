@@ -263,6 +263,8 @@ class LibraryBrowseViewModel internal constructor(
     pluginManager: PluginManager? = null,
     clockMs: () -> Long = System::currentTimeMillis,
     snapshotStorageOverride: PluginSnapshotStorageController? = null,
+    pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = null,
+    pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = null,
 ) : ViewModel() {
 
     @Inject
@@ -362,6 +364,9 @@ class LibraryBrowseViewModel internal constructor(
     private val _mediaInfoSong = MutableStateFlow<Song?>(null)
     val mediaInfoSong: StateFlow<Song?> = _mediaInfoSong.asStateFlow()
 
+    private val _ratingSong = MutableStateFlow<Song?>(null)
+    val ratingSong: StateFlow<Song?> = _ratingSong.asStateFlow()
+
     private val _artistPickerTargets = MutableStateFlow<ImmutableList<ArtistRef>>(persistentListOf())
     val artistPickerTargets: StateFlow<ImmutableList<ArtistRef>> = _artistPickerTargets.asStateFlow()
 
@@ -450,6 +455,10 @@ class LibraryBrowseViewModel internal constructor(
         detailCoordinator = detailCoordinator,
         pluginCoordinator = pluginCoordinator,
         getString = getString,
+        libraryRepository = libraryRepository,
+        subsonicApiClient = subsonicApiClient,
+        pluginRatingCapabilityProvider = pluginRatingCapabilityProvider,
+        pluginRatingHandler = pluginRatingHandler,
     )
     val pluginMutationNotices: Flow<PluginMutationNotice> = mutationCoordinator.pluginMutationNotices
 
@@ -641,6 +650,7 @@ class LibraryBrowseViewModel internal constructor(
         }
         _selectedGenre.value = null
         _mediaInfoSong.value = null
+        _ratingSong.value = null
         _artistPickerTargets.value = persistentListOf()
     }
 
@@ -683,6 +693,22 @@ class LibraryBrowseViewModel internal constructor(
     fun dismissMediaInfo() {
         _mediaInfoSong.value = null
     }
+
+    fun requestRateSong(song: Song) {
+        if (!canRateSong(song)) {
+            mutationCoordinator.emitUnsupportedRatingNotice()
+            return
+        }
+        _ratingSong.value = song
+    }
+
+    fun dismissRateSong() {
+        _ratingSong.value = null
+    }
+
+    fun canRateSong(song: Song): Boolean = mutationCoordinator.canRateSong(song)
+
+    fun setSongRating(song: Song, rating: Int) = mutationCoordinator.setSongRating(song, rating)
 
     fun showArtistPicker(artists: ImmutableList<ArtistRef>) {
         _artistPickerTargets.value = artists

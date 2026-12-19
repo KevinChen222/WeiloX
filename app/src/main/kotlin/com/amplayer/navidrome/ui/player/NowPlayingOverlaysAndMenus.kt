@@ -41,6 +41,7 @@ import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
+import com.amplayer.navidrome.ui.common.NowPlayingRatingPopover
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.formatLyricsControlsSubtitle
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
@@ -95,6 +96,8 @@ internal fun rememberNowPlayingMenuHandlers(
     onOpenShareSheet: (Int?) -> Unit,
     onDismissGoToSheet: () -> Unit,
     onShowGoToSheetFallback: (Rect?, Boolean) -> Unit,
+    canRateSong: (Song) -> Boolean = { false },
+    onOpenRatingPopover: ((Song) -> Unit)? = null,
 ): NowPlayingMenuHandlers {
     val context = LocalContext.current
     val view = LocalView.current
@@ -258,6 +261,7 @@ internal fun rememberNowPlayingMenuHandlers(
                     onLyricsControlsInteraction()
                     onOpenLyricsControlsSheet()
                 },
+                onRateSong = if (canRateSong(song)) onOpenRatingPopover else null,
                 onShareLyrics = {
                     if (hasShareableLyrics) {
                         onLyricsControlsInteraction()
@@ -395,6 +399,11 @@ internal fun NowPlayingModalOverlays(
     onShareOverlayMountedChanged: (Boolean) -> Unit,
     showArtworkViewer: Boolean,
     onDismissArtworkViewer: () -> Unit,
+    showRatingPopover: Boolean = false,
+    ratingAnchorRect: Rect? = null,
+    onSelectSongRating: (Song, Int) -> Unit = { _, _ -> },
+    onDismissRatingPopover: () -> Unit = {},
+    onRatingOverlayMountedChanged: (Boolean) -> Unit = {},
 ) {
     val contextMenu = LocalAmContextMenuState.current
     var retainedSharePayload by remember { mutableStateOf<ShareSheetOverlayPayload?>(null) }
@@ -462,6 +471,17 @@ internal fun NowPlayingModalOverlays(
         backdrop = nowPlayingMenuBackdrop,
         interceptBack = isExpanded && contextMenu?.isVisible != true,
         onMountedChanged = onQualityOverlayMountedChanged,
+    )
+
+    NowPlayingRatingPopover(
+        song = currentSong,
+        visible = isExpanded && showRatingPopover && currentSong != null,
+        anchorBoundsInRoot = ratingAnchorRect,
+        backdrop = nowPlayingMenuBackdrop,
+        interceptBack = isExpanded && contextMenu?.isVisible != true,
+        onSelectRating = onSelectSongRating,
+        onDismiss = onDismissRatingPopover,
+        onMountedChanged = onRatingOverlayMountedChanged,
     )
 
     PlayerExtrasSheet(

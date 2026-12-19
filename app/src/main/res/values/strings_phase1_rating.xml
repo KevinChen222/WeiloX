@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="song_rating_menu_label">Rate Song</string>
+    <string name="song_rating_unrated">Not Rated</string>
+    <string name="song_rating_dialog_title">Rate Song</string>
+    <string name="song_rating_dialog_clear">Clear Rating</string>
+    <string name="song_rating_dialog_cancel">Cancel</string>
+    <string name="song_rating_star_count">%1$d / 5 Stars</string>
+    <string name="song_rating_tap_again_hint">Tap active star again to clear</string>
+    <string name="song_rating_a11y_star">Rate %1$d out of 5 stars</string>
+    <string name="song_rating_a11y_clear_star">Clear %1$d-star rating</string>
+    <string name="song_rating_saved_toast">Rated %1$d / 5</string>
+    <string name="song_rating_cleared_toast">Rating cleared</string>
+    <string name="song_rating_offline_toast">Offline mode: rating sync requires a server connection</string>
+    <string name="song_rating_failed_toast">Failed to update rating</string>
+    <string name="song_rating_unsupported_toast">Rating is not supported for this source</string>
+</resources>

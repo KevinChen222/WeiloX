@@ -222,6 +222,8 @@ internal object NowPlayingGlassOverlayMath {
         isExtrasOverlayMounted: Boolean,
         showHifiDspSheet: Boolean,
         isHifiDspOverlayMounted: Boolean,
+        showRatingPopover: Boolean = false,
+        isRatingOverlayMounted: Boolean = false,
     ): Boolean = isContextMenuActive ||
         showGoToSheet ||
         showQualityDialog ||
@@ -229,7 +231,9 @@ internal object NowPlayingGlassOverlayMath {
         showExtrasSheet ||
         isExtrasOverlayMounted ||
         showHifiDspSheet ||
-        isHifiDspOverlayMounted
+        isHifiDspOverlayMounted ||
+        showRatingPopover ||
+        isRatingOverlayMounted
 
     fun shouldFreezeAnchoredOverlayBackdrop(
         isContextMenuActive: Boolean,

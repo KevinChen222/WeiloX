@@ -16,6 +16,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -285,6 +286,7 @@ internal fun NowPlayingControlsView(
     onOpenMoreMenu: (Rect, String) -> Unit,
     onArtistClick: () -> Unit,
     compactSpacing: Boolean,
+    onLongPressFavorite: ((Rect?) -> Unit)? = null,
     showEmbeddedPlaybackConsole: Boolean = true,
     consoleMetrics: NowPlayingConsoleMetrics = if (compactSpacing) {
         NowPlayingConsoleMetrics.Wide
@@ -414,6 +416,7 @@ internal fun NowPlayingControlsView(
                     currentSong = currentSong,
                     isStarred = playbackState.isCurrentSongStarred,
                     onToggleFavoriteCurrent = onToggleFavoriteCurrent,
+                    onLongPressFavorite = onLongPressFavorite,
                     onOpenMoreMenu = onOpenMoreMenu,
                     moreMenuAnchorId = moreMenuAnchorId,
                     onOpenGoToMenu = onOpenGoToMenu,
@@ -460,6 +463,7 @@ internal fun NowPlayingControlsView(
                 currentSong = currentSong,
                 isStarred = playbackState.isCurrentSongStarred,
                 onToggleFavoriteCurrent = onToggleFavoriteCurrent,
+                onLongPressFavorite = onLongPressFavorite,
                 onOpenMoreMenu = onOpenMoreMenu,
                 moreMenuAnchorId = moreMenuAnchorId,
                 onOpenGoToMenu = onOpenGoToMenu,
@@ -486,6 +490,7 @@ private fun NowPlayingTrackInfoRow(
     currentSong: Song?,
     isStarred: Boolean,
     onToggleFavoriteCurrent: () -> Unit,
+    onLongPressFavorite: ((Rect?) -> Unit)?,
     onOpenMoreMenu: (Rect, String) -> Unit,
     moreMenuAnchorId: String,
     onOpenGoToMenu: ((Rect, String) -> Unit)?,
@@ -588,6 +593,7 @@ private fun NowPlayingTrackInfoRow(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(NOW_PLAYING_CIRCLE_BUTTON_GAP),
         ) {
+            var favoriteButtonRect by remember { mutableStateOf<Rect?>(null) }
             Box(
                 modifier = Modifier.mochiBounce(
                     trigger = favoriteBounceTick,
@@ -606,6 +612,18 @@ private fun NowPlayingTrackInfoRow(
                         haptics.tick()
                         favoriteBounceTick += 1
                         onToggleFavoriteCurrent()
+                    },
+                    onLongPress = onLongPressFavorite?.let { openRating ->
+                        {
+                            haptics.longPress()
+                            favoriteBounceTick += 1
+                            openRating(favoriteButtonRect)
+                        }
+                    },
+                    onBoundsChanged = if (onLongPressFavorite != null) {
+                        { rect -> favoriteButtonRect = rect }
+                    } else {
+                        null
                     },
                 )
             }

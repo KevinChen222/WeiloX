@@ -107,6 +107,7 @@ internal fun NowPlayingPortraitStage(
     onOpenExtrasSheet: () -> Unit,
     onOpenArtworkViewer: () -> Unit,
     onOpenMoreMenu: (Rect, String) -> Unit,
+    onLongPressFavorite: ((Rect?) -> Unit)? = null,
     onOpenGoToMenu: (Rect?, Boolean, String) -> Unit,
     onOpenGoToSheet: (Boolean) -> Unit,
     onLyricsControlsInteraction: () -> Unit,
@@ -201,6 +202,7 @@ internal fun NowPlayingPortraitStage(
                 onSkipNext = transportActions.onSkipNext,
                 onSeekBy = transportActions.onSeekBy,
                 onToggleFavoriteCurrent = transportActions.onToggleFavoriteCurrent,
+                onLongPressFavorite = onLongPressFavorite,
                 onOpenMoreMenu = onOpenMoreMenu,
                 onOpenGoToMenu = { bounds, anchorId -> onOpenGoToMenu(bounds, false, anchorId) },
                 goToMenuAnchorId = NOW_PLAYING_CONTROLS_GOTO_ANCHOR_ID,
@@ -250,6 +252,7 @@ internal fun NowPlayingPortraitStage(
                         onSubViewChange(NowPlayingSubView.CONTROLS)
                     },
                     onToggleFavorite = transportActions.onToggleFavoriteCurrent,
+                    onLongPressFavorite = onLongPressFavorite,
                     onOpenMore = onOpenMoreMenu,
                     onOpenGoToSheet = { onOpenGoToSheet(true) },
                     onOpenGoToMenu = { bounds, anchorId -> onOpenGoToMenu(bounds, true, anchorId) },

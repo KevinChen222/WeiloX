@@ -63,6 +63,7 @@ import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.formatEpisodeMetaLine
@@ -369,6 +370,7 @@ internal fun LazyListScope.pluginSearchSongItems(
                             onGoToPodcast = songActions::goToPodcast,
                             onGoToArtists = songActions::goToArtists,
                             onShowMediaInfo = songActions::showMediaInfo,
+                            onRateSong = songActions.rateSongCallbackFor(song),
                         )
                     },
                 )
@@ -456,6 +458,7 @@ internal fun LazyListScope.pluginSearchPodcastEpisodeItems(
                 onGoToPodcast = songActions::goToPodcast,
                 onGoToArtists = songActions::goToArtists,
                 onShowMediaInfo = songActions::showMediaInfo,
+                onRateSong = songActions.rateSongCallbackFor(episode),
             )
         }
         TrackSwipeActionRow(

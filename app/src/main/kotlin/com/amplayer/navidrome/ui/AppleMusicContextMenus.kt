@@ -25,6 +25,7 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
+import com.amplayer.navidrome.ui.common.formatSongRatingSubtitle
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -116,6 +117,7 @@ internal fun buildSongMoreMenuSpec(
     lyricsControlsSubtitle: String? = null,
     includeAddToLibrary: Boolean = true,
     includePlaySingleSongOnly: Boolean = false,
+    showRating: Boolean = false,
     context: Context? = null,
 ): BuiltContextMenuSpec {
     val ctx = resolveMenuContext(context)
@@ -185,6 +187,18 @@ internal fun buildSongMoreMenuSpec(
                 groupId = 1,
             ),
         )
+        if (showRating) {
+            add(
+                AmContextMenuAction(
+                    id = "rate_song",
+                    label = ctx.menuStr(R.string.song_rating_menu_label, "Rate Song"),
+                    subtitle = formatSongRatingSubtitle(song.userRating, ctx),
+                    icon = if ((song.userRating ?: 0) in 1..5) AmIcons.StarFilled else AmIcons.StarOutline,
+                    showChevron = false,
+                    groupId = 1,
+                ),
+            )
+        }
         // Group 2 (4 items by default, plus optional lyrics controls entry on the Lyrics page)
         if (song.isPodcastEpisode) {
             val podcastSubtitle = song.podcastEpisodeMeta?.podcastTitle?.takeIf { it.isNotBlank() }
@@ -374,6 +388,8 @@ internal fun AmContextMenuState.showSongMenu(
     showLyricsControls: Boolean = false,
     lyricsControlsSubtitle: String? = null,
     onOpenLyricsControls: (() -> Unit)? = null,
+    showRating: Boolean = false,
+    onRateSong: ((Song) -> Unit)? = null,
     leadingActions: List<AmContextMenuAction> = emptyList(),
     onLeadingAction: ((AmContextMenuAction) -> Unit)? = null,
 ) {
@@ -388,6 +404,7 @@ internal fun AmContextMenuState.showSongMenu(
         lyricsControlsSubtitle = lyricsControlsSubtitle,
         includeAddToLibrary = onDownload != null,
         includePlaySingleSongOnly = onPlaySingleSongOnly != null,
+        showRating = showRating || onRateSong != null,
         context = ctx,
     )
     val baseActions = if (showQueueActions) {
@@ -438,6 +455,7 @@ internal fun AmContextMenuState.showSongMenu(
                 }
                 "play_single_song_only" -> onPlaySingleSongOnly?.invoke(song)
                 "add_to_playlist" -> onAddToPlaylist(song)
+                "rate_song" -> onRateSong?.invoke(song)
                 "play_next" -> onPlayNext(song)
                 "play_later" -> onPlayLater(song)
                 "go_to_album" -> {

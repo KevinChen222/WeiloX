@@ -26,6 +26,9 @@ import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.LyricsTrack
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.ui.common.formatSongRatingStars
+import com.amplayer.navidrome.ui.common.formatSongRatingSubtitle
+import com.amplayer.navidrome.ui.common.resolveNextSongRating
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
 import com.amplayer.navidrome.ui.navigation.computePreviewOpeningScrimAlpha
@@ -966,5 +969,59 @@ class AppleMusicContextMenusTest {
         assertEquals(0.46f, refinedOpenFrame0.backdropScrimAlpha, 1e-4f)
         assertEquals(0f, refinedOpenFrame0.sourceOverlayAlpha, 1e-4f)
         assertEquals(0.34f, computePreviewOpeningScrimAlpha(1f, 0.46f, 0.34f), 1e-4f)
+    }
+
+    @Test
+    fun `buildSongMoreMenuSpec includes rate_song in group 1 with star subtitle when showRating is true`() {
+        val unratedSpec = buildSongMoreMenuSpec(
+            song = sampleSong().copy(userRating = null),
+            showRating = true,
+        )
+        val unratedAction = unratedSpec.actions.single { it.id == "rate_song" }
+        assertEquals("Rate Song", unratedAction.label)
+        assertEquals("Not Rated", unratedAction.subtitle)
+        assertEquals(AmIcons.StarOutline, unratedAction.icon)
+        assertEquals(1, unratedAction.groupId)
+        assertFalse(unratedAction.showChevron)
+
+        val ratedSpec = buildSongMoreMenuSpec(
+            song = sampleSong().copy(userRating = 4),
+            showRating = true,
+        )
+        val ratedAction = ratedSpec.actions.single { it.id == "rate_song" }
+        assertEquals("★★★★☆", ratedAction.subtitle)
+        assertEquals(AmIcons.StarFilled, ratedAction.icon)
+        assertEquals(1, ratedAction.groupId)
+
+        assertEquals("★☆☆☆☆", formatSongRatingStars(1))
+        assertEquals("★★★★★", formatSongRatingStars(5))
+        assertEquals("", formatSongRatingStars(null))
+        assertEquals("Not Rated", formatSongRatingSubtitle(null))
+        assertEquals("★★★☆☆", formatSongRatingSubtitle(3))
+        assertEquals(0, resolveNextSongRating(currentRating = 4, tappedStar = 4))
+        assertEquals(5, resolveNextSongRating(currentRating = 4, tappedStar = 5))
+        assertEquals(3, resolveNextSongRating(currentRating = null, tappedStar = 3))
+    }
+
+    @Test
+    fun `showSongMenu includes rate_song when onRateSong is provided and dispatches it`() {
+        val state = AmContextMenuState()
+        val song = sampleSong().copy(userRating = 3)
+        val ratedSongs = mutableListOf<String>()
+
+        state.showSongMenu(
+            song = song,
+            onAddToPlaylist = {},
+            onRateSong = { ratedSongs += it.id },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        val rateAction = request.actions.single { it.id == "rate_song" }
+        assertEquals("Rate Song", rateAction.label)
+        assertEquals("★★★☆☆", rateAction.subtitle)
+        assertEquals(1, rateAction.groupId)
+
+        request.onAction(rateAction)
+        assertEquals(listOf("song-1"), ratedSongs)
     }
 }

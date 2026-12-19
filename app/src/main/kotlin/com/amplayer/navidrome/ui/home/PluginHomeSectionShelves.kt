@@ -59,6 +59,7 @@ import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.PlaylistCoverArtwork
 import com.amplayer.navidrome.ui.common.SongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.podcast
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
@@ -446,6 +447,7 @@ internal fun ListenNowHeroCarouselSection(
                                     onGoToPodcast = songActions::goToPodcast,
                                     onGoToArtists = songActions::goToArtists,
                                     onShowMediaInfo = songActions::showMediaInfo,
+                                    onRateSong = songActions.rateSongCallbackFor(song),
                                 )
                             },
                         )

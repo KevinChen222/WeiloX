@@ -1073,6 +1073,20 @@ internal class PlaybackEngine(
         )
     }
 
+    fun updateSongRating(
+        serverId: ServerId,
+        songId: String,
+        rating: Int?,
+    ) {
+        val normalizedRating = rating?.takeIf { it in 1..5 }
+        queueManager.updateSongRating(
+            serverId = serverId,
+            songId = songId,
+            rating = normalizedRating,
+        )
+        refreshUiState()
+    }
+
     fun startSleepTimer(minutes: Int) = sleepTimerController.startMinutes(minutes)
 
     fun startSleepTimerEndOfTrack() = sleepTimerController.startEndOfCurrentTrack()
