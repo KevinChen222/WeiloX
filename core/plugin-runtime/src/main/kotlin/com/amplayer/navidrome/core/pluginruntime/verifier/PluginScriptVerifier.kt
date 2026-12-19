@@ -360,6 +360,7 @@ object PluginScriptVerifier {
         if (caps.supportsCustomHomeSections) add("customHomeSections")
         if (caps.supportsShareLink) add("shareLink")
         if (caps.supportsSongRating) add("songRating")
+        if (caps.supportsRemotePlayQueue) add("remotePlayQueue")
     }
 
     private class OfflineInspectHttpProxy : PluginHttpProxy {

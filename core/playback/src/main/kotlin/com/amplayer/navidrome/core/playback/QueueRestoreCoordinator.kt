@@ -91,6 +91,7 @@ internal class QueueRestoreCoordinator(
     private val currentEffectivePositionMs: (ExoPlayer?, Song?) -> Long,
     private val resolveDurationMs: (Player?, Song?) -> Long,
     private val cancelAutoplayFetch: () -> Unit,
+    private val onLocalQueuePersisted: ((ServerId) -> Unit)? = null,
 ) {
     private data class QueueRestoreRequest(
         val serverId: ServerId,
@@ -479,12 +480,18 @@ internal class QueueRestoreCoordinator(
         )
     }
 
-    fun persistSnapshotAsync(snapshot: PlaybackQueueSnapshot) {
+    fun persistSnapshotAsync(
+        snapshot: PlaybackQueueSnapshot,
+        notifyRemoteSync: Boolean = true,
+    ) {
         val serverId = snapshot.currentItem?.song?.serverId
             ?: snapshot.items.firstOrNull()?.song?.serverId
             ?: host.activeServerId
             ?: return
         queuePersistenceWriter.enqueueSnapshot(serverId = serverId, snapshot = snapshot)
+        if (notifyRemoteSync) {
+            onLocalQueuePersisted?.invoke(serverId)
+        }
     }
 
     fun flushPositionAsync() {

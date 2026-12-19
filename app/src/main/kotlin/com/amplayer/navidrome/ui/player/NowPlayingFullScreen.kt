@@ -75,6 +75,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
@@ -157,6 +158,9 @@ fun NowPlayingFullScreen(
     positionSource: PlaybackPositionSource? = null,
     openQueueRequestEpoch: Int = 0,
     nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
+    canSyncRemotePlayQueue: Boolean = false,
+    isSyncingRemotePlayQueue: Boolean = false,
+    remotePlayQueuePrompt: RemotePlayQueuePrompt? = null,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -742,6 +746,12 @@ fun NowPlayingFullScreen(
                                     onRemoveQueueItem = queueActions.onRemoveQueueItem,
                                     onMoveQueueItem = queueActions.onMoveQueueItem,
                                     onPlayHistorySong = queueActions.onPlayHistorySong,
+                                    canSyncRemotePlayQueue = canSyncRemotePlayQueue,
+                                    isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
+                                    remotePlayQueuePrompt = remotePlayQueuePrompt,
+                                    onSyncRemotePlayQueueNow = queueActions.onSyncRemotePlayQueueNow,
+                                    onAdoptRemotePlayQueue = queueActions.onAdoptRemotePlayQueue,
+                                    onDismissRemotePlayQueuePrompt = queueActions.onDismissRemotePlayQueuePrompt,
                                     modifier = queueModifier,
                                 )
                             }

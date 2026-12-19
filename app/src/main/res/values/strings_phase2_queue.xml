@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_queue_sync_button">Cloud Queue</string>
+    <string name="cloud_queue_syncing">Syncing…</string>
+    <string name="cloud_queue_sync_cd">Sync cloud play queue</string>
+    <string name="cloud_queue_prompt_resume_from">Resume from %1$s (%2$d tracks)</string>
+    <string name="cloud_queue_prompt_resume_unknown">Resume cloud queue (%1$d tracks)</string>
+    <string name="cloud_queue_prompt_resume_action">Resume</string>
+    <string name="cloud_queue_prompt_dismiss_cd">Dismiss cloud queue prompt</string>
+</resources>

@@ -34,6 +34,7 @@ import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
+import com.amplayer.navidrome.core.subsonic.model.SubsonicPlayQueue
 import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
 import kotlinx.collections.immutable.ImmutableList
@@ -1089,6 +1090,73 @@ internal class DefaultSubsonicApiClient(
             secret = secret,
             endpoint = "deleteShare",
             endpointParams = listOf("id" to shareId),
+        )
+    }
+
+    override suspend fun getPlayQueue(serverId: ServerId): SubsonicPlayQueue? {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getPlayQueue",
+            endpointParams = emptyList(),
+        )
+        return SubsonicMappers.toPlayQueue(response.playQueue, serverId)
+    }
+
+    override suspend fun savePlayQueue(
+        serverId: ServerId,
+        songIds: List<String>,
+        currentSongId: String?,
+        positionMs: Long?,
+    ) {
+        require(songIds.all { it.isNotBlank() }) { "songIds must not contain blank values" }
+        require(positionMs == null || positionMs >= 0L) { "positionMs must be >= 0" }
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            songIds.forEach { add("id" to it) }
+            currentSongId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("current" to it) }
+            positionMs?.let { add("position" to it.toString()) }
+        }
+        httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "savePlayQueue",
+            endpointParams = params,
+        )
+    }
+
+    override suspend fun getPlayQueueByIndex(serverId: ServerId): SubsonicPlayQueue? {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getPlayQueueByIndex",
+            endpointParams = emptyList(),
+        )
+        return SubsonicMappers.toPlayQueueByIndex(response.playQueueByIndex, serverId)
+    }
+
+    override suspend fun savePlayQueueByIndex(
+        serverId: ServerId,
+        songIds: List<String>,
+        currentIndex: Int?,
+        positionMs: Long?,
+    ) {
+        require(songIds.all { it.isNotBlank() }) { "songIds must not contain blank values" }
+        require(currentIndex == null || currentIndex >= 0) { "currentIndex must be >= 0" }
+        require(positionMs == null || positionMs >= 0L) { "positionMs must be >= 0" }
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            songIds.forEach { add("id" to it) }
+            currentIndex?.let { add("currentIndex" to it.toString()) }
+            positionMs?.let { add("position" to it.toString()) }
+        }
+        httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "savePlayQueueByIndex",
+            endpointParams = params,
         )
     }
 

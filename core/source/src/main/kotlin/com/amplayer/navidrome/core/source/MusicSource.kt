@@ -189,6 +189,15 @@ interface SourceRegistry : PluginSessionIsolator {
     suspend fun setSongRating(serverId: ServerId, song: Song, rating: Int): Result<Boolean> =
         withSource(serverId) { it.setSongRating(song = song, rating = rating) }
 
+    suspend fun getPlayQueue(serverId: ServerId): Result<PluginRemotePlayQueue?> =
+        withSource(serverId) { it.getPlayQueue() }
+
+    suspend fun savePlayQueue(
+        serverId: ServerId,
+        request: PluginSavePlayQueueRequest,
+    ): Result<Boolean> =
+        withSource(serverId) { it.savePlayQueue(request = request) }
+
     suspend fun checkCollectionSaved(
         serverId: ServerId,
         type: PluginCollectionType,

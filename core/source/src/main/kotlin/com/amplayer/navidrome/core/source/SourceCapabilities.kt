@@ -50,6 +50,7 @@ data class AccountLibraryCapabilities(
     val supportsSongLikeMutation: Boolean,
     val supportsCollectionSaveMutation: Boolean,
     val supportsSongRating: Boolean = false,
+    val supportsRemotePlayQueue: Boolean = false,
 )
 
 data class PlaylistWriteCapabilities(
@@ -126,9 +127,10 @@ data class SourceCapabilities(
     // Flexible plugin extension capabilities
     val supportsCustomLibrarySections: Boolean = false,
     val supportsCustomHomeSections: Boolean = false,
-    // Share link & rating capabilities
+    // Share link, rating, & cloud play queue capabilities
     val supportsShareLink: Boolean = false,
     val supportsSongRating: Boolean = false,
+    val supportsRemotePlayQueue: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -184,6 +186,7 @@ data class SourceCapabilities(
             supportsSongLikeMutation = supportsSongLikeMutation,
             supportsCollectionSaveMutation = supportsCollectionSaveMutation,
             supportsSongRating = supportsSongRating,
+            supportsRemotePlayQueue = supportsRemotePlayQueue,
         )
 
     val playlistWrite: PlaylistWriteCapabilities
@@ -227,6 +230,7 @@ data class SourceCapabilities(
             supportsCrossfade = true,
             supportsShareLink = true,
             supportsSongRating = true,
+            supportsRemotePlayQueue = true,
         )
 
         val LOCAL_FOLDER_DEFAULT = SourceCapabilities(

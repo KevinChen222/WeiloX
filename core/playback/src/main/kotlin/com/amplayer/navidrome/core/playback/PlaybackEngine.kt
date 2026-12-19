@@ -56,6 +56,8 @@ import com.amplayer.navidrome.core.playback.stream.logPlaybackFailure
 import com.amplayer.navidrome.core.playback.sync.OfflineSyncScheduler
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
 import com.amplayer.navidrome.core.playback.sync.RecommendationListenStore
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueueSyncCoordinator
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
@@ -64,7 +66,9 @@ import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginSandboxKeepAlive
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.ServerRepository
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.CompletableDeferred
@@ -140,6 +144,9 @@ internal class PlaybackEngine(
     private val onNetworkSwitched: (() -> Unit)? = null,
     private val pluginSandboxKeepAlive: PluginSandboxKeepAlive? = null,
     private val pluginDiagnosticLogger: PluginDiagnosticLogger = NoOpPluginDiagnosticLogger,
+    private val subsonicApiClient: SubsonicApiClient? = null,
+    private val sourceRegistry: SourceRegistry? = null,
+    private val localQueueUpdatedAtProvider: (suspend (ServerId) -> Long)? = null,
 ) {
     private val mainScope = CoroutineScope(SupervisorJob() + mainDispatcher)
     private val ioScope = CoroutineScope(SupervisorJob() + ioDispatcher)
@@ -334,7 +341,35 @@ internal class PlaybackEngine(
         currentEffectivePositionMs = audioOutputFallbackCoordinator::currentEffectivePositionMs,
         resolveDurationMs = audioOutputFallbackCoordinator::resolveDurationMs,
         cancelAutoplayFetch = { autoplayQueueFeeder.cancel() },
+        onLocalQueuePersisted = { serverId -> remotePlayQueueSyncCoordinator.onLocalQueueMutated(serverId) },
     )
+
+    private val remotePlayQueueSyncCoordinator: RemotePlayQueueSyncCoordinator = RemotePlayQueueSyncCoordinator(
+        ioScope = ioScope,
+        subsonicApiClient = subsonicApiClient,
+        sourceRegistry = sourceRegistry,
+        persistenceRepository = persistenceRepository,
+        serverConfigProvider = { serverId -> serversById[serverId] },
+        capabilitiesProvider = { serverId -> sourceRegistry?.capabilitiesFor(serverId) },
+        isOfflineModeProvider = { currentSettings.offlineMode },
+        hasNetworkProvider = { hasNetwork },
+        isLocalPlayingProvider = { _uiState.value.isPlaying || player?.isPlaying == true },
+        currentSnapshotProvider = { queueManager.currentSnapshot },
+        currentPositionMsProvider = { currentInterpolatedPositionMs() },
+        activeServerIdProvider = { activeServerId },
+        localQueueUpdatedAtProvider = localQueueUpdatedAtProvider ?: { 0L },
+        onAdoptRemoteQueue = { prompt, autoPlay ->
+            mainScope.launch {
+                adoptRemotePlayQueueOnMain(prompt = prompt, autoPlay = autoPlay)
+            }
+        },
+    )
+
+    val remotePlayQueuePrompt: StateFlow<RemotePlayQueuePrompt?>
+        get() = remotePlayQueueSyncCoordinator.remotePlayQueuePrompt
+
+    val isSyncingRemotePlayQueue: StateFlow<Boolean>
+        get() = remotePlayQueueSyncCoordinator.isSyncingRemotePlayQueue
 
     private val autoplayQueueFeeder: AutoplayQueueFeeder = AutoplayQueueFeeder(
         host = engineHost,
@@ -410,6 +445,7 @@ internal class PlaybackEngine(
                 queueRestoreCoordinator.flushPositionAsync()
                 queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
             }
+            remotePlayQueueSyncCoordinator.onPlaybackStateChanged(isPlaying)
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -620,6 +656,7 @@ internal class PlaybackEngine(
         mainScope.launch {
             serverRepository.activeServer.collectLatest { server ->
                 queueRestoreCoordinator.onActiveServerChanged(server?.id)
+                remotePlayQueueSyncCoordinator.onServerActivated(server?.id)
             }
         }
     }
@@ -708,6 +745,7 @@ internal class PlaybackEngine(
         scrobbleRecommendationSync.onPlayerStoppedOrEnded(player)
         queueRestoreCoordinator.flushPositionAsync()
         queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
+        remotePlayQueueSyncCoordinator.onAppBackgrounded()
         autoplayQueueFeeder.cancelNextTrackPreload(clearPrefetch = true)
         crossfadeAndTicker.stop()
         seekController.cancelPendingSeek()
@@ -1071,6 +1109,62 @@ internal class PlaybackEngine(
             targetId = artist.id,
             isStarred = !artist.isStarred,
         )
+    }
+
+    fun dismissRemotePlayQueuePrompt() = remotePlayQueueSyncCoordinator.dismissRemotePlayQueuePrompt()
+
+    fun adoptRemotePlayQueue(prompt: RemotePlayQueuePrompt) =
+        remotePlayQueueSyncCoordinator.adoptRemotePlayQueue(prompt = prompt, autoPlay = false)
+
+    fun syncRemotePlayQueueNow() = remotePlayQueueSyncCoordinator.syncRemotePlayQueueNow()
+
+    fun setCloudQueueSyncConfig(enabled: Boolean, autoResumeOnPause: Boolean) =
+        remotePlayQueueSyncCoordinator.setCloudQueueSyncConfig(
+            enabled = enabled,
+            autoResumeOnPause = autoResumeOnPause,
+        )
+
+    fun onAppBackgrounded() = remotePlayQueueSyncCoordinator.onAppBackgrounded()
+
+    fun onAppForegrounded(serverId: ServerId) = remotePlayQueueSyncCoordinator.onAppForegrounded(serverId)
+
+    @MainThread
+    private fun adoptRemotePlayQueueOnMain(prompt: RemotePlayQueuePrompt, autoPlay: Boolean) {
+        if (prompt.entries.isEmpty()) return
+        if (activeServerId != null && activeServerId != prompt.serverId) return
+        queueRestoreCoordinator.markUserQueueMutation()
+        queueRestoreCoordinator.flushPodcastPauseOrStop(clearTracking = false)
+        effects.cancelCrossfade()
+        val safeIndex = prompt.currentIndex.coerceIn(0, prompt.entries.lastIndex)
+        val safePositionMs = prompt.positionMs.coerceAtLeast(0L)
+        val snapshot = queueManager.setQueue(
+            songs = prompt.entries,
+            startIndex = safeIndex,
+            sourceContext = null,
+            shuffle = false,
+            initialPositionMs = safePositionMs,
+        )
+        seekController.onTrackChanged(snapshot.currentItem?.queueItemId)
+        effects.applyReplayGain(snapshot)
+        syncActiveTrackSpeed(snapshot)
+        if (player != null) {
+            queueRestoreCoordinator.loadSnapshotIntoPlayer(
+                snapshot = snapshot,
+                autoPlay = autoPlay,
+                prepareImmediately = autoPlay,
+            )
+            if (autoPlay) {
+                onActiveTrackBecameCurrent(snapshot, recordHistory = true)
+            } else {
+                snapshot.currentItem?.let { currentItem ->
+                    lyricsMetadataPublisher.fetchArtworkForCurrentTrack(currentItem)
+                    lyricsMetadataPublisher.syncExternalLyricsForCurrentTrack(forceRestart = true)
+                }
+            }
+        }
+        queueRestoreCoordinator.persistSnapshotAsync(snapshot, notifyRemoteSync = false)
+        notifySessionCustomLayout(snapshot)
+        refreshUiState(forceSnapClock = true)
     }
 
     fun updateSongRating(

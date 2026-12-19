@@ -21,6 +21,7 @@ import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
+import com.amplayer.navidrome.core.subsonic.model.SubsonicPlayQueue
 import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -389,6 +390,44 @@ internal object SubsonicMappers {
     fun toShares(dto: SharesDto?, serverId: ServerId): ImmutableList<SubsonicShare> {
         if (dto == null || dto.share.isEmpty()) return persistentListOf()
         return dto.share.mapNotNull { toShare(it, serverId) }.toImmutableList()
+    }
+
+    fun toPlayQueue(dto: PlayQueueDto?, serverId: ServerId): SubsonicPlayQueue? {
+        if (dto == null) return null
+        val entries = dto.entry.mapNotNull { toSong(it, serverId) }.toImmutableList()
+        val currentSongId = dto.current.stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val currentIndex = currentSongId?.let { targetId ->
+            entries.indexOfFirst { it.id == targetId }.takeIf { it >= 0 }
+        }
+        val changedIso = dto.changed?.trim()?.takeIf { it.isNotEmpty() }
+        return SubsonicPlayQueue(
+            entries = entries,
+            currentSongId = currentSongId,
+            currentIndex = currentIndex,
+            positionMs = (dto.position ?: 0L).coerceAtLeast(0L),
+            username = dto.username?.trim()?.takeIf { it.isNotEmpty() },
+            changedIso = changedIso,
+            changedEpochMs = parseIsoTimestampMs(changedIso),
+            changedBy = dto.changedBy?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
+
+    fun toPlayQueueByIndex(dto: PlayQueueByIndexDto?, serverId: ServerId): SubsonicPlayQueue? {
+        if (dto == null) return null
+        val entries = dto.entry.mapNotNull { toSong(it, serverId) }.toImmutableList()
+        val currentIndex = dto.currentIndex?.takeIf { it in entries.indices }
+        val currentSongId = currentIndex?.let { entries[it].id }
+        val changedIso = dto.changed?.trim()?.takeIf { it.isNotEmpty() }
+        return SubsonicPlayQueue(
+            entries = entries,
+            currentSongId = currentSongId,
+            currentIndex = currentIndex,
+            positionMs = (dto.position ?: 0L).coerceAtLeast(0L),
+            username = dto.username?.trim()?.takeIf { it.isNotEmpty() },
+            changedIso = changedIso,
+            changedEpochMs = parseIsoTimestampMs(changedIso),
+            changedBy = dto.changedBy?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
 
     private fun parseTimestampMs(raw: JsonPrimitive?): Long? {

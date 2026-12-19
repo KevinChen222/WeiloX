@@ -80,6 +80,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmHairlineDivider
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.amTrackRowPressIndication
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.cover.AmCoverArtwork
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.cover.SubsonicCoverRequest
@@ -100,6 +101,7 @@ import com.amplayer.navidrome.core.model.QueueSection
 import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import kotlin.math.abs
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.delay
@@ -152,6 +154,12 @@ internal fun NowPlayingQueueView(
     onRemoveQueueItem: (String) -> Unit,
     onMoveQueueItem: (Int, Int) -> Unit,
     onPlayHistorySong: ((Song) -> Unit)? = null,
+    canSyncRemotePlayQueue: Boolean = false,
+    isSyncingRemotePlayQueue: Boolean = false,
+    remotePlayQueuePrompt: RemotePlayQueuePrompt? = null,
+    onSyncRemotePlayQueueNow: (() -> Unit)? = null,
+    onAdoptRemotePlayQueue: ((RemotePlayQueuePrompt) -> Unit)? = null,
+    onDismissRemotePlayQueuePrompt: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberAmHaptics()
@@ -422,40 +430,113 @@ internal fun NowPlayingQueueView(
                     )
                 }
             }
-            if (recentHistory.isNotEmpty()) {
-                val historyLabel = if (showHistorySection) {
-                    stringResource(R.string.player_queue_hide_history)
-                } else {
-                    stringResource(R.string.player_queue_history_count_pill, recentHistory.size)
-                }
+            val showCloudQueueButton = canSyncRemotePlayQueue && onSyncRemotePlayQueueNow != null
+            if (showCloudQueueButton || recentHistory.isNotEmpty()) {
                 val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
-                LiquidGlassButton(
-                    onClick = {
-                        swipeCoordinator.closeAll()
-                        haptics.tick()
-                        onToggleHistory()
-                    },
-                    shape = AmShapes.Pill,
-                    style = LiquidGlassStyle.ON_ARTWORK,
-                    blurRadius = onArtworkBlur,
-                    refractionHeight = 7.dp,
-                    refractionAmount = 14.dp,
-                    allowVerticalScrollYield = false,
-                    contentDescription = historyLabel,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
-                    minHeight = 28.dp,
-                    modifier = Modifier.testTag("queue_history_toggle"),
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = historyLabel,
-                        style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White.copy(alpha = 0.88f),
-                        maxLines = 1,
-                        softWrap = false,
-                        overflow = TextOverflow.Clip,
-                    )
+                    if (showCloudQueueButton) {
+                        val cloudQueueLabel = stringResource(
+                            if (isSyncingRemotePlayQueue) {
+                                R.string.cloud_queue_syncing
+                            } else {
+                                R.string.cloud_queue_sync_button
+                            },
+                        )
+                        val cloudQueueCd = stringResource(R.string.cloud_queue_sync_cd)
+                        LiquidGlassButton(
+                            onClick = {
+                                if (!isSyncingRemotePlayQueue) {
+                                    swipeCoordinator.closeAll()
+                                    haptics.tick()
+                                    onSyncRemotePlayQueueNow.invoke()
+                                }
+                            },
+                            enabled = !isSyncingRemotePlayQueue,
+                            shape = AmShapes.Pill,
+                            style = LiquidGlassStyle.ON_ARTWORK,
+                            blurRadius = onArtworkBlur,
+                            refractionHeight = 7.dp,
+                            refractionAmount = 14.dp,
+                            allowVerticalScrollYield = false,
+                            contentDescription = cloudQueueCd,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                            minHeight = 28.dp,
+                            modifier = Modifier.testTag("queue_cloud_sync_button"),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Image(
+                                    painter = rememberVectorPainter(WeiloMochiIcons.sync()),
+                                    contentDescription = null,
+                                    colorFilter = ColorFilter.tint(Color.White.copy(alpha = 0.88f)),
+                                    modifier = Modifier.size(13.dp),
+                                )
+                                Text(
+                                    text = cloudQueueLabel,
+                                    style = AmTheme.typography.caption1.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White.copy(alpha = 0.88f),
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Clip,
+                                )
+                            }
+                        }
+                    }
+                    if (recentHistory.isNotEmpty()) {
+                        val historyLabel = if (showHistorySection) {
+                            stringResource(R.string.player_queue_hide_history)
+                        } else {
+                            stringResource(R.string.player_queue_history_count_pill, recentHistory.size)
+                        }
+                        LiquidGlassButton(
+                            onClick = {
+                                swipeCoordinator.closeAll()
+                                haptics.tick()
+                                onToggleHistory()
+                            },
+                            shape = AmShapes.Pill,
+                            style = LiquidGlassStyle.ON_ARTWORK,
+                            blurRadius = onArtworkBlur,
+                            refractionHeight = 7.dp,
+                            refractionAmount = 14.dp,
+                            allowVerticalScrollYield = false,
+                            contentDescription = historyLabel,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 5.dp),
+                            minHeight = 28.dp,
+                            modifier = Modifier.testTag("queue_history_toggle"),
+                        ) {
+                            Text(
+                                text = historyLabel,
+                                style = AmTheme.typography.caption1.tabularNumbers.copy(fontWeight = FontWeight.SemiBold),
+                                color = Color.White.copy(alpha = 0.88f),
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Clip,
+                            )
+                        }
+                    }
                 }
             }
+        }
+
+        if (remotePlayQueuePrompt != null &&
+            onAdoptRemotePlayQueue != null &&
+            onDismissRemotePlayQueuePrompt != null
+        ) {
+            CloudQueueSyncBanner(
+                prompt = remotePlayQueuePrompt,
+                onResume = {
+                    swipeCoordinator.closeAll()
+                    onAdoptRemotePlayQueue(remotePlayQueuePrompt)
+                },
+                onDismiss = onDismissRemotePlayQueuePrompt,
+                onArtworkGlass = true,
+            )
         }
 
         val queueOverscroll = rememberMochiOverscrollEffect()

@@ -41,9 +41,11 @@ import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
+import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
 import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
@@ -758,6 +760,34 @@ internal class ManagedPluginMusicSource(
                 userVariables = vars(),
                 song = song,
                 rating = rating,
+                codeBundle = bundle,
+            )
+        }
+    }
+
+    override suspend fun getPlayQueue(): Result<PluginRemotePlayQueue?> {
+        if (!capabilities.supportsRemotePlayQueue) return super.getPlayQueue()
+        return runCatching {
+            val bundle = bundleProvider()
+            musicFreeAdapter.getPlayQueue(
+                pluginId = pluginSnapshot.pluginId,
+                serverId = serverId,
+                scriptCode = bundle.entryCode,
+                userVariables = vars(),
+                codeBundle = bundle,
+            )
+        }
+    }
+
+    override suspend fun savePlayQueue(request: PluginSavePlayQueueRequest): Result<Boolean> {
+        if (!capabilities.supportsRemotePlayQueue) return super.savePlayQueue(request)
+        return runCatching {
+            val bundle = bundleProvider()
+            musicFreeAdapter.savePlayQueue(
+                pluginId = pluginSnapshot.pluginId,
+                scriptCode = bundle.entryCode,
+                userVariables = vars(),
+                request = request,
                 codeBundle = bundle,
             )
         }

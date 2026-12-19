@@ -89,6 +89,33 @@ export interface PluginShareLinkObject {
 
 export type PluginShareLinkResult = string | PluginShareLinkObject | null | undefined;
 
+export interface RemotePlayQueueResult {
+  entries?: MusicItem[];
+  entry?: MusicItem[];
+  songs?: MusicItem[];
+  items?: MusicItem[];
+  data?: MusicItem[];
+  currentIndex?: number | null;
+  currentSongId?: string | null;
+  current?: string | null;
+  positionMs?: number;
+  position?: number;
+  changedEpochMs?: number;
+  changed?: string;
+  changedIso?: string;
+  changedBy?: string;
+  client?: string;
+  device?: string;
+}
+
+export interface SavePlayQueuePayload {
+  songs: MusicItem[];
+  songIds: string[];
+  currentIndex?: number | null;
+  currentSongId?: string | null;
+  positionMs: number;
+}
+
 export type PluginQrStatus = "WAITING" | "SCANNED" | "EXPIRED" | "AUTHORIZED" | "ERROR";
 
 export type PluginErrorCode =
@@ -1190,6 +1217,10 @@ export interface WeiloXPlugin {
   getPersonalFm?(): Promise<MusicItem[] | { data?: MusicItem[]; songs?: MusicItem[] }>
     | MusicItem[]
     | { data?: MusicItem[]; songs?: MusicItem[] };
+  /**
+   * Reads the remote cross-device play queue snapshot (return `null` when none exists).
+   */
+  getPlayQueue?(): Promise<RemotePlayQueueResult | null> | RemotePlayQueueResult | null;
 
   // --- Account Mutations ---
   setSongLiked?(
@@ -1202,6 +1233,12 @@ export interface WeiloXPlugin {
   setSongRating?(
     musicItem: MusicItem,
     rating: number
+  ): Promise<boolean | MutationResult> | boolean | MutationResult;
+  /**
+   * Persists the bounded local play queue snapshot back to the remote service.
+   */
+  savePlayQueue?(
+    payload: SavePlayQueuePayload
   ): Promise<boolean | MutationResult> | boolean | MutationResult;
   checkCollectionSaved?(
     type: PluginCollectionType,
