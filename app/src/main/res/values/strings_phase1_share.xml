@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_playlist_chooser">Share Playlist</string>
+    <string name="share_link_created_copied">Share link copied</string>
+    <string name="share_link_copied">Link copied</string>
+    <string name="share_link_server_disabled_fallback">Server sharing is disabled; shared text instead</string>
+    <string name="share_link_network_fallback">Could not create share link; shared text instead</string>
+    <string name="share_link_offline_fallback">Offline mode; shared text instead</string>
+
+    <string name="server_shares_entry_title">Shared Links</string>
+    <string name="server_shares_entry_subtitle">View or revoke public share links on this server</string>
+    <string name="server_shares_title">Shared Links</string>
+    <string name="server_shares_loading">Loading shared links…</string>
+    <string name="server_shares_empty_title">No Shared Links</string>
+    <string name="server_shares_empty_body">Public share links created on this server will appear here.</string>
+    <string name="server_shares_disabled_title">Sharing Unavailable</string>
+    <string name="server_shares_disabled_body">Sharing is disabled or not permitted for this account on the server.</string>
+    <string name="server_shares_error_title">Failed to Load Shares</string>
+    <string name="server_shares_retry">Retry</string>
+    <string name="server_shares_close">Close</string>
+    <string name="server_shares_refresh">Refresh</string>
+    <string name="server_shares_copy_action">Copy Link</string>
+    <string name="server_shares_share_action">Share</string>
+    <string name="server_shares_delete_action">Delete</string>
+    <string name="server_shares_delete_confirm_title">Delete Shared Link?</string>
+    <string name="server_shares_delete_confirm_body">This link will stop working immediately for anyone who has it.</string>
+    <string name="server_shares_delete_success">Shared link deleted</string>
+    <string name="server_shares_delete_failed">Failed to delete shared link</string>
+    <string name="server_shares_untitled">Shared Item</string>
+    <string name="server_shares_visits">%1$d visits</string>
+    <string name="server_shares_tracks_count">%1$d tracks</string>
+    <string name="server_shares_expires">Expires %1$s</string>
+    <string name="server_shares_never_expires">No expiration</string>
+    <string name="server_shares_created">Created %1$s</string>
+</resources>

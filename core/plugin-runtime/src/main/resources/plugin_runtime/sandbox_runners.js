@@ -16,7 +16,8 @@
     'getSearchSuggestions', 'renamePlaylist', 'reorderPlaylistTracks',
     'getPodcastInfo', 'getPodcastEpisodes', 'getUserSubscribedPodcasts', 'getRecommendPodcasts',
     'getLibrarySections', 'getLibrarySectionItems', 'getHomeSections',
-    'acquireDrmLicense'
+    'acquireDrmLicense',
+    'getShareLink', 'getShareUrl', 'setSongRating'
   ];
 
   function loadExportedPlugin(cfg) {
@@ -316,6 +317,10 @@
           for (var i = 0; i < parts.length; i++) {
             owner = target;
             target = target ? target[parts[i]] : undefined;
+          }
+          if (typeof target !== 'function' && methodPath === 'getShareLink' && plugin && typeof plugin.getShareUrl === 'function') {
+            owner = plugin;
+            target = plugin.getShareUrl;
           }
           if (typeof target !== 'function') {
             throw new Error('Plugin method not found: ' + methodPath);

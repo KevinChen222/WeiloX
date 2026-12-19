@@ -63,6 +63,7 @@ import com.amplayer.navidrome.ui.server.ServerManagementOverviewPane
 import com.amplayer.navidrome.ui.server.ServerPluginDetailRouteHost
 import com.amplayer.navidrome.ui.server.ServerPluginManagementDialogs
 import com.amplayer.navidrome.ui.server.ServerRemovalImpact
+import com.amplayer.navidrome.ui.server.ServerSharesSheet
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
 import java.util.concurrent.atomic.AtomicBoolean
@@ -223,6 +224,7 @@ fun ServerManagementScreen(
     var editPluginId by rememberSaveable { mutableStateOf<String?>(null) }
     var quickAuthPluginId by rememberSaveable { mutableStateOf<String?>(null) }
     var routePickerServerId by rememberSaveable { mutableStateOf<String?>(null) }
+    var sharesServerId by rememberSaveable { mutableStateOf<String?>(null) }
     var deleteId by rememberSaveable { mutableStateOf<String?>(null) }
     var resetId by rememberSaveable { mutableStateOf<String?>(null) }
 
@@ -250,6 +252,7 @@ fun ServerManagementScreen(
         installedPlugins.firstOrNull { it.pluginId == id }
     }
     val routePickerServer = servers.firstOrNull { it.id.value == routePickerServerId && it.isSubsonic }
+    val sharesServer = servers.firstOrNull { it.id.value == sharesServerId && it.isSubsonic }
     val deleting = servers.firstOrNull { it.id.value == deleteId }
     val resetting = servers.firstOrNull { it.id.value == resetId && it.isLocalFolder }
     val remoteEditId = editing?.takeIf { it.isSubsonic }?.id
@@ -279,6 +282,7 @@ fun ServerManagementScreen(
             onClearForm()
             when {
                 showAddSourceMenu -> showAddSourceMenu = false
+                sharesServerId != null -> sharesServerId = null
                 routePickerServerId != null -> routePickerServerId = null
                 showAddServer || editId != null || editPluginId != null -> {
                     showAddServer = false
@@ -324,6 +328,7 @@ fun ServerManagementScreen(
             resetting == null &&
             !showAddSourceMenu &&
             routePickerServer == null &&
+            sharesServer == null &&
             !showPluginUrlDialog &&
             pluginImportState.pendingPreview == null &&
             quickAuthPlugin == null &&
@@ -374,6 +379,7 @@ fun ServerManagementScreen(
         addSourceController.isOverlayMounted ||
         routePickerServer != null ||
         routePickerController.isOverlayMounted ||
+        sharesServer != null ||
         showPluginUrlDialog ||
         pluginImportState.pendingPreview != null ||
         quickAuthPlugin != null ||
@@ -382,6 +388,7 @@ fun ServerManagementScreen(
         resetting == null &&
         !showAddSourceMenu &&
         routePickerServer == null &&
+        sharesServer == null &&
         (addSourceController.isOverlayMounted || routePickerController.isOverlayMounted)
 
     val localSourceLabel = stringResource(R.string.server_management_source_local)
@@ -610,6 +617,7 @@ fun ServerManagementScreen(
                                             routePickerServerId = serverIdValue
                                         },
                                         onOpenQuickPluginAuth = { pluginId -> quickAuthPluginId = pluginId },
+                                        onOpenServerShares = { server -> sharesServerId = server.id.value },
                                         onLaunchPluginFilePicker = { pluginFilePicker.launch(PLUGIN_SCRIPT_MIME_TYPES) },
                                         onOpenPluginUrlDialog = { showPluginUrlDialog = true },
                                         onOpenPluginDetail = { pluginId -> editPluginId = pluginId },
@@ -679,6 +687,11 @@ fun ServerManagementScreen(
                             routePickerServer?.let { srv -> onProbeServerEndpoints(srv.id, null) }
                         },
                         onDismiss = { routePickerServerId = null },
+                    )
+
+                    ServerSharesSheet(
+                        server = sharesServer,
+                        onDismiss = { sharesServerId = null },
                     )
                 }
             }

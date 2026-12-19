@@ -121,6 +121,12 @@ interface MusicCatalogSource : MusicSourceIdentity {
 
     suspend fun importMusicItem(urlLike: String): Result<Song> =
         Result.failure(UnsupportedOperationException("Import music item unsupported by ${serverId.value}"))
+
+    suspend fun getShareLink(
+        targetType: PluginShareTargetType,
+        targetId: String,
+        targetPayloadJson: String? = null,
+    ): Result<PluginShareLinkResult?> = Result.success(null)
 }
 
 /**
@@ -189,6 +195,9 @@ interface MusicAccountLibrarySource : MusicSourceIdentity {
 
     suspend fun setSongLiked(song: Song, liked: Boolean): Result<Boolean> =
         Result.failure(UnsupportedOperationException("Song like mutation unsupported by ${serverId.value}"))
+
+    suspend fun setSongRating(song: Song, rating: Int): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("Song rating mutation unsupported by ${serverId.value}"))
 
     suspend fun checkCollectionSaved(type: PluginCollectionType, targetId: String): Result<Boolean> =
         Result.failure(UnsupportedOperationException("Collection saved check unsupported by ${serverId.value}"))

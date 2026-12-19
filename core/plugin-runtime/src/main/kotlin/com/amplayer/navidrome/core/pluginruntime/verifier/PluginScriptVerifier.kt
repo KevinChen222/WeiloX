@@ -358,6 +358,8 @@ object PluginScriptVerifier {
         if (caps.supportsRecommendPodcasts) add("recommendPodcasts")
         if (caps.supportsCustomLibrarySections) add("customLibrarySections")
         if (caps.supportsCustomHomeSections) add("customHomeSections")
+        if (caps.supportsShareLink) add("shareLink")
+        if (caps.supportsSongRating) add("songRating")
     }
 
     private class OfflineInspectHttpProxy : PluginHttpProxy {

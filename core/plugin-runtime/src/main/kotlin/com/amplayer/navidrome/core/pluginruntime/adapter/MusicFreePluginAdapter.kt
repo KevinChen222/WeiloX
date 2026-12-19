@@ -39,6 +39,8 @@ import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginShareLinkResult
+import com.amplayer.navidrome.core.source.PluginShareTargetType
 import com.amplayer.navidrome.core.source.PluginStructuredLyricLine
 import com.amplayer.navidrome.core.source.PluginTopListGroup
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
@@ -210,6 +212,20 @@ class MusicFreePluginAdapter(
         urlLike: String, codeBundle: PluginCodeBundle? = null,
     ): Song = catalogDelegate.importMusicItem(pluginId, serverId, scriptCode, userVariables, urlLike, codeBundle)
 
+    suspend fun getShareLink(
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>,
+        targetType: PluginShareTargetType, targetId: String, targetPayloadJson: String? = null,
+        codeBundle: PluginCodeBundle? = null,
+    ): PluginShareLinkResult? = catalogDelegate.getShareLink(
+        pluginId = pluginId,
+        scriptCode = scriptCode,
+        userVariables = userVariables,
+        targetType = targetType,
+        targetId = targetId,
+        targetPayloadJson = targetPayloadJson,
+        codeBundle = codeBundle,
+    )
+
     suspend fun getUserPlaylists(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
         capabilities: SourceCapabilities, page: Int, codeBundle: PluginCodeBundle? = null,
@@ -255,6 +271,11 @@ class MusicFreePluginAdapter(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,
         song: Song, liked: Boolean, codeBundle: PluginCodeBundle? = null,
     ): Boolean = accountDelegate.setSongLiked(pluginId, scriptCode, userVariables, song, liked, codeBundle)
+
+    suspend fun setSongRating(
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>,
+        song: Song, rating: Int, codeBundle: PluginCodeBundle? = null,
+    ): Boolean = accountDelegate.setSongRating(pluginId, scriptCode, userVariables, song, rating, codeBundle)
 
     suspend fun checkCollectionSaved(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,

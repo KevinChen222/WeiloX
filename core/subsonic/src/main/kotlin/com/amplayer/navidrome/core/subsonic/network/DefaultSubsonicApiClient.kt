@@ -34,6 +34,7 @@ import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
+import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
@@ -1039,6 +1040,56 @@ internal class DefaultSubsonicApiClient(
             endpointParams = params,
         )
         return SubsonicLyricsMapper.toLegacyLyrics(response.lyrics)
+    }
+
+    override suspend fun createShare(
+        serverId: ServerId,
+        ids: List<String>,
+        description: String?,
+        expiresEpochMs: Long?,
+    ): SubsonicShare {
+        require(ids.isNotEmpty()) { "ids must not be empty" }
+        require(ids.all { it.isNotBlank() }) { "ids must not contain blank values" }
+        require(expiresEpochMs == null || expiresEpochMs > 0L) { "expiresEpochMs must be > 0" }
+        val (server, secret) = requireServerAndSecret(serverId)
+        val params = buildList {
+            ids.forEach { add("id" to it) }
+            description?.trim()?.takeIf { it.isNotEmpty() }?.let { add("description" to it) }
+            expiresEpochMs?.let { add("expires" to it.toString()) }
+        }
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "createShare",
+            endpointParams = params,
+        )
+        return SubsonicMappers.toShares(response.shares, serverId).firstOrNull()
+            ?: throw IllegalStateException("Subsonic createShare response missing 'shares.share' payload")
+    }
+
+    override suspend fun getShares(serverId: ServerId): ImmutableList<SubsonicShare> {
+        val (server, secret) = requireServerAndSecret(serverId)
+        val response = httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "getShares",
+            endpointParams = emptyList(),
+        )
+        return SubsonicMappers.toShares(response.shares, serverId)
+    }
+
+    override suspend fun deleteShare(
+        serverId: ServerId,
+        shareId: String,
+    ) {
+        require(shareId.isNotBlank()) { "shareId must not be blank" }
+        val (server, secret) = requireServerAndSecret(serverId)
+        httpExecutor.executeAuthenticated(
+            server = server,
+            secret = secret,
+            endpoint = "deleteShare",
+            endpointParams = listOf("id" to shareId),
+        )
     }
 
     private fun buildStarParams(

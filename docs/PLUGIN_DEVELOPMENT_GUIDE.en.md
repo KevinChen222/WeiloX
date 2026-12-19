@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **Scope & Clean-Room Notice**
 > - **Open-Source Host Only**: WeiloX is an open-source audio player host and isolated QuickJS sandbox runtime. It does **not** bundle, host, or ship any third-party platform scripts or streaming endpoints; all plugins are authored and imported independently by developers or users. All `*.example.com` hosts in this guide are fictional placeholders.
-> - **Self-Contained Specification (v2.0.51)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **42 runtime hooks**, first-class Podcasts & Episodes, declarative Library/Search/Home extensions, HLS/DASH/**SABR v1 VoD audio**, bounded chunked Range streaming, Android MediaDrm + `acquireDrmLicense`, native-grade authenticated HTTP/WebView/CookieJar parity (`env.userAgent`, `env.acceptLanguage`, `env.cookies`), redacted runtime diagnostic log export, 3-mode native authentication, LX Music v2.0+ enhancers, sandbox security policies, shims, and CLI verification.
+> - **Self-Contained Specification (v2.0.51)**: Covers modular `.zip` / `.wlxplugin` packages, `plugin.json` (`schemaVersion = 1`), live zero-reinstall bilingual i18n (`zh-CN` / `en`), all **44 runtime hooks**, first-class Podcasts & Episodes, declarative Library/Search/Home extensions, HLS/DASH/**SABR v1 VoD audio**, bounded chunked Range streaming, Android MediaDrm + `acquireDrmLicense`, native-grade authenticated HTTP/WebView/CookieJar parity (`env.userAgent`, `env.acceptLanguage`, `env.cookies`), redacted runtime diagnostic log export, 3-mode native authentication, LX Music v2.0+ enhancers, sandbox security policies, shims, and CLI verification.
 > - **Official Clean-Room SDK Artifacts**: Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · Types [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · Modular Starter [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · Single-File Starter [`demo-plugin.js`](./plugin-sdk/demo-plugin.js).
 
 ---
@@ -17,7 +17,7 @@
 | Format | Recommended Use | Metadata Location | Key Capabilities |
 | :--- | :--- | :--- | :--- |
 | **Modular `.zip` / `.wlxplugin`** (Recommended) | Production sources with icons, podcasts, extensions & multi-file `require('./...')` | `plugin.json` + `locales/*.json` | Zero-build relative `require` (`.js`/`.cjs`/`.json`), live relocalization, `primary` or `lx_enhancer` |
-| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 42 hooks, live relocalization, 3-mode auth |
+| **Single-File `.js`** | Lightweight or legacy MusicFree-compatible scripts | `module.exports` + inline `i18n` | All 44 hooks, live relocalization, 3-mode auth |
 | **LX Enhancer `.js` / `.zip`** | High-res stream URL / lyric resolver attached to a primary source | JSDoc `@name` header or `plugin.json` (`kind: "lx_enhancer"`) | Seamless fallback to primary source; auto-skipped for podcasts |
 
 **Directory Layout** (unique top-level wrapper folder is auto-stripped; `__MACOSX/`, `.DS_Store`, `Thumbs.db` ignored):
@@ -75,13 +75,13 @@ Static fields in `plugin.json` override `main` JS `module.exports` (falling back
 
 ---
 
-## 3. Primary Source Contract (6 Entities, 42 Hooks, Media/DRM, Lyrics, Podcasts, Extensions)
+## 3. Primary Source Contract (6 Entities, 44 Hooks, Media/DRM, Lyrics, Podcasts, Extensions)
 
 ### 3.1 Six Domain Entities & Lossless `sourcePayloadJson` (`<= 64 KiB`)
 
-Host preserves the entire returned JSON object (up to **64 KiB**, pruning nested arrays `> 16` if exceeded) in `sourcePayloadJson` and restores all custom private fields verbatim on downstream hooks. Leading `//` URLs auto-upgrade to `https:`.
+Host preserves the entire returned JSON object (up to **64 KiB**, pruning nested arrays `> 16` if exceeded) in `sourcePayloadJson` and restores all custom private fields verbatim on downstream hooks. Leading `//` URLs auto-upgrade to `https:`. Any entity may include an optional `shareUrl` (aliases: `webUrl`, `externalUrl`, `shareLink`; strictly validated `http://`/`https://`), which the host can extract directly for link sharing even when `getShareLink` is not exported.
 
-- **`MusicItem`**: `id` (req), `title` (`name`, req), `artist` (`singer`), `artistId`, `artists: [{id, name}]`, `album`, `albumId`, `artwork` (`coverImg`/`picUrl`), `duration` (**seconds**; `> 36000` treated as ms), `trackNumber`, `year`, `qualities` (`qualitys`), `recommendReason` (`reason`), `lxSource` (`source`).
+- **`MusicItem`**: `id` (req), `title` (`name`, req), `artist` (`singer`), `artistId`, `artists: [{id, name}]`, `album`, `albumId`, `artwork` (`coverImg`/`picUrl`), `duration` (**seconds**; `> 36000` treated as ms), `trackNumber`, `year`, `userRating` (`1..5`; `0` or out-of-range treated as unrated), `shareUrl` (`webUrl`/`externalUrl`/`shareLink`), `qualities` (`qualitys`), `recommendReason` (`reason`), `lxSource` (`source`).
 - **`AlbumItem`**: `id` (req), `title` (`name`, req), `artist`, `artistId`, `artists`, `artwork`, `date` (`YYYY-MM-DD`), `year`, `worksNum` (`songCount`/`trackCount`), `description`.
 - **`ArtistItem`**: `id` (req), `name` (`title`, req), `avatar` (`artwork`/`picUrl`), `albumNum` (priority `albumNum` → `albumCount` → `worksNum`; **album count, not song count**).
 - **`SheetItem`**: `id` (req), `title` (`name`, req), `coverImg` (`artwork`/`picUrl`), `description` (`copywriter`), `artist` (`createUserName`), `worksNum` (`songCount`), `isPrivate`, optional flat-list grouping `isLiked`/`subscribed`/`isSubscribed`/`isCreated`/`group`.
@@ -109,15 +109,15 @@ Return `LyricResult | null` (**return `null` for podcast episodes without transc
 3. **`rawLrc`** (`lrc`, priority 3): LRC / Enhanced LRC (`v1:`/`v2:`/`bg:`) / TTML / SRT / plain text.
 4. **`translation`** (`tlyric`): Standard LRC merged within **`±600 ms`** tolerance.
 
-### 3.4 All 42 Runtime Hooks (1-based `page`; omitted `isEnd` = `true`; empty array forces `isEnd = true`; never repeat pages)
+### 3.4 All 44 Runtime Hooks (1-based `page`; omitted `isEnd` = `true`; empty array forces `isEnd = true`; never repeat pages)
 
 - **Search & Suggestions (2)**: `search(query, page, type)`, `getSearchSuggestions(query)` (max 20).
 - **Discovery & Charts (4)**: `getRecommendSheetTags()`, `getRecommendSheetsByTag(tag, page)`, `getTopLists()`, `getTopListDetail(topListItem, page)`.
-- **Details & Import (5)**: `getAlbumInfo(albumItem, page)`, `getMusicSheetInfo(sheetItem, page)`, `getArtistWorks(artistItem, page, type: "music"|"album")`, `importMusicSheet(urlLike)`, `importMusicItem(urlLike)`.
+- **Details, Import & Share (6)**: `getAlbumInfo(albumItem, page)`, `getMusicSheetInfo(sheetItem, page)`, `getArtistWorks(artistItem, page, type: "music"|"album")`, `importMusicSheet(urlLike)`, `importMusicItem(urlLike)`, `getShareLink(itemType, item)` *(alias `getShareUrl`; `itemType` in `"song"|"album"|"playlist"|"artist"|"podcast"|"podcast_episode"` → `http(s)://` string or `{ url, title?, text? }`; non-HTTP(S) schemes rejected; falls back to entity `shareUrl`/`webUrl`/`externalUrl`)*.
 - **Playback, DRM & Lyrics (4)**: `getMediaSource(item, quality, options)`, `acquireDrmLicense(request)`, `getAvailableQualities(item)`, `getLyric(item)`.
 - **Auth (2)**: `getAuthStatus()`, `logout()` *(plus `qrAuth: { createQr, pollQr }`)*.
 - **Account Library & Daily (9)**: `getUserPlaylists(page)`, `getUserLikedSongs(page)`, `getUserLikedSongIds()`, `getUserSavedAlbums(page)`, `getUserFollowedArtists(page)`, `getUserRecentSongs(limit /* 1..500 */)`, `getDailyRecommendSongs()`, `getDailyRecommendPlaylists()`, `getPersonalFm()`.
-- **Bidirectional Mutations (9)**: `setSongLiked(item, liked)`, `checkCollectionSaved(type: "sheet"|"album"|"artist"|"podcast", item)`, `setCollectionSaved(type, item, saved)`, `createPlaylist({ title, description?, isPrivate })`, `deletePlaylist(sheet)`, `addSongsToPlaylist(sheet, items)`, `removeSongsFromPlaylist(sheet, items)`, `renamePlaylist(sheet, newTitle)`, `reorderPlaylistTracks(sheet, fromIdx, toIdx)` (0-based).
+- **Bidirectional Mutations (10)**: `setSongLiked(item, liked)`, `setSongRating(item, rating /* 0..5, 0 clears */)` *(returns `boolean` or `{ ok, message? }`)`, `checkCollectionSaved(type: "sheet"|"album"|"artist"|"podcast", item)`, `setCollectionSaved(type, item, saved)`, `createPlaylist({ title, description?, isPrivate })`, `deletePlaylist(sheet)`, `addSongsToPlaylist(sheet, items)`, `removeSongsFromPlaylist(sheet, items)`, `renamePlaylist(sheet, newTitle)`, `reorderPlaylistTracks(sheet, fromIdx, toIdx)` (0-based).
 - **First-Class Podcasts (4 · v2.0.36+)**: `getPodcastInfo(podcast, page, { sortOrder: "newest"|"oldest" })`, `getPodcastEpisodes(podcast, page, opts)` (optional fallback), `getUserSubscribedPodcasts(page)`, `getRecommendPodcasts(page)` (auto-surfaces `"plugin_recommend_podcasts"` on Home).
 - **Flexible Extensions (3 · v2.0.36+)**: `getLibrarySections()`, `getLibrarySectionItems(sectionId, page)`, `getHomeSections()` (`replaceDefault?: bool`, `heroItems? <= 6`, `sections|data?`).
 

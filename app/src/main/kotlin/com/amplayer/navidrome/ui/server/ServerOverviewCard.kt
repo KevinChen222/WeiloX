@@ -101,6 +101,7 @@ internal fun ServerManagementOverviewPane(
     onQuickRouteBoundsChanged: (Rect?) -> Unit,
     onOpenQuickRoutePicker: (serverId: String, anchor: Rect?) -> Unit,
     onOpenQuickPluginAuth: (pluginId: String) -> Unit,
+    onOpenServerShares: (ServerConfig) -> Unit = {},
     onLaunchPluginFilePicker: () -> Unit,
     onOpenPluginUrlDialog: () -> Unit,
     onOpenPluginDetail: (pluginId: String) -> Unit,
@@ -174,6 +175,12 @@ internal fun ServerManagementOverviewPane(
                                 ?.takeIf { it.authSpec.hasAnyAuthMethod }
                                 ?.let { meta -> { onOpenQuickPluginAuth(meta.pluginId) } },
                         )
+                        if (activeServer.isSubsonic) {
+                            ServerSharesEntryRow(
+                                enabled = !isSubmitting,
+                                onClick = { onOpenServerShares(activeServer) },
+                            )
+                        }
                     }
                 }
             }
@@ -549,5 +556,62 @@ internal fun ServerOverviewCard(
                 )
             }
         }
+    }
+}
+
+@Composable
+private fun ServerSharesEntryRow(
+    enabled: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = AmTheme.colors
+    val cardShape = remember { MochiRoundedRectangle(22.dp) }
+    val cardContainer = weiloMochiListColors().container
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("server_shares_entry_button")
+            .clip(cardShape)
+            .background(cardContainer, cardShape)
+            .border(0.5.dp, colors.glassBorderHighlight, cardShape)
+            .clickable(
+                enabled = enabled,
+                role = Role.Button,
+                onClickLabel = stringResource(R.string.server_shares_entry_title),
+                onClick = onClick,
+            )
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        WeiloMochiIcon(
+            spec = WeiloMochiIcons.Link,
+            tint = if (enabled) colors.brandText else colors.labelTertiary,
+            size = 19.dp,
+        )
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp),
+        ) {
+            Text(
+                text = stringResource(R.string.server_shares_entry_title),
+                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                color = if (enabled) colors.labelPrimary else colors.labelTertiary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = stringResource(R.string.server_shares_entry_subtitle),
+                style = AmTheme.typography.caption1,
+                color = colors.labelSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        WeiloMochiIcon(
+            spec = WeiloMochiIcons.ChevronForward,
+            tint = colors.labelTertiary,
+            size = 15.dp,
+        )
     }
 }

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="share_playlist_chooser">分享歌单</string>
+    <string name="share_link_created_copied">已创建并复制分享链接</string>
+    <string name="share_link_copied">已复制链接</string>
+    <string name="share_link_server_disabled_fallback">服务器未开启分享功能，已改为分享文本</string>
+    <string name="share_link_network_fallback">创建分享链接失败，已改为分享文本</string>
+    <string name="share_link_offline_fallback">离线模式下已改为分享文本</string>
+
+    <string name="server_shares_entry_title">已创建的分享</string>
+    <string name="server_shares_entry_subtitle">查看或撤销该服务器上创建的公开分享链接</string>
+    <string name="server_shares_title">已创建的分享</string>
+    <string name="server_shares_loading">正在加载已创建的分享…</string>
+    <string name="server_shares_empty_title">暂无已创建的分享</string>
+    <string name="server_shares_empty_body">你在此服务器上创建的公开分享链接会显示在这里。</string>
+    <string name="server_shares_disabled_title">服务器未启用分享</string>
+    <string name="server_shares_disabled_body">当前服务器未开启分享功能，或该账号无权管理分享链接。</string>
+    <string name="server_shares_error_title">加载分享列表失败</string>
+    <string name="server_shares_retry">重试</string>
+    <string name="server_shares_close">关闭</string>
+    <string name="server_shares_refresh">刷新</string>
+    <string name="server_shares_copy_action">复制链接</string>
+    <string name="server_shares_share_action">分享</string>
+    <string name="server_shares_delete_action">删除</string>
+    <string name="server_shares_delete_confirm_title">删除分享链接？</string>
+    <string name="server_shares_delete_confirm_body">删除后，已获得该链接的人将立即无法继续访问。</string>
+    <string name="server_shares_delete_success">已删除分享链接</string>
+    <string name="server_shares_delete_failed">删除分享链接失败</string>
+    <string name="server_shares_untitled">分享内容</string>
+    <string name="server_shares_visits">已访问 %1$d 次</string>
+    <string name="server_shares_tracks_count">%1$d 首曲目</string>
+    <string name="server_shares_expires">过期时间 %1$s</string>
+    <string name="server_shares_never_expires">永不过期</string>
+    <string name="server_shares_created">创建于 %1$s</string>
+</resources>

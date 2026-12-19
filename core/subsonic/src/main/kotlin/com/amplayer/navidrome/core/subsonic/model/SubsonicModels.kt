@@ -53,3 +53,22 @@ data class SubsonicArtistInfo2(
     val largeImageUrl: String? = null,
     val similarArtists: ImmutableList<Artist> = persistentListOf(),
 )
+
+/**
+ * Public share link metadata returned by `createShare` and `getShares`.
+ * Registered in `compose_stability_config.conf` to keep `:core:subsonic` free of Compose dependencies.
+ */
+data class SubsonicShare(
+    val id: String,
+    val url: String,
+    val description: String? = null,
+    val username: String? = null,
+    val created: String? = null,
+    val expires: String? = null,
+    val lastVisited: String? = null,
+    val createdAtEpochMs: Long? = null,
+    val expiresAtEpochMs: Long? = null,
+    val lastVisitedAtEpochMs: Long? = null,
+    val visitCount: Int = 0,
+    val entries: ImmutableList<Song> = persistentListOf(),
+)

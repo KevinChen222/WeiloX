@@ -21,9 +21,13 @@ import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
+import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.longOrNull
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
@@ -358,6 +362,42 @@ internal object SubsonicMappers {
             largeImageUrl = dto.largeImageUrl?.trim()?.takeIf { it.isNotEmpty() },
             similarArtists = dto.similarArtist.mapNotNull { toArtist(it, serverId) }.toImmutableList(),
         )
+    }
+
+    fun toShare(dto: ShareDto, serverId: ServerId): SubsonicShare? {
+        val id = dto.id.stringOrNull()?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val url = dto.url?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val createdRaw = dto.created.stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val expiresRaw = dto.expires.stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val lastVisitedRaw = dto.lastVisited.stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        return SubsonicShare(
+            id = id,
+            url = url,
+            description = dto.description?.trim()?.takeIf { it.isNotEmpty() },
+            username = dto.username?.trim()?.takeIf { it.isNotEmpty() },
+            created = createdRaw,
+            expires = expiresRaw,
+            lastVisited = lastVisitedRaw,
+            createdAtEpochMs = parseTimestampMs(dto.created),
+            expiresAtEpochMs = parseTimestampMs(dto.expires),
+            lastVisitedAtEpochMs = parseTimestampMs(dto.lastVisited),
+            visitCount = (dto.visitCount ?: 0).coerceAtLeast(0),
+            entries = dto.entry.mapNotNull { toSong(it, serverId) }.toImmutableList(),
+        )
+    }
+
+    fun toShares(dto: SharesDto?, serverId: ServerId): ImmutableList<SubsonicShare> {
+        if (dto == null || dto.share.isEmpty()) return persistentListOf()
+        return dto.share.mapNotNull { toShare(it, serverId) }.toImmutableList()
+    }
+
+    private fun parseTimestampMs(raw: JsonPrimitive?): Long? {
+        if (raw == null) return null
+        if (!raw.isString) {
+            return raw.longOrNull?.takeIf { it > 0L }
+        }
+        val text = raw.stringOrNull() ?: return null
+        return parseIsoTimestampMs(text) ?: text.toLongOrNull()?.takeIf { it > 0L }
     }
 
     private fun toArtistRef(dto: ArtistRefDto): ArtistRef? {

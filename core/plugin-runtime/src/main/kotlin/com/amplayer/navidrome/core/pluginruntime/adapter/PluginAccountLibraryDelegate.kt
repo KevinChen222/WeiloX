@@ -392,6 +392,38 @@ internal class PluginAccountLibraryDelegate(
         return invoker.parseMutationBooleanResult(raw, defaultValue = liked, methodName = "setSongLiked", valueKey = "liked")
     }
 
+    suspend fun setSongRating(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        song: Song,
+        rating: Int,
+        codeBundle: PluginCodeBundle? = null,
+    ): Boolean {
+        require(rating in 0..5) { "rating must be in 0..5, got $rating" }
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.SET_SONG_RATING,
+            args = buildJsonArray {
+                add(payloadCodec.restoreSongPayload(song))
+                add(JsonPrimitive(rating))
+            },
+            codeBundle = codeBundle,
+        )
+        return when (raw) {
+            is JsonPrimitive -> raw.booleanOrNull ?: true
+            is JsonObject -> {
+                if (raw.bool("ok") == false) {
+                    throw PluginScriptException(raw.str("message") ?: "setSongRating failed")
+                }
+                raw.bool("ok") ?: true
+            }
+            else -> true
+        }
+    }
+
     suspend fun checkCollectionSaved(
         pluginId: String,
         scriptCode: String,

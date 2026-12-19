@@ -37,6 +37,7 @@ data class DiscoveryCapabilities(
     val supportsDailyRecommendPlaylists: Boolean,
     val supportsPersonalFm: Boolean,
     val supportsImportLink: Boolean,
+    val supportsShareLink: Boolean = false,
 )
 
 data class AccountLibraryCapabilities(
@@ -48,6 +49,7 @@ data class AccountLibraryCapabilities(
     val supportsUserRecentSongs: Boolean,
     val supportsSongLikeMutation: Boolean,
     val supportsCollectionSaveMutation: Boolean,
+    val supportsSongRating: Boolean = false,
 )
 
 data class PlaylistWriteCapabilities(
@@ -124,6 +126,9 @@ data class SourceCapabilities(
     // Flexible plugin extension capabilities
     val supportsCustomLibrarySections: Boolean = false,
     val supportsCustomHomeSections: Boolean = false,
+    // Share link & rating capabilities
+    val supportsShareLink: Boolean = false,
+    val supportsSongRating: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -165,6 +170,7 @@ data class SourceCapabilities(
             supportsDailyRecommendPlaylists = supportsDailyRecommendPlaylists,
             supportsPersonalFm = supportsPersonalFm,
             supportsImportLink = supportsImportLink,
+            supportsShareLink = supportsShareLink,
         )
 
     val accountLibrary: AccountLibraryCapabilities
@@ -177,6 +183,7 @@ data class SourceCapabilities(
             supportsUserRecentSongs = supportsUserRecentSongs,
             supportsSongLikeMutation = supportsSongLikeMutation,
             supportsCollectionSaveMutation = supportsCollectionSaveMutation,
+            supportsSongRating = supportsSongRating,
         )
 
     val playlistWrite: PlaylistWriteCapabilities
@@ -218,6 +225,8 @@ data class SourceCapabilities(
             supportsUserAuth = false,
             supportsBitPerfectOutput = true,
             supportsCrossfade = true,
+            supportsShareLink = true,
+            supportsSongRating = true,
         )
 
         val LOCAL_FOLDER_DEFAULT = SourceCapabilities(
@@ -236,6 +245,7 @@ data class SourceCapabilities(
             supportsUserAuth = false,
             supportsBitPerfectOutput = true,
             supportsCrossfade = true,
+            supportsSongRating = true,
         )
 
         val PLUGIN_DEFAULT = SourceCapabilities(

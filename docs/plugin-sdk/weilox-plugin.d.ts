@@ -78,6 +78,17 @@ export type PluginVariableType = "text" | "password" | "boolean" | "select";
 
 export type PluginCollectionType = "sheet" | "album" | "artist" | "podcast";
 
+export type PluginShareTargetType = "song" | "album" | "playlist" | "artist" | "podcast" | "podcast_episode";
+
+export interface PluginShareLinkObject {
+  /** Strictly validated `http://` or `https://` URL. */
+  url: string;
+  title?: string;
+  text?: string;
+}
+
+export type PluginShareLinkResult = string | PluginShareLinkObject | null | undefined;
+
 export type PluginQrStatus = "WAITING" | "SCANNED" | "EXPIRED" | "AUTHORIZED" | "ERROR";
 
 export type PluginErrorCode =
@@ -286,6 +297,13 @@ export interface MusicItem {
   duration?: number;
   trackNumber?: number;
   year?: number;
+  /** Optional 1..5 star rating (`0` or out-of-range values are treated as unrated). */
+  userRating?: number;
+  /** Optional external `http(s)://` share URL (aliases: `webUrl`, `externalUrl`, `shareLink`). */
+  shareUrl?: string;
+  webUrl?: string;
+  externalUrl?: string;
+  shareLink?: string;
   qualities?: Array<AudioQualityTier | MusicFreeQuality | LxAudioQuality | string> | Record<string, unknown>;
   qualitys?: Array<AudioQualityTier | MusicFreeQuality | LxAudioQuality | string> | Record<string, unknown>;
   recommendReason?: string;
@@ -310,6 +328,10 @@ export interface AlbumItem {
   worksNum?: number;
   songCount?: number;
   description?: string;
+  shareUrl?: string;
+  webUrl?: string;
+  externalUrl?: string;
+  shareLink?: string;
   [extra: string]: unknown;
 }
 
@@ -324,6 +346,10 @@ export interface ArtistItem {
   albumNum?: number;
   albumCount?: number;
   worksNum?: number;
+  shareUrl?: string;
+  webUrl?: string;
+  externalUrl?: string;
+  shareLink?: string;
   [extra: string]: unknown;
 }
 
@@ -346,6 +372,10 @@ export interface SheetItem {
   isSubscribed?: boolean;
   isCreated?: boolean;
   group?: "liked" | "liked_songs" | "created" | "subscribed";
+  shareUrl?: string;
+  webUrl?: string;
+  externalUrl?: string;
+  shareLink?: string;
   [extra: string]: unknown;
 }
 
@@ -386,6 +416,10 @@ export interface PodcastItem {
   lastProgramCreateTime?: number;
   subscribed?: boolean;
   subed?: boolean;
+  shareUrl?: string;
+  webUrl?: string;
+  externalUrl?: string;
+  shareLink?: string;
   [extra: string]: unknown;
 }
 
@@ -1093,6 +1127,19 @@ export interface WeiloXPlugin {
     urlLike: string
   ): Promise<MusicItem[] | MusicSheetInfoResult> | MusicItem[] | MusicSheetInfoResult;
   importMusicItem?(urlLike: string): Promise<MusicItem> | MusicItem;
+  /**
+   * Optional hook returning an external `http://` or `https://` share URL (or `{ url, title?, text? }`)
+   * for a track, album, playlist, artist, podcast, or podcast episode. Non-HTTP(S) schemes are rejected.
+   */
+  getShareLink?(
+    itemType: PluginShareTargetType,
+    item: { id: string; [extra: string]: unknown }
+  ): Promise<PluginShareLinkResult> | PluginShareLinkResult;
+  /** Alias for `getShareLink`. */
+  getShareUrl?(
+    itemType: PluginShareTargetType,
+    item: { id: string; [extra: string]: unknown }
+  ): Promise<PluginShareLinkResult> | PluginShareLinkResult;
 
   // --- Playback Stream, Adaptive/DRM & Lyrics ---
   getMediaSource?(
@@ -1148,6 +1195,13 @@ export interface WeiloXPlugin {
   setSongLiked?(
     musicItem: MusicItem,
     liked: boolean
+  ): Promise<boolean | MutationResult> | boolean | MutationResult;
+  /**
+   * Sets (`1..5`) or clears (`0`) a star rating on a track.
+   */
+  setSongRating?(
+    musicItem: MusicItem,
+    rating: number
   ): Promise<boolean | MutationResult> | boolean | MutationResult;
   checkCollectionSaved?(
     type: PluginCollectionType,

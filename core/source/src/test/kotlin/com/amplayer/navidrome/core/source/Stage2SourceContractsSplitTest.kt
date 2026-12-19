@@ -28,7 +28,7 @@ class Stage2SourceContractsSplitTest {
     }
 
     @Test
-    fun `SourceCapabilities serializes flat 38 fields and exposes cohesive grouped views without extra json keys`() {
+    fun `SourceCapabilities serializes flat 40 fields and exposes cohesive grouped views without extra json keys`() {
         val caps = SourceCapabilities(
             playbackBackendMode = PlaybackBackendMode.MEDIA3_URL,
             supportsDownload = true,
@@ -40,9 +40,11 @@ class Stage2SourceContractsSplitTest {
             supportsTopLists = true,
             supportsRecommendSheets = true,
             supportsImportLink = true,
+            supportsShareLink = true,
             supportsUserAuth = true,
             supportsUserPlaylists = true,
             supportsSongLikeMutation = true,
+            supportsSongRating = true,
             supportsCollectionSaveMutation = true,
             supportsPlaylistCreate = true,
             supportsPlaylistRename = true,
@@ -53,7 +55,7 @@ class Stage2SourceContractsSplitTest {
 
         val rawJson = json.encodeToString(caps)
         val parsedObj = json.parseToJsonElement(rawJson).jsonObject
-        assertEquals(38, parsedObj.size)
+        assertEquals(40, parsedObj.size)
         assertFalse("playback" in parsedObj)
         assertFalse("discovery" in parsedObj)
         assertFalse("accountLibrary" in parsedObj)
@@ -65,13 +67,22 @@ class Stage2SourceContractsSplitTest {
         assertTrue(decoded.discovery.supportsTopLists)
         assertTrue(decoded.discovery.supportsRecommendSheets)
         assertTrue(decoded.discovery.supportsImportLink)
+        assertTrue(decoded.discovery.supportsShareLink)
         assertTrue(decoded.accountLibrary.supportsUserPlaylists)
         assertTrue(decoded.accountLibrary.supportsSongLikeMutation)
+        assertTrue(decoded.accountLibrary.supportsSongRating)
         assertTrue(decoded.playlistWrite.supportsPlaylistCreate)
         assertTrue(decoded.playlistWrite.supportsPlaylistRename)
         assertTrue(decoded.podcast.supportsPodcasts)
         assertTrue(decoded.podcast.supportsUserSubscribedPodcasts)
         assertTrue(decoded.extensions.supportsCustomLibrarySections)
+
+        assertTrue(SourceCapabilities.SUBSONIC_DEFAULT.supportsShareLink)
+        assertTrue(SourceCapabilities.SUBSONIC_DEFAULT.supportsSongRating)
+        assertFalse(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsShareLink)
+        assertTrue(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsSongRating)
+        assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsShareLink)
+        assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsSongRating)
     }
 
     @Test
@@ -170,6 +181,20 @@ class Stage2SourceContractsSplitTest {
 
             override suspend fun importMusicItem(urlLike: String): Result<Song> =
                 Result.success(sampleSong)
+
+            override suspend fun getShareLink(
+                targetType: PluginShareTargetType,
+                targetId: String,
+                targetPayloadJson: String?,
+            ): Result<PluginShareLinkResult?> = Result.success(
+                PluginShareLinkResult(
+                    url = "https://music.example/${targetType.wireKey}/$targetId",
+                    title = "Shared Item",
+                ),
+            )
+
+            override suspend fun setSongRating(song: Song, rating: Int): Result<Boolean> =
+                Result.success(rating in 0..5)
         }
 
         val registry = object : SourceRegistry {
@@ -209,6 +234,11 @@ class Stage2SourceContractsSplitTest {
             "s_1",
             registry.importMusicItem(pluginServerId, "https://music.example/song/1").getOrThrow().id,
         )
+        assertEquals(
+            "https://music.example/song/s_1",
+            registry.getShareLink(pluginServerId, PluginShareTargetType.SONG, "s_1").getOrThrow()?.url,
+        )
+        assertTrue(registry.setSongRating(pluginServerId, sampleSong, 5).getOrThrow())
 
         assertTrue(registry.getArtistWorks(missingServerId, sampleArtist, PluginSearchType.SONG, 1).isFailure)
         assertTrue(registry.getRecommendSheetTags(missingServerId).isFailure)
@@ -217,6 +247,8 @@ class Stage2SourceContractsSplitTest {
         assertTrue(registry.getTopListDetail(missingServerId, samplePlaylist, 1).isFailure)
         assertTrue(registry.importMusicSheet(missingServerId, "https://music.example/sheet/1").isFailure)
         assertTrue(registry.importMusicItem(missingServerId, "https://music.example/song/1").isFailure)
+        assertTrue(registry.getShareLink(missingServerId, PluginShareTargetType.SONG, "s_1").isFailure)
+        assertTrue(registry.setSongRating(missingServerId, sampleSong, 4).isFailure)
     }
 
     @Test

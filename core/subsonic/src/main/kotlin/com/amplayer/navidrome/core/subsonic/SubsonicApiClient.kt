@@ -19,6 +19,7 @@ import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
+import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -322,6 +323,32 @@ interface SubsonicApiClient {
         artist: String? = null,
         title: String? = null,
     ): SubsonicLegacyLyrics? = null
+
+    /**
+     * Creates a public share link for one or more media item IDs (songs, albums, or playlists)
+     * via `/rest/createShare`.
+     */
+    suspend fun createShare(
+        serverId: ServerId,
+        ids: List<String>,
+        description: String? = null,
+        expiresEpochMs: Long? = null,
+    ): SubsonicShare = throw UnsupportedOperationException("Share creation is not supported by this client")
+
+    /**
+     * Lists existing public shares on the server via `/rest/getShares`.
+     */
+    suspend fun getShares(
+        serverId: ServerId,
+    ): ImmutableList<SubsonicShare> = persistentListOf()
+
+    /**
+     * Deletes an existing public share on the server via `/rest/deleteShare`.
+     */
+    suspend fun deleteShare(
+        serverId: ServerId,
+        shareId: String,
+    ): Unit = throw UnsupportedOperationException("Share deletion is not supported by this client")
 }
 
 data class PlaylistAppendSnapshot(val before: PlaylistWithSongs, val addedSongIds: List<String>)
