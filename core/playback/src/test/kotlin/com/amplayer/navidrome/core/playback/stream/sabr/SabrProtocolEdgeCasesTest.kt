@@ -3,6 +3,7 @@ package com.amplayer.navidrome.core.playback.stream.sabr
 import android.net.TestStringUri
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.ParsableByteArray
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.decoder.DecoderInputBuffer
@@ -10,13 +11,26 @@ import androidx.media3.exoplayer.FormatHolder
 import androidx.media3.exoplayer.source.SampleQueue
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.AudioOutputFallbackCoordinator
+import com.amplayer.navidrome.core.playback.R
+import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
+import com.amplayer.navidrome.core.playback.stream.PlaybackFailureKind
+import com.amplayer.navidrome.core.playback.stream.PlaybackFailurePhase
+import com.amplayer.navidrome.core.playback.stream.buildPlaybackFailureDiagnosticSummary
+import com.amplayer.navidrome.core.playback.stream.classifyPlaybackFailure
+import com.amplayer.navidrome.core.playback.stream.classifyPlaybackPhase
+import com.amplayer.navidrome.core.playback.stream.classifyPlaybackPluginErrorCode
+import com.amplayer.navidrome.core.playback.stream.playbackFailureDetails
+import com.amplayer.navidrome.core.playback.stream.safePlaybackMessage
 import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginNetworkPolicy
 import com.amplayer.navidrome.core.source.PluginOutboundUrlGuard
 import com.amplayer.navidrome.core.source.PluginRequestHeaderKind
 import com.amplayer.navidrome.core.source.PluginSabrAudioFormat
 import com.amplayer.navidrome.core.source.PluginSabrClientInfo
 import com.amplayer.navidrome.core.source.PluginSabrConfig
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.ResolvedStreamMedia
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 import com.amplayer.navidrome.core.source.StreamMediaFormat
@@ -142,7 +156,7 @@ class SabrProtocolEdgeCasesTest {
     }
 
     @Test
-    fun http403ReloadsOnceThenFailsFastWithAuthDeniedIfReloadedUrlAlsoReturns403() {
+    fun http403ReloadsOnceThenFailsFastWithAccessDeniedAndNeverClaimsLoginExpired() {
         val server = MockWebServer()
         server.start()
         try {
@@ -151,24 +165,141 @@ class SabrProtocolEdgeCasesTest {
 
             val reloadCalls = AtomicInteger(0)
             val format = defaultAacFormat()
+            val secretUrl = server.url("/v1?sig=superSecretSig403&cookie=secretAccountCookie").toString()
             val controller = createController(
-                resolved = buildResolved(server.url("/v1").toString(), "v-403", format),
+                resolved = buildResolved(
+                    uri = secretUrl,
+                    videoId = "v-403",
+                    format = format,
+                    headers = mapOf(
+                        "Cookie" to "SID=topSecretAccountSession",
+                        "Authorization" to "SAPISIDHASH secretToken403",
+                    ),
+                ),
                 reloader = SabrSessionReloader { _, _, _, _ ->
                     reloadCalls.incrementAndGet()
-                    buildResolved(server.url("/v2").toString(), "v-403", format.copy(lastModified = "222222"))
+                    buildResolved(
+                        uri = server.url("/v2?sig=reloadedSecret403").toString(),
+                        videoId = "v-403",
+                        format = format.copy(lastModified = "222222"),
+                    )
                 },
             )
 
             try {
                 controller.fetchNextBatch(controller.currentGeneration, 0L, 1.0f, NoOpSink()) { false }
-                fail("Expected AUTH_DENIED after post-reload 403")
+                fail("Expected ACCESS_DENIED after post-reload 403")
             } catch (e: SabrSessionException) {
-                assertEquals(SabrErrorKind.AUTH_DENIED, e.kind)
+                assertEquals(SabrErrorKind.ACCESS_DENIED, e.kind)
+                assertEquals("http_status", e.stage)
                 assertEquals(403, e.httpStatus)
+                assertEquals(controller.correlationId, e.correlationId)
+                assertNull("Bare media-endpoint 403 must not map to plugin auth error", e.mappedPluginErrorCode)
+                assertFalse(e.isRetryable)
+                assertFalse(NasResilientLoadErrorPolicy.isRetryableException(e))
                 assertEquals("HTTP 403 must reload at most once before failing fast", 1, reloadCalls.get())
                 assertEquals(2, server.requestCount)
+
+                val playbackEx = object : PlaybackException(
+                    "sabr-403",
+                    e,
+                    ERROR_CODE_IO_UNSPECIFIED,
+                    android.os.Bundle.EMPTY,
+                    0L,
+                ) {}
+                assertEquals(PlaybackFailurePhase.SABR, classifyPlaybackPhase(playbackEx))
+                assertEquals(PlaybackFailureKind.SABR_ACCESS_DENIED, classifyPlaybackFailure(playbackEx))
+                assertNull(classifyPlaybackPluginErrorCode(playbackEx))
+                assertFalse(AudioOutputFallbackCoordinator.isCompatibleAudioDecoderFailureEligible(playbackEx))
+                assertFalse(AudioOutputFallbackCoordinator.isAdaptiveUrlExpiryEligible(playbackEx))
+                val resolvedMsg = playbackEx.safePlaybackMessage { resId, _ ->
+                    if (resId == R.string.playback_error_sabr_access_denied) "res:sabr_access_denied" else "res:other"
+                }
+                assertEquals("res:sabr_access_denied", resolvedMsg)
+                val fallbackMsg = playbackEx.safePlaybackMessage()
+                assertEquals("The media server rejected this playback request. Please try again later.", fallbackMsg)
+                assertFalse(fallbackMsg.contains("sign in", ignoreCase = true))
+                assertFalse(fallbackMsg.contains("login", ignoreCase = true))
+
+                val details = playbackFailureDetails("playback", playbackEx)
+                assertTrue(details.contains("phase=SABR"))
+                assertTrue(details.contains("kind=SABR_ACCESS_DENIED"))
+                assertTrue(details.contains("sabrCid=${controller.correlationId}"))
+                assertTrue(details.contains("sabrKind=ACCESS_DENIED"))
+                assertTrue(details.contains("sabrStage=http_status"))
+                assertTrue(details.contains("httpStatus=403"))
+                assertFalse(details.contains("superSecretSig403"))
+                assertFalse(details.contains("reloadedSecret403"))
+                assertFalse(details.contains("topSecretAccountSession"))
+                assertFalse(details.contains("secretToken403"))
+
+                val summary = buildPlaybackFailureDiagnosticSummary(
+                    error = playbackEx,
+                    pluginId = "test_plugin",
+                    summaryMessage = details,
+                )
+                assertEquals(controller.correlationId, summary.correlationId)
+                assertEquals("SABR", summary.phase)
+                assertEquals("SABR_ACCESS_DENIED", summary.failureKind)
+                assertEquals("http_status", summary.failureStage)
+                assertFalse(summary.summaryMessage.contains("superSecretSig403"))
+                assertFalse(summary.summaryMessage.contains("topSecretAccountSession"))
             }
             controller.release()
+        } finally {
+            server.shutdown()
+        }
+    }
+
+    @Test
+    fun http410ReloadsOnceToSessionExpiredWhileReloadPluginAuthExpiredStillSurfacesPluginAuth() {
+        val server = MockWebServer()
+        server.start()
+        try {
+            // 1. Bare HTTP 410 reloads once -> SABR_SESSION_EXPIRED with null mappedPluginErrorCode
+            server.enqueue(MockResponse().setResponseCode(410))
+            server.enqueue(MockResponse().setResponseCode(410))
+            val reload410Calls = AtomicInteger(0)
+            val format = defaultAacFormat()
+            val c410 = createController(
+                resolved = buildResolved(server.url("/v1-410").toString(), "v-410", format),
+                reloader = SabrSessionReloader { _, _, _, _ ->
+                    reload410Calls.incrementAndGet()
+                    buildResolved(server.url("/v2-410").toString(), "v-410", format.copy(lastModified = "333333"))
+                },
+            )
+            try {
+                c410.fetchNextBatch(c410.currentGeneration, 0L, 1.0f, NoOpSink()) { false }
+                fail("Expected SESSION_EXPIRED after post-reload 410")
+            } catch (e: SabrSessionException) {
+                assertEquals(SabrErrorKind.SESSION_EXPIRED, e.kind)
+                assertEquals(410, e.httpStatus)
+                assertNull(e.mappedPluginErrorCode)
+                assertEquals(1, reload410Calls.get())
+                val playbackEx = object : PlaybackException("sabr-410", e, ERROR_CODE_IO_UNSPECIFIED, android.os.Bundle.EMPTY, 0L) {}
+                assertEquals(PlaybackFailureKind.SABR_SESSION_EXPIRED, classifyPlaybackFailure(playbackEx))
+                assertNull(classifyPlaybackPluginErrorCode(playbackEx))
+            }
+            c410.release()
+
+            // 2. HTTP 403 triggers reload that explicitly throws PluginSourceException(AUTH_EXPIRED) -> PLUGIN_AUTH_EXPIRED
+            server.enqueue(MockResponse().setResponseCode(403))
+            val cPluginAuth = createController(
+                resolved = buildResolved(server.url("/v1-auth").toString(), "v-auth", format),
+                reloader = SabrSessionReloader { _, _, _, _ ->
+                    throw PluginSourceException(PluginErrorCode.AUTH_EXPIRED, "account cookie expired", httpStatus = 401)
+                },
+            )
+            try {
+                cPluginAuth.fetchNextBatch(cPluginAuth.currentGeneration, 0L, 1.0f, NoOpSink()) { false }
+                fail("Expected SabrSessionException wrapping explicit PluginSourceException(AUTH_EXPIRED)")
+            } catch (e: SabrSessionException) {
+                assertEquals(PluginErrorCode.AUTH_EXPIRED, e.mappedPluginErrorCode)
+                val playbackEx = object : PlaybackException("sabr-reload-auth", e, ERROR_CODE_IO_UNSPECIFIED, android.os.Bundle.EMPTY, 0L) {}
+                assertEquals(PlaybackFailureKind.PLUGIN_AUTH_EXPIRED, classifyPlaybackFailure(playbackEx))
+                assertEquals(PluginErrorCode.AUTH_EXPIRED, classifyPlaybackPluginErrorCode(playbackEx))
+            }
+            cPluginAuth.release()
         } finally {
             server.shutdown()
         }

@@ -208,5 +208,13 @@ class Stage4PlayerAndErrorMappingTest {
         assertEquals(R.string.plugin_error_action_sign_in, PluginErrorCode.AUTH_EXPIRED.toRemediationActionLabelRes())
         assertEquals(R.string.plugin_error_action_configure, PluginErrorCode.SETUP_REQUIRED.toRemediationActionLabelRes())
         assertEquals(null, PluginErrorCode.GEO_RESTRICTED.toRemediationActionLabelRes())
+
+        // Bare media-CDN errors (e.g. SABR HTTP 403 -> errorPluginCode = null) must never surface login remediation.
+        val sabr403State = PlaybackUiState(
+            errorMessage = "The media server rejected this playback request. Please try again later.",
+            errorPluginCode = null,
+        )
+        assertEquals(null, resolvePluginErrorRemediation(sabr403State.errorPluginCode))
+        assertEquals(null, sabr403State.errorPluginCode.toRemediationActionLabelRes())
     }
 }

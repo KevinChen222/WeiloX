@@ -43,6 +43,7 @@
     <string name="playback_error_network_tls">Secure connection certificate check failed. Check system time or network and retry (%1$d).</string>
     <string name="playback_error_audio_codec_unsupported">This device does not support the encrypted audio codec for this track.</string>
     <string name="playback_error_sabr_stream_protection">Playback was rejected by upstream stream protection. Re-sign in or retry later.</string>
+    <string name="playback_error_sabr_access_denied">The media server rejected this playback request. Please try again later.</string>
     <string name="playback_error_sabr_session_expired">Streaming session expired. Please retry playback.</string>
     <string name="playback_error_sabr_protocol_failed">Failed to stream adaptive audio from this source. Please retry.</string>
     <string name="playback_error_sabr_unsupported_format">No supported audio format is available for this track.</string>
@@ -52,7 +53,9 @@
     <string name="playback_error_plugin_subscription_required">This track requires an eligible subscription on this source.</string>
     <string name="playback_error_plugin_geo_restricted">This track is not available in your current region.</string>
     <string name="playback_error_plugin_rate_limited">Too many requests to this source. Please wait a moment and retry.</string>
+    <string name="playback_error_http_unauthorized">The media server did not authorize this playback request (HTTP 401). Please retry later.</string>
     <string name="playback_error_http_forbidden">Audio stream request was rejected by upstream (HTTP 403). Please retry or re-sign in.</string>
+    <string name="playback_error_http_rate_limited">The media server is rate limiting playback requests. Please wait a moment and retry.</string>
     <string name="playback_error_stream_url_expired">Audio stream link expired (HTTP %1$d). Please retry playback.</string>
 
     <!-- 5-band EQ presets -->

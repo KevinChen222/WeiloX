@@ -7,6 +7,7 @@ internal enum class SabrErrorKind {
     INVALID_CONFIG,
     UNSUPPORTED_FORMAT,
     AUTH_DENIED,
+    ACCESS_DENIED,
     STREAM_PROTECTION_DENIED,
     RATE_LIMITED,
     SESSION_EXPIRED,
@@ -54,10 +55,11 @@ internal class SabrSessionException(
         internal fun defaultPluginErrorCodeFor(kind: SabrErrorKind): PluginErrorCode? = when (kind) {
             SabrErrorKind.INVALID_CONFIG -> PluginErrorCode.INVALID_RESPONSE
             SabrErrorKind.UNSUPPORTED_FORMAT -> PluginErrorCode.UNSUPPORTED
-            SabrErrorKind.AUTH_DENIED -> PluginErrorCode.AUTH_EXPIRED
+            SabrErrorKind.AUTH_DENIED -> null
+            SabrErrorKind.ACCESS_DENIED -> null
             SabrErrorKind.STREAM_PROTECTION_DENIED -> PluginErrorCode.STREAM_PROTECTION_REQUIRED
             SabrErrorKind.RATE_LIMITED -> PluginErrorCode.RATE_LIMITED
-            SabrErrorKind.SESSION_EXPIRED -> PluginErrorCode.AUTH_EXPIRED
+            SabrErrorKind.SESSION_EXPIRED -> null
             SabrErrorKind.RELOAD_FAILED -> PluginErrorCode.UNAVAILABLE
             SabrErrorKind.REDIRECT_BLOCKED -> PluginErrorCode.UNAVAILABLE
             SabrErrorKind.PROTOCOL_ERROR -> PluginErrorCode.INVALID_RESPONSE

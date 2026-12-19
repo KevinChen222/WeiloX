@@ -43,6 +43,7 @@
     <string name="playback_error_network_tls">安全连接证书校验失败。请检查系统时间或网络后重试（%1$d）。</string>
     <string name="playback_error_audio_codec_unsupported">当前设备不支持该加密音轨编码，已尝试回退仍无法播放。</string>
     <string name="playback_error_sabr_stream_protection">上游流保护校验未通过，请重新登录或稍后重试。</string>
+    <string name="playback_error_sabr_access_denied">媒体服务器拒绝了播放请求，请稍后重试。</string>
     <string name="playback_error_sabr_session_expired">音频流会话已过期，请重试播放。</string>
     <string name="playback_error_sabr_protocol_failed">自适应音频流传输失败，请重试。</string>
     <string name="playback_error_sabr_unsupported_format">当前曲目没有可用的受支持音轨格式。</string>
@@ -52,7 +53,9 @@
     <string name="playback_error_plugin_subscription_required">该曲目需要对应音源的有效会员或订阅权限。</string>
     <string name="playback_error_plugin_geo_restricted">该曲目在当前地区暂不可用。</string>
     <string name="playback_error_plugin_rate_limited">当前音源请求过于频繁，请稍后再试。</string>
+    <string name="playback_error_http_unauthorized">媒体服务器未授权此播放请求（HTTP 401），请稍后重试。</string>
     <string name="playback_error_http_forbidden">上游服务器拒绝了音频流请求（HTTP 403），请重试或重新登录。</string>
+    <string name="playback_error_http_rate_limited">媒体服务器请求过于频繁，请稍后再试。</string>
     <string name="playback_error_stream_url_expired">音频流链接已过期（HTTP %1$d），请重试播放。</string>
 
     <!-- 5-band EQ presets -->

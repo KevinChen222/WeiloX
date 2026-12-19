@@ -369,6 +369,7 @@ internal class SabrOutboundSecurity(
             val typeUpper = err.type.trim().uppercase(Locale.ROOT)
             return when {
                 "AUTH" in typeUpper || "LOGIN" in typeUpper || "UNAUTHORIZED" in typeUpper -> SabrErrorKind.AUTH_DENIED
+                "FORBIDDEN" in typeUpper || "ACCESS_DENIED" in typeUpper -> SabrErrorKind.ACCESS_DENIED
                 "PROTECT" in typeUpper || "ATTEST" in typeUpper || "BOT" in typeUpper -> SabrErrorKind.STREAM_PROTECTION_DENIED
                 "RATE" in typeUpper || "THROTTL" in typeUpper -> SabrErrorKind.RATE_LIMITED
                 "EXPIRE" in typeUpper -> SabrErrorKind.SESSION_EXPIRED

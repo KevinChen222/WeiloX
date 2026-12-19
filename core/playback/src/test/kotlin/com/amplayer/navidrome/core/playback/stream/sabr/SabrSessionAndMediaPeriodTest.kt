@@ -587,7 +587,7 @@ class SabrSessionAndMediaPeriodTest {
                 assertEquals(2, server.requestCount) // zero retries
             }
 
-            // 4. HTTP 401 fails fast -> AUTH_DENIED / PLUGIN_AUTH_EXPIRED
+            // 4. HTTP 401 fails fast (0 reloads) -> AUTH_DENIED / HTTP_UNAUTHORIZED (never false PLUGIN_AUTH_EXPIRED)
             server.enqueue(MockResponse().setResponseCode(401))
             val c401 = SabrSessionController(
                 serverId = pluginServerId,
@@ -603,8 +603,13 @@ class SabrSessionAndMediaPeriodTest {
                 fail("Expected AUTH_DENIED on HTTP 401")
             } catch (e: SabrSessionException) {
                 assertEquals(SabrErrorKind.AUTH_DENIED, e.kind)
-                assertEquals(PluginErrorCode.AUTH_EXPIRED, e.mappedPluginErrorCode)
+                assertEquals(401, e.httpStatus)
+                assertNull(e.mappedPluginErrorCode)
                 assertEquals(3, server.requestCount)
+                val playbackEx = wrapAsPlaybackException(e)
+                assertEquals(PlaybackFailurePhase.SABR, classifyPlaybackPhase(playbackEx))
+                assertEquals(PlaybackFailureKind.HTTP_UNAUTHORIZED, classifyPlaybackFailure(playbackEx))
+                assertNull(classifyPlaybackPluginErrorCode(playbackEx))
             }
 
             // 5. Blocked SABR_REDIRECT fails before mutating URL

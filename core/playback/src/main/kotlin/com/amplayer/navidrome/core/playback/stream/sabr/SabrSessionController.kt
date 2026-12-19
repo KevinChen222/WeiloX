@@ -357,13 +357,14 @@ internal class SabrSessionController(
                 }
 
                 if (code == 401) {
-                    logEvent(PluginLogLevel.ERROR, "sabr_error", "SABR HTTP 401 auth denied cid=$correlationId")
+                    logEvent(PluginLogLevel.ERROR, "sabr_error", "SABR HTTP 401 unauthorized cid=$correlationId")
                     throw SabrSessionException(
                         kind = SabrErrorKind.AUTH_DENIED,
                         correlationId = correlationId,
                         stage = "http_status",
                         httpStatus = code,
-                        detail = "Upstream rejected SABR authorization (HTTP 401)",
+                        mappedPluginErrorCode = null,
+                        detail = "Media endpoint did not authorize SABR request (HTTP 401)",
                     )
                 }
 
@@ -379,13 +380,18 @@ internal class SabrSessionController(
                         )
                         return PostRoundOutcome.CONTROL_CONTINUE
                     }
-                    logEvent(PluginLogLevel.ERROR, "sabr_error", "SABR HTTP $code denied/expired cid=$correlationId")
+                    logEvent(
+                        PluginLogLevel.ERROR,
+                        "sabr_error",
+                        "SABR HTTP $code ${if (code == 410) "expired" else "access denied"} cid=$correlationId",
+                    )
                     throw SabrSessionException(
-                        kind = if (code == 410) SabrErrorKind.SESSION_EXPIRED else SabrErrorKind.AUTH_DENIED,
+                        kind = if (code == 410) SabrErrorKind.SESSION_EXPIRED else SabrErrorKind.ACCESS_DENIED,
                         correlationId = correlationId,
                         stage = "http_status",
                         httpStatus = code,
-                        detail = "SABR endpoint rejected request with HTTP $code",
+                        mappedPluginErrorCode = null,
+                        detail = "SABR media endpoint rejected request with HTTP $code",
                     )
                 }
 

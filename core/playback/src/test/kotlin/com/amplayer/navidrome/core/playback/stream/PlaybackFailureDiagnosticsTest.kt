@@ -6,15 +6,24 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
+import com.amplayer.navidrome.core.playback.AudioOutputFallbackCoordinator
 import com.amplayer.navidrome.core.playback.R
+import com.amplayer.navidrome.core.playback.network.NasResilientLoadErrorPolicy
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrErrorKind
+import com.amplayer.navidrome.core.playback.stream.sabr.SabrSessionException
+import com.amplayer.navidrome.core.source.PluginErrorCode
+import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.StreamMediaFormat
+import java.io.File
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.cert.CertificateException
 import javax.net.ssl.SSLHandshakeException
+import javax.xml.parsers.DocumentBuilderFactory
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -228,6 +237,187 @@ class PlaybackFailureDiagnosticsTest {
         assertEquals("SOURCE", dashSummary.phase)
         assertEquals("PLAYBACK_URL_EXPIRED", dashSummary.failureKind)
         assertEquals("adaptive_dash_http_410", dashSummary.failureStage)
+    }
+
+    @Test
+    fun distinguishesSabr403AccessDeniedFrom401Unauthorized410Expired429RateLimitedProtectionAndExplicitPluginAuth() {
+        val resolver: PlaybackStringResolver = { resId, _ ->
+            when (resId) {
+                R.string.playback_error_sabr_access_denied -> "res:sabr_access_denied"
+                R.string.playback_error_http_unauthorized -> "res:http_unauthorized"
+                R.string.playback_error_sabr_session_expired -> "res:sabr_session_expired"
+                R.string.playback_error_http_rate_limited -> "res:http_rate_limited"
+                R.string.playback_error_sabr_stream_protection -> "res:sabr_protection"
+                R.string.playback_error_plugin_auth_expired -> "res:plugin_auth_expired"
+                R.string.playback_error_plugin_auth_required -> "res:plugin_auth_required"
+                R.string.playback_error_plugin_verification_required -> "res:plugin_verification_required"
+                else -> "res:other"
+            }
+        }
+
+        // 1. Bare SABR HTTP 403 -> SABR_ACCESS_DENIED, no plugin auth error code, non-retryable, zero secret leak
+        val sabr403Cause = SabrSessionException(
+            kind = SabrErrorKind.ACCESS_DENIED,
+            correlationId = "sabr-4030abcd",
+            stage = "http_status",
+            httpStatus = 403,
+            mappedPluginErrorCode = null,
+            detail = "SABR media endpoint rejected request with HTTP 403",
+        )
+        val sabr403 = codeException(PlaybackException.ERROR_CODE_IO_UNSPECIFIED, sabr403Cause)
+        assertEquals(PlaybackFailurePhase.SABR, classifyPlaybackPhase(sabr403))
+        assertEquals(PlaybackFailureKind.SABR_ACCESS_DENIED, classifyPlaybackFailure(sabr403))
+        assertNull(classifyPlaybackPluginErrorCode(sabr403))
+        assertFalse(NasResilientLoadErrorPolicy.isRetryableException(sabr403))
+        assertFalse(AudioOutputFallbackCoordinator.isCompatibleAudioDecoderFailureEligible(sabr403))
+        assertFalse(AudioOutputFallbackCoordinator.isAdaptiveUrlExpiryEligible(sabr403))
+        assertEquals("res:sabr_access_denied", sabr403.safePlaybackMessage(resolveString = resolver))
+        assertEquals(
+            "The media server rejected this playback request. Please try again later.",
+            sabr403.safePlaybackMessage(),
+        )
+        val details403 = playbackFailureDetails("playback", sabr403)
+        assertTrue(details403.contains("phase=SABR"))
+        assertTrue(details403.contains("kind=SABR_ACCESS_DENIED"))
+        assertTrue(details403.contains("sabrCid=sabr-4030abcd"))
+        assertTrue(details403.contains("sabrKind=ACCESS_DENIED"))
+        assertTrue(details403.contains("sabrStage=http_status"))
+        assertTrue(details403.contains("httpStatus=403"))
+        val summary403 = buildPlaybackFailureDiagnosticSummary(
+            error = sabr403,
+            pluginId = "test_plugin",
+            summaryMessage = details403,
+        )
+        assertEquals("sabr-4030abcd", summary403.correlationId)
+        assertEquals("SABR", summary403.phase)
+        assertEquals("SABR_ACCESS_DENIED", summary403.failureKind)
+        assertEquals("http_status", summary403.failureStage)
+
+        // Verify EN and zh-rCN string resources exist and do not claim plugin login expired
+        val enAccessDenied = readStringResource("src/main/res/values/strings.xml", "playback_error_sabr_access_denied")
+        val zhAccessDenied = readStringResource("src/main/res/values-zh-rCN/strings.xml", "playback_error_sabr_access_denied")
+        assertEquals("The media server rejected this playback request. Please try again later.", enAccessDenied)
+        assertEquals(
+            "\u5a92\u4f53\u670d\u52a1\u5668\u62d2\u7edd\u4e86\u64ad\u653e\u8bf7\u6c42\uff0c\u8bf7\u7a0d\u540e\u91cd\u8bd5\u3002",
+            zhAccessDenied,
+        )
+        assertFalse(enAccessDenied.contains("sign in", ignoreCase = true))
+        assertFalse(enAccessDenied.contains("expired", ignoreCase = true))
+        assertFalse(zhAccessDenied.contains("\u767b\u5f55"))
+        assertFalse(zhAccessDenied.contains("\u8fc7\u671f"))
+
+        // 2. Bare SABR HTTP 401 -> HTTP_UNAUTHORIZED (distinct from BOTH SABR_ACCESS_DENIED and PLUGIN_AUTH_EXPIRED)
+        val sabr401 = codeException(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            SabrSessionException(
+                kind = SabrErrorKind.AUTH_DENIED,
+                correlationId = "sabr-4010abcd",
+                stage = "http_status",
+                httpStatus = 401,
+                mappedPluginErrorCode = null,
+            ),
+        )
+        assertEquals(PlaybackFailureKind.HTTP_UNAUTHORIZED, classifyPlaybackFailure(sabr401))
+        assertNull(classifyPlaybackPluginErrorCode(sabr401))
+        assertEquals("res:http_unauthorized", sabr401.safePlaybackMessage(resolveString = resolver))
+
+        // 3. Explicit nested PluginSourceException takes precedence and retains PluginErrorCode for re-login remediation
+        val nestedAuthExpired = codeException(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            SabrSessionException(
+                kind = SabrErrorKind.AUTH_DENIED,
+                correlationId = "sabr-auth0001",
+                stage = "reload",
+                mappedPluginErrorCode = PluginErrorCode.AUTH_EXPIRED,
+                cause = PluginSourceException(PluginErrorCode.AUTH_EXPIRED, "expired"),
+            ),
+        )
+        assertEquals(PlaybackFailureKind.PLUGIN_AUTH_EXPIRED, classifyPlaybackFailure(nestedAuthExpired))
+        assertEquals(PluginErrorCode.AUTH_EXPIRED, classifyPlaybackPluginErrorCode(nestedAuthExpired))
+        assertEquals("res:plugin_auth_expired", nestedAuthExpired.safePlaybackMessage(resolveString = resolver))
+
+        val nestedAuthRequired = codeException(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            SabrSessionException(
+                kind = SabrErrorKind.AUTH_DENIED,
+                correlationId = "sabr-auth0002",
+                stage = "reload",
+                mappedPluginErrorCode = PluginErrorCode.AUTH_REQUIRED,
+                cause = PluginSourceException(PluginErrorCode.AUTH_REQUIRED, "sign in"),
+            ),
+        )
+        assertEquals(PlaybackFailureKind.PLUGIN_AUTH_REQUIRED, classifyPlaybackFailure(nestedAuthRequired))
+        assertEquals(PluginErrorCode.AUTH_REQUIRED, classifyPlaybackPluginErrorCode(nestedAuthRequired))
+        assertEquals("res:plugin_auth_required", nestedAuthRequired.safePlaybackMessage(resolveString = resolver))
+
+        val nestedVerification = codeException(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            SabrSessionException(
+                kind = SabrErrorKind.AUTH_DENIED,
+                correlationId = "sabr-auth0003",
+                stage = "reload",
+                mappedPluginErrorCode = PluginErrorCode.VERIFICATION_REQUIRED,
+                cause = PluginSourceException(PluginErrorCode.VERIFICATION_REQUIRED, "verify"),
+            ),
+        )
+        assertEquals(PlaybackFailureKind.PLUGIN_VERIFICATION_REQUIRED, classifyPlaybackFailure(nestedVerification))
+        assertEquals(PluginErrorCode.VERIFICATION_REQUIRED, classifyPlaybackPluginErrorCode(nestedVerification))
+        assertEquals("res:plugin_verification_required", nestedVerification.safePlaybackMessage(resolveString = resolver))
+
+        // 4. 410 (SABR_SESSION_EXPIRED), 429 (HTTP_RATE_LIMITED), and STREAM_PROTECTION_STATUS=3 remain distinct
+        val sabr410 = codeException(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            SabrSessionException(
+                kind = SabrErrorKind.SESSION_EXPIRED,
+                correlationId = "sabr-4100abcd",
+                stage = "http_status",
+                httpStatus = 410,
+                mappedPluginErrorCode = null,
+            ),
+        )
+        assertEquals(PlaybackFailureKind.SABR_SESSION_EXPIRED, classifyPlaybackFailure(sabr410))
+        assertNull(classifyPlaybackPluginErrorCode(sabr410))
+        assertEquals("res:sabr_session_expired", sabr410.safePlaybackMessage(resolveString = resolver))
+
+        val sabr429 = codeException(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            SabrSessionException(
+                kind = SabrErrorKind.RATE_LIMITED,
+                correlationId = "sabr-4290abcd",
+                stage = "http_status",
+                httpStatus = 429,
+            ),
+        )
+        assertEquals(PlaybackFailureKind.HTTP_RATE_LIMITED, classifyPlaybackFailure(sabr429))
+        assertEquals(PluginErrorCode.RATE_LIMITED, classifyPlaybackPluginErrorCode(sabr429))
+        assertEquals("res:http_rate_limited", sabr429.safePlaybackMessage(resolveString = resolver))
+
+        val sabrProtection = codeException(
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            SabrSessionException(
+                kind = SabrErrorKind.STREAM_PROTECTION_DENIED,
+                correlationId = "sabr-prot0001",
+                stage = "stream_protection",
+                protectionStatus = 3,
+            ),
+        )
+        assertEquals(PlaybackFailureKind.SABR_STREAM_PROTECTION_DENIED, classifyPlaybackFailure(sabrProtection))
+        assertEquals(PluginErrorCode.STREAM_PROTECTION_REQUIRED, classifyPlaybackPluginErrorCode(sabrProtection))
+        assertEquals("res:sabr_protection", sabrProtection.safePlaybackMessage(resolveString = resolver))
+    }
+
+    private fun readStringResource(relativePath: String, key: String): String {
+        val file = listOf(File(relativePath), File("core/playback/$relativePath")).first { it.isFile }
+        val doc = DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(file)
+        val nodes = doc.getElementsByTagName("string")
+        for (i in 0 until nodes.length) {
+            val node = nodes.item(i)
+            val nameAttr = node.attributes?.getNamedItem("name")?.nodeValue
+            if (nameAttr == key) {
+                return node.textContent
+            }
+        }
+        error("String resource '$key' not found in ${file.path}")
     }
 
     private fun codeException(code: Int, cause: Throwable): PlaybackException =

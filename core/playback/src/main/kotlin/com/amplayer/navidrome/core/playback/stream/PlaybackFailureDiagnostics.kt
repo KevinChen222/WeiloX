@@ -184,6 +184,7 @@ internal enum class PlaybackFailureKind {
     DRM_LICENSE_DENIED,
     DRM_LICENSE_FAILED,
     SABR_STREAM_PROTECTION_DENIED,
+    SABR_ACCESS_DENIED,
     SABR_SESSION_EXPIRED,
     SABR_PROTOCOL_ERROR,
     SABR_UNSUPPORTED_FORMAT,
@@ -193,7 +194,9 @@ internal enum class PlaybackFailureKind {
     PLUGIN_SUBSCRIPTION_REQUIRED,
     PLUGIN_GEO_RESTRICTED,
     PLUGIN_RATE_LIMITED,
+    HTTP_UNAUTHORIZED,
     HTTP_FORBIDDEN,
+    HTTP_RATE_LIMITED,
     PLAYBACK_URL_EXPIRED,
     NETWORK_OFFLINE,
     NETWORK_TLS,
@@ -358,9 +361,10 @@ internal fun classifyPlaybackFailure(error: Throwable): PlaybackFailureKind {
         }
         return when (sabrError.kind) {
             SabrErrorKind.STREAM_PROTECTION_DENIED -> PlaybackFailureKind.SABR_STREAM_PROTECTION_DENIED
-            SabrErrorKind.AUTH_DENIED -> PlaybackFailureKind.PLUGIN_AUTH_EXPIRED
+            SabrErrorKind.ACCESS_DENIED -> PlaybackFailureKind.SABR_ACCESS_DENIED
+            SabrErrorKind.AUTH_DENIED -> PlaybackFailureKind.HTTP_UNAUTHORIZED
             SabrErrorKind.SESSION_EXPIRED -> PlaybackFailureKind.SABR_SESSION_EXPIRED
-            SabrErrorKind.RATE_LIMITED -> PlaybackFailureKind.PLUGIN_RATE_LIMITED
+            SabrErrorKind.RATE_LIMITED -> PlaybackFailureKind.HTTP_RATE_LIMITED
             SabrErrorKind.UNSUPPORTED_FORMAT -> PlaybackFailureKind.SABR_UNSUPPORTED_FORMAT
             SabrErrorKind.NETWORK_ERROR -> when {
                 hasTlsCertificateCause(chain) -> PlaybackFailureKind.NETWORK_TLS
@@ -480,6 +484,10 @@ internal fun PlaybackException.safePlaybackMessage(
             R.string.playback_error_sabr_stream_protection,
             "Playback was rejected by upstream stream protection. Re-sign in or retry later.",
         )
+        PlaybackFailureKind.SABR_ACCESS_DENIED -> text(
+            R.string.playback_error_sabr_access_denied,
+            "The media server rejected this playback request. Please try again later.",
+        )
         PlaybackFailureKind.SABR_SESSION_EXPIRED -> text(
             R.string.playback_error_sabr_session_expired,
             "Streaming session expired. Please retry playback.",
@@ -516,9 +524,17 @@ internal fun PlaybackException.safePlaybackMessage(
             R.string.playback_error_plugin_rate_limited,
             "Too many requests to this source. Please wait a moment and retry.",
         )
+        PlaybackFailureKind.HTTP_UNAUTHORIZED -> text(
+            R.string.playback_error_http_unauthorized,
+            "The media server did not authorize this playback request (HTTP 401). Please retry later.",
+        )
         PlaybackFailureKind.HTTP_FORBIDDEN -> text(
             R.string.playback_error_http_forbidden,
             "Audio stream request was rejected by upstream (HTTP 403). Please retry or re-sign in.",
+        )
+        PlaybackFailureKind.HTTP_RATE_LIMITED -> text(
+            R.string.playback_error_http_rate_limited,
+            "The media server is rate limiting playback requests. Please wait a moment and retry.",
         )
         PlaybackFailureKind.PLAYBACK_URL_EXPIRED -> {
             val statusCode = (chain.firstOrNull { it is AdaptiveMediaUrlExpiredException } as? AdaptiveMediaUrlExpiredException)
