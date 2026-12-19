@@ -37,6 +37,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -423,6 +424,33 @@ class LyricsViewModelDemandTest {
         }
     }
 
+    @Test
+    fun `inactive line blur and keep screen on toggles persist and reflect in lyricsState`() = runBlocking {
+        withTimeout(5_000) {
+            withLyricsViewModel(RecordingRepository()) { viewModel, _ ->
+                val initial = viewModel.lyricsState.value
+                assertTrue(initial.inactiveLineBlurEnabled)
+                assertFalse(initial.keepScreenOn)
+
+                viewModel.toggleInactiveLineBlur()
+                val blurDisabled = viewModel.lyricsState.first { !it.inactiveLineBlurEnabled }
+                assertFalse(blurDisabled.inactiveLineBlurEnabled)
+                assertFalse(viewModel.preferences.first { !it.inactiveLineBlurEnabled }.inactiveLineBlurEnabled)
+
+                viewModel.toggleKeepScreenOn()
+                val keepOnEnabled = viewModel.lyricsState.first { it.keepScreenOn }
+                assertTrue(keepOnEnabled.keepScreenOn)
+                assertTrue(viewModel.preferences.first { it.keepScreenOn }.keepScreenOn)
+
+                viewModel.setInactiveLineBlurEnabled(true)
+                viewModel.setKeepScreenOn(false)
+                val restored = viewModel.lyricsState.first { it.inactiveLineBlurEnabled && !it.keepScreenOn }
+                assertTrue(restored.inactiveLineBlurEnabled)
+                assertFalse(restored.keepScreenOn)
+            }
+        }
+    }
+
     private suspend fun withLyricsViewModel(
         repository: LyricsRepository,
         preloadDebounceMs: Long = LYRICS_PRELOAD_DEBOUNCE_MS,
@@ -563,6 +591,8 @@ class LyricsViewModelDemandTest {
         override suspend fun setEnableAmllTtmlDb(enabled: Boolean) { state.value = state.value.copy(enableAmllTtmlDb = enabled) }
         override suspend fun setShowTranslation(show: Boolean) { state.value = state.value.copy(showTranslation = show) }
         override suspend fun setShowRomanization(show: Boolean) { state.value = state.value.copy(showRomanization = show) }
+        override suspend fun setInactiveLineBlurEnabled(enabled: Boolean) { state.value = state.value.copy(inactiveLineBlurEnabled = enabled) }
+        override suspend fun setKeepScreenOn(enabled: Boolean) { state.value = state.value.copy(keepScreenOn = enabled) }
     }
 
     private class FakeNetworkStreamPolicy : NetworkStreamPolicy {

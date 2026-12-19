@@ -197,6 +197,7 @@ internal fun ArtistDetailRouteHost(
         onOpenAlbum = navigator::openAlbum,
         onOpenAlbumWithAnchor = onOpenAlbumWithZoom,
         onPlayAlbumQuick = libraryBrowseViewModel::playAlbumByFetch,
+        onShuffleArtist = libraryBrowseViewModel::shuffleArtistAlbums,
         onGoToArtists = navigator::openArtists,
         onToggleFavoriteArtist = if (canFavoriteArtist) libraryBrowseViewModel::toggleFavoriteArtist else null,
         onScrollMinimizedChanged = navState::updateDockMinimized,

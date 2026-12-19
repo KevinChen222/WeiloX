@@ -21,10 +21,13 @@ import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.layout.LayoutCoordinates
@@ -81,7 +84,10 @@ import com.amplayer.navidrome.ui.server.avatarInitial
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.showAlbumMenu
 import com.amplayer.navidrome.ui.showSongMenu
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filterNotNull
 import ui.feice.mochi.basic.MochiEmptyState
 import ui.feice.mochi.basic.Text
 
@@ -89,8 +95,8 @@ import ui.feice.mochi.basic.Text
 internal fun SearchBrowseContent(
     activeServer: ServerConfig?,
     genres: ImmutableList<Genre>,
-    sampleAlbums: ImmutableList<Album>,
     genreCoverLookup: Map<String, SubsonicCoverRequest>,
+    onEnsureGenreCovers: (List<String>) -> Unit = {},
     listState: LazyListState,
     isPageActive: Boolean,
     onOpenSettings: (() -> Unit)?,
@@ -120,6 +126,56 @@ internal fun SearchBrowseContent(
         isPageActive &&
         !isOccludedByAlbumZoom &&
         browseBackdropAllowed()
+
+    val displayGenres = remember(activeServer?.id, genres) {
+        if (activeServer == null || activeServer.isPlugin) {
+            emptyList()
+        } else {
+            genres.ifEmpty {
+                listOf("Electronic", "Pop", "Jazz", "Classical", "Rock", "Ambient").map {
+                    Genre(name = it, serverId = activeServer.id)
+                }
+            }
+        }
+    }
+    val genreRows = remember(displayGenres) { displayGenres.chunked(2) }
+    val latestOnEnsureGenreCovers by rememberUpdatedState(onEnsureGenreCovers)
+    LaunchedEffect(activeServer?.id, activeServer?.musicFolderId, isPageActive, genreRows) {
+        if (activeServer == null || activeServer.isPlugin || !isPageActive || genreRows.isEmpty()) {
+            return@LaunchedEffect
+        }
+        snapshotFlow {
+            if (listState.isScrollInProgress) {
+                null
+            } else {
+                val visibleRowIndices = listState.layoutInfo.visibleItemsInfo.mapNotNull { info ->
+                    val key = info.key as? String ?: return@mapNotNull null
+                    if (!key.startsWith("genre_row_")) return@mapNotNull null
+                    key.removePrefix("genre_row_").substringBefore('_').toIntOrNull()
+                }
+                val firstRow = visibleRowIndices.minOrNull() ?: 0
+                val lastRow = (visibleRowIndices.maxOrNull() ?: minOf(5, genreRows.lastIndex))
+                    .plus(2)
+                    .coerceAtMost(genreRows.lastIndex)
+                if (firstRow > lastRow) {
+                    emptyList<String>()
+                } else {
+                    buildList<String> {
+                        for (rowIdx in firstRow..lastRow) {
+                            genreRows[rowIdx].forEach { add(it.name) }
+                        }
+                    }
+                }
+            }
+        }
+            .filterNotNull()
+            .distinctUntilChanged()
+            .collect { visibleGenreNames ->
+                if (visibleGenreNames.isNotEmpty()) {
+                    latestOnEnsureGenreCovers(visibleGenreNames)
+                }
+            }
+    }
 
     Box(
         modifier = Modifier
@@ -185,13 +241,7 @@ internal fun SearchBrowseContent(
                     )
                 }
             } else {
-                val displayGenres = genres.ifEmpty {
-                    listOf("Electronic", "Pop", "Jazz", "Classical", "Rock", "Ambient").map {
-                        Genre(name = it, serverId = activeServer.id)
-                    }
-                }
-                val rows = displayGenres.chunked(2)
-                itemsIndexed(items = rows, key = { idx, pair -> "genre_row_${idx}_${pair.first().name}" }) { _, pair ->
+                itemsIndexed(items = genreRows, key = { idx, pair -> "genre_row_${idx}_${pair.first().name}" }) { _, pair ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -201,10 +251,7 @@ internal fun SearchBrowseContent(
                         pair.forEach { genre ->
                             GenreBrowseCard(
                                 genre = genre,
-                                coverRequest = genreCoverLookup[genre.name.lowercase()]
-                                    ?: sampleAlbums.firstOrNull()?.let { a ->
-                                        SubsonicCoverRequest.from(a, CoverArtTier.THUMBNAIL_240)
-                                    },
+                                coverRequest = genreCoverLookup[genre.name.trim().lowercase(Locale.ROOT)],
                                 onClick = { onOpenGenre(genre.name) },
                                 modifier = Modifier.weight(1f),
                             )

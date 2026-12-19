@@ -24,6 +24,9 @@
     <string name="lyrics_offset_earlier">Shift lyrics 0.1s earlier</string>
     <string name="lyrics_offset_later">Shift lyrics 0.1s later</string>
     <string name="lyrics_offset_value_cd">Lyrics timing offset %1$s</string>
+    <string name="lyrics_display_section">Display</string>
+    <string name="lyrics_toggle_inactive_blur">Inactive Line Blur</string>
+    <string name="lyrics_toggle_keep_screen_on">Keep Screen On</string>
     <string name="lyrics_actions_section">Lyrics Actions</string>
     <string name="lyrics_action_share">Share Lyrics</string>
     <string name="lyrics_action_share_short">Share</string>

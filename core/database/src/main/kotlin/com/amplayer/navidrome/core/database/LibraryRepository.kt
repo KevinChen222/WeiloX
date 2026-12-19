@@ -20,6 +20,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.StarredItems
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.firstOrNull
@@ -478,6 +479,48 @@ interface LibraryRepository {
      * `(serverId, songId)`.
      */
     suspend fun getSong(serverId: ServerId, songId: String): Song? = null
+
+    /**
+     * One-shot Room read of cached songs across [albumIds], grouped by `albumId`.
+     */
+    suspend fun getCachedSongsByAlbumIds(
+        serverId: ServerId,
+        albumIds: List<String>,
+    ): Map<String, ImmutableList<Song>> = buildMap {
+        albumIds.distinct().forEach { albumId ->
+            val songs = getAlbumDetail(serverId, albumId)?.songs.orEmpty()
+            if (songs.isNotEmpty()) put(albumId, songs.toImmutableList())
+        }
+    }
+
+    /**
+     * One-shot Room read of cached songs belonging to [artistId].
+     */
+    suspend fun getCachedSongsByArtist(
+        serverId: ServerId,
+        artistId: String,
+    ): ImmutableList<Song> = persistentListOf()
+
+    /**
+     * Pure Room read resolving cached `coverArtId` per normalized (trimmed lowercase) genre name
+     * from local albums (`album_list_entries` BY_GENRE + `albums.genres`) and songs
+     * (`song_genre_cross_ref`). Zero network traffic.
+     */
+    suspend fun getCachedGenreCoverArtIds(
+        serverId: ServerId,
+        musicFolderId: String? = null,
+    ): Map<String, String> = emptyMap()
+
+    /**
+     * Lazily fetches a genre-matched `coverArtId` from Navidrome/OpenSubsonic using
+     * background-priority `getAlbumList2(BY_GENRE, size = 1)` with `getRandomSongs(genre, size = 1)`
+     * fallback (respecting `SubsonicRequestBudget`). Returns `null` when unavailable or empty.
+     */
+    suspend fun fetchRemoteGenreCoverArtId(
+        serverId: ServerId,
+        genre: String,
+        musicFolderId: String? = null,
+    ): String? = null
 }
 
 enum class LibraryDirectorySection { MUSIC_FOLDERS, GENRES, PLAYLISTS, ARTISTS }

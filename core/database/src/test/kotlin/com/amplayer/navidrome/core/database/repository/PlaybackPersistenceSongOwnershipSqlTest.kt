@@ -783,6 +783,12 @@ class PlaybackPersistenceSongOwnershipSqlTest {
         override suspend fun recordScrobblePlay(serverId: String, songId: String, playedAtEpochMs: Long) = error("Unused")
         override fun observeSongsByAlbum(serverId: String, albumId: String): Flow<List<SongWithRelations>> = error("Unused")
         override suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations> = error("Unused")
+        override suspend fun getSongsByAlbumIds(serverId: String, albumIds: List<String>): List<SongWithRelations> = error("Unused")
+        override suspend fun getSongsByArtist(serverId: String, artistId: String): List<SongWithRelations> = error("Unused")
+        override suspend fun getSongGenreCoverSamples(
+            serverId: String,
+            musicFolderId: String?,
+        ): List<com.amplayer.navidrome.core.database.dao.SongGenreCoverRow> = error("Unused")
         override suspend fun getAllByServer(serverId: String): List<SongEntity> = error("Unused")
         override fun observeSongsByArtist(serverId: String, artistId: String): Flow<List<SongWithRelations>> = error("Unused")
         override fun observeSongsByGenre(serverId: String, genreName: String): Flow<List<SongWithRelations>> = error("Unused")

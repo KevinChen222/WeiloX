@@ -46,6 +46,7 @@ import com.amplayer.navidrome.core.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -911,6 +912,107 @@ class OfflineFirstLibraryRepository internal constructor(
         return songDao.getSong(serverId = serverId.value, songId = songId)?.toDomain()
     }
 
+    override suspend fun getCachedSongsByAlbumIds(
+        serverId: ServerId,
+        albumIds: List<String>,
+    ): Map<String, ImmutableList<Song>> {
+        val uniqueIds = albumIds.filter { it.isNotBlank() }.distinct()
+        if (uniqueIds.isEmpty()) return emptyMap()
+        val grouped = LinkedHashMap<String, MutableList<Song>>(uniqueIds.size)
+        uniqueIds.chunked(SQLITE_SAFE_IN_CLAUSE_LIMIT).forEach { chunk ->
+            songDao.getSongsByAlbumIds(serverId = serverId.value, albumIds = chunk).forEach { row ->
+                val song = row.toDomain()
+                val albumId = song.albumId ?: return@forEach
+                grouped.getOrPut(albumId, ::ArrayList).add(song)
+            }
+        }
+        return grouped.mapValues { (_, songs) -> songs.toImmutableList() }
+    }
+
+    override suspend fun getCachedSongsByArtist(
+        serverId: ServerId,
+        artistId: String,
+    ): ImmutableList<Song> {
+        if (artistId.isBlank()) return persistentListOf()
+        return songDao.getSongsByArtist(serverId = serverId.value, artistId = artistId)
+            .map { it.toDomain() }
+            .toImmutableList()
+    }
+
+    override suspend fun getCachedGenreCoverArtIds(
+        serverId: ServerId,
+        musicFolderId: String?,
+    ): Map<String, String> {
+        val folder = if (serverId.isSubsonicServerId) effectiveFolder(serverId, musicFolderId) else null
+        val byGenreRows = albumDao.getByGenreListCoverSamples(
+            serverId = serverId.value,
+            listType = AlbumListType.BY_GENRE.name,
+        )
+        val albumGenreRows = albumDao.getAlbumGenreCoverSamples(
+            serverId = serverId.value,
+            musicFolderId = folder,
+        )
+        val songGenreRows = songDao.getSongGenreCoverSamples(
+            serverId = serverId.value,
+            musicFolderId = folder,
+        )
+        return mergeCachedGenreCoverArtIds(
+            expectedFolder = folder,
+            byGenreListRows = byGenreRows,
+            albumGenreRows = albumGenreRows,
+            songGenreRows = songGenreRows,
+        )
+    }
+
+    override suspend fun fetchRemoteGenreCoverArtId(
+        serverId: ServerId,
+        genre: String,
+        musicFolderId: String?,
+    ): String? {
+        val trimmedGenre = genre.trim()
+        if (!serverId.isSubsonicServerId || trimmedGenre.isEmpty()) return null
+        val folder = effectiveFolder(serverId, musicFolderId)
+        val startCatalogGen = catalogGeneration(serverId)
+        val albumCover = runSuspendCatching {
+            apiClient.getAlbumList2Background(
+                serverId = serverId,
+                type = AlbumListType.BY_GENRE,
+                size = 1,
+                offset = 0,
+                genre = trimmedGenre,
+                musicFolderId = folder,
+            )
+        }.getOrNull()
+            ?.firstOrNull { it.serverId == serverId && !it.coverArtId.isNullOrBlank() }
+        if (albumCover != null) {
+            val coverArtId = albumCover.coverArtId!!.trim()
+            val albumWithGenre = if (albumCover.genres.any { it.trim().equals(trimmedGenre, ignoreCase = true) }) {
+                albumCover
+            } else {
+                albumCover.copy(genres = (albumCover.genres + trimmedGenre).toImmutableList())
+            }
+            val normalized = normalizeAlbumsFolder(listOf(albumWithGenre), folder)
+            runSuspendCatching {
+                runInTransaction {
+                    if (catalogGeneration(serverId) == startCatalogGen) {
+                        persistAlbums(serverId, normalized, true)
+                    }
+                }
+            }
+            return coverArtId
+        }
+        val songCover = runSuspendCatching {
+            apiClient.getRandomSongsBackground(
+                serverId = serverId,
+                size = 1,
+                genre = trimmedGenre,
+                musicFolderId = folder,
+            )
+        }.getOrNull()
+            ?.firstOrNull { it.serverId == serverId && !it.coverArtId.isNullOrBlank() }
+        return songCover?.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
     private companion object {
         const val FULL_SONG_SYNC_LIST_TYPE = "FULL_LIBRARY_SEARCH3_SONGS"
         const val FULL_ALBUM_SYNC_LIST_TYPE = "FULL_LIBRARY_ALBUMS"
@@ -935,6 +1037,52 @@ internal fun normalizeAlbumsFolder(albums: List<Album>, folder: String?): List<A
     } else {
         albums.map { album -> if (album.musicFolderId == null) album.copy(musicFolderId = folder) else album }
     }
+
+internal fun parseByGenreFilterKey(filterKey: String): Pair<String, String>? {
+    if (!filterKey.startsWith("genre=")) return null
+    val markerIdx = filterKey.lastIndexOf("|folder=")
+    if (markerIdx < "genre=".length) return null
+    val genre = filterKey.substring("genre=".length, markerIdx).trim()
+    if (genre.isEmpty()) return null
+    val folder = filterKey.substring(markerIdx + "|folder=".length).trim()
+    return genre to folder
+}
+
+internal fun mergeCachedGenreCoverArtIds(
+    expectedFolder: String?,
+    byGenreListRows: List<com.amplayer.navidrome.core.database.dao.ByGenreListCoverRow>,
+    albumGenreRows: List<com.amplayer.navidrome.core.database.dao.AlbumGenreCoverRow>,
+    songGenreRows: List<com.amplayer.navidrome.core.database.dao.SongGenreCoverRow>,
+): Map<String, String> {
+    val targetFolder = expectedFolder.orEmpty()
+    val result = LinkedHashMap<String, String>()
+    byGenreListRows.forEach { row ->
+        val coverArtId = row.coverArtId.trim()
+        if (coverArtId.isEmpty()) return@forEach
+        val (genre, folder) = parseByGenreFilterKey(row.filterKey) ?: return@forEach
+        if (folder != targetFolder) return@forEach
+        val key = genre.lowercase(Locale.ROOT)
+        result.putIfAbsent(key, coverArtId)
+    }
+    albumGenreRows.forEach { row ->
+        val coverArtId = row.coverArtId.trim()
+        if (coverArtId.isEmpty()) return@forEach
+        row.genres.forEach { rawGenre ->
+            val key = rawGenre.trim().lowercase(Locale.ROOT)
+            if (key.isNotEmpty()) {
+                result.putIfAbsent(key, coverArtId)
+            }
+        }
+    }
+    songGenreRows.forEach { row ->
+        val coverArtId = row.coverArtId.trim()
+        val key = row.genreName.trim().lowercase(Locale.ROOT)
+        if (key.isNotEmpty() && coverArtId.isNotEmpty()) {
+            result.putIfAbsent(key, coverArtId)
+        }
+    }
+    return result
+}
 
 internal inline fun <T> runSuspendCatching(block: () -> T): Result<T> = try {
     Result.success(block())

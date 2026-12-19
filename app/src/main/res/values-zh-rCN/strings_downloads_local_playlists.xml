@@ -123,6 +123,14 @@
     <string name="playlist_dialog_new_and_add">新建歌单并添加</string>
     <string name="playlist_dialog_saving">正在保存…</string>
     <string name="playlist_dialog_loading_album_tracks">正在读取专辑曲目…</string>
+    <string name="playlist_dialog_loading_playlists">正在加载歌单…</string>
+    <string name="playlist_dialog_load_failed">无法加载歌单，请点击重试。</string>
+    <string name="playlist_dialog_retry_load">重试</string>
+    <string name="playlist_dialog_multi_select">多选</string>
+    <string name="playlist_dialog_single_select">单选</string>
+    <string name="playlist_dialog_confirm_add_single">添加到 1 个歌单</string>
+    <string name="playlist_dialog_confirm_add_multiple">添加到 %1$d 个歌单</string>
+    <string name="playlist_dialog_select_playlists_prompt">请选择歌单</string>
     <string name="playlist_dialog_retry_hint">再次点选歌单即可重试。</string>
     <string name="playlist_dialog_empty_playlists">暂无可添加的歌单</string>
     <string name="playlist_dialog_name_label">歌单名称</string>
@@ -156,7 +164,11 @@
     <string name="playlist_editor_created_device">已创建本设备歌单「%1$s」</string>
     <string name="playlist_editor_created_private">已创建私有歌单「%1$s」</string>
     <string name="playlist_editor_added">已添加到「%1$s」</string>
+    <string name="playlist_editor_added_multiple">已添加到 %1$d 个歌单</string>
+    <string name="playlist_editor_added_multiple_with_existing">已添加到 %1$d 个歌单（%2$d 个歌单中已存在）</string>
     <string name="playlist_editor_already_in_playlist">歌曲已在「%1$s」中</string>
+    <string name="playlist_editor_already_in_playlists">歌曲已在所选歌单中</string>
+    <string name="playlist_editor_batch_partial_failed">已添加到 %1$d 个歌单，%2$d 个失败，可再次点击重试。</string>
     <string name="playlist_editor_added_skipped">已添加 %1$d 首到「%2$s」，已跳过 %3$d 首重复歌曲</string>
     <string name="playlist_editor_reason_permission_denied">服务器限制写入。</string>
     <string name="playlist_editor_reason_privacy_unsupported">无法确认服务器会将新歌单设为私有。</string>

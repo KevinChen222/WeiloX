@@ -219,4 +219,70 @@ class DualTierQueueManagerTest {
         assertEquals(null, cleared.sourceContext)
         assertEquals(RepeatMode.ALL, cleared.repeatMode)
     }
+
+    @Test
+    fun setQueueWithShuffle_randomizesStartingTrackWithNoDuplicates() {
+        val albumSongs = (1..12).map { song("track-$it", trackNumber = it) }
+        val expectedIds = albumSongs.map { it.id }.toSet()
+        val firstTrackIds = mutableSetOf<String>()
+
+        for (seed in 1..20) {
+            val manager = createManager()
+            val snapshot = manager.setQueue(
+                songs = albumSongs,
+                startIndex = 0,
+                sourceContext = QueueSourceContext("Album", QueueSourceType.ALBUM, "alb-1"),
+                shuffle = true,
+                random = Random(seed),
+            )
+            assertTrue(snapshot.isShuffleEnabled)
+            assertEquals(0, snapshot.currentIndex)
+            assertEquals(QueueSection.CURRENT, snapshot.items.first().section)
+            assertTrue(snapshot.items.drop(1).all { it.section == QueueSection.CONTINUATION })
+            val queuedIds = snapshot.items.map { it.song.id }
+            assertEquals(albumSongs.size, queuedIds.size)
+            assertEquals(expectedIds, queuedIds.toSet())
+            firstTrackIds += queuedIds.first()
+        }
+
+        assertTrue(
+            "Expected album shuffle to pick diverse starting tracks instead of always track-1, got $firstTrackIds",
+            firstTrackIds.size > 1 && firstTrackIds.any { it != "track-1" },
+        )
+
+        // Turning shuffle off restores remaining continuation items to original album track order.
+        val manager = createManager()
+        val shuffled = manager.setQueue(
+            songs = albumSongs,
+            startIndex = 0,
+            shuffle = true,
+            random = Random(7),
+        )
+        val startedId = shuffled.currentItem!!.song.id
+        val unshuffled = manager.toggleShuffle(random = Random(7))
+        assertFalse(unshuffled.isShuffleEnabled)
+        assertEquals(startedId, unshuffled.currentItem?.song?.id)
+        assertEquals(
+            albumSongs.map { it.id }.filterNot { it == startedId },
+            unshuffled.continuationItems.map { it.song.id },
+        )
+    }
+
+    @Test
+    fun setQueueWithShuffleAndExplicitNonZeroStartIndex_pinsRequestedTrack() {
+        val manager = createManager()
+        val albumSongs = (1..8).map { song("track-$it", trackNumber = it) }
+
+        val snapshot = manager.setQueue(
+            songs = albumSongs,
+            startIndex = 3,
+            shuffle = true,
+            random = Random(99),
+        )
+
+        assertEquals(0, snapshot.currentIndex)
+        assertEquals("track-4", snapshot.currentItem?.song?.id)
+        assertEquals(albumSongs.map { it.id }.toSet(), snapshot.items.map { it.song.id }.toSet())
+        assertEquals(albumSongs.size, snapshot.items.size)
+    }
 }

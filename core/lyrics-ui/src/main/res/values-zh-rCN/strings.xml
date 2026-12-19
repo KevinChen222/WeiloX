@@ -24,6 +24,9 @@
     <string name="lyrics_offset_earlier">歌词提前0.1秒</string>
     <string name="lyrics_offset_later">歌词延后0.1秒</string>
     <string name="lyrics_offset_value_cd">歌词时间偏移 %1$s</string>
+    <string name="lyrics_display_section">显示</string>
+    <string name="lyrics_toggle_inactive_blur">非当前行模糊</string>
+    <string name="lyrics_toggle_keep_screen_on">屏幕常亮</string>
     <string name="lyrics_actions_section">歌词操作</string>
     <string name="lyrics_action_share">分享歌词</string>
     <string name="lyrics_action_share_short">分享</string>

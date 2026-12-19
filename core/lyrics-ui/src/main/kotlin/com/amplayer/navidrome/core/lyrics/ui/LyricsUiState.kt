@@ -15,4 +15,6 @@ data class LyricsUiState(
     val isLoading: Boolean = false,
     val showTranslation: Boolean = true,
     val showRomanization: Boolean = false,
+    val inactiveLineBlurEnabled: Boolean = true,
+    val keepScreenOn: Boolean = false,
 )

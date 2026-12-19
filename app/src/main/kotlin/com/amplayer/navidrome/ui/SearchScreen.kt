@@ -57,6 +57,7 @@ import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
+import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -69,7 +70,10 @@ import com.amplayer.navidrome.ui.search.SearchScopeFilter
 import com.amplayer.navidrome.ui.search.catalogActiveSearchItems
 import com.amplayer.navidrome.ui.search.pluginActiveSearchItems
 import com.amplayer.navidrome.ui.search.recentSearchesListItems
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.persistentMapOf
 import ui.feice.mochi.basic.Text
 
 /**
@@ -91,6 +95,8 @@ fun SearchScreen(
     searchState: SearchUiResult,
     genres: ImmutableList<Genre>,
     sampleAlbums: ImmutableList<Album>,
+    genreCoverArtIds: ImmutableMap<String, String> = persistentMapOf(),
+    onEnsureGenreCovers: (List<String>) -> Unit = {},
     currentPlayingSongId: String?,
     isPlaying: Boolean,
     onOpenSettings: (() -> Unit)? = null,
@@ -120,16 +126,12 @@ fun SearchScreen(
     val activeSearchListState = rememberLazyListState()
     var scopeFilter by rememberSaveable { mutableStateOf(SearchScopeFilter.ALL) }
 
-    val genreCoverLookup = remember(sampleAlbums) {
-        buildMap<String, SubsonicCoverRequest> {
-            sampleAlbums.forEach { album ->
-                val coverRequest = SubsonicCoverRequest.from(album, CoverArtTier.THUMBNAIL_240)
-                    ?: return@forEach
-                album.genres.forEach { g ->
-                    putIfAbsent(g.lowercase(), coverRequest)
-                }
-            }
-        }
+    val genreCoverLookup = remember(activeServer?.id, genreCoverArtIds, sampleAlbums) {
+        buildGenreCoverLookup(
+            activeServerId = activeServer?.id,
+            genreCoverArtIds = genreCoverArtIds,
+            sampleAlbums = sampleAlbums,
+        )
     }
 
     Box(
@@ -150,8 +152,8 @@ fun SearchScreen(
                 SearchBrowseContent(
                     activeServer = activeServer,
                     genres = genres,
-                    sampleAlbums = sampleAlbums,
                     genreCoverLookup = genreCoverLookup,
+                    onEnsureGenreCovers = onEnsureGenreCovers,
                     listState = listState,
                     isPageActive = !isSearchActive,
                     onOpenSettings = onOpenSettings,
@@ -413,5 +415,36 @@ private fun SearchActiveContent(
         backdrop = topBarBackdrop,
         enableProgressiveBlur = topBarBackdropEnabled,
     )
+    }
+}
+
+/**
+ * Builds a genre-name (trimmed lowercase) -> [SubsonicCoverRequest] map using only albums/songs
+ * that genuinely belong to each genre. Never falls back to unrelated albums.
+ */
+internal fun buildGenreCoverLookup(
+    activeServerId: ServerId?,
+    genreCoverArtIds: Map<String, String>,
+    sampleAlbums: List<Album>,
+    tier: CoverArtTier = CoverArtTier.THUMBNAIL_240,
+): Map<String, SubsonicCoverRequest> = buildMap {
+    if (activeServerId != null) {
+        genreCoverArtIds.forEach { (rawGenre, rawCoverArtId) ->
+            val key = rawGenre.trim().lowercase(Locale.ROOT)
+            val coverArtId = rawCoverArtId.trim()
+            if (key.isNotEmpty() && coverArtId.isNotEmpty()) {
+                put(key, SubsonicCoverRequest(activeServerId, coverArtId, tier))
+            }
+        }
+    }
+    sampleAlbums.forEach { album ->
+        if (activeServerId != null && album.serverId != activeServerId) return@forEach
+        val coverRequest = SubsonicCoverRequest.from(album, tier) ?: return@forEach
+        album.genres.forEach { rawGenre ->
+            val key = rawGenre.trim().lowercase(Locale.ROOT)
+            if (key.isNotEmpty()) {
+                putIfAbsent(key, coverRequest)
+            }
+        }
     }
 }

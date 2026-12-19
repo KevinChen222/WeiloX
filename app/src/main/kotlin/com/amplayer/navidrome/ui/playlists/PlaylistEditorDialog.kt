@@ -1,7 +1,9 @@
 package com.amplayer.navidrome.ui.playlists
 
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.runtime.Composable
@@ -40,6 +43,8 @@ import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiActivityIndicator
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiDialogTextField
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcon
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListRow
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRadioRow
@@ -76,6 +81,11 @@ internal fun PlaylistEditorDialog(
     onDismiss: () -> Unit,
     visible: Boolean = true,
     hasCreatedRemotePlaylist: Boolean = false,
+    isLoadingPlaylists: Boolean = false,
+    playlistsLoadError: String? = null,
+    onRetryLoadPlaylists: () -> Unit = {},
+    onSelectMultiple: (List<Playlist>) -> Unit = { selected -> selected.firstOrNull()?.let(onSelect) },
+    failedBatchPlaylistIds: Set<String> = emptySet(),
 ) {
     val colors = AmTheme.colors
     val detents = remember { listOf(MochiSheetDetent.Medium, MochiSheetDetent.Large) }
@@ -83,6 +93,30 @@ internal fun PlaylistEditorDialog(
         detents = detents,
         initial = MochiSheetDetent.Medium,
     )
+    var multiSelectMode by remember { mutableStateOf(false) }
+    var selectedPlaylistIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+
+    LaunchedEffect(visible, creating) {
+        if (!visible || creating) {
+            multiSelectMode = false
+            selectedPlaylistIds = emptySet()
+        }
+    }
+    LaunchedEffect(playlists) {
+        if (selectedPlaylistIds.isNotEmpty()) {
+            val validIds = playlists.mapTo(HashSet(playlists.size)) { it.id }
+            val pruned = selectedPlaylistIds.filterTo(LinkedHashSet()) { it in validIds }
+            if (pruned.size != selectedPlaylistIds.size) {
+                selectedPlaylistIds = pruned
+            }
+        }
+    }
+    LaunchedEffect(failedBatchPlaylistIds) {
+        if (failedBatchPlaylistIds.isNotEmpty()) {
+            multiSelectMode = true
+            selectedPlaylistIds = failedBatchPlaylistIds
+        }
+    }
     LaunchedEffect(visible, sheetState) {
         if (visible) {
             if (!sheetState.isVisible) {
@@ -105,6 +139,35 @@ internal fun PlaylistEditorDialog(
             stringResource(R.string.playlist_dialog_title_create)
         } else {
             stringResource(R.string.playlist_dialog_title_add)
+        },
+        navigationIcon = if (!creating && hasSongs && playlists.isNotEmpty()) {
+            {
+                WeiloMochiButton(
+                    onClick = {
+                        multiSelectMode = !multiSelectMode
+                        if (!multiSelectMode) {
+                            selectedPlaylistIds = emptySet()
+                        }
+                    },
+                    enabled = !busy,
+                    style = MochiButtonStyle.Text,
+                    minHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    yieldToScroll = true,
+                ) {
+                    Text(
+                        text = if (multiSelectMode) {
+                            stringResource(R.string.playlist_dialog_single_select)
+                        } else {
+                            stringResource(R.string.playlist_dialog_multi_select)
+                        },
+                        style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.Medium),
+                        color = if (busy) colors.labelTertiary else colors.brandText,
+                    )
+                }
+            }
+        } else {
+            null
         },
         actions = {
             WeiloMochiButton(
@@ -144,6 +207,24 @@ internal fun PlaylistEditorDialog(
                 PlaylistEditorPicker(
                     hasSongs = hasSongs,
                     playlists = playlists,
+                    isLoadingPlaylists = isLoadingPlaylists,
+                    playlistsLoadError = playlistsLoadError,
+                    onRetryLoadPlaylists = onRetryLoadPlaylists,
+                    multiSelectMode = multiSelectMode,
+                    selectedPlaylistIds = selectedPlaylistIds,
+                    onToggleSelection = { playlist ->
+                        selectedPlaylistIds = if (playlist.id in selectedPlaylistIds) {
+                            selectedPlaylistIds - playlist.id
+                        } else {
+                            selectedPlaylistIds + playlist.id
+                        }
+                    },
+                    onConfirmMultiSelect = {
+                        val targets = playlists.filter { it.id in selectedPlaylistIds }
+                        if (targets.isNotEmpty()) {
+                            onSelectMultiple(targets)
+                        }
+                    },
                     busy = busy,
                     error = error,
                     offerDeviceFallback = offerDeviceFallback,
@@ -160,6 +241,13 @@ internal fun PlaylistEditorDialog(
 private fun PlaylistEditorPicker(
     hasSongs: Boolean,
     playlists: List<Playlist>,
+    isLoadingPlaylists: Boolean,
+    playlistsLoadError: String?,
+    onRetryLoadPlaylists: () -> Unit,
+    multiSelectMode: Boolean,
+    selectedPlaylistIds: Set<String>,
+    onToggleSelection: (Playlist) -> Unit,
+    onConfirmMultiSelect: () -> Unit,
     busy: Boolean,
     error: String?,
     offerDeviceFallback: Boolean,
@@ -168,27 +256,49 @@ private fun PlaylistEditorPicker(
     onSelect: (Playlist) -> Unit,
 ) {
     val colors = AmTheme.colors
-    WeiloMochiButton(
-        onClick = onNew,
-        enabled = hasSongs && !busy,
-        style = MochiButtonStyle.Tonal,
-        yieldToScroll = true,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Image(
-            painter = rememberVectorPainter(AmIcons.Plus),
-            contentDescription = null,
-            colorFilter = ColorFilter.tint(
-                if (hasSongs && !busy) colors.brandText else colors.labelTertiary,
-            ),
-            modifier = Modifier.size(16.dp),
-        )
-        Spacer(modifier = Modifier.width(6.dp))
-        Text(
-            text = stringResource(R.string.playlist_dialog_new_and_add),
-            style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
-            color = if (hasSongs && !busy) colors.brandText else colors.labelTertiary,
-        )
+    if (multiSelectMode) {
+        val selectedCount = playlists.count { it.id in selectedPlaylistIds }
+        val confirmEnabled = hasSongs && !busy && selectedCount > 0
+        WeiloMochiButton(
+            onClick = onConfirmMultiSelect,
+            enabled = confirmEnabled,
+            style = MochiButtonStyle.Filled,
+            yieldToScroll = true,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                text = when (selectedCount) {
+                    0 -> stringResource(R.string.playlist_dialog_select_playlists_prompt)
+                    1 -> stringResource(R.string.playlist_dialog_confirm_add_single)
+                    else -> stringResource(R.string.playlist_dialog_confirm_add_multiple, selectedCount)
+                },
+                style = AmTheme.typography.headline.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.onBrandPrimary,
+            )
+        }
+    } else {
+        WeiloMochiButton(
+            onClick = onNew,
+            enabled = hasSongs && !busy,
+            style = MochiButtonStyle.Tonal,
+            yieldToScroll = true,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Image(
+                painter = rememberVectorPainter(AmIcons.Plus),
+                contentDescription = null,
+                colorFilter = ColorFilter.tint(
+                    if (hasSongs && !busy) colors.brandText else colors.labelTertiary,
+                ),
+                modifier = Modifier.size(16.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = stringResource(R.string.playlist_dialog_new_and_add),
+                style = AmTheme.typography.subhead.copy(fontWeight = FontWeight.SemiBold),
+                color = if (hasSongs && !busy) colors.brandText else colors.labelTertiary,
+            )
+        }
     }
     if (busy || error != null || offerDeviceFallback) {
         PlaylistEditorStatus(
@@ -201,14 +311,37 @@ private fun PlaylistEditorPicker(
             error = error,
             offerDeviceFallback = offerDeviceFallback,
             onDeviceFallback = onDeviceFallback,
-            retryHint = if (hasSongs && playlists.isNotEmpty()) {
+            retryHint = if (hasSongs && playlists.isNotEmpty() && !multiSelectMode) {
                 stringResource(R.string.playlist_dialog_retry_hint)
             } else {
                 null
             },
         )
     }
-    if (playlists.isEmpty() && !busy && error == null) {
+    if (playlists.isEmpty() && isLoadingPlaylists && !busy) {
+        Row(
+            modifier = Modifier
+                .padding(horizontal = 4.dp, vertical = 10.dp)
+                .semantics { liveRegion = LiveRegionMode.Polite },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            WeiloMochiActivityIndicator(size = 18.dp, color = colors.brandPrimary)
+            Text(
+                text = stringResource(R.string.playlist_dialog_loading_playlists),
+                color = colors.labelSecondary,
+                style = AmTheme.typography.body,
+            )
+        }
+    } else if (playlists.isEmpty() && !busy && playlistsLoadError != null) {
+        WeiloMochiTipBanner(
+            title = playlistsLoadError,
+            tone = WeiloTipBannerTone.Error,
+            actionLabel = stringResource(R.string.playlist_dialog_retry_load),
+            onAction = onRetryLoadPlaylists,
+            modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+        )
+    } else if (playlists.isEmpty() && !busy && error == null) {
         Text(
             text = stringResource(R.string.playlist_dialog_empty_playlists),
             color = colors.labelSecondary,
@@ -221,7 +354,15 @@ private fun PlaylistEditorPicker(
                 PlaylistEditorRow(
                     playlist = playlist,
                     enabled = hasSongs && !busy,
-                    onClick = { onSelect(playlist) },
+                    multiSelectMode = multiSelectMode,
+                    selected = playlist.id in selectedPlaylistIds,
+                    onClick = {
+                        if (multiSelectMode) {
+                            onToggleSelection(playlist)
+                        } else {
+                            onSelect(playlist)
+                        }
+                    },
                 )
             }
         }
@@ -391,7 +532,14 @@ private fun PlaylistEditorStatus(
 }
 
 @Composable
-private fun PlaylistEditorRow(playlist: Playlist, enabled: Boolean, onClick: () -> Unit) {
+private fun PlaylistEditorRow(
+    playlist: Playlist,
+    enabled: Boolean,
+    multiSelectMode: Boolean,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val colors = AmTheme.colors
     val trackCount = stringResource(R.string.playlist_track_count, playlist.songCount)
     val subtitle = if (playlist.isDevicePlaylist) {
         stringResource(R.string.playlist_track_count_device, trackCount)
@@ -401,7 +549,7 @@ private fun PlaylistEditorRow(playlist: Playlist, enabled: Boolean, onClick: () 
     WeiloMochiListRow(
         title = playlist.name,
         subtitle = subtitle,
-        chevron = true,
+        chevron = !multiSelectMode,
         enabled = enabled,
         leadingStyle = MochiListLeadingStyle.Symbol,
         leading = {
@@ -413,6 +561,30 @@ private fun PlaylistEditorRow(playlist: Playlist, enabled: Boolean, onClick: () 
                 modifier = Modifier.size(36.dp),
                 placeholderContent = { PlaylistEditorIcon(AmIcons.MusicNote) },
             )
+        },
+        trailing = if (multiSelectMode) {
+            {
+                if (selected) {
+                    WeiloMochiIcon(
+                        spec = WeiloMochiIcons.CheckmarkCircle,
+                        selected = true,
+                        tint = colors.brandPrimary,
+                        size = 22.dp,
+                    )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(22.dp)
+                            .border(
+                                width = 1.5.dp,
+                                color = colors.labelTertiary.copy(alpha = 0.55f),
+                                shape = CircleShape,
+                            ),
+                    )
+                }
+            }
+        } else {
+            null
         },
         onClick = onClick,
     )

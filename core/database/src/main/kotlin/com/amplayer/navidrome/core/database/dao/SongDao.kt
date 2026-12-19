@@ -13,6 +13,11 @@ import com.amplayer.navidrome.core.database.entity.SongGenreCrossRef
 import com.amplayer.navidrome.core.database.entity.SongWithRelations
 import kotlinx.coroutines.flow.Flow
 
+data class SongGenreCoverRow(
+    val genreName: String,
+    val coverArtId: String,
+)
+
 @Dao
 interface SongDao {
 
@@ -256,6 +261,51 @@ interface SongDao {
         """,
     )
     suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId AND albumId IN (:albumIds)
+        ORDER BY albumId ASC, discNumber ASC, COALESCE(trackNumber, 2147483647) ASC, title COLLATE NOCASE ASC
+        """,
+    )
+    suspend fun getSongsByAlbumIds(serverId: String, albumIds: List<String>): List<SongWithRelations>
+
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+          AND id IN (
+              SELECT id FROM songs
+              WHERE serverId = :serverId AND artistId = :artistId
+              UNION
+              SELECT songId FROM song_artist_cross_ref
+              WHERE serverId = :serverId AND artistId = :artistId
+          )
+        ORDER BY albumId ASC, discNumber ASC, COALESCE(trackNumber, 2147483647) ASC, title COLLATE NOCASE ASC
+        """,
+    )
+    suspend fun getSongsByArtist(serverId: String, artistId: String): List<SongWithRelations>
+
+    @Query(
+        """
+        SELECT ref.genreName AS genreName, s.coverArtId AS coverArtId
+        FROM song_genre_cross_ref AS ref
+        INNER JOIN songs AS s
+            ON s.serverId = ref.serverId AND s.id = ref.songId
+        WHERE ref.serverId = :serverId
+          AND (:musicFolderId IS NULL OR s.musicFolderId = :musicFolderId)
+          AND s.coverArtId IS NOT NULL
+          AND s.coverArtId != ''
+        GROUP BY ref.genreName COLLATE NOCASE
+        """,
+    )
+    suspend fun getSongGenreCoverSamples(
+        serverId: String,
+        musicFolderId: String?,
+    ): List<SongGenreCoverRow>
 
     @Query("SELECT * FROM songs WHERE serverId = :serverId")
     suspend fun getAllByServer(serverId: String): List<SongEntity>

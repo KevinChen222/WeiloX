@@ -924,6 +924,17 @@ class OfflineFirstLibraryFullSyncTest {
         override suspend fun countByServer(serverId: String): Int =
             state.value.values.count { it.serverId == serverId }
 
+        override suspend fun getAlbumGenreCoverSamples(
+            serverId: String,
+            musicFolderId: String?,
+            limit: Int,
+        ): List<com.amplayer.navidrome.core.database.dao.AlbumGenreCoverRow> = emptyList()
+
+        override suspend fun getByGenreListCoverSamples(
+            serverId: String,
+            listType: String,
+        ): List<com.amplayer.navidrome.core.database.dao.ByGenreListCoverRow> = emptyList()
+
         override suspend fun deleteByServer(serverId: String) {
             state.value = state.value.filterKeys { it.first != serverId }
         }

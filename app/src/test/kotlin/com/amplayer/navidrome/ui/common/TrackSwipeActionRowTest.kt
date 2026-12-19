@@ -2,8 +2,11 @@ package com.amplayer.navidrome.ui.common
 
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -484,5 +487,85 @@ class TrackSwipeActionRowTest {
         assertEquals(Color.White.copy(alpha = 0.14f), TrackSwipeActionMath.resolveIdleTileColor(darkLabelInk))
         assertEquals(Color.Black.copy(alpha = 0.05f), TrackSwipeActionMath.resolveSlidingRowHighlightColor(lightLabelInk))
         assertEquals(Color.White.copy(alpha = 0.08f), TrackSwipeActionMath.resolveSlidingRowHighlightColor(darkLabelInk))
+    }
+
+    @Test
+    fun `dispatchTriggeredAction invokes callback and emits single confirmation toast for right and left swipes`() {
+        val toastController = WeiloToastController.createForTest()
+        var playNextCount = 0
+        var playLaterCount = 0
+
+        // Right swipe -> Play Next
+        val dispatchedNext = TrackSwipeActionMath.dispatchTriggeredAction(
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+            onPlayNext = { playNextCount++ },
+            onPlayLater = { playLaterCount++ },
+            toastController = toastController,
+            playNextToastTitle = "Added to Play Next",
+            playLaterToastTitle = "Added to Play Later",
+            toastSubtitle = "Song Title",
+        )
+        assertTrue(dispatchedNext)
+        assertEquals(1, playNextCount)
+        assertEquals(0, playLaterCount)
+        assertEquals(1L, toastController.showCount)
+        assertEquals(WeiloToastKind.Success, toastController.activeToast?.kind)
+        assertEquals("Added to Play Next", toastController.activeToast?.title)
+        assertEquals("Song Title", toastController.activeToast?.subtitle)
+
+        // Left swipe -> Play Later
+        val dispatchedLater = TrackSwipeActionMath.dispatchTriggeredAction(
+            direction = TrackSwipeActionMath.SwipeDirection.PLAY_LATER,
+            onPlayNext = { playNextCount++ },
+            onPlayLater = { playLaterCount++ },
+            toastController = toastController,
+            playNextToastTitle = "Added to Play Next",
+            playLaterToastTitle = "Added to Play Later",
+        )
+        assertTrue(dispatchedLater)
+        assertEquals(1, playNextCount)
+        assertEquals(1, playLaterCount)
+        assertEquals(2L, toastController.showCount)
+        assertEquals(WeiloToastKind.Success, toastController.activeToast?.kind)
+        assertEquals("Added to Play Later", toastController.activeToast?.title)
+        assertNull(toastController.activeToast?.subtitle)
+
+        // NONE or missing callback dispatches nothing and emits zero toasts
+        assertFalse(
+            TrackSwipeActionMath.dispatchTriggeredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.NONE,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                toastController = toastController,
+                playNextToastTitle = "Added to Play Next",
+                playLaterToastTitle = "Added to Play Later",
+            ),
+        )
+        assertFalse(
+            TrackSwipeActionMath.dispatchTriggeredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+                onPlayNext = null,
+                onPlayLater = { playLaterCount++ },
+                toastController = toastController,
+                playNextToastTitle = "Added to Play Next",
+                playLaterToastTitle = "Added to Play Later",
+            ),
+        )
+        assertEquals(2L, toastController.showCount)
+
+        // Explicit showToast = false suppresses toast to prevent duplicate toasts
+        assertTrue(
+            TrackSwipeActionMath.dispatchTriggeredAction(
+                direction = TrackSwipeActionMath.SwipeDirection.PLAY_NEXT,
+                onPlayNext = { playNextCount++ },
+                onPlayLater = { playLaterCount++ },
+                toastController = toastController,
+                playNextToastTitle = "Added to Play Next",
+                playLaterToastTitle = "Added to Play Later",
+                showToast = false,
+            ),
+        )
+        assertEquals(2, playNextCount)
+        assertEquals(2L, toastController.showCount)
     }
 }

@@ -103,6 +103,7 @@ fun LyricsLineRow(
     sharedTextMeasurer: TextMeasurer? = null,
     layoutCache: LyricsLineLayoutCache? = null,
     sharedSweepShaderCache: KaraokeSweepShaderCache? = null,
+    inactiveLineBlurEnabled: Boolean = true,
 ) {
     if (line.isInterlude) {
         InterludeDotsRow(
@@ -164,13 +165,14 @@ fun LyricsLineRow(
         label = "lyricsRowScale",
     )
 
-    val clearBlurImmediately = isBrowsing || isManualScrolling
+    val clearBlurImmediately = isBrowsing || isManualScrolling || !inactiveLineBlurEnabled
     val targetBlurRadiusPx = LyricsPhysicsMath.targetRenderBlurRadiusPx(
         isSynced = isSynced,
         isFocused = isFocused,
-        clearBlurImmediately = clearBlurImmediately,
+        clearBlurImmediately = isBrowsing || isManualScrolling,
         signedDistance = signedDistanceFromFocus,
         density = density.density,
+        inactiveLineBlurEnabled = inactiveLineBlurEnabled,
     )
     val blurDurationMs = LyricsPhysicsMath.effectiveBlurTransitionDurationMs(
         wasFocused = wasFocused,
@@ -348,10 +350,14 @@ fun LyricsLineRow(
                 // while preserving HWUI cached blurred RenderNodes on inactive depth-blurred rows.
                 blendMode = BlendMode.SrcOver
                 compositingStrategy = CompositingStrategy.Auto
-                renderEffect = blurPool.blurEffectForRenderRadiusPx(
-                    radiusPx = blurRadiusState.value,
-                    signedDistance = signedDistanceFromFocus,
-                )
+                renderEffect = if (inactiveLineBlurEnabled) {
+                    blurPool.blurEffectForRenderRadiusPx(
+                        radiusPx = blurRadiusState.value,
+                        signedDistance = signedDistanceFromFocus,
+                    )
+                } else {
+                    null
+                }
             }
             .combinedClickable(
                 interactionSource = interactionSource,

@@ -56,6 +56,10 @@
     <!-- Lyrics settings -->
     <string name="settings_lyrics_translation">Lyrics Translation</string>
     <string name="settings_lyrics_romanization">Lyrics Romanization</string>
+    <string name="settings_lyrics_inactive_blur_title">Inactive Line Blur</string>
+    <string name="settings_lyrics_inactive_blur_subtitle">Apply depth-of-field blur to non-active lyrics lines; disable to keep all lines sharp</string>
+    <string name="settings_lyrics_keep_screen_on_title">Keep Screen On on Lyrics</string>
+    <string name="settings_lyrics_keep_screen_on_subtitle">Prevent the screen from turning off while the lyrics page is visible in the foreground</string>
     <string name="settings_lyrics_statusbar_title">Status Bar Lyrics</string>
     <string name="settings_lyrics_statusbar_subtitle">ColorOS Fluid Cloud native expanded card lyrics and third-party status bar lyrics API</string>
     <string name="settings_lyrics_lockscreen_title">Lock Screen Lyrics</string>

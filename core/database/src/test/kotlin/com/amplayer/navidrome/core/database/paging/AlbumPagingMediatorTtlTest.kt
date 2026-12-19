@@ -767,6 +767,17 @@ class AlbumPagingMediatorTtlTest {
         override suspend fun getAlbumsByArtist(serverId: String, artistId: String): List<AlbumWithRelations> =
             emptyList()
 
+        override suspend fun getAlbumGenreCoverSamples(
+            serverId: String,
+            musicFolderId: String?,
+            limit: Int,
+        ): List<com.amplayer.navidrome.core.database.dao.AlbumGenreCoverRow> = emptyList()
+
+        override suspend fun getByGenreListCoverSamples(
+            serverId: String,
+            listType: String,
+        ): List<com.amplayer.navidrome.core.database.dao.ByGenreListCoverRow> = emptyList()
+
         override suspend fun getAllByServer(serverId: String): List<AlbumEntity> =
             albums.values.filter { it.serverId == serverId }
 

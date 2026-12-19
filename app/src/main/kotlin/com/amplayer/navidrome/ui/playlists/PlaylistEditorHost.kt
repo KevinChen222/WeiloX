@@ -26,6 +26,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.source.PluginManager
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.ui.LibraryBrowseViewModel
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -124,6 +125,9 @@ internal fun PlaylistEditorHost(
         if (libraryBrowseViewModel != null) {
             editor.onPluginCreatedCallback = libraryBrowseViewModel::onPluginPlaylistCreated
             editor.onPluginTracksMutatedCallback = libraryBrowseViewModel::onPluginPlaylistTracksMutated
+            editor.onEnsurePluginPlaylistsLoadedCallback = { _, force ->
+                libraryBrowseViewModel.ensurePluginPlaylistsLoaded(force = force)
+            }
         }
     }
     val toastController = LocalWeiloToastController.current
@@ -137,6 +141,8 @@ internal fun PlaylistEditorHost(
         }
     }
     val draft by editor.draft.collectAsStateWithLifecycle()
+    val isRefreshingSubsonicPlaylists by editor.loadingPlaylists.collectAsStateWithLifecycle()
+    val subsonicPlaylistsError by editor.playlistsLoadError.collectAsStateWithLifecycle()
     val activeDraft = draft?.takeIf { it.serverId == activeServer }
     var lastDraft by remember { mutableStateOf<PlaylistDraft?>(null) }
     if (activeDraft != null) {
@@ -151,18 +157,30 @@ internal fun PlaylistEditorHost(
         }
         val isPlugin = current.serverId.isPluginId
         val pluginReady = isPlugin && pluginLibrary?.serverId == current.serverId && pluginLibrary.isLoggedIn
+        LaunchedEffect(visible, current.serverId, current.creating, pluginReady) {
+            if (visible && !current.creating && isPlugin && pluginReady) {
+                libraryBrowseViewModel?.ensurePluginPlaylistsLoaded()
+            }
+        }
         val canEditPluginTracks = pluginReady && pluginLibrary?.capabilities?.supportsPlaylistEditTracks == true
         val canCreatePluginPlaylist = pluginReady &&
             pluginLibrary?.capabilities?.supportsPlaylistCreate == true &&
             (current.songs.isEmpty() || canEditPluginTracks)
         val playlists = remember(isPlugin, canEditPluginTracks, pluginLibrary?.createdPlaylists, localAndSubsonicPlaylists) {
             if (!isPlugin) {
-                localAndSubsonicPlaylists
+                localAndSubsonicPlaylists.filterNot(::isHiddenSystemRecommendationPlaylist)
             } else {
                 val created = if (canEditPluginTracks) pluginLibrary?.createdPlaylists.orEmpty() else emptyList()
                 val deviceOnly = localAndSubsonicPlaylists.filter { it.isDevicePlaylist }
                 (created + deviceOnly).distinctBy { it.id }
             }
+        }
+        val isLoadingPlaylists = isRefreshingSubsonicPlaylists ||
+            (isPlugin && pluginLibrary?.serverId == current.serverId && pluginLibrary.isLoadingPlaylists)
+        val playlistsLoadError = if (isPlugin) {
+            pluginLibrary?.takeIf { it.serverId == current.serverId }?.playlistsError
+        } else {
+            subsonicPlaylistsError
         }
         PlaylistEditorDialog(
             visible = visible,
@@ -171,6 +189,9 @@ internal fun PlaylistEditorHost(
             hasSongs = current.songs.isNotEmpty(),
             hasCreatedRemotePlaylist = current.createdPluginPlaylist != null,
             playlists = playlists,
+            isLoadingPlaylists = isLoadingPlaylists,
+            playlistsLoadError = playlistsLoadError,
+            onRetryLoadPlaylists = { editor.ensurePlaylistsLoaded(current.serverId, force = true) },
             busy = current.busy,
             error = current.error,
             online = !current.serverId.isLocalFolderId && (!isPlugin || canCreatePluginPlaylist),
@@ -181,6 +202,8 @@ internal fun PlaylistEditorHost(
             onNew = editor::newWithSongs,
             onCreate = editor::createNamed,
             onSelect = editor::select,
+            onSelectMultiple = editor::selectMultiple,
+            failedBatchPlaylistIds = current.failedBatchPlaylistIds,
             onDismiss = editor::dismiss,
         )
     }

@@ -57,6 +57,8 @@ data class NowPlayingQueueActions(
 data class NowPlayingLyricsActions(
     val onToggleTranslation: () -> Unit,
     val onToggleRomanization: () -> Unit,
+    val onToggleInactiveLineBlur: () -> Unit = {},
+    val onToggleKeepScreenOn: () -> Unit = {},
     val onAdjustOffsetMs: (Long) -> Unit,
     val onResetOffsetMs: () -> Unit,
     val onRetryFetch: () -> Unit,

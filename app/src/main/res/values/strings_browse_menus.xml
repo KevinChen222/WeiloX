@@ -25,7 +25,8 @@
     <string name="bm_favorite">Favorite</string>
     <string name="bm_favorited">Favorited</string>
     <string name="bm_unfavorite">Remove from Favorites</string>
-    <string name="bm_add">Add</string>
+    <string name="bm_save_offline">Save Offline</string>
+    <string name="bm_saved_offline">Saved</string>
     <string name="bm_share">Share</string>
     <string name="bm_list_separator">, </string>
     <string name="bm_year_label">%1$d</string>

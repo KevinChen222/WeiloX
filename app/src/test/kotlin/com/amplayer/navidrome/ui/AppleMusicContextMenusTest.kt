@@ -92,7 +92,7 @@ class AppleMusicContextMenusTest {
             spec.quickActions.map { it.id },
         )
         assertEquals(
-            listOf("Add", "Favorited", "Share"),
+            listOf("Saved", "Favorited", "Share"),
             spec.quickActions.map { it.label },
         )
         assertEquals(
@@ -156,7 +156,7 @@ class AppleMusicContextMenusTest {
             spec.quickActions.map { it.id },
         )
         assertEquals(
-            listOf("Add", "Favorited", "Share"),
+            listOf("Save Offline", "Favorited", "Share"),
             spec.quickActions.map { it.label },
         )
         assertEquals(
@@ -773,17 +773,23 @@ class AppleMusicContextMenusTest {
 
     @Test
     fun `unfavorited song and album menus use outline star and unified favorite copy`() {
-        val songSpec = buildSongMoreMenuSpec(song = sampleSong(isStarred = false), accentColor = accent)
+        val songSpec = buildSongMoreMenuSpec(song = sampleSong(isStarred = false), isDownloaded = false, accentColor = accent)
         val songFav = songSpec.quickActions.single { it.id == "favorite" }
         assertEquals("Favorite", songFav.label)
         assertEquals(AmIcons.StarOutline, songFav.icon)
         assertFalse(songFav.isActive)
+        val songOffline = songSpec.quickActions.single { it.id == "add_to_library" }
+        assertEquals("Save Offline", songOffline.label)
+        assertFalse(songOffline.isActive)
 
-        val albumSpec = buildAlbumMoreMenuSpec(album = sampleAlbum(isStarred = false), accentColor = accent)
+        val albumSpec = buildAlbumMoreMenuSpec(album = sampleAlbum(isStarred = false), isDownloaded = true, accentColor = accent)
         val albumFav = albumSpec.quickActions.single { it.id == "favorite" }
         assertEquals("Favorite", albumFav.label)
         assertEquals(AmIcons.StarOutline, albumFav.icon)
         assertFalse(albumFav.isActive)
+        val albumOffline = albumSpec.quickActions.single { it.id == "add_to_library" }
+        assertEquals("Saved", albumOffline.label)
+        assertTrue(albumOffline.isActive)
     }
 
     @Test

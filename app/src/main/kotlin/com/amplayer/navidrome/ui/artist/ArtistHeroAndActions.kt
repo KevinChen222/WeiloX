@@ -134,6 +134,7 @@ internal fun ArtistHeroSection(
     playButtonIconTint: Color,
     favoriteActiveTint: Color,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
+    onShuffleArtist: ((Artist, List<Album>, List<Song>) -> Unit)?,
     onPlayArtistSongs: ((List<Song>, Int) -> Unit)?,
     onToggleFavoriteArtist: ((Artist) -> Unit)?,
 ) {
@@ -263,11 +264,15 @@ internal fun ArtistHeroSection(
                 // Shuffle translucent glass circle button
                 LiquidGlassCircleButton(
                     onClick = {
-                        val firstAlbum = sortedAlbums.firstOrNull()
-                        if (firstAlbum != null) {
-                            onPlayAlbumQuick(firstAlbum, AlbumQuickPlayMode.SHUFFLE)
-                        } else if (pluginSongs.isNotEmpty()) {
-                            onPlayArtistSongs?.invoke(pluginSongs.shuffled(), 0)
+                        if (artist != null && onShuffleArtist != null) {
+                            onShuffleArtist(artist, sortedAlbums, pluginSongs)
+                        } else {
+                            val firstAlbum = sortedAlbums.firstOrNull()
+                            if (firstAlbum != null) {
+                                onPlayAlbumQuick(firstAlbum, AlbumQuickPlayMode.SHUFFLE)
+                            } else if (pluginSongs.isNotEmpty()) {
+                                onPlayArtistSongs?.invoke(pluginSongs.shuffled(), 0)
+                            }
                         }
                     },
                     contentDescription = stringResource(R.string.bm_shuffle),
@@ -352,6 +357,7 @@ internal fun ArtistHeroSection(
 internal fun ArtistDetailTopChrome(
     artist: Artist?,
     sortedAlbums: List<Album>,
+    pluginSongs: ImmutableList<Song>,
     selectedSortOrder: ArtistAlbumSortOrder,
     updateSortOrder: (ArtistAlbumSortOrder) -> Unit,
     statusBarTopDp: Dp,
@@ -376,6 +382,7 @@ internal fun ArtistDetailTopChrome(
     contextMenu: AmContextMenuState?,
     onBack: () -> Unit,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
+    onShuffleArtist: ((Artist, List<Album>, List<Song>) -> Unit)?,
     onToggleFavoriteArtist: ((Artist) -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
@@ -467,8 +474,13 @@ internal fun ArtistDetailTopChrome(
                         when (action.id) {
                             ARTIST_MENU_ACTION_PLAY ->
                                 sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_NOW) }
-                            ARTIST_MENU_ACTION_SHUFFLE ->
-                                sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, AlbumQuickPlayMode.SHUFFLE) }
+                            ARTIST_MENU_ACTION_SHUFFLE -> {
+                                if (artist != null && onShuffleArtist != null) {
+                                    onShuffleArtist(artist, sortedAlbums, pluginSongs)
+                                } else {
+                                    sortedAlbums.firstOrNull()?.let { onPlayAlbumQuick(it, AlbumQuickPlayMode.SHUFFLE) }
+                                }
+                            }
                             ARTIST_MENU_ACTION_FAVORITE ->
                                 artist?.let { onToggleFavoriteArtist?.invoke(it) }
                             ARTIST_MENU_ACTION_CUSTOM_PHOTO ->

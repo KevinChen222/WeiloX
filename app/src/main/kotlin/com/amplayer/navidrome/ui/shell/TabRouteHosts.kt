@@ -507,6 +507,7 @@ internal fun SearchTabHost(
     }
     val recentSearches by uiSettingsViewModel.recentSearches.collectAsStateWithLifecycle()
     val libraryGenres by libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle()
+    val genreCoverArtIds by libraryBrowseViewModel.genreCoverArtIds.collectAsStateWithLifecycle()
     val listenNowSections by libraryBrowseViewModel.listenNowSections.collectAsStateWithLifecycle()
     val trackIndicator by libraryBrowseViewModel.activeTrackIndicator.collectAsStateWithLifecycle()
 
@@ -530,6 +531,8 @@ internal fun SearchTabHost(
         searchState = searchState,
         genres = libraryGenres,
         sampleAlbums = listenNowSections.newestAlbums,
+        genreCoverArtIds = genreCoverArtIds,
+        onEnsureGenreCovers = libraryBrowseViewModel::ensureGenreCovers,
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,
         onOpenSettings = {

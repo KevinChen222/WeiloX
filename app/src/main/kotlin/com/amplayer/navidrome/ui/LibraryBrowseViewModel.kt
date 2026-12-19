@@ -407,6 +407,7 @@ class LibraryBrowseViewModel internal constructor(
     val searchQuery: StateFlow<String> = searchCoordinator.searchQuery
     val pluginSearchState: StateFlow<PluginSearchUiState> = searchCoordinator.pluginSearchState
     val searchState: StateFlow<SearchUiResult> = searchCoordinator.searchState
+    val genreCoverArtIds: StateFlow<ImmutableMap<String, String>> = searchCoordinator.genreCoverArtIds
 
     private val catalogFlows = CatalogBrowseFlows(
         scope = scope,
@@ -697,6 +698,7 @@ class LibraryBrowseViewModel internal constructor(
     fun selectPluginCustomSearchTab(tabId: String) = searchCoordinator.selectPluginCustomSearchTab(tabId)
     fun loadMorePluginSearch() = searchCoordinator.loadMorePluginSearch()
     fun refreshSearch() = searchCoordinator.refreshSearch()
+    fun ensureGenreCovers(genres: List<String>) = searchCoordinator.ensureGenreCovers(genres)
 
     // --- Detail Route Delegation ---
     fun observeAlbumRouteState(serverId: ServerId, albumId: String): StateFlow<RouteScopedDetailState<Album, AlbumWithSongs>> =
@@ -799,6 +801,8 @@ class LibraryBrowseViewModel internal constructor(
         quickPlayCoordinator.playPluginLikedSongs(songs, startIndex, shuffle)
     fun playSongs(songs: List<Song>, startIndex: Int = 0, sourceContext: QueueSourceContext? = null, shuffle: Boolean = false) =
         quickPlayCoordinator.playSongs(songs, startIndex, sourceContext, shuffle)
+    fun shuffleArtistAlbums(artist: Artist, albums: List<Album>, pluginSongs: List<Song> = emptyList()) =
+        quickPlayCoordinator.shuffleArtistAlbums(artist, albums, pluginSongs)
     internal fun playDailyRecommendations(
         isCurrent: () -> Boolean,
         sourceId: String,

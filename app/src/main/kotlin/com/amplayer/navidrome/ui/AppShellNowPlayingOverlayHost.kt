@@ -214,6 +214,8 @@ private fun NowPlayingFullScreenHost(
         NowPlayingLyricsActions(
             onToggleTranslation = lyricsViewModel::toggleTranslation,
             onToggleRomanization = lyricsViewModel::toggleRomanization,
+            onToggleInactiveLineBlur = lyricsViewModel::toggleInactiveLineBlur,
+            onToggleKeepScreenOn = lyricsViewModel::toggleKeepScreenOn,
             onAdjustOffsetMs = lyricsViewModel::adjustOffsetMs,
             onResetOffsetMs = lyricsViewModel::resetOffsetMs,
             onRetryFetch = lyricsViewModel::refreshLyrics,

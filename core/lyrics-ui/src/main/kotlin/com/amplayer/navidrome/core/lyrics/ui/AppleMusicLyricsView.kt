@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -60,6 +61,7 @@ import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -69,6 +71,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.isSpecified
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmCustomFontFamily
@@ -116,6 +119,8 @@ fun AppleMusicLyricsView(
     onResetOffsetMs: () -> Unit,
     onOpenShareSheet: (Int?) -> Unit,
     modifier: Modifier = Modifier,
+    inactiveLineBlurEnabled: Boolean = true,
+    keepScreenOn: Boolean = false,
     onRetryFetch: (() -> Unit)? = null,
     isExpandedLayout: Boolean = false,
     showInternalBottomControls: Boolean = true,
@@ -142,6 +147,50 @@ fun AppleMusicLyricsView(
     val isStarted = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
     val isLyricsVisiblyActive = isActive && isStarted
     val animationsDisabled by rememberAnimationsDisabledState()
+
+    val latestKeepScreenOn by rememberUpdatedState(keepScreenOn)
+    val latestIsLyricsActive by rememberUpdatedState(isActive)
+    val hostView = LocalView.current
+    val keepScreenOnLease = remember(hostView) {
+        LyricsKeepScreenOnLease { keepOn -> hostView.keepScreenOn = keepOn }
+    }
+    DisposableEffect(lifecycleOwner, keepScreenOnLease) {
+        val observer = LifecycleEventObserver { _, event ->
+            val lifecycleStarted = if (event == Lifecycle.Event.ON_ANY) {
+                lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+            } else {
+                event.targetState.isAtLeast(Lifecycle.State.STARTED)
+            }
+            keepScreenOnLease.update(
+                LyricsKeepScreenOnPolicy.shouldKeepScreenOn(
+                    keepScreenOnEnabled = latestKeepScreenOn,
+                    isLyricsActive = latestIsLyricsActive,
+                    isLifecycleStarted = lifecycleStarted,
+                ),
+            )
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        keepScreenOnLease.update(
+            LyricsKeepScreenOnPolicy.shouldKeepScreenOn(
+                keepScreenOnEnabled = latestKeepScreenOn,
+                isLyricsActive = latestIsLyricsActive,
+                isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+            ),
+        )
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            keepScreenOnLease.release()
+        }
+    }
+    SideEffect {
+        keepScreenOnLease.update(
+            LyricsKeepScreenOnPolicy.shouldKeepScreenOn(
+                keepScreenOnEnabled = keepScreenOn,
+                isLyricsActive = isActive,
+                isLifecycleStarted = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED),
+            ),
+        )
+    }
 
     val latestPositionProvider by rememberUpdatedState(positionProvider)
     val latestControlsFadeRange by rememberUpdatedState(controlsFadeRange)
@@ -191,11 +240,13 @@ fun AppleMusicLyricsView(
         }
     }
 
-    // Release cached hardware blur RenderEffects after a 500ms grace delay on close so rapid
-    // close/reopen never thrashes while idle memory is reclaimed promptly.
-    LaunchedEffect(isLyricsVisiblyActive, blurPool) {
+    // Release cached hardware blur RenderEffects after a 500ms grace delay on close, or
+    // immediately when inactive-line blur is turned off.
+    LaunchedEffect(isLyricsVisiblyActive, inactiveLineBlurEnabled, blurPool) {
         if (!isLyricsVisiblyActive) {
             delay(LyricsPhysicsMath.LYRICS_BLUR_POOL_CLEANUP_DELAY_MS)
+            blurPool.clear()
+        } else if (!inactiveLineBlurEnabled) {
             blurPool.clear()
         }
     }
@@ -1062,6 +1113,7 @@ fun AppleMusicLyricsView(
                             redrawSignal = 0L,
                             redrawSignalProvider = redrawSignalProvider,
                             blurPool = blurPool,
+                            inactiveLineBlurEnabled = inactiveLineBlurEnabled,
                             isExpandedLayout = isExpandedLayout,
                             onLineClick = stableOnLineClick,
                             onLineLongClick = stableOnLineLongClick,
@@ -1186,6 +1238,41 @@ internal fun shouldRunLyricsAutoScroll(
     targetIndex: Int,
     isBrowsing: Boolean,
 ): Boolean = isVisiblyActive && isSynced && targetIndex >= 0 && !isBrowsing
+
+/**
+ * Pure gating policy for the lyrics-page keep-screen-awake preference.
+ */
+internal object LyricsKeepScreenOnPolicy {
+    fun shouldKeepScreenOn(
+        keepScreenOnEnabled: Boolean,
+        isLyricsActive: Boolean,
+        isLifecycleStarted: Boolean,
+    ): Boolean = keepScreenOnEnabled && isLyricsActive && isLifecycleStarted
+}
+
+/**
+ * Release-safe lease tracking whether this lyrics viewport currently holds a keep-screen-on
+ * request against its host view, preventing both battery leaks on exit and clobbering unrelated
+ * holders when keep-screen-on was never acquired.
+ */
+internal class LyricsKeepScreenOnLease(
+    private val applyKeepScreenOn: (Boolean) -> Unit,
+) {
+    var isHolding: Boolean = false
+        private set
+
+    fun update(shouldKeepScreenOn: Boolean) {
+        if (shouldKeepScreenOn == isHolding) return
+        isHolding = shouldKeepScreenOn
+        applyKeepScreenOn(shouldKeepScreenOn)
+    }
+
+    fun release() {
+        if (!isHolding) return
+        isHolding = false
+        applyKeepScreenOn(false)
+    }
+}
 
 private suspend fun runInterruptibleLyricJump(
     restoreVisibility: suspend () -> Unit,

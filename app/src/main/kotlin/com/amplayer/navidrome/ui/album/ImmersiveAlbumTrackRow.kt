@@ -4,7 +4,9 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -99,6 +101,24 @@ internal fun resolveAlbumTrackNumberSlotWidthForDiscGroups(
 
 internal fun resolveAlbumTrackDividerStartIndent(trackNumberSlotWidth: Dp): Dp =
     ALBUM_CONTENT_HORIZONTAL_PADDING + trackNumberSlotWidth + ALBUM_TRACK_NUMBER_TITLE_GAP
+
+/**
+ * Returns the trimmed track artist subtitle to display underneath the track title when the
+ * track's artist is non-blank and differs from the album's artist (case-insensitive trimmed
+ * comparison), matching Apple Music compilation/featuring style.
+ */
+internal fun resolveAlbumTrackArtistSubtitle(
+    trackArtist: String?,
+    albumArtist: String?,
+): String? {
+    val trimmedTrackArtist = trackArtist?.trim().orEmpty()
+    if (trimmedTrackArtist.isEmpty()) return null
+    val trimmedAlbumArtist = albumArtist?.trim().orEmpty()
+    if (trimmedAlbumArtist.isNotEmpty() && trimmedTrackArtist.equals(trimmedAlbumArtist, ignoreCase = true)) {
+        return null
+    }
+    return trimmedTrackArtist
+}
 
 private class TrackRowBoundsHolder {
     var centerYFraction: Float = 0.45f
@@ -222,6 +242,7 @@ internal fun AlbumTrackSwipeRowItem(
             ),
             trackNumberSlotWidth = trackNumberSlotWidth,
             song = song,
+            albumDisplayArtist = album.displayArtist,
             isCurrent = isCurrent,
             isPlaying = isPlaying,
             primaryColor = primaryInk,
@@ -255,6 +276,7 @@ internal fun ImmersiveAlbumTrackRow(
     onPlay: () -> Unit,
     onOpenContextMenu: (Float, Rect?, String?) -> Unit,
     trackNumberSlotWidth: Dp = ALBUM_TRACK_NUMBER_SLOT_WIDTH,
+    albumDisplayArtist: String? = null,
 ) {
     val view = LocalView.current
     val boundsHolder = remember { TrackRowBoundsHolder() }
@@ -345,17 +367,55 @@ internal fun ImmersiveAlbumTrackRow(
 
             Spacer(modifier = Modifier.width(ALBUM_TRACK_NUMBER_TITLE_GAP))
 
-            Text(
-                text = song.title,
-                style = AmTheme.typography.body.copy(
-                    fontSize = 16.sp,
-                    fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                ),
-                color = primaryColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+            val artistSubtitle = remember(song.displayArtist, albumDisplayArtist) {
+                resolveAlbumTrackArtistSubtitle(
+                    trackArtist = song.displayArtist,
+                    albumArtist = albumDisplayArtist,
+                )
+            }
+            if (artistSubtitle == null) {
+                Text(
+                    text = song.title,
+                    style = AmTheme.typography.body.copy(
+                        fontSize = 16.sp,
+                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                    ),
+                    color = primaryColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = song.title,
+                        style = AmTheme.typography.body.copy(
+                            fontSize = 16.sp,
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Normal,
+                        ),
+                        color = primaryColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = artistSubtitle,
+                        style = AmTheme.typography.caption1.copy(
+                            fontSize = 13.sp,
+                            lineHeight = 16.sp,
+                            fontWeight = FontWeight.Normal,
+                        ),
+                        color = secondaryColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.testTag("track_row_artist_${song.id}"),
+                    )
+                }
+            }
         }
 
         AmTrackMoreButton(

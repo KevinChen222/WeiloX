@@ -325,6 +325,8 @@ class LyricsPersistentTtlTest {
         override suspend fun setEnableAmllTtmlDb(enabled: Boolean) { state.value = state.value.copy(enableAmllTtmlDb = enabled) }
         override suspend fun setShowTranslation(show: Boolean) { state.value = state.value.copy(showTranslation = show) }
         override suspend fun setShowRomanization(show: Boolean) { state.value = state.value.copy(showRomanization = show) }
+        override suspend fun setInactiveLineBlurEnabled(enabled: Boolean) { state.value = state.value.copy(inactiveLineBlurEnabled = enabled) }
+        override suspend fun setKeepScreenOn(enabled: Boolean) { state.value = state.value.copy(keepScreenOn = enabled) }
     }
 
     private class InMemoryLyricsCache : LyricsCacheRepository {

@@ -47,6 +47,8 @@ fun NowPlayingLyricsSlot(
         positionProvider = positionProvider,
         showTranslation = lyricsState.showTranslation,
         showRomanization = lyricsState.showRomanization,
+        inactiveLineBlurEnabled = lyricsState.inactiveLineBlurEnabled,
+        keepScreenOn = lyricsState.keepScreenOn,
         userOffsetMs = lyricsState.userOffsetMs,
         onSeekTo = onSeekTo,
         onToggleTranslation = onToggleTranslation,

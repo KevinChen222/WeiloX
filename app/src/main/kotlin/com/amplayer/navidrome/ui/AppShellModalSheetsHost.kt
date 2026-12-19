@@ -357,6 +357,8 @@ private fun SettingsModalHost(
         onDirectBypass = uiSettingsViewModel::setDirectBypass,
         onSetLyricsShowTranslation = lyricsViewModel::setShowTranslation,
         onSetLyricsShowRomanization = lyricsViewModel::setShowRomanization,
+        onSetLyricsInactiveLineBlurEnabled = lyricsViewModel::setInactiveLineBlurEnabled,
+        onSetLyricsKeepScreenOn = lyricsViewModel::setKeepScreenOn,
         onSetLyricsEnableLrcLib = lyricsViewModel::setEnableLrcLib,
         onSetLyricsEnableAmllTtmlDb = lyricsViewModel::setEnableAmllTtmlDb,
         onSetOfflineMode = downloadsViewModel::setOfflineMode,

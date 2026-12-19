@@ -735,6 +735,12 @@ class Migration13To14Test {
         override suspend fun recordScrobblePlay(serverId: String, songId: String, playedAtEpochMs: Long) = unsupported()
         override fun observeSongsByAlbum(serverId: String, albumId: String): Flow<List<SongWithRelations>> = unsupported()
         override suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations> = unsupported()
+        override suspend fun getSongsByAlbumIds(serverId: String, albumIds: List<String>): List<SongWithRelations> = unsupported()
+        override suspend fun getSongsByArtist(serverId: String, artistId: String): List<SongWithRelations> = unsupported()
+        override suspend fun getSongGenreCoverSamples(
+            serverId: String,
+            musicFolderId: String?,
+        ): List<com.amplayer.navidrome.core.database.dao.SongGenreCoverRow> = unsupported()
         override suspend fun getAllByServer(serverId: String): List<SongEntity> = unsupported()
         override fun observeSongsByArtist(serverId: String, artistId: String): Flow<List<SongWithRelations>> = unsupported()
         override fun observeSongsByGenre(serverId: String, genreName: String): Flow<List<SongWithRelations>> = unsupported()

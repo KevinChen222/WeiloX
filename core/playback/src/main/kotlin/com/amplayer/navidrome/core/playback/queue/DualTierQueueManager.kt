@@ -67,7 +67,6 @@ class DualTierQueueManager(
         }
 
         val now = clockMs()
-        val safeStart = startIndex.coerceIn(0, songs.lastIndex)
         val allItems = songs.mapIndexed { idx, song ->
             PlaybackQueueItem(
                 queueItemId = idGenerator(),
@@ -81,16 +80,26 @@ class DualTierQueueManager(
         val ordered: List<PlaybackQueueItem>
         val newCurrentIndex: Int
         if (shuffle) {
-            val currentItem = allItems[safeStart].copy(section = QueueSection.CURRENT)
-            val remaining = allItems.filterIndexed { index, _ -> index != safeStart }
-                .shuffled(random)
-                .map { it.copy(section = QueueSection.CONTINUATION) }
-            ordered = buildList(allItems.size) {
-                add(currentItem)
-                addAll(remaining)
+            if (startIndex > 0) {
+                val safeStart = startIndex.coerceIn(0, songs.lastIndex)
+                val currentItem = allItems[safeStart].copy(section = QueueSection.CURRENT)
+                val remaining = allItems.filterIndexed { index, _ -> index != safeStart }
+                    .shuffled(random)
+                    .map { it.copy(section = QueueSection.CONTINUATION) }
+                ordered = buildList(allItems.size) {
+                    add(currentItem)
+                    addAll(remaining)
+                }
+            } else {
+                ordered = allItems.shuffled(random).mapIndexed { idx, item ->
+                    item.copy(
+                        section = if (idx == 0) QueueSection.CURRENT else QueueSection.CONTINUATION,
+                    )
+                }
             }
             newCurrentIndex = 0
         } else {
+            val safeStart = startIndex.coerceIn(0, songs.lastIndex)
             ordered = allItems.mapIndexed { idx, item ->
                 val section = when {
                     idx < safeStart -> QueueSection.HISTORY

@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -38,10 +39,13 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -50,6 +54,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIconButton
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiRepeatStepperButton
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiSwitch
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.theme.AmMotion
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
@@ -69,6 +74,7 @@ import ui.feice.mochi.basic.MochiButtonGroup
 import ui.feice.mochi.basic.MochiButtonStyle
 import ui.feice.mochi.effect.content.MochiBlurVisibility
 import ui.feice.mochi.effect.content.MochiCounterText
+import ui.feice.mochi.shape.MochiRoundedRectangle
 import ui.feice.mochi.shape.mochiBorder
 import ui.feice.mochi.theme.LocalContentColor
 import ui.feice.mochi.utils.rememberMochiHaptics
@@ -117,6 +123,8 @@ fun LyricsControlsSheet(
     onDismiss: () -> Unit,
     onToggleTranslation: () -> Unit = {},
     onToggleRomanization: () -> Unit = {},
+    onToggleInactiveLineBlur: () -> Unit = {},
+    onToggleKeepScreenOn: () -> Unit = {},
     onAdjustOffsetMs: (Long) -> Unit,
     onResetOffsetMs: () -> Unit,
     onShareLyrics: () -> Unit,
@@ -288,7 +296,28 @@ fun LyricsControlsSheet(
                         SheetDivider()
                     }
 
-                    // Section 2: Lyrics actions
+                    // Section 2: Display toggles (keep sheet open so blur toggle previews live)
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        SheetSectionTitle(title = androidx.compose.ui.res.stringResource(R.string.lyrics_display_section))
+                        SheetToggleRow(
+                            label = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_inactive_blur),
+                            checked = uiState.inactiveLineBlurEnabled,
+                            testTag = "lyrics_inactive_blur_toggle",
+                            onToggle = onToggleInactiveLineBlur,
+                        )
+                        SheetToggleRow(
+                            label = androidx.compose.ui.res.stringResource(R.string.lyrics_toggle_keep_screen_on),
+                            checked = uiState.keepScreenOn,
+                            testTag = "lyrics_keep_screen_on_toggle",
+                            onToggle = onToggleKeepScreenOn,
+                        )
+                    }
+                    SheetDivider()
+
+                    // Section 3: Lyrics actions
                     Column(
                         modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -501,6 +530,51 @@ private fun SheetTimingOffsetRow(
                 maxLines = 1,
             )
         }
+    }
+}
+
+@Composable
+private fun SheetToggleRow(
+    label: String,
+    checked: Boolean,
+    testTag: String,
+    onToggle: () -> Unit,
+) {
+    val rowShape = remember { MochiRoundedRectangle(LyricsControlsSheetTokens.ActionButtonCornerRadius) }
+    val interactionSource = remember { MutableInteractionSource() }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(rowShape)
+            .toggleable(
+                value = checked,
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Switch,
+                onValueChange = { onToggle() },
+            )
+            .padding(horizontal = 2.dp, vertical = 4.dp)
+            .testTag(testTag),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = label,
+            color = Color.White.copy(alpha = 0.94f),
+            fontSize = 14.sp,
+            fontWeight = FontWeight.Medium,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 12.dp),
+        )
+        WeiloMochiSwitch(
+            checked = checked,
+            onCheckedChange = { onToggle() },
+            onDarkGlass = true,
+            modifier = Modifier.clearAndSetSemantics {},
+        )
     }
 }
 

@@ -543,4 +543,51 @@ class LyricsPhysicsMathTest {
             ),
         )
     }
+
+    @Test
+    fun disablingInactiveLineBlurForcesZeroRadiusAcrossAllDistances() {
+        val density = 3.5f
+        val distances = listOf(-3, -2, -1, 0, 1, 2, 3, 4, 5)
+        for (distance in distances) {
+            assertEquals(
+                "Expected targetBlurRadiusPx == 0f when inactiveLineBlurEnabled=false at d=$distance",
+                0f,
+                LyricsPhysicsMath.targetBlurRadiusPx(
+                    isSynced = true,
+                    isFocused = false,
+                    clearBlurImmediately = false,
+                    signedDistance = distance,
+                    density = density,
+                    inactiveLineBlurEnabled = false,
+                ),
+                0.0001f,
+            )
+            assertEquals(
+                "Expected targetRenderBlurRadiusPx == 0f when inactiveLineBlurEnabled=false at d=$distance",
+                0f,
+                LyricsPhysicsMath.targetRenderBlurRadiusPx(
+                    isSynced = true,
+                    isFocused = false,
+                    clearBlurImmediately = false,
+                    signedDistance = distance,
+                    density = density,
+                    inactiveLineBlurEnabled = false,
+                ),
+                0.0001f,
+            )
+            if (distance != 0) {
+                assertTrue(
+                    "Expected non-zero blur when inactiveLineBlurEnabled=true at d=$distance",
+                    LyricsPhysicsMath.targetRenderBlurRadiusPx(
+                        isSynced = true,
+                        isFocused = false,
+                        clearBlurImmediately = false,
+                        signedDistance = distance,
+                        density = density,
+                        inactiveLineBlurEnabled = true,
+                    ) > 0f,
+                )
+            }
+        }
+    }
 }

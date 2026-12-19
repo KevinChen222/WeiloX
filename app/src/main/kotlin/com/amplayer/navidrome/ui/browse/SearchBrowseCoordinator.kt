@@ -12,11 +12,18 @@ import com.amplayer.navidrome.ui.common.ErrorMessages
 import com.amplayer.navidrome.ui.plugin.PluginSearchUiState
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.util.runCatchingCancellable
+import java.util.Collections
+import java.util.Locale
+import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.toImmutableMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,6 +38,9 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 
 /**
  * Coordinates debounced catalog search (Room FTS + Subsonic `search3`) and in-memory plugin
@@ -52,8 +62,21 @@ internal class SearchBrowseCoordinator(
         val requestedCustomTabId: String?,
     )
 
+    private data class GenreCoverScope(
+        val serverId: ServerId,
+        val musicFolderId: String?,
+    )
+
     private var pluginSearchJob: Job? = null
+    private var genreCoverParentJob: Job? = null
+    private var genreCoverSeedJob: Job? = null
+    private var activeGenreCoverScope: GenreCoverScope? = null
+    private val attemptedGenreCoverKeys: MutableSet<String> = Collections.synchronizedSet(HashSet())
+    private val genreCoverSemaphore = Semaphore(permits = GENRE_COVER_FETCH_CONCURRENCY)
     private val searchRefresh = MutableStateFlow(0L)
+
+    private val _genreCoverArtIds = MutableStateFlow<ImmutableMap<String, String>>(persistentMapOf())
+    val genreCoverArtIds: StateFlow<ImmutableMap<String, String>> = _genreCoverArtIds.asStateFlow()
 
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
@@ -284,6 +307,149 @@ internal class SearchBrowseCoordinator(
                 }
             }
         }
+
+        scope.launch {
+            activeServer
+                .map { server ->
+                    server?.takeUnless { it.isPlugin }?.let {
+                        GenreCoverScope(serverId = it.id, musicFolderId = it.musicFolderId)
+                    }
+                }
+                .distinctUntilChanged()
+                .collect { targetScope ->
+                    if (activeGenreCoverScope != targetScope) {
+                        resetGenreCoverState(targetScope)
+                        if (targetScope != null) {
+                            launchGenreCoverRoomSeed(targetScope)
+                        }
+                    }
+                }
+        }
+    }
+
+    /**
+     * Lazily resolves genre-matched `coverArtId`s for visible [genres] on the Search screen:
+     * waits for the local Room batch query first, then fetches only still-missing genres from
+     * Navidrome/OpenSubsonic with bounded concurrency (`<= 2`, inside `SubsonicRequestBudget`'s
+     * 4-request ceiling) and caches both hits and empty results per server session.
+     */
+    fun ensureGenreCovers(genres: List<String>) {
+        val server = activeServer.value?.takeUnless { it.isPlugin } ?: return
+        val targetScope = GenreCoverScope(serverId = server.id, musicFolderId = server.musicFolderId)
+        if (activeGenreCoverScope != targetScope) {
+            resetGenreCoverState(targetScope)
+            launchGenreCoverRoomSeed(targetScope)
+        }
+        val normalizedTargets = genres.mapNotNull { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) null else trimmed.lowercase(Locale.ROOT) to trimmed
+        }.distinctBy { it.first }
+        if (normalizedTargets.isEmpty()) return
+
+        if (!server.id.isSubsonicServerId) return
+
+        val existing = _genreCoverArtIds.value
+        val toFetch = normalizedTargets.filter { (key, _) ->
+            key !in existing && attemptedGenreCoverKeys.add(key)
+        }
+        if (toFetch.isEmpty()) return
+
+        val parent = genreCoverParentJob ?: SupervisorJob(scope.coroutineContext[Job]).also {
+            genreCoverParentJob = it
+        }
+        val seedJob = genreCoverSeedJob
+        val epoch = sessionCoordinator.currentEpoch()
+        scope.launch(parent) {
+            seedJob?.join()
+            if (!sessionCoordinator.isSessionCurrent(epoch, targetScope.serverId) ||
+                activeGenreCoverScope != targetScope
+            ) {
+                toFetch.forEach { (key, _) -> attemptedGenreCoverKeys.remove(key) }
+                return@launch
+            }
+            val seeded = _genreCoverArtIds.value
+            val stillMissing = toFetch.filter { (key, _) -> key !in seeded }
+            if (stillMissing.isEmpty()) return@launch
+
+            stillMissing.forEach { (key, genreName) ->
+                launch {
+                    try {
+                        genreCoverSemaphore.withPermit {
+                            if (!sessionCoordinator.isSessionCurrent(epoch, targetScope.serverId) ||
+                                activeGenreCoverScope != targetScope
+                            ) {
+                                attemptedGenreCoverKeys.remove(key)
+                                return@withPermit
+                            }
+                            val coverArtId = withContext(Dispatchers.IO) {
+                                libraryRepository.fetchRemoteGenreCoverArtId(
+                                    serverId = targetScope.serverId,
+                                    genre = genreName,
+                                    musicFolderId = targetScope.musicFolderId,
+                                )
+                            }
+                            if (!sessionCoordinator.isSessionCurrent(epoch, targetScope.serverId) ||
+                                activeGenreCoverScope != targetScope
+                            ) {
+                                attemptedGenreCoverKeys.remove(key)
+                                return@withPermit
+                            }
+                            if (!coverArtId.isNullOrBlank()) {
+                                _genreCoverArtIds.update { current ->
+                                    if (current[key] == coverArtId) {
+                                        current
+                                    } else {
+                                        (current + (key to coverArtId)).toImmutableMap()
+                                    }
+                                }
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        attemptedGenreCoverKeys.remove(key)
+                        throw ce
+                    }
+                }
+            }
+        }
+    }
+
+    private fun resetGenreCoverState(nextScope: GenreCoverScope?) {
+        genreCoverParentJob?.cancel()
+        genreCoverParentJob = nextScope?.let { SupervisorJob(scope.coroutineContext[Job]) }
+        genreCoverSeedJob = null
+        activeGenreCoverScope = nextScope
+        attemptedGenreCoverKeys.clear()
+        _genreCoverArtIds.value = persistentMapOf()
+    }
+
+    private fun launchGenreCoverRoomSeed(targetScope: GenreCoverScope) {
+        val parent = genreCoverParentJob ?: SupervisorJob(scope.coroutineContext[Job]).also {
+            genreCoverParentJob = it
+        }
+        val epoch = sessionCoordinator.currentEpoch()
+        genreCoverSeedJob = scope.launch(parent) {
+            val cached = runCatchingCancellable {
+                withContext(Dispatchers.IO) {
+                    libraryRepository.getCachedGenreCoverArtIds(
+                        serverId = targetScope.serverId,
+                        musicFolderId = targetScope.musicFolderId,
+                    )
+                }
+            }.getOrDefault(emptyMap())
+            if (!sessionCoordinator.isSessionCurrent(epoch, targetScope.serverId) ||
+                activeGenreCoverScope != targetScope
+            ) {
+                return@launch
+            }
+            if (cached.isNotEmpty()) {
+                _genreCoverArtIds.update { current ->
+                    val merged = LinkedHashMap<String, String>(cached.size + current.size)
+                    merged.putAll(cached)
+                    merged.putAll(current)
+                    merged.toImmutableMap()
+                }
+            }
+        }
     }
 
     fun bumpSearchRefresh() {
@@ -389,10 +555,16 @@ internal class SearchBrowseCoordinator(
     fun cancelJobs() {
         pluginSearchJob?.cancel()
         pluginSearchJob = null
+        genreCoverParentJob?.cancel()
+        genreCoverParentJob = null
+        genreCoverSeedJob = null
     }
 
     fun resetSessionState() {
         cancelJobs()
+        activeGenreCoverScope = null
+        attemptedGenreCoverKeys.clear()
+        _genreCoverArtIds.value = persistentMapOf()
         _pluginSearchState.value = PluginSearchUiState()
         _pluginSearchType.value = PluginSearchType.SONG
         _pluginCustomSearchTabId.value = null
@@ -402,5 +574,6 @@ internal class SearchBrowseCoordinator(
     companion object {
         private const val PLUGIN_SEARCH_DEBOUNCE_MS: Long = 300L
         private const val PLUGIN_SEARCH_SUGGESTIONS_DEBOUNCE_MS: Long = 180L
+        internal const val GENRE_COVER_FETCH_CONCURRENCY: Int = 2
     }
 }

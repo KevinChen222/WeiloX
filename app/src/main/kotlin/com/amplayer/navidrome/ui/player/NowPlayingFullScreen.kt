@@ -829,6 +829,14 @@ fun NowPlayingFullScreen(
                                 lyricsControlsInteractionEpoch += 1
                                 showLyricsControlsSheet = false
                             },
+                            onToggleInactiveLineBlur = {
+                                lyricsControlsInteractionEpoch += 1
+                                lyricsActions.onToggleInactiveLineBlur()
+                            },
+                            onToggleKeepScreenOn = {
+                                lyricsControlsInteractionEpoch += 1
+                                lyricsActions.onToggleKeepScreenOn()
+                            },
                             onAdjustOffsetMs = { deltaMs ->
                                 lyricsControlsInteractionEpoch += 1
                                 lyricsActions.onAdjustOffsetMs(deltaMs)

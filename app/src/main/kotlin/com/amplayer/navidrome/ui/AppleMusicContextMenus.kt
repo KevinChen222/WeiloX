@@ -126,7 +126,11 @@ internal fun buildSongMoreMenuSpec(
             add(
                 AmContextMenuAction(
                     id = "add_to_library",
-                    label = ctx.menuStr(R.string.bm_add, "Add"),
+                    label = if (isDownloaded) {
+                        ctx.menuStr(R.string.bm_saved_offline, "Saved")
+                    } else {
+                        ctx.menuStr(R.string.bm_save_offline, "Save Offline")
+                    },
                     icon = AmIcons.AddCircleFilled,
                     isActive = isDownloaded,
                     activeTint = accentColor,
@@ -268,7 +272,11 @@ internal fun buildAlbumMoreMenuSpec(
     val quickActions = listOf(
         AmContextMenuAction(
             id = "add_to_library",
-            label = ctx.menuStr(R.string.bm_add, "Add"),
+            label = if (isDownloaded) {
+                ctx.menuStr(R.string.bm_saved_offline, "Saved")
+            } else {
+                ctx.menuStr(R.string.bm_save_offline, "Save Offline")
+            },
             icon = AmIcons.AddCircleFilled,
             isActive = isDownloaded,
             activeTint = accentColor,

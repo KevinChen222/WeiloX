@@ -5,6 +5,7 @@ import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.model.Album
+import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.PodcastEpisodeSortOrder
@@ -46,7 +47,10 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -54,6 +58,9 @@ import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlin.random.Random
 
 /**
  * Coordinates album, playlist, liked-songs, Daily Recommendations, and podcast playback intents,
@@ -1036,6 +1043,101 @@ internal class QuickPlayQueueCoordinator(
         playbackController.playLater(songs)
     }
 
+    /**
+     * Shuffles tracks aggregated across ALL albums of [artist] (using cached Room tracks first
+     * and fetching missing album tracks within a bounded concurrency window inside
+     * `SubsonicRequestBudget`'s 4-request ceiling). For plugin artists with loaded songs, shuffles
+     * those songs directly; otherwise expands a bounded set of plugin albums.
+     */
+    fun shuffleArtistAlbums(
+        artist: Artist,
+        albums: List<Album>,
+        pluginSongs: List<Song> = emptyList(),
+    ) {
+        val uniqueAlbums = albums.distinctBy { it.id }
+        val uniquePluginSongs = pluginSongs.distinctBy { it.id }
+        if (uniqueAlbums.isEmpty() && uniquePluginSongs.isEmpty()) return
+
+        val sourceContext = QueueSourceContext(
+            title = artist.name,
+            type = QueueSourceType.ARTIST,
+            sourceId = artist.id,
+        )
+
+        if (artist.serverId.isPluginId) {
+            if (uniquePluginSongs.isNotEmpty()) {
+                playSongs(
+                    songs = uniquePluginSongs,
+                    startIndex = 0,
+                    sourceContext = sourceContext,
+                    shuffle = true,
+                )
+                return
+            }
+            val epoch = sessionCoordinator.currentEpoch()
+            val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, artist.serverId) }
+            playIntentCoordinator.launchReplaceFetch(
+                isSessionCurrent = isSessionCurrent,
+                fetch = {
+                    val aggregated = LinkedHashMap<String, Song>()
+                    for (album in uniqueAlbums.take(ARTIST_SHUFFLE_PLUGIN_MAX_ALBUMS)) {
+                        if (!isSessionCurrent() || aggregated.size >= PLUGIN_PLAYBACK_MAX_TRACKS) break
+                        val expanded = runCatchingCancellable {
+                            expandPluginAlbumForPlayback(
+                                album = album,
+                                initialSongs = null,
+                                epoch = epoch,
+                                isSessionCurrent = isSessionCurrent,
+                            )
+                        }.getOrNull()
+                        expanded?.songs.orEmpty().forEach { song ->
+                            if (aggregated.size < PLUGIN_PLAYBACK_MAX_TRACKS) {
+                                aggregated.putIfAbsent(song.id, song)
+                            }
+                        }
+                    }
+                    aggregated.values.toList()
+                },
+                onCommit = { songs ->
+                    if (songs.isNotEmpty()) {
+                        commitPlaySongs(
+                            songs = songs,
+                            startIndex = 0,
+                            sourceContext = sourceContext,
+                            shuffle = true,
+                        )
+                    }
+                },
+            )
+            return
+        }
+
+        val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, artist.serverId) }
+        playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = isSessionCurrent,
+            fetch = {
+                collectArtistSongsAcrossAlbums(
+                    serverId = artist.serverId,
+                    artistId = artist.id,
+                    albums = uniqueAlbums,
+                    libraryRepository = libraryRepository,
+                    isSessionCurrent = isSessionCurrent,
+                )
+            },
+            onCommit = { songs ->
+                if (songs.isNotEmpty()) {
+                    commitPlaySongs(
+                        songs = songs,
+                        startIndex = 0,
+                        sourceContext = sourceContext,
+                        shuffle = true,
+                    )
+                }
+            },
+        )
+    }
+
     private fun recordPlayNextIntent(songs: List<Song>) {
         val store = dailyRecommendationStore ?: return
         val musicSongs = songs.filterNot { it.isPodcastEpisode }
@@ -1061,4 +1163,89 @@ internal class QuickPlayQueueCoordinator(
             }
         }
     }
+
+    private companion object {
+        const val ARTIST_SHUFFLE_PLUGIN_MAX_ALBUMS = 12
+    }
+}
+
+internal const val ARTIST_SHUFFLE_FETCH_CONCURRENCY: Int = 2
+internal const val ARTIST_SHUFFLE_MAX_REMOTE_ALBUM_FETCHES: Int = 24
+
+internal suspend fun collectArtistSongsAcrossAlbums(
+    serverId: ServerId,
+    artistId: String,
+    albums: List<Album>,
+    libraryRepository: LibraryRepository,
+    isSessionCurrent: () -> Boolean,
+    maxConcurrency: Int = ARTIST_SHUFFLE_FETCH_CONCURRENCY,
+    maxRemoteAlbumFetches: Int = ARTIST_SHUFFLE_MAX_REMOTE_ALBUM_FETCHES,
+    random: Random = Random.Default,
+): List<Song> {
+    if (!isSessionCurrent()) return emptyList()
+    val uniqueAlbums = albums.distinctBy { it.id }
+    val albumIds = uniqueAlbums.map { it.id }
+    val cachedByAlbum = if (albumIds.isNotEmpty()) {
+        runCatchingCancellable {
+            libraryRepository.getCachedSongsByAlbumIds(serverId, albumIds)
+        }.getOrDefault(emptyMap())
+    } else {
+        emptyMap()
+    }
+    if (!isSessionCurrent()) return emptyList()
+
+    val missingAlbums = if (serverId.isSubsonicServerId) {
+        uniqueAlbums.filter { album ->
+            val cached = cachedByAlbum[album.id].orEmpty()
+            cached.isEmpty() || (album.songCount > 0 && cached.size < album.songCount)
+        }
+    } else {
+        emptyList()
+    }
+
+    val refreshedByAlbum: Map<String, List<Song>> = if (missingAlbums.isNotEmpty()) {
+        val targets = if (missingAlbums.size <= maxRemoteAlbumFetches) {
+            missingAlbums
+        } else {
+            missingAlbums.shuffled(random).take(maxRemoteAlbumFetches)
+        }
+        val semaphore = Semaphore(permits = maxConcurrency.coerceAtLeast(1))
+        coroutineScope {
+            targets.map { album ->
+                async {
+                    semaphore.withPermit {
+                        if (!isSessionCurrent()) return@withPermit album.id to emptyList<Song>()
+                        val fetched = runCatchingCancellable {
+                            libraryRepository.refreshAlbumDetail(serverId, album.id).getOrNull()?.songs.orEmpty()
+                        }.getOrDefault(emptyList())
+                        album.id to fetched
+                    }
+                }
+            }.awaitAll().toMap()
+        }
+    } else {
+        emptyMap()
+    }
+
+    if (!isSessionCurrent()) return emptyList()
+
+    val aggregated = LinkedHashMap<String, Song>()
+    uniqueAlbums.forEach { album ->
+        val songs = refreshedByAlbum[album.id]?.takeIf { it.isNotEmpty() }
+            ?: cachedByAlbum[album.id].orEmpty()
+        songs.forEach { song ->
+            aggregated.putIfAbsent(song.id, song)
+        }
+    }
+
+    if (aggregated.isEmpty()) {
+        val artistFallback = runCatchingCancellable {
+            libraryRepository.getCachedSongsByArtist(serverId, artistId)
+        }.getOrDefault(persistentListOf())
+        artistFallback.forEach { song ->
+            aggregated.putIfAbsent(song.id, song)
+        }
+    }
+
+    return aggregated.values.toList()
 }

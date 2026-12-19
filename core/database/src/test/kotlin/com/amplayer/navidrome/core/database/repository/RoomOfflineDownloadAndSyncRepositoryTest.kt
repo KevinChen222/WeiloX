@@ -560,6 +560,15 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             )
 
         override suspend fun countByServer(serverId: String): Int = 0
+        override suspend fun getAlbumGenreCoverSamples(
+            serverId: String,
+            musicFolderId: String?,
+            limit: Int,
+        ): List<com.amplayer.navidrome.core.database.dao.AlbumGenreCoverRow> = emptyList()
+        override suspend fun getByGenreListCoverSamples(
+            serverId: String,
+            listType: String,
+        ): List<com.amplayer.navidrome.core.database.dao.ByGenreListCoverRow> = emptyList()
         override suspend fun deleteByServer(serverId: String) = Unit
     }
 

@@ -380,8 +380,8 @@ object LyricsPhysicsMath {
     /**
      * Target depth-of-field blur radius in pixels for a lyric row.
      * Any row at the focus position (`signedDistance == 0`, including an upcoming line anchored in
-     * a pre-vocal gap before singing begins) targets `0px` so blur smoothly clears upon arrival at
-     * the focus slot before highlighting begins.
+     * a pre-vocal gap before singing begins) or when [inactiveLineBlurEnabled] is `false` targets
+     * `0px` so inactive lines stay crisp.
      */
     fun targetBlurRadiusPx(
         isSynced: Boolean,
@@ -389,8 +389,11 @@ object LyricsPhysicsMath {
         clearBlurImmediately: Boolean,
         signedDistance: Int,
         density: Float,
+        inactiveLineBlurEnabled: Boolean = true,
     ): Float {
-        if (!isSynced || isFocused || clearBlurImmediately || signedDistance == 0) return 0f
+        if (!inactiveLineBlurEnabled || !isSynced || isFocused || clearBlurImmediately || signedDistance == 0) {
+            return 0f
+        }
         return blurRadiusPxForSignedDistance(
             signedDistance = signedDistance,
             density = density,
@@ -419,6 +422,7 @@ object LyricsPhysicsMath {
 
     /**
      * Target GPU depth-blur radius in pixels capped at [MAX_RENDER_BLUR_PX] (`18px`) for 120Hz.
+     * Returns `0f` whenever [inactiveLineBlurEnabled] is `false`.
      */
     fun targetRenderBlurRadiusPx(
         isSynced: Boolean,
@@ -426,8 +430,11 @@ object LyricsPhysicsMath {
         clearBlurImmediately: Boolean,
         signedDistance: Int,
         density: Float,
+        inactiveLineBlurEnabled: Boolean = true,
     ): Float {
-        if (!isSynced || isFocused || clearBlurImmediately || signedDistance == 0) return 0f
+        if (!inactiveLineBlurEnabled || !isSynced || isFocused || clearBlurImmediately || signedDistance == 0) {
+            return 0f
+        }
         return (renderBlurRadiusDpForSignedDistance(signedDistance) * density.coerceAtLeast(0f))
             .coerceAtMost(MAX_RENDER_BLUR_PX)
     }

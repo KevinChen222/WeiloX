@@ -237,6 +237,114 @@ class PlaylistEditorTest {
         assertEquals("Unable to modify this playlist; the server restricts writes.", editor.messages.first())
     }
 
+    @Test fun openingPickerProactivelyRefreshesSubsonicPlaylistsTracksLoadingAndSupportsRetry() {
+        library.playlistRefreshBarrier = CompletableDeferred()
+        editor.setServer(online)
+        editor.add(songs)
+
+        // Immediately enters loading state and triggers refreshPlaylists without visiting Library -> Playlists first
+        assertTrue(editor.loadingPlaylists.value)
+        assertNull(editor.playlistsLoadError.value)
+        assertEquals(1, library.playlistRefreshes)
+
+        // Single-flight deduplication while in-flight
+        editor.ensurePlaylistsLoaded(online, force = false)
+        assertEquals(1, library.playlistRefreshes)
+
+        library.playlistRefreshBarrier!!.complete(Unit)
+        assertFalse(editor.loadingPlaylists.value)
+        assertNull(editor.playlistsLoadError.value)
+
+        // Failed refresh exposes retryable error; forced retry clears error on success
+        library.playlistRefreshBarrier = null
+        library.playlistRefreshError = java.io.IOException("timeout")
+        editor.ensurePlaylistsLoaded(online, force = true)
+        assertEquals(2, library.playlistRefreshes)
+        assertFalse(editor.loadingPlaylists.value)
+        assertNotNull(editor.playlistsLoadError.value)
+
+        library.playlistRefreshError = null
+        editor.ensurePlaylistsLoaded(online, force = true)
+        assertEquals(3, library.playlistRefreshes)
+        assertNull(editor.playlistsLoadError.value)
+
+        // Local folder library never triggers remote refreshPlaylists
+        editor.setServer(local)
+        editor.add(listOf(song("local-1", local)))
+        assertEquals(3, library.playlistRefreshes)
+        assertFalse(editor.loadingPlaylists.value)
+    }
+
+    @Test fun openingPickerOnPluginServerDelegatesPlaylistPreloadCallback() {
+        val pluginServer = ServerId("plugin:test.source")
+        val preloadCalls = mutableListOf<Pair<ServerId, Boolean>>()
+        val pluginEditor = PlaylistEditor(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            library = library,
+            onEnsurePluginPlaylistsLoaded = { serverId, force -> preloadCalls += serverId to force },
+        )
+        pluginEditor.setServer(pluginServer)
+        pluginEditor.add(listOf(song("p1", pluginServer)))
+        assertEquals(listOf(pluginServer to false), preloadCalls)
+        assertEquals(0, library.playlistRefreshes)
+
+        pluginEditor.ensurePlaylistsLoaded(pluginServer, force = true)
+        assertEquals(listOf(pluginServer to false, pluginServer to true), preloadCalls)
+    }
+
+    @Test fun selectMultipleBatchAddsAcrossPlaylistsWithCleanSummaryAndPartialRetry() = runBlocking {
+        val recordedIntent = mutableListOf<Pair<ServerId, List<String>>>()
+        val trackedEditor = PlaylistEditor(
+            scope = CoroutineScope(Dispatchers.Unconfined),
+            library = library,
+            onSongsAddedToPlaylist = { server, added -> recordedIntent += server to added.map(Song::id) },
+        )
+        val p1 = target("pl-1", online).copy(name = "Gym")
+        val p2 = target("pl-2", online).copy(name = "Commute")
+        val p3 = target("device-playlist:local-mix", online).copy(name = "Local Mix")
+
+        trackedEditor.setServer(online)
+        trackedEditor.add(songs)
+        trackedEditor.selectMultiple(listOf(p1, p2, p3))
+
+        assertNull(trackedEditor.draft.value)
+        assertEquals(listOf("pl-1", "pl-2", "device-playlist:local-mix"), library.calls.map { it.target })
+        assertEquals(listOf("appendRemote", "appendRemote", "appendDevice"), library.calls.map { it.action })
+        assertEquals(1, recordedIntent.size)
+        assertEquals("Added to 3 playlists", trackedEditor.messages.first())
+
+        // Mix of newly added and already-contained playlists
+        library.perPlaylistAddResults["pl-1"] = PlaylistAddResult(addedCount = 0, skippedCount = 2)
+        library.perPlaylistAddResults["pl-2"] = PlaylistAddResult(addedCount = 2, skippedCount = 0)
+        trackedEditor.add(songs)
+        trackedEditor.selectMultiple(listOf(p1, p2))
+        assertNull(trackedEditor.draft.value)
+        assertEquals("Added to 1 playlist(s) (1 already contained them)", trackedEditor.messages.first())
+
+        // All selected playlists already contain the songs
+        library.perPlaylistAddResults["pl-2"] = PlaylistAddResult(addedCount = 0, skippedCount = 2)
+        trackedEditor.add(songs)
+        trackedEditor.selectMultiple(listOf(p1, p2))
+        assertNull(trackedEditor.draft.value)
+        assertEquals("Tracks are already in the selected playlists", trackedEditor.messages.first())
+
+        // Partial failure retains only failed playlist ID for retry
+        library.perPlaylistAddResults.clear()
+        library.perPlaylistErrors["pl-2"] = java.io.IOException("server busy")
+        trackedEditor.add(songs)
+        trackedEditor.selectMultiple(listOf(p1, p2))
+        val failedDraft = trackedEditor.draft.value
+        assertNotNull(failedDraft)
+        assertEquals(setOf("pl-2"), failedDraft!!.failedBatchPlaylistIds)
+        assertNotNull(failedDraft.error)
+
+        // Retry only the failed playlist (delegates to single-select path cleanly)
+        library.perPlaylistErrors.clear()
+        trackedEditor.selectMultiple(listOf(p2))
+        assertNull(trackedEditor.draft.value)
+        assertEquals("Added to \"Commute\"", trackedEditor.messages.first())
+    }
+
     private data class Call(val action: String, val server: ServerId, val target: String, val songs: List<Song>)
 
     private class RecordingLibrary : LibraryRepository by unusedMethods() {
@@ -245,21 +353,31 @@ class PlaylistEditorTest {
         var deviceError: Exception? = null
         var barrier: CompletableDeferred<Unit>? = null
         var addResult = PlaylistAddResult(1, 0)
+        val perPlaylistAddResults = mutableMapOf<String, PlaylistAddResult>()
+        val perPlaylistErrors = mutableMapOf<String, Exception>()
         var cached: AlbumWithSongs? = null
         lateinit var complete: AlbumWithSongs
         var albumRefreshError: Exception? = null
         var refreshes = 0
+        var playlistRefreshes = 0
+        var playlistRefreshError: Exception? = null
+        var playlistRefreshBarrier: CompletableDeferred<Unit>? = null
 
         override fun observeAlbumDetail(serverId: ServerId, albumId: String) = flowOf(cached)
         override suspend fun refreshAlbumDetail(serverId: ServerId, albumId: String): Result<AlbumWithSongs> {
             refreshes++
             return albumRefreshError?.let { Result.failure(it) } ?: Result.success(complete)
         }
+        override suspend fun refreshPlaylists(serverId: ServerId): Result<Unit> {
+            playlistRefreshes++
+            playlistRefreshBarrier?.await()
+            return playlistRefreshError?.let { Result.failure(it) } ?: Result.success(Unit)
+        }
 
         override suspend fun createOnlinePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createRemote", serverId, name, songs, remoteError)
         override suspend fun createDevicePlaylist(serverId: ServerId, name: String, songs: List<Song>) = create("createDevice", serverId, name, songs, deviceError)
-        override suspend fun addSongsToOnlinePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendRemote", serverId, playlistId, songs, remoteError)
-        override suspend fun addSongsToDevicePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendDevice", serverId, playlistId, songs, null)
+        override suspend fun addSongsToOnlinePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendRemote", serverId, playlistId, songs, perPlaylistErrors[playlistId] ?: remoteError)
+        override suspend fun addSongsToDevicePlaylist(serverId: ServerId, playlistId: String, songs: List<Song>) = append("appendDevice", serverId, playlistId, songs, perPlaylistErrors[playlistId])
         override suspend fun removeSongFromOnlinePlaylist(serverId: ServerId, playlistId: String, songId: String, songIndex: Int): Result<Boolean> {
             calls += Call("removeRemote", serverId, "$playlistId:$songIndex", listOf(Song(songId, serverId, songId, displayArtist = "Artist")))
             return remoteError?.let { Result.failure(it) } ?: Result.success(true)
@@ -277,7 +395,7 @@ class PlaylistEditorTest {
         private suspend fun append(action: String, server: ServerId, id: String, songs: List<Song>, failure: Exception?): Result<PlaylistAddResult> {
             calls += Call(action, server, id, songs)
             barrier?.await()
-            return failure?.let { Result.failure(it) } ?: Result.success(addResult)
+            return failure?.let { Result.failure(it) } ?: Result.success(perPlaylistAddResults[id] ?: addResult)
         }
     }
 

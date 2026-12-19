@@ -22,6 +22,7 @@ import com.amplayer.navidrome.ui.plugin.collectBoundedPluginSongs
 import com.amplayer.navidrome.ui.plugin.isPluginAuthFailure
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -58,6 +59,7 @@ internal data class PlaylistDraft(
     val fallbackName: String? = null,
     val initialName: String = "",
     val createdPluginPlaylist: Playlist? = null,
+    val failedBatchPlaylistIds: Set<String> = emptySet(),
 )
 
 /** Main-thread editor shared by library, album, track and Now Playing actions. */
@@ -69,17 +71,26 @@ internal class PlaylistEditor(
     private val isPluginLoggedIn: (ServerId) -> Boolean = { false },
     private val onPluginPlaylistCreated: (Playlist) -> Unit = {},
     private val onPluginPlaylistTracksMutated: (ServerId, String, String?) -> Unit = { _, _, _ -> },
+    private val onEnsurePluginPlaylistsLoaded: (ServerId, Boolean) -> Unit = { _, _ -> },
     private val appContext: Context? = null,
 ) : PlaylistActions {
     private val mutableDraft = MutableStateFlow<PlaylistDraft?>(null)
     val draft = mutableDraft.asStateFlow()
+    private val mutableLoadingPlaylists = MutableStateFlow(false)
+    val loadingPlaylists = mutableLoadingPlaylists.asStateFlow()
+    private val mutablePlaylistsLoadError = MutableStateFlow<String?>(null)
+    val playlistsLoadError = mutablePlaylistsLoadError.asStateFlow()
     private val feedback = Channel<PlaylistEditorNotice>(Channel.BUFFERED)
     val notices = feedback.receiveAsFlow()
     val messages = notices.map { it.message }
     private var activeServer: ServerId? = null
     private var pluginLoginOverride: Pair<ServerId, Boolean>? = null
+    private var playlistRefreshJob: Job? = null
+    private var playlistRefreshServer: ServerId? = null
+    private var playlistRefreshToken: Long = 0L
     internal var onPluginCreatedCallback: (Playlist) -> Unit = onPluginPlaylistCreated
     internal var onPluginTracksMutatedCallback: (ServerId, String, String?) -> Unit = onPluginPlaylistTracksMutated
+    internal var onEnsurePluginPlaylistsLoadedCallback: (ServerId, Boolean) -> Unit = onEnsurePluginPlaylistsLoaded
 
     private fun str(resId: Int, fallback: String): String =
         appContext?.getString(resId) ?: fallback
@@ -121,7 +132,64 @@ internal class PlaylistEditor(
         if (pluginLoginOverride?.first != id) {
             pluginLoginOverride = null
         }
+        cancelPlaylistRefresh()
         mutableDraft.value = null
+    }
+
+    /**
+     * Proactively refreshes playlists for [serverId] when opening the Add-to-Playlist picker so
+     * users never have to visit Library -> Playlists first. Single-flight deduplicated per server.
+     */
+    fun ensurePlaylistsLoaded(serverId: ServerId, force: Boolean = false) {
+        if (serverId != activeServer) return
+        if (serverId.isLocalFolderId) {
+            mutableLoadingPlaylists.value = false
+            mutablePlaylistsLoadError.value = null
+            return
+        }
+        if (serverId.isPluginId) {
+            onEnsurePluginPlaylistsLoadedCallback(serverId, force)
+            return
+        }
+        if (!force && playlistRefreshJob?.isActive == true && playlistRefreshServer == serverId) return
+        playlistRefreshJob?.cancel()
+        val token = ++playlistRefreshToken
+        playlistRefreshServer = serverId
+        mutableLoadingPlaylists.value = true
+        mutablePlaylistsLoadError.value = null
+        playlistRefreshJob = scope.launch {
+            try {
+                val result = try {
+                    library.refreshPlaylists(serverId)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Result.failure(e)
+                }
+                if (playlistRefreshToken != token || activeServer != serverId) return@launch
+                mutablePlaylistsLoadError.value = if (result.isFailure) {
+                    str(
+                        R.string.playlist_dialog_load_failed,
+                        "Unable to load playlists. Tap Retry to try again.",
+                    )
+                } else {
+                    null
+                }
+            } finally {
+                if (playlistRefreshToken == token) {
+                    mutableLoadingPlaylists.value = false
+                }
+            }
+        }
+    }
+
+    private fun cancelPlaylistRefresh() {
+        playlistRefreshToken++
+        playlistRefreshJob?.cancel()
+        playlistRefreshJob = null
+        playlistRefreshServer = null
+        mutableLoadingPlaylists.value = false
+        mutablePlaylistsLoadError.value = null
     }
 
     override fun create(serverId: ServerId) {
@@ -155,6 +223,7 @@ internal class PlaylistEditor(
             creating = false,
             deviceOnly = defaultDeviceOnlyFor(id, hasSongs = snapshotSongs.isNotEmpty()),
         )
+        ensurePlaylistsLoaded(id)
     }
 
     override fun addAlbum(album: Album) {
@@ -319,7 +388,12 @@ internal class PlaylistEditor(
         )
     }
 
-    fun dismiss() { if (mutableDraft.value?.busy != true) mutableDraft.value = null }
+    fun dismiss() {
+        if (mutableDraft.value?.busy != true) {
+            cancelPlaylistRefresh()
+            mutableDraft.value = null
+        }
+    }
 
     fun createNamed(input: String) {
         val current = mutableDraft.value?.takeIf { it.creating && !it.busy } ?: return
@@ -455,6 +529,145 @@ internal class PlaylistEditor(
                 else -> PlaylistEditorNotice(
                     str(R.string.playlist_editor_added, "Added to \"${playlist.name}\"", playlist.name),
                     PlaylistNoticeTone.SUCCESS,
+                )
+            }
+        }
+    }
+
+    /**
+     * Batch-adds the pending songs to multiple selected [playlists] sequentially, preserving
+     * single-playlist semantics when only one target is valid and retaining only failed targets
+     * for one-tap retry on partial failure.
+     */
+    fun selectMultiple(playlists: List<Playlist>) {
+        val current = mutableDraft.value?.takeIf { !it.creating && !it.busy } ?: return
+        if (current.songs.isEmpty()) return
+        val targets = playlists.asSequence()
+            .filter { it.serverId == current.serverId }
+            .filter { !(current.serverId.isLocalFolderId && !it.isDevicePlaylist) }
+            .distinctBy { it.id }
+            .toList()
+        if (targets.isEmpty()) return
+        if (targets.size == 1) {
+            select(targets.first())
+            return
+        }
+        val pending = current.copy(
+            busy = true,
+            error = null,
+            fallbackName = null,
+            failedBatchPlaylistIds = emptySet(),
+        )
+        mutableDraft.value = pending
+        scope.launch {
+            var addedPlaylists = 0
+            var alreadyPresentPlaylists = 0
+            var syncPendingPlaylists = 0
+            var totalAddedTracks = 0
+            var anyAuthFailure = false
+            val failedTargets = mutableListOf<Playlist>()
+
+            for (playlist in targets) {
+                if (mutableDraft.value !== pending) return@launch
+                val device = playlist.isDevicePlaylist
+                try {
+                    if (current.serverId.isPluginId && !device) {
+                        val registry = sourceRegistry ?: error("Plugin runtime unavailable")
+                        registry.addSongsToPlaylist(current.serverId, playlist, current.songs).getOrThrow()
+                        onPluginTracksMutatedCallback(current.serverId, playlist.id, null)
+                        addedPlaylists++
+                        totalAddedTracks += current.songs.size
+                    } else {
+                        val result = if (device) {
+                            library.addSongsToDevicePlaylist(current.serverId, playlist.id, current.songs)
+                        } else {
+                            library.addSongsToOnlinePlaylist(current.serverId, playlist.id, current.songs)
+                        }
+                        val (added, _) = result.getOrThrow()
+                        if (added > 0) {
+                            addedPlaylists++
+                            totalAddedTracks += added
+                        } else {
+                            alreadyPresentPlaylists++
+                        }
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: OnlinePlaylistSyncException) {
+                    addedPlaylists++
+                    syncPendingPlaylists++
+                    totalAddedTracks += current.songs.size
+                } catch (e: Exception) {
+                    failedTargets += playlist
+                    if (isPluginAuthFailure(e)) {
+                        anyAuthFailure = true
+                    }
+                }
+            }
+
+            if (mutableDraft.value !== pending) return@launch
+            if (totalAddedTracks > 0) {
+                onSongsAddedToPlaylist(current.serverId, current.songs)
+            }
+            val completedCount = addedPlaylists + alreadyPresentPlaylists
+            if (failedTargets.isEmpty()) {
+                mutableDraft.value = null
+                val notice = when {
+                    addedPlaylists == 0 && alreadyPresentPlaylists > 0 -> PlaylistEditorNotice(
+                        str(
+                            R.string.playlist_editor_already_in_playlists,
+                            "Tracks are already in the selected playlists",
+                        ),
+                        PlaylistNoticeTone.INFO,
+                    )
+                    syncPendingPlaylists > 0 -> PlaylistEditorNotice(
+                        str(
+                            R.string.playlist_editor_saved_refresh_library,
+                            "Saved on server. Refresh your library to view changes.",
+                        ),
+                        PlaylistNoticeTone.SUCCESS,
+                    )
+                    alreadyPresentPlaylists > 0 -> PlaylistEditorNotice(
+                        str(
+                            R.string.playlist_editor_added_multiple_with_existing,
+                            "Added to $addedPlaylists playlist(s) ($alreadyPresentPlaylists already contained them)",
+                            addedPlaylists,
+                            alreadyPresentPlaylists,
+                        ),
+                        PlaylistNoticeTone.SUCCESS,
+                    )
+                    else -> PlaylistEditorNotice(
+                        str(
+                            R.string.playlist_editor_added_multiple,
+                            "Added to $addedPlaylists playlists",
+                            addedPlaylists,
+                        ),
+                        PlaylistNoticeTone.SUCCESS,
+                    )
+                }
+                notify(notice.message, notice.tone)
+            } else {
+                val allDeviceOnly = failedTargets.all { it.isDevicePlaylist }
+                val errorMsg = when {
+                    anyAuthFailure ->
+                        str(R.string.playlist_editor_auth_expired, "Session expired. Please sign in again.")
+                    completedCount > 0 ->
+                        str(
+                            R.string.playlist_editor_batch_partial_failed,
+                            "Added to $completedCount playlist(s); ${failedTargets.size} failed. Tap again to retry failed playlists.",
+                            completedCount,
+                            failedTargets.size,
+                        )
+                    allDeviceOnly ->
+                        str(R.string.playlist_editor_save_device_failed, "Failed to save on this device. Please try again.")
+                    else ->
+                        str(R.string.playlist_editor_save_network_failed, "Failed to save. Check your connection and try again.")
+                }
+                mutableDraft.value = current.copy(
+                    busy = false,
+                    error = errorMsg,
+                    fallbackName = null,
+                    failedBatchPlaylistIds = failedTargets.mapTo(LinkedHashSet(failedTargets.size)) { it.id },
                 )
             }
         }

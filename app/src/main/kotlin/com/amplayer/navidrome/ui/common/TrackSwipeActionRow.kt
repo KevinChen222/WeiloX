@@ -45,13 +45,17 @@ import androidx.compose.ui.node.LayoutModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.invalidatePlacement
 import androidx.compose.ui.platform.InspectorInfo
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
+import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
@@ -434,6 +438,45 @@ internal object TrackSwipeActionMath {
         if (travel <= 0.5f) return 0f
         return (travel / (triggerThresholdPx * 0.45f)).coerceIn(0f, 1f)
     }
+
+    /**
+     * Executes the triggered swipe queue callback and emits a single Dynamic Island confirmation
+     * toast when [showToast] is enabled. Returns `true` when an action was dispatched.
+     */
+    fun dispatchTriggeredAction(
+        direction: SwipeDirection,
+        onPlayNext: (() -> Unit)?,
+        onPlayLater: (() -> Unit)?,
+        toastController: WeiloToastController?,
+        playNextToastTitle: String,
+        playLaterToastTitle: String,
+        toastSubtitle: String? = null,
+        showToast: Boolean = true,
+    ): Boolean = when (direction) {
+        SwipeDirection.PLAY_NEXT -> {
+            val callback = onPlayNext ?: return false
+            callback.invoke()
+            if (showToast) {
+                toastController?.showSuccess(
+                    title = playNextToastTitle,
+                    subtitle = toastSubtitle,
+                )
+            }
+            true
+        }
+        SwipeDirection.PLAY_LATER -> {
+            val callback = onPlayLater ?: return false
+            callback.invoke()
+            if (showToast) {
+                toastController?.showSuccess(
+                    title = playLaterToastTitle,
+                    subtitle = toastSubtitle,
+                )
+            }
+            true
+        }
+        SwipeDirection.NONE -> false
+    }
 }
 
 @Stable
@@ -588,13 +631,17 @@ internal fun TrackSwipeActionRow(
     playNextTileColor: Color = TrackSwipeActionMath.PLAY_NEXT_TILE_COLOR,
     playLaterTileColor: Color = TrackSwipeActionMath.PLAY_LATER_TILE_COLOR,
     actionIconTint: Color = TrackSwipeActionMath.TRIGGER_ICON_COLOR,
+    showActionToast: Boolean = true,
+    toastSubtitle: String? = null,
     content: @Composable () -> Unit,
 ) {
+    val context = LocalContext.current
     val density = LocalDensity.current
     val viewConfig = LocalViewConfiguration.current
     val motionConfig = LocalAmMotionConfig.current
     val contextMenuState = LocalAmContextMenuState.current
     val liquidMenuDragSession = LocalLiquidMenuDragSession.current
+    val toastController = LocalWeiloToastController.current
     val haptics = rememberAmHaptics()
     val scope = rememberCoroutineScope()
 
@@ -618,6 +665,10 @@ internal fun TrackSwipeActionRow(
     val latestStiffness by rememberUpdatedState(stiffness)
     val latestContextMenuState by rememberUpdatedState(contextMenuState)
     val latestLiquidMenuDragSession by rememberUpdatedState(liquidMenuDragSession)
+    val latestToastController by rememberUpdatedState(toastController)
+    val latestContext by rememberUpdatedState(context)
+    val latestShowActionToast by rememberUpdatedState(showActionToast)
+    val latestToastSubtitle by rememberUpdatedState(toastSubtitle)
     val enablePlayNext = onPlayNext != null
     val enablePlayLater = onPlayLater != null
     val latestEnablePlayNext by rememberUpdatedState(enablePlayNext)
@@ -699,18 +750,19 @@ internal fun TrackSwipeActionRow(
                                         offsetPx = rowState.currentOffsetPx(),
                                         triggerThresholdPx = triggerThresholdPx,
                                     )
-                                    when (releaseAction) {
-                                        TrackSwipeActionMath.SwipeDirection.PLAY_NEXT -> {
-                                            haptics.confirm()
-                                            rowState.latchTriggeredDirection(releaseAction)
-                                            latestOnPlayNext?.invoke()
-                                        }
-                                        TrackSwipeActionMath.SwipeDirection.PLAY_LATER -> {
-                                            haptics.confirm()
-                                            rowState.latchTriggeredDirection(releaseAction)
-                                            latestOnPlayLater?.invoke()
-                                        }
-                                        TrackSwipeActionMath.SwipeDirection.NONE -> Unit
+                                    val dispatched = TrackSwipeActionMath.dispatchTriggeredAction(
+                                        direction = releaseAction,
+                                        onPlayNext = latestOnPlayNext,
+                                        onPlayLater = latestOnPlayLater,
+                                        toastController = latestToastController,
+                                        playNextToastTitle = latestContext.getString(R.string.bm_toast_added_play_next),
+                                        playLaterToastTitle = latestContext.getString(R.string.bm_toast_added_play_later),
+                                        toastSubtitle = latestToastSubtitle,
+                                        showToast = latestShowActionToast,
+                                    )
+                                    if (dispatched) {
+                                        haptics.confirm()
+                                        rowState.latchTriggeredDirection(releaseAction)
                                     }
                                     rowState.settleToRest(latestStiffness)
                                     settled = true

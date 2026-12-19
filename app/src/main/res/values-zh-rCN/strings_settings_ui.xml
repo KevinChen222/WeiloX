@@ -55,6 +55,10 @@
     <!-- Lyrics settings -->
     <string name="settings_lyrics_translation">歌词翻译</string>
     <string name="settings_lyrics_romanization">歌词音译</string>
+    <string name="settings_lyrics_inactive_blur_title">非当前行模糊</string>
+    <string name="settings_lyrics_inactive_blur_subtitle">对非当前演唱的歌词行应用景深模糊，关闭后上下行歌词保持清晰</string>
+    <string name="settings_lyrics_keep_screen_on_title">歌词页保持屏幕常亮</string>
+    <string name="settings_lyrics_keep_screen_on_subtitle">仅在前台停留在歌词页面时防止息屏，离开页面或切后台后自动释放</string>
     <string name="settings_lyrics_statusbar_title">状态栏歌词</string>
     <string name="settings_lyrics_statusbar_subtitle">ColorOS 流体云展开卡片原生歌词与第三方状态栏歌词接口</string>
     <string name="settings_lyrics_lockscreen_title">锁屏歌词</string>

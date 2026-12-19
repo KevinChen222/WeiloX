@@ -134,6 +134,8 @@ class LyricsViewModel internal constructor(
             isLoading = loadResult.isLoading,
             showTranslation = prefs.showTranslation,
             showRomanization = prefs.showRomanization,
+            inactiveLineBlurEnabled = prefs.inactiveLineBlurEnabled,
+            keepScreenOn = prefs.keepScreenOn,
         )
     }.stateIn(
         scope = scope,
@@ -217,6 +219,20 @@ class LyricsViewModel internal constructor(
         }
     }
 
+    fun toggleInactiveLineBlur() {
+        val next = !preferences.value.inactiveLineBlurEnabled
+        scope.launch {
+            lyricsPreferencesRepository.setInactiveLineBlurEnabled(next)
+        }
+    }
+
+    fun toggleKeepScreenOn() {
+        val next = !preferences.value.keepScreenOn
+        scope.launch {
+            lyricsPreferencesRepository.setKeepScreenOn(next)
+        }
+    }
+
     fun adjustOffsetMs(deltaMs: Long) {
         val song = lyricsState.value.song ?: return
         offsetCommands.trySend(
@@ -264,6 +280,18 @@ class LyricsViewModel internal constructor(
     fun setShowRomanization(show: Boolean) {
         scope.launch {
             lyricsPreferencesRepository.setShowRomanization(show)
+        }
+    }
+
+    fun setInactiveLineBlurEnabled(enabled: Boolean) {
+        scope.launch {
+            lyricsPreferencesRepository.setInactiveLineBlurEnabled(enabled)
+        }
+    }
+
+    fun setKeepScreenOn(enabled: Boolean) {
+        scope.launch {
+            lyricsPreferencesRepository.setKeepScreenOn(enabled)
         }
     }
 

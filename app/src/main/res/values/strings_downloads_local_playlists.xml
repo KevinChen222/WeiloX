@@ -123,6 +123,14 @@
     <string name="playlist_dialog_new_and_add">New Playlist &amp; Add</string>
     <string name="playlist_dialog_saving">Saving…</string>
     <string name="playlist_dialog_loading_album_tracks">Loading album tracks…</string>
+    <string name="playlist_dialog_loading_playlists">Loading playlists…</string>
+    <string name="playlist_dialog_load_failed">Unable to load playlists. Tap Retry to try again.</string>
+    <string name="playlist_dialog_retry_load">Retry</string>
+    <string name="playlist_dialog_multi_select">Select</string>
+    <string name="playlist_dialog_single_select">Single</string>
+    <string name="playlist_dialog_confirm_add_single">Add to 1 Playlist</string>
+    <string name="playlist_dialog_confirm_add_multiple">Add to %1$d Playlists</string>
+    <string name="playlist_dialog_select_playlists_prompt">Select Playlists</string>
     <string name="playlist_dialog_retry_hint">Tap a playlist again to retry.</string>
     <string name="playlist_dialog_empty_playlists">No playlists available</string>
     <string name="playlist_dialog_name_label">Playlist Name</string>
@@ -156,7 +164,11 @@
     <string name="playlist_editor_created_device">Created device playlist \"%1$s\"</string>
     <string name="playlist_editor_created_private">Created private playlist \"%1$s\"</string>
     <string name="playlist_editor_added">Added to \"%1$s\"</string>
+    <string name="playlist_editor_added_multiple">Added to %1$d playlists</string>
+    <string name="playlist_editor_added_multiple_with_existing">Added to %1$d playlist(s) (%2$d already contained them)</string>
     <string name="playlist_editor_already_in_playlist">Tracks are already in \"%1$s\"</string>
+    <string name="playlist_editor_already_in_playlists">Tracks are already in the selected playlists</string>
+    <string name="playlist_editor_batch_partial_failed">Added to %1$d playlist(s); %2$d failed. Tap again to retry failed playlists.</string>
     <string name="playlist_editor_added_skipped">Added %1$d track(s) to \"%2$s\" (%3$d duplicate(s) skipped)</string>
     <string name="playlist_editor_reason_permission_denied">The server restricts writes. </string>
     <string name="playlist_editor_reason_privacy_unsupported">Could not confirm the server will keep the new playlist private. </string>

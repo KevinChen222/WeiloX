@@ -129,6 +129,7 @@ fun ArtistDetailScreen(
     onOpenAlbum: (Album) -> Unit,
     onOpenAlbumWithAnchor: ((Album, AlbumZoomAnchor) -> Unit)? = null,
     onPlayAlbumQuick: (Album, AlbumQuickPlayMode) -> Unit,
+    onShuffleArtist: ((Artist, List<Album>, List<Song>) -> Unit)? = null,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
     onToggleFavoriteArtist: ((Artist) -> Unit)? = null,
     onScrollMinimizedChanged: (Boolean) -> Unit = {},
@@ -523,6 +524,7 @@ fun ArtistDetailScreen(
                                 playButtonIconTint = playButtonIconTint,
                                 favoriteActiveTint = favoriteActiveTint,
                                 onPlayAlbumQuick = onPlayAlbumQuick,
+                                onShuffleArtist = onShuffleArtist,
                                 onPlayArtistSongs = onPlayArtistSongs,
                                 onToggleFavoriteArtist = onToggleFavoriteArtist,
                             )
@@ -691,6 +693,7 @@ fun ArtistDetailScreen(
             ArtistDetailTopChrome(
                 artist = artist,
                 sortedAlbums = sortedAlbums,
+                pluginSongs = pluginSongs,
                 selectedSortOrder = selectedSortOrder,
                 updateSortOrder = updateSortOrder,
                 statusBarTopDp = statusBarTopDp,
@@ -715,6 +718,7 @@ fun ArtistDetailScreen(
                 contextMenu = contextMenu,
                 onBack = onBack,
                 onPlayAlbumQuick = onPlayAlbumQuick,
+                onShuffleArtist = onShuffleArtist,
                 onToggleFavoriteArtist = onToggleFavoriteArtist,
                 modifier = Modifier.align(Alignment.TopCenter),
             )

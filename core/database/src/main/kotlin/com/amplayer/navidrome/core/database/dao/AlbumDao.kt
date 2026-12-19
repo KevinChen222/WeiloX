@@ -58,6 +58,17 @@ data class AlbumCopyrightRow(
     val copyright: String?,
 )
 
+data class AlbumGenreCoverRow(
+    val coverArtId: String,
+    val genres: List<String>,
+)
+
+data class ByGenreListCoverRow(
+    val filterKey: String,
+    val coverArtId: String,
+    val minSortOrder: Int,
+)
+
 @Dao
 interface AlbumDao {
 
@@ -316,6 +327,41 @@ interface AlbumDao {
     @Query("SELECT COUNT(*) FROM albums WHERE serverId = :serverId")
     suspend fun countByServer(serverId: String): Int
 
+    @Query(
+        """
+        SELECT coverArtId, genres FROM albums
+        WHERE serverId = :serverId
+          AND (:musicFolderId IS NULL OR musicFolderId = :musicFolderId)
+          AND coverArtId IS NOT NULL
+          AND coverArtId != ''
+          AND genres != '[]'
+        ORDER BY playCount DESC, COALESCE(createdAtEpochMs, 0) DESC, id ASC
+        LIMIT :limit
+        """,
+    )
+    suspend fun getAlbumGenreCoverSamples(
+        serverId: String,
+        musicFolderId: String?,
+        limit: Int = 2000,
+    ): List<AlbumGenreCoverRow>
+
+    @Query(
+        """
+        SELECT e.filterKey AS filterKey, a.coverArtId AS coverArtId, MIN(e.sortOrder) AS minSortOrder
+        FROM album_list_entries AS e
+        INNER JOIN albums AS a
+            ON a.serverId = e.serverId AND a.id = e.albumId
+        WHERE e.serverId = :serverId
+          AND e.listType = :listType
+          AND a.coverArtId IS NOT NULL
+          AND a.coverArtId != ''
+        GROUP BY e.filterKey
+        """,
+    )
+    suspend fun getByGenreListCoverSamples(
+        serverId: String,
+        listType: String,
+    ): List<ByGenreListCoverRow>
 
     @Query("DELETE FROM albums WHERE serverId = :serverId")
     suspend fun deleteByServer(serverId: String)

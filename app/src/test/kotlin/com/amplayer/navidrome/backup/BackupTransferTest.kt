@@ -1227,6 +1227,10 @@ class BackupTransferTest {
         override suspend fun setEnableAmllTtmlDb(enabled: Boolean) = state.update { it.copy(enableAmllTtmlDb = enabled) }
         override suspend fun setShowTranslation(show: Boolean) = state.update { it.copy(showTranslation = show) }
         override suspend fun setShowRomanization(show: Boolean) = state.update { it.copy(showRomanization = show) }
+        override suspend fun setInactiveLineBlurEnabled(enabled: Boolean) =
+            state.update { it.copy(inactiveLineBlurEnabled = enabled) }
+        override suspend fun setKeepScreenOn(enabled: Boolean) =
+            state.update { it.copy(keepScreenOn = enabled) }
     }
 
     /** Mirrors [com.amplayer.navidrome.core.subsonic.storage.DataStoreServerRepository.restoreBackupServers] merge-by-ID semantics. */
