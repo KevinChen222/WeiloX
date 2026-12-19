@@ -43,6 +43,7 @@ import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.local.LocalFolderStats
 import com.amplayer.navidrome.ui.ServerFormCard
 import com.amplayer.navidrome.ui.ServerFormError
+import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.local.ConfirmedLocalFolderRemoval
 import com.amplayer.navidrome.ui.local.LocalFolderManagerCard
 import com.amplayer.navidrome.ui.local.LocalScannerSettingsSection
@@ -99,6 +100,8 @@ internal fun LocalSourceDetailScreen(
         LocalFolderManifestCodec.enabledFolders(server.primaryUrl).isNotEmpty()
     }
 
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -116,6 +119,7 @@ internal fun LocalSourceDetailScreen(
                     backdrop = topBarBackdrop,
                     enabled = true,
                     freezeRecording = { isNavTransitioning || dialogBackdropTracker.isActive },
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
                 .verticalScroll(rememberScrollState())
                 .padding(

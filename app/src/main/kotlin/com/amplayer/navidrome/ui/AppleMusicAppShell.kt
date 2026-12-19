@@ -424,6 +424,18 @@ fun AppleMusicAppShell(
                             )
                             .background(amColors.bgCanvas),
                     ) {
+                        val miniPlayerLongPressCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
+                            activeServerId = activeServerId,
+                            libraryBrowseViewModel = libraryBrowseViewModel,
+                            uiSettingsViewModel = uiSettingsViewModel,
+                            downloadsViewModel = downloadsViewModel,
+                            navState = navState,
+                            playerSheetState = playerSheetState,
+                            albumZoomController = albumZoomController,
+                            morphAnchors = morphAnchors,
+                            backdrop = liquidBackdrop,
+                        )
+
                         // Base Stage (Main Content Tree + Bottom Dock) stays mounted without scaling
                         // so LiquidBackdrop sources are never re-recorded per frame during modals.
                         Box(modifier = Modifier.fillMaxSize()) {
@@ -439,18 +451,6 @@ fun AppleMusicAppShell(
                                 contextMenuState = contextMenuState,
                                 liquidBackdrop = liquidBackdrop,
                                 isOccludedByModal = isSettledModalOccludingBrowse,
-                            )
-
-                            val miniPlayerLongPressCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
-                                activeServerId = activeServerId,
-                                libraryBrowseViewModel = libraryBrowseViewModel,
-                                uiSettingsViewModel = uiSettingsViewModel,
-                                downloadsViewModel = downloadsViewModel,
-                                navState = navState,
-                                playerSheetState = playerSheetState,
-                                albumZoomController = albumZoomController,
-                                morphAnchors = morphAnchors,
-                                backdrop = liquidBackdrop,
                             )
 
                             if (isSignedIn) {
@@ -501,17 +501,7 @@ fun AppleMusicAppShell(
                             morphAnchors = morphAnchors,
                             isWideLayout = isWideLayout,
                             backdropDarknessProvider = dockBackdropDarknessProvider,
-                            miniPlayerLongPressMenuCallbacks = rememberMiniPlayerLongPressMenuCallbacks(
-                                activeServerId = activeServerId,
-                                libraryBrowseViewModel = libraryBrowseViewModel,
-                                uiSettingsViewModel = uiSettingsViewModel,
-                                downloadsViewModel = downloadsViewModel,
-                                navState = navState,
-                                playerSheetState = playerSheetState,
-                                albumZoomController = albumZoomController,
-                                morphAnchors = morphAnchors,
-                                backdrop = liquidBackdrop,
-                            ),
+                            miniPlayerLongPressMenuCallbacks = miniPlayerLongPressCallbacks,
                             isOccludedByModal = isSettledModalOccludingBrowse,
                             onRemediatePluginPlaybackError = { pluginServerId, errorCode ->
                                 playerPluginAuthTargetServerId = pluginServerId

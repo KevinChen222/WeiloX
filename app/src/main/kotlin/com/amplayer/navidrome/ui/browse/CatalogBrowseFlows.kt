@@ -9,6 +9,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.LibraryAlbumSortOrder
 import com.amplayer.navidrome.core.model.LibrarySongSortOrder
+import com.amplayer.navidrome.core.model.MusicFolder
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
@@ -19,10 +20,11 @@ import com.amplayer.navidrome.core.subsonic.model.AlbumListType
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.ui.ActiveTrackIndicator
+import com.amplayer.navidrome.ui.LibraryArtistsState
 import com.amplayer.navidrome.ui.LibraryCountsState
 import com.amplayer.navidrome.ui.LibraryOverviewState
 import com.amplayer.navidrome.ui.MiniPlayerSnapshot
-import com.amplayer.navidrome.ui.buildLibraryOverviewState
+import com.amplayer.navidrome.ui.buildLibraryArtistsState
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
 import com.amplayer.navidrome.ui.resolveMiniPlayerHasNext
 import com.amplayer.navidrome.ui.withoutTickingPosition
@@ -161,6 +163,34 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
 
+    val libraryArtists: StateFlow<LibraryArtistsState> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) {
+                flowOf(LibraryArtistsState())
+            } else {
+                libraryRepository.observeArtists(serverId)
+                    .distinctUntilChanged()
+                    .map(::buildLibraryArtistsState)
+                    .distinctUntilChanged()
+                    .flowOn(Dispatchers.Default)
+            }
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = LibraryArtistsState())
+
+    val libraryMusicFolders: StateFlow<ImmutableList<MusicFolder>> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) {
+                flowOf(persistentListOf())
+            } else {
+                libraryRepository.observeMusicFolders(serverId).distinctUntilChanged()
+            }
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
+
     val libraryOverview: StateFlow<LibraryOverviewState> = activeServer
         .map { server -> server?.takeUnless { it.isPlugin }?.id }
         .distinctUntilChanged()
@@ -168,17 +198,32 @@ internal class CatalogBrowseFlows(
             if (serverId == null) {
                 flowOf(LibraryOverviewState())
             } else {
+                val sortedArtistsFlow = libraryRepository.observeArtists(serverId)
+                    .distinctUntilChanged()
+                    .map(::buildLibraryArtistsState)
+                val visiblePlaylistsFlow = libraryRepository.observePlaylists(serverId)
+                    .distinctUntilChanged()
+                    .map { list -> list.filterNot(::isHiddenSystemRecommendationPlaylist).toImmutableList() }
+                    .distinctUntilChanged()
                 combine(
-                    libraryRepository.observeArtists(serverId),
-                    libraryRepository.observePlaylists(serverId),
-                    libraryRepository.observeGenres(serverId),
-                    libraryRepository.observeStarred(serverId),
-                    libraryRepository.observeMusicFolders(serverId),
-                ) { artists, playlists, genres, starred, folders ->
-                    buildLibraryOverviewState(artists, playlists, genres, starred, folders)
-                }.combine(libraryRepository.observeSongCount(serverId)) { state, songCount ->
+                    sortedArtistsFlow,
+                    visiblePlaylistsFlow,
+                    libraryRepository.observeGenres(serverId).distinctUntilChanged(),
+                    libraryRepository.observeStarred(serverId).distinctUntilChanged(),
+                    libraryRepository.observeMusicFolders(serverId).distinctUntilChanged(),
+                ) { artistsState, visiblePlaylists, genres, starred, folders ->
+                    LibraryOverviewState(
+                        artists = artistsState.artists,
+                        playlists = visiblePlaylists,
+                        genres = genres,
+                        starred = starred,
+                        musicFolders = folders,
+                        sortedArtists = artistsState.sortedArtists,
+                        artistLetterIndexMap = artistsState.artistLetterIndexMap,
+                    )
+                }.combine(libraryRepository.observeSongCount(serverId).distinctUntilChanged()) { state, songCount ->
                     state.copy(songCount = songCount)
-                }.flowOn(Dispatchers.Default)
+                }.distinctUntilChanged().flowOn(Dispatchers.Default)
             }
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = LibraryOverviewState())

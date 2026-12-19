@@ -24,6 +24,8 @@ import com.amplayer.navidrome.core.liquidglass.tokens.effectiveLiquidStiffness
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPhysicsDefaults
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 /**
@@ -68,16 +70,37 @@ class LiquidButtonState(
     private var catchBaseOffset by mutableStateOf(Offset.Zero)
     private var isPressedState by mutableStateOf(false)
     private var isDraggingState by mutableStateOf(false)
+    private var hasLiveTouchDelta by mutableStateOf(false)
+    private var liveDragX by mutableFloatStateOf(0f)
+    private var liveDragY by mutableFloatStateOf(0f)
     private var lastHighlightX by mutableFloatStateOf(0f)
     private var lastHighlightY by mutableFloatStateOf(0f)
+    private var catchOffsetJob: Job? = null
+    private var gestureEpoch: Int = 0
 
     // Cached density-scaled physics params to avoid per-frame object allocation in draw/layer scopes.
     private var cachedDensity: Float = Float.NaN
     private var cachedDefaults: LiquidPhysicsDefaults? = null
     private var cachedParams: LiquidPhysicsParams = LiquidPhysicsParams.Default
 
+    // 1-slot per-state deformation memo so layerBlock, foreground graphicsLayer, and onDrawFront
+    // share one evaluation per frame and resting draws allocate zero objects.
+    private var memoValid: Boolean = false
+    private var memoWidthBits: Int = 0
+    private var memoHeightBits: Int = 0
+    private var memoPressBits: Int = 0
+    private var memoDeltaXBits: Int = 0
+    private var memoDeltaYBits: Int = 0
+    private var memoPointerXBits: Int = 0
+    private var memoPointerYBits: Int = 0
+    private var memoDispersionBits: Int = 0
+    private var memoReducedMotion: Boolean = false
+    private var memoParams: LiquidPhysicsParams? = null
+    private var memoDeformation: LiquidDeformation = LiquidDeformation.Rest
+
     val pressProgress: Float get() = pressProgressAnim.value
-    val dragDelta: Offset get() = dragDeltaAnim.value
+    val dragDelta: Offset
+        get() = if (hasLiveTouchDelta) Offset(liveDragX, liveDragY) else dragDeltaAnim.value
     val isPressed: Boolean get() = isPressedState
     val isDragging: Boolean get() = isDraggingState
 
@@ -138,14 +161,22 @@ class LiquidButtonState(
      * Preserves any residual rebound displacement so mid-flight re-catch never snaps.
      */
     fun onPressDown(position: Offset) {
+        ++gestureEpoch
+        catchOffsetJob?.cancel()
+        catchOffsetJob = null
+        val previousDelta = dragDelta
         isPressedState = true
         isDraggingState = false
+        hasLiveTouchDelta = false
         touchOrigin = position
-        catchBaseOffset = dragDeltaAnim.value
+        catchBaseOffset = previousDelta
         lastHighlightX = position.x
         lastHighlightY = position.y
 
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (dragDeltaAnim.value != previousDelta) {
+                dragDeltaAnim.snapTo(previousDelta)
+            }
             highlightPointerAnim.snapTo(position)
             glowDispersionAnim.snapTo(0f)
         }
@@ -153,65 +184,76 @@ class LiquidButtonState(
             pressProgressAnim.animateTo(1f, pressAttackSpring())
         }
         if (catchBaseOffset != Offset.Zero) {
-            scope.launch {
+            catchOffsetJob = scope.launch {
                 dragDeltaAnim.animateTo(Offset.Zero, catchOffsetSpring())
             }
         }
     }
 
     /**
-     * Updates fingertip highlight while still inside touchSlop (before drag lock or scroll yield).
+     * Updates fingertip highlight while still inside touchSlop (before drag lock or scroll yield)
+     * without launching per-sample coroutines or acquiring `MutatorMutex`.
      */
     fun onPressMoveWithinSlop(
         pointerPosition: Offset,
         deltaFromDown: Offset,
     ) {
+        catchOffsetJob?.cancel()
+        catchOffsetJob = null
         lastHighlightX = pointerPosition.x
         lastHighlightY = pointerPosition.y
-        scope.launch {
-            highlightPointerAnim.snapTo(pointerPosition)
-        }
-        val microDelta = Offset(deltaFromDown.x * 0.35f, deltaFromDown.y * 0.35f)
-        scope.launch {
-            dragDeltaAnim.snapTo(catchBaseOffset * 0.5f + microDelta)
-        }
+        liveDragX = catchBaseOffset.x * 0.5f + deltaFromDown.x * 0.35f
+        liveDragY = catchBaseOffset.y * 0.5f + deltaFromDown.y * 0.35f
+        hasLiveTouchDelta = true
     }
 
     /**
      * Drives continuous directional glass deformation and compensated fingertip highlight tracking
-     * once the gesture locks into interactive glass drag.
+     * once the gesture locks into interactive glass drag without per-sample coroutine launches.
      */
     fun onDragMove(
         pointerPosition: Offset,
         deltaFromDown: Offset,
         elapsedSinceDownMs: Long,
     ) {
+        catchOffsetJob?.cancel()
+        catchOffsetJob = null
         isDraggingState = true
         lastHighlightX = pointerPosition.x
         lastHighlightY = pointerPosition.y
 
         val catchBlend = (1f - (elapsedSinceDownMs.toFloat() / 90f)).coerceIn(0f, 1f)
-        val blendedDelta = Offset(
-            x = catchBaseOffset.x * catchBlend + deltaFromDown.x,
-            y = catchBaseOffset.y * catchBlend + deltaFromDown.y,
-        )
-        scope.launch {
-            highlightPointerAnim.snapTo(pointerPosition)
-            dragDeltaAnim.snapTo(blendedDelta)
-        }
+        liveDragX = catchBaseOffset.x * catchBlend + deltaFromDown.x
+        liveDragY = catchBaseOffset.y * catchBlend + deltaFromDown.y
+        hasLiveTouchDelta = true
     }
 
     /**
      * Launches soft spring rebound across press swell, directional deformation, and translation.
+     * Snaps `dragDeltaAnim` and `highlightPointerAnim` synchronously via [CoroutineStart.UNDISPATCHED]
+     * BEFORE clearing live touch flags so release never flashes to `Offset.Zero` for 1 frame.
      */
     fun onReleaseOrCancel() {
-        isPressedState = false
-        isDraggingState = false
+        val releaseEpoch = ++gestureEpoch
+        catchOffsetJob?.cancel()
+        catchOffsetJob = null
+        val shouldSnapLiveDelta = hasLiveTouchDelta
+        val snapDelta = Offset(liveDragX, liveDragY)
+        val snapPointer = Offset(lastHighlightX, lastHighlightY)
+        val releaseOrigin = touchOrigin
         catchBaseOffset = Offset.Zero
-        scope.launch {
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            if (shouldSnapLiveDelta) {
+                dragDeltaAnim.snapTo(snapDelta)
+            }
+            highlightPointerAnim.snapTo(snapPointer)
+            if (gestureEpoch != releaseEpoch) return@launch
+            hasLiveTouchDelta = false
+            isPressedState = false
+            isDraggingState = false
             launch { pressProgressAnim.animateTo(0f, reboundFloatSpring()) }
             launch { dragDeltaAnim.animateTo(Offset.Zero, reboundOffsetSpring()) }
-            launch { highlightPointerAnim.animateTo(touchOrigin, reboundOffsetSpring()) }
+            launch { highlightPointerAnim.animateTo(releaseOrigin, reboundOffsetSpring()) }
             launch { glowDispersionAnim.animateTo(1f, glowDispersionSpring()) }
         }
     }
@@ -226,24 +268,63 @@ class LiquidButtonState(
         reducedMotion: Boolean = false,
     ): LiquidDeformation {
         val params = resolveCachedParams(density)
-        val delta = dragDeltaAnim.value
-        val pointer = if (isPressedState || isDraggingState) {
+        val delta = dragDelta
+        val activeTouch = isPressedState || isDraggingState || hasLiveTouchDelta
+        val pointer = if (activeTouch) {
             Offset(lastHighlightX, lastHighlightY)
         } else {
             highlightPointerAnim.value
         }
-        return LiquidTouchMath.computeDeformation(
+        val press = pressProgressAnim.value
+        val dispersion = if (activeTouch) 0f else glowDispersionAnim.value
+        val wBits = size.width.toRawBits()
+        val hBits = size.height.toRawBits()
+        val pBits = press.toRawBits()
+        val dxBits = delta.x.toRawBits()
+        val dyBits = delta.y.toRawBits()
+        val pxBits = pointer.x.toRawBits()
+        val pyBits = pointer.y.toRawBits()
+        val dispBits = dispersion.toRawBits()
+        if (
+            memoValid &&
+            wBits == memoWidthBits &&
+            hBits == memoHeightBits &&
+            pBits == memoPressBits &&
+            dxBits == memoDeltaXBits &&
+            dyBits == memoDeltaYBits &&
+            pxBits == memoPointerXBits &&
+            pyBits == memoPointerYBits &&
+            dispBits == memoDispersionBits &&
+            reducedMotion == memoReducedMotion &&
+            params === memoParams
+        ) {
+            return memoDeformation
+        }
+        val computed = LiquidTouchMath.computeDeformation(
             widthPx = size.width,
             heightPx = size.height,
-            pressProgress = pressProgressAnim.value,
+            pressProgress = press,
             touchOriginX = pointer.x - delta.x,
             touchOriginY = pointer.y - delta.y,
             pointerX = pointer.x,
             pointerY = pointer.y,
             reducedMotion = reducedMotion,
             params = params,
-            glowDispersion = if (isPressedState || isDraggingState) 0f else glowDispersionAnim.value,
+            glowDispersion = dispersion,
         )
+        memoValid = true
+        memoWidthBits = wBits
+        memoHeightBits = hBits
+        memoPressBits = pBits
+        memoDeltaXBits = dxBits
+        memoDeltaYBits = dyBits
+        memoPointerXBits = pxBits
+        memoPointerYBits = pyBits
+        memoDispersionBits = dispBits
+        memoReducedMotion = reducedMotion
+        memoParams = params
+        memoDeformation = computed
+        return computed
     }
 }
 

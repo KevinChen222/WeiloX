@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui
 
+import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
@@ -7,14 +8,18 @@ import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 /**
  * Classifies how complete a cached [AlbumWithSongs] snapshot is relative to its summary metadata.
  */
+@Immutable
 internal sealed interface AlbumCacheCompleteness {
     /** Local library album with tracks, or remote album whose cached tracks meet/exceed the expected count. */
+    @Immutable
     data class Complete(val songs: List<Song>) : AlbumCacheCompleteness
 
     /** Remote album with cached tracks whose expected total track count is unknown (`songCount == 0`). */
+    @Immutable
     data class UnknownCompleteness(val songs: List<Song>) : AlbumCacheCompleteness
 
     /** Remote album known to have fewer cached tracks than its expected track count. */
+    @Immutable
     data class Partial(val songs: List<Song>, val expectedCount: Int) : AlbumCacheCompleteness
 
     /** No cached album detail or zero cached tracks. */
@@ -24,7 +29,9 @@ internal sealed interface AlbumCacheCompleteness {
 /**
  * User-visible transient feedback emitted by album quick-play when online refresh fails.
  */
+@Immutable
 sealed interface AlbumPlaybackNotice {
+    @Immutable
     data class PartialCacheFallback(
         val cachedCount: Int,
         val expectedCount: Int,
@@ -33,6 +40,7 @@ sealed interface AlbumPlaybackNotice {
     data object LoadFailed : AlbumPlaybackNotice
 }
 
+@Immutable
 internal data class AlbumQuickPlayResolution(
     val songs: List<Song>,
     val notice: AlbumPlaybackNotice? = null,

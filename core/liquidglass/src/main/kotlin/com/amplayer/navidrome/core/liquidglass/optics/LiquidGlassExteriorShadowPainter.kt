@@ -38,6 +38,22 @@ class LiquidGlassExteriorShadowPainter {
     private var cachedBlurKeyPx: Int = -1
     private var cachedBlurFilter: BlurMaskFilter? = null
 
+    private var agslUniformsValid: Boolean = false
+    private var lastCxBits: Int = 0
+    private var lastCyBits: Int = 0
+    private var lastHwBits: Int = 0
+    private var lastHhBits: Int = 0
+    private var lastC0Bits: Int = 0
+    private var lastC1Bits: Int = 0
+    private var lastC2Bits: Int = 0
+    private var lastC3Bits: Int = 0
+    private var lastOffsetYBits: Int = 0
+    private var lastSigmaBits: Int = 0
+    private var lastColorRBits: Int = 0
+    private var lastColorGBits: Int = 0
+    private var lastColorBBits: Int = 0
+    private var lastAlphaBits: Int = 0
+
     fun draw(
         drawScope: DrawScope,
         shape: Shape,
@@ -136,21 +152,62 @@ class LiquidGlassExteriorShadowPainter {
             val pad = (sigma * 3.0f).coerceAtLeast(radiusPx * 1.75f)
             val extraTop = max(0f, -offsetYPx)
             val extraBottom = max(0f, offsetYPx)
-            shader.setFloatUniform("uRectCenter", left + width * 0.5f, top + height * 0.5f)
-            shader.setFloatUniform("uHalfSize", width * 0.5f, height * 0.5f)
-            shader.setFloatUniform("uCornerRadii", c0, c1, c2, c3)
-            shader.setFloatUniform("uOffset", 0f, offsetYPx)
-            shader.setFloatUniform("uSigma", sigma)
-            shader.setFloatUniform(
-                "uShadowColor",
-                shadow.color.red,
-                shadow.color.green,
-                shadow.color.blue,
-                effectiveAlpha,
-            )
-            // Re-bind shader so Android 13-16 HWUI snapshots updated RuntimeShader uniforms.
-            paint.shader = null
-            paint.shader = shader
+            val cx = left + width * 0.5f
+            val cy = top + height * 0.5f
+            val hw = width * 0.5f
+            val hh = height * 0.5f
+            val cr = shadow.color.red
+            val cg = shadow.color.green
+            val cb = shadow.color.blue
+            if (
+                !agslUniformsValid ||
+                paint.shader !== shader ||
+                cx.toRawBits() != lastCxBits ||
+                cy.toRawBits() != lastCyBits ||
+                hw.toRawBits() != lastHwBits ||
+                hh.toRawBits() != lastHhBits ||
+                c0.toRawBits() != lastC0Bits ||
+                c1.toRawBits() != lastC1Bits ||
+                c2.toRawBits() != lastC2Bits ||
+                c3.toRawBits() != lastC3Bits ||
+                offsetYPx.toRawBits() != lastOffsetYBits ||
+                sigma.toRawBits() != lastSigmaBits ||
+                cr.toRawBits() != lastColorRBits ||
+                cg.toRawBits() != lastColorGBits ||
+                cb.toRawBits() != lastColorBBits ||
+                effectiveAlpha.toRawBits() != lastAlphaBits
+            ) {
+                agslUniformsValid = true
+                lastCxBits = cx.toRawBits()
+                lastCyBits = cy.toRawBits()
+                lastHwBits = hw.toRawBits()
+                lastHhBits = hh.toRawBits()
+                lastC0Bits = c0.toRawBits()
+                lastC1Bits = c1.toRawBits()
+                lastC2Bits = c2.toRawBits()
+                lastC3Bits = c3.toRawBits()
+                lastOffsetYBits = offsetYPx.toRawBits()
+                lastSigmaBits = sigma.toRawBits()
+                lastColorRBits = cr.toRawBits()
+                lastColorGBits = cg.toRawBits()
+                lastColorBBits = cb.toRawBits()
+                lastAlphaBits = effectiveAlpha.toRawBits()
+                shader.setFloatUniform("uRectCenter", cx, cy)
+                shader.setFloatUniform("uHalfSize", hw, hh)
+                shader.setFloatUniform("uCornerRadii", c0, c1, c2, c3)
+                shader.setFloatUniform("uOffset", 0f, offsetYPx)
+                shader.setFloatUniform("uSigma", sigma)
+                shader.setFloatUniform(
+                    "uShadowColor",
+                    cr,
+                    cg,
+                    cb,
+                    effectiveAlpha,
+                )
+                // Re-bind shader so Android 13-16 HWUI snapshots updated RuntimeShader uniforms.
+                paint.shader = null
+                paint.shader = shader
+            }
             paint.maskFilter = null
             paint.alpha = 255
             drawScope.drawIntoCanvas { canvas ->

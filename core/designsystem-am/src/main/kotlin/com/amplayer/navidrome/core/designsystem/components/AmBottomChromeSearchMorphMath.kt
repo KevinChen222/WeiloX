@@ -371,11 +371,12 @@ internal fun computeTabBarSympathyCushion(
     isDockMinimized: Boolean = false,
     compactBlend: Float = if (isDockMinimized) 1f else 0f,
 ): MiniPlayerLandingRebound {
-    if (isDockMinimized) return MiniPlayerLandingRebound()
+    if (isDockMinimized || !(rawSheetProgress < 0f)) return MiniPlayerLandingRebound.Rest
     val clampedCompact = if (compactBlend.isFinite()) compactBlend.coerceIn(0f, 1f) else 1f
     val intensity = (1f - clampedCompact).coerceIn(0f, 1f)
-    if (intensity <= 0.001f) return MiniPlayerLandingRebound()
+    if (intensity <= 0.001f) return MiniPlayerLandingRebound.Rest
     val bounce = AmSheetReboundPhysics.decomposeOvershoot(rawSheetProgress).collapseBounce
+    if (bounce <= 0.0001f) return MiniPlayerLandingRebound.Rest
     val j = AmJellyPhysics.computeSympathyJelly(bounce, intensity = intensity)
     return MiniPlayerLandingRebound(
         translationYDp = j.translationYDp,

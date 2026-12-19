@@ -54,6 +54,7 @@ import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
+import com.amplayer.navidrome.ui.browse.mapBrowseState
 import com.amplayer.navidrome.ui.server.displayName
 import com.amplayer.navidrome.ui.settings.PerSourceStorageUiState
 import com.amplayer.navidrome.ui.settings.SourceCacheUsageItem
@@ -66,8 +67,6 @@ import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
-import kotlinx.collections.immutable.persistentListOf
-import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
@@ -82,9 +81,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
@@ -162,220 +159,88 @@ class UiSettingsViewModel internal constructor(
         .stateIn(
             scope = scope,
             started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AppUiPrefsSnapshot(),
+            initialValue = AppUiPrefsSnapshot(
+                appLanguage = appContext?.let(AppLocaleController::readCurrentLanguagePreference)
+                    ?: AppLanguagePreference.SYSTEM,
+                otherCacheLimitMb = CacheRuntimePolicy.otherCacheLimitMb,
+                cacheRefreshPreset = CacheRuntimePolicy.refreshPreset,
+            ),
         )
 
     val appLanguage: StateFlow<AppLanguagePreference> = uiPrefs
-        .map { it.appLanguage }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = appContext?.let(AppLocaleController::readCurrentLanguagePreference)
-                ?: AppLanguagePreference.SYSTEM,
-        )
+        .mapBrowseState { it.appLanguage }
 
     val themeMode: StateFlow<AmThemeMode> = uiPrefs
-        .map { snapshot ->
+        .mapBrowseState { snapshot ->
             runCatching { AmThemeMode.valueOf(snapshot.themeModeName) }
                 .getOrDefault(AmThemeMode.SYSTEM)
         }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AmThemeMode.SYSTEM,
-        )
 
     val glassTier: StateFlow<LiquidGlassTier> = uiPrefs
-        .map { LiquidGlassTier.fromPersistedName(it.glassTierName) }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = LiquidGlassTier.Default,
-        )
+        .mapBrowseState { LiquidGlassTier.fromPersistedName(it.glassTierName) }
 
     val glassBlurStrength: StateFlow<Float> = uiPrefs
-        .map { it.glassBlurStrength }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AppUiPrefsSnapshot.DEFAULT_GLASS_BLUR_STRENGTH,
-        )
+        .mapBrowseState { it.glassBlurStrength }
 
     val customAvatarPath: StateFlow<String?> = uiPrefs
-        .map { it.customAvatarPath }
-        .distinctUntilChanged()
-        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), null)
+        .mapBrowseState { it.customAvatarPath }
 
     val customArtworkState: StateFlow<CustomArtworkState> = uiPrefs
-        .map { it.customArtworkState }
-        .distinctUntilChanged()
-        .stateIn(scope, SharingStarted.WhileSubscribed(5_000L), CustomArtworkState())
+        .mapBrowseState { it.customArtworkState }
 
     val customFontPath: StateFlow<String?> = uiPrefs
-        .map { it.customFontPath }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = null,
-        )
+        .mapBrowseState { it.customFontPath }
 
     val hiddenLibraryCategories: StateFlow<ImmutableSet<LibraryCategoryKey>> = uiPrefs
-        .map { it.hiddenLibraryCategories }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = persistentSetOf(),
-        )
+        .mapBrowseState { it.hiddenLibraryCategories }
 
     val libraryCategoryOrder: StateFlow<ImmutableList<LibraryCategoryKey>> = uiPrefs
-        .map { it.orderedLibraryCategories }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = LibraryCategoryKey.DefaultOrder,
-        )
+        .mapBrowseState { it.orderedLibraryCategories }
 
     val libraryAlbumSortOrder: StateFlow<LibraryAlbumSortOrder> = uiPrefs
-        .map { it.libraryAlbumSortOrder }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = LibraryAlbumSortOrder.RECENTLY_ADDED,
-        )
+        .mapBrowseState { it.libraryAlbumSortOrder }
 
     val libraryAlbumViewMode: StateFlow<LibraryAlbumViewMode> = uiPrefs
-        .map { it.libraryAlbumViewMode }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = LibraryAlbumViewMode.Default,
-        )
+        .mapBrowseState { it.libraryAlbumViewMode }
 
     val artistAlbumSortOrder: StateFlow<ArtistAlbumSortOrder> = uiPrefs
-        .map { it.artistAlbumSortOrder }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = ArtistAlbumSortOrder.Default,
-        )
+        .mapBrowseState { it.artistAlbumSortOrder }
 
     val localDirectorySortOrder: StateFlow<LocalDirectorySortOrder> = uiPrefs
-        .map { it.localDirectorySortOrder }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = LocalDirectorySortOrder.Default,
-        )
+        .mapBrowseState { it.localDirectorySortOrder }
 
     val librarySongSortOrder: StateFlow<LibrarySongSortOrder> = uiPrefs
-        .map { it.librarySongSortOrder }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = LibrarySongSortOrder.Default,
-        )
+        .mapBrowseState { it.librarySongSortOrder }
 
     val nowPlayingBadgeMode: StateFlow<NowPlayingBadgeMode> = uiPrefs
-        .map { it.nowPlayingBadgeMode }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = NowPlayingBadgeMode.Default,
-        )
+        .mapBrowseState { it.nowPlayingBadgeMode }
 
     val swipeRightAction: StateFlow<TrackSwipeAction> = uiPrefs
-        .map { it.swipeRightAction }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = TrackSwipeAction.DefaultRight,
-        )
+        .mapBrowseState { it.swipeRightAction }
 
     val swipeLeftAction: StateFlow<TrackSwipeAction> = uiPrefs
-        .map { it.swipeLeftAction }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = TrackSwipeAction.DefaultLeft,
-        )
+        .mapBrowseState { it.swipeLeftAction }
 
     val homeSectionOrder: StateFlow<ImmutableList<HomeSectionKey>> = uiPrefs
-        .map { it.orderedHomeSections }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = HomeSectionKey.DefaultOrder,
-        )
+        .mapBrowseState { it.orderedHomeSections }
 
     val hiddenHomeSections: StateFlow<ImmutableSet<HomeSectionKey>> = uiPrefs
-        .map { it.hiddenHomeSections }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = HomeSectionKey.DefaultHidden,
-        )
+        .mapBrowseState { it.hiddenHomeSections }
 
     val cloudQueueSyncEnabled: StateFlow<Boolean> = uiPrefs
-        .map { it.cloudQueueSyncEnabled }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
-        )
+        .mapBrowseState { it.cloudQueueSyncEnabled }
 
     val cloudQueueAutoResumeEnabled: StateFlow<Boolean> = uiPrefs
-        .map { it.cloudQueueAutoResumeEnabled }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
-        )
+        .mapBrowseState { it.cloudQueueAutoResumeEnabled }
 
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
-        .map { it.recentSearches }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = persistentListOf(),
-        )
+        .mapBrowseState { it.recentSearches }
 
     val otherCacheLimitMb: StateFlow<Int> = uiPrefs
-        .map { it.otherCacheLimitMb }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = CacheRuntimePolicy.otherCacheLimitMb,
-        )
+        .mapBrowseState { it.otherCacheLimitMb }
 
     val cacheRefreshPreset: StateFlow<CacheRefreshPreset> = uiPrefs
-        .map { it.cacheRefreshPreset }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = CacheRuntimePolicy.refreshPreset,
-        )
+        .mapBrowseState { it.cacheRefreshPreset }
 
     val playbackSettings: StateFlow<PlaybackSettings> = playbackSettingsRepository.settings
         .stateIn(
@@ -385,13 +250,7 @@ class UiSettingsViewModel internal constructor(
         )
 
     val offlineMode: StateFlow<Boolean> = playbackSettings
-        .map { it.offlineMode }
-        .distinctUntilChanged()
-        .stateIn(
-            scope = scope,
-            started = SharingStarted.WhileSubscribed(5_000L),
-            initialValue = false,
-        )
+        .mapBrowseState { it.offlineMode }
 
     fun setThemeMode(mode: AmThemeMode) {
         scope.launch {

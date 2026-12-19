@@ -66,6 +66,14 @@ internal interface PlaybackEngineHost {
     fun updateActiveServerId(serverId: ServerId?)
     fun clearErrorMessage()
     fun retryCurrentPlayback(autoPlay: Boolean = true)
+    fun tryPromoteActiveCrossfade(
+        targetQueueItemId: String,
+        outgoingPositionMs: Long? = null,
+        hasExplicitOutgoingPosition: Boolean = false,
+        userSkip: Boolean = false,
+        allowStandbyAtZero: Boolean = false,
+        expectedTargetQueueIndex: Int? = null,
+    ): Boolean
 }
 
 /**
@@ -278,12 +286,39 @@ internal class QueueRestoreCoordinator(
             flushPodcastPauseOrStop(clearTracking = false)
         }
 
+        val currentExo = host.player
+        val targetId = before.items[index].queueItemId
+        val outgoingId = before.currentItem?.queueItemId
+        if (currentExo != null && outgoingId != null && targetId != outgoingId) {
+            val explicitDeparture = userSkip &&
+                host.scrobbleRecommendationSync.isTrackingRecommendationItem(outgoingId) &&
+                currentExo.currentMediaItem?.mediaId == outgoingId &&
+                currentExo.playbackState != Player.STATE_IDLE &&
+                currentExo.playbackState != Player.STATE_ENDED && currentExo.playerError == null
+            val outgoingPosMs = if (currentExo.currentMediaItem?.mediaId == outgoingId &&
+                currentExo.playbackState != Player.STATE_IDLE
+            ) {
+                currentExo.currentPosition.coerceAtLeast(0L)
+            } else {
+                null
+            }
+            if (host.tryPromoteActiveCrossfade(
+                    targetQueueItemId = targetId,
+                    outgoingPositionMs = outgoingPosMs,
+                    hasExplicitOutgoingPosition = outgoingPosMs != null,
+                    userSkip = explicitDeparture,
+                    allowStandbyAtZero = true,
+                    expectedTargetQueueIndex = index,
+                )
+            ) {
+                return
+            }
+        }
+
         host.effects.cancelCrossfade()
         host.effects.resetCrossfadeAttempt()
         nextTrackPreloader?.cancel()
-        val exo = host.player ?: return
-        val targetId = before.items[index].queueItemId
-        val outgoingId = before.currentItem?.queueItemId
+        val exo = currentExo ?: return
         val explicitDeparture = userSkip && outgoingId != null && targetId != outgoingId &&
             host.scrobbleRecommendationSync.isTrackingRecommendationItem(outgoingId) &&
             exo.currentMediaItem?.mediaId == outgoingId &&
@@ -324,8 +359,10 @@ internal class QueueRestoreCoordinator(
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) {
             host.scrobbleRecommendationSync.onRepeatTransition()
         }
+        var autoTrackEndedStopped = false
         if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
-            if (onAutoTrackEnded()) host.effects.cancelCrossfade()
+            autoTrackEndedStopped = onAutoTrackEnded()
+            if (autoTrackEndedStopped) host.effects.cancelCrossfade()
         }
         val exo = host.player ?: return
         val id = mediaItem?.mediaId ?: return
@@ -334,6 +371,27 @@ internal class QueueRestoreCoordinator(
         val newIndex = snapshot.items.indexOfFirst { it.queueItemId == id }
         if (newIndex < 0) return
         if (newIndex != snapshot.currentIndex) {
+            val currentId = snapshot.currentItem?.queueItemId
+            val canAttemptPromotion = !autoTrackEndedStopped && (
+                reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+                )
+            if (canAttemptPromotion) {
+                val isSeekSkip = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK &&
+                    currentId != null &&
+                    host.scrobbleRecommendationSync.isTrackingRecommendationItem(currentId)
+                if (host.tryPromoteActiveCrossfade(
+                        targetQueueItemId = id,
+                        outgoingPositionMs = null,
+                        hasExplicitOutgoingPosition = false,
+                        userSkip = isSeekSkip,
+                        allowStandbyAtZero = reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK,
+                        expectedTargetQueueIndex = newIndex,
+                    )
+                ) {
+                    return
+                }
+            }
             host.effects.cancelCrossfade()
             val updated = host.queueManager.skipToIndex(newIndex)
             syncMediaItemsWithPlayer(updated)
@@ -395,10 +453,19 @@ internal class QueueRestoreCoordinator(
     fun syncMediaItemsWithPlayer(snapshot: PlaybackQueueSnapshot, selectCurrent: Boolean = true) {
         val exo = host.player ?: return
         val currentId = snapshot.currentItem?.queueItemId
-        val nextId = snapshot.items.getOrNull(snapshot.currentIndex + 1)?.queueItemId
-        val playerNextId = (exo.currentMediaItemIndex + 1).takeIf { it in 0 until exo.mediaItemCount }
-            ?.let { exo.getMediaItemAt(it).mediaId }
-        if (exo.currentMediaItem?.mediaId != currentId || playerNextId != nextId) host.effects.cancelCrossfade()
+        val expectedNextIndex = PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(snapshot)
+        val expectedNextId = expectedNextIndex?.let { snapshot.items.getOrNull(it)?.queueItemId }
+        val activeTransition = host.effects.activeCrossfadeTransition
+        val playerMatchesExpectedNext = expectedNextId != null && exo.indexOfMediaId(expectedNextId) >= 0
+        if (exo.currentMediaItem?.mediaId != currentId ||
+            (activeTransition != null && (
+                activeTransition.currentId != currentId ||
+                    activeTransition.nextId != expectedNextId ||
+                    !playerMatchesExpectedNext
+                ))
+        ) {
+            host.effects.cancelCrossfade()
+        }
         val desiredIds = snapshot.items.map { it.queueItemId }
         val existingIds = MutableList(exo.mediaItemCount) { exo.getMediaItemAt(it).mediaId }
         if (existingIds == desiredIds && (!selectCurrent || exo.currentMediaItem?.mediaId == currentId)) return

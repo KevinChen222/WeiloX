@@ -194,7 +194,7 @@ class AmllTtmlDbLyricsProvider(
     )
 
     private fun normalizeKey(raw: String): String =
-        raw.lowercase().replace(Regex("[\\s\\p{Punct}]+"), "")
+        raw.lowercase().replace(NORMALIZE_KEY_REGEX, "")
 
     @Serializable
     private data class AmllRawIndexLine(
@@ -209,5 +209,6 @@ class AmllTtmlDbLyricsProvider(
         private const val MAX_TTML_BYTES = 2 * 1024 * 1024L
         const val DEFAULT_BASE_URL: String =
             "https://raw.githubusercontent.com/amll-dev/amll-ttml-db/main"
+        private val NORMALIZE_KEY_REGEX = Regex("[\\s\\p{Punct}]+")
     }
 }

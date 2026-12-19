@@ -25,6 +25,7 @@ import com.amplayer.navidrome.core.subsonic.model.SubsonicPlayQueue
 import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 import kotlinx.serialization.json.JsonPrimitive
@@ -87,7 +88,11 @@ internal object SubsonicMappers {
             artistImageUrl = dto.artistImageUrl?.takeIf { it.isNotBlank() },
             isStarred = !dto.starred.isNullOrBlank(),
             starredAtEpochMs = parseIsoTimestampMs(dto.starred),
-            roles = dto.roles.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toImmutableList(),
+            roles = if (dto.roles.isEmpty()) {
+                persistentListOf()
+            } else {
+                dto.roles.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toImmutableList()
+            },
         )
     }
 
@@ -103,8 +108,8 @@ internal object SubsonicMappers {
         val title = dto.name?.takeIf { it.isNotBlank() }
             ?: dto.title?.takeIf { it.isNotBlank() }
             ?: "Unknown Album"
-        val artists = dto.artists.mapNotNull(::toArtistRef).toImmutableList()
-        val albumArtists = dto.albumArtists.mapNotNull(::toArtistRef).toImmutableList()
+        val artists = mapArtistRefs(dto.artists)
+        val albumArtists = mapArtistRefs(dto.albumArtists)
         val displayArtist = dto.displayArtist?.takeIf { it.isNotBlank() }
             ?: dto.artist?.takeIf { it.isNotBlank() }
             ?: albumArtists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
@@ -112,14 +117,19 @@ internal object SubsonicMappers {
             ?: "Unknown Artist"
 
         val genres = resolveGenres(dto.genres, dto.genre)
-        val discTitles = dto.discTitles
-            .mapNotNull { entry ->
-                val disc = entry.disc?.takeIf { it >= 1 } ?: return@mapNotNull null
-                val discTitle = entry.title?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
-                disc to discTitle
-            }
-            .toMap()
-            .toImmutableMap()
+        val discTitles = if (dto.discTitles.isEmpty()) {
+            persistentMapOf()
+        } else {
+            dto.discTitles
+                .mapNotNull { entry ->
+                    val disc = entry.disc?.takeIf { it >= 1 } ?: return@mapNotNull null
+                    val discTitle = entry.title?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+                    disc to discTitle
+                }
+                .toMap()
+                .toImmutableMap()
+        }
+        val explicitAlbumCopyright = cleanCopyrightText(dto.copyright)
 
         return Album(
             id = id,
@@ -142,9 +152,9 @@ internal object SubsonicMappers {
             isCompilation = dto.isCompilation == true,
             discTitles = discTitles,
             musicFolderId = dto.musicFolderId.stringOrNull(),
-            copyright = resolveAlbumCopyright(
-                albumCopyright = dto.copyright,
-                songCopyrights = dto.song.map { it.copyright },
+            copyright = explicitAlbumCopyright ?: resolveAlbumCopyright(
+                albumCopyright = null,
+                songCopyrights = if (dto.song.isEmpty()) emptyList() else dto.song.map { it.copyright },
                 recordLabels = dto.recordLabels,
             ),
             releaseTypes = resolveReleaseTypes(dto.releaseTypes),
@@ -235,8 +245,8 @@ internal object SubsonicMappers {
     fun toSong(dto: ChildDto, serverId: ServerId): Song? {
         val id = dto.id.stringOrNull() ?: return null
         val title = dto.title?.takeIf { it.isNotBlank() } ?: "Untitled"
-        val artists = dto.artists.mapNotNull(::toArtistRef).toImmutableList()
-        val albumArtists = dto.albumArtists.mapNotNull(::toArtistRef).toImmutableList()
+        val artists = mapArtistRefs(dto.artists)
+        val albumArtists = mapArtistRefs(dto.albumArtists)
         val displayArtist = dto.displayArtist?.takeIf { it.isNotBlank() }
             ?: dto.artist?.takeIf { it.isNotBlank() }
             ?: artists.joinToString(", ") { it.name }.takeIf { it.isNotBlank() }
@@ -444,6 +454,9 @@ internal object SubsonicMappers {
         return parseIsoTimestampMs(text) ?: text.toLongOrNull()?.takeIf { it > 0L }
     }
 
+    private fun mapArtistRefs(raw: List<ArtistRefDto>): ImmutableList<ArtistRef> =
+        if (raw.isEmpty()) persistentListOf() else raw.mapNotNull(::toArtistRef).toImmutableList()
+
     private fun toArtistRef(dto: ArtistRefDto): ArtistRef? {
         val id = dto.id.stringOrNull() ?: return null
         val name = dto.name?.trim()?.takeIf { it.isNotEmpty() } ?: return null
@@ -454,14 +467,18 @@ internal object SubsonicMappers {
         multiGenres: List<ItemGenreDto>,
         legacyGenre: String?,
     ): ImmutableList<String> {
-        val result = LinkedHashSet<String>()
+        if (multiGenres.isEmpty()) {
+            val single = legacyGenre?.trim()?.takeIf { it.isNotEmpty() }
+            return if (single == null) persistentListOf() else persistentListOf(single)
+        }
+        val result = LinkedHashSet<String>(multiGenres.size)
         multiGenres.forEach { item ->
             item.name?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
         }
         if (result.isEmpty()) {
             legacyGenre?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
         }
-        return result.toImmutableList()
+        return if (result.isEmpty()) persistentListOf() else result.toImmutableList()
     }
 
     internal fun resolveReleaseTypes(raw: List<String>): ImmutableList<String> {
@@ -578,9 +595,52 @@ internal object SubsonicMappers {
 
     internal fun parseIsoTimestampMs(raw: String?): Long? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-        return runCatching { Instant.parse(trimmed).toEpochMilli() }
+        val lastChar = trimmed[trimmed.length - 1]
+        if (lastChar == 'Z' || lastChar == 'z') {
+            try {
+                return Instant.parse(trimmed).toEpochMilli()
+            } catch (_: RuntimeException) {
+                return parseIsoTimestampFallbackMs(trimmed)
+            }
+        }
+        val timeSeparatorIndex = indexOfTimeSeparator(trimmed)
+        if (timeSeparatorIndex >= 0) {
+            return if (hasZoneOffsetAfter(trimmed, timeSeparatorIndex)) {
+                try {
+                    OffsetDateTime.parse(trimmed).toInstant().toEpochMilli()
+                } catch (_: RuntimeException) {
+                    parseIsoTimestampFallbackMs(trimmed)
+                }
+            } else {
+                try {
+                    LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli()
+                } catch (_: RuntimeException) {
+                    parseIsoTimestampFallbackMs(trimmed)
+                }
+            }
+        }
+        return parseIsoTimestampFallbackMs(trimmed)
+    }
+
+    private fun indexOfTimeSeparator(text: String): Int {
+        for (i in 0 until text.length) {
+            val ch = text[i]
+            if (ch == 'T' || ch == 't') return i
+        }
+        return -1
+    }
+
+    private fun hasZoneOffsetAfter(text: String, timeSeparatorIndex: Int): Boolean {
+        for (i in (timeSeparatorIndex + 1) until text.length) {
+            val ch = text[i]
+            if (ch == '+' || ch == '-') return true
+        }
+        return false
+    }
+
+    private fun parseIsoTimestampFallbackMs(trimmed: String): Long? =
+        runCatching { Instant.parse(trimmed).toEpochMilli() }
             .recoverCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }
             .recoverCatching { LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli() }
             .getOrNull()
-    }
 }

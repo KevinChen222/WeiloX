@@ -55,6 +55,7 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sin
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
@@ -1608,12 +1609,23 @@ class AnchorPredictiveBackState<T> {
     var activeAnchorKey: AnchorCardKey? by mutableStateOf(null)
     var progressAnim: Animatable<Float, AnimationVector1D> by mutableStateOf(Animatable(0f))
         private set
+    var liveDragProgress: Float by mutableFloatStateOf(0f)
+        private set
     var swipeEdge: Int by mutableIntStateOf(0)
     var dragOffsetYPx: Float by mutableFloatStateOf(0f)
+
+    val currentProgress: Float
+        get() = if (isDragging) liveDragProgress else progressAnim.value
 
     private var gestureEpoch: Int = 0
     private var pendingCommitStart: PredictiveCommitStart? = null
     private var cancelJob: Job? = null
+
+    private fun resetProgressAnimIfNeeded() {
+        if (progressAnim.value != 0f || progressAnim.isRunning) {
+            progressAnim = Animatable(0f)
+        }
+    }
 
     fun latchCommitStart(start: PredictiveCommitStart) {
         pendingCommitStart = start
@@ -1633,21 +1645,32 @@ class AnchorPredictiveBackState<T> {
         gestureEpoch += 1
         cancelJob?.cancel()
         cancelJob = null
-        progressAnim = Animatable(0f)
-        isActive = true
+        resetProgressAnimIfNeeded()
+        liveDragProgress = 0f
         isDragging = true
+        isActive = true
         previewUnderlayState = underlayState
         activeAnchorKey = anchorKey
         dragOffsetYPx = 0f
         return gestureEpoch
     }
 
+    fun updateGesture(progress: Float, swipeEdge: Int, dragOffsetYPx: Float) {
+        this.swipeEdge = swipeEdge
+        this.dragOffsetYPx = dragOffsetYPx
+        this.liveDragProgress = progress.coerceIn(0f, 1f)
+    }
+
     fun finishCommit(epoch: Int) {
         if (gestureEpoch == epoch) {
+            cancelJob?.cancel()
+            cancelJob = null
+            resetProgressAnimIfNeeded()
             isDragging = false
             isActive = false
             previewUnderlayState = null
             activeAnchorKey = null
+            liveDragProgress = 0f
             dragOffsetYPx = 0f
         }
     }
@@ -1659,7 +1682,7 @@ class AnchorPredictiveBackState<T> {
     ) {
         if (gestureEpoch != epoch) return
         cancelJob?.cancel()
-        val job = scope.launch {
+        val job = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             cancelWithSpring(epoch = epoch, slowMotionFactor = slowMotionFactor)
         }
         cancelJob = job
@@ -1672,8 +1695,11 @@ class AnchorPredictiveBackState<T> {
 
     suspend fun cancelWithSpring(epoch: Int, slowMotionFactor: Float = 1f) {
         if (gestureEpoch != epoch) return
-        isDragging = false
         val anim = progressAnim
+        val startProgress = if (isDragging) liveDragProgress else anim.value
+        anim.snapTo(startProgress)
+        if (gestureEpoch != epoch) return
+        isDragging = false
         anim.animateTo(
             targetValue = 0f,
             animationSpec = SpringSpec(
@@ -1686,9 +1712,11 @@ class AnchorPredictiveBackState<T> {
             ),
         )
         if (gestureEpoch == epoch) {
+            anim.snapTo(0f)
             isActive = false
             previewUnderlayState = null
             activeAnchorKey = null
+            liveDragProgress = 0f
             dragOffsetYPx = 0f
         }
     }
@@ -1697,7 +1725,8 @@ class AnchorPredictiveBackState<T> {
         gestureEpoch += 1
         cancelJob?.cancel()
         cancelJob = null
-        progressAnim = Animatable(0f)
+        resetProgressAnimIfNeeded()
+        liveDragProgress = 0f
         isDragging = false
         isActive = false
         previewUnderlayState = null

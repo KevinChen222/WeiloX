@@ -2,22 +2,18 @@ package com.amplayer.navidrome.core.liquidmenu
 
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventPass
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.SuspendingPointerInputModifierNode
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.findRootCoordinates
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.semantics.disabled
+import androidx.compose.ui.node.DelegatingNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.launch
 
 /**
  * Pure decision outcome for [LiquidMenuTriggerGesturePolicy].
@@ -478,103 +474,254 @@ fun Modifier.liquidMenuPanelDrag(
     isVisible: Boolean = true,
     anchorBoundsInRootProvider: () -> Rect? = { null },
     onDismissAtAnchor: (() -> Unit)? = null,
-): Modifier = composed {
-    val density = LocalDensity.current
-    val dragHysteresisPx = with(density) { 6.dp.toPx() }
-    val currentEnabled by rememberUpdatedState(enabled)
-    val currentVisible by rememberUpdatedState(isVisible)
-    val currentOriginProvider by rememberUpdatedState(panelOriginInRootProvider)
-    val currentCommitQuickTap by rememberUpdatedState(commitQuickTapViaSession)
-    val currentAnchorBoundsProvider by rememberUpdatedState(anchorBoundsInRootProvider)
-    val currentOnDismissAtAnchor by rememberUpdatedState(onDismissAtAnchor)
+): Modifier = this then LiquidMenuPanelDragElement(
+    session = session,
+    panelOriginInRootProvider = panelOriginInRootProvider,
+    enabled = enabled,
+    commitQuickTapViaSession = commitQuickTapViaSession,
+    isVisible = isVisible,
+    anchorBoundsInRootProvider = anchorBoundsInRootProvider,
+    onDismissAtAnchor = onDismissAtAnchor,
+)
 
-    this.pointerInput(session, dragHysteresisPx) {
-        awaitEachGesture {
-            val down = awaitFirstDown(
-                requireUnconsumed = false,
-                pass = PointerEventPass.Initial,
-            )
-            val pointerId = down.id
-            val downLocal = down.position
+private data class LiquidMenuPanelDragElement(
+    val session: LiquidMenuDragSession,
+    val panelOriginInRootProvider: () -> Offset,
+    val enabled: Boolean,
+    val commitQuickTapViaSession: Boolean,
+    val isVisible: Boolean,
+    val anchorBoundsInRootProvider: () -> Rect?,
+    val onDismissAtAnchor: (() -> Unit)?,
+) : ModifierNodeElement<LiquidMenuPanelDragNode>() {
+    override fun create(): LiquidMenuPanelDragNode = LiquidMenuPanelDragNode(
+        session = session,
+        panelOriginInRootProvider = panelOriginInRootProvider,
+        enabled = enabled,
+        commitQuickTapViaSession = commitQuickTapViaSession,
+        isVisible = isVisible,
+        anchorBoundsInRootProvider = anchorBoundsInRootProvider,
+        onDismissAtAnchor = onDismissAtAnchor,
+    )
 
-            // While collapsing (!isVisible), absorb any pointer touches on the shrinking droplet so
-            // rows never accidentally fire mid-close and repeat taps cannot reopen the anchor.
-            if (!currentVisible) {
-                down.consume()
-                session.extendReopenSuppression()
-                try {
-                    while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
-                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                        change.consume()
-                        if (!change.pressed) break
+    override fun update(node: LiquidMenuPanelDragNode) {
+        node.update(
+            session = session,
+            panelOriginInRootProvider = panelOriginInRootProvider,
+            enabled = enabled,
+            commitQuickTapViaSession = commitQuickTapViaSession,
+            isVisible = isVisible,
+            anchorBoundsInRootProvider = anchorBoundsInRootProvider,
+            onDismissAtAnchor = onDismissAtAnchor,
+        )
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = "liquidMenuPanelDrag"
+        properties["enabled"] = enabled
+        properties["isVisible"] = isVisible
+    }
+}
+
+private class LiquidMenuPanelDragNode(
+    private var session: LiquidMenuDragSession,
+    private var panelOriginInRootProvider: () -> Offset,
+    private var enabled: Boolean,
+    private var commitQuickTapViaSession: Boolean,
+    private var isVisible: Boolean,
+    private var anchorBoundsInRootProvider: () -> Rect?,
+    private var onDismissAtAnchor: (() -> Unit)?,
+) : DelegatingNode() {
+
+    fun update(
+        session: LiquidMenuDragSession,
+        panelOriginInRootProvider: () -> Offset,
+        enabled: Boolean,
+        commitQuickTapViaSession: Boolean,
+        isVisible: Boolean,
+        anchorBoundsInRootProvider: () -> Rect?,
+        onDismissAtAnchor: (() -> Unit)?,
+    ) {
+        val sessionChanged = this.session !== session
+        this.session = session
+        this.panelOriginInRootProvider = panelOriginInRootProvider
+        this.enabled = enabled
+        this.commitQuickTapViaSession = commitQuickTapViaSession
+        this.isVisible = isVisible
+        this.anchorBoundsInRootProvider = anchorBoundsInRootProvider
+        this.onDismissAtAnchor = onDismissAtAnchor
+        if (sessionChanged) {
+            pointerInputNode.resetPointerInputHandler()
+        }
+    }
+
+    private val pointerInputNode = delegate(
+        SuspendingPointerInputModifierNode {
+            awaitEachGesture {
+                val dragHysteresisPx = 6.dp.toPx()
+                val activeSession = session
+                val down = awaitFirstDown(
+                    requireUnconsumed = false,
+                    pass = PointerEventPass.Initial,
+                )
+                val pointerId = down.id
+                val downLocal = down.position
+
+                // While collapsing (!isVisible), absorb any pointer touches on the shrinking droplet so
+                // rows never accidentally fire mid-close and repeat taps cannot reopen the anchor.
+                if (!isVisible) {
+                    down.consume()
+                    activeSession.extendReopenSuppression()
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            change.consume()
+                            if (!change.pressed) break
+                        }
+                    } finally {
+                        activeSession.extendReopenSuppression()
                     }
-                } finally {
-                    session.extendReopenSuppression()
+                    return@awaitEachGesture
                 }
-                return@awaitEachGesture
-            }
 
-            if (session.isDragging) return@awaitEachGesture
+                if (activeSession.isDragging) return@awaitEachGesture
 
-            val downRoot = currentOriginProvider() + downLocal
-            val anchorBounds = currentAnchorBoundsProvider()
-            val startedInAnchor = LiquidMenuTapPolicy.isPointInsideRect(downRoot, anchorBounds)
+                val downRoot = panelOriginInRootProvider() + downLocal
+                val anchorBounds = anchorBoundsInRootProvider()
+                val startedInAnchor = LiquidMenuTapPolicy.isPointInsideRect(downRoot, anchorBounds)
 
-            // Reserve the small original trigger button rect strictly for tap-to-dismiss in Initial
-            // pass so child row/tile `.clickable` modifiers underneath never fire on a repeat tap
-            // of the original trigger position (e.g. Now Playing `...` over "分享歌词"), while
-            // still allowing press+drag >= 6dp from that spot to scrub-select menu items seamlessly.
-            if (startedInAnchor) {
-                down.consume()
-                val touchSlop = viewConfiguration.touchSlop
-                val lifecycle = LiquidMenuPanelDragLifecycle(session)
+                // Reserve the small original trigger button rect strictly for tap-to-dismiss in Initial
+                // pass so child row/tile `.clickable` modifiers underneath never fire on a repeat tap
+                // of the original trigger position (e.g. Now Playing `...` over "分享歌词"), while
+                // still allowing press+drag >= 6dp from that spot to scrub-select menu items seamlessly.
+                if (startedInAnchor) {
+                    down.consume()
+                    val touchSlop = viewConfiguration.touchSlop
+                    val lifecycle = LiquidMenuPanelDragLifecycle(activeSession)
+                    try {
+                        while (true) {
+                            val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                            val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                            change.consume()
+                            val rootPos = panelOriginInRootProvider() + change.position
+                            val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
+
+                            if (!change.pressed) {
+                                if (lifecycle.hasClaimedDrag) {
+                                    lifecycle.finishDrag(rootPos)
+                                } else {
+                                    lifecycle.completeWithoutDrag()
+                                    val action = LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                                        downInRoot = downRoot,
+                                        upInRoot = rootPos,
+                                        anchorBoundsInRoot = anchorBounds,
+                                        isMenuReadyForScrub = activeSession.isMenuReadyForScrub,
+                                        hitTargetId = null,
+                                        commitQuickTapViaSession = false,
+                                        anchorSlopPx = touchSlop,
+                                    )
+                                    if (action == PanelQuickTapAction.DISMISS_AT_ANCHOR) {
+                                        onDismissAtAnchor?.invoke()
+                                    }
+                                }
+                                break
+                            }
+
+                            if (!lifecycle.hasClaimedDrag) {
+                                if (
+                                    enabled &&
+                                    LiquidMenuTapPolicy.shouldClaimDragFromReservedAnchor(
+                                        movedPx = moved,
+                                        dragHysteresisPx = dragHysteresisPx,
+                                        touchSlopPx = touchSlop,
+                                        currentPosInRoot = rootPos,
+                                        anchorBoundsInRoot = anchorBounds,
+                                    )
+                                ) {
+                                    lifecycle.claimDrag(
+                                        originInRoot = downRoot,
+                                        initialPositionInRoot = rootPos,
+                                    )
+                                }
+                            } else {
+                                lifecycle.updateDrag(
+                                    positionInRoot = rootPos,
+                                    dragThresholdPx = dragHysteresisPx,
+                                )
+                            }
+                        }
+                    } finally {
+                        lifecycle.cancelIfUnfinished()
+                    }
+                    return@awaitEachGesture
+                }
+
+                if (!enabled) return@awaitEachGesture
+
+                val lifecycle = LiquidMenuPanelDragLifecycle(activeSession)
+                lifecycle.previewHover(downRoot)
+
                 try {
                     while (true) {
-                        val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                        val pass = if (lifecycle.hasClaimedDrag) PointerEventPass.Initial else PointerEventPass.Final
+                        val event = awaitPointerEvent(pass = pass)
                         val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-                        change.consume()
-                        val rootPos = currentOriginProvider() + change.position
-                        val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
+
+                        val rootPos = panelOriginInRootProvider() + change.position
 
                         if (!change.pressed) {
                             if (lifecycle.hasClaimedDrag) {
+                                change.consume()
                                 lifecycle.finishDrag(rootPos)
-                            } else {
-                                lifecycle.completeWithoutDrag()
-                                val action = LiquidMenuTapPolicy.evaluatePanelQuickTap(
+                            } else if (!change.isConsumed) {
+                                val hitId = activeSession.targetRegistry?.hitTestInRoot(rootPos)?.id
+                                val quickTapAction = LiquidMenuTapPolicy.evaluatePanelQuickTap(
                                     downInRoot = downRoot,
                                     upInRoot = rootPos,
-                                    anchorBoundsInRoot = anchorBounds,
-                                    isMenuReadyForScrub = session.isMenuReadyForScrub,
-                                    hitTargetId = null,
-                                    commitQuickTapViaSession = false,
-                                    anchorSlopPx = touchSlop,
+                                    anchorBoundsInRoot = anchorBoundsInRootProvider(),
+                                    isMenuReadyForScrub = activeSession.isMenuReadyForScrub,
+                                    hitTargetId = hitId,
+                                    commitQuickTapViaSession = commitQuickTapViaSession,
                                 )
-                                if (action == PanelQuickTapAction.DISMISS_AT_ANCHOR) {
-                                    currentOnDismissAtAnchor?.invoke()
+                                when (quickTapAction) {
+                                    PanelQuickTapAction.COMMIT_TARGET_VIA_SESSION -> {
+                                        lifecycle.commitQuickTap(
+                                            originInRoot = downRoot,
+                                            finalPositionInRoot = rootPos,
+                                        )
+                                    }
+
+                                    PanelQuickTapAction.DISMISS_AT_ANCHOR -> {
+                                        change.consume()
+                                        lifecycle.completeWithoutDrag()
+                                        onDismissAtAnchor?.invoke()
+                                    }
+
+                                    PanelQuickTapAction.TARGET_HANDLES_TAP,
+                                    PanelQuickTapAction.IGNORE,
+                                    -> {
+                                        lifecycle.completeWithoutDrag()
+                                    }
                                 }
+                            } else {
+                                lifecycle.completeWithoutDrag()
                             }
                             break
                         }
 
                         if (!lifecycle.hasClaimedDrag) {
-                            if (
-                                currentEnabled &&
-                                LiquidMenuTapPolicy.shouldClaimDragFromReservedAnchor(
-                                    movedPx = moved,
-                                    dragHysteresisPx = dragHysteresisPx,
-                                    touchSlopPx = touchSlop,
-                                    currentPosInRoot = rootPos,
-                                    anchorBoundsInRoot = anchorBounds,
-                                )
-                            ) {
+                            val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
+                            if (moved >= dragHysteresisPx) {
+                                change.consume()
                                 lifecycle.claimDrag(
                                     originInRoot = downRoot,
                                     initialPositionInRoot = rootPos,
                                 )
+                            } else {
+                                lifecycle.previewHover(rootPos)
                             }
                         } else {
+                            change.consume()
                             lifecycle.updateDrag(
                                 positionInRoot = rootPos,
                                 dragThresholdPx = dragHysteresisPx,
@@ -584,86 +731,9 @@ fun Modifier.liquidMenuPanelDrag(
                 } finally {
                     lifecycle.cancelIfUnfinished()
                 }
-                return@awaitEachGesture
             }
-
-            if (!currentEnabled) return@awaitEachGesture
-
-            val lifecycle = LiquidMenuPanelDragLifecycle(session)
-            lifecycle.previewHover(downRoot)
-
-            try {
-                while (true) {
-                    val pass = if (lifecycle.hasClaimedDrag) PointerEventPass.Initial else PointerEventPass.Final
-                    val event = awaitPointerEvent(pass = pass)
-                    val change = event.changes.firstOrNull { it.id == pointerId } ?: break
-
-                    val rootPos = currentOriginProvider() + change.position
-
-                    if (!change.pressed) {
-                        if (lifecycle.hasClaimedDrag) {
-                            change.consume()
-                            lifecycle.finishDrag(rootPos)
-                        } else if (!change.isConsumed) {
-                            val hitId = session.targetRegistry?.hitTestInRoot(rootPos)?.id
-                            val quickTapAction = LiquidMenuTapPolicy.evaluatePanelQuickTap(
-                                downInRoot = downRoot,
-                                upInRoot = rootPos,
-                                anchorBoundsInRoot = currentAnchorBoundsProvider(),
-                                isMenuReadyForScrub = session.isMenuReadyForScrub,
-                                hitTargetId = hitId,
-                                commitQuickTapViaSession = currentCommitQuickTap,
-                            )
-                            when (quickTapAction) {
-                                PanelQuickTapAction.COMMIT_TARGET_VIA_SESSION -> {
-                                    lifecycle.commitQuickTap(
-                                        originInRoot = downRoot,
-                                        finalPositionInRoot = rootPos,
-                                    )
-                                }
-
-                                PanelQuickTapAction.DISMISS_AT_ANCHOR -> {
-                                    change.consume()
-                                    lifecycle.completeWithoutDrag()
-                                    currentOnDismissAtAnchor?.invoke()
-                                }
-
-                                PanelQuickTapAction.TARGET_HANDLES_TAP,
-                                PanelQuickTapAction.IGNORE,
-                                -> {
-                                    lifecycle.completeWithoutDrag()
-                                }
-                            }
-                        } else {
-                            lifecycle.completeWithoutDrag()
-                        }
-                        break
-                    }
-
-                    if (!lifecycle.hasClaimedDrag) {
-                        val moved = LiquidMenuTapPolicy.rootDistance(rootPos, downRoot)
-                        if (moved >= dragHysteresisPx) {
-                            change.consume()
-                            lifecycle.claimDrag(
-                                originInRoot = downRoot,
-                                initialPositionInRoot = rootPos,
-                            )
-                        } else {
-                            lifecycle.previewHover(rootPos)
-                        }
-                    } else {
-                        change.consume()
-                        lifecycle.updateDrag(
-                            positionInRoot = rootPos,
-                            dragThresholdPx = dragHysteresisPx,
-                        )
-                    }
-                }
-            } finally {
-                lifecycle.cancelIfUnfinished()
-            }
-        }
-    }
+        },
+    )
 }
 
 internal class TriggerCoordsHolder {

@@ -122,7 +122,7 @@ object LiquidMenuSlidingLensMath {
     private const val WIDE_ROW_HORIZONTAL_LEAD_DP: Float = 3f
     private const val EDGE_OVERSCROLL_FRACTION: Float = 0.16f
 
-    private data class HorizontalBand(
+    internal data class HorizontalBand(
         val targets: List<LiquidMenuTarget>,
         val centerY: Float,
     )
@@ -134,23 +134,10 @@ object LiquidMenuSlidingLensMath {
         val cornerRadiusPx: Float,
     )
 
-    /**
-     * Computes Dock-style continuous 2D sliding pill bounds directly under [fingerLocal] across
-     * horizontal bands of enabled [targets]:
-     * - Vertically across bands, `centerY` tracks `fingerLocal.y` 1:1 with zero detent barrier
-     *   across rows and section dividers, applying soft exponential overscroll past outer bands.
-     * - Horizontally inside multi-column bands (such as a 3-column quick-action strip), `centerX`
-     *   tracks `fingerLocal.x` 1:1 between outer tile centers with soft exponential overscroll.
-     * - Between bands of different widths (e.g., quick strip <-> full-width row), `(centerX, width)`
-     *   morph via `smoothstep` while `(height, cornerRadiusPx)` interpolate linearly.
-     */
-    fun computeContinuousDragBounds(
-        fingerLocal: Offset,
+    internal fun buildHorizontalBands(
         targets: Collection<LiquidMenuTarget>,
-        density: Float = LiquidMenuTargetRegistry.DEFAULT_DENSITY_PX,
-    ): LiquidMenuPillBounds? {
-        if (!fingerLocal.x.isFinite() || !fingerLocal.y.isFinite()) return null
-        val safeDensity = if (density.isFinite() && density > 0f) density else LiquidMenuTargetRegistry.DEFAULT_DENSITY_PX
+        safeDensity: Float,
+    ): List<HorizontalBand> {
         val enabled = targets.filter { target ->
             val r = target.boundsInContainer
             target.isEnabled &&
@@ -160,7 +147,7 @@ object LiquidMenuSlidingLensMath {
                 r.right.isFinite() &&
                 r.bottom.isFinite()
         }
-        if (enabled.isEmpty()) return null
+        if (enabled.isEmpty()) return emptyList()
 
         val sortedByY = enabled.sortedBy { it.boundsInContainer.center.y }
         val bandTolerancePx = BAND_CLUSTER_TOLERANCE_DP * safeDensity
@@ -199,6 +186,36 @@ object LiquidMenuSlidingLensMath {
                 ),
             )
         }
+        return bands
+    }
+
+    /**
+     * Computes Dock-style continuous 2D sliding pill bounds directly under [fingerLocal] across
+     * horizontal bands of enabled [targets]:
+     * - Vertically across bands, `centerY` tracks `fingerLocal.y` 1:1 with zero detent barrier
+     *   across rows and section dividers, applying soft exponential overscroll past outer bands.
+     * - Horizontally inside multi-column bands (such as a 3-column quick-action strip), `centerX`
+     *   tracks `fingerLocal.x` 1:1 between outer tile centers with soft exponential overscroll.
+     * - Between bands of different widths (e.g., quick strip <-> full-width row), `(centerX, width)`
+     *   morph via `smoothstep` while `(height, cornerRadiusPx)` interpolate linearly.
+     */
+    fun computeContinuousDragBounds(
+        fingerLocal: Offset,
+        targets: Collection<LiquidMenuTarget>,
+        density: Float = LiquidMenuTargetRegistry.DEFAULT_DENSITY_PX,
+    ): LiquidMenuPillBounds? {
+        if (!fingerLocal.x.isFinite() || !fingerLocal.y.isFinite()) return null
+        val safeDensity = if (density.isFinite() && density > 0f) density else LiquidMenuTargetRegistry.DEFAULT_DENSITY_PX
+        val bands = buildHorizontalBands(targets, safeDensity)
+        return computeContinuousDragBoundsFromBands(fingerLocal, bands, safeDensity)
+    }
+
+    internal fun computeContinuousDragBoundsFromBands(
+        fingerLocal: Offset,
+        bands: List<HorizontalBand>,
+        safeDensity: Float,
+    ): LiquidMenuPillBounds? {
+        if (!fingerLocal.x.isFinite() || !fingerLocal.y.isFinite() || bands.isEmpty()) return null
 
         if (bands.size == 1) {
             val band = bands[0]
@@ -635,10 +652,15 @@ class LiquidMenuSlidingPillState {
         } else {
             val desiredBounds = if (isDragging && dragPositionInRoot != null) {
                 val fingerLocal = dragPositionInRoot - registry.panelOriginInRoot
-                LiquidMenuSlidingLensMath.computeContinuousDragBounds(
+                val safeDensity = if (density.isFinite() && density > 0f) {
+                    density
+                } else {
+                    LiquidMenuTargetRegistry.DEFAULT_DENSITY_PX
+                }
+                LiquidMenuSlidingLensMath.computeContinuousDragBoundsFromBands(
                     fingerLocal = fingerLocal,
-                    targets = registry.targets.values,
-                    density = density,
+                    bands = registry.obtainHorizontalBands(safeDensity),
+                    safeDensity = safeDensity,
                 ) ?: hoveredTarget.toPillBounds()
             } else {
                 hoveredTarget.toPillBounds()
@@ -803,18 +825,24 @@ private fun AnimateLiquidMenuSlidingPillState(
     // Single 120Hz critically-damped tracking loop; parks via snapshotFlow with zero frame
     // callbacks when settled and wakes immediately on pointer move, hover change, or target layout.
     LaunchedEffect(state, registry) {
-        var lastSignature: SlidingPillWakeSignature? = null
+        var hasLastSig = false
+        var lastTargetId: String? = null
+        var lastDragging = false
+        var lastDragPosPacked: Long = Offset.Unspecified.packedValue
+        var lastTargetCount = -1
         while (true) {
             snapshotFlow {
                 val dragging = currentIsDragging
                 val targetId = currentHoveredTargetId
-                val sig = SlidingPillWakeSignature(
-                    hoveredTargetId = targetId,
-                    isDragging = dragging,
-                    dragPositionInRoot = if (dragging) currentDragPosProvider() else null,
-                    targetCount = registry.targets.size,
-                )
-                !state.isAllSettled() || sig != lastSignature
+                val dragPos = if (dragging) currentDragPosProvider() else null
+                val dragPacked = dragPos?.packedValue ?: Offset.Unspecified.packedValue
+                val targetCount = registry.targets.size
+                val sigChanged = !hasLastSig ||
+                    targetId != lastTargetId ||
+                    dragging != lastDragging ||
+                    dragPacked != lastDragPosPacked ||
+                    targetCount != lastTargetCount
+                !state.isAllSettled() || sigChanged
             }.first { it }
 
             var lastFrameNanos = 0L
@@ -830,14 +858,14 @@ private fun AnimateLiquidMenuSlidingPillState(
                 val dragging = currentIsDragging
                 val targetId = currentHoveredTargetId
                 val dragPos = if (dragging) currentDragPosProvider() else null
+                val stepDragPacked = dragPos?.packedValue ?: Offset.Unspecified.packedValue
+                val stepTargetCount = registry.targets.size
                 val hoveredTarget = targetId?.let { registry.get(it) }?.takeIf { it.isEnabled }
-                val stepSignature = SlidingPillWakeSignature(
-                    hoveredTargetId = targetId,
-                    isDragging = dragging,
-                    dragPositionInRoot = dragPos,
-                    targetCount = registry.targets.size,
-                )
-                lastSignature = stepSignature
+                hasLastSig = true
+                lastTargetId = targetId
+                lastDragging = dragging
+                lastDragPosPacked = stepDragPacked
+                lastTargetCount = stepTargetCount
 
                 state.updateAndStep(
                     hoveredTarget = hoveredTarget,
@@ -852,13 +880,15 @@ private fun AnimateLiquidMenuSlidingPillState(
                 if (state.isAllSettled()) {
                     val postDragging = currentIsDragging
                     val postTargetId = currentHoveredTargetId
-                    val postSignature = SlidingPillWakeSignature(
-                        hoveredTargetId = postTargetId,
-                        isDragging = postDragging,
-                        dragPositionInRoot = if (postDragging) currentDragPosProvider() else null,
-                        targetCount = registry.targets.size,
-                    )
-                    if (postSignature == stepSignature) {
+                    val postDragPacked = (if (postDragging) currentDragPosProvider() else null)?.packedValue
+                        ?: Offset.Unspecified.packedValue
+                    val postTargetCount = registry.targets.size
+                    if (
+                        postTargetId == targetId &&
+                        postDragging == dragging &&
+                        postDragPacked == stepDragPacked &&
+                        postTargetCount == stepTargetCount
+                    ) {
                         break
                     }
                 }
@@ -939,39 +969,42 @@ internal fun LiquidMenuSlidingLensOverlay(
             if (r.isFinite()) r.coerceIn(0f, maxRadius) else maxRadius
         },
         frameProvider = {
+            // Always read Compose state properties first so every Snapshot observer (effects,
+            // highlight, shadow, innerShadow, onDrawFront) subscribes cleanly, then hit the 1-slot
+            // pure-math memo on repeated evaluations within the same frame.
             val pillAlpha = pillState.alpha
-            val deformation = LiquidMenuSlidingLensMath.computeDeformation(
-                velocityXPxPerSec = pillState.velocityXPxPerSec,
-                velocityYPxPerSec = pillState.velocityYPxPerSec,
-                pressProgress = pillState.pressProgress,
-                density = densityPx,
-            )
+            val vx = pillState.velocityXPxPerSec
+            val vy = pillState.velocityYPxPerSec
+            val press = pillState.pressProgress
+            val left = pillState.leftPx
+            val top = pillState.topPx
+            val width = pillState.widthPx
+            val height = pillState.heightPx
             val dragPos = dragPositionInRootProvider()
-            val finger = LiquidMenuSlidingLensMath.resolveLocalFingerOffset(
-                dragPositionInRoot = dragPos,
-                panelOriginInRoot = registry.panelOriginInRoot,
-                pillLeftPx = pillState.leftPx,
-                pillTopPx = pillState.topPx,
-                pillWidthPx = pillState.widthPx,
-                pillHeightPx = pillState.heightPx,
-            )
-            LiquidSlidingLensFrame(
-                liquidIntensity = (deformation.liquidIntensity * pillAlpha).coerceIn(0f, 1f),
-                highlightBoost = (deformation.highlightBoost * pillAlpha).coerceIn(0f, 1f),
-                chromaticBoost = 0f,
-                highlightAngleDeg = deformation.highlightAngleDeg,
-                localFingerX = finger.x,
-                localFingerY = finger.y,
-                canSampleBackdrop = pillAlpha > 0.004f && canSampleBackdropProvider(),
+            val panelOrigin = registry.panelOriginInRoot
+            val canSample = pillAlpha > 0.004f && canSampleBackdropProvider()
+            outlineCache.resolveFrameMemo(
+                pillAlpha = pillAlpha,
+                vx = vx,
+                vy = vy,
+                press = press,
+                densityPx = densityPx,
+                left = left,
+                top = top,
+                width = width,
+                height = height,
+                dragPos = dragPos,
+                panelOrigin = panelOrigin,
+                canSample = canSample,
             )
         },
         layerBlock = {
             val pillAlpha = pillState.alpha
-            val deformation = LiquidMenuSlidingLensMath.computeDeformation(
-                velocityXPxPerSec = pillState.velocityXPxPerSec,
-                velocityYPxPerSec = pillState.velocityYPxPerSec,
-                pressProgress = pillState.pressProgress,
-                density = densityPx,
+            val deformation = outlineCache.resolveDeformationMemo(
+                vx = pillState.velocityXPxPerSec,
+                vy = pillState.velocityYPxPerSec,
+                press = pillState.pressProgress,
+                densityPx = densityPx,
             )
             val presenceScale = lerp(0.96f, 1f, pillAlpha)
             val safeLeft = if (pillState.leftPx.isFinite()) pillState.leftPx else 0f
@@ -1001,6 +1034,7 @@ internal fun LiquidMenuSlidingLensOverlay(
                 outline = outline,
                 tokens = tokens,
                 isLiveBackdrop = true,
+                cache = outlineCache,
             )
         },
         onDrawFallbackSurface = { frame ->
@@ -1021,6 +1055,7 @@ internal fun LiquidMenuSlidingLensOverlay(
                 outline = outline,
                 tokens = tokens,
                 isLiveBackdrop = false,
+                cache = outlineCache,
             )
         },
     )
@@ -1094,12 +1129,203 @@ private class CachedPillSquircleOutlineHolder {
         cachedOutline = created
         return created
     }
+
+    private var deformValid: Boolean = false
+    private var lastVxBits: Int = 0
+    private var lastVyBits: Int = 0
+    private var lastPressBits: Int = 0
+    private var lastDeformDensityBits: Int = 0
+    private var cachedDeformation: LiquidMenuSlidingLensDeformation? = null
+
+    fun resolveDeformationMemo(
+        vx: Float,
+        vy: Float,
+        press: Float,
+        densityPx: Float,
+    ): LiquidMenuSlidingLensDeformation {
+        val vxBits = vx.toRawBits()
+        val vyBits = vy.toRawBits()
+        val pBits = press.toRawBits()
+        val dBits = densityPx.toRawBits()
+        val prev = cachedDeformation
+        if (
+            deformValid &&
+            prev != null &&
+            vxBits == lastVxBits &&
+            vyBits == lastVyBits &&
+            pBits == lastPressBits &&
+            dBits == lastDeformDensityBits
+        ) {
+            return prev
+        }
+        return LiquidMenuSlidingLensMath.computeDeformation(
+            velocityXPxPerSec = vx,
+            velocityYPxPerSec = vy,
+            pressProgress = press,
+            density = densityPx,
+        ).also {
+            deformValid = true
+            lastVxBits = vxBits
+            lastVyBits = vyBits
+            lastPressBits = pBits
+            lastDeformDensityBits = dBits
+            cachedDeformation = it
+        }
+    }
+
+    private var frameValid: Boolean = false
+    private var lastFrameAlphaBits: Int = 0
+    private var lastFrameVxBits: Int = 0
+    private var lastFrameVyBits: Int = 0
+    private var lastFramePressBits: Int = 0
+    private var lastFrameDensityBits: Int = 0
+    private var lastFrameLeftBits: Int = 0
+    private var lastFrameTopBits: Int = 0
+    private var lastFrameWidthBits: Int = 0
+    private var lastFrameHeightBits: Int = 0
+    private var lastFrameDragPacked: Long = Offset.Unspecified.packedValue
+    private var lastFrameOriginPacked: Long = 0L
+    private var lastFrameCanSample: Boolean = false
+    private var cachedFrame: LiquidSlidingLensFrame? = null
+
+    fun resolveFrameMemo(
+        pillAlpha: Float,
+        vx: Float,
+        vy: Float,
+        press: Float,
+        densityPx: Float,
+        left: Float,
+        top: Float,
+        width: Float,
+        height: Float,
+        dragPos: Offset?,
+        panelOrigin: Offset,
+        canSample: Boolean,
+    ): LiquidSlidingLensFrame {
+        val aBits = pillAlpha.toRawBits()
+        val vxBits = vx.toRawBits()
+        val vyBits = vy.toRawBits()
+        val pBits = press.toRawBits()
+        val dBits = densityPx.toRawBits()
+        val lBits = left.toRawBits()
+        val tBits = top.toRawBits()
+        val wBits = width.toRawBits()
+        val hBits = height.toRawBits()
+        val dragPacked = dragPos?.packedValue ?: Offset.Unspecified.packedValue
+        val originPacked = panelOrigin.packedValue
+        val prev = cachedFrame
+        if (
+            frameValid &&
+            prev != null &&
+            aBits == lastFrameAlphaBits &&
+            vxBits == lastFrameVxBits &&
+            vyBits == lastFrameVyBits &&
+            pBits == lastFramePressBits &&
+            dBits == lastFrameDensityBits &&
+            lBits == lastFrameLeftBits &&
+            tBits == lastFrameTopBits &&
+            wBits == lastFrameWidthBits &&
+            hBits == lastFrameHeightBits &&
+            dragPacked == lastFrameDragPacked &&
+            originPacked == lastFrameOriginPacked &&
+            canSample == lastFrameCanSample
+        ) {
+            return prev
+        }
+        val deformation = resolveDeformationMemo(vx, vy, press, densityPx)
+        val finger = LiquidMenuSlidingLensMath.resolveLocalFingerOffset(
+            dragPositionInRoot = dragPos,
+            panelOriginInRoot = panelOrigin,
+            pillLeftPx = left,
+            pillTopPx = top,
+            pillWidthPx = width,
+            pillHeightPx = height,
+        )
+        return LiquidSlidingLensFrame(
+            liquidIntensity = (deformation.liquidIntensity * pillAlpha).coerceIn(0f, 1f),
+            highlightBoost = (deformation.highlightBoost * pillAlpha).coerceIn(0f, 1f),
+            chromaticBoost = 0f,
+            highlightAngleDeg = deformation.highlightAngleDeg,
+            localFingerX = finger.x,
+            localFingerY = finger.y,
+            canSampleBackdrop = canSample,
+        ).also {
+            frameValid = true
+            lastFrameAlphaBits = aBits
+            lastFrameVxBits = vxBits
+            lastFrameVyBits = vyBits
+            lastFramePressBits = pBits
+            lastFrameDensityBits = dBits
+            lastFrameLeftBits = lBits
+            lastFrameTopBits = tBits
+            lastFrameWidthBits = wBits
+            lastFrameHeightBits = hBits
+            lastFrameDragPacked = dragPacked
+            lastFrameOriginPacked = originPacked
+            lastFrameCanSample = canSample
+            cachedFrame = it
+        }
+    }
+
+    private var lastBodyTop: Color = Color.Unspecified
+    private var lastBodyBottom: Color = Color.Unspecified
+    private var cachedBodyBrush: Brush? = null
+
+    private var lastUpperColor: Color = Color.Unspecified
+    private var lastUpperEndYBits: Int = 0
+    private var cachedUpperBrush: Brush? = null
+
+    private var lastRimTop: Color = Color.Unspecified
+    private var lastRimBottom: Color = Color.Unspecified
+    private var cachedRimBrush: Brush? = null
+
+    fun bodyBrushFor(topColor: Color, bottomColor: Color): Brush {
+        val prev = cachedBodyBrush
+        if (prev != null && topColor == lastBodyTop && bottomColor == lastBodyBottom) {
+            return prev
+        }
+        return Brush.verticalGradient(colors = listOf(topColor, bottomColor)).also {
+            lastBodyTop = topColor
+            lastBodyBottom = bottomColor
+            cachedBodyBrush = it
+        }
+    }
+
+    fun upperBrushFor(upperColor: Color, endY: Float): Brush {
+        val yBits = endY.toRawBits()
+        val prev = cachedUpperBrush
+        if (prev != null && upperColor == lastUpperColor && yBits == lastUpperEndYBits) {
+            return prev
+        }
+        return Brush.verticalGradient(
+            colors = listOf(upperColor, Color.Transparent),
+            startY = 0f,
+            endY = endY,
+        ).also {
+            lastUpperColor = upperColor
+            lastUpperEndYBits = yBits
+            cachedUpperBrush = it
+        }
+    }
+
+    fun rimBrushFor(topColor: Color, bottomColor: Color): Brush {
+        val prev = cachedRimBrush
+        if (prev != null && topColor == lastRimTop && bottomColor == lastRimBottom) {
+            return prev
+        }
+        return Brush.verticalGradient(colors = listOf(topColor, bottomColor)).also {
+            lastRimTop = topColor
+            lastRimBottom = bottomColor
+            cachedRimBrush = it
+        }
+    }
 }
 
 private fun DrawScope.drawCalibratedGlassPillBody(
     outline: Outline,
     tokens: LiquidMenuSlidingLensTokens,
     isLiveBackdrop: Boolean,
+    cache: CachedPillSquircleOutlineHolder? = null,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
 
@@ -1110,27 +1336,27 @@ private fun DrawScope.drawCalibratedGlassPillBody(
         )
         drawOutline(
             outline = outline,
-            brush = Brush.verticalGradient(
-                colors = listOf(tokens.bodyTopColor, tokens.bodyBottomColor),
-            ),
+            brush = cache?.bodyBrushFor(tokens.bodyTopColor, tokens.bodyBottomColor)
+                ?: Brush.verticalGradient(colors = listOf(tokens.bodyTopColor, tokens.bodyBottomColor)),
         )
     } else {
         drawOutline(
             outline = outline,
-            brush = Brush.verticalGradient(
-                colors = listOf(tokens.fallbackTopColor, tokens.fallbackBottomColor),
-            ),
+            brush = cache?.bodyBrushFor(tokens.fallbackTopColor, tokens.fallbackBottomColor)
+                ?: Brush.verticalGradient(colors = listOf(tokens.fallbackTopColor, tokens.fallbackBottomColor)),
         )
     }
 
     // Upper convex glass specular reflection band
+    val upperEndY = size.height * 0.48f
     drawOutline(
         outline = outline,
-        brush = Brush.verticalGradient(
-            colors = listOf(tokens.upperHighlightColor, Color.Transparent),
-            startY = 0f,
-            endY = size.height * 0.48f,
-        ),
+        brush = cache?.upperBrushFor(tokens.upperHighlightColor, upperEndY)
+            ?: Brush.verticalGradient(
+                colors = listOf(tokens.upperHighlightColor, Color.Transparent),
+                startY = 0f,
+                endY = upperEndY,
+            ),
     )
 
     // Crisp dual-contrast optical rim (outer contact hairline + neutral top-lit glass bevel)
@@ -1141,9 +1367,10 @@ private fun DrawScope.drawCalibratedGlassPillBody(
     )
     drawOutline(
         outline = outline,
-        brush = Brush.verticalGradient(
-            colors = listOf(tokens.specularRimTopColor, tokens.specularRimBottomColor),
-        ),
+        brush = cache?.rimBrushFor(tokens.specularRimTopColor, tokens.specularRimBottomColor)
+            ?: Brush.verticalGradient(
+                colors = listOf(tokens.specularRimTopColor, tokens.specularRimBottomColor),
+            ),
         style = Stroke(width = 1.0.dp.toPx()),
     )
 }

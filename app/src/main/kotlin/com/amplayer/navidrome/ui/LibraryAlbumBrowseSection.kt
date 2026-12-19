@@ -17,10 +17,7 @@ import androidx.compose.foundation.lazy.grid.LazyGridScope
 import androidx.compose.foundation.shape.CircleShape
 import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,9 +26,6 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -232,6 +226,7 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                     count = filteredLocalSongs.size,
                     span = { GridItemSpan(maxLineSpan) },
                     key = { idx -> "filtered_local_song_${filteredLocalSongs[idx].id}" },
+                    contentType = { "filtered_local_song_row" },
                 ) { idx ->
                     val song = filteredLocalSongs[idx]
                     Column(modifier = Modifier.fillMaxWidth()) {
@@ -301,6 +296,13 @@ internal fun LazyGridScope.libraryAllAlbumsGridItems(
                     "all_al_${effectiveAlbumSortOrder.name}_${albumViewMode.name}_${fallbackReleaseYearAlbums[index].id}"
                 } else {
                     "all_al_${effectiveAlbumSortOrder.name}_${albumViewMode.name}_$index"
+                }
+            },
+            contentType = {
+                if (albumViewMode == LibraryAlbumViewMode.LIST) {
+                    "library_album_list_row"
+                } else {
+                    "library_album_grid_card"
                 }
             },
         ) { index ->
@@ -450,6 +452,7 @@ internal fun LazyGridScope.libraryGenreAlbumsGridItems(
         items(
             count = count,
             key = { index -> "genre_al_${selectedGenreName.orEmpty()}_$index" },
+            contentType = { "library_album_grid_card" },
         ) { index ->
             val album = pagedGenreAlbums?.safeGet(index)
             if (album != null) {
@@ -598,9 +601,7 @@ internal fun LibraryListAlbumRow(
     deferColdLoad: Boolean = false,
 ) {
     val colors = AmTheme.colors
-    val view = LocalView.current
     val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
-    var moreBounds by remember { mutableStateOf<Rect?>(null) }
     val openAlbumTile: (Album) -> Unit = { target ->
         val anchor = boundsRef.toAnchor(
             sourceKey = sourceKey,

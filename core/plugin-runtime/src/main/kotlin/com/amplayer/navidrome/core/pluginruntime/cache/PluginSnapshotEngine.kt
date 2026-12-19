@@ -406,8 +406,10 @@ internal class PluginSnapshotEngine(
         private const val CURRENT_SCHEMA_VERSION: Int = 1
         private const val MAX_SCOPES_PER_PLUGIN: Int = 4
 
+        private val UNSAFE_SEGMENT_CHAR_REGEX = Regex("[^A-Za-z0-9._-]")
+
         internal fun sanitizeSegment(raw: String): String {
-            val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val cleaned = raw.trim().replace(UNSAFE_SEGMENT_CHAR_REGEX, "_")
             require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
                 "Invalid snapshot cache segment"
             }

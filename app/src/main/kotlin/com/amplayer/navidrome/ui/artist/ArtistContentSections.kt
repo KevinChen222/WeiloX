@@ -319,7 +319,7 @@ internal fun ArtistSongRowItem(
     isCurrent: Boolean,
     isPlaying: Boolean,
     isNavTransitioning: Boolean,
-    sortedAlbums: List<Album>,
+    findAlbumById: (String) -> Album?,
     artistArtworkPalette: ArtworkPalette,
     primaryInk: Color,
     secondaryInk: Color,
@@ -353,7 +353,7 @@ internal fun ArtistSongRowItem(
             onAddToPlaylist = { playlistActions.add(listOf(it)) },
             onGoToAlbum = { srv, albumId ->
                 if (albumId.isNotBlank()) {
-                    val matched = sortedAlbums.firstOrNull { it.id == albumId }
+                    val matched = findAlbumById(albumId)
                         ?: Album(
                             id = albumId,
                             serverId = srv,

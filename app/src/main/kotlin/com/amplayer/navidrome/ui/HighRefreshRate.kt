@@ -100,6 +100,14 @@ internal fun Activity.updateAdaptiveRefreshRateHint(isActiveMotion: Boolean) {
  * - Immediately clears all votes when settled, paused, or disposed so the display drops back to
  *   60Hz / idle power savings with zero persistent high-Hz lock.
  */
+internal data class DisplayModeCacheKey(
+    val displayId: Int,
+    val currentModeId: Int,
+    val physicalWidth: Int,
+    val physicalHeight: Int,
+    val supportedModeCount: Int,
+)
+
 @Stable
 internal class HighRefreshBurstController(
     private val activity: Activity?,
@@ -109,6 +117,8 @@ internal class HighRefreshBurstController(
     private var burstActive: Boolean = false
     private var voterSurfaceControl: SurfaceControl? = null
     private var voterAttached: Boolean = false
+    private var cachedDisplayModeKey: DisplayModeCacheKey? = null
+    private var cachedPreferredDisplayModeId: Int? = null
 
     fun setBurstActive(active: Boolean) {
         if (burstActive == active) return
@@ -125,6 +135,8 @@ internal class HighRefreshBurstController(
         if (burstActive) {
             setBurstActive(false)
         }
+        cachedDisplayModeKey = null
+        cachedPreferredDisplayModeId = null
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             val sc = voterSurfaceControl
             voterSurfaceControl = null
@@ -154,6 +166,50 @@ internal class HighRefreshBurstController(
     }
 
     @Suppress("DEPRECATION")
+    private fun resolveCachedPreferredModeId(hostActivity: Activity): Int? {
+        val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            hostActivity.display
+        } else {
+            hostActivity.windowManager.defaultDisplay
+        } ?: return null
+
+        val currentMode = activeDisplay.mode
+        val supportedModes = activeDisplay.supportedModes
+        val key = DisplayModeCacheKey(
+            displayId = activeDisplay.displayId,
+            currentModeId = currentMode.modeId,
+            physicalWidth = currentMode.physicalWidth,
+            physicalHeight = currentMode.physicalHeight,
+            supportedModeCount = supportedModes.size,
+        )
+        val existingId = cachedPreferredDisplayModeId
+        if (cachedDisplayModeKey == key && existingId != null) {
+            return existingId
+        }
+        val candidates = supportedModes.map { mode ->
+            DisplayModeCandidate(
+                modeId = mode.modeId,
+                physicalWidth = mode.physicalWidth,
+                physicalHeight = mode.physicalHeight,
+                refreshRateHz = mode.refreshRate,
+            )
+        }
+        val currentCandidate = DisplayModeCandidate(
+            modeId = currentMode.modeId,
+            physicalWidth = currentMode.physicalWidth,
+            physicalHeight = currentMode.physicalHeight,
+            refreshRateHz = currentMode.refreshRate,
+        )
+        val resolvedModeId = resolvePreferredHighRefreshMode(
+            candidates = candidates,
+            currentMode = currentCandidate,
+        )?.modeId ?: currentMode.modeId
+        cachedDisplayModeKey = key
+        cachedPreferredDisplayModeId = resolvedModeId
+        return resolvedModeId
+    }
+
+    @Suppress("DEPRECATION")
     private fun applyWindowBurstHint(active: Boolean, targetHz: Float) {
         val hostActivity = activity ?: return
         runCatching {
@@ -161,9 +217,9 @@ internal class HighRefreshBurstController(
             val lp = window.attributes
             var changed = false
             if (active) {
-                val preferredMode = hostActivity.resolveHighestRefreshRateMode()
-                if (preferredMode != null && lp.preferredDisplayModeId != preferredMode.modeId) {
-                    lp.preferredDisplayModeId = preferredMode.modeId
+                val preferredModeId = resolveCachedPreferredModeId(hostActivity)
+                if (preferredModeId != null && lp.preferredDisplayModeId != preferredModeId) {
+                    lp.preferredDisplayModeId = preferredModeId
                     changed = true
                 }
                 if (lp.preferredRefreshRate != targetHz) {
@@ -206,6 +262,7 @@ internal class HighRefreshBurstController(
                         Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS,
                     )
                 }
+                tx.setVisibility(existing, false)
                 tx.apply()
                 return
             }
@@ -224,6 +281,7 @@ internal class HighRefreshBurstController(
             } else {
                 SurfaceControl.Transaction()
             }
+            tx.setVisibility(sc, true)
             tx.setFrameRate(
                 sc,
                 targetHz,

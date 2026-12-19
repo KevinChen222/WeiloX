@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.model.LyricsSource
 import com.amplayer.navidrome.core.model.ServerId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -39,8 +40,8 @@ class RoomLyricsCacheRepository internal constructor(
         serverId: ServerId,
         songId: String,
     ): Flow<CachedLyricsRecord?> = combine(
-        lyricsCacheDao.observeBySongId(serverId = serverId.value, songId = songId),
-        userOffsetDao.observeBySongId(serverId = serverId.value, songId = songId),
+        lyricsCacheDao.observeBySongId(serverId = serverId.value, songId = songId).distinctUntilChanged(),
+        userOffsetDao.observeBySongId(serverId = serverId.value, songId = songId).distinctUntilChanged(),
     ) { cacheEntity, offsetEntity ->
         mergeLyricsAndOffset(
             serverId = serverId,
@@ -48,7 +49,7 @@ class RoomLyricsCacheRepository internal constructor(
             cacheEntity = cacheEntity,
             offsetEntity = offsetEntity,
         )
-    }
+    }.distinctUntilChanged()
 
     override suspend fun getCachedLyrics(
         serverId: ServerId,

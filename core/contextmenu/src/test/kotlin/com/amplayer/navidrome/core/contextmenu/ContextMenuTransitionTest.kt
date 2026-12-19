@@ -1,5 +1,10 @@
 package com.amplayer.navidrome.core.contextmenu
 
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import com.amplayer.navidrome.core.designsystem.theme.AmMotionConfig
 import com.amplayer.navidrome.core.jelly.JellyBloomConfig
 import com.amplayer.navidrome.core.jelly.JellyBloomOverlayTransition
@@ -8,6 +13,8 @@ import com.amplayer.navidrome.core.jelly.JellyTransitionPhase
 import kotlinx.collections.immutable.persistentListOf
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotSame
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -201,5 +208,62 @@ class ContextMenuTransitionTest {
         assertFalse(state.isOverlayMounted)
         assertFalse(state.isOverlayActive)
         assertEquals(2L, state.immediateDismissEpoch)
+    }
+
+    @Test
+    fun previewArtworkMorphMemoAndClipShapePingPong_preserveBitParityAndOutlineInvalidation() {
+        val memo = PreviewArtworkMorphMemo()
+        val squareStart = memo.resolve(
+            localArtSizePx = 480f,
+            sourceWidthPx = 300f,
+            sourceHeightPx = 300f,
+            flightProgress = 0f,
+        )
+        val squareMid = memo.resolve(
+            localArtSizePx = 480f,
+            sourceWidthPx = 300f,
+            sourceHeightPx = 300f,
+            flightProgress = 0.55f,
+        )
+        assertSame("Square source morph state is progress-invariant and reused across frames", squareStart, squareMid)
+        assertEquals(
+            computePreviewArtworkMorphState(480f, 300f, 300f, 0.55f),
+            squareMid,
+        )
+
+        val portraitMemo = PreviewArtworkMorphMemo()
+        val p0SlotA = portraitMemo.resolve(480f, 300f, 450f, 0.25f)
+        val p0SlotB = portraitMemo.resolve(480.5f, 300f, 450f, 0.25f)
+        assertSame(p0SlotA, portraitMemo.resolve(480f, 300f, 450f, 0.25f))
+        assertSame(p0SlotB, portraitMemo.resolve(480.5f, 300f, 450f, 0.25f))
+        assertEquals(computePreviewArtworkMorphState(480f, 300f, 450f, 0.25f), p0SlotA)
+        assertEquals(computePreviewArtworkMorphState(480.5f, 300f, 450f, 0.25f), p0SlotB)
+
+        val p1SlotA = portraitMemo.resolve(480f, 300f, 450f, 0.60f)
+        assertEquals(computePreviewArtworkMorphState(480f, 300f, 450f, 0.60f), p1SlotA)
+
+        val pingPong = PreviewRoundedRectShapePingPong()
+        val density = Density(3f)
+        val s0 = pingPong.obtain(left = 20f, top = 0f, right = 460f, bottom = 480f, cornerRadiusPx = 24f)
+        val s0Repeat = pingPong.obtain(left = 20f, top = 0f, right = 460f, bottom = 480f, cornerRadiusPx = 24f)
+        assertSame("Unchanged geometry reuses active slot so OutlineResolver skips rebuild", s0, s0Repeat)
+
+        val s1 = pingPong.obtain(left = 10f, top = 0f, right = 470f, bottom = 480f, cornerRadiusPx = 28f)
+        assertNotSame("Changed geometry flips ping-pong slot", s0, s1)
+        assertNotEquals("Distinct identity forces Compose OutlineResolver to rebuild clip", s0, s1)
+
+        val outline1 = s1.createOutline(Size(480f, 480f), LayoutDirection.Ltr, density)
+        assertTrue(outline1 is Outline.Rounded)
+        val rr = (outline1 as Outline.Rounded).roundRect
+        assertEquals(10f, rr.left, 0f)
+        assertEquals(0f, rr.top, 0f)
+        assertEquals(470f, rr.right, 0f)
+        assertEquals(480f, rr.bottom, 0f)
+        assertEquals(28f, rr.topLeftCornerRadius.x, 0f)
+
+        val s2Sharp = pingPong.obtain(left = 0f, top = 0f, right = 480f, bottom = 480f, cornerRadiusPx = 0.25f)
+        assertNotEquals(s1, s2Sharp)
+        val outline2 = s2Sharp.createOutline(Size(480f, 480f), LayoutDirection.Ltr, density)
+        assertEquals(Outline.Rectangle(Rect(0f, 0f, 480f, 480f)), outline2)
     }
 }

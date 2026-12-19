@@ -79,15 +79,17 @@ data class AmVolumeWaveState(
     val muteStrikeProgress: Float,
 )
 
+private val MUTED_VOLUME_WAVE_STATE = AmVolumeWaveState(
+    lowWaveAlpha = 0f,
+    midWaveAlpha = 0f,
+    highWaveAlpha = 0f,
+    muteStrikeProgress = 1f,
+)
+
 /** Resolves the wave alphas and mute strike progress for a normalized [volumeLevel]. */
 fun resolveAmVolumeWaveState(volumeLevel: Float): AmVolumeWaveState {
     if (!volumeLevel.isFinite() || volumeLevel <= AM_VOLUME_MUTE_THRESHOLD) {
-        return AmVolumeWaveState(
-            lowWaveAlpha = 0f,
-            midWaveAlpha = 0f,
-            highWaveAlpha = 0f,
-            muteStrikeProgress = 1f,
-        )
+        return MUTED_VOLUME_WAVE_STATE
     }
     val clamped = volumeLevel.coerceIn(0f, 1f)
     return AmVolumeWaveState(
@@ -185,7 +187,12 @@ fun AmVolumeHighIcon(
 ) {
     val speakerPath = remember { appleSpeakerPath(HIGH_SPEAKER_ORIGIN_X) }
     Canvas(modifier = modifier.volumeIconSemantics(contentDescription)) {
-        val waveState = resolveAmVolumeWaveState(volumeProvider())
+        val rawVolume = volumeProvider()
+        val isMuted = !rawVolume.isFinite() || rawVolume <= AM_VOLUME_MUTE_THRESHOLD
+        val clamped = if (isMuted) 0f else rawVolume.coerceIn(0f, 1f)
+        val lowAlpha = if (isMuted) 0f else waveRamp(clamped, AM_VOLUME_LOW_WAVE_START, AM_VOLUME_LOW_WAVE_END)
+        val midAlpha = if (isMuted) 0f else waveRamp(clamped, AM_VOLUME_MID_WAVE_START, AM_VOLUME_MID_WAVE_END)
+        val highAlpha = if (isMuted) 0f else waveRamp(clamped, AM_VOLUME_HIGH_WAVE_START, AM_VOLUME_HIGH_WAVE_END)
         val ox = glyphOffsetX()
         val oy = glyphOffsetY()
         val gs = glyphScale()
@@ -194,9 +201,9 @@ fun AmVolumeHighIcon(
             scale(scaleX = gs, scaleY = gs, pivot = Offset.Zero)
         }) {
             drawPath(path = speakerPath, color = tint)
-            drawVolumeWave(radiusIndex = 0, waveAlpha = waveState.lowWaveAlpha, tint = tint)
-            drawVolumeWave(radiusIndex = 1, waveAlpha = waveState.midWaveAlpha, tint = tint)
-            drawVolumeWave(radiusIndex = 2, waveAlpha = waveState.highWaveAlpha, tint = tint)
+            drawVolumeWave(radiusIndex = 0, waveAlpha = lowAlpha, tint = tint)
+            drawVolumeWave(radiusIndex = 1, waveAlpha = midAlpha, tint = tint)
+            drawVolumeWave(radiusIndex = 2, waveAlpha = highAlpha, tint = tint)
         }
     }
 }

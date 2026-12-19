@@ -575,6 +575,27 @@ object FluidArtworkProcessor {
         if (sourceWidth <= 0 || sourceHeight <= 0 || sourcePixels.size < sourceWidth * sourceHeight) {
             return createProportionalFluidFloats(palette = palette, size = size)
         }
+        return createCoverFluidFloatsFromRows(
+            sourceWidth = sourceWidth,
+            sourceHeight = sourceHeight,
+            palette = palette,
+            size = size,
+        ) { y, dst ->
+            System.arraycopy(sourcePixels, y * sourceWidth, dst, 0, sourceWidth)
+        }
+    }
+
+    internal fun createCoverFluidFloatsFromRows(
+        sourceWidth: Int,
+        sourceHeight: Int,
+        palette: ArtworkPalette,
+        size: Int = TEXTURE_SIZE,
+        readRow: (y: Int, dst: IntArray) -> Unit,
+    ): FloatArray {
+        if (size <= 0) return FloatArray(0)
+        if (sourceWidth <= 0 || sourceHeight <= 0) {
+            return createProportionalFluidFloats(palette = palette, size = size)
+        }
 
         val count = size * size
         val fallbackColor = palette.fluidAnchors.firstOrNull()
@@ -591,6 +612,25 @@ object FluidArtworkProcessor {
         val maxSrcX = sourceWidth - 1
         val maxSrcY = sourceHeight - 1
 
+        val rowBufA = IntArray(sourceWidth)
+        val rowBufB = IntArray(sourceWidth)
+        var loadedRowA = -1
+        var loadedRowB = -1
+
+        fun resolveRow(targetY: Int): IntArray {
+            if (loadedRowA == targetY) return rowBufA
+            if (loadedRowB == targetY) return rowBufB
+            return if (loadedRowA <= loadedRowB) {
+                readRow(targetY, rowBufA)
+                loadedRowA = targetY
+                rowBufA
+            } else {
+                readRow(targetY, rowBufB)
+                loadedRowB = targetY
+                rowBufB
+            }
+        }
+
         // 1. Bilinear resample from cover thumbnail to size x size
         for (y in 0 until size) {
             val sy = if (size > 1) y * maxSrcY / dstDenom else 0f
@@ -598,8 +638,8 @@ object FluidArtworkProcessor {
             val y1 = (y0 + 1).coerceAtMost(maxSrcY)
             val fy = sy - y0
             val invFy = 1f - fy
-            val row0 = y0 * sourceWidth
-            val row1 = y1 * sourceWidth
+            val row0Pixels = resolveRow(y0)
+            val row1Pixels = resolveRow(y1)
             val dstRow = y * size
             for (x in 0 until size) {
                 val sx = if (size > 1) x * maxSrcX / dstDenom else 0f
@@ -608,10 +648,10 @@ object FluidArtworkProcessor {
                 val fx = sx - x0
                 val invFx = 1f - fx
 
-                val c00 = sourcePixels[row0 + x0]
-                val c10 = sourcePixels[row0 + x1]
-                val c01 = sourcePixels[row1 + x0]
-                val c11 = sourcePixels[row1 + x1]
+                val c00 = row0Pixels[x0]
+                val c10 = row0Pixels[x1]
+                val c01 = row1Pixels[x0]
+                val c11 = row1Pixels[x1]
 
                 val w00 = invFx * invFy
                 val w10 = fx * invFy
@@ -802,15 +842,14 @@ object FluidArtworkProcessor {
         val floats = try {
             val w = readable.width
             val h = readable.height
-            val src = IntArray(w * h)
-            readable.getPixels(src, 0, w, 0, 0, w, h)
-            createCoverFluidFloats(
-                sourcePixels = src,
+            createCoverFluidFloatsFromRows(
                 sourceWidth = w,
                 sourceHeight = h,
                 palette = palette,
                 size = size,
-            )
+            ) { y, dst ->
+                readable.getPixels(dst, 0, w, 0, y, w, 1)
+            }
         } finally {
             if (readable !== artworkBitmap) {
                 readable.recycle()

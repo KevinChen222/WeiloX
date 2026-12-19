@@ -542,30 +542,33 @@ fun AmContextMenuHost(
     LaunchedEffect(dragSession, mochiController) {
         var wasDragging = false
         snapshotFlow {
-            Triple(
-                dragSession.isDragging,
-                dragSession.dragPositionInRoot,
-                dragSession.hasMovedBeyondDragThreshold,
+            val pos = dragSession.dragPositionInRoot
+            ExternalMenuDragSnapshot(
+                isDragging = dragSession.isDragging,
+                hasPosition = pos != null,
+                posX = pos?.x ?: 0f,
+                posY = pos?.y ?: 0f,
+                hasMovedBeyondThreshold = dragSession.hasMovedBeyondDragThreshold,
             )
-        }.collect { (isDragging, posInRoot, movedBeyond) ->
-            if (isDragging && posInRoot != null) {
-                val posInWindow = posInRoot + currentRootToWindow
+        }.collect { snap ->
+            if (snap.isDragging && snap.hasPosition) {
+                val posInWindow = Offset(snap.posX, snap.posY) + currentRootToWindow
                 lastDragPosInWindow = posInWindow
                 if (!wasDragging) {
                     wasDragging = true
                     mochiController.startExternalDrag(
                         pointerInWindow = posInWindow,
-                        movedBeyondThreshold = movedBeyond,
+                        movedBeyondThreshold = snap.hasMovedBeyondThreshold,
                     )
                 } else if (!mochiController.isExternalDragging) {
                     mochiController.startExternalDrag(
                         pointerInWindow = posInWindow,
-                        movedBeyondThreshold = movedBeyond,
+                        movedBeyondThreshold = snap.hasMovedBeyondThreshold,
                     )
                 } else {
                     mochiController.updateExternalDrag(
                         pointerInWindow = posInWindow,
-                        dragThresholdPx = if (movedBeyond) 0f else UNREACHED_EXTERNAL_DRAG_THRESHOLD_PX,
+                        dragThresholdPx = if (snap.hasMovedBeyondThreshold) 0f else UNREACHED_EXTERNAL_DRAG_THRESHOLD_PX,
                     )
                 }
             } else if (wasDragging) {
@@ -1141,3 +1144,12 @@ fun Modifier.amContextMenuAnchorTrigger(
         },
     )
 }
+
+@Immutable
+private data class ExternalMenuDragSnapshot(
+    val isDragging: Boolean,
+    val hasPosition: Boolean,
+    val posX: Float,
+    val posY: Float,
+    val hasMovedBeyondThreshold: Boolean,
+)

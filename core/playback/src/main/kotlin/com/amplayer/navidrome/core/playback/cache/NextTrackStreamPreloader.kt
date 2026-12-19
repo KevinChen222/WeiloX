@@ -55,6 +55,8 @@ internal data class NextTrackPreloadContext(
     val hasNetwork: Boolean = true,
     val isStreamCacheEnabled: Boolean = true,
     val qualityTier: AudioQualityTier? = null,
+    val crossfadeDurationSec: Int = 0,
+    val approachingTransition: Boolean = false,
 )
 
 @UnstableApi
@@ -190,6 +192,7 @@ internal class NextTrackStreamPreloader internal constructor(
         val songId: String,
         val transcodeProfile: TranscodeProfile,
         val qualityTier: AudioQualityTier?,
+        val effectivePreloadDurationSeconds: Int,
     )
 
     private val lock = Any()
@@ -197,6 +200,8 @@ internal class NextTrackStreamPreloader internal constructor(
     private var activeCancelAction: AtomicReference<(() -> Unit)?>? = null
     private var activeCanceledFlag: AtomicBoolean? = null
     private var activeOrAttemptedKey: PreloadTargetKey? = null
+    private var preHandoffRefreshAttemptedKey: PreloadTargetKey? = null
+    private var nonRefreshableKey: PreloadTargetKey? = null
 
     /**
      * Reconciles the current playback state with the active preload job. Safe to call repeatedly
@@ -230,6 +235,10 @@ internal class NextTrackStreamPreloader internal constructor(
             return
         }
 
+        val effectivePreloadSeconds = resolveEffectivePreloadDurationSeconds(
+            basePreloadDurationSeconds = preloadDurationSeconds,
+            crossfadeDurationSec = context.crossfadeDurationSec,
+        )
         val targetKey = PreloadTargetKey(
             currentQueueItemId = context.currentQueueItemId,
             nextQueueItemId = context.nextQueueItemId,
@@ -237,13 +246,28 @@ internal class NextTrackStreamPreloader internal constructor(
             songId = nextSong.id,
             transcodeProfile = context.transcodeProfile,
             qualityTier = effectiveQualityTier,
+            effectivePreloadDurationSeconds = effectivePreloadSeconds,
         )
 
         val jobToCancel: Job?
         val cancelActionToInvoke: (() -> Unit)?
         synchronized(lock) {
+            val skipSettleDelay: Boolean
             if (activeOrAttemptedKey == targetKey) {
-                return
+                val canRefreshBeforeHandoff = context.approachingTransition &&
+                    nextSong.serverId.isPluginId &&
+                    activeJob == null &&
+                    preHandoffRefreshAttemptedKey != targetKey &&
+                    nonRefreshableKey != targetKey
+                if (!canRefreshBeforeHandoff) {
+                    return
+                }
+                preHandoffRefreshAttemptedKey = targetKey
+                skipSettleDelay = true
+            } else {
+                preHandoffRefreshAttemptedKey = null
+                nonRefreshableKey = null
+                skipSettleDelay = false
             }
             jobToCancel = activeJob
             activeCanceledFlag?.set(true)
@@ -260,10 +284,13 @@ internal class NextTrackStreamPreloader internal constructor(
 
             val launched = scope.launch {
                 runPreload(
+                    targetKey = targetKey,
                     nextSong = nextSong,
                     transcodeProfile = context.transcodeProfile,
                     estimateContentLength = context.estimateContentLength,
                     qualityTier = effectiveQualityTier,
+                    effectivePreloadSeconds = effectivePreloadSeconds,
+                    skipSettleDelay = skipSettleDelay,
                     cancelRef = cancelRef,
                     canceledFlag = canceledFlag,
                 )
@@ -300,6 +327,8 @@ internal class NextTrackStreamPreloader internal constructor(
             activeCancelAction = null
             activeCanceledFlag = null
             activeOrAttemptedKey = null
+            preHandoffRefreshAttemptedKey = null
+            nonRefreshableKey = null
         }
         cancelActionToInvoke?.let { runCatching { it() } }
         jobToCancel?.cancel()
@@ -333,16 +362,27 @@ internal class NextTrackStreamPreloader internal constructor(
         return capabilities.supportsPreload || capabilities.isDelegatedDrm
     }
 
+    private fun markNonRefreshable(targetKey: PreloadTargetKey) {
+        synchronized(lock) {
+            if (activeOrAttemptedKey == targetKey) {
+                nonRefreshableKey = targetKey
+            }
+        }
+    }
+
     private suspend fun runPreload(
+        targetKey: PreloadTargetKey,
         nextSong: Song,
         transcodeProfile: TranscodeProfile,
         estimateContentLength: Boolean,
         qualityTier: AudioQualityTier?,
+        effectivePreloadSeconds: Int,
+        skipSettleDelay: Boolean,
         cancelRef: AtomicReference<(() -> Unit)?>,
         canceledFlag: AtomicBoolean,
     ) {
         try {
-            if (settleDelayMs > 0L) {
+            if (!skipSettleDelay && settleDelayMs > 0L) {
                 delay(settleDelayMs)
             }
             currentCoroutineContext().ensureActive()
@@ -354,6 +394,7 @@ internal class NextTrackStreamPreloader internal constructor(
 
             val offlineFile = offlineFileLookup(nextSong.serverId, nextSong.id)
             if (offlineFile != null && offlineFile.exists() && offlineFile.isFile && offlineFile.length() > 0L) {
+                markNonRefreshable(targetKey)
                 return
             }
 
@@ -379,7 +420,7 @@ internal class NextTrackStreamPreloader internal constructor(
                 if (!diskAllowed) return
                 val targetBytes = estimatePreloadBytesForDuration(
                     song = nextSong,
-                    durationSeconds = preloadDurationSeconds,
+                    durationSeconds = effectivePreloadSeconds,
                     transcodeProfile = effectiveProfile,
                 )
                 if (targetBytes <= 0L) return
@@ -397,7 +438,7 @@ internal class NextTrackStreamPreloader internal constructor(
             val targetBytes = if (diskAllowed) {
                 estimatePreloadBytesForDuration(
                     song = nextSong,
-                    durationSeconds = preloadDurationSeconds,
+                    durationSeconds = effectivePreloadSeconds,
                     transcodeProfile = effectiveProfile,
                 )
             } else {
@@ -416,12 +457,18 @@ internal class NextTrackStreamPreloader internal constructor(
             val streamResolver = pluginStreamResolver
             if (streamResolver != null) {
                 val resolved = streamResolver(request) ?: return
-                if (resolved.isPreview || resolved.isSabr) return
+                if (resolved.isPreview || resolved.isSabr) {
+                    markNonRefreshable(targetKey)
+                    return
+                }
 
                 val isAdaptiveOrDrm = resolved.effectiveStreamFormat != StreamMediaFormat.PROGRESSIVE ||
                     resolved.drm != null
                 if (isAdaptiveOrDrm) {
-                    if (!memoryAllowed) return
+                    if (!memoryAllowed) {
+                        markNonRefreshable(targetKey)
+                        return
+                    }
                     val prewarmer = adaptivePrewarmer ?: return
                     onAdaptiveStreamPrewarmed?.invoke(request, resolved)
                     currentCoroutineContext().ensureActive()
@@ -434,8 +481,10 @@ internal class NextTrackStreamPreloader internal constructor(
                 }
 
                 // Progressive non-DRM plugin track -> preserve existing SimpleCache preload path.
-                if (!diskAllowed || !isStreamCacheEnabled()) return
-                if (!resolved.effectiveAllowPreload) return
+                if (!diskAllowed || !isStreamCacheEnabled() || !resolved.effectiveAllowPreload) {
+                    markNonRefreshable(targetKey)
+                    return
+                }
                 if (targetBytes <= 0L || isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) return
 
                 currentCoroutineContext().ensureActive()
@@ -448,10 +497,14 @@ internal class NextTrackStreamPreloader internal constructor(
             }
 
             // Legacy policy-checker path (disk SimpleCache only).
-            if (!diskAllowed || !isStreamCacheEnabled()) return
+            if (!diskAllowed || !isStreamCacheEnabled()) {
+                markNonRefreshable(targetKey)
+                return
+            }
             if (targetBytes <= 0L || isPrefixAlreadyCached(cache, request.cacheKey, targetBytes)) return
             val policyChecker = pluginPreloadPolicyChecker
             if (policyChecker != null && !policyChecker(request)) {
+                markNonRefreshable(targetKey)
                 return
             }
 
@@ -480,12 +533,29 @@ internal class NextTrackStreamPreloader internal constructor(
 
         const val DEFAULT_SETTLE_DELAY_MS: Long = 1_500L
         const val DEFAULT_PRELOAD_DURATION_SECONDS: Int = 15
+        const val CROSSFADE_PRELOAD_MARGIN_SECONDS: Int = 8
         const val HEADER_MARGIN_BYTES: Long = 131_072L // 128 KiB container/header margin
         const val MIN_PRELOAD_BYTES: Long = 262_144L // 256 KiB
         const val MAX_PRELOAD_BYTES: Long = 6L * 1024L * 1024L // 6 MiB
         const val UNKNOWN_BITRATE_LOSSLESS_15S_BYTES: Long = 2L * 1024L * 1024L // 2 MiB
         const val UNKNOWN_BITRATE_COMPRESSED_15S_BYTES: Long = 640L * 1024L // 640 KiB
         private const val MAX_BITRATE_KBPS_FOR_MATH: Long = 100_000L
+        private const val MAX_CROSSFADE_DURATION_FOR_PRELOAD_SECONDS: Int = 30
+
+        /**
+         * Scales the preload duration budget when a long fixed-seconds crossfade (e.g. 8–12s) is
+         * configured so `SimpleCache` holds the entire crossfade overlap window plus post-promotion
+         * headroom (`maxOf(base, crossfadeSec + 8)`), still bounded by [MAX_PRELOAD_BYTES].
+         */
+        fun resolveEffectivePreloadDurationSeconds(
+            basePreloadDurationSeconds: Int = DEFAULT_PRELOAD_DURATION_SECONDS,
+            crossfadeDurationSec: Int = 0,
+        ): Int {
+            val safeBase = basePreloadDurationSeconds.coerceAtLeast(1)
+            val safeCrossfade = crossfadeDurationSec.coerceIn(0, MAX_CROSSFADE_DURATION_FOR_PRELOAD_SECONDS)
+            if (safeCrossfade <= 0) return safeBase
+            return maxOf(safeBase, safeCrossfade + CROSSFADE_PRELOAD_MARGIN_SECONDS)
+        }
 
         /**
          * Resolves the next playable [PlaybackQueueItem] in [snapshot] according to queue order

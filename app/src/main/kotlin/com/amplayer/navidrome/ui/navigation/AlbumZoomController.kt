@@ -144,7 +144,6 @@ class AlbumZoomController(
             pendingInitialOffsetY = value.y
         }
     private var activeJob: Job? = null
-    private var dragSnapJob: Job? = null
     private var dissolveJob: Job? = null
 
     var activeAlbum: Album? by mutableStateOf(null)
@@ -1037,8 +1036,6 @@ class AlbumZoomController(
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel()
-        dragSnapJob?.cancel()
-        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
 
@@ -1329,8 +1326,6 @@ class AlbumZoomController(
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel()
-        dragSnapJob?.cancel()
-        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         reversingFromTightClose = false
@@ -1430,8 +1425,6 @@ class AlbumZoomController(
         transitionEpoch = myEpoch
         activeJob?.cancel()
         activeJob = null
-        dragSnapJob?.cancel()
-        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         closingFromScrolledHero = false
@@ -1444,17 +1437,6 @@ class AlbumZoomController(
         pendingInitialOffset = currentOff
         settledHandoffLatched = false
         phase = JellyZoomPhase.DRAGGING
-        dragSnapJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
-            progressAnim.snapTo(currentP)
-            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
-            offsetXAnim.snapTo(currentOff.x)
-            offsetYAnim.snapTo(currentOff.y)
-            dissolveAlphaAnim.snapTo(1f)
-            if (myEpoch == transitionEpoch && phase == JellyZoomPhase.DRAGGING) {
-                activeAnimationEpoch = myEpoch
-            }
-        }
         return true
     }
 
@@ -1464,7 +1446,6 @@ class AlbumZoomController(
         viewportHeightPx: Float,
     ) {
         if (!isActive || phase != JellyZoomPhase.DRAGGING) return
-        val myEpoch = transitionEpoch
         val drag = JellyZoomTransitionMath.computeInteractiveDrag(
             dragDeltaPx = totalDragDeltaPx,
             viewportWidthPx = viewportWidthPx,
@@ -1472,17 +1453,6 @@ class AlbumZoomController(
         )
         pendingInitialProgress = drag.progress
         pendingInitialOffset = drag.offsetPx
-        dragSnapJob?.cancel()
-        dragSnapJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
-            progressAnim.snapTo(drag.progress)
-            if (myEpoch != transitionEpoch || phase != JellyZoomPhase.DRAGGING) return@launch
-            offsetXAnim.snapTo(drag.offsetPx.x)
-            offsetYAnim.snapTo(drag.offsetPx.y)
-            if (myEpoch == transitionEpoch && phase == JellyZoomPhase.DRAGGING) {
-                activeAnimationEpoch = myEpoch
-            }
-        }
     }
 
     fun endCoverDrag(
@@ -1496,8 +1466,6 @@ class AlbumZoomController(
         val myEpoch = transitionEpoch + 1L
         transitionEpoch = myEpoch
         activeJob?.cancel()
-        dragSnapJob?.cancel()
-        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
 
@@ -1629,8 +1597,6 @@ class AlbumZoomController(
         transitionEpoch = myEpoch
         activeJob?.cancel()
         activeJob = null
-        dragSnapJob?.cancel()
-        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         closingFromScrolledHero = false
@@ -1673,8 +1639,6 @@ class AlbumZoomController(
         transitionEpoch = myEpoch
         activeJob?.cancel()
         activeJob = null
-        dragSnapJob?.cancel()
-        dragSnapJob = null
         dissolveJob?.cancel()
         dissolveJob = null
         clearRetiringFlights()

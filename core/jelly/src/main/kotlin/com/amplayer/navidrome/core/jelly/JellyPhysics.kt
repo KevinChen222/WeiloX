@@ -16,7 +16,16 @@ data class JellySpringProfile(
     val stiffness: Float,
     val visibilityThreshold: Float = 0.0005f,
 ) {
-    fun toSpringSpec(timeScale: Float = JellyTimeScale.DEFAULT_TIME_SCALE): SpringSpec<Float> = spring(
+    private val defaultSpringSpec: SpringSpec<Float> = createSpringSpec(JellyTimeScale.DEFAULT_TIME_SCALE)
+
+    fun toSpringSpec(timeScale: Float = JellyTimeScale.DEFAULT_TIME_SCALE): SpringSpec<Float> =
+        if (timeScale == JellyTimeScale.DEFAULT_TIME_SCALE) {
+            defaultSpringSpec
+        } else {
+            createSpringSpec(timeScale)
+        }
+
+    private fun createSpringSpec(timeScale: Float): SpringSpec<Float> = spring(
         dampingRatio = JellyTimeScale.clampDampingRatio(dampingRatio),
         stiffness = JellyTimeScale.effectiveSpringStiffness(
             baseStiffness = stiffness,
@@ -39,7 +48,12 @@ data class JellyOvershoot(
     val clamped: Float,
     val upperBreach: Float,
     val lowerBreach: Float,
-)
+) {
+    companion object {
+        val Zero: JellyOvershoot = JellyOvershoot(0f, 0f, 0f)
+        val One: JellyOvershoot = JellyOvershoot(1f, 0f, 0f)
+    }
+}
 
 /**
  * Volume-preserving 2D elastic jelly deformation emitted when a UI surface breaches a boundary
@@ -51,7 +65,11 @@ data class JellyDeformation(
     val translationYDp: Float = 0f,
     val scaleX: Float = 1f,
     val scaleY: Float = 1f,
-)
+) {
+    companion object {
+        val Rest: JellyDeformation = JellyDeformation()
+    }
+}
 
 /**
  * Universal, domain-agnostic **Jelly Physics Engine** (`:core:jelly`) providing nonlinear curves,
@@ -212,8 +230,11 @@ object JellyPhysics {
         rawProgress: Float,
         maxBreach: Float = MAX_SPRING_BREACH,
     ): JellyOvershoot {
-        if (!rawProgress.isFinite()) {
-            return JellyOvershoot(0f, 0f, 0f)
+        if (!rawProgress.isFinite() || rawProgress == 0f) {
+            return JellyOvershoot.Zero
+        }
+        if (rawProgress == 1f) {
+            return JellyOvershoot.One
         }
         val safeMax = if (maxBreach.isFinite()) maxBreach.coerceAtLeast(0f) else MAX_SPRING_BREACH
         return JellyOvershoot(
@@ -228,9 +249,9 @@ object JellyPhysics {
      * into its upper boundary.
      */
     fun computeExpandBoundaryJelly(upperBreach: Float): JellyDeformation {
-        if (!upperBreach.isFinite()) return JellyDeformation()
+        if (!upperBreach.isFinite()) return JellyDeformation.Rest
         val b = upperBreach.coerceIn(0f, MAX_SPRING_BREACH)
-        if (b <= 0.0001f) return JellyDeformation()
+        if (b <= 0.0001f) return JellyDeformation.Rest
         return JellyDeformation(
             translationYDp = -b * 26f,
             scaleX = 1f + b * 0.018f,
@@ -243,9 +264,9 @@ object JellyPhysics {
      * collapsing container breaches its bottom resting boundary.
      */
     fun computeCollapseBoundaryJelly(lowerBreach: Float): JellyDeformation {
-        if (!lowerBreach.isFinite()) return JellyDeformation()
+        if (!lowerBreach.isFinite()) return JellyDeformation.Rest
         val b = lowerBreach.coerceIn(0f, MAX_SPRING_BREACH)
-        if (b <= 0.0001f) return JellyDeformation()
+        if (b <= 0.0001f) return JellyDeformation.Rest
         return JellyDeformation(
             translationYDp = b * 48f,
             scaleX = 1f + b * 0.28f,
@@ -263,9 +284,9 @@ object JellyPhysics {
      * Pass `intensity = 0f` when the dock is minimized/collapsed.
      */
     fun computeSympathyJelly(lowerBreach: Float, intensity: Float = 1f): JellyDeformation {
-        if (!lowerBreach.isFinite() || !intensity.isFinite()) return JellyDeformation()
+        if (!lowerBreach.isFinite() || !intensity.isFinite()) return JellyDeformation.Rest
         val b = (lowerBreach * intensity.coerceAtLeast(0f)).coerceIn(0f, MAX_SPRING_BREACH)
-        if (b <= 0.0001f) return JellyDeformation()
+        if (b <= 0.0001f) return JellyDeformation.Rest
         return JellyDeformation(
             translationYDp = b * 34f,
             scaleX = 1f + b * 0.22f,

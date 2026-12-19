@@ -15,6 +15,9 @@ import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.StreamMediaFormat
 import com.amplayer.navidrome.core.subsonic.CoverArtUrlProvider
 import com.amplayer.navidrome.core.subsonic.ResolvedMediaUrl
 import com.amplayer.navidrome.core.subsonic.network.SubsonicTraffic
@@ -474,6 +477,175 @@ class NextTrackStreamPreloaderTest {
         assertEquals(SubsonicTraffic.BACKGROUND, observedTag.get())
     }
 
+    @Test
+    fun resolveEffectivePreloadDurationSeconds_scalesWithLongFixedSecondsCrossfade() = runTest {
+        assertEquals(15, NextTrackStreamPreloader.resolveEffectivePreloadDurationSeconds(15, crossfadeDurationSec = 0))
+        assertEquals(15, NextTrackStreamPreloader.resolveEffectivePreloadDurationSeconds(15, crossfadeDurationSec = 3))
+        assertEquals(15, NextTrackStreamPreloader.resolveEffectivePreloadDurationSeconds(15, crossfadeDurationSec = 7))
+        assertEquals(16, NextTrackStreamPreloader.resolveEffectivePreloadDurationSeconds(15, crossfadeDurationSec = 8))
+        assertEquals(20, NextTrackStreamPreloader.resolveEffectivePreloadDurationSeconds(15, crossfadeDurationSec = 12))
+
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val fakeCache = FakePrefixCache()
+        val requestedBytes = mutableListOf<Long>()
+        val preloader = NextTrackStreamPreloader(
+            cache = fakeCache,
+            executor = { _, targetBytes, _ -> requestedBytes += targetBytes },
+            offlineFileLookup = { _, _ -> null },
+            isStreamCacheEnabled = { true },
+            ioDispatcher = dispatcher,
+            scope = scope,
+            settleDelayMs = 1_500L,
+            preloadDurationSeconds = 15,
+        )
+        try {
+            val current = song("cur")
+            val next = song("nxt", bitRateKbps = 320, suffix = "mp3", sizeBytes = 10_000_000L)
+
+            // 3s crossfade keeps 15s budget; toggling to 6s stays at 15s (zero re-fetch)
+            preloader.updatePlaybackContext(readyContext(current, next, crossfadeDurationSec = 3))
+            advanceTimeBy(1_500L)
+            runCurrent()
+            val expected15sBytes = (320L * 1_000L / 8L) * 15L + NextTrackStreamPreloader.HEADER_MARGIN_BYTES
+            assertEquals(listOf(expected15sBytes), requestedBytes)
+
+            preloader.updatePlaybackContext(readyContext(current, next, crossfadeDurationSec = 6))
+            advanceTimeBy(1_500L)
+            runCurrent()
+            assertEquals(listOf(expected15sBytes), requestedBytes)
+
+            // Raising crossfade to 12s extends preload budget to 20s (12s + 8s headroom)
+            preloader.updatePlaybackContext(readyContext(current, next, crossfadeDurationSec = 12))
+            advanceTimeBy(1_500L)
+            runCurrent()
+            val expected20sBytes = (320L * 1_000L / 8L) * 20L + NextTrackStreamPreloader.HEADER_MARGIN_BYTES
+            assertEquals(listOf(expected15sBytes, expected20sBytes), requestedBytes)
+        } finally {
+            preloader.close()
+            scope.cancel()
+        }
+    }
+
+    @Test
+    fun preHandoffAdaptiveRefresh_refreshesOnceAfterTtlExpiryWithoutDuplicateFetchesWhenFresh() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val scope = CoroutineScope(SupervisorJob() + dispatcher)
+        val pluginId = ServerId("plugin:demo")
+        var fakeNowMs = 1_000L
+        val httpCalls = AtomicInteger(0)
+        val resolveCalls = AtomicInteger(0)
+        val m3u8Body = """
+            #EXTM3U
+            #EXT-X-VERSION:3
+            #EXT-X-TARGETDURATION:6
+            #EXTINF:6.0,
+            https://cdn.example.test/seg0.aac
+            #EXT-X-ENDLIST
+        """.trimIndent()
+        val fakeClient = OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                httpCalls.incrementAndGet()
+                val path = chain.request().url.encodedPath
+                val payload = if (path.endsWith(".m3u8")) {
+                    m3u8Body.toByteArray(Charsets.UTF_8)
+                } else {
+                    ByteArray(2048) { 0x2A }
+                }
+                Response.Builder()
+                    .request(chain.request())
+                    .protocol(Protocol.HTTP_1_1)
+                    .code(200)
+                    .message("OK")
+                    .body(payload.toResponseBody(null))
+                    .build()
+            }
+            .build()
+        val prefetchCache = InMemoryAdaptivePrefetchCache(nowMs = { fakeNowMs })
+        val prewarmer = AdaptiveNextTrackPrewarmer(
+            pluginOkHttpClient = fakeClient,
+            prefetchCache = prefetchCache,
+            ioDispatcher = dispatcher,
+            nowMs = { fakeNowMs },
+            diagnosticsLogger = {},
+        )
+        val preloader = NextTrackStreamPreloader(
+            cache = FakePrefixCache(),
+            executor = { _, _, _ -> error("Adaptive stream must never write to disk SimpleCache") },
+            offlineFileLookup = { _, _ -> null },
+            isStreamCacheEnabled = { false },
+            ioDispatcher = dispatcher,
+            scope = scope,
+            settleDelayMs = 1_500L,
+            sourceCapabilitiesLookup = { sid ->
+                if (sid == pluginId) SourceCapabilities(supportsPreload = true, supportsStreamCache = false) else null
+            },
+            pluginStreamResolver = {
+                resolveCalls.incrementAndGet()
+                ResolvedStreamMedia(
+                    uri = "https://cdn.example.test/media.m3u8",
+                    streamFormat = StreamMediaFormat.HLS,
+                )
+            },
+            adaptivePrewarmer = prewarmer,
+        )
+        try {
+            val currentShort = song("p-cur-1").copy(serverId = pluginId, durationMs = 150_000L)
+            val nextShort = song("p-nxt-1").copy(serverId = pluginId, durationMs = 180_000L)
+
+            // Initial prewarm after 1.5s settle
+            preloader.updatePlaybackContext(readyContext(currentShort, nextShort, crossfadeDurationSec = 3))
+            advanceTimeBy(1_500L)
+            runCurrent()
+            assertEquals(1, resolveCalls.get())
+            assertEquals(2, httpCalls.get())
+            assertTrue(prefetchCache.entryCount() > 0)
+
+            // At 120s (< 180s TTL), approachingTransition must NOT re-resolve or re-fetch
+            fakeNowMs += 120_000L
+            preloader.updatePlaybackContext(
+                readyContext(currentShort, nextShort, crossfadeDurationSec = 3, approachingTransition = true),
+            )
+            runCurrent()
+            assertEquals(1, resolveCalls.get())
+            assertEquals(2, httpCalls.get())
+
+            // On a > 3 minute track where the 180s RAM TTL expires in background, approachingTransition
+            // refreshes immediately (0ms settle delay) exactly once before handoff
+            val currentLong = song("p-cur-long").copy(serverId = pluginId, durationMs = 300_000L)
+            val nextLong = song("p-nxt-long").copy(serverId = pluginId, durationMs = 200_000L)
+            preloader.updatePlaybackContext(readyContext(currentLong, nextLong, crossfadeDurationSec = 3))
+            advanceTimeBy(1_500L)
+            runCurrent()
+            assertEquals(2, resolveCalls.get())
+            assertEquals(4, httpCalls.get())
+
+            // Expire the 180s RAM entry
+            fakeNowMs += 190_000L
+            assertEquals(0, prefetchCache.entryCount())
+
+            preloader.updatePlaybackContext(
+                readyContext(currentLong, nextLong, crossfadeDurationSec = 3, approachingTransition = true),
+            )
+            // No advanceTimeBy(1_500L): pre-handoff refresh skips settle delay!
+            runCurrent()
+            assertEquals(3, resolveCalls.get())
+            assertEquals(6, httpCalls.get())
+            assertTrue(prefetchCache.entryCount() > 0)
+
+            // Subsequent background ticks before transition are deduplicated
+            preloader.updatePlaybackContext(
+                readyContext(currentLong, nextLong, crossfadeDurationSec = 3, approachingTransition = true),
+            )
+            runCurrent()
+            assertEquals(3, resolveCalls.get())
+            assertEquals(6, httpCalls.get())
+        } finally {
+            preloader.close()
+            scope.cancel()
+        }
+    }
+
     // --- Helpers ---
 
     private fun song(
@@ -525,6 +697,8 @@ class NextTrackStreamPreloaderTest {
         hasNetwork: Boolean = true,
         isStreamCacheEnabled: Boolean = true,
         profile: TranscodeProfile = TranscodeProfile.WiFiDefault,
+        crossfadeDurationSec: Int = 0,
+        approachingTransition: Boolean = false,
     ): NextTrackPreloadContext = NextTrackPreloadContext(
         isReadyAndPlaying = isReadyAndPlaying,
         currentQueueItemId = currentItemId,
@@ -535,6 +709,8 @@ class NextTrackStreamPreloaderTest {
         isOfflineMode = isOfflineMode,
         hasNetwork = hasNetwork,
         isStreamCacheEnabled = isStreamCacheEnabled,
+        crossfadeDurationSec = crossfadeDurationSec,
+        approachingTransition = approachingTransition,
     )
 
     private class FakePrefixCache : Cache {

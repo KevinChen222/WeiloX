@@ -233,10 +233,13 @@ internal class PluginPayloadCodec(
             }
         }
 
+        private val NON_ASCII_SLUG_REGEX = Regex("[^a-z0-9]+")
+        private const val LOWER_HEX_DIGITS = "0123456789abcdef"
+
         fun buildDeterministicPluginId(prefix: String, rawName: String): String {
             val normalized = rawName.trim().lowercase(Locale.ROOT)
             val asciiSlug = normalized
-                .replace(Regex("[^a-z0-9]+"), "_")
+                .replace(NON_ASCII_SLUG_REGEX, "_")
                 .trim('_')
                 .take(24)
             return if (asciiSlug.length >= 3) {
@@ -250,7 +253,13 @@ internal class PluginPayloadCodec(
 
         fun sha256BytesHex(bytes: ByteArray): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            return digest.joinToString("") { "%02x".format(it) }
+            val out = CharArray(digest.size * 2)
+            for (i in digest.indices) {
+                val v = digest[i].toInt() and 0xff
+                out[i * 2] = LOWER_HEX_DIGITS[v ushr 4]
+                out[i * 2 + 1] = LOWER_HEX_DIGITS[v and 0x0f]
+            }
+            return String(out)
         }
 
         fun encodeLocalesJson(locales: Map<String, Map<String, String>>): String? {

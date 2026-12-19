@@ -26,12 +26,16 @@ internal class SabrUmpResponseHandler(
     private val elapsedMsProvider: () -> Long,
     private val logEvent: (level: PluginLogLevel, event: String, message: String, detail: String?) -> Unit,
 ) {
+    private class SingleUseByteArrayOutputStream(initialSize: Int) : ByteArrayOutputStream(initialSize) {
+        fun takeBytes(): ByteArray = if (count == buf.size) buf else buf.copyOf(count)
+    }
+
     private class PendingSegmentBuffer(
         val header: SabrMediaHeader,
         val expectedLengthBytes: Long,
         val maxBytes: Int,
     ) {
-        val out = ByteArrayOutputStream(
+        val out = SingleUseByteArrayOutputStream(
             if (expectedLengthBytes in 1L..maxBytes.toLong()) expectedLengthBytes.toInt() else 16 * 1024,
         )
         var bytesWritten: Long = 0L
@@ -280,7 +284,7 @@ internal class SabrUmpResponseHandler(
             return false
         }
 
-        val segmentBytes = pending.out.toByteArray()
+        val segmentBytes = pending.out.takeBytes()
         val header = pending.header
         if (header.isInitializationSegment) {
             sink.onInitSegment(segmentBytes, header.compressionType)

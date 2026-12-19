@@ -61,6 +61,7 @@ import com.amplayer.navidrome.core.playback.sync.RemotePlayQueueSyncCoordinator
 import com.amplayer.navidrome.core.playback.sync.ScrobbleTracker
 import com.amplayer.navidrome.core.playback.sync.StarSyncManager
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
+import com.amplayer.navidrome.core.playback.timer.SleepTimerMode
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
@@ -190,7 +191,11 @@ internal class PlaybackEngine(
     private var primaryChain: PlayerAudioChain? = null
     private var attachGeneration: Long = 0L
     private var onPrimaryPlayerPromotedCallback: ((oldPrimary: PlayerAudioChain, newPrimary: PlayerAudioChain) -> Unit)? = null
-    private val effects = PlaybackEffectsCoordinator(mainScope, audioEffectsManager)
+    private val effects = PlaybackEffectsCoordinator(
+        scope = mainScope,
+        sessionEffects = audioEffectsManager,
+        elapsedRealtimeMsProvider = elapsedRealtimeMsProvider,
+    )
     private val initialSettingsApplied = CompletableDeferred<Unit>()
     private var attachJob: Job? = null
     private var audioAnalytics: PlaybackAudioAnalytics? = null
@@ -275,6 +280,21 @@ internal class PlaybackEngine(
         override fun clearErrorMessage() = this@PlaybackEngine.clearError()
         override fun retryCurrentPlayback(autoPlay: Boolean) =
             audioOutputFallbackCoordinator.retryCurrentPlayback(autoPlay = autoPlay)
+        override fun tryPromoteActiveCrossfade(
+            targetQueueItemId: String,
+            outgoingPositionMs: Long?,
+            hasExplicitOutgoingPosition: Boolean,
+            userSkip: Boolean,
+            allowStandbyAtZero: Boolean,
+            expectedTargetQueueIndex: Int?,
+        ): Boolean = crossfadeAndTicker.tryPromoteActiveCrossfade(
+            targetQueueItemId = targetQueueItemId,
+            outgoingPositionMs = outgoingPositionMs,
+            hasExplicitOutgoingPosition = hasExplicitOutgoingPosition,
+            userSkip = userSkip,
+            allowStandbyAtZero = allowStandbyAtZero,
+            expectedTargetQueueIndex = expectedTargetQueueIndex,
+        )
     }
 
     private val audioOutputFallbackCoordinator: AudioOutputFallbackCoordinator = AudioOutputFallbackCoordinator(
@@ -297,7 +317,7 @@ internal class PlaybackEngine(
                 isBuffering = retrying,
                 playbackSpeed = effects.effectiveSpeed,
                 durationMs = _uiState.value.durationMs,
-                trackKey = "${snapshot.currentItem?.queueItemId.orEmpty()}_${currentSong?.serverId?.value.orEmpty()}_${currentSong?.id.orEmpty()}",
+                trackKey = crossfadeAndTicker.resolveTrackKey(snapshot.currentItem?.queueItemId, currentSong),
                 forceSnap = true,
             )
         },
@@ -453,6 +473,23 @@ internal class PlaybackEngine(
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_ENDED && !isInternalMutation) {
+                val sleepTimerStopsAtTrackEnd =
+                    sleepTimerController.state.value.mode == SleepTimerMode.END_OF_CURRENT_TRACK
+                val nextCrossfadeId = effects.activeCrossfadeTransition?.nextId
+                if (!sleepTimerStopsAtTrackEnd && nextCrossfadeId != null) {
+                    if (crossfadeAndTicker.tryPromoteActiveCrossfade(
+                            targetQueueItemId = nextCrossfadeId,
+                            outgoingPositionMs = null,
+                            hasExplicitOutgoingPosition = false,
+                            userSkip = false,
+                            allowStandbyAtZero = false,
+                        )
+                    ) {
+                        return
+                    }
+                }
+            }
             if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                 crossfadeAndTicker.stop()
                 effects.onPlaybackInterrupted()
@@ -485,6 +522,33 @@ internal class PlaybackEngine(
         }
 
         override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo, newPosition: Player.PositionInfo, reason: Int) {
+            if (!isInternalMutation) {
+                val oldId = oldPosition.mediaItem?.mediaId
+                val newId = newPosition.mediaItem?.mediaId
+                val currentQueueId = queueManager.currentSnapshot.currentItem?.queueItemId
+                val sleepTimerStopsAtTrackEnd =
+                    sleepTimerController.state.value.mode == SleepTimerMode.END_OF_CURRENT_TRACK
+                if (newId != null && newId != oldId && oldId != null && oldId == currentQueueId) {
+                    val isAutoTransition = reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION &&
+                        !sleepTimerStopsAtTrackEnd
+                    val isExternalNextSeek = reason == Player.DISCONTINUITY_REASON_SEEK &&
+                        newPosition.positionMs <= EXTERNAL_NEXT_SEEK_MAX_START_POSITION_MS
+                    if (isAutoTransition || isExternalNextSeek) {
+                        val eligibleUserSkip = isExternalNextSeek &&
+                            scrobbleRecommendationSync.isTrackingRecommendationItem(oldId)
+                        if (crossfadeAndTicker.tryPromoteActiveCrossfade(
+                                targetQueueItemId = newId,
+                                outgoingPositionMs = oldPosition.positionMs.coerceAtLeast(0L),
+                                hasExplicitOutgoingPosition = true,
+                                userSkip = eligibleUserSkip,
+                                allowStandbyAtZero = isExternalNextSeek,
+                            )
+                        ) {
+                            return
+                        }
+                    }
+                }
+            }
             val shouldSnapClock = reason == Player.DISCONTINUITY_REASON_SEEK ||
                 reason == Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT ||
                 reason == Player.DISCONTINUITY_REASON_AUTO_TRANSITION
@@ -502,6 +566,7 @@ internal class PlaybackEngine(
         }
 
         override fun onEvents(player: Player, events: Player.Events) {
+            if (player !== this@PlaybackEngine.player) return
             // Reconcile after discontinuity and transition callbacks have handled the outgoing item.
             if (!isInternalMutation) {
                 scrobbleRecommendationSync.syncPlayback(player)
@@ -1546,6 +1611,7 @@ internal class PlaybackEngine(
 
     companion object {
         private const val PREVIOUS_RESTART_THRESHOLD_MS: Long = 3_000L
+        private const val EXTERNAL_NEXT_SEEK_MAX_START_POSITION_MS: Long = 1_000L
 
         internal fun resolveStallRecoveryTargetMs(
             currentPositionMs: Long,

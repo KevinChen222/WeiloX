@@ -10,7 +10,9 @@ import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.node.CompositionLocalConsumerModifierNode
 import androidx.compose.ui.node.LayoutAwareModifierNode
 import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.node.ObserverModifierNode
 import androidx.compose.ui.node.currentValueOf
+import androidx.compose.ui.node.observeReads
 import androidx.compose.ui.platform.InspectorInfo
 import kotlin.math.min
 import ui.feice.mochi.basic.MochiPreviewOcclusionSpec
@@ -275,10 +277,30 @@ private class PreviewChromeCapsuleOccluderNode(
     private var cornerRadiusPxProvider: (Rect) -> Float,
 ) : Modifier.Node(),
     CompositionLocalConsumerModifierNode,
-    LayoutAwareModifierNode {
+    LayoutAwareModifierNode,
+    ObserverModifierNode {
 
+    private var observedRegistry: PreviewChromeOccluderRegistry? = null
     private var registeredRegistry: PreviewChromeOccluderRegistry? = null
     private var latestCoordinates: LayoutCoordinates? = null
+    private var registeredCoordinates: LayoutCoordinates? = null
+    private var isRegistered: Boolean = false
+
+    private fun refreshObservedRegistry() {
+        observeReads {
+            observedRegistry = currentValueOf(LocalPreviewChromeOccluders)
+        }
+    }
+
+    override fun onAttach() {
+        refreshObservedRegistry()
+        syncRegistration(force = true)
+    }
+
+    override fun onObservedReadsChanged() {
+        refreshObservedRegistry()
+        syncRegistration(force = true)
+    }
 
     fun update(
         zone: PreviewChromeOccluderZone,
@@ -286,33 +308,52 @@ private class PreviewChromeCapsuleOccluderNode(
         alphaProvider: () -> Float,
         cornerRadiusPxProvider: (Rect) -> Float,
     ) {
+        val changed = this.zone != zone ||
+            this.enabled != enabled ||
+            this.alphaProvider !== alphaProvider ||
+            this.cornerRadiusPxProvider !== cornerRadiusPxProvider
         this.zone = zone
         this.enabled = enabled
         this.alphaProvider = alphaProvider
         this.cornerRadiusPxProvider = cornerRadiusPxProvider
-        syncRegistration()
+        syncRegistration(force = changed)
     }
 
     override fun onPlaced(coordinates: LayoutCoordinates) {
         latestCoordinates = coordinates
-        syncRegistration()
+        if (
+            enabled &&
+            isRegistered &&
+            registeredCoordinates === coordinates &&
+            registeredRegistry === observedRegistry &&
+            coordinates.isAttached
+        ) {
+            return
+        }
+        syncRegistration(force = false)
     }
 
     override fun onDetach() {
         registeredRegistry?.unregister(this)
+        observedRegistry = null
         registeredRegistry = null
         latestCoordinates = null
+        registeredCoordinates = null
+        isRegistered = false
     }
 
-    private fun syncRegistration() {
+    private fun syncRegistration(force: Boolean) {
         if (!isAttached) return
-        val registry = currentValueOf(LocalPreviewChromeOccluders)
+        val registry = observedRegistry
         if (registeredRegistry !== registry) {
             registeredRegistry?.unregister(this)
             registeredRegistry = registry
+            registeredCoordinates = null
+            isRegistered = false
         }
         val coords = latestCoordinates?.takeIf { it.isAttached }
         if (enabled && registry != null && coords != null) {
+            if (!force && isRegistered && registeredCoordinates === coords) return
             registry.registerCapsule(
                 token = this,
                 zone = zone,
@@ -320,8 +361,14 @@ private class PreviewChromeCapsuleOccluderNode(
                 cornerRadiusPxProvider = cornerRadiusPxProvider,
                 alphaProvider = alphaProvider,
             )
+            registeredCoordinates = coords
+            isRegistered = true
         } else {
-            registry?.unregister(this)
+            if (isRegistered) {
+                registry?.unregister(this)
+            }
+            registeredCoordinates = null
+            isRegistered = false
         }
     }
 }
@@ -374,50 +421,94 @@ private class PreviewChromeTopFeatherOccluderNode(
     private var alphaProvider: () -> Float,
 ) : Modifier.Node(),
     CompositionLocalConsumerModifierNode,
-    LayoutAwareModifierNode {
+    LayoutAwareModifierNode,
+    ObserverModifierNode {
 
+    private var observedRegistry: PreviewChromeOccluderRegistry? = null
     private var registeredRegistry: PreviewChromeOccluderRegistry? = null
     private var latestCoordinates: LayoutCoordinates? = null
+    private var registeredCoordinates: LayoutCoordinates? = null
+    private var isRegistered: Boolean = false
+
+    private fun refreshObservedRegistry() {
+        observeReads {
+            observedRegistry = currentValueOf(LocalPreviewChromeOccluders)
+        }
+    }
+
+    override fun onAttach() {
+        refreshObservedRegistry()
+        syncRegistration(force = true)
+    }
+
+    override fun onObservedReadsChanged() {
+        refreshObservedRegistry()
+        syncRegistration(force = true)
+    }
 
     fun update(
         enabled: Boolean,
         solidFraction: Float,
         alphaProvider: () -> Float,
     ) {
+        val changed = this.enabled != enabled ||
+            this.solidFraction != solidFraction ||
+            this.alphaProvider !== alphaProvider
         this.enabled = enabled
         this.solidFraction = solidFraction
         this.alphaProvider = alphaProvider
-        syncRegistration()
+        syncRegistration(force = changed)
     }
 
     override fun onPlaced(coordinates: LayoutCoordinates) {
         latestCoordinates = coordinates
-        syncRegistration()
+        if (
+            enabled &&
+            isRegistered &&
+            registeredCoordinates === coordinates &&
+            registeredRegistry === observedRegistry &&
+            coordinates.isAttached
+        ) {
+            return
+        }
+        syncRegistration(force = false)
     }
 
     override fun onDetach() {
         registeredRegistry?.unregister(this)
+        observedRegistry = null
         registeredRegistry = null
         latestCoordinates = null
+        registeredCoordinates = null
+        isRegistered = false
     }
 
-    private fun syncRegistration() {
+    private fun syncRegistration(force: Boolean) {
         if (!isAttached) return
-        val registry = currentValueOf(LocalPreviewChromeOccluders)
+        val registry = observedRegistry
         if (registeredRegistry !== registry) {
             registeredRegistry?.unregister(this)
             registeredRegistry = registry
+            registeredCoordinates = null
+            isRegistered = false
         }
         val coords = latestCoordinates?.takeIf { it.isAttached }
         if (enabled && registry != null && coords != null) {
+            if (!force && isRegistered && registeredCoordinates === coords) return
             registry.registerTopFeather(
                 token = this,
                 coordinates = coords,
                 solidFraction = solidFraction,
                 alphaProvider = alphaProvider,
             )
+            registeredCoordinates = coords
+            isRegistered = true
         } else {
-            registry?.unregister(this)
+            if (isRegistered) {
+                registry?.unregister(this)
+            }
+            registeredCoordinates = null
+            isRegistered = false
         }
     }
 }

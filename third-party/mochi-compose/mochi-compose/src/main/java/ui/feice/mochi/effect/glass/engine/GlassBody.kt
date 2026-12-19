@@ -208,6 +208,9 @@ internal fun GlassBody(
     val varBlurShaderCache = remember {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) MochiVarBlurShaderCache() else null
     }
+    val faceEffectCache = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) MochiGlasmioFaceEffectCache() else null
+    }
     val hasMerge = merge != null || fillMerge != null
     val mergeBuf = if (hasMerge) remember { GlassMergeBuffer() } else null
     val mergeOutlineCache = if (hasMerge) remember { GlassMergeOutlineCache() } else null
@@ -399,6 +402,7 @@ internal fun GlassBody(
                 }
                 if (isApi33Plus && tuning.vibrancy && glass.style != MochiGlassStyle.Frosted) {
                     applyGlasmioFaceTransfer(
+                        cache = faceEffectCache,
                         isDark = resolvedDark,
                         isThick = glass.style == MochiGlassStyle.Thick,
                         tuning = tuning,
@@ -1252,25 +1256,7 @@ private class LiveScreenSpaceGlassElement(
     }
 }
 
-private data class LiveLensMetaballKey(
-    val panelCx: Int,
-    val panelCy: Int,
-    val panelHalfX: Int,
-    val panelHalfY: Int,
-    val panelRadius: Int,
-    val dropCx: Int,
-    val dropCy: Int,
-    val dropHalfX: Int,
-    val dropHalfY: Int,
-    val dropRadius: Int,
-    val smoothK: Int,
-    val veilR: Int,
-    val veilG: Int,
-    val veilB: Int,
-    val veilA: Int,
-    val rimWidth: Int,
-    val rimAlpha: Int,
-)
+private const val LIVE_LENS_METABALL_PARAM_COUNT: Int = 17
 
 private class LiveScreenSpaceGlassNode(
     var backdrop: Backdrop,
@@ -1322,9 +1308,19 @@ private class LiveScreenSpaceGlassNode(
     private var hasDrawnFrame: Boolean = false
 
     private var faceShader: RuntimeShader? = null
+    private var cachedFaceEffect: AndroidRenderEffect? = null
+    private var cachedFaceSatBits: Int = 0
+    private var cachedFaceBlackBits: Int = 0
+    private var cachedFaceWhiteBits: Int = 0
+    private var cachedFaceRollOffBits: Int = 0
+    private var cachedFaceFillAlphaBits: Int = 0
     private var maskL0: RuntimeShader? = null
     private var maskL1: RuntimeShader? = null
     private var maskL2: RuntimeShader? = null
+    private var cachedVarMidBlurEffect: AndroidRenderEffect? = null
+    private var cachedVarMidBlurBits: Int = 0
+    private var cachedVarDeepBlurEffect: AndroidRenderEffect? = null
+    private var cachedVarDeepBlurBits: Int = 0
     private var cachedBlurEffect: RenderEffect? = null
     private var cachedBlurEffectKey: Int = -1
     private var cachedBlurEffectFaceHash: Int = -1
@@ -1344,7 +1340,8 @@ private class LiveScreenSpaceGlassNode(
     private var cachedLensRefrAmtKey: Int = -1
     private var cachedLensDepth: Boolean = false
     private var cachedLensMetaball: Boolean = false
-    private var cachedLensMetaballParams: LiveLensMetaballKey? = null
+    private val cachedLensMetaballParams: IntArray = IntArray(LIVE_LENS_METABALL_PARAM_COUNT)
+    private val scratchLensMetaballParams: IntArray = IntArray(LIVE_LENS_METABALL_PARAM_COUNT)
     private var cachedLensVarBlur: Boolean = false
     private var cachedLensBlurKey: Int = -1
     private var cachedLensFaceHash: Int = -1
@@ -1356,6 +1353,15 @@ private class LiveScreenSpaceGlassNode(
     private var cachedLensVeilFadeKey: Int = -1
 
     private var shadowShader: RuntimeShader? = null
+    private var shadowUniformsValid: Boolean = false
+    private var cachedShadowCxBits: Int = 0
+    private var cachedShadowCyBits: Int = 0
+    private var cachedShadowHwBits: Int = 0
+    private var cachedShadowHhBits: Int = 0
+    private var cachedShadowRadiusBits: Int = 0
+    private var cachedShadowOffsetYBits: Int = 0
+    private var cachedShadowSigmaBits: Int = 0
+    private var cachedShadowAlphaBits: Int = 0
     private val shadowPaint: AndroidPaint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
         style = AndroidPaint.Style.FILL
     }
@@ -1363,6 +1369,12 @@ private class LiveScreenSpaceGlassNode(
     private var cachedBlurMaskFilter: BlurMaskFilter? = null
 
     private val clipPathBuf: Path = Path()
+    private var cachedClipPathValid: Boolean = false
+    private var cachedClipLeftBits: Int = 0
+    private var cachedClipTopBits: Int = 0
+    private var cachedClipRightBits: Int = 0
+    private var cachedClipBottomBits: Int = 0
+    private var cachedClipRadiusBits: Int = 0
 
     internal fun invalidateBake() {
         hasBaked = false
@@ -1391,16 +1403,19 @@ private class LiveScreenSpaceGlassNode(
         lastBakedForLiveVarBlur = false
         hasDrawnFrame = false
         faceShader = null
+        cachedFaceEffect = null
         maskL0 = null
         maskL1 = null
         maskL2 = null
+        cachedVarMidBlurEffect = null
+        cachedVarDeepBlurEffect = null
         cachedBlurEffect = null
         cachedBlurEffectValid = false
         lensShader = null
         cachedLensEffect = null
         cachedLensValid = false
         cachedLensMetaball = false
-        cachedLensMetaballParams = null
+        cachedLensMetaballParams.fill(0)
         cachedLensVarBlur = false
         cachedLensBlurKey = -1
         cachedLensFaceHash = -1
@@ -1411,8 +1426,12 @@ private class LiveScreenSpaceGlassNode(
         cachedLensVeilColorArgb = 0
         cachedLensVeilFadeKey = -1
         shadowShader = null
+        shadowUniformsValid = false
+        shadowPaint.shader = null
         cachedBlurMaskFilter = null
         cachedBlurMaskKey = -1
+        cachedClipPathValid = false
+        clipPathBuf.rewind()
     }
 
     private fun allocateLayers() {
@@ -1845,8 +1864,27 @@ private class LiveScreenSpaceGlassNode(
             }
         } else {
             // Clip strictly to the live 1.0x rounded rect so neither lens nor veil ever shades outside.
-            clipPathBuf.rewind()
-            clipPathBuf.addRoundRect(RoundRect(rect, CornerRadius(liveRadius, liveRadius)))
+            val clipLeftBits = rect.left.toRawBits()
+            val clipTopBits = rect.top.toRawBits()
+            val clipRightBits = rect.right.toRawBits()
+            val clipBottomBits = rect.bottom.toRawBits()
+            val clipRadiusBits = liveRadius.toRawBits()
+            if (!cachedClipPathValid ||
+                cachedClipLeftBits != clipLeftBits ||
+                cachedClipTopBits != clipTopBits ||
+                cachedClipRightBits != clipRightBits ||
+                cachedClipBottomBits != clipBottomBits ||
+                cachedClipRadiusBits != clipRadiusBits
+            ) {
+                clipPathBuf.rewind()
+                clipPathBuf.addRoundRect(RoundRect(rect, CornerRadius(liveRadius, liveRadius)))
+                cachedClipLeftBits = clipLeftBits
+                cachedClipTopBits = clipTopBits
+                cachedClipRightBits = clipRightBits
+                cachedClipBottomBits = clipBottomBits
+                cachedClipRadiusBits = clipRadiusBits
+                cachedClipPathValid = true
+            }
             clipPath(clipPathBuf) {
                 drawLensLayer()
 
@@ -1894,14 +1932,47 @@ private class LiveScreenSpaceGlassNode(
                 val pad = (sigma * 3.0f).coerceAtLeast(radiusPx * 1.75f)
                 val extraTop = max(0f, -offsetYPx)
                 val extraBottom = max(0f, offsetYPx)
-                shader.setFloatUniform("uRectCenter", rect.left + rect.width * 0.5f, rect.top + rect.height * 0.5f)
-                shader.setFloatUniform("uHalfSize", rect.width * 0.5f, rect.height * 0.5f)
-                shader.setFloatUniform("uCornerRadius", cornerRadiusPx)
-                shader.setFloatUniform("uOffset", 0f, offsetYPx)
-                shader.setFloatUniform("uSigma", sigma)
-                shader.setFloatUniform("uShadowAlpha", effectiveAlpha)
-                shadowPaint.shader = null
-                shadowPaint.shader = shader
+                val cx = rect.left + rect.width * 0.5f
+                val cy = rect.top + rect.height * 0.5f
+                val hw = rect.width * 0.5f
+                val hh = rect.height * 0.5f
+                val cxBits = cx.toRawBits()
+                val cyBits = cy.toRawBits()
+                val hwBits = hw.toRawBits()
+                val hhBits = hh.toRawBits()
+                val radiusBits = cornerRadiusPx.toRawBits()
+                val offsetYBits = offsetYPx.toRawBits()
+                val sigmaBits = sigma.toRawBits()
+                val alphaBits = effectiveAlpha.toRawBits()
+                if (!shadowUniformsValid ||
+                    shadowPaint.shader !== shader ||
+                    cachedShadowCxBits != cxBits ||
+                    cachedShadowCyBits != cyBits ||
+                    cachedShadowHwBits != hwBits ||
+                    cachedShadowHhBits != hhBits ||
+                    cachedShadowRadiusBits != radiusBits ||
+                    cachedShadowOffsetYBits != offsetYBits ||
+                    cachedShadowSigmaBits != sigmaBits ||
+                    cachedShadowAlphaBits != alphaBits
+                ) {
+                    shader.setFloatUniform("uRectCenter", cx, cy)
+                    shader.setFloatUniform("uHalfSize", hw, hh)
+                    shader.setFloatUniform("uCornerRadius", cornerRadiusPx)
+                    shader.setFloatUniform("uOffset", 0f, offsetYPx)
+                    shader.setFloatUniform("uSigma", sigma)
+                    shader.setFloatUniform("uShadowAlpha", effectiveAlpha)
+                    shadowPaint.shader = null
+                    shadowPaint.shader = shader
+                    cachedShadowCxBits = cxBits
+                    cachedShadowCyBits = cyBits
+                    cachedShadowHwBits = hwBits
+                    cachedShadowHhBits = hhBits
+                    cachedShadowRadiusBits = radiusBits
+                    cachedShadowOffsetYBits = offsetYBits
+                    cachedShadowSigmaBits = sigmaBits
+                    cachedShadowAlphaBits = alphaBits
+                    shadowUniformsValid = true
+                }
                 shadowPaint.maskFilter = null
                 shadowPaint.alpha = 255
                 drawIntoCanvas { canvas ->
@@ -1922,6 +1993,7 @@ private class LiveScreenSpaceGlassNode(
             cachedBlurMaskKey = quantizedBlur
             cachedBlurMaskFilter = BlurMaskFilter(quantizedBlur.toFloat(), BlurMaskFilter.Blur.NORMAL)
         }
+        shadowUniformsValid = false
         shadowPaint.shader = null
         shadowPaint.maskFilter = cachedBlurMaskFilter
         shadowPaint.color = AndroidColor.argb((effectiveAlpha * 255f).roundToInt().coerceIn(0, 255), 0, 0, 0)
@@ -2044,9 +2116,6 @@ private class LiveScreenSpaceGlassNode(
         ) {
             return null
         }
-        val shader = faceShader ?: runCatching {
-            RuntimeShader(MOCHI_GLASMIO_FACE_AGSL)
-        }.getOrNull()?.also { faceShader = it } ?: return null
         val isThick = glass.style == MochiGlassStyle.Thick
         val sat = if (isDark) {
             if (isThick) tuning.faceSaturationDarkThick else tuning.faceSaturationDark
@@ -2073,9 +2142,58 @@ private class LiveScreenSpaceGlassNode(
             0f
         }
         val fillAlpha = if (isDark) 0f else tuning.faceWhiteFillLight.coerceIn(0f, 1f)
+        val satBits = sat.toRawBits()
+        val blackBits = black.toRawBits()
+        val whiteBits = white.toRawBits()
+        val rollOffBits = rollOff.toRawBits()
+        val fillAlphaBits = fillAlpha.toRawBits()
+        val existing = cachedFaceEffect
+        if (existing != null &&
+            cachedFaceSatBits == satBits &&
+            cachedFaceBlackBits == blackBits &&
+            cachedFaceWhiteBits == whiteBits &&
+            cachedFaceRollOffBits == rollOffBits &&
+            cachedFaceFillAlphaBits == fillAlphaBits
+        ) {
+            return existing
+        }
+        val shader = faceShader ?: runCatching {
+            RuntimeShader(MOCHI_GLASMIO_FACE_AGSL)
+        }.getOrNull()?.also { faceShader = it } ?: return null
         shader.setFloatUniform("uFaceParams", sat, black, white, rollOff)
         shader.setFloatUniform("uFaceFill", 1f, 1f, 1f, fillAlpha)
-        return AndroidRenderEffect.createRuntimeShaderEffect(shader, "content")
+        return AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").also { created ->
+            cachedFaceEffect = created
+            cachedFaceSatBits = satBits
+            cachedFaceBlackBits = blackBits
+            cachedFaceWhiteBits = whiteBits
+            cachedFaceRollOffBits = rollOffBits
+            cachedFaceFillAlphaBits = fillAlphaBits
+        }
+    }
+
+    private fun obtainVarMidBlurEffect(midBlurPx: Float): AndroidRenderEffect {
+        val bits = midBlurPx.toRawBits()
+        val existing = cachedVarMidBlurEffect
+        if (existing != null && cachedVarMidBlurBits == bits) {
+            return existing
+        }
+        return AndroidRenderEffect.createBlurEffect(midBlurPx, midBlurPx, Shader.TileMode.CLAMP).also {
+            cachedVarMidBlurEffect = it
+            cachedVarMidBlurBits = bits
+        }
+    }
+
+    private fun obtainVarDeepBlurEffect(scaledBlur: Float): AndroidRenderEffect {
+        val bits = scaledBlur.toRawBits()
+        val existing = cachedVarDeepBlurEffect
+        if (existing != null && cachedVarDeepBlurBits == bits) {
+            return existing
+        }
+        return AndroidRenderEffect.createBlurEffect(scaledBlur, scaledBlur, Shader.TileMode.CLAMP).also {
+            cachedVarDeepBlurEffect = it
+            cachedVarDeepBlurBits = bits
+        }
     }
 
     private fun obtainLiveLensEffect(
@@ -2135,28 +2253,25 @@ private class LiveScreenSpaceGlassNode(
         val edgeFadeKey = if (useVarBlur) (edgeFadeEndPx * 4f).roundToInt() else -1
         val veilColorArgb = veilColor.toArgb()
         val veilFadeEndKey = (veilFadeEndPx * 4f).roundToInt()
-        val metaballKey = if (isMetaballActive) {
-            LiveLensMetaballKey(
-                panelCx = (panelCenterX * 4f).roundToInt(),
-                panelCy = (panelCenterY * 4f).roundToInt(),
-                panelHalfX = (panelHalfX * 4f).roundToInt(),
-                panelHalfY = (panelHalfY * 4f).roundToInt(),
-                panelRadius = (panelRadius * 4f).roundToInt(),
-                dropCx = (dropCenterX * 4f).roundToInt(),
-                dropCy = (dropCenterY * 4f).roundToInt(),
-                dropHalfX = (dropHalfX * 4f).roundToInt(),
-                dropHalfY = (dropHalfY * 4f).roundToInt(),
-                dropRadius = (dropRadius * 4f).roundToInt(),
-                smoothK = (smoothK * 4f).roundToInt(),
-                veilR = (veilColor.red * 255f).roundToInt(),
-                veilG = (veilColor.green * 255f).roundToInt(),
-                veilB = (veilColor.blue * 255f).roundToInt(),
-                veilA = (veilColor.alpha * 255f).roundToInt(),
-                rimWidth = (rimWidth * 4f).roundToInt(),
-                rimAlpha = (rimAlpha * 255f).roundToInt(),
-            )
-        } else {
-            null
+        if (isMetaballActive) {
+            val buf = scratchLensMetaballParams
+            buf[0] = (panelCenterX * 4f).roundToInt()
+            buf[1] = (panelCenterY * 4f).roundToInt()
+            buf[2] = (panelHalfX * 4f).roundToInt()
+            buf[3] = (panelHalfY * 4f).roundToInt()
+            buf[4] = (panelRadius * 4f).roundToInt()
+            buf[5] = (dropCenterX * 4f).roundToInt()
+            buf[6] = (dropCenterY * 4f).roundToInt()
+            buf[7] = (dropHalfX * 4f).roundToInt()
+            buf[8] = (dropHalfY * 4f).roundToInt()
+            buf[9] = (dropRadius * 4f).roundToInt()
+            buf[10] = (smoothK * 4f).roundToInt()
+            buf[11] = (veilColor.red * 255f).roundToInt()
+            buf[12] = (veilColor.green * 255f).roundToInt()
+            buf[13] = (veilColor.blue * 255f).roundToInt()
+            buf[14] = (veilColor.alpha * 255f).roundToInt()
+            buf[15] = (rimWidth * 4f).roundToInt()
+            buf[16] = (rimAlpha * 255f).roundToInt()
         }
         if (cachedLensValid &&
             cachedLensSizeXKey == sxKey &&
@@ -2170,7 +2285,7 @@ private class LiveScreenSpaceGlassNode(
             cachedLensRefrAmtKey == raKey &&
             cachedLensDepth == depthEffect &&
             cachedLensMetaball == isMetaballActive &&
-            cachedLensMetaballParams == metaballKey &&
+            (!isMetaballActive || cachedLensMetaballParams.contentEquals(scratchLensMetaballParams)) &&
             cachedLensVarBlur == useVarBlur &&
             cachedLensBlurKey == blurKey &&
             cachedLensFaceHash == faceHash &&
@@ -2258,20 +2373,12 @@ private class LiveScreenSpaceGlassNode(
                         level = 2,
                     )
                     val sharp = AndroidRenderEffect.createRuntimeShaderEffect(maskL0, "content")
-                    val midBlur = AndroidRenderEffect.createBlurEffect(
-                        midBlurPx,
-                        midBlurPx,
-                        Shader.TileMode.CLAMP,
-                    )
+                    val midBlur = obtainVarMidBlurEffect(midBlurPx)
                     val mid = AndroidRenderEffect.createChainEffect(
                         AndroidRenderEffect.createRuntimeShaderEffect(maskL1, "content"),
                         midBlur,
                     )
-                    val deepBlur = AndroidRenderEffect.createBlurEffect(
-                        scaledBlur,
-                        scaledBlur,
-                        Shader.TileMode.CLAMP,
-                    )
+                    val deepBlur = obtainVarDeepBlurEffect(scaledBlur)
                     val deep = AndroidRenderEffect.createChainEffect(
                         AndroidRenderEffect.createRuntimeShaderEffect(maskL2, "content"),
                         deepBlur,
@@ -2283,7 +2390,7 @@ private class LiveScreenSpaceGlassNode(
                     )
                 }
             }.getOrNull()
-            varBlur ?: AndroidRenderEffect.createBlurEffect(scaledBlur, scaledBlur, Shader.TileMode.CLAMP)
+            varBlur ?: obtainVarDeepBlurEffect(scaledBlur)
         } else {
             null
         }
@@ -2313,7 +2420,9 @@ private class LiveScreenSpaceGlassNode(
         cachedLensRefrAmtKey = raKey
         cachedLensDepth = depthEffect
         cachedLensMetaball = isMetaballActive
-        cachedLensMetaballParams = metaballKey
+        if (isMetaballActive) {
+            scratchLensMetaballParams.copyInto(cachedLensMetaballParams)
+        }
         cachedLensVarBlur = useVarBlur
         cachedLensBlurKey = blurKey
         cachedLensFaceHash = faceHash
@@ -2748,7 +2857,62 @@ private fun resolveStaticFrostedColor(glass: MochiGlass, isDark: Boolean): Color
     }
 }
 
+private class MochiGlasmioFaceEffectCache {
+    private var shader: RuntimeShader? = null
+    private var shaderFailed: Boolean = false
+    private var cachedEffect: AndroidRenderEffect? = null
+    private var cachedSatBits: Int = 0
+    private var cachedBlackBits: Int = 0
+    private var cachedWhiteBits: Int = 0
+    private var cachedRollOffBits: Int = 0
+    private var cachedFillAlphaBits: Int = 0
+
+    fun obtain(
+        sat: Float,
+        black: Float,
+        white: Float,
+        rollOff: Float,
+        fillAlpha: Float,
+    ): AndroidRenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU || shaderFailed) return null
+        val satBits = sat.toRawBits()
+        val blackBits = black.toRawBits()
+        val whiteBits = white.toRawBits()
+        val rollOffBits = rollOff.toRawBits()
+        val fillAlphaBits = fillAlpha.toRawBits()
+        val existing = cachedEffect
+        if (existing != null &&
+            cachedSatBits == satBits &&
+            cachedBlackBits == blackBits &&
+            cachedWhiteBits == whiteBits &&
+            cachedRollOffBits == rollOffBits &&
+            cachedFillAlphaBits == fillAlphaBits
+        ) {
+            return existing
+        }
+        val runtimeShader = shader ?: runCatching {
+            RuntimeShader(MOCHI_GLASMIO_FACE_AGSL)
+        }.getOrNull()?.also { shader = it } ?: run {
+            shaderFailed = true
+            return null
+        }
+        runtimeShader.setFloatUniform("uFaceParams", sat, black, white, rollOff)
+        runtimeShader.setFloatUniform("uFaceFill", 1f, 1f, 1f, fillAlpha)
+        return runCatching {
+            AndroidRenderEffect.createRuntimeShaderEffect(runtimeShader, "content")
+        }.getOrNull()?.also { created ->
+            cachedEffect = created
+            cachedSatBits = satBits
+            cachedBlackBits = blackBits
+            cachedWhiteBits = whiteBits
+            cachedRollOffBits = rollOffBits
+            cachedFillAlphaBits = fillAlphaBits
+        }
+    }
+}
+
 private fun BackdropEffectScope.applyGlasmioFaceTransfer(
+    cache: MochiGlasmioFaceEffectCache?,
     isDark: Boolean,
     isThick: Boolean,
     tuning: MochiGlassTuning,
@@ -2775,6 +2939,10 @@ private fun BackdropEffectScope.applyGlasmioFaceTransfer(
         0f
     }
     val fillAlpha = if (isDark) 0f else tuning.faceWhiteFillLight.coerceIn(0f, 1f)
+    if (cache != null) {
+        cache.obtain(sat, black, white, rollOff, fillAlpha)?.let { effect(it) }
+        return
+    }
     runCatching {
         val shader = obtainRuntimeShader("Mochi.GlasmioFace", MOCHI_GLASMIO_FACE_AGSL)
         shader.setFloatUniform("uFaceParams", sat, black, white, rollOff)

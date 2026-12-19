@@ -212,4 +212,49 @@ class DatabaseMappersTest {
         assertEquals(genre, genre.toEntity().toDomain())
         assertEquals(folder, folder.toEntity().toDomain())
     }
+
+    @Test
+    fun `monotonic and empty relation fast-paths preserve exact domain equality and payloadAlreadySanitized avoids double pass`() {
+        val emptySong = Song(
+            id = "s-empty",
+            serverId = ServerId("plugin:demo"),
+            title = "Minimal",
+            displayArtist = "Artist",
+            durationMs = 120_000L,
+            sourcePayloadJson = """{"id":"s-empty","playUrl":"https://secret.example/audio.mp3","token":"abc"}""",
+        )
+        val sanitizedEntity = emptySong.toEntity(payloadAlreadySanitized = false)
+        assertEquals("""{"id":"s-empty"}""", sanitizedEntity.sourcePayloadJson)
+
+        val preSanitizedSong = emptySong.copy(sourcePayloadJson = """{"id":"s-empty","source":"demo"}""")
+        val skippedEntity = preSanitizedSong.toEntity(payloadAlreadySanitized = true)
+        assertEquals("""{"id":"s-empty","source":"demo"}""", skippedEntity.sourcePayloadJson)
+
+        val restoredEmpty = SongWithRelations(
+            song = skippedEntity,
+            artistRefs = emptyList(),
+            genreRefs = emptyList(),
+        ).toDomain()
+        assertEquals(persistentListOf<ArtistRef>(), restoredEmpty.artists)
+        assertEquals(persistentListOf<ArtistRef>(), restoredEmpty.albumArtists)
+        assertEquals(persistentListOf<String>(), restoredEmpty.genres)
+        assertEquals(persistentListOf<String>(), restoredEmpty.composers)
+
+        val orderedSong = Song(
+            id = "s-ordered",
+            serverId = serverA,
+            title = "Ordered",
+            displayArtist = "A & B",
+            artists = persistentListOf(ArtistRef("a1", "A"), ArtistRef("a2", "B")),
+            albumArtists = persistentListOf(ArtistRef("aa1", "AA")),
+            genres = persistentListOf("Pop", "Synth"),
+            durationMs = 200_000L,
+        )
+        val restoredOrdered = SongWithRelations(
+            song = orderedSong.toEntity(),
+            artistRefs = orderedSong.toArtistCrossRefs(),
+            genreRefs = orderedSong.toGenreCrossRefs(),
+        ).toDomain()
+        assertEquals(orderedSong, restoredOrdered)
+    }
 }

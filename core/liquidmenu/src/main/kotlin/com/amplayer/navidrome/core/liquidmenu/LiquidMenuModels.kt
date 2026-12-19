@@ -199,9 +199,29 @@ class LiquidMenuTargetRegistry {
                 )
                 if (resolved != null && _targets[id] != resolved) {
                     _targets[id] = resolved
+                    targetsMutationVersion++
                 }
             }
         }
+    }
+
+    internal var targetsMutationVersion: Int = 0
+        private set
+
+    private var cachedBandsVersion: Int = -1
+    private var cachedBandsDensityBits: Int = 0
+    private var cachedHorizontalBands: List<LiquidMenuSlidingLensMath.HorizontalBand> = emptyList()
+
+    internal fun obtainHorizontalBands(safeDensity: Float): List<LiquidMenuSlidingLensMath.HorizontalBand> {
+        val densityBits = safeDensity.toRawBits()
+        if (cachedBandsVersion == targetsMutationVersion && cachedBandsDensityBits == densityBits) {
+            return cachedHorizontalBands
+        }
+        val built = LiquidMenuSlidingLensMath.buildHorizontalBands(_targets.values, safeDensity)
+        cachedBandsVersion = targetsMutationVersion
+        cachedBandsDensityBits = densityBits
+        cachedHorizontalBands = built
+        return built
     }
 
     internal fun registerLayoutNode(
@@ -227,6 +247,7 @@ class LiquidMenuTargetRegistry {
             )
             if (resolved != null && _targets[id] != resolved) {
                 _targets[id] = resolved
+                targetsMutationVersion++
             }
         }
     }
@@ -234,17 +255,23 @@ class LiquidMenuTargetRegistry {
     fun register(target: LiquidMenuTarget) {
         if (_targets[target.id] != target) {
             _targets[target.id] = target
+            targetsMutationVersion++
         }
     }
 
     fun unregister(id: String) {
         registeredNodes.remove(id)
-        _targets.remove(id)
+        if (_targets.remove(id) != null) {
+            targetsMutationVersion++
+        }
     }
 
     fun clear() {
         registeredNodes.clear()
-        _targets.clear()
+        if (_targets.isNotEmpty()) {
+            _targets.clear()
+            targetsMutationVersion++
+        }
         containerCoordinates = null
         lastContainerSize = IntSize.Zero
     }

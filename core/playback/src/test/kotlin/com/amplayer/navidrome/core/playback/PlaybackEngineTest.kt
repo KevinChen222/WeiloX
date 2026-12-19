@@ -1236,6 +1236,7 @@ class PlaybackEngineTest {
 
     private class RecordingExoPlayer(private val emitPlaybackEvents: Boolean = false) {
         var periodDurationMs: Long = C.TIME_UNSET
+        var windowDurationMs: Long = C.TIME_UNSET
         var positionReads = 0
             private set
         var releaseCount = 0
@@ -1274,6 +1275,11 @@ class PlaybackEngineTest {
                     mediaItem = items[windowIndex]
                     firstPeriodIndex = windowIndex
                     lastPeriodIndex = windowIndex
+                    durationUs = if (windowDurationMs != C.TIME_UNSET) {
+                        androidx.media3.common.util.Util.msToUs(windowDurationMs)
+                    } else {
+                        C.TIME_UNSET
+                    }
                 }
             override fun getPeriod(periodIndex: Int, period: Period, setIds: Boolean): Period =
                 period.set(null, if (setIds) periodIndex else null, periodIndex, androidx.media3.common.util.Util.msToUs(periodDurationMs), 0L)
@@ -1311,6 +1317,47 @@ class PlaybackEngineTest {
             lastStartIndex = index
             lastStartPositionMs = 0L
             listener?.onMediaItemTransition(items[index], Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
+        }
+
+        fun autoTransitionToNextItem(fromPositionMs: Long) {
+            val oldIdx = lastStartIndex
+            val oldItem = items.getOrNull(oldIdx) ?: return
+            val newIdx = when {
+                oldIdx + 1 in items.indices -> oldIdx + 1
+                repeatMode == Player.REPEAT_MODE_ALL && items.isNotEmpty() -> 0
+                else -> return
+            }
+            val newItem = items[newIdx]
+            lastStartIndex = newIdx
+            lastStartPositionMs = 0L
+            val oldPos = Player.PositionInfo(
+                null, oldIdx, oldItem, null, oldIdx,
+                fromPositionMs, fromPositionMs, C.INDEX_UNSET, C.INDEX_UNSET,
+            )
+            val newPos = Player.PositionInfo(
+                null, newIdx, newItem, null, newIdx,
+                0L, 0L, C.INDEX_UNSET, C.INDEX_UNSET,
+            )
+            listener?.onPositionDiscontinuity(oldPos, newPos, Player.DISCONTINUITY_REASON_AUTO_TRANSITION)
+            listener?.onMediaItemTransition(newItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
+        }
+
+        fun externalSeekToItem(targetIndex: Int, fromPositionMs: Long) {
+            val oldIdx = lastStartIndex
+            val oldItem = items.getOrNull(oldIdx) ?: return
+            val newItem = items.getOrNull(targetIndex) ?: return
+            lastStartIndex = targetIndex
+            lastStartPositionMs = 0L
+            val oldPos = Player.PositionInfo(
+                null, oldIdx, oldItem, null, oldIdx,
+                fromPositionMs, fromPositionMs, C.INDEX_UNSET, C.INDEX_UNSET,
+            )
+            val newPos = Player.PositionInfo(
+                null, targetIndex, newItem, null, targetIndex,
+                0L, 0L, C.INDEX_UNSET, C.INDEX_UNSET,
+            )
+            listener?.onPositionDiscontinuity(oldPos, newPos, Player.DISCONTINUITY_REASON_SEEK)
+            listener?.onMediaItemTransition(newItem, Player.MEDIA_ITEM_TRANSITION_REASON_SEEK)
         }
 
         fun repeatCurrentItem(fromPositionMs: Long) {
@@ -1491,7 +1538,7 @@ class PlaybackEngineTest {
                 "setVolume" -> Unit.also { volume = args[0] as Float }
                 "release" -> Unit.also { releaseCount++ }
                 "getBufferedPosition" -> 0L
-                "getDuration" -> periodDurationMs
+                "getDuration" -> if (periodDurationMs != C.TIME_UNSET) periodDurationMs else windowDurationMs
                 "getAudioSessionId" -> C.AUDIO_SESSION_ID_UNSET
                 "getPlaybackSuppressionReason" -> Player.PLAYBACK_SUPPRESSION_REASON_NONE
                 "getCurrentTimeline" -> timeline
@@ -3537,6 +3584,288 @@ class PlaybackEngineTest {
             )
         } finally {
             harness.close()
+        }
+    }
+
+    @Test
+    fun backgroundEarlyPrimaryAutoTransitionMidCrossfadePromotesLiveSecondaryWithout2sIntroReplay() = runTest {
+        val store = FakeRecommendationStore { "token-a" }
+        val h = createHarness(
+            testScheduler,
+            serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(crossfadeDurationSec = 4),
+            recommendationStore = store,
+        )
+        val secondaries = mutableListOf<RecordingExoPlayer>()
+        val promotions = mutableListOf<Pair<ExoPlayer, ExoPlayer>>()
+        try {
+            // 20s track (>= MIN_TRACK_DURATION_FOR_STANDBY_PREWARM_MS):
+            // - Standby prewarm at 20_000 - 4_000 - 2_500 = 13_500ms
+            // - Exact 4s crossfade window at 16_000ms
+            // - Recommendation COMPLETED threshold (85%) = 17_000ms (crossed at 18_100ms early EOF)
+            h.player.periodDurationMs = 20_000L
+            h.attachPlayer(
+                isScreenInteractive = { false },
+                createSecondary = {
+                    RecordingExoPlayer(emitPlaybackEvents = true).apply {
+                        periodDurationMs = 20_000L
+                    }.also(secondaries::add)
+                },
+                onPrimaryPlayerPromoted = { oldPrimary, newPrimary ->
+                    promotions += oldPrimary.player to newPrimary.player
+                    oldPrimary.player.release()
+                },
+            )
+            h.engine.onUiConnectedChanged(false)
+            testScheduler.runCurrent()
+
+            val t1 = song(serverA.id, "bg-1").copy(durationMs = 20_000L)
+            val t2 = song(serverA.id, "bg-2").copy(durationMs = 20_000L)
+            val t3 = song(serverA.id, "bg-3").copy(durationMs = 20_000L)
+            h.engine.playSongs(listOf(t1, t2, t3))
+            testScheduler.runCurrent()
+
+            // Advance in background (5s coalesced persist ticks) to 10s
+            h.player.setPosition(5_000L)
+            testScheduler.advanceTimeBy(5_000L)
+            testScheduler.runCurrent()
+            h.player.setPosition(10_000L)
+            testScheduler.advanceTimeBy(5_000L)
+            testScheduler.runCurrent()
+            assertTrue("Standby must not spawn before 13.5s", secondaries.isEmpty())
+
+            // At 10s, nextcrossfade prewarm wakeup is 3.5s later (13.5s): spawns silent standby
+            h.player.setPosition(13_500L)
+            testScheduler.advanceTimeBy(3_500L)
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries.size)
+            val sec1 = secondaries.single()
+            assertEquals(1, sec1.prepareCalls)
+            assertFalse("Standby secondary must remain paused until fade window", sec1.playWhenReady)
+            assertEquals(0f, sec1.volume, 0f)
+
+            // 15.0s persist wakeup keeps standby paused; 16.0s fade-window wakeup starts crossfade reusing standby
+            h.player.setPosition(15_000L)
+            testScheduler.advanceTimeBy(1_500L)
+            testScheduler.runCurrent()
+            assertFalse(sec1.playWhenReady)
+
+            h.player.setPosition(16_000L)
+            testScheduler.advanceTimeBy(1_000L)
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries.size)
+            assertEquals("Standby must not be prepared twice", 1, sec1.prepareCalls)
+            assertTrue(sec1.playWhenReady)
+
+            // Secondary plays first 2.0s of bg-2's intro (fadeDurationMs = 3_780ms, so still mid-ramp)
+            h.player.setPosition(18_000L)
+            sec1.setPosition(2_000L)
+            testScheduler.advanceTimeBy(2_000L)
+            testScheduler.runCurrent()
+            assertEquals(0, promotions.size)
+            assertFalse(
+                "COMPLETED (17s) has not been sampled yet before early EOF",
+                store.writes.any { it.second.songId == "bg-1" && it.second.outcome == RecommendationListenResult.OUTCOME_COMPLETED },
+            )
+
+            // Primary player auto-transitions early to bg-2 at 0:00 in background at 18_100ms
+            h.player.autoTransitionToNextItem(fromPositionMs = 18_100L)
+            testScheduler.runCurrent()
+
+            assertEquals("Secondary must be promoted in-place instead of cancelled", 1, promotions.size)
+            assertEquals(0f, h.player.volume, 0f)
+            assertEquals(1, h.player.releaseCount)
+            assertEquals(0, sec1.releaseCount)
+            assertEquals(1, sec1.prepareCalls)
+            assertTrue("Promoted secondary must NEVER seek back to 0ms", sec1.seekHistory.isEmpty())
+            assertEquals(2_000L, sec1.proxy.currentPosition)
+            assertEquals(1f, sec1.volume, 0f)
+            assertEquals("bg-2", h.engine.uiState.value.currentSong?.id)
+            assertEquals(2_000L, h.engine.uiState.value.positionMs)
+            assertEquals(3, sec1.currentMediaIds.size)
+            assertEquals(1, sec1.lastStartIndex)
+
+            // Outgoing bg-1 must credit oldPosition.positionMs (18_100ms >= 17_000ms) -> COMPLETED
+            val completedResults = store.writes.map { it.second }.filter { it.songId == "bg-1" }
+            assertTrue(completedResults.any { it.outcome == RecommendationListenResult.OUTCOME_COMPLETED })
+
+            // Pausing in background must hold 0 wakeups and 0 retained secondary instances
+            h.engine.pause()
+            testScheduler.runCurrent()
+            val pausedReads = sec1.positionReads
+            testScheduler.advanceTimeBy(30_000L)
+            testScheduler.runCurrent()
+            assertEquals(pausedReads, sec1.positionReads)
+            assertEquals(1, secondaries.size)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun skipToNextAndExternalMediaSessionNextMidCrossfadePromoteLiveSecondaryAndPreserveEarlySkipAccounting() = runTest {
+        val store = FakeRecommendationStore { "token-a" }
+        val h = createHarness(
+            testScheduler,
+            serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(crossfadeDurationSec = 4),
+            recommendationStore = store,
+        )
+        val secondaries = mutableListOf<RecordingExoPlayer>()
+        val promotions = mutableListOf<Pair<ExoPlayer, ExoPlayer>>()
+        try {
+            h.player.periodDurationMs = 100_000L
+            h.attachPlayer(
+                createSecondary = {
+                    RecordingExoPlayer(emitPlaybackEvents = true).apply {
+                        periodDurationMs = 100_000L
+                    }.also(secondaries::add)
+                },
+                onPrimaryPlayerPromoted = { oldPrimary, newPrimary ->
+                    promotions += oldPrimary.player to newPrimary.player
+                    oldPrimary.player.release()
+                },
+            )
+            testScheduler.runCurrent()
+
+            val t1 = song(serverA.id, "skip-1").copy(durationMs = 100_000L)
+            val t2 = song(serverA.id, "skip-2").copy(durationMs = 100_000L)
+            val t3 = song(serverA.id, "skip-3").copy(durationMs = 100_000L)
+            h.engine.playSongs(listOf(t1, t2, t3))
+            testScheduler.runCurrent()
+
+            // Listen 2s on skip-1, scrub to 97s (inside 4s crossfade window), play 1.5s of crossfade (heardMs = 3.5s)
+            h.player.setPosition(2_000L)
+            testScheduler.advanceTimeBy(2_000L)
+            testScheduler.runCurrent()
+            h.engine.seekTo(97_000L)
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries.size)
+            val sec1 = secondaries[0]
+
+            h.player.setPosition(98_500L)
+            sec1.setPosition(1_500L)
+            testScheduler.advanceTimeBy(1_500L)
+            testScheduler.runCurrent()
+
+            // Case 1: In-app skipToNext() promotes sec1 at 1_500ms without replaying intro and records EARLY_SKIP
+            h.engine.skipToNext()
+            testScheduler.runCurrent()
+            assertEquals(1, promotions.size)
+            assertEquals("skip-2", h.engine.uiState.value.currentSong?.id)
+            assertTrue(sec1.seekHistory.isEmpty())
+            assertEquals(1_500L, sec1.proxy.currentPosition)
+            assertEquals(0, sec1.releaseCount)
+            val skip1Result = store.writes.map { it.second }.single { it.songId == "skip-1" }
+            assertEquals(RecommendationListenResult.OUTCOME_EARLY_SKIP, skip1Result.outcome)
+            assertEquals(3_500L, skip1Result.heardMs)
+            assertTrue(skip1Result.earlySkip)
+
+            // Case 2: External Bluetooth / MediaSession seekToNext() on promoted sec1 during crossfade to skip-3
+            sec1.setPosition(3_000L)
+            testScheduler.advanceTimeBy(1_500L)
+            testScheduler.runCurrent()
+            sec1.setPosition(3_500L)
+            testScheduler.advanceTimeBy(500L)
+            testScheduler.runCurrent()
+            h.engine.seekTo(97_000L)
+            testScheduler.runCurrent()
+            assertEquals(2, secondaries.size)
+            val sec2 = secondaries[1]
+
+            sec1.setPosition(98_500L)
+            sec2.setPosition(1_800L)
+            testScheduler.advanceTimeBy(1_500L)
+            testScheduler.runCurrent()
+
+            sec1.externalSeekToItem(targetIndex = 2, fromPositionMs = 98_500L)
+            testScheduler.runCurrent()
+
+            assertEquals(2, promotions.size)
+            assertEquals("skip-3", h.engine.uiState.value.currentSong?.id)
+            assertTrue(sec2.seekHistory.isEmpty())
+            assertEquals(1_800L, sec2.proxy.currentPosition)
+            assertEquals(0, sec2.releaseCount)
+            val skip2Result = store.writes.map { it.second }.single { it.songId == "skip-2" }
+            assertEquals(RecommendationListenResult.OUTCOME_EARLY_SKIP, skip2Result.outcome)
+            assertEquals(3_500L, skip2Result.heardMs)
+            assertTrue(skip2Result.earlySkip)
+        } finally {
+            h.close()
+        }
+    }
+
+    @Test
+    fun repeatAllWrapAroundAndWindowOnlyDurationCrossfadePromoteCleanly() = runTest {
+        val h = createHarness(
+            testScheduler,
+            serverA,
+            emitPlaybackEvents = true,
+            initialSettings = PlaybackSettings(crossfadeDurationSec = 4),
+        )
+        val secondaries = mutableListOf<RecordingExoPlayer>()
+        val promotions = mutableListOf<Pair<ExoPlayer, ExoPlayer>>()
+        try {
+            // Use windowDurationMs with periodDurationMs == C.TIME_UNSET (DurationInjectingMediaSource shape)
+            h.player.periodDurationMs = C.TIME_UNSET
+            h.player.windowDurationMs = 10_000L
+            h.attachPlayer(
+                createSecondary = {
+                    RecordingExoPlayer(emitPlaybackEvents = true).apply {
+                        periodDurationMs = C.TIME_UNSET
+                        windowDurationMs = 10_000L
+                    }.also(secondaries::add)
+                },
+                onPrimaryPlayerPromoted = { oldPrimary, newPrimary ->
+                    promotions += oldPrimary.player to newPrimary.player
+                    oldPrimary.player.release()
+                },
+            )
+            testScheduler.runCurrent()
+
+            val t1 = song(serverA.id, "wrap-1").copy(durationMs = 10_000L)
+            val t2 = song(serverA.id, "wrap-2").copy(durationMs = 10_000L)
+            h.engine.onUiConnectedChanged(true)
+            h.engine.playSongs(listOf(t1, t2))
+            testScheduler.runCurrent()
+
+            // Enable RepeatMode.ALL and jump to lastIndex (wrap-2, index 1)
+            h.engine.cycleRepeatMode()
+            testScheduler.runCurrent()
+            assertEquals(RepeatMode.ALL, h.engine.uiState.value.repeatMode)
+            h.engine.skipToNext()
+            testScheduler.runCurrent()
+            assertEquals("wrap-2", h.engine.uiState.value.currentSong?.id)
+            assertEquals(1, h.engine.uiState.value.queueSnapshot.currentIndex)
+
+            // Enter 4s crossfade window at 6_000ms (resolved via windowDurationMs fallback!)
+            h.player.setPosition(6_000L)
+            testScheduler.advanceTimeBy(250L)
+            testScheduler.runCurrent()
+            assertEquals(1, secondaries.size)
+            val secWrap = secondaries.single()
+
+            // Complete wrap-around crossfade (index 1 -> index 0)
+            secWrap.setPosition(3_800L)
+            h.player.setPosition(9_900L)
+            testScheduler.advanceTimeBy(40L)
+            testScheduler.runCurrent()
+
+            assertEquals(1, promotions.size)
+            assertEquals("wrap-1", h.engine.uiState.value.currentSong?.id)
+            assertEquals(0, h.engine.uiState.value.queueSnapshot.currentIndex)
+            assertEquals(0, secWrap.lastStartIndex)
+            assertEquals(Player.REPEAT_MODE_ALL, secWrap.repeatMode)
+            assertEquals(
+                h.engine.uiState.value.queueSnapshot.items.map { it.queueItemId },
+                secWrap.currentMediaIds,
+            )
+            assertTrue(secWrap.seekHistory.isEmpty())
+            assertEquals(3_800L, secWrap.proxy.currentPosition)
+        } finally {
+            h.close()
         }
     }
 

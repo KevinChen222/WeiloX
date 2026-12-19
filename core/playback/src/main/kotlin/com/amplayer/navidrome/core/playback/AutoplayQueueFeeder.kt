@@ -110,7 +110,7 @@ internal class AutoplayQueueFeeder(
     }
 
     @MainThread
-    fun syncNextTrackPreload() {
+    fun syncNextTrackPreload(approachingTransition: Boolean = false) {
         val preloader = nextTrackPreloader ?: return
         val exo = host.player
         val snapshot = host.queueManager.currentSnapshot
@@ -149,6 +149,8 @@ internal class AutoplayQueueFeeder(
                 hasNetwork = host.hasNetwork,
                 isStreamCacheEnabled = currentSettings.cacheSizeLimitMb > 0 && streamCacheController.isStreamCacheEnabled,
                 qualityTier = nextSong?.takeIf { it.serverId.isPluginId }?.let { currentSettings.streamingQualityCeiling },
+                crossfadeDurationSec = currentSettings.crossfadeDurationSec,
+                approachingTransition = approachingTransition,
             ),
         )
     }

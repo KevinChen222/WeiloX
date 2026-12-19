@@ -703,7 +703,7 @@ class OkHttpPluginHttpProxy(
         internal fun stripWebViewMarkerFromUserAgent(rawUa: String): String = rawUa
             .replace("; wv)", ")")
             .replace("; wv;", ";")
-            .replace(Regex("""\s+Version/\d+(?:\.\d+)*\s+"""), " ")
+            .replace(WEBVIEW_VERSION_MARKER_REGEX, " ")
             .trim()
 
         private fun decodeBase64Flexible(raw: String): ByteArray {
@@ -717,6 +717,7 @@ class OkHttpPluginHttpProxy(
             }
             return Base64.getDecoder().decode(padded)
         }
+        private val WEBVIEW_VERSION_MARKER_REGEX = Regex("""\s+Version/\d+(?:\.\d+)*\s+""")
         private val TEXT_MANIFEST_CONTENT_TYPES = setOf(
             "application/vnd.apple.mpegurl",
             "application/x-mpegurl",

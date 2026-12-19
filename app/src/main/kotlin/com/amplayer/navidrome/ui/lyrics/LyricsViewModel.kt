@@ -18,6 +18,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
@@ -30,8 +31,10 @@ import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.filterIsInstance
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
@@ -43,6 +46,7 @@ import kotlinx.coroutines.withTimeoutOrNull
  * optional external provider preferences — cleanly isolated from [com.amplayer.navidrome.ui.LibraryBrowseViewModel],
  * [com.amplayer.navidrome.ui.ServerSessionViewModel], and [com.amplayer.navidrome.ui.UiSettingsViewModel].
  */
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class LyricsViewModel internal constructor(
     private val playbackController: PlaybackController,
@@ -152,29 +156,33 @@ class LyricsViewModel internal constructor(
     init {
         // M6.12: Forward active lyric line to StatusBarLyricsBridge ONLY when explicitly enabled
         scope.launch {
-            combine(
-                playbackController.playbackState,
-                lyricsState,
-            ) { playback, lyrics ->
-                if (!playback.statusBarLyricsEnabled) {
-                    null
-                } else {
-                    val track = lyrics.track
-                    if (track == null || !track.isSynced || !playback.isPlaying ||
-                        lyrics.song?.lyricsKey() != playback.currentSong?.lyricsKey()
-                    ) {
-                        ""
+            playbackController.playbackState
+                .map { it.statusBarLyricsEnabled }
+                .distinctUntilChanged()
+                .flatMapLatest { enabled ->
+                    if (!enabled) {
+                        emptyFlow()
                     } else {
-                        val effectiveMs = (playback.positionMs + lyrics.userOffsetMs).coerceAtLeast(0L)
-                        val active = track.lines.lastOrNull { !it.isInterlude && it.startTimeMs <= effectiveMs }
-                        active?.text.orEmpty()
+                        combine(
+                            playbackController.playbackState,
+                            lyricsState,
+                        ) { playback, lyrics ->
+                            val track = lyrics.track
+                            if (track == null || !track.isSynced || !playback.isPlaying ||
+                                lyrics.song?.lyricsKey() != playback.currentSong?.lyricsKey()
+                            ) {
+                                ""
+                            } else {
+                                val effectiveMs = (playback.positionMs + lyrics.userOffsetMs).coerceAtLeast(0L)
+                                val active = track.lines.lastOrNull { !it.isInterlude && it.startTimeMs <= effectiveMs }
+                                active?.text.orEmpty()
+                            }
+                        }.distinctUntilChanged()
                     }
                 }
-            }.collect { lineText ->
-                if (lineText != null) {
+                .collect { lineText ->
                     playbackController.updateLiveLyricLine(lineText.ifBlank { null })
                 }
-            }
         }
 
         // Process offset deltas and resets sequentially in tap order without reading stale UI state.

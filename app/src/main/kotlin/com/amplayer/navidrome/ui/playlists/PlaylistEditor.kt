@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.playlists
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OnlinePlaylistSyncException
@@ -44,11 +45,13 @@ internal enum class PlaylistNoticeTone {
     ERROR,
 }
 
+@Immutable
 internal data class PlaylistEditorNotice(
     val message: String,
     val tone: PlaylistNoticeTone,
 )
 
+@Immutable
 internal data class PlaylistDraft(
     val serverId: ServerId,
     val songs: List<Song>,

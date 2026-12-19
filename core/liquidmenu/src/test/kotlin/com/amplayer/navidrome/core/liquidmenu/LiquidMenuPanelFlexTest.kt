@@ -236,4 +236,43 @@ class LiquidMenuPanelFlexTest {
             assertTrue(frame.isSettled)
         }
     }
+
+    @Test
+    fun stationaryFingerHoldConvergesAllChannelsForLoopParkingAndWakesImmediatelyOnMove() {
+        val engine = LiquidMenuPanelFlexEngine()
+        val origin = Offset(200f * density, 220f * density)
+        val stationaryHold = Offset(230f * density, panelBounds.bottom + 80f * density)
+
+        repeat(180) { // 1.5s stationary hold at 120Hz
+            engine.updateDrag(
+                dragOriginInRoot = origin,
+                dragPositionInRoot = stationaryHold,
+                panelBoundsInRoot = panelBounds,
+                opensAbove = false,
+                density = density,
+                dtSeconds = dt120Hz,
+            )
+            engine.step(dt120Hz)
+        }
+
+        // Public frame.isSettled stays false while finger is held, while areAllChannelsSettled
+        // becomes true so LiquidMenuOverlayHost parks its 120Hz withFrameNanos loop at 0% CPU.
+        assertFalse(engine.currentFrame().isSettled)
+        assertTrue(engine.areAllChannelsSettled)
+        val parkedFrame = engine.currentFrame()
+
+        // Any 20dp pointer move immediately un-settles channels and tracks cleanly
+        val movedPos = Offset(230f * density, stationaryHold.y + 20f * density)
+        engine.updateDrag(
+            dragOriginInRoot = origin,
+            dragPositionInRoot = movedPos,
+            panelBoundsInRoot = panelBounds,
+            opensAbove = false,
+            density = density,
+            dtSeconds = dt120Hz,
+        )
+        assertFalse(engine.areAllChannelsSettled)
+        val activeFrame = engine.step(dt120Hz)
+        assertTrue(activeFrame.translationYPx > parkedFrame.translationYPx)
+    }
 }

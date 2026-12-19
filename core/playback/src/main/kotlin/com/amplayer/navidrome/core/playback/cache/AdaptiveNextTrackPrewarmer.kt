@@ -407,6 +407,7 @@ internal class AdaptiveNextTrackPrewarmer(
         try {
             when (format) {
                 StreamMediaFormat.HLS -> {
+                    val readBuffer = ByteArray(READ_BUFFER_BYTES)
                     val masterCap = minOf(remainingBudget, MAX_MANIFEST_BYTES)
                     val firstFetch = fetchIntoMemory(
                         serverId = request.serverId,
@@ -417,6 +418,7 @@ internal class AdaptiveNextTrackPrewarmer(
                         maxBytes = masterCap,
                         canceled = canceled,
                         activeCall = activeCall,
+                        readBuffer = readBuffer,
                     ) ?: return finishAndLog(format, cachedCount, cachedBytes, startedMs)
 
                     if (!storeEntry(trackKey, resolved.uri, firstFetch, effectiveExpiryMs)) {
@@ -447,6 +449,7 @@ internal class AdaptiveNextTrackPrewarmer(
                             maxBytes = mediaCap,
                             canceled = canceled,
                             activeCall = activeCall,
+                            readBuffer = readBuffer,
                         ) ?: return finishAndLog(format, cachedCount, cachedBytes, startedMs)
 
                         if (!storeEntry(trackKey, variantUrl, mediaFetch, effectiveExpiryMs)) {
@@ -483,6 +486,7 @@ internal class AdaptiveNextTrackPrewarmer(
                             maxBytes = remainingBudget,
                             canceled = canceled,
                             activeCall = activeCall,
+                            readBuffer = readBuffer,
                         )
                         if (initFetch != null && storeEntry(trackKey, initTarget.uri, initFetch, effectiveExpiryMs)) {
                             cachedCount++
@@ -503,6 +507,7 @@ internal class AdaptiveNextTrackPrewarmer(
                             maxBytes = remainingBudget,
                             canceled = canceled,
                             activeCall = activeCall,
+                            readBuffer = readBuffer,
                         ) ?: continue
 
                         if (storeEntry(trackKey, segment.uri, segFetch, effectiveExpiryMs)) {
@@ -514,6 +519,7 @@ internal class AdaptiveNextTrackPrewarmer(
                 }
 
                 StreamMediaFormat.DASH -> {
+                    val readBuffer = ByteArray(READ_BUFFER_BYTES)
                     val mpdCap = minOf(remainingBudget, MAX_MANIFEST_BYTES)
                     val mpdFetch = fetchIntoMemory(
                         serverId = request.serverId,
@@ -524,6 +530,7 @@ internal class AdaptiveNextTrackPrewarmer(
                         maxBytes = mpdCap,
                         canceled = canceled,
                         activeCall = activeCall,
+                        readBuffer = readBuffer,
                     )
                     if (mpdFetch != null && storeEntry(trackKey, resolved.uri, mpdFetch, effectiveExpiryMs)) {
                         cachedCount++
@@ -600,6 +607,10 @@ internal class AdaptiveNextTrackPrewarmer(
         val finalUrl: String,
     )
 
+    private class SingleUseByteArrayOutputStream(initialSize: Int) : ByteArrayOutputStream(initialSize) {
+        fun takeBytes(): ByteArray = if (count == buf.size) buf else buf.copyOf(count)
+    }
+
     private suspend fun fetchIntoMemory(
         serverId: ServerId,
         targetUrl: String,
@@ -609,6 +620,7 @@ internal class AdaptiveNextTrackPrewarmer(
         maxBytes: Long,
         canceled: AtomicBoolean,
         activeCall: AtomicReference<Call?>,
+        readBuffer: ByteArray,
     ): FetchedPayload? {
         if (maxBytes <= 0L) return null
         if (canceled.get()) throw CancellationException("Adaptive prewarm canceled")
@@ -652,24 +664,23 @@ internal class AdaptiveNextTrackPrewarmer(
                     } else {
                         minOf(16 * 1024L, maxBytes).toInt().coerceAtLeast(256)
                     }
-                    val out = ByteArrayOutputStream(initialCapacity)
-                    val buffer = ByteArray(READ_BUFFER_BYTES)
+                    val out = SingleUseByteArrayOutputStream(initialCapacity)
                     val input = body.byteStream()
                     var totalRead = 0L
                     while (true) {
                         if (canceled.get() || Thread.currentThread().isInterrupted) {
                             throw InterruptedException("Adaptive prewarm canceled")
                         }
-                        val read = input.read(buffer)
+                        val read = input.read(readBuffer)
                         if (read < 0) break
                         if (read == 0) continue
                         totalRead += read.toLong()
                         if (totalRead > maxBytes) {
                             return@use null
                         }
-                        out.write(buffer, 0, read)
+                        out.write(readBuffer, 0, read)
                     }
-                    val bytes = out.toByteArray()
+                    val bytes = out.takeBytes()
                     if (bytes.isEmpty()) return@use null
                     val isPartial = byteRange != null && response.code == 206
                     val finalUrl = response.request.url.toString()

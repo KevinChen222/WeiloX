@@ -108,6 +108,7 @@ internal fun LibrarySubPageScaffold(
         albumZoomController.isActive &&
         albumZoomController.phase == JellyZoomPhase.SETTLED
     val topBarBackdrop = rememberLiquidBackdrop()
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     val cornerGlassSpec = remember(colors.isDark) {
         resolveDetailCornerGlassSpec(isLightSurface = !colors.isDark)
     }
@@ -160,6 +161,7 @@ internal fun LibrarySubPageScaffold(
                         } else {
                             null
                         },
+                        maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                     )
                     .background(colors.bgCanvas),
             ) {

@@ -301,6 +301,7 @@ internal fun AddServerScreen(
                     }
                 },
             ) { confirmationVisible ->
+                val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -317,6 +318,7 @@ internal fun AddServerScreen(
                                 freezeRecording = {
                                     isNavTransitioning || confirmationVisible || dialogBackdropTracker.isActive
                                 },
+                                maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                             )
                     .imePadding()
                     .verticalScroll(rememberScrollState())

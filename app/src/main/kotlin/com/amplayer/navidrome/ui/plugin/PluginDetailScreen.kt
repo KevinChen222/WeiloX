@@ -67,6 +67,7 @@ import com.amplayer.navidrome.core.source.PluginQrPollResult
 import com.amplayer.navidrome.core.source.PluginQrSession
 import com.amplayer.navidrome.core.source.PluginWebAuthSessionMetadata
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
@@ -181,6 +182,7 @@ internal fun PluginDetailScreen(
     )
     val enhancerUpdatedToast = stringResource(R.string.plugin_detail_enhancer_updated)
     val tileShape = remember { MochiRoundedRectangle(7.dp) }
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
 
     Box(
         modifier = modifier
@@ -199,6 +201,7 @@ internal fun PluginDetailScreen(
                     backdrop = topBarBackdrop,
                     enabled = true,
                     freezeRecording = { isNavTransitioning || hasActiveOverlay },
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
                 .testTag("plugin_detail_list"),
             contentPadding = PaddingValues(

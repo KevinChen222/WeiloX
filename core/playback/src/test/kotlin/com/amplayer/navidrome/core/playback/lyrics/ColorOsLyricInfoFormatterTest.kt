@@ -306,6 +306,123 @@ class ColorOsLyricInfoFormatterTest {
     }
 
     @Test
+    fun formatWithConditionalRevision_matchesTwoPassFormatAtEveryNearLimitByteBudget() {
+        val song = testSong(
+            id = "song-budget-42",
+            title = "夜に駆ける \"Live\" 🎵",
+            artist = "YOASOBI",
+        )
+        // Intentionally make translationLyric longer than rawLyric so dropping translationLyric
+        // under the `#10001` revision prefix budget can free enough space for rawLyric to fit.
+        val track = LyricsTrack(
+            songId = song.id,
+            serverId = song.serverId,
+            source = LyricsSource.AMLL_TTML_DB,
+            lines = persistentListOf(
+                LyricLine(
+                    startTimeMs = 5_000L,
+                    endTimeMs = 7_500L,
+                    text = "Go now",
+                    words = persistentListOf(
+                        LyricWord(text = "Go", startTimeMs = 5_000L, endTimeMs = 6_000L, isTrailingSpace = true),
+                        LyricWord(text = "now", startTimeMs = 6_000L, endTimeMs = 7_500L),
+                    ),
+                    translation = "这是一段明显比逐字时间戳更长的中文翻译文本用于覆盖边界预算回退分支_第一行",
+                ),
+                LyricLine(
+                    startTimeMs = 8_000L,
+                    endTimeMs = 10_200L,
+                    text = "Fly up",
+                    words = persistentListOf(
+                        LyricWord(text = "Fly", startTimeMs = 8_000L, endTimeMs = 9_000L, isTrailingSpace = true),
+                        LyricWord(text = "up", startTimeMs = 9_000L, endTimeMs = 10_200L),
+                    ),
+                    translation = "这是一段明显比逐字时间戳更长的中文翻译文本用于覆盖边界预算回退分支_第二行",
+                ),
+            ),
+            offsetMs = 100L,
+            isSynced = true,
+        )
+
+        val revision = 10_001
+        val fullNoRev = ColorOsLyricInfoFormatter.format(song, track, showTranslation = true, revision = null)!!
+        val maxSweepBytes = fullNoRev.toByteArray(Charsets.UTF_8).size + 24
+
+        for (budget in 1..maxSweepBytes) {
+            val expectedLogical = ColorOsLyricInfoFormatter.format(
+                song = song,
+                track = track,
+                showTranslation = true,
+                maxPayloadUtf8Bytes = budget,
+                revision = null,
+            )
+            val expectedRevisioned = ColorOsLyricInfoFormatter.format(
+                song = song,
+                track = track,
+                showTranslation = true,
+                maxPayloadUtf8Bytes = budget,
+                revision = revision,
+            )
+            var revCalls = 0
+            val pair = ColorOsLyricInfoFormatter.formatWithConditionalRevision(
+                song = song,
+                track = track,
+                previousLogicalJson = null,
+                nextRevisionProvider = {
+                    revCalls += 1
+                    revision
+                },
+                showTranslation = true,
+                maxPayloadUtf8Bytes = budget,
+            )
+            if (expectedLogical == null) {
+                assertNull("Expected null pair at budget=$budget", pair)
+                assertEquals(0, revCalls)
+            } else {
+                assertNotNull("Expected non-null pair at budget=$budget", pair)
+                assertEquals("Logical payload mismatch at budget=$budget", expectedLogical, pair!!.logicalJson)
+                assertEquals("Revisioned payload mismatch at budget=$budget", expectedRevisioned, pair.revisionedJson)
+                assertEquals(revision, pair.revision)
+                assertEquals(1, revCalls)
+                assertTrue(pair.logicalJson.toByteArray(Charsets.UTF_8).size <= budget)
+                pair.revisionedJson?.let { revJson ->
+                    assertTrue(revJson.toByteArray(Charsets.UTF_8).size <= budget)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun formatWithConditionalRevision_skipsRevisionProviderWhenLogicalJsonUnchanged() {
+        val song = testSong()
+        val track = LyricsTrack(
+            songId = song.id,
+            serverId = song.serverId,
+            source = LyricsSource.LRCLIB,
+            lines = persistentListOf(
+                LyricLine(startTimeMs = 1_000L, text = "Same logical line", translation = "相同逻辑行"),
+            ),
+            isSynced = true,
+        )
+        val logical = ColorOsLyricInfoFormatter.format(song, track, revision = null)!!
+        var revisionInvocations = 0
+        val unchanged = ColorOsLyricInfoFormatter.formatWithConditionalRevision(
+            song = song,
+            track = track,
+            previousLogicalJson = logical,
+            nextRevisionProvider = {
+                revisionInvocations += 1
+                10_005
+            },
+        )
+        assertNotNull(unchanged)
+        assertEquals(logical, unchanged!!.logicalJson)
+        assertNull(unchanged.revisionedJson)
+        assertNull(unchanged.revision)
+        assertEquals(0, revisionInvocations)
+    }
+
+    @Test
     fun oplusNativeLyricsSupport_requiresApi35AndNonBlankOplusRomProperty() {
         assertTrue(OplusNativeLyricsSupport.isSupported(sdkInt = 37, oplusRomVersion = "V17.0.0"))
         assertTrue(OplusNativeLyricsSupport.isSupported(sdkInt = 35, oplusRomVersion = "V15.0.0"))

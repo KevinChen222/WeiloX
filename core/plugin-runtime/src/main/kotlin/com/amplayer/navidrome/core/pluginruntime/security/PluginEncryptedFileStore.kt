@@ -129,8 +129,10 @@ class PluginEncryptedFileStore(
     }
 
     internal companion object {
+        private val UNSAFE_STORAGE_CHAR_REGEX = Regex("[^A-Za-z0-9._-]")
+
         fun sanitizeSegment(raw: String): String {
-            val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val cleaned = raw.trim().replace(UNSAFE_STORAGE_CHAR_REGEX, "_")
             require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
                 "Invalid plugin storage identifier"
             }
@@ -138,7 +140,7 @@ class PluginEncryptedFileStore(
         }
 
         fun sanitizeFileName(raw: String): String {
-            val cleaned = raw.trim().replace(Regex("[^A-Za-z0-9._-]"), "_")
+            val cleaned = raw.trim().replace(UNSAFE_STORAGE_CHAR_REGEX, "_")
             require(cleaned.isNotEmpty() && cleaned != "." && cleaned != "..") {
                 "Invalid file name"
             }

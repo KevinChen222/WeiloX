@@ -149,6 +149,20 @@ interface SongDao {
 
     @Query(
         """
+        SELECT id
+        FROM songs
+        WHERE serverId = :serverId
+          AND id IN (:songIds)
+          AND (sourcePayloadJson IS NULL OR sourcePayloadJson = '')
+        """,
+    )
+    suspend fun findSongIdsWithMissingSourcePayload(
+        serverId: String,
+        songIds: List<String>,
+    ): List<String>
+
+    @Query(
+        """
         UPDATE songs
         SET sourcePayloadJson = :sourcePayloadJson
         WHERE serverId = :serverId
@@ -183,15 +197,31 @@ interface SongDao {
         val uniqueSongs = songs.distinctBy { it.id }
         val rowIds = insertSongsIgnore(uniqueSongs)
         val insertedSongIds = HashSet<String>(uniqueSongs.size)
+        var backfillPayloadsBySongId: LinkedHashMap<String, String>? = null
         uniqueSongs.forEachIndexed { index, song ->
             if (rowIds.getOrNull(index)?.let { it != -1L } == true) {
                 insertedSongIds.add(song.id)
             } else {
                 val payload = song.sourcePayloadJson?.takeIf { it.isNotBlank() }
                 if (payload != null) {
+                    val candidates = backfillPayloadsBySongId
+                        ?: LinkedHashMap<String, String>().also { backfillPayloadsBySongId = it }
+                    candidates[song.id] = payload
+                }
+            }
+        }
+        val candidates = backfillPayloadsBySongId
+        if (!candidates.isNullOrEmpty()) {
+            candidates.keys.chunked(SQLITE_BIND_CHUNK_SIZE).forEach { chunk ->
+                val missingIds = findSongIdsWithMissingSourcePayload(
+                    serverId = serverId,
+                    songIds = chunk,
+                )
+                for (missingId in missingIds) {
+                    val payload = candidates[missingId] ?: continue
                     backfillSourcePayloadIfMissing(
                         serverId = serverId,
-                        songId = song.id,
+                        songId = missingId,
                         sourcePayloadJson = payload,
                     )
                 }

@@ -1731,6 +1731,45 @@ private class JdbcDailyRecommendationDao(private val conn: Connection) : DailyRe
             listOf<Any?>(serverId, songId) + enabledRootIds,
         ) { 1 }.isNotEmpty()
 
+    override suspend fun countExistingSongs(serverId: String, songIds: List<String>): Int =
+        if (songIds.isEmpty()) {
+            0
+        } else {
+            query(
+                "SELECT COUNT(DISTINCT id) FROM songs WHERE serverId = ? AND id IN (${placeholders(songIds.size)})",
+                listOf<Any?>(serverId) + songIds,
+            ) { it.getInt(1) }.single()
+        }
+
+    override suspend fun countExistingFolderMemberships(serverId: String, folderId: String, songIds: List<String>): Int =
+        if (songIds.isEmpty()) {
+            0
+        } else {
+            query(
+                "SELECT COUNT(DISTINCT songId) FROM daily_reco_folder_membership WHERE serverId = ? AND folderId = ? AND songId IN (${placeholders(songIds.size)})",
+                listOf<Any?>(serverId, folderId) + songIds,
+            ) { it.getInt(1) }.single()
+        }
+
+    override suspend fun countExistingLocalMemberships(serverId: String, songIds: List<String>, enabledRootIds: List<String>): Int =
+        if (songIds.isEmpty() || enabledRootIds.isEmpty()) {
+            0
+        } else {
+            query(
+                """
+                SELECT COUNT(DISTINCT e.itemId)
+                FROM local_root_entries AS e
+                INNER JOIN local_root_snapshots AS rs
+                  ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+                INNER JOIN songs AS s ON s.serverId = e.serverId AND s.id = e.itemId
+                WHERE e.serverId = ? AND e.kind = 'song'
+                  AND e.itemId IN (${placeholders(songIds.size)})
+                  AND e.rootId IN (${placeholders(enabledRootIds.size)})
+                """.trimIndent(),
+                listOf<Any?>(serverId) + songIds + enabledRootIds,
+            ) { it.getInt(1) }.single()
+        }
+
     override suspend fun snapshotForDay(serverId: String, folderKey: String, day: Long): DailyRecommendationSnapshotEntity? = query(
         "SELECT * FROM daily_reco_snapshots WHERE serverId = ? AND folderKey = ? AND day = ?", serverId, folderKey, day,
     ) { mapSnapshot(it) }.singleOrNull()

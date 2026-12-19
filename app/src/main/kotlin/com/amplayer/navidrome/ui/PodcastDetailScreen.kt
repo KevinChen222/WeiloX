@@ -251,6 +251,7 @@ fun PodcastDetailScreen(
     var descriptionExpanded by rememberSaveable(podcast?.id) { mutableStateOf(false) }
     var descriptionHasOverflow by remember(podcast?.id, podcast?.description) { mutableStateOf(false) }
 
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides null,
         LocalAlbumZoomTopChromeKey provides podcastTopChromeKey,
@@ -278,6 +279,7 @@ fun PodcastDetailScreen(
                         } else {
                             null
                         },
+                        maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                     ),
             ) {
                 Box(

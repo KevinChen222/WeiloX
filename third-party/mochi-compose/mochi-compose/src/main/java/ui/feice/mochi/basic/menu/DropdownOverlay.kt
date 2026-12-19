@@ -840,6 +840,7 @@ internal fun MochiOverlay(
                             },
                         )
                         .menuPointerInput(rootActive, controller, scroller, hasContent) {
+                            val tracker = VelocityTracker()
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 val origin2 = currentTarget.topLeft + o
@@ -862,7 +863,7 @@ internal fun MochiOverlay(
                                 var scrolling = false
                                 var contentOwns = false
                                 var completed = false
-                                val tracker = VelocityTracker()
+                                tracker.resetTracking()
                                 val dragHysteresisPx = with(density) { MochiCoverDismissPolicy.DEFAULT_DRAG_HYSTERESIS_DP.dp.toPx() }
                                 try {
                                     if (!caught && !startedInReservedAnchor) {

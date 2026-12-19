@@ -236,6 +236,9 @@ class SongRatingRepositoryAndDaoTest {
         override suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity> =
             songIds.mapNotNull { rows[serverId to it] }
 
+        override suspend fun findSongIdsWithMissingSourcePayload(serverId: String, songIds: List<String>): List<String> =
+            songIds.filter { id -> rows[serverId to id]?.let { it.sourcePayloadJson.isNullOrEmpty() } == true }
+
         override suspend fun backfillSourcePayloadIfMissing(serverId: String, songId: String, sourcePayloadJson: String) = Unit
 
         override suspend fun getSong(serverId: String, songId: String): SongWithRelations? =

@@ -116,6 +116,7 @@ fun OpenSourceLicensesScreen(
         val componentsHeader = loadedLibraries
             ?.takeIf { it.isNotEmpty() }
             ?.let { stringResource(R.string.licenses_components_header, it.size) }
+        val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
         CompositionLocalProvider(LocalMochiListItemSpacing provides SettingsSubPageMetrics.SectionSpacing) {
             LazyColumn(
                 state = listState,
@@ -127,6 +128,7 @@ fun OpenSourceLicensesScreen(
                         freezeRecording = {
                             isNavTransitioning || selectedLibrary != null || dialogBackdropTracker.isActive
                         },
+                        maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                     )
                     .testTag("about_libraries_list"),
                 contentPadding = PaddingValues(

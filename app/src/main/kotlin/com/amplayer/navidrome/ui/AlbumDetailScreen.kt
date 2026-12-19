@@ -503,7 +503,7 @@ fun AlbumDetailScreen(
                     ),
                 ) {
                     if (album != null) {
-                        item(key = "album_hero") {
+                        item(key = "album_hero", contentType = "album_hero") {
                             AlbumHeroSection(
                                 album = album,
                                 songs = songs,
@@ -563,7 +563,7 @@ fun AlbumDetailScreen(
                                 AlbumDetailTrackListState.EMPTY_NO_TRACKS -> "album_empty"
                                 AlbumDetailTrackListState.CONTENT -> "album_content"
                             }
-                            item(key = statusItemKey) {
+                            item(key = statusItemKey, contentType = "album_status_block") {
                                 AlbumDetailNonContentStatusBlock(
                                     trackListState = trackListState,
                                     isLightBackdrop = isLightBackdrop,
@@ -582,7 +582,7 @@ fun AlbumDetailScreen(
 
                         AlbumDetailTrackListState.CONTENT -> if (album != null) {
                             if (!errorMessage.isNullOrBlank() && !isLoading && onRetry != null) {
-                                item(key = "album_refresh_error_banner") {
+                                item(key = "album_refresh_error_banner", contentType = "album_error_banner") {
                                     AlbumDetailRefreshErrorBanner(
                                         errorMessage = errorMessage,
                                         onRetry = onRetry,
@@ -594,7 +594,7 @@ fun AlbumDetailScreen(
                                 }
                             }
                             if (!hasMultipleDiscs) {
-                                item(key = "track_list_top_divider") {
+                                item(key = "track_list_top_divider", contentType = "album_divider") {
                                     AmHairlineDivider(
                                         startIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
                                         endIndent = ALBUM_CONTENT_HORIZONTAL_PADDING,
@@ -607,7 +607,7 @@ fun AlbumDetailScreen(
                             discGroups.forEach { (discNum, discSongs) ->
                                 if (hasMultipleDiscs) {
                                     val discTitle = album.discTitles[discNum]
-                                    item(key = "disc_header_$discNum") {
+                                    item(key = "disc_header_$discNum", contentType = "album_disc_header") {
                                         AlbumDiscHeader(
                                             discNum = discNum,
                                             discTitle = discTitle,
@@ -620,7 +620,7 @@ fun AlbumDetailScreen(
                                 discSongs.forEachIndexed { localIdx, song ->
                                     val targetIndex = flatIndex++
                                     val rowKey = if (seenTrackIds.add(song.id)) song.id else "${song.id}_$targetIndex"
-                                    item(key = rowKey) {
+                                    item(key = rowKey, contentType = "album_track_row") {
                                         AlbumTrackSwipeRowItem(
                                             rowKey = rowKey,
                                             localIdx = localIdx,
@@ -635,7 +635,7 @@ fun AlbumDetailScreen(
                                             trackMoreInk = trackMoreInk,
                                             hairlineDivider = hairlineDivider,
                                             ambientPalette = ambient.palette,
-                                            downloadedSongIds = downloadedSongIds,
+                                            isSongDownloaded = song.id in downloadedSongIds,
                                             contextMenu = contextMenu,
                                             appMenuBackdrop = appMenuBackdrop,
                                             toastController = toastController,
@@ -657,7 +657,7 @@ fun AlbumDetailScreen(
                             }
 
                             if (isLoadingMoreSongs || (hasMoreSongs && onLoadMoreSongs != null)) {
-                                item(key = "album_songs_pagination_footer") {
+                                item(key = "album_songs_pagination_footer", contentType = "album_pagination_footer") {
                                     AlbumSongsPaginationFooter(
                                         isLoadingMoreSongs = isLoadingMoreSongs,
                                         hasMoreSongs = hasMoreSongs,
@@ -671,7 +671,7 @@ fun AlbumDetailScreen(
                                 }
                             }
 
-                            item(key = "album_footer") {
+                            item(key = "album_footer", contentType = "album_footer") {
                                 AlbumDetailFooterBlock(
                                     album = album,
                                     songs = songs,

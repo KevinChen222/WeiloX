@@ -454,6 +454,29 @@ class Migration13To14Test {
             }
         }
 
+        override suspend fun findSongIdsWithMissingSourcePayload(
+            serverId: String,
+            songIds: List<String>,
+        ): List<String> {
+            if (songIds.isEmpty()) return emptyList()
+            val placeholders = songIds.joinToString(",") { "?" }
+            return connection.prepareStatement(
+                """
+                SELECT id
+                FROM songs
+                WHERE serverId = ?
+                  AND id IN ($placeholders)
+                  AND (sourcePayloadJson IS NULL OR sourcePayloadJson = '')
+                """.trimIndent(),
+            ).use { stmt ->
+                stmt.setString(1, serverId)
+                songIds.forEachIndexed { idx, id -> stmt.setString(idx + 2, id) }
+                stmt.executeQuery().use { rs ->
+                    buildList { while (rs.next()) add(rs.getString(1)) }
+                }
+            }
+        }
+
         override suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity> {
             if (songIds.isEmpty()) return emptyList()
             val placeholders = songIds.joinToString(",") { "?" }

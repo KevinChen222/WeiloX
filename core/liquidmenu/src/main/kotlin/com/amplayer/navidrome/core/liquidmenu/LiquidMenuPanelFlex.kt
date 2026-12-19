@@ -258,6 +258,20 @@ class LiquidMenuPanelFlexEngine {
     val isSettled: Boolean
         get() = currentFrame().isSettled
 
+    /**
+     * Returns `true` when all 7 flex spring channels have converged to their current targets
+     * (including during a stationary finger hold where [isDragging] remains `true`), allowing
+     * [LiquidMenuOverlayHost] to park its 120Hz `withFrameNanos` loop until pointer movement.
+     */
+    internal val areAllChannelsSettled: Boolean
+        get() = scaleXChannel.isSettled &&
+            scaleYChannel.isSettled &&
+            translationXChannel.isSettled &&
+            translationYChannel.isSettled &&
+            verticalTrackingChannel.isSettled &&
+            edgeGlowChannel.isSettled &&
+            touchXChannel.isSettled
+
     fun reset(opensAbove: Boolean = false) {
         scaleXChannel.snapTo(1f)
         scaleYChannel.snapTo(1f)

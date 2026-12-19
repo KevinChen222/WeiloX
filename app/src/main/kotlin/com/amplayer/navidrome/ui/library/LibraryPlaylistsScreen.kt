@@ -347,6 +347,7 @@ internal fun LibraryPlaylistsScreen(
                             itemsIndexed(
                                 items = scopedPluginLibrary.createdPlaylists,
                                 key = { _, p -> "plugin_created_${p.id}" },
+                                contentType = { _, _ -> "library_playlist_row" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_created_${playlist.id}"
                                 val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
@@ -422,6 +423,7 @@ internal fun LibraryPlaylistsScreen(
                             itemsIndexed(
                                 items = scopedPluginLibrary.subscribedPlaylists,
                                 key = { _, p -> "plugin_subscribed_${p.id}" },
+                                contentType = { _, _ -> "library_playlist_row" },
                             ) { index, playlist ->
                                 val sourceKey = "library_plugin_subscribed_${playlist.id}"
                                 val subtitle = stringResource(R.string.bm_tracks_count, playlist.songCount)
@@ -506,6 +508,7 @@ internal fun LibraryPlaylistsScreen(
                     itemsIndexed(
                         items = deviceOnlyPlaylists,
                         key = { _, p -> "plugin_device_${p.id}" },
+                        contentType = { _, _ -> "library_playlist_row" },
                     ) { index, playlist ->
                         val sourceKey = "library_playlist_${playlist.id}"
                         val storageLabel = stringResource(
@@ -577,7 +580,11 @@ internal fun LibraryPlaylistsScreen(
                     }
                 }
             } else {
-                itemsIndexed(items = playlists, key = { _, p -> p.id }) { index, playlist ->
+                itemsIndexed(
+                    items = playlists,
+                    key = { _, p -> p.id },
+                    contentType = { _, _ -> "library_playlist_row" },
+                ) { index, playlist ->
                     val sourceKey = "library_playlist_${playlist.id}"
                     val storageLabel = stringResource(
                         when {

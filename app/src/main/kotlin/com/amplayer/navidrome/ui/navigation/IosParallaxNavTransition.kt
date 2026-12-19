@@ -876,7 +876,7 @@ fun <T> IosParallaxNavHost(
                                         AnchorCardTransitionSpec.predictiveFloatingCardRect(
                                             fullWidth = size.width,
                                             fullHeight = size.height,
-                                            progress = state.progressAnim.value,
+                                            progress = state.currentProgress,
                                             swipeEdge = state.swipeEdge,
                                             dragOffsetYPx = state.dragOffsetYPx,
                                             densityPxPerDp = density.density,
@@ -886,7 +886,7 @@ fun <T> IosParallaxNavHost(
                                         with(density) {
                                             AnchorCardTransitionSpec
                                                 .predictiveFloatingCardCornerDp(
-                                                    state.progressAnim.value,
+                                                    state.currentProgress,
                                                 )
                                                 .dp
                                                 .toPx()
@@ -901,7 +901,7 @@ fun <T> IosParallaxNavHost(
                                     shadowElevation =
                                         AnchorCardTransitionSpec
                                             .predictiveFloatingCardElevationDp(
-                                                state.progressAnim.value,
+                                                state.currentProgress,
                                             )
                                             .dp
                                             .toPx()
@@ -919,7 +919,7 @@ fun <T> IosParallaxNavHost(
                                 .graphicsLayer {
                                     val expand =
                                         AnchorCardTransitionSpec.predictiveUnderlayExpandFraction(
-                                            state.progressAnim.value,
+                                            state.currentProgress,
                                         )
                                     val scale = AnchorCardTransitionSpec.anchorUnderlayScale(
                                         expandFraction = expand,
@@ -935,7 +935,7 @@ fun <T> IosParallaxNavHost(
                                         expandFraction =
                                             AnchorCardTransitionSpec
                                                 .predictiveUnderlayExpandFraction(
-                                                    state.progressAnim.value,
+                                                    state.currentProgress,
                                                 ),
                                         reduceMotion = reduceMotion,
                                     ).dp
@@ -1234,7 +1234,7 @@ fun <T> IosParallaxNavHost(
                                                 AnchorCardTransitionSpec.predictiveFloatingCardRect(
                                                     fullWidth = size.width,
                                                     fullHeight = size.height,
-                                                    progress = state.progressAnim.value,
+                                                    progress = state.currentProgress,
                                                     swipeEdge = state.swipeEdge,
                                                     dragOffsetYPx = state.dragOffsetYPx,
                                                     densityPxPerDp = density.density,
@@ -1422,7 +1422,7 @@ fun <T> IosParallaxNavHost(
                                                         .anchorUnderlayScrimAlpha(
                                                             AnchorCardTransitionSpec
                                                                 .predictiveUnderlayExpandFraction(
-                                                                    state.progressAnim.value,
+                                                                    state.currentProgress,
                                                                 ),
                                                         )
                                                 } else {

@@ -880,5 +880,49 @@ class FluidArtworkBackgroundTest {
         // Leaving high-refresh burst invalidates cache so re-entry always rasterizes fresh
         cache.invalidate()
         assertTrue(cache.needsUpdate(t0, cf1, 1264, 2780, 1001))
+
+        // Releasing & re-creating Offscreen GraphicsLayer across two paused 120Hz bursts
+        // (even with identical timeBits/crossfadeBits/size/sourceSignature) MUST re-record
+        val layerBurst1 = Any()
+        val layerBurst2 = Any()
+        cache.markUpdated(t0, cf1, 1264, 2780, 1001, layerIdentity = layerBurst1)
+        assertFalse(cache.needsUpdate(t0, cf1, 1264, 2780, 1001, layerIdentity = layerBurst1))
+        assertTrue(cache.needsUpdate(t0, cf1, 1264, 2780, 1001, layerIdentity = layerBurst2))
+    }
+
+    @Test
+    fun `two-row scanline bilinear synthesizer matches full-array createCoverFluidFloats bit for bit`() {
+        val palette = ArtworkPalette.DefaultStandard
+        for ((w, h) in listOf(16 to 16, 64 to 64, 192 to 128)) {
+            val pixels = IntArray(w * h) { idx ->
+                val x = idx % w
+                val y = idx / w
+                val a = if ((x + y) % 17 == 0) 0x80 else 0xFF
+                val r = (x * 13 + y * 3) and 0xFF
+                val g = (y * 17 + x * 5) and 0xFF
+                val b = ((x xor y) * 11) and 0xFF
+                (a shl 24) or (r shl 16) or (g shl 8) or b
+            }
+            val expected = FluidArtworkProcessor.createCoverFluidFloats(
+                sourcePixels = pixels,
+                sourceWidth = w,
+                sourceHeight = h,
+                palette = palette,
+            )
+            var rowsRead = 0
+            val actual = FluidArtworkProcessor.createCoverFluidFloatsFromRows(
+                sourceWidth = w,
+                sourceHeight = h,
+                palette = palette,
+            ) { y, dst ->
+                rowsRead++
+                System.arraycopy(pixels, y * w, dst, 0, w)
+            }
+            assertTrue("2-row window must never read any source row more than once (read $rowsRead / $h)", rowsRead <= h)
+            assertEquals(expected.size, actual.size)
+            for (i in expected.indices) {
+                assertEquals(expected[i].toRawBits(), actual[i].toRawBits())
+            }
+        }
     }
 }

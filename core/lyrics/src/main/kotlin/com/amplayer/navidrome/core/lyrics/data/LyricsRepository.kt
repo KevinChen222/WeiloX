@@ -78,17 +78,43 @@ internal class DefaultLyricsRepository(
     private val cooldowns = LinkedHashMap<LookupKey, Cooldown>(16, 0.75f, true)
 
     override fun observeLyrics(song: Song, mode: LyricsLookupMode): Flow<LyricsLoadResult> = channelFlow {
-        val observed = cacheRepository.observeCachedLyrics(song.serverId, song.id).map { cached ->
-            LyricsLoadResult(cached.decode(song), cached?.userOffsetMs ?: 0L)
-        }
         if (mode == LyricsLookupMode.CACHE_ONLY) {
-            observed.collect { send(it) }
+            cacheRepository.observeCachedLyrics(song.serverId, song.id)
+                .map { cached -> LyricsLoadResult(cached.decode(song), cached?.userOffsetMs ?: 0L) }
+                .collect { send(it) }
             return@channelFlow
         }
 
         val initialRecord = cacheRepository.getCachedLyrics(song.serverId, song.id)
         val initialTrack = initialRecord.decode(song)
         val initialOffset = initialRecord?.userOffsetMs ?: 0L
+        var reusableRecord: CachedLyricsRecord? = if (initialTrack != null) initialRecord else null
+        var reusableTrack: LyricsTrack? = initialTrack
+        val observed = cacheRepository.observeCachedLyrics(song.serverId, song.id).map { cached ->
+            val prevRecord = reusableRecord
+            val prevTrack = reusableTrack
+            val track = if (
+                cached != null &&
+                prevRecord != null &&
+                prevTrack != null &&
+                cached.formatVersion == prevRecord.formatVersion &&
+                cached.source == prevRecord.source &&
+                cached.userOffsetMs == prevRecord.userOffsetMs &&
+                cached.payloadJson == prevRecord.payloadJson
+            ) {
+                prevTrack
+            } else {
+                cached.decode(song)?.also { decoded ->
+                    reusableRecord = cached
+                    reusableTrack = decoded
+                } ?: run {
+                    reusableRecord = null
+                    reusableTrack = null
+                    null
+                }
+            }
+            LyricsLoadResult(track, cached?.userOffsetMs ?: 0L)
+        }
 
         if (initialTrack == null) {
             val options = resolveOptions(mode)
@@ -381,7 +407,7 @@ internal class DefaultLyricsRepository(
                     resourceId = song.id,
                     variant = variant,
                     completeness = CacheCompleteness.FULL,
-                    approxBytes = (payload.toByteArray(Charsets.UTF_8).size + 160).toLong(),
+                    approxBytes = (utf8ByteLength(payload) + 160).toLong(),
                     expectedGeneration = startGen,
                 )
             }
@@ -393,6 +419,28 @@ internal class DefaultLyricsRepository(
         this?.takeIf { it.formatVersion == CachedLyricsRecord.CURRENT_FORMAT_VERSION }?.let { record ->
             LyricsTrackSerializer.decode(record.payloadJson, song.id, song.serverId, record.userOffsetMs, record.source)
         }
+
+    private fun utf8ByteLength(text: String): Int {
+        var bytes = 0
+        var i = 0
+        val length = text.length
+        while (i < length) {
+            val ch = text[i]
+            val code = ch.code
+            when {
+                code < 0x80 -> bytes += 1
+                code < 0x800 -> bytes += 2
+                ch.isHighSurrogate() && i + 1 < length && text[i + 1].isLowSurrogate() -> {
+                    bytes += 4
+                    i += 1
+                }
+                ch.isSurrogate() -> bytes += 1
+                else -> bytes += 3
+            }
+            i += 1
+        }
+        return bytes
+    }
 
     private data class LookupKey(
         val serverId: ServerId,

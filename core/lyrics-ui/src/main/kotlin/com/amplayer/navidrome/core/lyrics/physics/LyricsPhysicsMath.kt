@@ -20,6 +20,7 @@ import kotlin.math.sin
  * lift & long-syllable emphasis, and interlude three-dot breathing curves.
  * Zero Android framework dependencies so every formula is 100% JVM unit testable.
  */
+@Immutable
 object LyricsPhysicsMath {
 
     // --- Per-line spring placement constants (59fps-calibrated asymptotic settle) ---
@@ -172,17 +173,19 @@ object LyricsPhysicsMath {
             }
         }
 
-        val activeIndices = ArrayList<Int>(2)
-        if (latestLeftIndex >= 0 && adjustedMs < effectiveEndMs(lines, latestLeftIndex)) {
-            activeIndices.add(latestLeftIndex)
+        val leftActive = latestLeftIndex >= 0 && adjustedMs < effectiveEndMs(lines, latestLeftIndex)
+        val rightActive = latestRightIndex >= 0 && adjustedMs < effectiveEndMs(lines, latestRightIndex)
+        val activeIndices: List<Int> = when {
+            leftActive && rightActive -> if (latestLeftIndex <= latestRightIndex) {
+                listOf(latestLeftIndex, latestRightIndex)
+            } else {
+                listOf(latestRightIndex, latestLeftIndex)
+            }
+            leftActive -> listOf(latestLeftIndex)
+            rightActive -> listOf(latestRightIndex)
+            activeInterludeIndex >= 0 -> listOf(activeInterludeIndex)
+            else -> emptyList()
         }
-        if (latestRightIndex >= 0 && adjustedMs < effectiveEndMs(lines, latestRightIndex)) {
-            activeIndices.add(latestRightIndex)
-        }
-        if (activeIndices.isEmpty() && activeInterludeIndex >= 0) {
-            activeIndices.add(activeInterludeIndex)
-        }
-        activeIndices.sort()
 
         val firstIndex = activeIndices.firstOrNull()
             ?: upcomingLineIndex(lines, adjustedMs)

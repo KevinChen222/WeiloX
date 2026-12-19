@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.core.designsystem.components
 
-import android.provider.Settings
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
@@ -24,6 +23,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.rememberSystemAnimatorScaleState
 import kotlin.math.abs
 import kotlinx.coroutines.delay
 
@@ -175,6 +175,7 @@ fun AmNowPlayingEqualizerBars(
         else -> if (barCount < 4) 3 else 5
     }
     val context = LocalContext.current
+    val systemAnimatorScale by rememberSystemAnimatorScaleState(context)
     val lifecycleOwner = LocalLifecycleOwner.current
     val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
     val isResumed = lifecycleState.isAtLeast(Lifecycle.State.RESUMED)
@@ -189,7 +190,7 @@ fun AmNowPlayingEqualizerBars(
     }
     val phaseState = remember { mutableFloatStateOf(0f) }
 
-    LaunchedEffect(isPlaying, canAnimateVisible, resolvedBarCount) {
+    LaunchedEffect(isPlaying, canAnimateVisible, resolvedBarCount, systemAnimatorScale) {
         if (!canAnimateVisible) {
             if (!isPlaying) {
                 barHeights.forEach { it.floatValue = RESTING_BAR_HEIGHT }
@@ -198,13 +199,6 @@ fun AmNowPlayingEqualizerBars(
         }
 
         val motionScale = coroutineContext[MotionDurationScale]?.scaleFactor ?: 1f
-        val systemAnimatorScale = runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f,
-            )
-        }.getOrDefault(1f)
         val animationsDisabled = motionScale <= 0f || systemAnimatorScale <= 0f
 
         if (animationsDisabled) {

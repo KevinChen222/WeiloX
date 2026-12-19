@@ -54,12 +54,23 @@ fun InterludeDotsRow(
     offsetMs: Long,
     modifier: Modifier = Modifier,
     redrawSignalProvider: (() -> Long)? = null,
+    isStartedOverride: Boolean? = null,
+    animationsDisabledOverride: Boolean? = null,
 ) {
     val density = LocalDensity.current
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
-    val isStarted = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
-    val animationsDisabled by rememberAnimationsDisabledState()
+    val isStarted = if (isStartedOverride != null) {
+        isStartedOverride
+    } else {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+        lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    }
+    val animationsDisabled = if (animationsDisabledOverride != null) {
+        animationsDisabledOverride
+    } else {
+        val disabled by rememberAnimationsDisabledState()
+        disabled
+    }
 
     val latestPositionProvider by rememberUpdatedState(positionProvider)
     val latestIsPlaying by rememberUpdatedState(isPlaying)

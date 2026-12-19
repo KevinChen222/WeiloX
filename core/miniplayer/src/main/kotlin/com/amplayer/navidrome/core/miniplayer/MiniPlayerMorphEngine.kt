@@ -760,11 +760,35 @@ object MiniPlayerMorphEngine {
         )
     }
 
+    private val RESTING_EXPAND_MELT = MiniPlayerExpandMelt(
+        alpha = 1f,
+        blurDp = 0f,
+        hideArtwork = false,
+    )
+    private val FULLY_MELTED_VISIBLE_ARTWORK = MiniPlayerExpandMelt(
+        alpha = 0f,
+        blurDp = 14f,
+        hideArtwork = false,
+    )
+    private val FULLY_MELTED_HIDDEN_ARTWORK = MiniPlayerExpandMelt(
+        alpha = 0f,
+        blurDp = 14f,
+        hideArtwork = true,
+    )
+
     fun computeMiniPlayerExpandMelt(
         sheetExpandProgress: Float,
         hideMiniArtworkForSharedTransition: Boolean,
     ): MiniPlayerExpandMelt {
         val p = if (sheetExpandProgress.isFinite()) sheetExpandProgress.coerceIn(0f, 1f) else 0f
+        if (p <= 0f) return RESTING_EXPAND_MELT
+        if (p >= 0.28f) {
+            return if (hideMiniArtworkForSharedTransition) {
+                FULLY_MELTED_HIDDEN_ARTWORK
+            } else {
+                FULLY_MELTED_VISIBLE_ARTWORK
+            }
+        }
         val hideArtwork = hideMiniArtworkForSharedTransition && p > MINI_ARTWORK_REVEAL_PROGRESS
         val t = (p / 0.28f).coerceIn(0f, 1f)
         val eased = t * t * (3f - 2f * t)

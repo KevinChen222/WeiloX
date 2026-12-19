@@ -230,8 +230,44 @@ object MiniPlayerChromeSpec {
      *   re-widening, while Skip Next opacity & scale fade cleanly (`0.08..0.52`) before the slot
      *   narrows past the icon width (Mochi `FadeOut` / `Replace` choreography).
      */
+    private val EXPANDED_REST_COLLAPSE_CHROME = MiniPlayerCollapseChromeState(
+        collapseProgress = 0f,
+        artworkSizeDp = ARTWORK_SIZE_DP,
+        artworkCornerDp = MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP,
+        artworkToTextGapDp = EXPANDED_ARTWORK_TEXT_GAP_DP,
+        edgeFadeWidthDp = EXPANDED_EDGE_FADE_DP,
+        titleScale = 1f,
+        titleVerticalOffsetDp = 0f,
+        artistAlpha = 1f,
+        nextButtonWidthFraction = 1f,
+        nextButtonAlpha = 1f,
+        nextButtonScale = 1f,
+        nextButtonBlurDp = 0f,
+        isNextButtonMounted = true,
+        isNextButtonInteractive = true,
+    )
+
+    private val COMPACT_REST_COLLAPSE_CHROME = MiniPlayerCollapseChromeState(
+        collapseProgress = 1f,
+        artworkSizeDp = ARTWORK_SIZE_DP,
+        artworkCornerDp = MiniPlayerMorphEngine.MINI_ARTWORK_CORNER_DP,
+        artworkToTextGapDp = COMPACT_ARTWORK_TEXT_GAP_DP,
+        edgeFadeWidthDp = COMPACT_EDGE_FADE_DP,
+        titleScale = 1f,
+        titleVerticalOffsetDp = 0f,
+        artistAlpha = 1f,
+        nextButtonWidthFraction = 0f,
+        nextButtonAlpha = 0f,
+        nextButtonScale = NEXT_BUTTON_HIDDEN_SCALE,
+        nextButtonBlurDp = 0f,
+        isNextButtonMounted = false,
+        isNextButtonInteractive = false,
+    )
+
     fun computeCollapseChrome(collapseProgress: Float): MiniPlayerCollapseChromeState {
         val p = if (collapseProgress.isFinite()) collapseProgress.coerceIn(0f, 1f) else 0f
+        if (p <= 0f) return EXPANDED_REST_COLLAPSE_CHROME
+        if (p >= 1f) return COMPACT_REST_COLLAPSE_CHROME
         val nextFadeOutT = ((p - 0.08f) / 0.44f).coerceIn(0f, 1f)
         val nextAlpha = (1f - AmJellyPhysics.smoothstep(nextFadeOutT)).coerceIn(0f, 1f)
         val nextScale = lerp(NEXT_BUTTON_HIDDEN_SCALE, 1f, nextAlpha)

@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.player
 
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.produceState
@@ -14,6 +15,7 @@ import com.amplayer.navidrome.core.playback.media.probe.AudioTrackInfo
 import com.amplayer.navidrome.core.playback.media.probe.AudioTrackProbe
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 
+@Immutable
 internal data class PlayerMediaInfo(
     val badgeLabel: String,
     val isAtmos: Boolean,

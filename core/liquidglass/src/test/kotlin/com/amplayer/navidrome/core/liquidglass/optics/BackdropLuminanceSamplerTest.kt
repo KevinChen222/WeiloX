@@ -567,6 +567,37 @@ class BackdropLuminanceSamplerTest {
         val fromGrid = analyzeBackdropPixels(solidGrid, 24, 8, emptyList(), lightVeil)!!
         assertEquals(fromGrid.effectiveBrightness, redLight.effectiveBrightness, 1e-4f)
         assertEquals(fromGrid.meanLuma, redLight.meanLuma, 1e-4f)
+
+        // Exact 0-ULP bit parity between scalar analyzeSolidBackdropColor and 1x1 analyzeBackdropPixels
+        // across low-alpha rejection, piecewise-linear darks (<= 0.04045), midtones, and vivid highlights
+        assertNull(analyzeSolidBackdropColor(Color(1f, 1f, 1f, 0f)))
+        assertNull(analyzeSolidBackdropColor(Color(1f, 1f, 1f, 15f / 255f), surfaceVeil = darkVeil))
+        val customConfig = BackdropLuminanceConfig(lowerQuartileWeight = 0.25f, saturationDarknessPenalty = 0.12f)
+        val probeColors = listOf(
+            Color(0, 0, 0, 255),
+            Color(4, 8, 11, 255), // strictly inside <= 0.04045 piecewise linear segment
+            Color(10, 11, 12, 16), // exact alpha == 16 threshold boundary
+            Color(120, 120, 124, 255),
+            Color(180, 71, 59, 255),
+            Color(24, 210, 200, 255),
+            Color(255, 255, 255, 255),
+        )
+        for (veil in listOf(BackdropSurfaceVeil.None, lightVeil, darkVeil)) {
+            for (cfg in listOf(BackdropLuminanceConfig.Default, customConfig)) {
+                for (c in probeColors) {
+                    val solid = analyzeSolidBackdropColor(c, surfaceVeil = veil, config = cfg)
+                    val pixel1x1 = analyzeBackdropPixels(
+                        argbPixels = IntArray(1) { argb((c.red * 255f + 0.5f).toInt(), (c.green * 255f + 0.5f).toInt(), (c.blue * 255f + 0.5f).toInt(), (c.alpha * 255f + 0.5f).toInt()) },
+                        width = 1,
+                        height = 1,
+                        sampleRegions = emptyList(),
+                        surfaceVeil = veil,
+                        config = cfg,
+                    )
+                    assertEquals("0-ULP parity failed for $c under $veil / $cfg", pixel1x1, solid)
+                }
+            }
+        }
     }
 
     @Test

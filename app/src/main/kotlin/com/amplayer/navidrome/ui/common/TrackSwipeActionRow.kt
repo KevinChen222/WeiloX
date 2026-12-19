@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.ui.common
 
+import android.content.Context
 import androidx.annotation.StringRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
@@ -19,7 +20,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
@@ -53,6 +53,7 @@ import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.contextmenu.AmContextMenuState
 import com.amplayer.navidrome.core.contextmenu.LocalAmContextMenuState
 import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
@@ -63,6 +64,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.rememberWeiloMochiIcon
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.LocalAmMotionConfig
+import com.amplayer.navidrome.core.liquidmenu.LiquidMenuDragSession
 import com.amplayer.navidrome.core.liquidmenu.LocalLiquidMenuDragSession
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.data.TrackSwipeAction
@@ -878,23 +880,6 @@ internal fun TrackSwipeActionRow(
 
     val rowState = remember(itemKey) { TrackSwipeRowState(scope) }
 
-    val latestSwipeConfig by rememberUpdatedState(swipeConfig)
-    val latestOnPlayNext by rememberUpdatedState(effectivePlayNext)
-    val latestOnPlayLater by rememberUpdatedState(effectivePlayLater)
-    val latestOnToggleFavorite by rememberUpdatedState(effectiveToggleFavorite)
-    val latestOnAddToPlaylist by rememberUpdatedState(effectiveAddToPlaylist)
-    val latestOnDownloadOffline by rememberUpdatedState(effectiveDownloadOffline)
-    val latestIsLocalFolderSong by rememberUpdatedState(isLocalFolderSong)
-    val latestIsDownloadSupported by rememberUpdatedState(isDownloadSupported)
-    val latestSongIsStarred by rememberUpdatedState(songIsStarred)
-    val latestStiffness by rememberUpdatedState(stiffness)
-    val latestContextMenuState by rememberUpdatedState(contextMenuState)
-    val latestLiquidMenuDragSession by rememberUpdatedState(liquidMenuDragSession)
-    val latestToastController by rememberUpdatedState(toastController)
-    val latestContext by rememberUpdatedState(context)
-    val latestShowActionToast by rememberUpdatedState(showActionToast)
-    val latestToastSubtitle by rememberUpdatedState(toastSubtitle)
-
     val enablePlayNext = TrackSwipeActionMath.isActionAvailable(
         action = swipeConfig.rightAction,
         hasPlayNext = effectivePlayNext != null,
@@ -915,8 +900,31 @@ internal fun TrackSwipeActionRow(
         isLocalFolderSong = isLocalFolderSong,
         isDownloadSupported = isDownloadSupported,
     )
-    val latestEnablePlayNext by rememberUpdatedState(enablePlayNext)
-    val latestEnablePlayLater by rememberUpdatedState(enablePlayLater)
+    val latest = remember(itemKey) {
+        TrackSwipeLatestParams(
+            swipeConfig = swipeConfig,
+            context = context,
+        )
+    }.also { params ->
+        params.swipeConfig = swipeConfig
+        params.onPlayNext = effectivePlayNext
+        params.onPlayLater = effectivePlayLater
+        params.onToggleFavorite = effectiveToggleFavorite
+        params.onAddToPlaylist = effectiveAddToPlaylist
+        params.onDownloadOffline = effectiveDownloadOffline
+        params.isLocalFolderSong = isLocalFolderSong
+        params.isDownloadSupported = isDownloadSupported
+        params.songIsStarred = songIsStarred
+        params.stiffness = stiffness
+        params.contextMenuState = contextMenuState
+        params.liquidMenuDragSession = liquidMenuDragSession
+        params.toastController = toastController
+        params.context = context
+        params.showActionToast = showActionToast
+        params.toastSubtitle = toastSubtitle
+        params.enablePlayNext = enablePlayNext
+        params.enablePlayLater = enablePlayLater
+    }
 
     val downloadIcon = if (
         swipeConfig.rightAction == TrackSwipeAction.DOWNLOAD_OFFLINE ||
@@ -948,9 +956,9 @@ internal fun TrackSwipeActionRow(
     )
 
     fun isMenuInteractionActive(): Boolean = TrackSwipeActionMath.shouldYieldToMenuInteraction(
-        isContextMenuVisible = latestContextMenuState?.isVisible == true,
-        isLiquidMenuDragging = latestLiquidMenuDragSession?.isDragging == true,
-        isLiquidMenuOverlayVisible = latestLiquidMenuDragSession?.isOverlayVisible == true,
+        isContextMenuVisible = latest.contextMenuState?.isVisible == true,
+        isLiquidMenuDragging = latest.liquidMenuDragSession?.isDragging == true,
+        isLiquidMenuOverlayVisible = latest.liquidMenuDragSession?.isOverlayVisible == true,
     )
 
     val idleTileColor = remember(idleIconTint) {
@@ -966,18 +974,26 @@ internal fun TrackSwipeActionRow(
     val showPlayLater by remember(itemKey, revealDeadzonePx) {
         derivedStateOf { rowState.currentOffsetPx() < -revealDeadzonePx }
     }
-    val armedDirection by remember(itemKey, triggerThresholdPx) {
-        derivedStateOf {
-            val liveArmed = TrackSwipeActionMath.evaluateArmedDirection(
-                offsetPx = rowState.currentOffsetPx(),
-                triggerThresholdPx = triggerThresholdPx,
-            )
-            if (liveArmed != TrackSwipeActionMath.SwipeDirection.NONE) {
-                liveArmed
-            } else {
-                rowState.latchedTriggeredDirection
+    val isSwipeRevealOrLatched = showPlayNext ||
+        showPlayLater ||
+        rowState.latchedTriggeredDirection != TrackSwipeActionMath.SwipeDirection.NONE
+    val armedDirection = if (isSwipeRevealOrLatched) {
+        val armedDirectionState = remember(itemKey, triggerThresholdPx) {
+            derivedStateOf {
+                val liveArmed = TrackSwipeActionMath.evaluateArmedDirection(
+                    offsetPx = rowState.currentOffsetPx(),
+                    triggerThresholdPx = triggerThresholdPx,
+                )
+                if (liveArmed != TrackSwipeActionMath.SwipeDirection.NONE) {
+                    liveArmed
+                } else {
+                    rowState.latchedTriggeredDirection
+                }
             }
         }
+        armedDirectionState.value
+    } else {
+        TrackSwipeActionMath.SwipeDirection.NONE
     }
 
     Box(
@@ -999,7 +1015,7 @@ internal fun TrackSwipeActionRow(
                         requireUnconsumed = false,
                         pass = PointerEventPass.Initial,
                     )
-                    if (!latestEnablePlayNext && !latestEnablePlayLater) return@awaitEachGesture
+                    if (!latest.enablePlayNext && !latest.enablePlayLater) return@awaitEachGesture
                     if (isMenuInteractionActive()) return@awaitEachGesture
 
                     val pointerId = down.id
@@ -1025,29 +1041,29 @@ internal fun TrackSwipeActionRow(
                                     )
                                     val dispatched = TrackSwipeActionMath.dispatchConfiguredAction(
                                         direction = releaseAction,
-                                        config = latestSwipeConfig,
-                                        onPlayNext = latestOnPlayNext,
-                                        onPlayLater = latestOnPlayLater,
-                                        onToggleFavorite = latestOnToggleFavorite,
-                                        onAddToPlaylist = latestOnAddToPlaylist,
-                                        onDownloadOffline = latestOnDownloadOffline,
-                                        isLocalFolderSong = latestIsLocalFolderSong,
-                                        isDownloadSupported = latestIsDownloadSupported,
-                                        toastController = latestToastController,
+                                        config = latest.swipeConfig,
+                                        onPlayNext = latest.onPlayNext,
+                                        onPlayLater = latest.onPlayLater,
+                                        onToggleFavorite = latest.onToggleFavorite,
+                                        onAddToPlaylist = latest.onAddToPlaylist,
+                                        onDownloadOffline = latest.onDownloadOffline,
+                                        isLocalFolderSong = latest.isLocalFolderSong,
+                                        isDownloadSupported = latest.isDownloadSupported,
+                                        toastController = latest.toastController,
                                         toastTitleForAction = { action ->
                                             TrackSwipeActionMath.resolveActionToastRes(
                                                 action = action,
-                                                isStarredBeforeToggle = latestSongIsStarred,
-                                            )?.let(latestContext::getString)
+                                                isStarredBeforeToggle = latest.songIsStarred,
+                                            )?.let(latest.context::getString)
                                         },
-                                        toastSubtitle = latestToastSubtitle,
-                                        showToast = latestShowActionToast,
+                                        toastSubtitle = latest.toastSubtitle,
+                                        showToast = latest.showActionToast,
                                     )
                                     if (dispatched) {
                                         haptics.confirm()
                                         rowState.latchTriggeredDirection(releaseAction)
                                     }
-                                    rowState.settleToRest(latestStiffness)
+                                    rowState.settleToRest(latest.stiffness)
                                     settled = true
                                 }
                                 break
@@ -1068,8 +1084,8 @@ internal fun TrackSwipeActionRow(
                                         totalDxPx = totalDx,
                                         totalDyPx = totalDy,
                                         touchSlopPx = touchSlopPx,
-                                        enablePlayNext = latestEnablePlayNext,
-                                        enablePlayLater = latestEnablePlayLater,
+                                        enablePlayNext = latest.enablePlayNext,
+                                        enablePlayLater = latest.enablePlayLater,
                                     )
                                 ) {
                                     TrackSwipeActionMath.GestureLockDecision.UNDECIDED -> Unit
@@ -1086,8 +1102,8 @@ internal fun TrackSwipeActionRow(
                                             rawOffsetPx = rawOffsetPx,
                                             triggerThresholdPx = triggerThresholdPx,
                                             maxOverswipePx = maxOverswipePx,
-                                            enablePlayNext = latestEnablePlayNext,
-                                            enablePlayLater = latestEnablePlayLater,
+                                            enablePlayNext = latest.enablePlayNext,
+                                            enablePlayLater = latest.enablePlayLater,
                                         )
                                         rowState.updateDragOffset(visualOffset)
                                         val armedNow = TrackSwipeActionMath.evaluateArmedDirection(
@@ -1110,8 +1126,8 @@ internal fun TrackSwipeActionRow(
                                         rawOffsetPx = rawOffsetPx,
                                         triggerThresholdPx = triggerThresholdPx,
                                         maxOverswipePx = maxOverswipePx,
-                                        enablePlayNext = latestEnablePlayNext,
-                                        enablePlayLater = latestEnablePlayLater,
+                                        enablePlayNext = latest.enablePlayNext,
+                                        enablePlayLater = latest.enablePlayLater,
                                     )
                                     rowState.updateDragOffset(visualOffset)
                                     val armedNow = TrackSwipeActionMath.evaluateArmedDirection(
@@ -1129,7 +1145,7 @@ internal fun TrackSwipeActionRow(
                         }
                     } finally {
                         if (horizontalLocked && !settled) {
-                            rowState.settleToRest(latestStiffness)
+                            rowState.settleToRest(latest.stiffness)
                         }
                     }
                 }
@@ -1212,6 +1228,27 @@ internal fun TrackSwipeActionRow(
         }
     }
 }
+
+private class TrackSwipeLatestParams(
+    var swipeConfig: TrackSwipeConfig,
+    var context: Context,
+    var onPlayNext: (() -> Unit)? = null,
+    var onPlayLater: (() -> Unit)? = null,
+    var onToggleFavorite: (() -> Unit)? = null,
+    var onAddToPlaylist: (() -> Unit)? = null,
+    var onDownloadOffline: (() -> Unit)? = null,
+    var isLocalFolderSong: Boolean = false,
+    var isDownloadSupported: Boolean = false,
+    var songIsStarred: Boolean = false,
+    var stiffness: Float = TrackSwipeActionMath.SWIPE_SPRING_STIFFNESS,
+    var contextMenuState: AmContextMenuState? = null,
+    var liquidMenuDragSession: LiquidMenuDragSession? = null,
+    var toastController: WeiloToastController? = null,
+    var showActionToast: Boolean = true,
+    var toastSubtitle: String? = null,
+    var enablePlayNext: Boolean = false,
+    var enablePlayLater: Boolean = false,
+)
 
 @Composable
 private fun TrackSwipeActionTileRevealLayer(

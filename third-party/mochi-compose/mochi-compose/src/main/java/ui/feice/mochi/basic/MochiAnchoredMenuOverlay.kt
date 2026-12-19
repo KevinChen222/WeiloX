@@ -2105,7 +2105,7 @@ private fun AnchoredMenuOverlaySurface(
                         1f
                     }
                 }
-                Triple(mounted, settled, sourceAlpha)
+                AnchoredMorphProgressSnapshot(mounted, settled, sourceAlpha)
             }.collect { (mounted, settled, sourceAlpha) ->
                 if (!mounted) {
                     controller.sourceVisibilityAlpha = 1f
@@ -2326,6 +2326,8 @@ private fun AnchoredMenuOverlaySurface(
                         }
                         .pointerInput(visible, targetRegistry, scrollState, controller) {
                             if (!visible) return@pointerInput
+                            val velocityTracker = VelocityTracker()
+                            val flingDecay = exponentialDecay<Float>(frictionMultiplier = 1.6f)
                             awaitEachGesture {
                                 // Inspect pointer down in Initial pass first so a compact Cover-mode
                                 // reserved anchor intercepts taps before any child clickable runs.
@@ -2353,9 +2355,8 @@ private fun AnchoredMenuOverlaySurface(
                                 val dragHysteresisPx = with(density) {
                                     MochiCoverDismissPolicy.DEFAULT_DRAG_HYSTERESIS_DP.dp.toPx()
                                 }
-                                val velocityTracker = VelocityTracker().apply {
-                                    addPosition(initialDown.uptimeMillis, initialDown.position)
-                                }
+                                velocityTracker.resetTracking()
+                                velocityTracker.addPosition(initialDown.uptimeMillis, initialDown.position)
 
                                 fun updateHoverAt(localPos: Offset, isDrag: Boolean) {
                                     internalPointerOnScreen = origin2 + localPos
@@ -2507,11 +2508,10 @@ private fun AnchoredMenuOverlaySurface(
                                     controller.hoveredTargetKey = null
                                     val vy = velocityTracker.calculateVelocity().y
                                     if (abs(vy) > 120f && scrollState.maxValue > 0) {
-                                        val decay = exponentialDecay<Float>(frictionMultiplier = 1.6f)
                                         flingJob = scope.launch {
                                             var prev = 0f
                                             AnimationState(initialValue = 0f, initialVelocity = -vy)
-                                                .animateDecay(decay) {
+                                                .animateDecay(flingDecay) {
                                                     val delta = value - prev
                                                     prev = value
                                                     val consumed = scrollState.dispatchRawDelta(delta)
@@ -3343,3 +3343,10 @@ private fun AnchoredMenuItemsColumn(
         }
     }
 }
+
+@Immutable
+private data class AnchoredMorphProgressSnapshot(
+    val mounted: Boolean,
+    val settled: Float,
+    val sourceAlpha: Float,
+)

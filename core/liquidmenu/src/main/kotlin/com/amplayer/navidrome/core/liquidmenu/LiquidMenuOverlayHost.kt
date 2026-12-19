@@ -333,16 +333,40 @@ fun LiquidMenuOverlayHost(
     }
 
     // Single 120Hz frame loop keyed ONLY on isMounted so toggling drag never restarts the clock.
-    // Parks with zero frame callbacks via snapshotFlow whenever morph & flex are both settled.
+    // Parks with zero frame callbacks via snapshotFlow whenever morph & all flex channels are settled
+    // (including during a stationary finger hold while reading menu options).
     LaunchedEffect(isMounted) {
         if (!isMounted) return@LaunchedEffect
 
+        var hasParkedSnapshot = false
+        var lastParkedWake = 0
+        var lastParkedDragging = false
+        var lastParkedDragOrigin: Offset? = null
+        var lastParkedDragPos: Offset? = null
+        var lastParkedPanelBounds: Rect = Rect.Zero
+
         while (isMounted) {
             snapshotFlow {
-                wakeCounter
-                val needsMorph = currentVisible != morphEngine.targetExpanded || !morphEngine.isSettled
-                val needsFlex = !flexEngine.isSettled || activeSession.isDragging
-                val needsCloseUnmount = !currentVisible && isMounted
+                // Read all wake sources unconditionally before any short-circuit
+                // so Compose Snapshot subscribes to every wake signal while parked.
+                val wake = wakeCounter
+                val vis = currentVisible
+                val dragging = activeSession.isDragging
+                val dragOrigin = activeSession.dragOriginInRoot
+                val dragPos = activeSession.dragPositionInRoot
+                val panelBounds = targetRegistry.panelBoundsInRoot
+
+                val needsMorph = vis != morphEngine.targetExpanded || !morphEngine.isSettled
+                val dragInputsChanged = !hasParkedSnapshot ||
+                    wake != lastParkedWake ||
+                    dragging != lastParkedDragging ||
+                    dragOrigin != lastParkedDragOrigin ||
+                    dragPos != lastParkedDragPos ||
+                    (dragging && panelBounds != lastParkedPanelBounds)
+                val needsFlex = !flexEngine.areAllChannelsSettled ||
+                    dragInputsChanged ||
+                    (!dragging && flexEngine.isDragging)
+                val needsCloseUnmount = !vis && isMounted
                 needsMorph || needsFlex || needsCloseUnmount
             }.first { it }
 
@@ -356,6 +380,7 @@ fun LiquidMenuOverlayHost(
                 }
                 lastFrameNanos = frameNanos
 
+                val stepWake = wakeCounter
                 val currentScale = timeScale
                 val currentPlacement = layoutHolder.placement
                 val nextMorph = morphEngine.step(dtSeconds, currentScale)
@@ -376,13 +401,15 @@ fun LiquidMenuOverlayHost(
                     nextMorph.contentProgress >= LiquidMenuDragSession.SCRUB_READY_PROGRESS
                 activeSession.updateMenuReadyForScrub(readyForScrub)
 
+                val stepDragging = activeSession.isDragging
                 val dragOrigin = activeSession.dragOriginInRoot
                 val dragPos = activeSession.dragPositionInRoot
-                if (activeSession.isDragging && readyForScrub && dragOrigin != null && dragPos != null) {
+                val stepPanelBounds = targetRegistry.panelBoundsInRoot
+                if (stepDragging && readyForScrub && dragOrigin != null && dragPos != null) {
                     flexEngine.updateDrag(
                         dragOriginInRoot = dragOrigin,
                         dragPositionInRoot = dragPos,
-                        panelBoundsInRoot = targetRegistry.panelBoundsInRoot,
+                        panelBoundsInRoot = stepPanelBounds,
                         opensAbove = currentPlacement.opensAbove,
                         density = densityPx,
                         dtSeconds = dtSeconds,
@@ -399,6 +426,7 @@ fun LiquidMenuOverlayHost(
                         nextMorph.panelAlpha <= LiquidMenuMorphEngine.COLLAPSE_UNMOUNT_ALPHA_THRESHOLD)
                 ) {
                     isMounted = false
+                    hasParkedSnapshot = false
                     activeSession.updateOverlayVisibility(visible = false)
                     activeSession.updateMountedAnchor(anchorId = null, anchorBoundsInRoot = null, hidden = false)
                     activeSession.updateMenuReadyForScrub(false)
@@ -414,11 +442,30 @@ fun LiquidMenuOverlayHost(
                 }
 
                 if (nextMorph.isSettled &&
-                    nextFlex.isSettled &&
-                    !activeSession.isDragging &&
+                    flexEngine.areAllChannelsSettled &&
                     currentVisible == morphEngine.targetExpanded
                 ) {
-                    break
+                    val postWake = wakeCounter
+                    val postDragging = activeSession.isDragging
+                    val postOrigin = activeSession.dragOriginInRoot
+                    val postPos = activeSession.dragPositionInRoot
+                    val postBounds = targetRegistry.panelBoundsInRoot
+                    if (
+                        postWake == stepWake &&
+                        postDragging == stepDragging &&
+                        postOrigin == dragOrigin &&
+                        postPos == dragPos &&
+                        (!postDragging || postBounds == stepPanelBounds) &&
+                        (postDragging || !flexEngine.isDragging)
+                    ) {
+                        hasParkedSnapshot = true
+                        lastParkedWake = postWake
+                        lastParkedDragging = postDragging
+                        lastParkedDragOrigin = postOrigin
+                        lastParkedDragPos = postPos
+                        lastParkedPanelBounds = postBounds
+                        break
+                    }
                 }
             }
         }

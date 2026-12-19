@@ -42,6 +42,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import androidx.compose.ui.zIndex
+import coil3.Image as CoilImage
 import coil3.compose.AsyncImage
 import coil3.compose.asPainter
 import com.amplayer.navidrome.core.designsystem.cover.CoverArtTier
@@ -124,8 +125,11 @@ fun AmNowPlayingArtwork(
     // - The settled slot stays painted underneath at full opacity while the incoming slot loads.
     // - Once the incoming slot reports Success (instant when pre-warmed) or Error, it smoothly
     //   crossfades in over 420ms and becomes the new settled slot without tearing down its Painter.
+    val currentPreview = remember(context, coverRequest) {
+        coverRequest?.cachedHeroPreview(context)
+    }
     val initialCachedAspect = remember(context) {
-        resolveCachedAspectRatio(context, coverRequest)
+        currentPreview?.let { resolveNaturalArtworkAspectRatio(it.width, it.height) }
     }
     var activeSlot by remember { mutableIntStateOf(0) }
     var slot0Request by remember { mutableStateOf(coverRequest) }
@@ -163,7 +167,12 @@ fun AmNowPlayingArtwork(
         }
         if (currentSettled == null || coverRequest == null) {
             // Initial mount or clearing cover: switch immediately into the active slot
-            val cachedAspect = if (coverRequest == null) null else resolveCachedAspectRatio(context, coverRequest)
+            val cachedAspect = if (coverRequest == null) {
+                null
+            } else {
+                currentPreview?.let { resolveNaturalArtworkAspectRatio(it.width, it.height) }
+                    ?: resolveCachedAspectRatio(context, coverRequest)
+            }
             val nextAspect = cachedAspect ?: 1f
             if (activeSlot == 0) {
                 slot0Request = coverRequest
@@ -179,7 +188,9 @@ fun AmNowPlayingArtwork(
             incomingProgress.snapTo(1f)
             return@LaunchedEffect
         }
-        val prewarmedAspect = resolveCachedAspectRatio(context, coverRequest) ?: currentAspect
+        val prewarmedAspect = currentPreview?.let { resolveNaturalArtworkAspectRatio(it.width, it.height) }
+            ?: resolveCachedAspectRatio(context, coverRequest)
+            ?: currentAspect
         if (targetSlot == 0) {
             slot0Request = coverRequest
             slot0AspectRatio = prewarmedAspect
@@ -398,9 +409,12 @@ fun AmNowPlayingArtwork(
 
                 if (slot0Visible) {
                     val isSlot0Incoming = transitioningToSlot == 0
+                    val slot0MatchesCurrent = slot0Request == coverRequest
                     ArtworkCrossfadeSlot(
                         coverRequest = slot0Request,
-                        loadPrimaryArtwork = loadPrimaryArtwork && slot0Request == coverRequest,
+                        hasPreResolvedPreview = slot0MatchesCurrent,
+                        preResolvedPreview = if (slot0MatchesCurrent) currentPreview else null,
+                        loadPrimaryArtwork = loadPrimaryArtwork && slot0MatchesCurrent,
                         contentDescription = if (!isSlot0Incoming) contentDescription else null,
                         isIncoming = isSlot0Incoming,
                         progressProvider = if (isSlot0Incoming) {
@@ -425,9 +439,12 @@ fun AmNowPlayingArtwork(
 
                 if (slot1Visible) {
                     val isSlot1Incoming = transitioningToSlot == 1
+                    val slot1MatchesCurrent = slot1Request == coverRequest
                     ArtworkCrossfadeSlot(
                         coverRequest = slot1Request,
-                        loadPrimaryArtwork = loadPrimaryArtwork && slot1Request == coverRequest,
+                        hasPreResolvedPreview = slot1MatchesCurrent,
+                        preResolvedPreview = if (slot1MatchesCurrent) currentPreview else null,
+                        loadPrimaryArtwork = loadPrimaryArtwork && slot1MatchesCurrent,
                         contentDescription = if (!isSlot1Incoming) contentDescription else null,
                         isIncoming = isSlot1Incoming,
                         progressProvider = if (isSlot1Incoming) {
@@ -457,6 +474,8 @@ fun AmNowPlayingArtwork(
 @Composable
 private fun ArtworkCrossfadeSlot(
     coverRequest: SubsonicCoverRequest?,
+    hasPreResolvedPreview: Boolean = false,
+    preResolvedPreview: CoilImage? = null,
     loadPrimaryArtwork: Boolean,
     contentDescription: String?,
     isIncoming: Boolean,
@@ -467,7 +486,9 @@ private fun ArtworkCrossfadeSlot(
 ) {
     if (coverRequest == null) return
     val context = LocalContext.current
-    val preview = remember(context, coverRequest) { coverRequest.cachedHeroPreview(context) }
+    val preview = remember(context, coverRequest, hasPreResolvedPreview, preResolvedPreview) {
+        if (hasPreResolvedPreview) preResolvedPreview else coverRequest.cachedHeroPreview(context)
+    }
     val thumbRequest = remember(context, coverRequest, preview) {
         if (preview != null || coverRequest.tier == CoverArtTier.THUMBNAIL_240) {
             null

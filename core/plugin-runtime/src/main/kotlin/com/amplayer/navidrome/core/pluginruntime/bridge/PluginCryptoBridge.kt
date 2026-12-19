@@ -250,7 +250,7 @@ class PluginCryptoBridge(
             .replace("-----END PUBLIC KEY-----", "")
             .replace("-----BEGIN RSA PUBLIC KEY-----", "")
             .replace("-----END RSA PUBLIC KEY-----", "")
-            .replace(Regex("\\s+"), "")
+            .replace(WHITESPACE_REGEX, "")
         val der = base64Decoder.decode(cleaned)
         val factory = KeyFactory.getInstance("RSA")
         return if (isPkcs1) {
@@ -373,10 +373,11 @@ class PluginCryptoBridge(
 
     private fun decodeBase64(b64: String): ByteArray {
         if (b64.isEmpty()) return ByteArray(0)
-        return base64Decoder.decode(b64.replace(Regex("\\s+"), ""))
+        return base64Decoder.decode(b64.replace(WHITESPACE_REGEX, ""))
     }
 
     private companion object {
         const val MAX_INFLATE_BYTES: Int = 8 * 1024 * 1024
+        val WHITESPACE_REGEX = Regex("\\s+")
     }
 }

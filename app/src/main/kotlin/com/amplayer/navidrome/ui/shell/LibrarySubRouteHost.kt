@@ -297,12 +297,12 @@ internal fun LibrarySubRouteHost(
                     onToggleFavoriteArtist = libraryBrowseViewModel::toggleFavoriteArtist,
                 )
             } else {
-                val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+                val artistsState by libraryBrowseViewModel.libraryArtists.collectAsStateWithLifecycle()
 
                 LibraryArtistsScreen(
-                    artists = overview.artists,
-                    sortedArtists = overview.sortedArtists,
-                    artistLetterIndexMap = overview.artistLetterIndexMap,
+                    artists = artistsState.artists,
+                    sortedArtists = artistsState.sortedArtists,
+                    artistLetterIndexMap = artistsState.artistLetterIndexMap,
                     onBack = navigator::popRoute,
                     onOpenArtist = navigator::openArtist,
                     onScrollMinimizedChanged = navState::updateDockMinimized,
@@ -352,11 +352,11 @@ internal fun LibrarySubRouteHost(
                     onDeletePluginPlaylist = libraryBrowseViewModel::deletePluginPlaylist,
                 )
             } else {
-                val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+                val playlists by libraryBrowseViewModel.libraryPlaylists.collectAsStateWithLifecycle()
 
                 LibraryPlaylistsScreen(
                     activeServer = activeServer,
-                    playlists = overview.playlists,
+                    playlists = playlists,
                     onBack = navigator::popRoute,
                     onOpenPlaylist = navigator::openPlaylist,
                     onPlayPlaylistQuick = libraryBrowseViewModel::playPlaylistByFetch,
@@ -562,11 +562,11 @@ internal fun LibrarySubRouteHost(
                     listState = scrollStates.foldersListState,
                 )
             } else {
-                val overview by libraryBrowseViewModel.libraryOverview.collectAsStateWithLifecycle()
+                val musicFolders by libraryBrowseViewModel.libraryMusicFolders.collectAsStateWithLifecycle()
 
                 LibraryMusicFoldersScreen(
                     activeServer = activeServer,
-                    musicFolders = overview.musicFolders,
+                    musicFolders = musicFolders,
                     onBack = navigator::popRoute,
                     onSelectMusicFolder = serverSessionViewModel::selectMusicFolder,
                     onScrollMinimizedChanged = navState::updateDockMinimized,

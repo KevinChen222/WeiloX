@@ -46,11 +46,12 @@ import androidx.compose.ui.unit.isSpecified
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
-import com.amplayer.navidrome.core.lyrics.physics.KaraokeOpticalBloom
 import com.amplayer.navidrome.core.lyrics.physics.KaraokeWordSweepRegion
 import com.amplayer.navidrome.core.lyrics.physics.LyricsMonotonicPositionGuard
 import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
 import com.amplayer.navidrome.core.lyrics.physics.LyricsSweepMath
+import com.amplayer.navidrome.core.lyrics.physics.MutableKaraokeOpticalBloom
+import com.amplayer.navidrome.core.lyrics.physics.MutableKaraokeRowSweepState
 import com.amplayer.navidrome.core.model.LyricLine
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -99,13 +100,24 @@ fun KaraokeWordText(
     sharedTextMeasurer: TextMeasurer? = null,
     layoutCache: LyricsLineLayoutCache? = null,
     sharedSweepShaderCache: KaraokeSweepShaderCache? = null,
+    isStartedOverride: Boolean? = null,
+    animationsDisabledOverride: Boolean? = null,
 ) {
     val density = LocalDensity.current
     val textMeasurer = sharedTextMeasurer ?: rememberTextMeasurer(cacheSize = 64)
-    val lifecycleOwner = LocalLifecycleOwner.current
-    val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
-    val isStarted = lifecycleState.isAtLeast(Lifecycle.State.STARTED)
-    val animationsDisabled by rememberAnimationsDisabledState()
+    val isStarted = if (isStartedOverride != null) {
+        isStartedOverride
+    } else {
+        val lifecycleOwner = LocalLifecycleOwner.current
+        val lifecycleState by lifecycleOwner.lifecycle.currentStateAsState()
+        lifecycleState.isAtLeast(Lifecycle.State.STARTED)
+    }
+    val animationsDisabled = if (animationsDisabledOverride != null) {
+        animationsDisabledOverride
+    } else {
+        val disabled by rememberAnimationsDisabledState()
+        disabled
+    }
 
     val latestPositionProvider by rememberUpdatedState(positionProvider)
     val latestIsPlaying by rememberUpdatedState(isPlaying)
@@ -383,6 +395,8 @@ fun KaraokeWordText(
                 } else {
                     null
                 }
+                val sweepStateScratch = if (sweepShaderPool != null) MutableKaraokeRowSweepState() else null
+                val opticalBloomScratch = if (sweepShaderPool != null) MutableKaraokeOpticalBloom() else null
 
                 onDrawBehind {
                     @Suppress("UNUSED_EXPRESSION")
@@ -473,6 +487,8 @@ fun KaraokeWordText(
                         glowEnabled = glowEnabled,
                         glowBlurPx = glowBlurPx,
                         sweepShaderPool = sweepShaderPool!!,
+                        sweepStateScratch = sweepStateScratch!!,
+                        opticalBloomScratch = opticalBloomScratch!!,
                     )
                 }
             },
@@ -489,6 +505,8 @@ private fun DrawScope.drawActiveKaraokeRows(
     glowEnabled: Boolean,
     glowBlurPx: Float,
     sweepShaderPool: KaraokeSweepShaderPool,
+    sweepStateScratch: MutableKaraokeRowSweepState,
+    opticalBloomScratch: MutableKaraokeOpticalBloom,
 ) {
     val isRtl = karaoke.isRtl
     val densityFactor = density
@@ -527,12 +545,13 @@ private fun DrawScope.drawActiveKaraokeRows(
                 positionMs = positionMs,
                 isRtl = isRtl,
             )
-            LyricsSweepMath.computeRowSweepState(
+            LyricsSweepMath.fillRowSweepState(
                 minX = row.minX,
                 maxX = row.maxX,
                 currentPixelX = currentPixelX,
                 featherWidthPx = sweepFeatherPx,
                 isRtl = isRtl,
+                out = sweepStateScratch,
             )
         } else {
             null
@@ -552,7 +571,7 @@ private fun DrawScope.drawActiveKaraokeRows(
 
             var sustainFloatPx = 0f
             var scaleFactor = 1f
-            var opticalBloom: KaraokeOpticalBloom? = null
+            var hasOpticalBloom = false
 
             if (isSweepingWord && word.isLongSyllable) {
                 val wordProgress = LyricsPhysicsMath.wordSweepProgress(
@@ -564,13 +583,14 @@ private fun DrawScope.drawActiveKaraokeRows(
                     LyricsPhysicsMath.longSyllableFloatOffsetDp(wordProgress) * liftScale * densityFactor
                 scaleFactor = LyricsPhysicsMath.longSyllableScale(wordProgress)
                 if (glowEnabled) {
-                    opticalBloom = LyricsSweepMath.computeLongSyllableBloom(
+                    hasOpticalBloom = LyricsSweepMath.fillLongSyllableBloom(
                         wordLeft = word.x,
                         wordTop = word.y + baseLiftPx + sustainFloatPx,
                         wordWidth = word.width,
                         wordHeight = word.height,
                         wordProgress = wordProgress,
                         glowBlurPx = glowBlurPx,
+                        out = opticalBloomScratch,
                     )
                 }
             }
@@ -593,8 +613,8 @@ private fun DrawScope.drawActiveKaraokeRows(
                     scale = scaleFactor,
                     pivot = Offset(word.x + word.width * 0.5f, topLeft.y + word.height),
                 ) {
-                    if (opticalBloom != null) {
-                        drawOpticalBloom(opticalBloom)
+                    if (hasOpticalBloom) {
+                        drawOpticalBloom(opticalBloomScratch)
                     }
                     drawSingleKaraokeWord(
                         word = word,
@@ -607,8 +627,8 @@ private fun DrawScope.drawActiveKaraokeRows(
                     )
                 }
             } else {
-                if (opticalBloom != null) {
-                    drawOpticalBloom(opticalBloom)
+                if (hasOpticalBloom) {
+                    drawOpticalBloom(opticalBloomScratch)
                 }
                 drawSingleKaraokeWord(
                     word = word,
@@ -624,7 +644,7 @@ private fun DrawScope.drawActiveKaraokeRows(
     }
 }
 
-private fun DrawScope.drawOpticalBloom(bloom: KaraokeOpticalBloom) {
+private fun DrawScope.drawOpticalBloom(bloom: MutableKaraokeOpticalBloom) {
     withTransform({
         translate(left = bloom.centerX, top = bloom.centerY)
         scale(scaleX = bloom.radiusX, scaleY = bloom.radiusY, pivot = Offset.Zero)
@@ -792,7 +812,11 @@ class LyricsLineLayoutCache(
         glowOutsetPx: Float,
         autospaceGapPx: Float,
     ): PreparedKaraokeLine {
-        val normalizedStyle = textStyle.copy(color = Color.Unspecified)
+        val normalizedStyle = if (textStyle.color == Color.Unspecified) {
+            textStyle
+        } else {
+            textStyle.copy(color = Color.Unspecified)
+        }
         val key = KaraokeKey(
             line = line,
             widthPx = maxWidthPx,
@@ -825,7 +849,11 @@ class LyricsLineLayoutCache(
         textStyle: TextStyle,
         maxWidthPx: Int,
     ): TextLayoutResult {
-        val normalizedStyle = textStyle.copy(color = Color.Unspecified)
+        val normalizedStyle = if (textStyle.color == Color.Unspecified) {
+            textStyle
+        } else {
+            textStyle.copy(color = Color.Unspecified)
+        }
         val key = PlainKey(
             text = text,
             widthPx = maxWidthPx,

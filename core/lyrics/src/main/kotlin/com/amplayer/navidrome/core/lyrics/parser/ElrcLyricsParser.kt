@@ -156,6 +156,7 @@ class ElrcLyricsParser : LyricsParser {
     ): List<LyricWord> {
         val matches = tagRegex.findAll(content).toList()
         if (matches.isEmpty()) return emptyList()
+        val matchTimesMs = LongArray(matches.size) { index -> matchToMillis(matches[index]) }
 
         val result = ArrayList<LyricWord>(matches.size + 1)
 
@@ -166,7 +167,7 @@ class ElrcLyricsParser : LyricsParser {
             val prefixTrailingSpace = prefixRaw.endsWith(" ") || prefixRaw.endsWith("\t")
             val prefixTrimmed = prefixRaw.trim()
             if (prefixTrimmed.isNotEmpty()) {
-                val firstTagMs = matchToMillis(matches[0]).coerceAtLeast(lineStartMs)
+                val firstTagMs = matchTimesMs[0].coerceAtLeast(lineStartMs)
                 result.add(
                     LyricWord(
                         text = prefixTrimmed,
@@ -180,7 +181,7 @@ class ElrcLyricsParser : LyricsParser {
 
         for (i in matches.indices) {
             val current = matches[i]
-            val wordStartMs = matchToMillis(current).coerceAtLeast(lineStartMs)
+            val wordStartMs = matchTimesMs[i].coerceAtLeast(lineStartMs)
             val textStart = current.range.last + 1
             val textEnd = if (i + 1 < matches.size) matches[i + 1].range.first else content.length
             val rawSegment = content.substring(textStart, textEnd)
@@ -205,7 +206,7 @@ class ElrcLyricsParser : LyricsParser {
             }
 
             val nextStartMs = if (i + 1 < matches.size) {
-                matchToMillis(matches[i + 1]).coerceAtLeast(wordStartMs)
+                matchTimesMs[i + 1].coerceAtLeast(wordStartMs)
             } else {
                 wordStartMs + DEFAULT_FINAL_WORD_DURATION_MS
             }
@@ -313,10 +314,11 @@ class ElrcLyricsParser : LyricsParser {
     }
 
     private fun matchToMillis(match: MatchResult): Long {
-        val g1 = match.groupValues[1]
-        val g2 = match.groupValues[2]
-        val g3 = match.groupValues[3]
-        val g4 = match.groupValues[4]
+        val groups = match.groups
+        val g1 = groups[1]?.value.orEmpty()
+        val g2 = groups[2]?.value.orEmpty()
+        val g3 = groups[3]?.value.orEmpty()
+        val g4 = groups[4]?.value.orEmpty()
         return if (g1.isNotEmpty()) {
             LyricsTimestampUtil.toMillis(
                 hours = g1.toLong(),

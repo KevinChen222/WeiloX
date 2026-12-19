@@ -739,4 +739,73 @@ class LyricsSweepAndClockTest {
         assertFalse(guard.isPreviewActive)
         assertEquals(60_400L, guard.resolvePosition(rawPlayerPositionMs = 60_400L, nowWallMs = 3_020L))
     }
+
+    @Test
+    fun zeroAllocationScratchFillHelpersMatchPureSweepAndOpticalBloomBitForBit() {
+        val sweepScratch = MutableKaraokeRowSweepState()
+        val sweepInputs = listOf(
+            Triple(100f to 500f, 100f, false),
+            Triple(100f to 500f, 275.5f, false),
+            Triple(100f to 500f, 500f, false),
+            Triple(100f to 500f, 500f, true),
+            Triple(100f to 500f, 210.25f, true),
+            Triple(100f to 500f, 100f, true),
+            Triple(200f to 200f, 200f, false),
+            Triple(200f to 200f, 200f, true),
+        )
+        for ((bounds, pixelX, isRtl) in sweepInputs) {
+            val expected = LyricsSweepMath.computeRowSweepState(
+                minX = bounds.first,
+                maxX = bounds.second,
+                currentPixelX = pixelX,
+                featherWidthPx = 51f,
+                isRtl = isRtl,
+            )
+            val actual = LyricsSweepMath.fillRowSweepState(
+                minX = bounds.first,
+                maxX = bounds.second,
+                currentPixelX = pixelX,
+                featherWidthPx = 51f,
+                isRtl = isRtl,
+                out = sweepScratch,
+            )
+            assertTrue(actual === sweepScratch)
+            assertEquals(expected.progress01.toRawBits(), actual.progress01.toRawBits())
+            assertEquals(expected.fadeCenterX.toRawBits(), actual.fadeCenterX.toRawBits())
+            assertEquals(expected.fadeStartX.toRawBits(), actual.fadeStartX.toRawBits())
+            assertEquals(expected.fadeEndX.toRawBits(), actual.fadeEndX.toRawBits())
+        }
+
+        val bloomScratch = MutableKaraokeOpticalBloom()
+        for (step in 0..20) {
+            val progress = step / 20f
+            val expected = LyricsSweepMath.computeLongSyllableBloom(
+                wordLeft = 64f,
+                wordTop = 128f,
+                wordWidth = 96f,
+                wordHeight = 42f,
+                wordProgress = progress,
+                glowBlurPx = 18f,
+            )
+            val active = LyricsSweepMath.fillLongSyllableBloom(
+                wordLeft = 64f,
+                wordTop = 128f,
+                wordWidth = 96f,
+                wordHeight = 42f,
+                wordProgress = progress,
+                glowBlurPx = 18f,
+                out = bloomScratch,
+            )
+            if (expected == null) {
+                assertFalse(active)
+            } else {
+                assertTrue(active)
+                assertEquals(expected.centerX.toRawBits(), bloomScratch.centerX.toRawBits())
+                assertEquals(expected.centerY.toRawBits(), bloomScratch.centerY.toRawBits())
+                assertEquals(expected.radiusX.toRawBits(), bloomScratch.radiusX.toRawBits())
+                assertEquals(expected.radiusY.toRawBits(), bloomScratch.radiusY.toRawBits())
+                assertEquals(expected.alpha.toRawBits(), bloomScratch.alpha.toRawBits())
+            }
+        }
+    }
 }

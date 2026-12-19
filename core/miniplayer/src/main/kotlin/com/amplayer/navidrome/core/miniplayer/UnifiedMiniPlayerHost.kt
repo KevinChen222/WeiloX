@@ -142,6 +142,11 @@ private class MorphFrameMemo {
     private var lastUseCompactAnchor: Boolean = false
     private var lastFrame: MiniPlayerMorphFrame? = null
 
+    private var lastOpticalProgressBits: Int = 0
+    private var lastOpticalClipContainer: Boolean = false
+    private var lastOpticalActiveOwner: Boolean = false
+    private var lastOpticalState: MiniPlayerVesselOpticalState? = null
+
     fun getOrCompute(
         rawProgress: Float,
         direction: MiniPlayerMorphDirection,
@@ -186,6 +191,33 @@ private class MorphFrameMemo {
         lastTargetCornerDp = targetCornerDp
         lastUseCompactAnchor = useCompactAnchor
         lastFrame = computed
+        return computed
+    }
+
+    fun getOrComputeOpticalState(
+        progress: Float,
+        clipContainer: Boolean,
+        activeOwner: Boolean,
+    ): MiniPlayerVesselOpticalState {
+        val cached = lastOpticalState
+        val progressBits = progress.toRawBits()
+        if (
+            cached != null &&
+            progressBits == lastOpticalProgressBits &&
+            clipContainer == lastOpticalClipContainer &&
+            activeOwner == lastOpticalActiveOwner
+        ) {
+            return cached
+        }
+        val computed = MiniPlayerMorphEngine.computeVesselOpticalState(
+            progress = progress,
+            clipContainer = clipContainer,
+            activeOwner = activeOwner,
+        )
+        lastOpticalProgressBits = progressBits
+        lastOpticalClipContainer = clipContainer
+        lastOpticalActiveOwner = activeOwner
+        lastOpticalState = computed
         return computed
     }
 }
@@ -515,6 +547,15 @@ fun UnifiedMiniPlayerHost(
             )
         }
 
+        fun currentVesselOpticalState(
+            f: MiniPlayerMorphFrame,
+            p: Float = sheetState.progress,
+        ): MiniPlayerVesselOpticalState = frameMemo.getOrComputeOpticalState(
+            progress = p,
+            clipContainer = f.clipContainer,
+            activeOwner = isVesselVisibleOwner(p),
+        )
+
         val isVesselBackdropMounted by remember(sheetState) {
             derivedStateOf {
                 val p = sheetState.progress
@@ -546,11 +587,7 @@ fun UnifiedMiniPlayerHost(
                 .drawBehind {
                     val f = currentFrame()
                     val p = sheetState.progress
-                    val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
-                        progress = p,
-                        clipContainer = f.clipContainer,
-                        activeOwner = isVesselVisibleOwner(p),
-                    )
+                    val optical = currentVesselOpticalState(f, p)
                     val shadowFade = MiniPlayerMorphEngine.computeVesselExteriorShadowAlpha(
                         progress = p,
                         vesselLayerAlpha = optical.vesselLayerAlpha,
@@ -589,11 +626,7 @@ fun UnifiedMiniPlayerHost(
                     scaleX = jelly.scaleX
                     scaleY = jelly.scaleY
                     val p = sheetState.progress
-                    val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
-                        progress = p,
-                        clipContainer = f.clipContainer,
-                        activeOwner = isVesselVisibleOwner(p),
-                    )
+                    val optical = currentVesselOpticalState(f, p)
                     alpha = optical.vesselLayerAlpha
                     if (optical.vesselLayerAlpha > 0.001f) {
                         shape = DynamicMorphContainerShape(
@@ -628,12 +661,7 @@ fun UnifiedMiniPlayerHost(
                             },
                             lensFrameProvider = {
                                 val f = currentFrame()
-                                val p = sheetState.progress
-                                val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
-                                    progress = p,
-                                    clipContainer = f.clipContainer,
-                                    activeOwner = isVesselVisibleOwner(p),
-                                )
+                                val optical = currentVesselOpticalState(f)
                                 if (optical.vesselLayerAlpha > 0.001f && optical.lensWeight > 0.002f) {
                                     LiquidMorphVesselLensFrame(
                                         rect = f.containerRect,
@@ -660,12 +688,7 @@ fun UnifiedMiniPlayerHost(
                     .fillMaxSize()
                     .drawBehind {
                         val f = currentFrame()
-                        val p = sheetState.progress
-                        val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
-                            progress = p,
-                            clipContainer = f.clipContainer,
-                            activeOwner = isVesselVisibleOwner(p),
-                        )
+                        val optical = currentVesselOpticalState(f)
                         if (optical.vesselLayerAlpha <= 0.001f) return@drawBehind
                         if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                             val restingTokens = currentRestingGlassTokens()
@@ -830,6 +853,12 @@ fun UnifiedMiniPlayerHost(
             // on collapse, handing off 1:1 with AmNowPlayingArtwork at p = 0.990f.
             if (mountFlyingArtwork && activeTarget != null) {
                 val flyingShadowPainter = remember { AmGaussianShadowPainter() }
+                val targetShadow = remember(isPlaying) {
+                    computeArtworkDropShadowParams(
+                        breathFraction = if (isPlaying) 1f else 0f,
+                        expandProgress = 1f,
+                    )
+                }
                 Spacer(
                     modifier = Modifier
                         .fillMaxSize()
@@ -841,11 +870,6 @@ fun UnifiedMiniPlayerHost(
                             val p = sheetState.progress.coerceIn(0f, 1f)
                             val shadowT = AmJellyPhysics.smoothstep(((p - 0.08f) / 0.88f).coerceIn(0f, 1f))
                             if (shadowT <= 0.002f) return@drawBehind
-                            val breathFraction = if (isPlaying) 1f else 0f
-                            val targetShadow = computeArtworkDropShadowParams(
-                                breathFraction = breathFraction,
-                                expandProgress = 1f,
-                            )
                             // Suppress drop shadow when flying into compact lyrics/queue thumbnail
                             val compactScaleGate = if (useCompactArtworkAnchor) 0.25f else 1f
                             val effAlpha = (targetShadow.alpha * shadowT * compactScaleGate).coerceIn(0f, 1f)
@@ -1004,12 +1028,7 @@ fun UnifiedMiniPlayerHost(
                 }
                 .drawBehind {
                     val f = currentFrame()
-                    val p = sheetState.progress
-                    val optical = MiniPlayerMorphEngine.computeVesselOpticalState(
-                        progress = p,
-                        clipContainer = f.clipContainer,
-                        activeOwner = isVesselVisibleOwner(p),
-                    )
+                    val optical = currentVesselOpticalState(f)
                     val contourWeight = (optical.highlightWeight * f.morphSurfaceAlpha).coerceIn(0f, 1f)
                     if (optical.vesselLayerAlpha <= 0.001f || contourWeight <= 0.002f) return@drawBehind
                     val rect = f.containerRect

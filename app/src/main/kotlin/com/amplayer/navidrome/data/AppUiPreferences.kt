@@ -2,6 +2,7 @@ package com.amplayer.navidrome.data
 
 import android.content.Context
 import androidx.annotation.StringRes
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -249,6 +250,7 @@ enum class HomeSectionKey(
     }
 }
 
+@Immutable
 data class AppUiPrefsSnapshot(
     val themeModeName: String = DEFAULT_THEME_MODE_NAME,
     val appLanguage: AppLanguagePreference = AppLanguagePreference.SYSTEM,

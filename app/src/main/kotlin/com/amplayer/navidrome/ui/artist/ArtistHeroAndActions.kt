@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -92,6 +93,7 @@ internal val ARTIST_ALBUM_GRID_ROW_GAP = 20.dp
 internal const val ARTIST_HERO_ASPECT_RATIO = 0.92f
 internal const val ARTIST_BACKDROP_CROSSFADE_MS = 340
 
+@Stable
 internal class ArtistHeroBottomBlendCache {
     private var cachedColor: Color = Color.Unspecified
     private var cachedFadeEndY: Float = Float.NaN

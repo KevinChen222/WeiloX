@@ -56,6 +56,7 @@ import com.amplayer.navidrome.ui.SettingsToggleRow
 import com.amplayer.navidrome.ui.common.TrackSwipeActionMath
 import com.amplayer.navidrome.ui.home.HomeSectionEditorSheet
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -118,6 +119,8 @@ internal fun PersonalizationSettingsPage(
         }
     }
 
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -133,6 +136,7 @@ internal fun PersonalizationSettingsPage(
                     backdrop = topBarBackdrop,
                     enabled = topBarBackdropEnabled,
                     freezeRecording = freezeTopBlur,
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
                 .mochiContainedScroll(pageOverscroll)
                 .testTag("settings_personalization_list"),

@@ -1,5 +1,7 @@
 package com.amplayer.navidrome.core.database.recommendations
 
+import androidx.room.deferredTransaction
+import androidx.room.useReaderConnection
 import androidx.room.withTransaction
 import com.amplayer.navidrome.core.database.AmPlayerDatabase
 import com.amplayer.navidrome.core.database.dao.AlbumSnapshotRow
@@ -33,6 +35,7 @@ class DailyRecommendationStore private constructor(
     private val daoProvider: () -> DailyRecommendationDao,
     private val songDaoProvider: () -> SongDao,
     private val transactionRunner: suspend (suspend () -> Any?) -> Any?,
+    private val readTransactionRunner: suspend (suspend () -> Any?) -> Any?,
     private val invalidationFlow: (Array<String>) -> Flow<Unit>,
 ) {
     @Inject
@@ -40,6 +43,11 @@ class DailyRecommendationStore private constructor(
         daoProvider = { database.dailyRecommendationDao() },
         songDaoProvider = { database.songDao() },
         transactionRunner = { block -> database.withTransaction { block() } },
+        readTransactionRunner = { block ->
+            database.useReaderConnection { transactor ->
+                transactor.deferredTransaction { block() }
+            }
+        },
         invalidationFlow = { tables -> database.invalidationTracker.createFlow(*tables).map { Unit } },
     )
 
@@ -48,10 +56,12 @@ class DailyRecommendationStore private constructor(
         songDao: SongDao,
         transactionRunner: suspend (suspend () -> Any?) -> Any? = { it() },
         invalidationFlow: (Array<String>) -> Flow<Unit> = { flowOf(Unit) },
+        readTransactionRunner: suspend (suspend () -> Any?) -> Any? = { it() },
     ) : this(
         daoProvider = { dao },
         songDaoProvider = { songDao },
         transactionRunner = transactionRunner,
+        readTransactionRunner = readTransactionRunner,
         invalidationFlow = invalidationFlow,
     )
 
@@ -62,6 +72,7 @@ class DailyRecommendationStore private constructor(
         transactionRunner = transactionRunner,
         invalidationFlow = invalidationFlow,
         isCurrentClaim = ::isCurrentClaim,
+        readTransactionRunner = readTransactionRunner,
     )
 
     private val eventLedger = DailyRecommendationEventLedger(
@@ -270,15 +281,25 @@ class DailyRecommendationStore private constructor(
         return guardedWrite(isCurrent) {
             if (!isCurrentClaim(claim)) return@guardedWrite false
             val server = claim.serverId.value
-            val eligible = songIds.all { songId ->
-                when {
-                    claim.serverId.isLocalFolderId -> folderId == null && roots.isNotEmpty() &&
-                        dao.localMembershipExists(server, songId, roots)
-                    folderId == null -> dao.songExists(server, songId)
-                    claim.folderKey.matchesFolder(folderId) ->
-                        dao.folderMembershipExists(server, songId, folderId)
-                    else -> false
+            val eligible = when {
+                claim.serverId.isLocalFolderId -> {
+                    if (folderId != null || roots.isEmpty()) {
+                        false
+                    } else if (songIds.size + roots.size <= BIND_BATCH * 4) {
+                        dao.countExistingLocalMemberships(server, songIds, roots) == songIds.size
+                    } else {
+                        songIds.all { songId -> dao.localMembershipExists(server, songId, roots) }
+                    }
                 }
+                folderId == null ->
+                    songIds.chunked(BIND_BATCH).sumOf { chunk ->
+                        dao.countExistingSongs(server, chunk)
+                    } == songIds.size
+                claim.folderKey.matchesFolder(folderId) ->
+                    songIds.chunked(BIND_BATCH).sumOf { chunk ->
+                        dao.countExistingFolderMemberships(server, folderId, chunk)
+                    } == songIds.size
+                else -> false
             }
             if (!eligible) return@guardedWrite false
             val previous = dao.snapshotForDay(server, claim.folderKey, claim.day)

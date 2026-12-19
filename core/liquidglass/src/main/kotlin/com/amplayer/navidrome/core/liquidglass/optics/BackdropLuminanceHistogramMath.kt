@@ -97,14 +97,21 @@ fun analyzeBackdropPixels(
                 1f
             }
 
-            val r = ((pixel ushr 16) and 0xFF) / 255f
-            val g = ((pixel ushr 8) and 0xFF) / 255f
-            val b = (pixel and 0xFF) / 255f
+            val rByte = (pixel ushr 16) and 0xFF
+            val gByte = (pixel ushr 8) and 0xFF
+            val bByte = pixel and 0xFF
+            val r = SRGB_BYTE_TO_FLOAT_LUT[rByte]
+            val g = SRGB_BYTE_TO_FLOAT_LUT[gByte]
+            val b = SRGB_BYTE_TO_FLOAT_LUT[bByte]
             val cMax = max(r, max(g, b))
             val cMin = min(r, min(g, b))
             val sat = (cMax - cMin).coerceIn(0f, 1f)
 
-            val rawLinear = srgbToLinearLuminance(r, g, b)
+            val rawLinear = (
+                0.2126f * SRGB_BYTE_TO_LINEAR_LUT[rByte] +
+                    0.7152f * SRGB_BYTE_TO_LINEAR_LUT[gByte] +
+                    0.0722f * SRGB_BYTE_TO_LINEAR_LUT[bByte]
+                ).coerceIn(0f, 1f)
             val rawLStar = linearLuminanceToCieLStar01(rawLinear)
 
             val brightLStar = if (vbAlpha <= 0.001f) {
@@ -230,14 +237,106 @@ fun analyzeSolidBackdropColor(
     color: Color,
     surfaceVeil: BackdropSurfaceVeil = BackdropSurfaceVeil.None,
     config: BackdropLuminanceConfig = BackdropLuminanceConfig.Default,
-): BackdropLuminanceSample? = analyzeBackdropPixels(
-    argbPixels = IntArray(1) { color.toArgb() },
-    width = 1,
-    height = 1,
-    sampleRegions = emptyList(),
-    surfaceVeil = surfaceVeil,
-    config = config,
-)
+): BackdropLuminanceSample? {
+    val pixel = color.toArgb()
+    val alpha = (pixel ushr 24) and 0xFF
+    if (alpha < 16) return null
+
+    val rByte = (pixel ushr 16) and 0xFF
+    val gByte = (pixel ushr 8) and 0xFF
+    val bByte = pixel and 0xFF
+    val r = SRGB_BYTE_TO_FLOAT_LUT[rByte]
+    val g = SRGB_BYTE_TO_FLOAT_LUT[gByte]
+    val b = SRGB_BYTE_TO_FLOAT_LUT[bByte]
+    val cMax = max(r, max(g, b))
+    val cMin = min(r, min(g, b))
+    val sat = (cMax - cMin).coerceIn(0f, 1f)
+
+    val rawLinear = (
+        0.2126f * SRGB_BYTE_TO_LINEAR_LUT[rByte] +
+            0.7152f * SRGB_BYTE_TO_LINEAR_LUT[gByte] +
+            0.0722f * SRGB_BYTE_TO_LINEAR_LUT[bByte]
+        ).coerceIn(0f, 1f)
+    val rawLStar = linearLuminanceToCieLStar01(rawLinear)
+
+    val sameVeil = surfaceVeil.overBright == surfaceVeil.overDark
+    val vbAlpha = surfaceVeil.overBright.alpha.coerceIn(0f, 1f)
+    val brightLStar = if (vbAlpha <= 0.001f) {
+        rawLStar
+    } else {
+        val invA = 1f - vbAlpha
+        val cr = r * invA + surfaceVeil.overBright.red * vbAlpha
+        val cg = g * invA + surfaceVeil.overBright.green * vbAlpha
+        val cb = b * invA + surfaceVeil.overBright.blue * vbAlpha
+        linearLuminanceToCieLStar01(srgbToLinearLuminance(cr, cg, cb))
+    }
+
+    val vdAlpha = surfaceVeil.overDark.alpha.coerceIn(0f, 1f)
+    val darkLStar = if (sameVeil) {
+        brightLStar
+    } else if (vdAlpha <= 0.001f) {
+        rawLStar
+    } else {
+        val invA = 1f - vdAlpha
+        val cr = r * invA + surfaceVeil.overDark.red * vdAlpha
+        val cg = g * invA + surfaceVeil.overDark.green * vdAlpha
+        val cb = b * invA + surfaceVeil.overDark.blue * vdAlpha
+        linearLuminanceToCieLStar01(srgbToLinearLuminance(cr, cg, cb))
+    }
+
+    val maxBin = LUMA_HISTOGRAM_BINS - 1
+    val maxBinF = maxBin.toFloat()
+    val meanRawLuma = rawLStar.coerceIn(0f, 1f)
+    val meanSat = sat.coerceIn(0f, 1f)
+    val rawQuantized = (rawLStar * maxBin).roundToInt().coerceIn(0, maxBin).toFloat() / maxBinF
+    val lowerQuartileLuma = rawQuantized
+    val upperQuartileLuma = rawQuantized
+
+    val meanBrightLStar = brightLStar.coerceIn(0f, 1f)
+    val medianBrightLStar = (brightLStar * maxBin).roundToInt().coerceIn(0, maxBin).toFloat() / maxBinF
+    val effBrightLStar = (meanBrightLStar * 0.65f + medianBrightLStar * 0.35f).coerceIn(0f, 1f)
+
+    val effDarkLStar = if (sameVeil) {
+        effBrightLStar
+    } else {
+        val meanDarkLStar = darkLStar.coerceIn(0f, 1f)
+        val medianDarkLStar = (darkLStar * maxBin).roundToInt().coerceIn(0, maxBin).toFloat() / maxBinF
+        (meanDarkLStar * 0.65f + medianDarkLStar * 0.35f).coerceIn(0f, 1f)
+    }
+
+    val effBrightLinear = cieLStar01ToLinearLuminance(effBrightLStar)
+    val effDarkLinear = cieLStar01ToLinearLuminance(effDarkLStar)
+    val crDark = wcagContrastRatio(effBrightLinear, DARK_INK_LINEAR_LUMA)
+    val crLight = wcagContrastRatio(LIGHT_INK_LINEAR_LUMA, effDarkLinear)
+    val contrastPreference = (crDark / (crDark + crLight)).coerceIn(0f, 1f)
+    val effectiveBrightness = if (config.lowerQuartileWeight > 0f || config.saturationDarknessPenalty > 0f) {
+        val qWeight = config.lowerQuartileWeight.coerceIn(0f, 0.7f)
+        val satPenalty = config.saturationDarknessPenalty.coerceIn(0f, 0.5f)
+        (contrastPreference * (1f - qWeight) + lowerQuartileLuma * qWeight - meanSat * satPenalty)
+            .coerceIn(0f, 1f)
+    } else {
+        contrastPreference
+    }
+
+    val contentRichness = computeBackdropContentRichness(
+        lowerQuartileLuma = lowerQuartileLuma,
+        upperQuartileLuma = upperQuartileLuma,
+        meanSaturation = meanSat,
+    )
+    return BackdropLuminanceSample(
+        meanLuma = meanRawLuma,
+        lowerQuartileLuma = lowerQuartileLuma,
+        meanSaturation = meanSat,
+        effectiveBrightness = effectiveBrightness,
+        averageColor = Color(
+            red = r.coerceIn(0f, 1f),
+            green = g.coerceIn(0f, 1f),
+            blue = b.coerceIn(0f, 1f),
+            alpha = 1f,
+        ),
+        contentRichness = contentRichness,
+    )
+}
 
 private fun srgbChannelToLinear(c: Float): Float {
     val clamped = c.coerceIn(0f, 1f)
@@ -246,6 +345,12 @@ private fun srgbChannelToLinear(c: Float): Float {
     } else {
         ((clamped + 0.055f) / 1.055f).toDouble().pow(2.4).toFloat()
     }
+}
+
+private val SRGB_BYTE_TO_FLOAT_LUT: FloatArray = FloatArray(256) { i -> i / 255f }
+
+private val SRGB_BYTE_TO_LINEAR_LUT: FloatArray = FloatArray(256) { i ->
+    srgbChannelToLinear(i / 255f)
 }
 
 private fun srgbToLinearLuminance(r: Float, g: Float, b: Float): Float =

@@ -147,20 +147,15 @@ class DualTierQueueManager(
 
         val history = current.items.subList(0, current.currentIndex)
         val active = current.items[current.currentIndex]
-        val existingPriority = current.items.drop(current.currentIndex + 1)
-            .filter { it.section == QueueSection.UP_NEXT_PRIORITY }
-        val continuation = current.items.drop(current.currentIndex + 1)
-            .filter { it.section == QueueSection.CONTINUATION }
-        val autoplay = current.items.drop(current.currentIndex + 1)
-            .filter { it.section == QueueSection.AUTOPLAY }
+        val upcoming = partitionUpcoming(current.items, current.currentIndex)
 
         val updated = buildList(current.items.size + newPriority.size) {
             addAll(history)
             add(active)
             addAll(newPriority)
-            addAll(existingPriority)
-            addAll(continuation)
-            addAll(autoplay)
+            addAll(upcoming.priority)
+            addAll(upcoming.continuation)
+            addAll(upcoming.autoplay)
         }
 
         return publish(current.copy(items = updated.toImmutableList()))
@@ -188,20 +183,15 @@ class DualTierQueueManager(
 
         val history = current.items.subList(0, current.currentIndex)
         val active = current.items[current.currentIndex]
-        val existingPriority = current.items.drop(current.currentIndex + 1)
-            .filter { it.section == QueueSection.UP_NEXT_PRIORITY }
-        val continuation = current.items.drop(current.currentIndex + 1)
-            .filter { it.section == QueueSection.CONTINUATION }
-        val autoplay = current.items.drop(current.currentIndex + 1)
-            .filter { it.section == QueueSection.AUTOPLAY }
+        val upcoming = partitionUpcoming(current.items, current.currentIndex)
 
         val updated = buildList(current.items.size + newPriority.size) {
             addAll(history)
             add(active)
-            addAll(existingPriority)
+            addAll(upcoming.priority)
             addAll(newPriority)
-            addAll(continuation)
-            addAll(autoplay)
+            addAll(upcoming.continuation)
+            addAll(upcoming.autoplay)
         }
 
         return publish(current.copy(items = updated.toImmutableList()))
@@ -226,23 +216,20 @@ class DualTierQueueManager(
 
         val history = current.items.subList(0, current.currentIndex)
         val active = current.items[current.currentIndex]
-        val upcoming = current.items.drop(current.currentIndex + 1)
-        val priority = upcoming.filter { it.section == QueueSection.UP_NEXT_PRIORITY }
-        val continuation = upcoming.filter { it.section == QueueSection.CONTINUATION }
-        val autoplay = upcoming.filter { it.section == QueueSection.AUTOPLAY }
+        val upcoming = partitionUpcoming(current.items, current.currentIndex)
 
         val reorderedContinuation = if (enabled) {
-            continuation.shuffled(random)
+            upcoming.continuation.shuffled(random)
         } else {
-            continuation.sortedBy { it.originalIndex }
+            upcoming.continuation.sortedBy { it.originalIndex }
         }
 
         val updated = buildList(current.items.size) {
             addAll(history)
             add(active)
-            addAll(priority)
+            addAll(upcoming.priority)
             addAll(reorderedContinuation)
-            addAll(autoplay)
+            addAll(upcoming.autoplay)
         }
 
         return publish(
@@ -256,6 +243,52 @@ class DualTierQueueManager(
     fun cycleRepeatMode(): PlaybackQueueSnapshot {
         val current = _snapshot.value
         return publish(current.copy(repeatMode = current.repeatMode.next()))
+    }
+
+    private data class PartitionedUpcoming(
+        val priority: List<PlaybackQueueItem>,
+        val continuation: List<PlaybackQueueItem>,
+        val autoplay: List<PlaybackQueueItem>,
+    )
+
+    private fun partitionUpcoming(
+        items: List<PlaybackQueueItem>,
+        afterIndex: Int,
+    ): PartitionedUpcoming {
+        val start = afterIndex + 1
+        val totalUpcoming = items.size - start
+        if (totalUpcoming <= 0) {
+            return PartitionedUpcoming(emptyList(), emptyList(), emptyList())
+        }
+        var priority: ArrayList<PlaybackQueueItem>? = null
+        var continuation: ArrayList<PlaybackQueueItem>? = null
+        var autoplay: ArrayList<PlaybackQueueItem>? = null
+        for (i in start until items.size) {
+            val item = items[i]
+            when (item.section) {
+                QueueSection.UP_NEXT_PRIORITY -> {
+                    val list = priority ?: ArrayList<PlaybackQueueItem>().also { priority = it }
+                    list.add(item)
+                }
+                QueueSection.CONTINUATION -> {
+                    val list = continuation
+                        ?: ArrayList<PlaybackQueueItem>(totalUpcoming).also { continuation = it }
+                    list.add(item)
+                }
+                QueueSection.AUTOPLAY -> {
+                    val list = autoplay ?: ArrayList<PlaybackQueueItem>().also { autoplay = it }
+                    list.add(item)
+                }
+                QueueSection.HISTORY,
+                QueueSection.CURRENT,
+                -> Unit
+            }
+        }
+        return PartitionedUpcoming(
+            priority = priority ?: emptyList(),
+            continuation = continuation ?: emptyList(),
+            autoplay = autoplay ?: emptyList(),
+        )
     }
 
     fun setRepeatMode(mode: RepeatMode): PlaybackQueueSnapshot {

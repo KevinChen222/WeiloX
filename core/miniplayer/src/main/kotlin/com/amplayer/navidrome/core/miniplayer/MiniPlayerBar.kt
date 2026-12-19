@@ -532,6 +532,21 @@ fun MiniPlayerBar(
     val readLiveBackdropDarkness: () -> Float? = remember(backdropDarkness) {
         { currentDockDarknessProvider?.invoke() ?: backdropDarkness }
     }
+    val liveTintCache = remember(
+        dynamicPalette,
+        colors.isDark,
+        colors.glassTintBar,
+        colors.glassBorderHighlight,
+        glassEnv.defaultSurfaceTint,
+        glassTier,
+        miniGlassEngine,
+    ) {
+        object {
+            var initialized = false
+            var lastDarkness: Float? = null
+            var baseTint: Color = baseMiniTint
+        }
+    }
     val miniOptics = optics.miniPlayerCapsule
     val sharedDockBackdrop = LocalSharedBlurredBackdrop.current
 
@@ -594,20 +609,26 @@ fun MiniPlayerBar(
                 ),
                 tintColorProvider = {
                     val liveBase = if (dockDarknessProvider != null) {
-                        val tokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
-                            dynamicPalette = dynamicPalette,
-                            isDarkSurface = colors.isDark,
-                            glassTintBar = colors.glassTintBar,
-                            glassBorderHighlight = colors.glassBorderHighlight,
-                            defaultSurfaceTint = glassEnv.defaultSurfaceTint,
-                            backdropDarkness = readLiveBackdropDarkness(),
-                            glassTier = glassTier,
-                        )
-                        if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
-                            tokens.backdropFill
-                        } else {
-                            tokens.fallbackBaseTint
+                        val liveDarkness = readLiveBackdropDarkness()
+                        if (!liveTintCache.initialized || liveTintCache.lastDarkness != liveDarkness) {
+                            val tokens = MiniPlayerMorphEngine.resolveRestingGlassTokens(
+                                dynamicPalette = dynamicPalette,
+                                isDarkSurface = colors.isDark,
+                                glassTintBar = colors.glassTintBar,
+                                glassBorderHighlight = colors.glassBorderHighlight,
+                                defaultSurfaceTint = glassEnv.defaultSurfaceTint,
+                                backdropDarkness = liveDarkness,
+                                glassTier = glassTier,
+                            )
+                            liveTintCache.initialized = true
+                            liveTintCache.lastDarkness = liveDarkness
+                            liveTintCache.baseTint = if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
+                                tokens.backdropFill
+                            } else {
+                                tokens.fallbackBaseTint
+                            }
                         }
+                        liveTintCache.baseTint
                     } else {
                         baseMiniTint
                     }
@@ -796,14 +817,31 @@ internal fun MiniPlayerChromeContent(
     val readCollapseProgress: () -> Float = remember {
         { currentCollapseProgressProvider?.invoke() ?: if (currentCompactMode) 1f else 0f }
     }
-    val readEdgeFadeWidthDp: () -> Float = remember(readCollapseProgress) {
-        { MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress()).edgeFadeWidthDp }
+    val readCollapseChrome: () -> MiniPlayerCollapseChromeState = remember(readCollapseProgress) {
+        var lastBits = 0
+        var lastChrome: MiniPlayerCollapseChromeState? = null
+        {
+            val p = readCollapseProgress()
+            val bits = p.toRawBits()
+            val cached = lastChrome
+            if (cached != null && bits == lastBits) {
+                cached
+            } else {
+                val computed = MiniPlayerChromeSpec.computeCollapseChrome(p)
+                lastBits = bits
+                lastChrome = computed
+                computed
+            }
+        }
     }
-    val showNextSlot by remember(readCollapseProgress) {
-        derivedStateOf { MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress()).isNextButtonMounted }
+    val readEdgeFadeWidthDp: () -> Float = remember(readCollapseChrome) {
+        { readCollapseChrome().edgeFadeWidthDp }
     }
-    val isNextInteractive by remember(readCollapseProgress) {
-        derivedStateOf { MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress()).isNextButtonInteractive }
+    val showNextSlot by remember(readCollapseChrome) {
+        derivedStateOf { readCollapseChrome().isNextButtonMounted }
+    }
+    val isNextInteractive by remember(readCollapseChrome) {
+        derivedStateOf { readCollapseChrome().isNextButtonInteractive }
     }
     val nextDissolveBlurPool = rememberQuantizedBlurEffectPool(
         maxEntries = 12,
@@ -1007,7 +1045,7 @@ internal fun MiniPlayerChromeContent(
                     modifier = Modifier
                         .fillMaxHeight()
                         .layout { measurable, constraints ->
-                            val chrome = MiniPlayerChromeSpec.computeCollapseChrome(readCollapseProgress())
+                            val chrome = readCollapseChrome()
                             val natural = measurable.measure(
                                 constraints.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity),
                             )

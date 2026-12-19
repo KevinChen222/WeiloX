@@ -5,9 +5,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.util.UnstableApi
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
+import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlayerAudioChain
+import com.amplayer.navidrome.core.playback.crossfade.ClaimedCrossfadePromotion
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadeEngine
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadePolicy
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadeTransition
@@ -20,6 +22,8 @@ import kotlinx.coroutines.CoroutineScope
 internal class PlaybackEffectsCoordinator(
     private val scope: CoroutineScope,
     private val sessionEffects: AudioEffectsManager,
+    private val elapsedRealtimeMsProvider: (() -> Long)? = null,
+    private val standbyPrewarmLeadMs: Long = CrossfadeEngine.DEFAULT_STANDBY_PREWARM_LEAD_MS,
 ) {
     private var primary: PlayerAudioChain? = null
     private var crossfade: CrossfadeEngine? = null
@@ -38,6 +42,9 @@ internal class PlaybackEffectsCoordinator(
         get() = settings.crossfadeDurationSec > 0 && !settings.directBypass && !sleepTimer.blocksCrossfade &&
             !sessionEffects.state.value.isEnabled && crossfade?.isCrossfading == false
 
+    val activeCrossfadeTransition: CrossfadeTransition?
+        get() = crossfade?.currentTransition
+
     fun attach(
         chain: PlayerAudioChain,
         createSecondary: () -> PlayerAudioChain,
@@ -46,7 +53,12 @@ internal class PlaybackEffectsCoordinator(
     ) {
         detach()
         primary = chain
-        crossfade = CrossfadeEngine(scope, createSecondary, onSecondaryPlayerReleased)
+        crossfade = CrossfadeEngine(
+            scope = scope,
+            createSecondaryPlayer = createSecondary,
+            onSecondaryPlayerReleased = onSecondaryPlayerReleased,
+            elapsedRealtimeMsProvider = elapsedRealtimeMsProvider,
+        )
         chain.dspChain.applySettings(settings.dspSettings, settings.directBypass)
         applyReplayGain(snapshot)
         val targetSpeed = settings.effectiveSpeedConfigFor(snapshot.currentItem?.song)
@@ -162,9 +174,38 @@ internal class PlaybackEffectsCoordinator(
 
     fun resetCrossfadeAttempt() = crossfade?.resetFailedTransition()
 
+    fun claimCrossfadeForImmediatePromotion(
+        targetNextId: String,
+        allowStandbyAtZero: Boolean,
+    ): ClaimedCrossfadePromotion? = crossfade?.claimForImmediatePromotion(
+        primaryPlayer = primary?.player,
+        targetNextId = targetNextId,
+        allowStandbyAtZero = allowStandbyAtZero,
+    )
+
+    fun releaseUnacceptedPromotedPlayer(chain: PlayerAudioChain) {
+        crossfade?.releaseUnacceptedPromotion(chain)
+    }
+
     fun maybeCrossfade(
         snapshot: PlaybackQueueSnapshot,
         remainingMs: Long,
+        mediaItemForId: (String) -> MediaItem?,
+        isStillCurrent: (CrossfadeTransition) -> Boolean,
+        onComplete: (CrossfadeTransition, PlayerAudioChain) -> Boolean,
+    ): Long? = maybeCrossfade(
+        snapshot = snapshot,
+        remainingMs = remainingMs,
+        trackDurationMs = C.TIME_UNSET,
+        mediaItemForId = mediaItemForId,
+        isStillCurrent = isStillCurrent,
+        onComplete = onComplete,
+    )
+
+    fun maybeCrossfade(
+        snapshot: PlaybackQueueSnapshot,
+        remainingMs: Long,
+        trackDurationMs: Long,
         mediaItemForId: (String) -> MediaItem?,
         isStillCurrent: (CrossfadeTransition) -> Boolean,
         onComplete: (CrossfadeTransition, PlayerAudioChain) -> Boolean,
@@ -173,21 +214,74 @@ internal class PlaybackEffectsCoordinator(
         val engine = crossfade ?: return null
         if (remainingMs <= 0 || !player.isPlaying || !canEvaluateCrossfade) return null
         val current = snapshot.currentItem ?: return null
-        val next = snapshot.items.getOrNull(snapshot.currentIndex + 1) ?: return null
+        val nextQueueIndex = resolveNextCrossfadeQueueIndex(snapshot)
+        if (nextQueueIndex == null) {
+            if (engine.hasStandbySecondary) engine.cancelCrossfade(player)
+            return null
+        }
+        val next = snapshot.items.getOrNull(nextQueueIndex) ?: return null
         val nextSong = next.song
-        val transition = CrossfadeTransition(current.queueItemId, next.queueItemId)
+        val transition = CrossfadeTransition(
+            currentId = current.queueItemId,
+            nextId = next.queueItemId,
+            targetQueueIndex = nextQueueIndex,
+        )
+        if (engine.isStandbyForDifferentTransition(transition)) {
+            engine.cancelCrossfade(player)
+        }
         val fadeSeconds = CrossfadePolicy.resolveEffectiveCrossfadeSec(
             configuredDurationSec = settings.crossfadeDurationSec,
-            currentSong = snapshot.currentItem?.song,
+            currentSong = current.song,
             nextSong = nextSong,
             isShuffleEnabled = snapshot.isShuffleEnabled,
             repeatMode = snapshot.repeatMode,
             directBypass = settings.directBypass,
             hasSessionEqualizer = sessionEffects.state.value.isEnabled,
         )
-        if (fadeSeconds == 0) return null
-        val untilWindowMs = remainingMs / player.playbackParameters.speed - fadeSeconds * 1_000L
-        if (untilWindowMs > 0) return kotlin.math.ceil(untilWindowMs).toLong()
+        if (fadeSeconds == 0) {
+            if (engine.hasStandbySecondary) engine.cancelCrossfade(player)
+            return null
+        }
+
+        val speed = player.playbackParameters.speed.coerceAtLeast(0.1f)
+        val fadeWindowMs = fadeSeconds * 1_000L
+        val remainingAtSpeedMs = remainingMs / speed
+        val untilFadeWindowMs = remainingAtSpeedMs - fadeWindowMs
+
+        val minDurationForStandbyMs = maxOf(
+            CrossfadeEngine.MIN_TRACK_DURATION_FOR_STANDBY_PREWARM_MS.toFloat(),
+            (fadeWindowMs + standbyPrewarmLeadMs + CrossfadeEngine.STANDBY_SETTLE_GUARD_MS) * speed,
+        ).toLong()
+        val canPrewarmStandby = standbyPrewarmLeadMs > 0L &&
+            trackDurationMs != C.TIME_UNSET &&
+            trackDurationMs >= minDurationForStandbyMs
+
+        if (canPrewarmStandby && untilFadeWindowMs > 0f) {
+            val untilPrewarmMs = untilFadeWindowMs - standbyPrewarmLeadMs
+            if (untilPrewarmMs > 0f) {
+                return kotlin.math.ceil(untilPrewarmMs).toLong().coerceAtLeast(1L)
+            }
+            if (!engine.hasStandbyFor(transition) && !engine.hasFailedTransition(transition)) {
+                val mediaItem = mediaItemForId(transition.nextId) ?: return null
+                engine.maybePrepareStandby(
+                    primaryPlayer = player,
+                    transition = transition,
+                    isStillCurrent = { isStillCurrent(transition) },
+                    nextMediaItem = { mediaItem },
+                    configureReplayGain = {
+                        configureGain(it, nextSong, snapshot.preferAlbumReplayGain)
+                    },
+                    configureDsp = { dspChain ->
+                        dspChain.applySettings(settings.dspSettings, settings.directBypass)
+                    },
+                )
+            }
+            return kotlin.math.ceil(untilFadeWindowMs).toLong().coerceAtLeast(1L)
+        }
+
+        if (untilFadeWindowMs > 0f) {
+            return kotlin.math.ceil(untilFadeWindowMs).toLong().coerceAtLeast(1L)
+        }
 
         val mediaItem = mediaItemForId(transition.nextId) ?: return null
         engine.maybeStartCrossfade(
@@ -206,5 +300,20 @@ internal class PlaybackEffectsCoordinator(
             onCrossfadeComplete = { onComplete(transition, it) },
         )
         return null
+    }
+
+    companion object {
+        internal fun resolveNextCrossfadeQueueIndex(snapshot: PlaybackQueueSnapshot): Int? {
+            if (snapshot.items.isEmpty() || snapshot.currentIndex !in snapshot.items.indices) return null
+            if (snapshot.repeatMode == RepeatMode.ONE) return null
+            val currentId = snapshot.items[snapshot.currentIndex].queueItemId
+            val nextLinearIndex = snapshot.currentIndex + 1
+            val candidateIndex = when {
+                nextLinearIndex in snapshot.items.indices -> nextLinearIndex
+                snapshot.repeatMode == RepeatMode.ALL && snapshot.items.size > 1 -> 0
+                else -> return null
+            }
+            return candidateIndex.takeIf { snapshot.items[it].queueItemId != currentId }
+        }
     }
 }

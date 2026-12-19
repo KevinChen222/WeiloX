@@ -71,6 +71,7 @@ import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.ui.ServerConfirmation
 import com.amplayer.navidrome.ui.ServerConfirmationHost
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
+import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.settings.SettingsSubPageFloatingHeader
 import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.computeSettingsSubPageTopClearance
@@ -184,6 +185,7 @@ fun DownloadsScreen(
                     val completedCount = remember(downloads) {
                         downloads.count { it.record.status == DownloadStatus.COMPLETED }
                     }
+                    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
                     CompositionLocalProvider(LocalMochiListItemSpacing provides DownloadsListItemSpacing) {
                     LazyColumn(
                         state = listState,
@@ -195,6 +197,7 @@ fun DownloadsScreen(
                                 freezeRecording = {
                                     confirmationVisible || dialogBackdropTracker.isActive || isNavTransitioning
                                 },
+                                maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                             )
                             .testTag("downloads_list"),
                 contentPadding = PaddingValues(

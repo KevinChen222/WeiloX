@@ -706,6 +706,11 @@ class PlaybackPersistenceSongOwnershipSqlTest {
         override suspend fun getSong(serverId: String, songId: String): SongWithRelations? =
             getSongsByIds(serverId, listOf(songId)).singleOrNull()
 
+        override suspend fun findSongIdsWithMissingSourcePayload(
+            serverId: String,
+            songIds: List<String>,
+        ): List<String> = emptyList()
+
         override suspend fun backfillSourcePayloadIfMissing(
             serverId: String,
             songId: String,

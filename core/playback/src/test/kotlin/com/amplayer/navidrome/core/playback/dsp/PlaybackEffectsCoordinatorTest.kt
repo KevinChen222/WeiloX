@@ -8,6 +8,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import com.amplayer.navidrome.core.model.PlaybackQueueItem
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
 import com.amplayer.navidrome.core.model.QueueSection
+import com.amplayer.navidrome.core.model.RepeatMode
 import com.amplayer.navidrome.core.model.ReplayGainInfo
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -20,6 +21,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
@@ -153,6 +155,126 @@ class PlaybackEffectsCoordinatorTest {
         effects.detach()
     }
 
+    @Test
+    fun standbyPrewarmPreparesSilentlyReusesSecondaryAtFadeWindowAndSupportsImmediateClaim() = runTest {
+        val eq = AudioEffectsManager(object : AudioEffectSessionBroadcaster {
+            override fun openSession(audioSessionId: Int) = Unit
+            override fun closeSession(audioSessionId: Int) = Unit
+        }, hardwareFactory = { null })
+        val effects = PlaybackEffectsCoordinator(
+            scope = backgroundScope,
+            sessionEffects = eq,
+            elapsedRealtimeMsProvider = { testScheduler.currentTime },
+        )
+        val primary = TestPlayer().apply { positionMs = 172_000L }
+        val secondary = TestPlayer().apply {
+            playing = false
+            autoStartOnPlay = true
+        }
+        var creations = 0
+        val rampCompletions = mutableListOf<PlayerAudioChain>()
+        val snapshot = PlaybackQueueSnapshot(
+            items = persistentListOf(item(0, -4.0), item(1, -8.0)),
+            currentIndex = 0,
+        )
+        effects.updateSettings(PlaybackSettings(crossfadeDurationSec = 3), snapshot)
+        effects.attach(primary.chain, { secondary.chain.also { creations++ } }, snapshot)
+
+        fun evaluate(remainingMs: Long): Long? = effects.maybeCrossfade(
+            snapshot = snapshot,
+            remainingMs = remainingMs,
+            trackDurationMs = 180_000L,
+            mediaItemForId = { MediaItem.Builder().setMediaId(it).build() },
+            isStillCurrent = { true },
+            onComplete = { _, promoted ->
+                rampCompletions += promoted
+                true
+            },
+        )
+
+        // 8s remaining (3s fade + 2.5s standby prewarm = 5.5s threshold) -> sleep 2.5s, 0 secondaries
+        assertEquals(2_500L, evaluate(8_000L))
+        assertEquals(0, creations)
+
+        // 5.5s remaining -> standby secondary silently pre-prepared, sleep 2.5s until exact 3s fade window
+        primary.positionMs = 174_500L
+        assertEquals(2_500L, evaluate(5_500L))
+        assertEquals(1, creations)
+        assertEquals(1, secondary.prepareCalls)
+        assertEquals(0, secondary.playCalls)
+        assertFalse(secondary.playWhenReady)
+        assertEquals(0f, secondary.volume, 0f)
+
+        // Exact 3.0s fade window -> reuses already-prepared standby without re-preparing
+        primary.positionMs = 177_000L
+        assertNull(evaluate(3_000L))
+        testScheduler.runCurrent()
+        assertEquals(1, creations)
+        assertEquals("Standby secondary must be reused without second prepare()", 1, secondary.prepareCalls)
+        assertEquals(1, secondary.playCalls)
+        assertTrue(secondary.playing)
+
+        // Advance 2s into the 3s crossfade (secondary has played 2_000ms of next track's intro)
+        primary.positionMs = 179_000L
+        secondary.positionMs = 2_000L
+        testScheduler.advanceTimeBy(2_000L)
+        testScheduler.runCurrent()
+        assertTrue(primary.volume in 0.01f..0.99f)
+        assertTrue(secondary.volume in 0.01f..0.99f)
+
+        // Simulate early primary EOF claiming immediate promotion at 2_000ms
+        val claimed = effects.claimCrossfadeForImmediatePromotion(
+            targetNextId = "item-1",
+            allowStandbyAtZero = false,
+        )
+        assertNotNull(claimed)
+        assertSame(secondary.chain, claimed!!.promotedChain)
+        assertEquals(0f, primary.volume, 0f)
+        assertEquals(1f, secondary.volume, 0f)
+        assertEquals(2_000L, secondary.positionMs)
+        assertFalse(secondary.released)
+
+        // Advancing past the original ramp duration must never double-promote or release secondary
+        testScheduler.advanceTimeBy(2_000L)
+        testScheduler.runCurrent()
+        assertTrue(rampCompletions.isEmpty())
+        assertFalse(secondary.released)
+        effects.promotePrimary(claimed.promotedChain)
+        effects.detach()
+    }
+
+    @Test
+    fun resolveNextCrossfadeQueueIndex_supportsLinearAndRepeatAllWrapAround() {
+        val threeItems = persistentListOf(item(0, 0.0), item(1, 0.0), item(2, 0.0))
+        assertEquals(
+            1,
+            PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(
+                PlaybackQueueSnapshot(items = threeItems, currentIndex = 0, repeatMode = RepeatMode.OFF),
+            ),
+        )
+        assertNull(
+            PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(
+                PlaybackQueueSnapshot(items = threeItems, currentIndex = 2, repeatMode = RepeatMode.OFF),
+            ),
+        )
+        assertEquals(
+            0,
+            PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(
+                PlaybackQueueSnapshot(items = threeItems, currentIndex = 2, repeatMode = RepeatMode.ALL),
+            ),
+        )
+        assertNull(
+            PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(
+                PlaybackQueueSnapshot(items = threeItems, currentIndex = 0, repeatMode = RepeatMode.ONE),
+            ),
+        )
+        assertNull(
+            PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(
+                PlaybackQueueSnapshot(items = persistentListOf(item(0, 0.0)), currentIndex = 0, repeatMode = RepeatMode.ALL),
+            ),
+        )
+    }
+
     private fun item(index: Int, gainDb: Double) = PlaybackQueueItem(
         queueItemId = "item-$index",
         song = Song(
@@ -170,6 +292,11 @@ class PlaybackEffectsCoordinatorTest {
         var parameters = PlaybackParameters.DEFAULT
         var parametersAtPrepare: PlaybackParameters? = null
         var playing = true
+        var playWhenReady = true
+        var playbackState = Player.STATE_READY
+        var autoStartOnPlay = false
+        var prepareCalls = 0
+        var playCalls = 0
         var positionMs = 0L
         var volume = 1f
         var sessionChange: Int? = null
@@ -188,14 +315,25 @@ class PlaybackEffectsCoordinatorTest {
                     "getAudioSessionId" -> 42
                     "setAudioSessionId" -> Unit.also { sessionChange = args[0] as Int }
                     "isPlaying" -> playing
+                    "getPlayWhenReady" -> playWhenReady
+                    "setPlayWhenReady" -> Unit.also { playWhenReady = args[0] as Boolean }
+                    "getPlaybackState" -> playbackState
                     "getCurrentPosition" -> positionMs
                     "getPlayerError" -> null
                     "getPlaybackParameters" -> parameters
                     "setPlaybackParameters" -> Unit.also { parameters = args[0] as PlaybackParameters }
                     "getVolume" -> volume
                     "setVolume" -> Unit.also { volume = args[0] as Float }
-                    "prepare" -> Unit.also { parametersAtPrepare = parameters }
-                    "setMediaItem", "play" -> Unit
+                    "prepare" -> Unit.also {
+                        prepareCalls++
+                        parametersAtPrepare = parameters
+                    }
+                    "setMediaItem" -> Unit
+                    "play" -> Unit.also {
+                        playCalls++
+                        playWhenReady = true
+                        if (autoStartOnPlay) playing = true
+                    }
                     "addListener" -> Unit.also { listener = args[0] as Player.Listener }
                     "removeListener" -> Unit.also {
                         check(!released && listener === args[0])

@@ -424,7 +424,7 @@ fun LibraryRootScreen(
                         .testTag("library_root_list"),
                     contentPadding = PaddingValues(bottom = bottomClearance + 16.dp),
                 ) {
-                    item(key = "library_large_header") {
+                    item(key = "library_large_header", contentType = "library_large_header") {
                         AmLargeTitleHeader(
                             title = stringResource(R.string.bm_library_title),
                             collapseState = collapseState,
@@ -482,7 +482,7 @@ fun LibraryRootScreen(
                     }
 
                     if (activeServer == null) {
-                        item(key = "library_empty_server") {
+                        item(key = "library_empty_server", contentType = "library_empty_server") {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -508,7 +508,7 @@ fun LibraryRootScreen(
                         }
                     } else {
                         if (displayedCategories.isNotEmpty()) {
-                            item(key = "library_categories_card") {
+                            item(key = "library_categories_card", contentType = "library_categories_card") {
                                 LibraryCategoryReorderCard(
                                     displayedCategories = displayedCategories,
                                     hiddenCategories = hiddenCategories,
@@ -532,7 +532,7 @@ fun LibraryRootScreen(
                         }
 
                         if (isPluginSource && pluginCustomSections.isNotEmpty()) {
-                            item(key = "plugin_custom_library_sections_card") {
+                            item(key = "plugin_custom_library_sections_card", contentType = "plugin_custom_library_sections_card") {
                                 PluginCustomLibrarySectionsCard(
                                     pluginCustomSections = pluginCustomSections,
                                     scopedPluginLibrary = scopedPluginLibrary,
@@ -544,7 +544,7 @@ fun LibraryRootScreen(
                         }
 
                         if (isPluginSource && scopedPluginLibrary?.showSignInPrompt == true && onOpenPluginAuth != null) {
-                            item(key = "plugin_library_signin") {
+                            item(key = "plugin_library_signin", contentType = "plugin_library_signin") {
                                 PluginLibrarySignInCard(
                                     onSignIn = onOpenPluginAuth,
                                     modifier = Modifier

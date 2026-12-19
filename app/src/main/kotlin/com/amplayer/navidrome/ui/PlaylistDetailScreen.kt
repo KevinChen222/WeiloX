@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -355,6 +356,7 @@ fun PlaylistDetailScreen(
         }
     }
 
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     CompositionLocalProvider(
         LocalLiquidGlassPalette provides null,
         LocalAlbumZoomTopChromeKey provides playlistTopChromeKey,
@@ -382,6 +384,7 @@ fun PlaylistDetailScreen(
                     } else {
                         null
                     },
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 ),
         ) {
             Box(
@@ -747,11 +750,7 @@ fun PlaylistDetailScreen(
                                     .padding(horizontal = PLAYLIST_CONTENT_HORIZONTAL_PADDING)
                                     .testTag("playlist_track_row_${index}_${song.id}")
                                     .onGloballyPositioned { coords ->
-                                        val bounds = coords.boundsInRoot()
-                                        boundsHolder.boundsInRoot = bounds
-                                        val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                                        val centerY = bounds.top + bounds.height * 0.5f
-                                        boundsHolder.centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+                                        boundsHolder.coordinates = coords
                                     },
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
@@ -766,7 +765,10 @@ fun PlaylistDetailScreen(
                                             interactionSource = rowInteraction,
                                             indication = rowIndication,
                                             onClick = { onPlayPlaylist(playlist, songs, index, false) },
-                                            onLongClick = { openMenu(boundsHolder.centerYFraction, boundsHolder.boundsInRoot, null) },
+                                            onLongClick = {
+                                                val (fraction, bounds) = boundsHolder.resolve(view.height)
+                                                openMenu(fraction, bounds, null)
+                                            },
                                         )
                                         .padding(vertical = 8.dp)
                                         .padding(end = 4.dp),
@@ -1084,8 +1086,16 @@ fun PlaylistDetailScreen(
 }
 
 private class PlaylistTrackRowBoundsHolder {
-    var centerYFraction: Float = 0.45f
-    var boundsInRoot: Rect? = null
+    var coordinates: LayoutCoordinates? = null
+
+    fun resolve(rootHeightPx: Int): Pair<Float, Rect?> {
+        val attached = coordinates?.takeIf { it.isAttached } ?: return 0.45f to null
+        val bounds = attached.boundsInRoot()
+        val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
+        val centerY = bounds.top + bounds.height * 0.5f
+        val fraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+        return fraction to bounds
+    }
 }
 
 private val PLAYLIST_CONTENT_HORIZONTAL_PADDING = 20.dp

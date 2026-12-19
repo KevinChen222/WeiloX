@@ -363,6 +363,7 @@ class OfflineFirstLibraryRepository internal constructor(
     ): Flow<ImmutableList<Album>> {
         if (artistId.isBlank()) return flowOf(persistentListOf())
         return albumDao.observeAppearsOnAlbumsByArtist(serverId = serverId.value, artistId = artistId)
+            .distinctUntilChanged()
             .map { relations -> relations.map { it.toDomain() }.toImmutableList() }
     }
 
@@ -380,9 +381,11 @@ class OfflineFirstLibraryRepository internal constructor(
     }
 
     override fun observePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
-        playlistDao.observePlaylists(serverId.value).map { entities ->
-            entities.map { it.toDomain() }.toImmutableList()
-        }
+        playlistDao.observePlaylists(serverId.value)
+            .distinctUntilChanged()
+            .map { entities ->
+                entities.map { it.toDomain() }.toImmutableList()
+            }
 
     override fun observeWritablePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
         playlistAuthorization.observeWritablePlaylists(serverId, observePlaylists(serverId))
@@ -666,7 +669,9 @@ class OfflineFirstLibraryRepository internal constructor(
             LibrarySongSortOrder.RELEASE_YEAR_DESC -> songDao.observeAllSongsByReleaseYear(srv)
             LibrarySongSortOrder.DURATION_DESC -> songDao.observeAllSongsByDuration(srv)
         }
-        return source.map { relations -> relations.map { it.toDomain() }.toImmutableList() }
+        return source
+            .distinctUntilChanged()
+            .map { relations -> relations.map { it.toDomain() }.toImmutableList() }
     }
 
     override fun pagedAllSongs(
@@ -718,26 +723,28 @@ class OfflineFirstLibraryRepository internal constructor(
     }
 
     override fun observeSongCount(serverId: ServerId): Flow<Int> =
-        songDao.observeSongCountByServer(serverId.value)
+        songDao.observeSongCountByServer(serverId.value).distinctUntilChanged()
 
     override fun observeArtistCount(serverId: ServerId): Flow<Int> =
-        artistDao.observeCountByServer(serverId.value)
+        artistDao.observeCountByServer(serverId.value).distinctUntilChanged()
 
     override fun observePlaylistCount(serverId: ServerId): Flow<Int> =
-        playlistDao.observeCountByServer(serverId.value)
+        playlistDao.observeCountByServer(serverId.value).distinctUntilChanged()
 
     override fun observeGenreCount(serverId: ServerId): Flow<Int> =
-        genreDao.observeCountByServer(serverId.value)
+        genreDao.observeCountByServer(serverId.value).distinctUntilChanged()
 
     override fun observeStarredCount(serverId: ServerId): Flow<Int> =
         starredCoordinator.observeStarredCount(serverId)
 
     override fun observeMusicFolderCount(serverId: ServerId): Flow<Int> =
-        musicFolderDao.observeCountByServer(serverId.value)
+        musicFolderDao.observeCountByServer(serverId.value).distinctUntilChanged()
 
     @OptIn(ExperimentalCoroutinesApi::class)
     override fun observeAlbumCount(serverId: ServerId, musicFolderId: String?): Flow<Int> {
-        if (!serverId.isSubsonicServerId) return albumDao.observeCountByServer(serverId.value, null)
+        if (!serverId.isSubsonicServerId) {
+            return albumDao.observeCountByServer(serverId.value, null).distinctUntilChanged()
+        }
         val folder = musicFolderId?.takeIf { it.isNotBlank() }.orEmpty()
         return remoteKeyDao.observeKey(
             serverId = serverId.value,
@@ -921,7 +928,7 @@ class OfflineFirstLibraryRepository internal constructor(
                     .map { PluginPayloadSanitizer.sanitizePluginSongStub(it) }
                 songDao.insertMissingSongsWithRefs(
                     serverId = serverId.value,
-                    songs = uniqueSongs.map { it.toEntity() },
+                    songs = uniqueSongs.map { it.toEntity(payloadAlreadySanitized = true) },
                     artistRefs = uniqueSongs.flatMap { it.toArtistCrossRefs() },
                     genreRefs = uniqueSongs.flatMap { it.toGenreCrossRefs() },
                 )

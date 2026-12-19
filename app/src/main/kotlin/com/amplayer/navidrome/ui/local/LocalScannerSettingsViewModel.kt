@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.local
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.amplayer.navidrome.R
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
+@Immutable
 internal data class LocalScannerSettingsState(
     val config: LocalScannerConfig? = null,
     val isSaving: Boolean = false,

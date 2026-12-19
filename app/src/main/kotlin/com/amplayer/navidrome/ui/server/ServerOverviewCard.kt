@@ -54,6 +54,7 @@ import com.amplayer.navidrome.local.LocalFolderManifestCodec
 import com.amplayer.navidrome.ui.DetailCornerCircleButton
 import com.amplayer.navidrome.ui.ServerFormCard
 import com.amplayer.navidrome.ui.ServerFormError
+import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.plugin.PluginIconBadge
@@ -118,6 +119,8 @@ internal fun ServerManagementOverviewPane(
         confirmationVisible ||
         hasOverlay
 
+    val overviewTopBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -131,6 +134,7 @@ internal fun ServerManagementOverviewPane(
                     backdrop = overviewTopBarBackdrop,
                     enabled = overviewTopBarBackdropEnabled,
                     freezeRecording = { isNavTransitioning || confirmationVisible || hasOverlay },
+                    maxRecordHeightPxProvider = overviewTopBarMaxRecordHeightProvider,
                 )
                 .testTag("server_management_list"),
             contentPadding = PaddingValues(

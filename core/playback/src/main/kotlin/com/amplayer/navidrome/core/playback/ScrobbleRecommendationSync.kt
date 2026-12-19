@@ -54,6 +54,28 @@ internal class ScrobbleRecommendationSync(
         recommendationListen?.pause(exo?.let(::recommendationPosition))
     }
 
+    /**
+     * Settles scrobble and recommendation accounting for [outgoingQueueItemId] right before
+     * crossfade promotion detaches the outgoing player (including post-`AUTO_TRANSITION` rescue
+     * where `oldExo.currentMediaItem` has already moved to the next track, and explicit skips).
+     */
+    @MainThread
+    fun settleOutgoingTrackBeforeHandoff(
+        outgoingQueueItemId: String,
+        outgoingFinalPositionMs: Long?,
+        userSkip: Boolean,
+    ) {
+        if (scrobbleQueueItemId == outgoingQueueItemId) {
+            endScrobbleTrack(outgoingFinalPositionMs)
+        }
+        if (recommendationQueueItemId == outgoingQueueItemId) {
+            finishRecommendationListen(
+                finalPositionMs = outgoingFinalPositionMs,
+                userSkip = userSkip,
+            )
+        }
+    }
+
     @MainThread
     fun onQueueCleared(exo: Player?) {
         endScrobbleTrack(exo?.let(::scrobblePosition))

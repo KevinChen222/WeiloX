@@ -23,6 +23,7 @@ import kotlin.math.abs
 import kotlin.math.roundToInt
 import kotlinx.coroutines.flow.Flow
 
+@Immutable
 internal data class SignalPathText(
     @field:StringRes val resource: Int = 0,
     val literal: String = "",

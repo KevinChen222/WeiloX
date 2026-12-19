@@ -73,6 +73,7 @@ import com.amplayer.navidrome.ui.search.recentSearchesListItems
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.collections.immutable.persistentMapOf
 import ui.feice.mochi.basic.Text
 
@@ -266,7 +267,7 @@ private fun SearchActiveContent(
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible to layout.totalItemsCount
-        }.collect { (lastVisible, total) ->
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
             val state = latestPluginState
             if (
                 total > 0 &&
@@ -285,6 +286,7 @@ private fun SearchActiveContent(
     val browseBackdropAllowed = LocalAmBrowseBackdropAllowed.current
     val isNavTransitioning = LocalIsNavTransitioning.current
     val topBarBackdropEnabled = browseBackdropAllowed()
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     val statusBarTop = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
     Box(
@@ -300,6 +302,7 @@ private fun SearchActiveContent(
                 backdrop = topBarBackdrop,
                 enabled = topBarBackdropEnabled,
                 freezeRecording = { isNavTransitioning },
+                maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
             )
             .background(colors.bgCanvas)
             .pointerInput(Unit) {

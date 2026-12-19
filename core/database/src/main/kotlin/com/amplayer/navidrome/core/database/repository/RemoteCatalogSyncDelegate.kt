@@ -41,6 +41,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.util.concurrent.ConcurrentHashMap
 
@@ -412,8 +413,8 @@ internal class RemoteCatalogSyncDelegate(
         serverId: ServerId,
         albumId: String,
     ): Flow<AlbumWithSongs?> = combine(
-        albumDao.observeAlbum(serverId = serverId.value, albumId = albumId),
-        songDao.observeSongsByAlbum(serverId = serverId.value, albumId = albumId),
+        albumDao.observeAlbum(serverId = serverId.value, albumId = albumId).distinctUntilChanged(),
+        songDao.observeSongsByAlbum(serverId = serverId.value, albumId = albumId).distinctUntilChanged(),
     ) { albumWithRelations, songRelations ->
         albumWithRelations?.let {
             AlbumWithSongs(
@@ -421,7 +422,7 @@ internal class RemoteCatalogSyncDelegate(
                 songs = songRelations.map { song -> song.toDomain() }.toImmutableList(),
             )
         }
-    }
+    }.distinctUntilChanged()
 
     suspend fun getAlbumDetail(
         serverId: ServerId,
@@ -722,16 +723,18 @@ internal class RemoteCatalogSyncDelegate(
     }
 
     fun observeArtists(serverId: ServerId): Flow<ImmutableList<Artist>> =
-        artistDao.observeArtists(serverId.value).map { entities ->
-            entities.map { it.toDomain() }.toImmutableList()
-        }
+        artistDao.observeArtists(serverId.value)
+            .distinctUntilChanged()
+            .map { entities ->
+                entities.map { it.toDomain() }.toImmutableList()
+            }
 
     fun observeArtistDetail(
         serverId: ServerId,
         artistId: String,
     ): Flow<ArtistWithAlbums?> = combine(
-        artistDao.observeArtist(serverId = serverId.value, artistId = artistId),
-        albumDao.observeAlbumsByArtist(serverId = serverId.value, artistId = artistId),
+        artistDao.observeArtist(serverId = serverId.value, artistId = artistId).distinctUntilChanged(),
+        albumDao.observeAlbumsByArtist(serverId = serverId.value, artistId = artistId).distinctUntilChanged(),
     ) { artistEntity, albumRelations ->
         artistEntity?.let {
             ArtistWithAlbums(
@@ -739,7 +742,7 @@ internal class RemoteCatalogSyncDelegate(
                 albums = albumRelations.map { album -> album.toDomain() }.toImmutableList(),
             )
         }
-    }
+    }.distinctUntilChanged()
 
     suspend fun getArtistDetail(
         serverId: ServerId,
@@ -754,14 +757,18 @@ internal class RemoteCatalogSyncDelegate(
     }
 
     fun observeGenres(serverId: ServerId): Flow<ImmutableList<Genre>> =
-        genreDao.observeGenres(serverId.value).map { entities ->
-            entities.map { it.toDomain() }.toImmutableList()
-        }
+        genreDao.observeGenres(serverId.value)
+            .distinctUntilChanged()
+            .map { entities ->
+                entities.map { it.toDomain() }.toImmutableList()
+            }
 
     fun observeMusicFolders(serverId: ServerId): Flow<ImmutableList<MusicFolder>> =
-        musicFolderDao.observeMusicFolders(serverId.value).map { entities ->
-            entities.map { it.toDomain() }.toImmutableList()
-        }
+        musicFolderDao.observeMusicFolders(serverId.value)
+            .distinctUntilChanged()
+            .map { entities ->
+                entities.map { it.toDomain() }.toImmutableList()
+            }
 
     private fun directoryLedgerTarget(section: LibraryDirectorySection): Pair<CacheResourceKind, String> =
         when (section) {

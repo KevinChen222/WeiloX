@@ -681,19 +681,54 @@ fun AmSplitGlassBottomDock(
         val minInlineMiniWidthPx = with(density) { 120.dp.toPx() }
         val targetBarRowHeightPx = with(density) { targetBarRowHeight.toPx() }
 
-        fun readCollapseFrame(): AmSplitDockCollapseFrame = computeSplitDockCollapseFrame(
-            containerWidthPx = containerWidthPx,
-            stackedInsetPx = stackedInsetPx,
-            compactInsetPx = compactInsetPx,
-            regularTabHeightPx = regularTabHeightPx,
-            compactRowHeightPx = compactRowHeightPx,
-            regularMiniHeightPx = regularMiniHeightPx,
-            chromeGapPx = chromeGapPx,
-            inlineGapPx = inlineGapPx,
-            minStackedMiniWidthPx = minStackedMiniWidthPx,
-            minInlineMiniWidthPx = minInlineMiniWidthPx,
-            collapseProgress = collapseAnim.value,
-        )
+        val collapseFrameMemo = remember(
+            stackedInsetPx,
+            compactInsetPx,
+            regularTabHeightPx,
+            compactRowHeightPx,
+            regularMiniHeightPx,
+            chromeGapPx,
+            inlineGapPx,
+            minStackedMiniWidthPx,
+            minInlineMiniWidthPx,
+        ) {
+            object {
+                var lastWidthBits: Int = 0
+                var lastProgressBits: Int = 0
+                var cached: AmSplitDockCollapseFrame? = null
+            }
+        }
+
+        fun readCollapseFrame(): AmSplitDockCollapseFrame {
+            val progress = collapseAnim.value
+            val widthBits = containerWidthPx.toRawBits()
+            val progressBits = progress.toRawBits()
+            val existing = collapseFrameMemo.cached
+            if (
+                existing != null &&
+                collapseFrameMemo.lastWidthBits == widthBits &&
+                collapseFrameMemo.lastProgressBits == progressBits
+            ) {
+                return existing
+            }
+            val computed = computeSplitDockCollapseFrame(
+                containerWidthPx = containerWidthPx,
+                stackedInsetPx = stackedInsetPx,
+                compactInsetPx = compactInsetPx,
+                regularTabHeightPx = regularTabHeightPx,
+                compactRowHeightPx = compactRowHeightPx,
+                regularMiniHeightPx = regularMiniHeightPx,
+                chromeGapPx = chromeGapPx,
+                inlineGapPx = inlineGapPx,
+                minStackedMiniWidthPx = minStackedMiniWidthPx,
+                minInlineMiniWidthPx = minInlineMiniWidthPx,
+                collapseProgress = progress,
+            )
+            collapseFrameMemo.lastWidthBits = widthBits
+            collapseFrameMemo.lastProgressBits = progressBits
+            collapseFrameMemo.cached = computed
+            return computed
+        }
 
         if (!isSearchDockMode && !isSearchMorphActive) {
             // Left Tab Capsule placed via Mochi `placedAt` (`offset + layout { Constraints.fixed }`):

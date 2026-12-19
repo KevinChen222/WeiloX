@@ -514,6 +514,7 @@ fun SettingsCenterScreen(
                             }
                             when (page) {
                                 SettingsSubPage.ROOT -> {
+                                    val rootTopBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
                                     Box(
                                         modifier = Modifier
                                             .fillMaxSize()
@@ -528,6 +529,7 @@ fun SettingsCenterScreen(
                                                     backdrop = rootTopBarBackdrop,
                                                     enabled = rootTopBarBackdropEnabled,
                                                     freezeRecording = freezeTopBlur,
+                                                    maxRecordHeightPxProvider = rootTopBarMaxRecordHeightProvider,
                                                 )
                                                 .nestedScroll(sheetPullToDismissConnection)
                                                 .testTag("settings_center_list"),

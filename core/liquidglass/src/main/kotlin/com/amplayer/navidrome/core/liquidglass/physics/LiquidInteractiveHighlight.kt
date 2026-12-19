@@ -352,6 +352,7 @@ fun DrawScope.drawLiquidInteractiveHighlight(
 
     val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
     val darkWeight = 1f - safeLight
+    val brushCache = ThreadHighlightBrushCache.get()!!
     val outline = outlineCache?.getOuterOutline(shape, size, layoutDirection, this)
         ?: shape.createOutline(size, layoutDirection, this)
     val center = Offset(
@@ -373,10 +374,10 @@ fun DrawScope.drawLiquidInteractiveHighlight(
     )
     if (haloCoreAlpha > 0.001f) {
         drawCircle(
-            brush = Brush.radialGradient(
-                0.0f to highlightColor.copy(alpha = haloCoreAlpha),
-                0.55f to highlightColor.copy(alpha = haloMidAlpha),
-                1.0f to Color.Transparent,
+            brush = brushCache.haloBrush(
+                highlightColor = highlightColor,
+                coreAlpha = haloCoreAlpha,
+                midAlpha = haloMidAlpha,
                 center = center,
                 radius = outerHaloRadius,
             ),
@@ -414,11 +415,10 @@ fun DrawScope.drawLiquidInteractiveHighlight(
             val outerAlpha = tuning.scaledAlpha(tuning.lightPoolOuterAlpha * 0.85f * intensity * safeLight)
             if (coreAlpha > 0.001f) {
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to Color.White.copy(alpha = coreAlpha),
-                        0.42f to Color(0xFFD8ECFF).copy(alpha = midAlpha),
-                        0.78f to Color(0xFF9AC8FF).copy(alpha = outerAlpha),
-                        1.0f to Color.Transparent,
+                    brush = brushCache.lightPoolBrush(
+                        coreAlpha = coreAlpha,
+                        midAlpha = midAlpha,
+                        outerAlpha = outerAlpha,
                         center = center,
                         radius = radialRadius,
                     ),
@@ -431,10 +431,9 @@ fun DrawScope.drawLiquidInteractiveHighlight(
             val plusMid = tuning.scaledAlpha(tuning.lightPoolPlusMidAlpha * intensity * safeLight)
             if (plusCore > 0.001f) {
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to Color.White.copy(alpha = plusCore),
-                        0.52f to Color.White.copy(alpha = plusMid),
-                        1.0f to Color.Transparent,
+                    brush = brushCache.lightPlusBrush(
+                        plusCore = plusCore,
+                        plusMid = plusMid,
                         center = center,
                         radius = radialRadius * 0.80f,
                     ),
@@ -450,11 +449,11 @@ fun DrawScope.drawLiquidInteractiveHighlight(
             val outerAlpha = tuning.scaledAlpha(tuning.darkPoolOuterAlpha * 1.25f * intensity * darkWeight)
             if (coreAlpha > 0.001f) {
                 drawCircle(
-                    brush = Brush.radialGradient(
-                        0.0f to highlightColor.copy(alpha = coreAlpha),
-                        0.40f to highlightColor.copy(alpha = midAlpha),
-                        0.78f to highlightColor.copy(alpha = outerAlpha),
-                        1.0f to Color.Transparent,
+                    brush = brushCache.darkPoolBrush(
+                        highlightColor = highlightColor,
+                        coreAlpha = coreAlpha,
+                        midAlpha = midAlpha,
+                        outerAlpha = outerAlpha,
                         center = center,
                         radius = radialRadius,
                     ),
@@ -486,12 +485,12 @@ fun DrawScope.drawLiquidInteractiveHighlight(
             val rimMidAlpha = rimPeakAlpha * 0.40f
             drawOutline(
                 outline = outline,
-                brush = Brush.linearGradient(
-                    0.0f to highlightColor.copy(alpha = rimPeakAlpha),
-                    0.42f to highlightColor.copy(alpha = rimMidAlpha),
-                    1.0f to Color.Transparent,
-                    start = edgeStart,
-                    end = edgeEnd,
+                brush = brushCache.rimLinearBrush(
+                    highlightColor = highlightColor,
+                    rimPeakAlpha = rimPeakAlpha,
+                    rimMidAlpha = rimMidAlpha,
+                    edgeStart = edgeStart,
+                    edgeEnd = edgeEnd,
                 ),
                 style = Stroke(width = lerp(1.0.dp.toPx(), 1.9.dp.toPx(), boost)),
                 blendMode = BlendMode.Plus,
@@ -607,14 +606,15 @@ fun DrawScope.drawInsetFeatheredGlassVeilInRect(
         return
     }
     val insetFrac = (3.dp.toPx() / rect.height.coerceAtLeast(1f)).coerceIn(0.04f, 0.24f)
+    val brushCache = ThreadHighlightBrushCache.get()!!
     drawRect(
-        brush = Brush.verticalGradient(
-            0.0f to tintColor.copy(alpha = edgeAlpha),
-            insetFrac to tintColor.copy(alpha = effectiveBodyAlpha),
-            1f - insetFrac to tintColor.copy(alpha = effectiveBodyAlpha),
-            1.0f to tintColor.copy(alpha = edgeAlpha),
-            startY = rect.top,
-            endY = rect.bottom,
+        brush = brushCache.rectVeilBrush(
+            tintColor = tintColor,
+            edgeAlpha = edgeAlpha,
+            effectiveBodyAlpha = effectiveBodyAlpha,
+            insetFrac = insetFrac,
+            rectTop = rect.top,
+            rectBottom = rect.bottom,
         ),
         topLeft = rect.topLeft,
         size = rect.size,
@@ -830,17 +830,16 @@ fun DrawScope.drawDualContrastGlassContourInRect(
         tuning = tuning,
         backdropDarkness = backdropDarkness,
     )
+    val brushCache = ThreadHighlightBrushCache.get()!!
     val darkStrokeAlpha = (params.darkStrokeAlpha * weight).coerceIn(0f, 1f)
     if (darkStrokeAlpha > 0.001f) {
         val centerAlpha = (darkStrokeAlpha * params.contactCenterRatio).coerceIn(0f, 1f)
         drawRoundRect(
-            brush = Brush.horizontalGradient(
-                0.00f to Color.Black.copy(alpha = darkStrokeAlpha),
-                0.22f to Color.Black.copy(alpha = centerAlpha),
-                0.78f to Color.Black.copy(alpha = centerAlpha),
-                1.00f to Color.Black.copy(alpha = darkStrokeAlpha),
-                startX = rect.left,
-                endX = rect.right,
+            brush = brushCache.rectContactBrush(
+                darkStrokeAlpha = darkStrokeAlpha,
+                centerAlpha = centerAlpha,
+                rectLeft = rect.left,
+                rectRight = rect.right,
             ),
             topLeft = rect.topLeft,
             size = rect.size,
@@ -861,19 +860,426 @@ fun DrawScope.drawDualContrastGlassContourInRect(
         val specularWidthPx = lerp(params.specularStrokeBaseDp, 1.30f, clampedBoost).dp.toPx()
         if (outerPeak > 0.001f || outerReflected > 0.001f) {
             drawRoundRect(
-                brush = Brush.linearGradient(
-                    0.00f to Color.White.copy(alpha = outerPeak),
-                    0.24f to Color.White.copy(alpha = outerMid),
-                    0.76f to Color.White.copy(alpha = outerMid),
-                    1.00f to Color.White.copy(alpha = outerReflected),
-                    start = Offset(rect.left, rect.top),
-                    end = Offset(rect.left, rect.bottom),
+                brush = brushCache.rectSpecularBrush(
+                    outerPeak = outerPeak,
+                    outerMid = outerMid,
+                    outerReflected = outerReflected,
+                    rectLeft = rect.left,
+                    rectTop = rect.top,
+                    rectBottom = rect.bottom,
                 ),
                 topLeft = rect.topLeft,
                 size = rect.size,
                 cornerRadius = outerCorner,
                 style = Stroke(width = specularWidthPx),
             )
+        }
+    }
+}
+
+private val ThreadHighlightBrushCache: ThreadLocal<InteractiveHighlightBrushCache> =
+    object : ThreadLocal<InteractiveHighlightBrushCache>() {
+        override fun initialValue(): InteractiveHighlightBrushCache = InteractiveHighlightBrushCache()
+    }
+
+/**
+ * Memoizes immutable Compose [Brush] instances keyed by exact IEEE-754 raw bits of all color,
+ * stop, and coordinate inputs so stationary frames allocate zero brushes while any animated change
+ * constructs a fresh immutable [Brush] without stale `ShaderBrush` size caching or in-place
+ * `Shader.setLocalMatrix` mutation.
+ */
+private class InteractiveHighlightBrushCache {
+    private var haloColor: Color = Color.Unspecified
+    private var haloCoreBits: Int = 0
+    private var haloMidBits: Int = 0
+    private var haloCenterXBits: Int = 0
+    private var haloCenterYBits: Int = 0
+    private var haloRadiusBits: Int = 0
+    private var cachedHaloBrush: Brush? = null
+
+    private var lightPoolCoreBits: Int = 0
+    private var lightPoolMidBits: Int = 0
+    private var lightPoolOuterBits: Int = 0
+    private var lightPoolCenterXBits: Int = 0
+    private var lightPoolCenterYBits: Int = 0
+    private var lightPoolRadiusBits: Int = 0
+    private var cachedLightPoolBrush: Brush? = null
+
+    private var lightPlusCoreBits: Int = 0
+    private var lightPlusMidBits: Int = 0
+    private var lightPlusCenterXBits: Int = 0
+    private var lightPlusCenterYBits: Int = 0
+    private var lightPlusRadiusBits: Int = 0
+    private var cachedLightPlusBrush: Brush? = null
+
+    private var darkPoolColor: Color = Color.Unspecified
+    private var darkPoolCoreBits: Int = 0
+    private var darkPoolMidBits: Int = 0
+    private var darkPoolOuterBits: Int = 0
+    private var darkPoolCenterXBits: Int = 0
+    private var darkPoolCenterYBits: Int = 0
+    private var darkPoolRadiusBits: Int = 0
+    private var cachedDarkPoolBrush: Brush? = null
+
+    private var rimColor: Color = Color.Unspecified
+    private var rimPeakBits: Int = 0
+    private var rimMidBits: Int = 0
+    private var rimStartPacked: Long = 0L
+    private var rimEndPacked: Long = 0L
+    private var cachedRimLinearBrush: Brush? = null
+
+    // 4-stop feathered veil includes exact (insetFrac, rectTop, rectBottom) in the brush cache key
+    // so the ~3dp rim feather ramp matches resting capsules bit-for-bit at every morph height.
+    private var veilBaseColor: Color = Color.Unspecified
+    private var veilEdgeBits: Int = 0
+    private var veilBodyBits: Int = 0
+    private var veilInsetBits: Int = 0
+    private var veilTopBits: Int = 0
+    private var veilBottomBits: Int = 0
+    private var cachedVeilBrush: Brush? = null
+
+    private var rectContactFlankBits: Int = 0
+    private var rectContactCenterBits: Int = 0
+    private var rectContactLeftBits: Int = 0
+    private var rectContactRightBits: Int = 0
+    private var cachedRectContactBrush: Brush? = null
+
+    private var rectSpecPeakBits: Int = 0
+    private var rectSpecMidBits: Int = 0
+    private var rectSpecReflBits: Int = 0
+    private var rectSpecLeftBits: Int = 0
+    private var rectSpecTopBits: Int = 0
+    private var rectSpecBottomBits: Int = 0
+    private var cachedRectSpecBrush: Brush? = null
+
+    fun haloBrush(
+        highlightColor: Color,
+        coreAlpha: Float,
+        midAlpha: Float,
+        center: Offset,
+        radius: Float,
+    ): Brush {
+        val coreBits = coreAlpha.toRawBits()
+        val midBits = midAlpha.toRawBits()
+        val cxBits = center.x.toRawBits()
+        val cyBits = center.y.toRawBits()
+        val rBits = radius.toRawBits()
+        val prev = cachedHaloBrush
+        if (
+            prev != null &&
+            highlightColor == haloColor &&
+            coreBits == haloCoreBits &&
+            midBits == haloMidBits &&
+            cxBits == haloCenterXBits &&
+            cyBits == haloCenterYBits &&
+            rBits == haloRadiusBits
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0.0f to highlightColor.copy(alpha = coreAlpha),
+            0.55f to highlightColor.copy(alpha = midAlpha),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            haloColor = highlightColor
+            haloCoreBits = coreBits
+            haloMidBits = midBits
+            haloCenterXBits = cxBits
+            haloCenterYBits = cyBits
+            haloRadiusBits = rBits
+            cachedHaloBrush = it
+        }
+    }
+
+    fun lightPoolBrush(
+        coreAlpha: Float,
+        midAlpha: Float,
+        outerAlpha: Float,
+        center: Offset,
+        radius: Float,
+    ): Brush {
+        val coreBits = coreAlpha.toRawBits()
+        val midBits = midAlpha.toRawBits()
+        val outerBits = outerAlpha.toRawBits()
+        val cxBits = center.x.toRawBits()
+        val cyBits = center.y.toRawBits()
+        val rBits = radius.toRawBits()
+        val prev = cachedLightPoolBrush
+        if (
+            prev != null &&
+            coreBits == lightPoolCoreBits &&
+            midBits == lightPoolMidBits &&
+            outerBits == lightPoolOuterBits &&
+            cxBits == lightPoolCenterXBits &&
+            cyBits == lightPoolCenterYBits &&
+            rBits == lightPoolRadiusBits
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0.0f to Color.White.copy(alpha = coreAlpha),
+            0.42f to Color(0xFFD8ECFF).copy(alpha = midAlpha),
+            0.78f to Color(0xFF9AC8FF).copy(alpha = outerAlpha),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            lightPoolCoreBits = coreBits
+            lightPoolMidBits = midBits
+            lightPoolOuterBits = outerBits
+            lightPoolCenterXBits = cxBits
+            lightPoolCenterYBits = cyBits
+            lightPoolRadiusBits = rBits
+            cachedLightPoolBrush = it
+        }
+    }
+
+    fun lightPlusBrush(
+        plusCore: Float,
+        plusMid: Float,
+        center: Offset,
+        radius: Float,
+    ): Brush {
+        val coreBits = plusCore.toRawBits()
+        val midBits = plusMid.toRawBits()
+        val cxBits = center.x.toRawBits()
+        val cyBits = center.y.toRawBits()
+        val rBits = radius.toRawBits()
+        val prev = cachedLightPlusBrush
+        if (
+            prev != null &&
+            coreBits == lightPlusCoreBits &&
+            midBits == lightPlusMidBits &&
+            cxBits == lightPlusCenterXBits &&
+            cyBits == lightPlusCenterYBits &&
+            rBits == lightPlusRadiusBits
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0.0f to Color.White.copy(alpha = plusCore),
+            0.52f to Color.White.copy(alpha = plusMid),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            lightPlusCoreBits = coreBits
+            lightPlusMidBits = midBits
+            lightPlusCenterXBits = cxBits
+            lightPlusCenterYBits = cyBits
+            lightPlusRadiusBits = rBits
+            cachedLightPlusBrush = it
+        }
+    }
+
+    fun darkPoolBrush(
+        highlightColor: Color,
+        coreAlpha: Float,
+        midAlpha: Float,
+        outerAlpha: Float,
+        center: Offset,
+        radius: Float,
+    ): Brush {
+        val coreBits = coreAlpha.toRawBits()
+        val midBits = midAlpha.toRawBits()
+        val outerBits = outerAlpha.toRawBits()
+        val cxBits = center.x.toRawBits()
+        val cyBits = center.y.toRawBits()
+        val rBits = radius.toRawBits()
+        val prev = cachedDarkPoolBrush
+        if (
+            prev != null &&
+            highlightColor == darkPoolColor &&
+            coreBits == darkPoolCoreBits &&
+            midBits == darkPoolMidBits &&
+            outerBits == darkPoolOuterBits &&
+            cxBits == darkPoolCenterXBits &&
+            cyBits == darkPoolCenterYBits &&
+            rBits == darkPoolRadiusBits
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0.0f to highlightColor.copy(alpha = coreAlpha),
+            0.40f to highlightColor.copy(alpha = midAlpha),
+            0.78f to highlightColor.copy(alpha = outerAlpha),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            darkPoolColor = highlightColor
+            darkPoolCoreBits = coreBits
+            darkPoolMidBits = midBits
+            darkPoolOuterBits = outerBits
+            darkPoolCenterXBits = cxBits
+            darkPoolCenterYBits = cyBits
+            darkPoolRadiusBits = rBits
+            cachedDarkPoolBrush = it
+        }
+    }
+
+    fun rimLinearBrush(
+        highlightColor: Color,
+        rimPeakAlpha: Float,
+        rimMidAlpha: Float,
+        edgeStart: Offset,
+        edgeEnd: Offset,
+    ): Brush {
+        val peakBits = rimPeakAlpha.toRawBits()
+        val midBits = rimMidAlpha.toRawBits()
+        val prev = cachedRimLinearBrush
+        if (
+            prev != null &&
+            highlightColor == rimColor &&
+            peakBits == rimPeakBits &&
+            midBits == rimMidBits &&
+            edgeStart.packedValue == rimStartPacked &&
+            edgeEnd.packedValue == rimEndPacked
+        ) {
+            return prev
+        }
+        return Brush.linearGradient(
+            0.0f to highlightColor.copy(alpha = rimPeakAlpha),
+            0.42f to highlightColor.copy(alpha = rimMidAlpha),
+            1.0f to Color.Transparent,
+            start = edgeStart,
+            end = edgeEnd,
+        ).also {
+            rimColor = highlightColor
+            rimPeakBits = peakBits
+            rimMidBits = midBits
+            rimStartPacked = edgeStart.packedValue
+            rimEndPacked = edgeEnd.packedValue
+            cachedRimLinearBrush = it
+        }
+    }
+
+    fun rectVeilBrush(
+        tintColor: Color,
+        edgeAlpha: Float,
+        effectiveBodyAlpha: Float,
+        insetFrac: Float,
+        rectTop: Float,
+        rectBottom: Float,
+    ): Brush {
+        val eBits = edgeAlpha.toRawBits()
+        val bBits = effectiveBodyAlpha.toRawBits()
+        val iBits = insetFrac.toRawBits()
+        val topBits = rectTop.toRawBits()
+        val bottomBits = rectBottom.toRawBits()
+        val prev = cachedVeilBrush
+        if (
+            prev != null &&
+            tintColor == veilBaseColor &&
+            eBits == veilEdgeBits &&
+            bBits == veilBodyBits &&
+            iBits == veilInsetBits &&
+            topBits == veilTopBits &&
+            bottomBits == veilBottomBits
+        ) {
+            return prev
+        }
+        val edgeColor = tintColor.copy(alpha = edgeAlpha)
+        val bodyColor = tintColor.copy(alpha = effectiveBodyAlpha)
+        return Brush.verticalGradient(
+            0.0f to edgeColor,
+            insetFrac to bodyColor,
+            1f - insetFrac to bodyColor,
+            1.0f to edgeColor,
+            startY = rectTop,
+            endY = rectBottom,
+        ).also {
+            veilBaseColor = tintColor
+            veilEdgeBits = eBits
+            veilBodyBits = bBits
+            veilInsetBits = iBits
+            veilTopBits = topBits
+            veilBottomBits = bottomBits
+            cachedVeilBrush = it
+        }
+    }
+
+    fun rectContactBrush(
+        darkStrokeAlpha: Float,
+        centerAlpha: Float,
+        rectLeft: Float,
+        rectRight: Float,
+    ): Brush {
+        val fBits = darkStrokeAlpha.toRawBits()
+        val cBits = centerAlpha.toRawBits()
+        val lBits = rectLeft.toRawBits()
+        val rBits = rectRight.toRawBits()
+        val prev = cachedRectContactBrush
+        if (
+            prev != null &&
+            fBits == rectContactFlankBits &&
+            cBits == rectContactCenterBits &&
+            lBits == rectContactLeftBits &&
+            rBits == rectContactRightBits
+        ) {
+            return prev
+        }
+        val flank = Color.Black.copy(alpha = darkStrokeAlpha)
+        val center = Color.Black.copy(alpha = centerAlpha)
+        return Brush.horizontalGradient(
+            0.00f to flank,
+            0.22f to center,
+            0.78f to center,
+            1.00f to flank,
+            startX = rectLeft,
+            endX = rectRight,
+        ).also {
+            rectContactFlankBits = fBits
+            rectContactCenterBits = cBits
+            rectContactLeftBits = lBits
+            rectContactRightBits = rBits
+            cachedRectContactBrush = it
+        }
+    }
+
+    fun rectSpecularBrush(
+        outerPeak: Float,
+        outerMid: Float,
+        outerReflected: Float,
+        rectLeft: Float,
+        rectTop: Float,
+        rectBottom: Float,
+    ): Brush {
+        val pBits = outerPeak.toRawBits()
+        val mBits = outerMid.toRawBits()
+        val rBits = outerReflected.toRawBits()
+        val lBits = rectLeft.toRawBits()
+        val topBits = rectTop.toRawBits()
+        val botBits = rectBottom.toRawBits()
+        val prev = cachedRectSpecBrush
+        if (
+            prev != null &&
+            pBits == rectSpecPeakBits &&
+            mBits == rectSpecMidBits &&
+            rBits == rectSpecReflBits &&
+            lBits == rectSpecLeftBits &&
+            topBits == rectSpecTopBits &&
+            botBits == rectSpecBottomBits
+        ) {
+            return prev
+        }
+        return Brush.linearGradient(
+            0.00f to Color.White.copy(alpha = outerPeak),
+            0.24f to Color.White.copy(alpha = outerMid),
+            0.76f to Color.White.copy(alpha = outerMid),
+            1.00f to Color.White.copy(alpha = outerReflected),
+            start = Offset(rectLeft, rectTop),
+            end = Offset(rectLeft, rectBottom),
+        ).also {
+            rectSpecPeakBits = pBits
+            rectSpecMidBits = mBits
+            rectSpecReflBits = rBits
+            rectSpecLeftBits = lBits
+            rectSpecTopBits = topBits
+            rectSpecBottomBits = botBits
+            cachedRectSpecBrush = it
         }
     }
 }

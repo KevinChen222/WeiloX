@@ -2,6 +2,7 @@ package com.amplayer.navidrome.core.jelly
 
 import androidx.compose.ui.geometry.Offset
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -209,5 +210,20 @@ class JellyPhysicsAndBloomTest {
         assertTrue(frame.scaleX > frame.scaleY)
         assertTrue(frame.glassOpticsWeight in 0.5f..1.0f)
         assertTrue(frame.backdropRecedeScale in 0.96f..1.0f)
+    }
+
+    @Test
+    fun restSingletonsAndDefaultSpringSpec_areReusedWithoutAllocation() {
+        assertSame(JellyOvershoot.Zero, JellyPhysics.decomposeOvershoot(0f))
+        assertSame(JellyOvershoot.Zero, JellyPhysics.decomposeOvershoot(Float.NaN))
+        assertSame(JellyOvershoot.One, JellyPhysics.decomposeOvershoot(1f))
+        assertSame(JellyDeformation.Rest, JellyPhysics.computeExpandBoundaryJelly(0f))
+        assertSame(JellyDeformation.Rest, JellyPhysics.computeCollapseBoundaryJelly(0f))
+        assertSame(JellyDeformation.Rest, JellyPhysics.computeSympathyJelly(0f))
+        assertSame(JellyDeformation.Rest, JellyPhysics.computeSympathyJelly(0.05f, intensity = 0f))
+        assertSame(
+            JellyPhysics.ContainerExpandProfile.toSpringSpec(),
+            JellyPhysics.ContainerExpandProfile.toSpringSpec(JellyTimeScale.DEFAULT_TIME_SCALE),
+        )
     }
 }

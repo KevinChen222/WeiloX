@@ -169,7 +169,7 @@ class LrcLibLyricsProvider(
             .toSet()
 
     private fun normalizeKey(raw: String): String =
-        raw.lowercase().replace(Regex("[\\s\\p{Punct}]+"), "")
+        raw.lowercase().replace(NORMALIZE_KEY_REGEX, "")
 
     @Serializable
     private data class LrcLibResponse(
@@ -190,5 +190,6 @@ class LrcLibLyricsProvider(
         private val ARTIST_SPLIT_REGEX = Regex(
             "(?i)(?:\\s*(?:&|/|\\||,|、|;|\\+|×)\\s*|\\s+(?:feat\\.?|ft\\.?|featuring|with|and|x)\\s+)",
         )
+        private val NORMALIZE_KEY_REGEX = Regex("[\\s\\p{Punct}]+")
     }
 }

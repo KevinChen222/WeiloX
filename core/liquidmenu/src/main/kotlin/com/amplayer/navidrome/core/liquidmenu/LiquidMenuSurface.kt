@@ -388,6 +388,7 @@ fun Modifier.liquidMenuGlassPanel(
         )
         .let { base ->
             if (useAnalyticalBackdropShadow && analyticalShadowShader != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val shadowUniformCache = remember { AnalyticalMenuShadowUniformCache() }
                 base.drawBehind {
                     val shadowAlpha = LiquidMenuShadowMath.computeBackdropShadowAlpha(
                         openProgress = readSafeShadowProgress(),
@@ -399,17 +400,26 @@ fun Modifier.liquidMenuGlassPanel(
                     val pad = blurPx * 1.55f
                     val crPx = readSafeCornerRadiusDp().dp.toPx()
                         .coerceIn(1f, size.minDimension * 0.5f)
-                    analyticalShadowShader.setFloatUniform("uBoxSize", size.width, size.height)
-                    analyticalShadowShader.setFloatUniform("uCornerRadius", crPx)
-                    analyticalShadowShader.setFloatUniform("uOffsetY", offsetYPx)
-                    analyticalShadowShader.setFloatUniform("uSigma", blurPx * 0.52f)
-                    analyticalShadowShader.setFloatUniform(
-                        "uShadowAlpha",
-                        (colors.shadowColor.alpha * shadowAlpha * 1.12f).coerceIn(0f, 0.72f),
+                    val sigma = blurPx * 0.52f
+                    val effectiveShadowAlpha = (colors.shadowColor.alpha * shadowAlpha * 1.12f).coerceIn(0f, 0.72f)
+                    val uniformsChanged = shadowUniformCache.updateIfChanged(
+                        widthPx = size.width,
+                        heightPx = size.height,
+                        cornerRadiusPx = crPx,
+                        offsetYPx = offsetYPx,
+                        sigma = sigma,
+                        alpha = effectiveShadowAlpha,
                     )
-                    drawIntoCanvas { canvas ->
+                    if (uniformsChanged || analyticalShadowPaint.shader !== analyticalShadowShader) {
+                        analyticalShadowShader.setFloatUniform("uBoxSize", size.width, size.height)
+                        analyticalShadowShader.setFloatUniform("uCornerRadius", crPx)
+                        analyticalShadowShader.setFloatUniform("uOffsetY", offsetYPx)
+                        analyticalShadowShader.setFloatUniform("uSigma", sigma)
+                        analyticalShadowShader.setFloatUniform("uShadowAlpha", effectiveShadowAlpha)
                         analyticalShadowPaint.shader = null
                         analyticalShadowPaint.shader = analyticalShadowShader
+                    }
+                    drawIntoCanvas { canvas ->
                         canvas.nativeCanvas.drawRect(
                             -pad,
                             -pad + offsetYPx.coerceAtMost(0f),
@@ -423,6 +433,51 @@ fun Modifier.liquidMenuGlassPanel(
                 base
             }
         }
+}
+
+private class AnalyticalMenuShadowUniformCache {
+    private var valid: Boolean = false
+    private var lastWBits: Int = 0
+    private var lastHBits: Int = 0
+    private var lastCrBits: Int = 0
+    private var lastOyBits: Int = 0
+    private var lastSigmaBits: Int = 0
+    private var lastAlphaBits: Int = 0
+
+    fun updateIfChanged(
+        widthPx: Float,
+        heightPx: Float,
+        cornerRadiusPx: Float,
+        offsetYPx: Float,
+        sigma: Float,
+        alpha: Float,
+    ): Boolean {
+        val wBits = widthPx.toRawBits()
+        val hBits = heightPx.toRawBits()
+        val crBits = cornerRadiusPx.toRawBits()
+        val oyBits = offsetYPx.toRawBits()
+        val sBits = sigma.toRawBits()
+        val aBits = alpha.toRawBits()
+        if (
+            valid &&
+            wBits == lastWBits &&
+            hBits == lastHBits &&
+            crBits == lastCrBits &&
+            oyBits == lastOyBits &&
+            sBits == lastSigmaBits &&
+            aBits == lastAlphaBits
+        ) {
+            return false
+        }
+        valid = true
+        lastWBits = wBits
+        lastHBits = hBits
+        lastCrBits = crBits
+        lastOyBits = oyBits
+        lastSigmaBits = sBits
+        lastAlphaBits = aBits
+        return true
+    }
 }
 
 internal class CachedMenuShapeHolder {

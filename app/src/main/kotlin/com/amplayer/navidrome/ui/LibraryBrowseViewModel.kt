@@ -141,6 +141,36 @@ data class LibraryCountsState(
 )
 
 @Immutable
+data class LibraryArtistsState(
+    val artists: ImmutableList<Artist> = persistentListOf(),
+    val sortedArtists: ImmutableList<Artist> = artists,
+    val artistLetterIndexMap: ImmutableMap<Char, Int> = persistentMapOf(),
+)
+
+internal fun buildLibraryArtistsState(
+    artists: ImmutableList<Artist>,
+): LibraryArtistsState {
+    if (artists.isEmpty()) {
+        return LibraryArtistsState()
+    }
+    val sorted = artists.sortedBy { it.name.lowercase() }.toImmutableList()
+    val letterMap = buildMap<Char, Int> {
+        sorted.forEachIndexed { index, artist ->
+            val ch = artist.name.trim().firstOrNull()?.uppercaseChar()
+            val letter = if (ch != null && ch in 'A'..'Z') ch else '#'
+            if (letter !in this) {
+                this[letter] = index
+            }
+        }
+    }.toImmutableMap()
+    return LibraryArtistsState(
+        artists = artists,
+        sortedArtists = sorted,
+        artistLetterIndexMap = letterMap,
+    )
+}
+
+@Immutable
 data class LibraryOverviewState(
     val artists: ImmutableList<Artist> = persistentListOf(),
     val playlists: ImmutableList<Playlist> = persistentListOf(),
@@ -159,27 +189,18 @@ internal fun buildLibraryOverviewState(
     starred: StarredItems,
     musicFolders: ImmutableList<MusicFolder>,
 ): LibraryOverviewState {
-    val sorted = artists.sortedBy { it.name.lowercase() }.toImmutableList()
-    val letterMap = buildMap<Char, Int> {
-        sorted.forEachIndexed { index, artist ->
-            val ch = artist.name.trim().firstOrNull()?.uppercaseChar()
-            val letter = if (ch != null && ch in 'A'..'Z') ch else '#'
-            if (letter !in this) {
-                this[letter] = index
-            }
-        }
-    }.toImmutableMap()
+    val artistsState = buildLibraryArtistsState(artists)
     val visiblePlaylists = playlists
         .filterNot(::isHiddenSystemRecommendationPlaylist)
         .toImmutableList()
     return LibraryOverviewState(
-        artists = artists,
+        artists = artistsState.artists,
         playlists = visiblePlaylists,
         genres = genres,
         starred = starred,
         musicFolders = musicFolders,
-        sortedArtists = sorted,
-        artistLetterIndexMap = letterMap,
+        sortedArtists = artistsState.sortedArtists,
+        artistLetterIndexMap = artistsState.artistLetterIndexMap,
     )
 }
 
@@ -508,6 +529,8 @@ class LibraryBrowseViewModel internal constructor(
     fun observeDevicePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
         catalogFlows.observeDevicePlaylists(serverId)
     val devicePlaylists: StateFlow<ImmutableList<Playlist>> = catalogFlows.devicePlaylists
+    val libraryArtists: StateFlow<LibraryArtistsState> = catalogFlows.libraryArtists
+    val libraryMusicFolders: StateFlow<ImmutableList<MusicFolder>> = catalogFlows.libraryMusicFolders
     val libraryOverview: StateFlow<LibraryOverviewState> = catalogFlows.libraryOverview
     val realAlbumCount: StateFlow<Int> = catalogFlows.realAlbumCount
     val libraryCounts: StateFlow<LibraryCountsState> = catalogFlows.libraryCounts

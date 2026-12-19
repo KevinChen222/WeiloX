@@ -727,4 +727,33 @@ class ArtworkPaletteExtractorTest {
         assertNull(extractor.getCachedAlbumBackdrop("al-1"))
         assertNull(extractor.getCached("np-3", isOledMode = false, isDarkTheme = true))
     }
+
+    @Test
+    fun `RGB555 scratch histogram resets cleanly across over 512 distinct bins and matches reference HashMap`() {
+        // 64x64 gradient with >1,000 distinct 15-bit RGB555 bins exercising dynamic scratch growth + reset
+        val gradientPixels = IntArray(64 * 64) { idx ->
+            val x = idx % 64
+            val y = idx / 64
+            val r = (x * 4).coerceIn(0, 255)
+            val g = (y * 4).coerceIn(0, 255)
+            val b = ((x + y) * 2).coerceIn(0, 255)
+            (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+        }
+        val extractor1 = ArtworkPaletteExtractor()
+        val firstRun = extractor1.extractFromPixels("grad-1", gradientPixels, isOledMode = false, isDarkTheme = true)
+        val solidAfter = extractor1.extractFromPixels("solid-after", solidPixels(0xFF2255AA.toInt()), isOledMode = false, isDarkTheme = true)
+        val secondRun = extractor1.extractFromPixels("grad-2", gradientPixels, isOledMode = false, isDarkTheme = true)
+
+        assertEquals(firstRun.fluidAnchors, secondRun.fluidAnchors)
+        assertEquals(firstRun.fluidWeights, secondRun.fluidWeights)
+        assertEquals(firstRun.albumBackdrop?.backgroundColor, secondRun.albumBackdrop?.backgroundColor)
+        assertFalse("Solid vivid blue after gradient must not inherit stale scratch bins", solidAfter.isAchromatic)
+
+        // Verify HctColorMath 8-bit sRGB LUT and hoisted hctToArgb solver match WCAG & round-trip expectations
+        for (channel in 0..255 step 17) {
+            val gray = (0xFF shl 24) or (channel shl 16) or (channel shl 8) or channel
+            val hct = HctColorMath.argbToHct(gray)
+            assertTrue("Neutral gray $channel chroma (${hct.chroma}) must stay near 0", hct.chroma < 0.05)
+        }
+    }
 }

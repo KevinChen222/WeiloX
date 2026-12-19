@@ -34,6 +34,11 @@ object HctColorMath {
     private const val D65_Z = 1.08883
     private const val LAB_EPSILON = 216.0 / 24389.0
     private const val LAB_KAPPA = 24389.0 / 27.0
+    private const val GAMUT_EPSILON = 1e-5
+
+    private val SRGB_8BIT_TO_LINEAR: DoubleArray = DoubleArray(256) { i ->
+        srgbToLinear(i / 255.0)
+    }
 
     internal data class LabTriple(
         val lStar: Double,
@@ -45,7 +50,10 @@ object HctColorMath {
         val r = srgbToLinear((r255 / 255.0).coerceIn(0.0, 1.0))
         val g = srgbToLinear((g255 / 255.0).coerceIn(0.0, 1.0))
         val b = srgbToLinear((b255 / 255.0).coerceIn(0.0, 1.0))
+        return linearRgbToLab(r, g, b)
+    }
 
+    private fun linearRgbToLab(r: Double, g: Double, b: Double): LabTriple {
         val x = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b
         val y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
         val z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b
@@ -61,10 +69,10 @@ object HctColorMath {
     }
 
     fun argbToHct(argb: Int): HctColor {
-        val lab = rgbToLab(
-            r255 = ((argb ushr 16) and 0xFF).toDouble(),
-            g255 = ((argb ushr 8) and 0xFF).toDouble(),
-            b255 = (argb and 0xFF).toDouble(),
+        val lab = linearRgbToLab(
+            r = SRGB_8BIT_TO_LINEAR[(argb ushr 16) and 0xFF],
+            g = SRGB_8BIT_TO_LINEAR[(argb ushr 8) and 0xFF],
+            b = SRGB_8BIT_TO_LINEAR[argb and 0xFF],
         )
         val chroma = sqrt(lab.aStar * lab.aStar + lab.bStar * lab.bStar)
         val rawHue = Math.toDegrees(atan2(lab.bStar, lab.aStar))
@@ -86,31 +94,55 @@ object HctColorMath {
         val hueRad = Math.toRadians(normalizedHue)
         val cosH = cos(hueRad)
         val sinH = sin(hueRad)
+        val fy = (clampedTone + 16.0) / 116.0
+        val yLum = toneToLuminance(clampedTone)
+        val y = D65_Y * yLum
 
-        val direct = lchToLinearRgbIfInGamut(clampedTone, clampedChroma, cosH, sinH)
-        val rgb = if (direct != null) {
-            direct
-        } else {
+        var bestR = yLum
+        var bestG = yLum
+        var bestB = yLum
+
+        fun trySolveChroma(candidateChroma: Double): Boolean {
+            val aStar = candidateChroma * cosH
+            val bStar = candidateChroma * sinH
+            val fx = aStar / 500.0 + fy
+            val fz = fy - bStar / 200.0
+            val x = D65_X * labFInverse(fx)
+            val z = D65_Z * labFInverse(fz)
+
+            val r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z
+            val g = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z
+            val b = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z
+            if (
+                r < -GAMUT_EPSILON || r > 1.0 + GAMUT_EPSILON ||
+                g < -GAMUT_EPSILON || g > 1.0 + GAMUT_EPSILON ||
+                b < -GAMUT_EPSILON || b > 1.0 + GAMUT_EPSILON
+            ) {
+                return false
+            }
+            bestR = r.coerceIn(0.0, 1.0)
+            bestG = g.coerceIn(0.0, 1.0)
+            bestB = b.coerceIn(0.0, 1.0)
+            return true
+        }
+
+        if (!trySolveChroma(clampedChroma)) {
             var lo = 0.0
             var hi = clampedChroma
-            var best = lchToLinearRgbIfInGamut(clampedTone, 0.0, cosH, sinH)
-                ?: doubleArrayOf(toneToLuminance(clampedTone), toneToLuminance(clampedTone), toneToLuminance(clampedTone))
+            trySolveChroma(0.0)
             repeat(18) {
                 val mid = (lo + hi) * 0.5
-                val candidate = lchToLinearRgbIfInGamut(clampedTone, mid, cosH, sinH)
-                if (candidate != null) {
-                    best = candidate
+                if (trySolveChroma(mid)) {
                     lo = mid
                 } else {
                     hi = mid
                 }
             }
-            best
         }
 
-        val r = (linearToSrgb(rgb[0]).coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
-        val g = (linearToSrgb(rgb[1]).coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
-        val b = (linearToSrgb(rgb[2]).coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
+        val r = (linearToSrgb(bestR).coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
+        val g = (linearToSrgb(bestG).coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
+        val b = (linearToSrgb(bestB).coerceIn(0.0, 1.0) * 255.0).roundToInt().coerceIn(0, 255)
         return (0xFF shl 24) or (r shl 16) or (g shl 8) or b
     }
 
@@ -118,9 +150,9 @@ object HctColorMath {
         Color(hctToArgb(hue = hue, chroma = chroma, tone = tone))
 
     fun relativeLuminance(argb: Int): Double {
-        val r = srgbToLinear(((argb ushr 16) and 0xFF) / 255.0)
-        val g = srgbToLinear(((argb ushr 8) and 0xFF) / 255.0)
-        val b = srgbToLinear((argb and 0xFF) / 255.0)
+        val r = SRGB_8BIT_TO_LINEAR[(argb ushr 16) and 0xFF]
+        val g = SRGB_8BIT_TO_LINEAR[(argb ushr 8) and 0xFF]
+        val b = SRGB_8BIT_TO_LINEAR[argb and 0xFF]
         return 0.2126 * r + 0.7152 * g + 0.0722 * b
     }
 
@@ -164,33 +196,6 @@ object HctColorMath {
 
     private fun toneToLuminance(tone: Double): Double =
         if (tone > 8.0) ((tone + 16.0) / 116.0).pow(3.0) else tone / LAB_KAPPA
-
-    private fun lchToLinearRgbIfInGamut(
-        lStar: Double,
-        chroma: Double,
-        cosH: Double,
-        sinH: Double,
-    ): DoubleArray? {
-        val aStar = chroma * cosH
-        val bStar = chroma * sinH
-        val fy = (lStar + 16.0) / 116.0
-        val fx = aStar / 500.0 + fy
-        val fz = fy - bStar / 200.0
-
-        val x = D65_X * labFInverse(fx)
-        val y = D65_Y * toneToLuminance(lStar)
-        val z = D65_Z * labFInverse(fz)
-
-        val r = 3.2404542 * x - 1.5371385 * y - 0.4985314 * z
-        val g = -0.9692660 * x + 1.8760108 * y + 0.0415560 * z
-        val b = 0.0556434 * x - 0.2040259 * y + 1.0572252 * z
-
-        val eps = 1e-5
-        if (r < -eps || r > 1.0 + eps || g < -eps || g > 1.0 + eps || b < -eps || b > 1.0 + eps) {
-            return null
-        }
-        return doubleArrayOf(r.coerceIn(0.0, 1.0), g.coerceIn(0.0, 1.0), b.coerceIn(0.0, 1.0))
-    }
 
     private fun labF(t: Double): Double =
         if (t > LAB_EPSILON) cbrt(t) else (LAB_KAPPA * t + 16.0) / 116.0

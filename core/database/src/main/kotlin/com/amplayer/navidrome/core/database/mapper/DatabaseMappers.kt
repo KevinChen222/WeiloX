@@ -22,6 +22,9 @@ import com.amplayer.navidrome.core.model.PluginPayloadSanitizer
 import com.amplayer.navidrome.core.model.ReplayGainInfo
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableMap
 
@@ -92,21 +95,10 @@ fun Album.toArtistCrossRefs(): List<AlbumArtistCrossRef> {
 }
 
 fun AlbumWithRelations.toDomain(): Album {
-    val scopedRefs = artistRefs
-        .asSequence()
-        .filter { it.serverId == album.serverId }
-        .sortedBy { it.position }
-        .toList()
-
-    val artists = scopedRefs
-        .filter { it.role == AlbumArtistCrossRef.ROLE_ARTIST }
-        .map { ArtistRef(id = it.artistId, name = it.artistName) }
-        .toImmutableList()
-
-    val albumArtists = scopedRefs
-        .filter { it.role == AlbumArtistCrossRef.ROLE_ALBUM_ARTIST }
-        .map { ArtistRef(id = it.artistId, name = it.artistName) }
-        .toImmutableList()
+    val (artists, albumArtists) = partitionAlbumArtistRefs(
+        artistRefs = artistRefs,
+        serverId = album.serverId,
+    )
 
     return Album(
         id = album.id,
@@ -119,7 +111,7 @@ fun AlbumWithRelations.toDomain(): Album {
         albumArtists = albumArtists,
         coverArtId = album.coverArtId,
         year = album.year,
-        genres = album.genres.toImmutableList(),
+        genres = if (album.genres.isEmpty()) persistentListOf() else album.genres.toImmutableList(),
         songCount = album.songCount,
         durationSec = album.durationSec,
         playCount = album.playCount,
@@ -127,7 +119,7 @@ fun AlbumWithRelations.toDomain(): Album {
         starredAtEpochMs = album.starredAtEpochMs,
         createdAtEpochMs = album.createdAtEpochMs,
         isCompilation = album.isCompilation,
-        discTitles = album.discTitles.toImmutableMap(),
+        discTitles = if (album.discTitles.isEmpty()) persistentMapOf() else album.discTitles.toImmutableMap(),
         musicFolderId = album.musicFolderId,
         copyright = album.copyright,
         recordLabel = album.recordLabel,
@@ -136,8 +128,70 @@ fun AlbumWithRelations.toDomain(): Album {
         originalReleaseDate = album.originalReleaseDate,
         musicBrainzId = album.musicBrainzId,
         sourcePayloadJson = album.sourcePayloadJson,
-        releaseTypes = album.releaseTypes.toImmutableList(),
+        releaseTypes = if (album.releaseTypes.isEmpty()) persistentListOf() else album.releaseTypes.toImmutableList(),
     )
+}
+
+private fun partitionAlbumArtistRefs(
+    artistRefs: List<AlbumArtistCrossRef>,
+    serverId: String,
+): Pair<ImmutableList<ArtistRef>, ImmutableList<ArtistRef>> {
+    if (artistRefs.isEmpty()) return persistentListOf<ArtistRef>() to persistentListOf()
+    var artistList: ArrayList<ArtistRef>? = null
+    var albumArtistList: ArrayList<ArtistRef>? = null
+    var lastArtistPos = Int.MIN_VALUE
+    var lastAlbumArtistPos = Int.MIN_VALUE
+    var artistsOutOfOrder = false
+    var albumArtistsOutOfOrder = false
+
+    for (i in artistRefs.indices) {
+        val ref = artistRefs[i]
+        if (ref.serverId != serverId) continue
+        when (ref.role) {
+            AlbumArtistCrossRef.ROLE_ARTIST -> {
+                if (!artistsOutOfOrder) {
+                    if (ref.position < lastArtistPos) {
+                        artistsOutOfOrder = true
+                    } else {
+                        lastArtistPos = ref.position
+                        val list = artistList ?: ArrayList<ArtistRef>(artistRefs.size).also { artistList = it }
+                        list.add(ArtistRef(id = ref.artistId, name = ref.artistName))
+                    }
+                }
+            }
+            AlbumArtistCrossRef.ROLE_ALBUM_ARTIST -> {
+                if (!albumArtistsOutOfOrder) {
+                    if (ref.position < lastAlbumArtistPos) {
+                        albumArtistsOutOfOrder = true
+                    } else {
+                        lastAlbumArtistPos = ref.position
+                        val list = albumArtistList ?: ArrayList<ArtistRef>(artistRefs.size).also { albumArtistList = it }
+                        list.add(ArtistRef(id = ref.artistId, name = ref.artistName))
+                    }
+                }
+            }
+        }
+    }
+
+    val artists = when {
+        artistsOutOfOrder -> artistRefs
+            .filter { it.serverId == serverId && it.role == AlbumArtistCrossRef.ROLE_ARTIST }
+            .sortedBy { it.position }
+            .map { ArtistRef(id = it.artistId, name = it.artistName) }
+            .toImmutableList()
+        artistList == null -> persistentListOf()
+        else -> artistList.toImmutableList()
+    }
+    val albumArtists = when {
+        albumArtistsOutOfOrder -> artistRefs
+            .filter { it.serverId == serverId && it.role == AlbumArtistCrossRef.ROLE_ALBUM_ARTIST }
+            .sortedBy { it.position }
+            .map { ArtistRef(id = it.artistId, name = it.artistName) }
+            .toImmutableList()
+        albumArtistList == null -> persistentListOf()
+        else -> albumArtistList.toImmutableList()
+    }
+    return artists to albumArtists
 }
 
 fun ReplayGainInfo.toEmbedded(): ReplayGainEmbedded? {
@@ -167,7 +221,10 @@ fun ReplayGainEmbedded.toDomain(): ReplayGainInfo = ReplayGainInfo(
     fallbackGainDb = fallbackGainDb,
 )
 
-fun Song.toEntity(createdAtEpochMs: Long? = this.createdAtEpochMs): SongEntity = SongEntity(
+fun Song.toEntity(
+    createdAtEpochMs: Long? = this.createdAtEpochMs,
+    payloadAlreadySanitized: Boolean = false,
+): SongEntity = SongEntity(
     serverId = serverId.value,
     id = id,
     title = title,
@@ -213,7 +270,7 @@ fun Song.toEntity(createdAtEpochMs: Long? = this.createdAtEpochMs): SongEntity =
     cuePregapFrames75 = cuePregapFrames75,
     bpm = bpm,
     playedAtEpochMs = playedAtEpochMs,
-    sourcePayloadJson = if (serverId.isPluginId) {
+    sourcePayloadJson = if (serverId.isPluginId && !payloadAlreadySanitized) {
         PluginPayloadSanitizer.sanitize(sourcePayloadJson)
     } else {
         sourcePayloadJson
@@ -277,28 +334,14 @@ fun Song.toGenreCrossRefs(): List<SongGenreCrossRef> {
 }
 
 fun SongWithRelations.toDomain(): Song {
-    val scopedArtists = artistRefs
-        .asSequence()
-        .filter { it.serverId == song.serverId }
-        .sortedBy { it.position }
-        .toList()
-
-    val artists = scopedArtists
-        .filter { it.role == SongArtistCrossRef.ROLE_ARTIST }
-        .map { ArtistRef(id = it.artistId, name = it.artistName) }
-        .toImmutableList()
-
-    val albumArtists = scopedArtists
-        .filter { it.role == SongArtistCrossRef.ROLE_ALBUM_ARTIST }
-        .map { ArtistRef(id = it.artistId, name = it.artistName) }
-        .toImmutableList()
-
-    val genres = genreRefs
-        .asSequence()
-        .filter { it.serverId == song.serverId }
-        .sortedBy { it.position }
-        .map { it.genreName }
-        .toImmutableList()
+    val (artists, albumArtists) = partitionSongArtistRefs(
+        artistRefs = artistRefs,
+        serverId = song.serverId,
+    )
+    val genres = mapScopedSongGenres(
+        genreRefs = genreRefs,
+        serverId = song.serverId,
+    )
 
     return Song(
         id = song.id,
@@ -332,7 +375,7 @@ fun SongWithRelations.toDomain(): Song {
         path = song.path,
         musicFolderId = song.musicFolderId,
         isExplicit = song.isExplicit,
-        composers = song.composers.toImmutableList(),
+        composers = if (song.composers.isEmpty()) persistentListOf() else song.composers.toImmutableList(),
         createdAtEpochMs = song.createdAtEpochMs,
         relativeDirectoryPath = song.relativeDirectoryPath,
         fileName = song.fileName,
@@ -351,6 +394,98 @@ fun SongWithRelations.toDomain(): Song {
         playedAtEpochMs = song.playedAtEpochMs,
         sourcePayloadJson = song.sourcePayloadJson,
     )
+}
+
+private fun partitionSongArtistRefs(
+    artistRefs: List<SongArtistCrossRef>,
+    serverId: String,
+): Pair<ImmutableList<ArtistRef>, ImmutableList<ArtistRef>> {
+    if (artistRefs.isEmpty()) return persistentListOf<ArtistRef>() to persistentListOf()
+    var artistList: ArrayList<ArtistRef>? = null
+    var albumArtistList: ArrayList<ArtistRef>? = null
+    var lastArtistPos = Int.MIN_VALUE
+    var lastAlbumArtistPos = Int.MIN_VALUE
+    var artistsOutOfOrder = false
+    var albumArtistsOutOfOrder = false
+
+    for (i in artistRefs.indices) {
+        val ref = artistRefs[i]
+        if (ref.serverId != serverId) continue
+        when (ref.role) {
+            SongArtistCrossRef.ROLE_ARTIST -> {
+                if (!artistsOutOfOrder) {
+                    if (ref.position < lastArtistPos) {
+                        artistsOutOfOrder = true
+                    } else {
+                        lastArtistPos = ref.position
+                        val list = artistList ?: ArrayList<ArtistRef>(artistRefs.size).also { artistList = it }
+                        list.add(ArtistRef(id = ref.artistId, name = ref.artistName))
+                    }
+                }
+            }
+            SongArtistCrossRef.ROLE_ALBUM_ARTIST -> {
+                if (!albumArtistsOutOfOrder) {
+                    if (ref.position < lastAlbumArtistPos) {
+                        albumArtistsOutOfOrder = true
+                    } else {
+                        lastAlbumArtistPos = ref.position
+                        val list = albumArtistList ?: ArrayList<ArtistRef>(artistRefs.size).also { albumArtistList = it }
+                        list.add(ArtistRef(id = ref.artistId, name = ref.artistName))
+                    }
+                }
+            }
+        }
+    }
+
+    val artists = when {
+        artistsOutOfOrder -> artistRefs
+            .filter { it.serverId == serverId && it.role == SongArtistCrossRef.ROLE_ARTIST }
+            .sortedBy { it.position }
+            .map { ArtistRef(id = it.artistId, name = it.artistName) }
+            .toImmutableList()
+        artistList == null -> persistentListOf()
+        else -> artistList.toImmutableList()
+    }
+    val albumArtists = when {
+        albumArtistsOutOfOrder -> artistRefs
+            .filter { it.serverId == serverId && it.role == SongArtistCrossRef.ROLE_ALBUM_ARTIST }
+            .sortedBy { it.position }
+            .map { ArtistRef(id = it.artistId, name = it.artistName) }
+            .toImmutableList()
+        albumArtistList == null -> persistentListOf()
+        else -> albumArtistList.toImmutableList()
+    }
+    return artists to albumArtists
+}
+
+private fun mapScopedSongGenres(
+    genreRefs: List<SongGenreCrossRef>,
+    serverId: String,
+): ImmutableList<String> {
+    if (genreRefs.isEmpty()) return persistentListOf()
+    var genreList: ArrayList<String>? = null
+    var lastPos = Int.MIN_VALUE
+    var outOfOrder = false
+    for (i in genreRefs.indices) {
+        val ref = genreRefs[i]
+        if (ref.serverId != serverId) continue
+        if (ref.position < lastPos) {
+            outOfOrder = true
+            break
+        }
+        lastPos = ref.position
+        val list = genreList ?: ArrayList<String>(genreRefs.size).also { genreList = it }
+        list.add(ref.genreName)
+    }
+    return when {
+        outOfOrder -> genreRefs
+            .filter { it.serverId == serverId }
+            .sortedBy { it.position }
+            .map { it.genreName }
+            .toImmutableList()
+        genreList == null -> persistentListOf()
+        else -> genreList.toImmutableList()
+    }
 }
 
 fun Artist.toEntity(): ArtistEntity = ArtistEntity(

@@ -50,6 +50,7 @@ import com.amplayer.navidrome.core.model.DitherMode
 import com.amplayer.navidrome.core.model.DspSettings
 import com.amplayer.navidrome.core.model.PerDeviceAudioProfile
 import com.amplayer.navidrome.ui.DetailCornerCircleButton
+import com.amplayer.navidrome.ui.rememberTopChromeBackdropMaxRecordHeightPxProvider
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.player.EditableDeviceCategories
@@ -108,6 +109,8 @@ internal fun HifiDspSettingsPage(
     var autoEqText by remember { mutableStateOf("") }
     var expandedBandIndex by remember { mutableStateOf<Int?>(0) }
 
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
+
     Box(
         modifier = modifier
             .fillMaxSize()
@@ -123,6 +126,7 @@ internal fun HifiDspSettingsPage(
                     backdrop = topBarBackdrop,
                     enabled = true,
                     freezeRecording = freezeTopBlur,
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
                 .mochiContainedScroll(pageOverscroll)
                 .testTag("settings_hifi_dsp_list"),

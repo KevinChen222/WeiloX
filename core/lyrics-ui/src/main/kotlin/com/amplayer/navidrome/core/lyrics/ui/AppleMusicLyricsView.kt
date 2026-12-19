@@ -928,6 +928,12 @@ fun AppleMusicLyricsView(
                 } else {
                     0f
                 }
+                val lineKeys = remember(trackKey, track.lines) {
+                    Array(track.lines.size) { index ->
+                        val line = track.lines[index]
+                        "${trackKey}_${index}_${line.startTimeMs}_${line.isInterlude}"
+                    }
+                }
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(
@@ -1077,23 +1083,17 @@ fun AppleMusicLyricsView(
                 ) {
                     itemsIndexed(
                         items = track.lines,
-                        key = { index, line -> "${trackKey}_${index}_${line.startTimeMs}_${line.isInterlude}" },
+                        key = { index, _ -> lineKeys[index] },
+                        contentType = { _, line -> if (line.isInterlude) "interlude" else "lyric_line" },
                     ) { index, line ->
                         val isFocused = index in focusState.allIndices
-                        val distance = if (track.isSynced) {
-                            minOf(
-                                LyricsPhysicsMath.distanceFromFocus(rowIndex = index, focus = focusState),
-                                5,
-                            )
-                        } else {
-                            0
-                        }
                         val signedDistance = if (track.isSynced) {
                             LyricsPhysicsMath.signedDistanceFromFocus(rowIndex = index, focus = focusState)
                                 .coerceIn(-2, 5)
                         } else {
                             0
                         }
+                        val distance = abs(signedDistance)
 
                         LyricsLineRow(
                             rowIndex = index,
@@ -1114,6 +1114,7 @@ fun AppleMusicLyricsView(
                             redrawSignalProvider = redrawSignalProvider,
                             blurPool = blurPool,
                             inactiveLineBlurEnabled = inactiveLineBlurEnabled,
+                            isStarted = isStarted,
                             isExpandedLayout = isExpandedLayout,
                             onLineClick = stableOnLineClick,
                             onLineLongClick = stableOnLineLongClick,
@@ -1129,7 +1130,7 @@ fun AppleMusicLyricsView(
                         )
                     }
 
-                    item(key = "lyrics_bottom_spacer") {
+                    item(key = "lyrics_bottom_spacer", contentType = "bottom_spacer") {
                         Spacer(
                             modifier = Modifier
                                 .fillMaxWidth()

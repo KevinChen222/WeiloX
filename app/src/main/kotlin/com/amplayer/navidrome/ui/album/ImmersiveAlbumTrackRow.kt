@@ -15,7 +15,9 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,6 +25,7 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
@@ -62,7 +65,6 @@ import com.amplayer.navidrome.ui.resolveSongDownloadActionOutcome
 import com.amplayer.navidrome.ui.showNotice
 import com.amplayer.navidrome.ui.showSongMenu
 import kotlinx.collections.immutable.ImmutableList
-import kotlinx.collections.immutable.ImmutableSet
 import ui.feice.mochi.basic.Text
 
 internal val ALBUM_TRACK_NUMBER_SLOT_WIDTH = 22.dp
@@ -122,8 +124,16 @@ internal fun resolveAlbumTrackArtistSubtitle(
 }
 
 private class TrackRowBoundsHolder {
-    var centerYFraction: Float = 0.45f
-    var boundsInRoot: Rect? = null
+    var coordinates: LayoutCoordinates? = null
+
+    fun resolve(rootHeightPx: Int): Pair<Float, Rect?> {
+        val attached = coordinates?.takeIf { it.isAttached } ?: return 0.45f to null
+        val bounds = attached.boundsInRoot()
+        val rootHeight = rootHeightPx.coerceAtLeast(1).toFloat()
+        val centerY = bounds.top + bounds.height * 0.5f
+        val fraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+        return fraction to bounds
+    }
 }
 
 @Composable
@@ -141,7 +151,7 @@ internal fun AlbumTrackSwipeRowItem(
     trackMoreInk: Color,
     hairlineDivider: Color,
     ambientPalette: ArtworkPalette,
-    downloadedSongIds: ImmutableSet<String>,
+    isSongDownloaded: Boolean,
     contextMenu: AmContextMenuState?,
     appMenuBackdrop: LiquidBackdrop?,
     toastController: WeiloToastController,
@@ -161,7 +171,7 @@ internal fun AlbumTrackSwipeRowItem(
     val colors = AmTheme.colors
     val context = LocalContext.current
     val songActions = LocalSongActions.current
-    val isSongDownloaded = song.id in downloadedSongIds
+    val latestIsSongDownloaded by rememberUpdatedState(isSongDownloaded)
     val openSongContextMenu: (Float, Rect?, String?) -> Unit = { anchorY, anchorBounds, anchorId ->
         contextMenu?.showSongMenu(
             song = song,
@@ -205,7 +215,7 @@ internal fun AlbumTrackSwipeRowItem(
             onDownload = { target ->
                 val outcome = resolveSongDownloadActionOutcome(
                     isLocalFolder = target.serverId.isLocalFolderId,
-                    isDownloaded = target.id in downloadedSongIds,
+                    isDownloaded = if (target.id == song.id) latestIsSongDownloaded else isSongDownloaded,
                     canDownload = onDownloadSong != null,
                 )
                 if (outcome == SongDownloadActionOutcome.START_DOWNLOAD) {
@@ -301,11 +311,7 @@ internal fun ImmersiveAlbumTrackRow(
             .heightIn(min = ALBUM_TRACK_ROW_HEIGHT)
             .testTag("track_row_${song.id}")
             .onGloballyPositioned { coords ->
-                val bounds = coords.boundsInRoot()
-                boundsHolder.boundsInRoot = bounds
-                val rootHeight = view.height.coerceAtLeast(1).toFloat()
-                val centerY = bounds.top + bounds.height * 0.5f
-                boundsHolder.centerYFraction = (centerY / rootHeight).coerceIn(0.05f, 0.95f)
+                boundsHolder.coordinates = coords
             },
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -325,7 +331,10 @@ internal fun ImmersiveAlbumTrackRow(
                     interactionSource = rowInteraction,
                     indication = rowIndication,
                     onClick = onPlay,
-                    onLongClick = { onOpenContextMenu(boundsHolder.centerYFraction, boundsHolder.boundsInRoot, null) },
+                    onLongClick = {
+                        val (fraction, bounds) = boundsHolder.resolve(view.height)
+                        onOpenContextMenu(fraction, bounds, null)
+                    },
                 ),
             verticalAlignment = Alignment.CenterVertically,
         ) {

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.lyrics.physics
 
+import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.core.model.LyricLine
 import kotlin.math.abs
 import kotlin.math.roundToLong
@@ -275,11 +276,23 @@ enum class KaraokeWordSweepRegion {
 /**
  * Resolved row-level horizontal sweep edge geometry (in DrawScope pixels).
  */
+@Immutable
 data class KaraokeRowSweepState(
     val progress01: Float,
     val fadeCenterX: Float,
     val fadeStartX: Float,
     val fadeEndX: Float,
+)
+
+/**
+ * Reusable zero-allocation scratch holder populated by [LyricsSweepMath.fillRowSweepState] inside
+ * 60/120Hz `onDrawBehind` loops.
+ */
+class MutableKaraokeRowSweepState(
+    var progress01: Float = 0f,
+    var fadeCenterX: Float = 0f,
+    var fadeStartX: Float = 0f,
+    var fadeEndX: Float = 0f,
 )
 
 /**
@@ -300,12 +313,25 @@ enum class InactiveKaraokeLineMode {
  * Axis-aligned soft Gaussian optical bloom ellipse for sustained long syllables (`>= 600ms`).
  * Fades smoothly to `alpha = 0` at its elliptical perimeter with zero `setShadowLayer` or box clip.
  */
+@Immutable
 data class KaraokeOpticalBloom(
     val centerX: Float,
     val centerY: Float,
     val radiusX: Float,
     val radiusY: Float,
     val alpha: Float,
+)
+
+/**
+ * Reusable zero-allocation scratch holder populated by [LyricsSweepMath.fillLongSyllableBloom]
+ * inside 60/120Hz `onDrawBehind` loops.
+ */
+class MutableKaraokeOpticalBloom(
+    var centerX: Float = 0f,
+    var centerY: Float = 0f,
+    var radiusX: Float = 0f,
+    var radiusY: Float = 0f,
+    var alpha: Float = 0f,
 )
 
 /**
@@ -353,6 +379,33 @@ object LyricsSweepMath {
         featherWidthPx: Float,
         isRtl: Boolean,
     ): KaraokeRowSweepState {
+        val out = fillRowSweepState(
+            minX = minX,
+            maxX = maxX,
+            currentPixelX = currentPixelX,
+            featherWidthPx = featherWidthPx,
+            isRtl = isRtl,
+            out = MutableKaraokeRowSweepState(),
+        )
+        return KaraokeRowSweepState(
+            progress01 = out.progress01,
+            fadeCenterX = out.fadeCenterX,
+            fadeStartX = out.fadeStartX,
+            fadeEndX = out.fadeEndX,
+        )
+    }
+
+    /**
+     * Zero-allocation variant of [computeRowSweepState] writing directly into [out].
+     */
+    fun fillRowSweepState(
+        minX: Float,
+        maxX: Float,
+        currentPixelX: Float,
+        featherWidthPx: Float,
+        isRtl: Boolean,
+        out: MutableKaraokeRowSweepState,
+    ): MutableKaraokeRowSweepState {
         val totalWidth = (maxX - minX).coerceAtLeast(0f)
         val safeFeather = featherWidthPx.coerceAtLeast(1f)
         val halfFeather = safeFeather * 0.5f
@@ -374,12 +427,11 @@ object LyricsSweepMath {
         } else {
             (minX - halfFeather) + (totalWidth + safeFeather) * progress01
         }
-        return KaraokeRowSweepState(
-            progress01 = progress01,
-            fadeCenterX = fadeCenterX,
-            fadeStartX = fadeCenterX - halfFeather,
-            fadeEndX = fadeCenterX + halfFeather,
-        )
+        out.progress01 = progress01
+        out.fadeCenterX = fadeCenterX
+        out.fadeStartX = fadeCenterX - halfFeather
+        out.fadeEndX = fadeCenterX + halfFeather
+        return out
     }
 
     /**
@@ -597,19 +649,54 @@ object LyricsSweepMath {
         glowBlurPx: Float,
         maxAlpha: Float = LyricsPhysicsMath.LONG_SYLLABLE_MAX_GLOW_ALPHA,
     ): KaraokeOpticalBloom? {
-        if (wordWidth <= 0f || wordHeight <= 0f || glowBlurPx <= 0f || maxAlpha <= 0f) return null
+        val scratch = MutableKaraokeOpticalBloom()
+        if (
+            !fillLongSyllableBloom(
+                wordLeft = wordLeft,
+                wordTop = wordTop,
+                wordWidth = wordWidth,
+                wordHeight = wordHeight,
+                wordProgress = wordProgress,
+                glowBlurPx = glowBlurPx,
+                out = scratch,
+                maxAlpha = maxAlpha,
+            )
+        ) {
+            return null
+        }
+        return KaraokeOpticalBloom(
+            centerX = scratch.centerX,
+            centerY = scratch.centerY,
+            radiusX = scratch.radiusX,
+            radiusY = scratch.radiusY,
+            alpha = scratch.alpha,
+        )
+    }
+
+    /**
+     * Zero-allocation variant of [computeLongSyllableBloom] populating [out] in place and returning
+     * `true` when bloom alpha exceeds [MIN_OPTICAL_BLOOM_ALPHA], or `false` when imperceptible.
+     */
+    fun fillLongSyllableBloom(
+        wordLeft: Float,
+        wordTop: Float,
+        wordWidth: Float,
+        wordHeight: Float,
+        wordProgress: Float,
+        glowBlurPx: Float,
+        out: MutableKaraokeOpticalBloom,
+        maxAlpha: Float = LyricsPhysicsMath.LONG_SYLLABLE_MAX_GLOW_ALPHA,
+    ): Boolean {
+        if (wordWidth <= 0f || wordHeight <= 0f || glowBlurPx <= 0f || maxAlpha <= 0f) return false
         val envelope = LyricsPhysicsMath.longSyllableEnvelope(wordProgress)
         val alpha = (maxAlpha * envelope).coerceIn(0f, 1f)
-        if (alpha <= MIN_OPTICAL_BLOOM_ALPHA) return null
-        val radiusX = wordWidth * 0.52f + glowBlurPx
-        val radiusY = wordHeight * 0.46f + glowBlurPx
-        return KaraokeOpticalBloom(
-            centerX = wordLeft + wordWidth * 0.5f,
-            centerY = wordTop + wordHeight * 0.52f,
-            radiusX = radiusX,
-            radiusY = radiusY,
-            alpha = alpha,
-        )
+        if (alpha <= MIN_OPTICAL_BLOOM_ALPHA) return false
+        out.centerX = wordLeft + wordWidth * 0.5f
+        out.centerY = wordTop + wordHeight * 0.52f
+        out.radiusX = wordWidth * 0.52f + glowBlurPx
+        out.radiusY = wordHeight * 0.46f + glowBlurPx
+        out.alpha = alpha
+        return true
     }
 
     private const val MIN_OPTICAL_BLOOM_ALPHA: Float = 0.002f

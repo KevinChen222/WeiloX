@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -35,6 +36,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.LocalLiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.isLiquidGlassLensSupportedShape
 import com.amplayer.navidrome.core.liquidglass.optics.liquidBackdropSurface
 import com.amplayer.navidrome.core.liquidglass.physics.LiquidButtonState
+import com.amplayer.navidrome.core.liquidglass.physics.LiquidGlassOutlineCache
 import com.amplayer.navidrome.core.liquidglass.physics.drawDualContrastGlassContour
 import com.amplayer.navidrome.core.liquidglass.physics.drawInsetFeatheredGlassVeil
 import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
@@ -211,6 +213,7 @@ fun Modifier.liquidInteractiveGlass(
     val density = LocalDensity.current
     val reducedMotion = rememberReducedMotion()
     val highlightTuning = LocalLiquidGlassTuning.current.pressHighlight
+    val outlineCache = remember { LiquidGlassOutlineCache() }
 
     return this
         .liquidButtonGesture(
@@ -238,6 +241,7 @@ fun Modifier.liquidInteractiveGlass(
                 highlightColor = highlightColor,
                 isLightSurface = isLightSurface,
                 tuning = highlightTuning,
+                outlineCache = outlineCache,
             )
         }
 }
@@ -334,6 +338,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
     val optics = tuning.optics
     val density = LocalDensity.current
     val dynamicPalette = LocalLiquidGlassPalette.current
+    val outlineCache = remember { LiquidGlassOutlineCache() }
     val staticLightWeight = resolveLiquidGlassButtonLightSurfaceWeight(
         style = style,
         envIsDark = env.isDark,
@@ -464,9 +469,15 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 drawRect(tints.primaryFill)
             } else {
                 if (style == LiquidGlassStyle.ON_ARTWORK && tints.secondaryScrim.alpha > 0.001f) {
-                    drawInsetFeatheredGlassVeil(tintColor = tints.secondaryScrim)
+                    drawInsetFeatheredGlassVeil(
+                        tintColor = tints.secondaryScrim,
+                        outlineCache = outlineCache,
+                    )
                 }
-                drawInsetFeatheredGlassVeil(tintColor = tints.primaryFill)
+                drawInsetFeatheredGlassVeil(
+                    tintColor = tints.primaryFill,
+                    outlineCache = outlineCache,
+                )
             }
         },
         onDrawFront = {
@@ -480,6 +491,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 isLightSurface = liveIsLight,
                 edgeBoost = def.edgeBoost,
                 tuning = highlightTuning,
+                outlineCache = outlineCache,
                 lightSurfaceWeight = liveLightWeight,
                 backdropDarkness = liveBackdropDarkness,
             )
@@ -489,6 +501,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                 highlightColor = Color.White,
                 isLightSurface = liveIsLight,
                 tuning = highlightTuning,
+                outlineCache = outlineCache,
                 lightSurfaceWeight = liveLightWeight,
             )
         },
@@ -521,6 +534,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                         isLightSurface = liveIsLight,
                         edgeBoost = def.edgeBoost,
                         tuning = highlightTuning,
+                        outlineCache = outlineCache,
                         lightSurfaceWeight = liveLightWeight,
                         backdropDarkness = liveBackdropDarkness,
                     )
@@ -530,6 +544,7 @@ private fun Modifier.liquidGlassButtonVisualLayer(
                         highlightColor = Color.White,
                         isLightSurface = liveIsLight,
                         tuning = highlightTuning,
+                        outlineCache = outlineCache,
                         lightSurfaceWeight = liveLightWeight,
                     )
                 }

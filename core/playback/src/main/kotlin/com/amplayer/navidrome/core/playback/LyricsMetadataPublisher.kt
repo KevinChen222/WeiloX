@@ -188,14 +188,27 @@ internal class LyricsMetadataPublisher(
         val baseOverlay = currentTrackMetadataOverlay
             ?.takeIf { it.queueItemId == activeItem.queueItemId }
             ?: CurrentTrackMetadataOverlay(queueItemId = activeItem.queueItemId)
-        val logicalFormatted = ColorOsLyricInfoFormatter.format(
+        val formattedPair = ColorOsLyricInfoFormatter.formatWithConditionalRevision(
             song = activeItem.song,
             track = track,
+            previousLogicalJson = baseOverlay.lyricInfoLogicalJson,
+            nextRevisionProvider = { nextLyricInfoRevision(exo, baseOverlay.lyricInfoRevision) },
             showTranslation = showTranslation,
             artistOverride = baseOverlay.lockscreenSubtitleOverride,
-            revision = null,
         )
-        val targetLogicalJson = logicalFormatted ?: if (baseOverlay.hasPublishedLyricInfo) {
+        if (formattedPair != null) {
+            if (formattedPair.logicalJson == baseOverlay.lyricInfoLogicalJson) return
+            currentTrackMetadataOverlay = baseOverlay.copy(
+                lyricInfoJson = formattedPair.revisionedJson,
+                lyricInfoLogicalJson = formattedPair.logicalJson,
+                lyricInfoRevision = formattedPair.revision,
+                hasPublishedLyricInfo = true,
+            )
+            applyCurrentTrackMetadataOverlay(activeItem)
+            return
+        }
+
+        val targetLogicalJson = if (baseOverlay.hasPublishedLyricInfo) {
             ColorOsLyricInfoFormatter.formatNoLyric(
                 song = activeItem.song,
                 artistOverride = baseOverlay.lockscreenSubtitleOverride,
@@ -207,15 +220,7 @@ internal class LyricsMetadataPublisher(
         if (targetLogicalJson == baseOverlay.lyricInfoLogicalJson) return
 
         val nextRev = nextLyricInfoRevision(exo, baseOverlay.lyricInfoRevision)
-        val targetJson = if (logicalFormatted != null) {
-            ColorOsLyricInfoFormatter.format(
-                song = activeItem.song,
-                track = track,
-                showTranslation = showTranslation,
-                artistOverride = baseOverlay.lockscreenSubtitleOverride,
-                revision = nextRev,
-            )
-        } else if (targetLogicalJson != null) {
+        val targetJson = if (targetLogicalJson != null) {
             ColorOsLyricInfoFormatter.formatNoLyric(
                 song = activeItem.song,
                 artistOverride = baseOverlay.lockscreenSubtitleOverride,
@@ -229,7 +234,7 @@ internal class LyricsMetadataPublisher(
             lyricInfoJson = targetJson,
             lyricInfoLogicalJson = targetLogicalJson,
             lyricInfoRevision = nextRev,
-            hasPublishedLyricInfo = logicalFormatted != null,
+            hasPublishedLyricInfo = false,
         )
         applyCurrentTrackMetadataOverlay(activeItem)
     }
@@ -380,27 +385,21 @@ internal class LyricsMetadataPublisher(
             baseOverlay.hasPublishedLyricInfo &&
             latestExternalLyricsQueueItemId == queueItem.queueItemId
         ) {
-            val logicalFormatted = ColorOsLyricInfoFormatter.format(
+            val formattedPair = ColorOsLyricInfoFormatter.formatWithConditionalRevision(
                 song = queueItem.song,
                 track = latestExternalLyricsTrack,
+                previousLogicalJson = baseOverlay.lyricInfoLogicalJson,
+                nextRevisionProvider = { nextLyricInfoRevision(playerProvider(), baseOverlay.lyricInfoRevision) },
                 showTranslation = latestExternalLyricsShowTranslation,
                 artistOverride = displayText,
-                revision = null,
             )
-            if (logicalFormatted != null && logicalFormatted != baseOverlay.lyricInfoLogicalJson) {
-                val nextRev = nextLyricInfoRevision(playerProvider(), baseOverlay.lyricInfoRevision)
-                val revisioned = ColorOsLyricInfoFormatter.format(
-                    song = queueItem.song,
-                    track = latestExternalLyricsTrack,
-                    showTranslation = latestExternalLyricsShowTranslation,
-                    artistOverride = displayText,
-                    revision = nextRev,
-                )
-                if (revisioned != null) {
-                    updatedLyricInfoJson = revisioned
-                    updatedLyricInfoLogicalJson = logicalFormatted
-                    updatedLyricInfoRevision = nextRev
-                }
+            if (formattedPair != null &&
+                formattedPair.logicalJson != baseOverlay.lyricInfoLogicalJson &&
+                formattedPair.revisionedJson != null
+            ) {
+                updatedLyricInfoJson = formattedPair.revisionedJson
+                updatedLyricInfoLogicalJson = formattedPair.logicalJson
+                updatedLyricInfoRevision = formattedPair.revision
             }
         }
 

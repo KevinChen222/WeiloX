@@ -135,7 +135,7 @@ object DailyRecommendationRanker {
     internal const val BPM_CLUSTER_SIGMA = 12.0
 
     private const val COLD_START_EVENT_THRESHOLD = 10
-    private const val FNV_OFFSET = -3750763034362895579L
+    internal const val FNV_OFFSET = -3750763034362895579L
     private const val FNV_PRIME = 1_099_511_628_211L
 
     fun rank(input: RankInput): List<Song> = rankWithAffinity(input).songs
@@ -236,9 +236,13 @@ object DailyRecommendationRanker {
         return if (songId in input.exposedIds) 1 else null
     }
 
-    internal fun styleKeys(song: Song, input: RankInput): Set<String> {
-        val genres = genreKeys(song)
-        val categories = RecommendationTrackTraits.categoryKeys(song, resolveDecade(song, song.albumId?.let(input.albumSignals::get)))
+    internal fun styleKeys(
+        song: Song,
+        input: RankInput,
+        genres: Set<String> = genreKeys(song),
+        decade: Int? = resolveDecade(song, song.albumId?.let(input.albumSignals::get)),
+    ): Set<String> {
+        val categories = RecommendationTrackTraits.categoryKeys(song, decade)
         return if (categories.isEmpty()) genres else genres + categories
     }
 
@@ -283,20 +287,39 @@ object DailyRecommendationRanker {
 
     internal fun decay(ageMs: Long, halfLifeMs: Double): Double = StrictMath.pow(2.0, -ageMs / halfLifeMs)
 
-    internal fun normalized(value: String): String = Normalizer
-        .normalize(value, Normalizer.Form.NFKC)
-        .trim()
-        .lowercase(Locale.ROOT)
+    internal fun normalized(value: String): String {
+        if (value.isEmpty()) return ""
+        val nfkc = if (isPureAscii(value)) value else Normalizer.normalize(value, Normalizer.Form.NFKC)
+        return nfkc.trim().lowercase(Locale.ROOT)
+    }
 
     internal fun stableHash(vararg parts: String): Long {
         var hash = FNV_OFFSET
         for (part in parts) {
+            hash = fnvUpdatePart(hash, part)
+        }
+        return hash
+    }
+
+    internal fun fnvUpdatePart(initialHash: Long, part: String): Long {
+        var hash = initialHash
+        if (isPureAscii(part)) {
+            for (i in 0 until part.length) {
+                hash = (hash xor part[i].code.toLong()) * FNV_PRIME
+            }
+        } else {
             for (byte in part.toByteArray(StandardCharsets.UTF_8)) {
                 hash = (hash xor (byte.toLong() and 0xffL)) * FNV_PRIME
             }
-            hash = (hash xor 0xffL) * FNV_PRIME
         }
-        return hash
+        return (hash xor 0xffL) * FNV_PRIME
+    }
+
+    private fun isPureAscii(value: String): Boolean {
+        for (i in 0 until value.length) {
+            if (value[i].code >= 0x80) return false
+        }
+        return true
     }
 
     // Avalanche before extracting the jitter bits; adjacent IDs otherwise get correlated jitter.

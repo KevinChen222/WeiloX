@@ -58,6 +58,176 @@ import com.amplayer.navidrome.core.designsystem.theme.ArtworkPaletteExtractor.Co
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPaletteExtractor.Companion.isLightAlbumBackdrop
 
 internal object ArtworkPalettePipelines {
+
+    private class Rgb555HistogramScratch {
+        val slotByBin = IntArray(32_768) { -1 }
+        var bins = IntArray(512)
+        var weights = DoubleArray(512)
+        var sumR = DoubleArray(512)
+        var sumG = DoubleArray(512)
+        var sumB = DoubleArray(512)
+        var counts = IntArray(512)
+        var sumRL = LongArray(512)
+        var sumGL = LongArray(512)
+        var sumBL = LongArray(512)
+        var topSlots = IntArray(32)
+        var size = 0
+        var inUse = false
+
+        fun release() {
+            for (i in 0 until size) {
+                slotByBin[bins[i]] = -1
+            }
+            size = 0
+            inUse = false
+        }
+
+        private fun grow() {
+            val newCap = bins.size * 2
+            bins = bins.copyOf(newCap)
+            weights = weights.copyOf(newCap)
+            sumR = sumR.copyOf(newCap)
+            sumG = sumG.copyOf(newCap)
+            sumB = sumB.copyOf(newCap)
+            counts = counts.copyOf(newCap)
+            sumRL = sumRL.copyOf(newCap)
+            sumGL = sumGL.copyOf(newCap)
+            sumBL = sumBL.copyOf(newCap)
+        }
+
+        fun addWeighted(bin: Int, w: Double, r: Int, g: Int, b: Int) {
+            var slot = slotByBin[bin]
+            if (slot < 0) {
+                if (size == bins.size) grow()
+                slot = size++
+                slotByBin[bin] = slot
+                bins[slot] = bin
+                weights[slot] = w
+                sumR[slot] = r * w
+                sumG[slot] = g * w
+                sumB[slot] = b * w
+            } else {
+                weights[slot] += w
+                sumR[slot] += r * w
+                sumG[slot] += g * w
+                sumB[slot] += b * w
+            }
+        }
+
+        fun addCount(bin: Int, r: Int, g: Int, b: Int) {
+            var slot = slotByBin[bin]
+            if (slot < 0) {
+                if (size == bins.size) grow()
+                slot = size++
+                slotByBin[bin] = slot
+                bins[slot] = bin
+                counts[slot] = 1
+                sumRL[slot] = r.toLong()
+                sumGL[slot] = g.toLong()
+                sumBL[slot] = b.toLong()
+            } else {
+                counts[slot] += 1
+                sumRL[slot] += r.toLong()
+                sumGL[slot] += g.toLong()
+                sumBL[slot] += b.toLong()
+            }
+        }
+
+        private fun hashMapTableMask(): Int {
+            var cap = 256
+            while (size > (cap * 3) ushr 2) {
+                cap = cap shl 1
+            }
+            return cap - 1
+        }
+
+        /**
+         * Selects top-[maxCount] slots sorted descending by [weights], breaking exact ties by
+         * `HashMap(256)` 15-bit key bucket order (`bin & tableMask`, then insertion slot) so
+         * synthetic equal-area test covers remain 100% deterministic and identical.
+         */
+        fun selectTopWeightedSlots(maxCount: Int): Int {
+            val k = min(size, maxCount)
+            if (k <= 0) return 0
+            if (topSlots.size < k) topSlots = IntArray(k)
+            val mask = hashMapTableMask()
+            var filled = 0
+            for (slot in 0 until size) {
+                val w = weights[slot]
+                val bucket = bins[slot] and mask
+                var pos = filled
+                while (pos > 0) {
+                    val prev = topSlots[pos - 1]
+                    val prevW = weights[prev]
+                    val beatsPrev = if (w != prevW) {
+                        w > prevW
+                    } else {
+                        val prevBucket = bins[prev] and mask
+                        if (bucket != prevBucket) bucket < prevBucket else slot < prev
+                    }
+                    if (!beatsPrev) break
+                    if (pos < k) {
+                        topSlots[pos] = prev
+                    }
+                    pos--
+                }
+                if (pos < k) {
+                    topSlots[pos] = slot
+                    if (filled < k) filled++
+                }
+            }
+            return filled
+        }
+
+        /**
+         * Selects top-[maxCount] slots sorted descending by [counts], breaking exact ties by
+         * `HashMap(256)` 15-bit key bucket order (`bin & tableMask`, then insertion slot).
+         */
+        fun selectTopCountSlots(maxCount: Int): Int {
+            val k = min(size, maxCount)
+            if (k <= 0) return 0
+            if (topSlots.size < k) topSlots = IntArray(k)
+            val mask = hashMapTableMask()
+            var filled = 0
+            for (slot in 0 until size) {
+                val c = counts[slot]
+                val bucket = bins[slot] and mask
+                var pos = filled
+                while (pos > 0) {
+                    val prev = topSlots[pos - 1]
+                    val prevC = counts[prev]
+                    val beatsPrev = if (c != prevC) {
+                        c > prevC
+                    } else {
+                        val prevBucket = bins[prev] and mask
+                        if (bucket != prevBucket) bucket < prevBucket else slot < prev
+                    }
+                    if (!beatsPrev) break
+                    if (pos < k) {
+                        topSlots[pos] = prev
+                    }
+                    pos--
+                }
+                if (pos < k) {
+                    topSlots[pos] = slot
+                    if (filled < k) filled++
+                }
+            }
+            return filled
+        }
+    }
+
+    private val histogramScratchLocal = ThreadLocal.withInitial { Rgb555HistogramScratch() }
+
+    private fun acquireHistogramScratch(): Rgb555HistogramScratch {
+        val local = histogramScratchLocal.get()
+        return if (local != null && !local.inUse) {
+            local.inUse = true
+            local
+        } else {
+            Rgb555HistogramScratch().apply { inUse = true }
+        }
+    }
     /**
      * Theme-invariant Album Detail surround-weighted solid color extractor.
      */
@@ -84,59 +254,60 @@ internal object ArtworkPalettePipelines {
         val halfW = (effectiveW - 1).coerceAtLeast(1) * 0.5
         val halfH = (effectiveH - 1).coerceAtLeast(1) * 0.5
 
-        val binWeight = HashMap<Int, Double>(256)
-        val binSumR = HashMap<Int, Double>(256)
-        val binSumG = HashMap<Int, Double>(256)
-        val binSumB = HashMap<Int, Double>(256)
-        var totalWeight = 0.0
+        val scratch = acquireHistogramScratch()
+        val topBins: List<MutableLabCluster>
+        try {
+            var totalWeight = 0.0
+            for (idx in pixels.indices) {
+                val argb = pixels[idx]
+                val alpha = (argb ushr 24) and 0xFF
+                if (alpha < 128) continue
 
-        for (idx in pixels.indices) {
-            val argb = pixels[idx]
-            val alpha = (argb ushr 24) and 0xFF
-            if (alpha < 128) continue
+                val x = idx % effectiveW
+                val y = (idx / effectiveW).coerceAtMost(effectiveH - 1)
+                val dx = min(x, effectiveW - 1 - x) / halfW
+                val dy = min(y, effectiveH - 1 - y) / halfH
+                val edgeDist = min(dx, dy).coerceIn(0.0, 1.0)
+                val spatialWeight = when {
+                    edgeDist <= 0.04 -> ALBUM_OUTERMOST_RIM_WEIGHT
+                    edgeDist <= 0.24 -> ALBUM_SURROUND_RING_WEIGHT
+                    edgeDist <= 0.44 -> ALBUM_MID_RING_WEIGHT
+                    else -> ALBUM_CENTER_SUBJECT_WEIGHT
+                }
 
-            val x = idx % effectiveW
-            val y = (idx / effectiveW).coerceAtMost(effectiveH - 1)
-            val dx = min(x, effectiveW - 1 - x) / halfW
-            val dy = min(y, effectiveH - 1 - y) / halfH
-            val edgeDist = min(dx, dy).coerceIn(0.0, 1.0)
-            val spatialWeight = when {
-                edgeDist <= 0.04 -> ALBUM_OUTERMOST_RIM_WEIGHT
-                edgeDist <= 0.24 -> ALBUM_SURROUND_RING_WEIGHT
-                edgeDist <= 0.44 -> ALBUM_MID_RING_WEIGHT
-                else -> ALBUM_CENTER_SUBJECT_WEIGHT
+                val r = (argb ushr 16) and 0xFF
+                val g = (argb ushr 8) and 0xFF
+                val b = argb and 0xFF
+                val bin = ((r ushr 3) shl 10) or ((g ushr 3) shl 5) or (b ushr 3)
+                scratch.addWeighted(bin, spatialWeight, r, g, b)
+                totalWeight += spatialWeight
             }
 
-            val r = (argb ushr 16) and 0xFF
-            val g = (argb ushr 8) and 0xFF
-            val b = argb and 0xFF
-            val bin = ((r ushr 3) shl 10) or ((g ushr 3) shl 5) or (b ushr 3)
-            binWeight[bin] = (binWeight[bin] ?: 0.0) + spatialWeight
-            binSumR[bin] = (binSumR[bin] ?: 0.0) + r * spatialWeight
-            binSumG[bin] = (binSumG[bin] ?: 0.0) + g * spatialWeight
-            binSumB[bin] = (binSumB[bin] ?: 0.0) + b * spatialWeight
-            totalWeight += spatialWeight
-        }
+            if (totalWeight <= 1e-6) {
+                return AlbumBackdropPalette.Default.copy(coverArtId = coverArtId)
+            }
 
-        if (totalWeight <= 1e-6) {
-            return AlbumBackdropPalette.Default.copy(coverArtId = coverArtId)
-        }
-
-        val topBins = binWeight.entries
-            .sortedByDescending { it.value }
-            .take(ALBUM_MAX_QUANTIZED_BINS)
-            .map { (bin, w) ->
-                val avgR = (binSumR[bin]!! / w).coerceIn(0.0, 255.0)
-                val avgG = (binSumG[bin]!! / w).coerceIn(0.0, 255.0)
-                val avgB = (binSumB[bin]!! / w).coerceIn(0.0, 255.0)
+            val topCount = scratch.selectTopWeightedSlots(ALBUM_MAX_QUANTIZED_BINS)
+            topBins = ArrayList(topCount)
+            for (i in 0 until topCount) {
+                val slot = scratch.topSlots[i]
+                val w = scratch.weights[slot]
+                val avgR = (scratch.sumR[slot] / w).coerceIn(0.0, 255.0)
+                val avgG = (scratch.sumG[slot] / w).coerceIn(0.0, 255.0)
+                val avgB = (scratch.sumB[slot] / w).coerceIn(0.0, 255.0)
                 val lab = HctColorMath.rgbToLab(avgR, avgG, avgB)
-                MutableLabCluster(
-                    weight = w,
-                    lStar = lab.lStar,
-                    aStar = lab.aStar,
-                    bStar = lab.bStar,
+                topBins.add(
+                    MutableLabCluster(
+                        weight = w,
+                        lStar = lab.lStar,
+                        aStar = lab.aStar,
+                        bStar = lab.bStar,
+                    ),
                 )
             }
+        } finally {
+            scratch.release()
+        }
 
         // Merge perceptually close bins in CIE L*a*b* (deltaE <= 14) so textured/painterly
         // surround borders coalesce into a single unified ground color instead of fragmenting.
@@ -254,60 +425,61 @@ internal object ArtworkPalettePipelines {
         val denomW = (effectiveW - 1).coerceAtLeast(1).toDouble()
         val denomH = (effectiveH - 1).coerceAtLeast(1).toDouble()
 
-        val binWeight = HashMap<Int, Double>(256)
-        val binSumR = HashMap<Int, Double>(256)
-        val binSumG = HashMap<Int, Double>(256)
-        val binSumB = HashMap<Int, Double>(256)
-        var totalWeight = 0.0
+        val scratch = acquireHistogramScratch()
+        val topBins: List<MutableLabCluster>
+        try {
+            var totalWeight = 0.0
+            for (idx in pixels.indices) {
+                val argb = pixels[idx]
+                val alpha = (argb ushr 24) and 0xFF
+                if (alpha < 128) continue
 
-        for (idx in pixels.indices) {
-            val argb = pixels[idx]
-            val alpha = (argb ushr 24) and 0xFF
-            if (alpha < 128) continue
+                val x = idx % effectiveW
+                val y = (idx / effectiveW).coerceAtMost(effectiveH - 1)
+                val nx = x / denomW
+                val ny = y / denomH
+                val isSideSurround = nx <= 0.22 || nx >= 0.78
+                val spatialWeight = when {
+                    ny >= 0.72 -> ARTIST_BOTTOM_SEAM_WEIGHT
+                    ny >= 0.55 -> ARTIST_LOWER_BAND_WEIGHT
+                    ny >= 0.15 && isSideSurround -> ARTIST_SIDE_SURROUND_WEIGHT
+                    ny < 0.15 -> ARTIST_TOP_STRIP_WEIGHT
+                    else -> ARTIST_CENTER_PORTRAIT_WEIGHT
+                }
 
-            val x = idx % effectiveW
-            val y = (idx / effectiveW).coerceAtMost(effectiveH - 1)
-            val nx = x / denomW
-            val ny = y / denomH
-            val isSideSurround = nx <= 0.22 || nx >= 0.78
-            val spatialWeight = when {
-                ny >= 0.72 -> ARTIST_BOTTOM_SEAM_WEIGHT
-                ny >= 0.55 -> ARTIST_LOWER_BAND_WEIGHT
-                ny >= 0.15 && isSideSurround -> ARTIST_SIDE_SURROUND_WEIGHT
-                ny < 0.15 -> ARTIST_TOP_STRIP_WEIGHT
-                else -> ARTIST_CENTER_PORTRAIT_WEIGHT
+                val r = (argb ushr 16) and 0xFF
+                val g = (argb ushr 8) and 0xFF
+                val b = argb and 0xFF
+                val bin = ((r ushr 3) shl 10) or ((g ushr 3) shl 5) or (b ushr 3)
+                scratch.addWeighted(bin, spatialWeight, r, g, b)
+                totalWeight += spatialWeight
             }
 
-            val r = (argb ushr 16) and 0xFF
-            val g = (argb ushr 8) and 0xFF
-            val b = argb and 0xFF
-            val bin = ((r ushr 3) shl 10) or ((g ushr 3) shl 5) or (b ushr 3)
-            binWeight[bin] = (binWeight[bin] ?: 0.0) + spatialWeight
-            binSumR[bin] = (binSumR[bin] ?: 0.0) + r * spatialWeight
-            binSumG[bin] = (binSumG[bin] ?: 0.0) + g * spatialWeight
-            binSumB[bin] = (binSumB[bin] ?: 0.0) + b * spatialWeight
-            totalWeight += spatialWeight
-        }
+            if (totalWeight <= 1e-6) {
+                return ArtistBackdropPalette.Default.copy(artworkKey = artworkKey)
+            }
 
-        if (totalWeight <= 1e-6) {
-            return ArtistBackdropPalette.Default.copy(artworkKey = artworkKey)
-        }
-
-        val topBins = binWeight.entries
-            .sortedByDescending { it.value }
-            .take(ARTIST_MAX_QUANTIZED_BINS)
-            .map { (bin, w) ->
-                val avgR = (binSumR[bin]!! / w).coerceIn(0.0, 255.0)
-                val avgG = (binSumG[bin]!! / w).coerceIn(0.0, 255.0)
-                val avgB = (binSumB[bin]!! / w).coerceIn(0.0, 255.0)
+            val topCount = scratch.selectTopWeightedSlots(ARTIST_MAX_QUANTIZED_BINS)
+            topBins = ArrayList(topCount)
+            for (i in 0 until topCount) {
+                val slot = scratch.topSlots[i]
+                val w = scratch.weights[slot]
+                val avgR = (scratch.sumR[slot] / w).coerceIn(0.0, 255.0)
+                val avgG = (scratch.sumG[slot] / w).coerceIn(0.0, 255.0)
+                val avgB = (scratch.sumB[slot] / w).coerceIn(0.0, 255.0)
                 val lab = HctColorMath.rgbToLab(avgR, avgG, avgB)
-                MutableLabCluster(
-                    weight = w,
-                    lStar = lab.lStar,
-                    aStar = lab.aStar,
-                    bStar = lab.bStar,
+                topBins.add(
+                    MutableLabCluster(
+                        weight = w,
+                        lStar = lab.lStar,
+                        aStar = lab.aStar,
+                        bStar = lab.bStar,
+                    ),
                 )
             }
+        } finally {
+            scratch.release()
+        }
 
         val merged = ArrayList<MutableLabCluster>(topBins.size)
         for (item in topBins) {
@@ -417,49 +589,51 @@ internal object ArtworkPalettePipelines {
         )
 
         // 1. 5-bit/channel quantized histogram (max 32768 bins), filtering near-transparent pixels
-        val counts = HashMap<Int, Int>(256)
-        val sumR = HashMap<Int, Long>(256)
-        val sumG = HashMap<Int, Long>(256)
-        val sumB = HashMap<Int, Long>(256)
-        var validPixels = 0
+        val scratch = acquireHistogramScratch()
+        val clusters: List<QuantizedCluster>
+        try {
+            var validPixels = 0
+            for (argb in pixels) {
+                val alpha = (argb ushr 24) and 0xFF
+                if (alpha < 128) continue
+                val r = (argb ushr 16) and 0xFF
+                val g = (argb ushr 8) and 0xFF
+                val b = argb and 0xFF
+                val bin = ((r ushr 3) shl 10) or ((g ushr 3) shl 5) or (b ushr 3)
+                scratch.addCount(bin, r, g, b)
+                validPixels++
+            }
 
-        for (argb in pixels) {
-            val alpha = (argb ushr 24) and 0xFF
-            if (alpha < 128) continue
-            val r = (argb ushr 16) and 0xFF
-            val g = (argb ushr 8) and 0xFF
-            val b = argb and 0xFF
-            val bin = ((r ushr 3) shl 10) or ((g ushr 3) shl 5) or (b ushr 3)
-            counts[bin] = (counts[bin] ?: 0) + 1
-            sumR[bin] = (sumR[bin] ?: 0L) + r
-            sumG[bin] = (sumG[bin] ?: 0L) + g
-            sumB[bin] = (sumB[bin] ?: 0L) + b
-            validPixels++
-        }
+            if (validPixels == 0) {
+                return defaultPalette(isDarkTheme = effectiveDark, isOledMode = isOledMode)
+                    .copy(
+                        coverArtId = coverArtId,
+                        albumBackdrop = albumBackdrop,
+                    )
+            }
 
-        if (validPixels == 0) {
-            return defaultPalette(isDarkTheme = effectiveDark, isOledMode = isOledMode)
-                .copy(
-                    coverArtId = coverArtId,
-                    albumBackdrop = albumBackdrop,
-                )
-        }
-
-        // 2. Keep top 32 representative clusters
-        val clusters = counts.entries
-            .sortedByDescending { it.value }
-            .take(MAX_QUANTIZED_COLORS)
-            .map { (bin, count) ->
-                val avgR = (sumR[bin]!! / count).toInt().coerceIn(0, 255)
-                val avgG = (sumG[bin]!! / count).toInt().coerceIn(0, 255)
-                val avgB = (sumB[bin]!! / count).toInt().coerceIn(0, 255)
+            // 2. Keep top 32 representative clusters
+            val topCount = scratch.selectTopCountSlots(MAX_QUANTIZED_COLORS)
+            val validPixelsDouble = validPixels.toDouble()
+            clusters = ArrayList(topCount)
+            for (i in 0 until topCount) {
+                val slot = scratch.topSlots[i]
+                val count = scratch.counts[slot]
+                val avgR = (scratch.sumRL[slot] / count).toInt().coerceIn(0, 255)
+                val avgG = (scratch.sumGL[slot] / count).toInt().coerceIn(0, 255)
+                val avgB = (scratch.sumBL[slot] / count).toInt().coerceIn(0, 255)
                 val argb = (0xFF shl 24) or (avgR shl 16) or (avgG shl 8) or avgB
                 val hct = HctColorMath.argbToHct(argb)
-                QuantizedCluster(
-                    hct = hct,
-                    weight = count.toDouble() / validPixels.toDouble(),
+                clusters.add(
+                    QuantizedCluster(
+                        hct = hct,
+                        weight = count.toDouble() / validPixelsDouble,
+                    ),
                 )
             }
+        } finally {
+            scratch.release()
+        }
 
         val maxChroma = clusters.maxOfOrNull { it.hct.chroma } ?: 0.0
         val isAchromatic = maxChroma < ACHROMATIC_CHROMA_THRESHOLD

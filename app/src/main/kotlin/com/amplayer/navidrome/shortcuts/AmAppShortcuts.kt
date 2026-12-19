@@ -2,11 +2,23 @@ package com.amplayer.navidrome.shortcuts
 
 import android.content.Context
 import android.content.Intent
+import androidx.annotation.VisibleForTesting
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import com.amplayer.navidrome.MainActivity
 import com.amplayer.navidrome.R
+
+internal data class PublishedShortcutsKey(
+    val localeTags: String,
+    val normalizedTrackTitle: String?,
+)
+
+internal fun shouldSkipDynamicShortcutsPublish(
+    previousKey: PublishedShortcutsKey?,
+    candidateKey: PublishedShortcutsKey,
+    hasExplicitStringContext: Boolean,
+): Boolean = !hasExplicitStringContext && previousKey == candidateKey
 
 /**
  * Static + dynamic App Shortcuts contract (`M6.10`):
@@ -19,12 +31,38 @@ object AmAppShortcuts {
     const val ACTION_SHUFFLE_FAVORITES = "com.amplayer.navidrome.ACTION_SHORTCUT_SHUFFLE_FAVORITES"
     const val ACTION_SEARCH = "com.amplayer.navidrome.ACTION_SHORTCUT_SEARCH"
 
+    @Volatile
+    private var lastPublishedKey: PublishedShortcutsKey? = null
+
+    @VisibleForTesting
+    internal fun resetCacheForTest() {
+        lastPublishedKey = null
+    }
+
     fun publishDynamicShortcuts(
         context: Context,
         lastTrackTitle: String? = null,
         stringContext: Context = context,
     ) {
         runCatching {
+            val normalizedTitle = lastTrackTitle?.trim()?.takeIf { it.isNotEmpty() }
+            val localeTags = runCatching {
+                stringContext.resources?.configuration?.locales?.toLanguageTags().orEmpty()
+            }.getOrDefault("")
+            val candidateKey = PublishedShortcutsKey(
+                localeTags = localeTags,
+                normalizedTrackTitle = normalizedTitle,
+            )
+            val hasExplicitStringContext = stringContext !== context
+            if (shouldSkipDynamicShortcutsPublish(
+                    previousKey = lastPublishedKey,
+                    candidateKey = candidateKey,
+                    hasExplicitStringContext = hasExplicitStringContext,
+                )
+            ) {
+                return
+            }
+
             val resumeShortLabel = if (!lastTrackTitle.isNullOrBlank()) {
                 stringContext.getString(R.string.shortcut_resume_with_title, lastTrackTitle).take(24)
             } else {
@@ -68,7 +106,9 @@ object AmAppShortcuts {
                     )
                     .build(),
             )
-            ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)
+            if (ShortcutManagerCompat.setDynamicShortcuts(context, shortcuts)) {
+                lastPublishedKey = candidateKey
+            }
         }
     }
 }

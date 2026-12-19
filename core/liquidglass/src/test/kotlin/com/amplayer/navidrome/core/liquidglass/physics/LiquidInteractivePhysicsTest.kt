@@ -1,9 +1,15 @@
 package com.amplayer.navidrome.core.liquidglass.physics
 
+import androidx.compose.runtime.MonotonicFrameClock
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.unit.Density
 import kotlin.math.abs
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -493,6 +499,55 @@ class LiquidInteractivePhysicsTest {
         assertEquals(160f * densityPx, hugeRadius, 1e-3f)
         assertTrue("Standard pill radius stays strictly inside 40..160dp", pillRadius in (40f * densityPx)..(160f * densityPx))
         assertEquals(pillRadius * LiquidTouchMath.GLOW_RELEASE_DISPERSION_SCALE, dispersedRadius, 1e-3f)
+    }
+
+    @Test
+    fun `LiquidButtonState preserves within-slop micro-delta, release snap without zero-flash, and 1-slot deformation memo`() {
+        val pausedClock = object : MonotonicFrameClock {
+            override suspend fun <R> withFrameNanos(onFrame: (frameTimeNanos: Long) -> R): R =
+                kotlinx.coroutines.suspendCancellableCoroutine { /* parked on frame 0 */ }
+        }
+        val scope = CoroutineScope(Dispatchers.Unconfined + pausedClock)
+        try {
+            val state = LiquidButtonState(scope = scope)
+            val density = Density(3f)
+            val size = Size(240f, 96f)
+
+            // Resting calls reuse the exact memoized LiquidDeformation instance
+            val restA = state.currentDeformation(size, density, reducedMotion = false)
+            val restB = state.currentDeformation(size, density, reducedMotion = false)
+            assertSame(restA, restB)
+
+            // Press -> within-slop micro-follow-hand delta (0.35f) must be visible immediately even while !isDragging
+            state.onPressDown(Offset(100f, 48f))
+            state.onPressMoveWithinSlop(
+                pointerPosition = Offset(110f, 58f),
+                deltaFromDown = Offset(10f, 10f),
+            )
+            assertEquals(3.5f, state.dragDelta.x, 1e-4f)
+            assertEquals(3.5f, state.dragDelta.y, 1e-4f)
+
+            // Lock into full drag -> direct follow-hand delta
+            state.onDragMove(
+                pointerPosition = Offset(140f, 68f),
+                deltaFromDown = Offset(40f, 20f),
+                elapsedSinceDownMs = 120L,
+            )
+            assertEquals(40f, state.dragDelta.x, 1e-4f)
+            assertEquals(20f, state.dragDelta.y, 1e-4f)
+            val activeA = state.currentDeformation(size, density, reducedMotion = false)
+            val activeB = state.currentDeformation(size, density, reducedMotion = false)
+            assertSame(activeA, activeB)
+            assertTrue(activeA.translationX > 0f && activeA.translationY > 0f)
+
+            // Release must synchronously snap dragDeltaAnim to (40, 20) BEFORE clearing live touch flags
+            // (zero 1-frame flash back to Offset.Zero while waiting for the first rebound VSYNC frame)
+            state.onReleaseOrCancel()
+            assertEquals(40f, state.dragDelta.x, 1e-4f)
+            assertEquals(20f, state.dragDelta.y, 1e-4f)
+        } finally {
+            scope.cancel()
+        }
     }
 
     private fun assertAllFieldsFinite(d: LiquidDeformation) {

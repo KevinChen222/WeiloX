@@ -34,9 +34,12 @@ import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.boundsInWindow
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.node.LayoutAwareModifierNode
+import androidx.compose.ui.node.ModifierNodeElement
+import androidx.compose.ui.platform.InspectorInfo
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
@@ -120,6 +123,9 @@ class DockBackdropProbeBounds internal constructor() {
     @Volatile
     internal var outerWindowTopPx: Float = Float.NaN
 
+    private var targetCoordinates: LayoutCoordinates? = null
+    private var outerExclusionCoordinates: LayoutCoordinates? = null
+
     internal var hasValidBounds: Boolean by mutableStateOf(false)
         private set
 
@@ -136,6 +142,52 @@ class DockBackdropProbeBounds internal constructor() {
             outerWindowTopPx = topPx
         }
     }
+
+    internal fun attachTargetCoordinates(coords: LayoutCoordinates) {
+        if (!coords.isAttached) return
+        targetCoordinates = coords
+        val sz = coords.size
+        if (!hasValidBounds && sz.width >= 8 && sz.height >= 8) {
+            hasValidBounds = true
+        }
+    }
+
+    internal fun detachTargetCoordinates(coords: LayoutCoordinates?) {
+        if (coords == null || targetCoordinates === coords) {
+            targetCoordinates = null
+        }
+    }
+
+    internal fun attachOuterExclusionCoordinates(coords: LayoutCoordinates) {
+        if (coords.isAttached) {
+            outerExclusionCoordinates = coords
+        }
+    }
+
+    internal fun detachOuterExclusionCoordinates(coords: LayoutCoordinates?) {
+        if (coords == null || outerExclusionCoordinates === coords) {
+            outerExclusionCoordinates = null
+        }
+    }
+
+    internal fun resolveRootRect(): Rect {
+        val coords = targetCoordinates?.takeIf { it.isAttached } ?: return rootRect
+        return coords.boundsInRoot().also { rootRect = it }
+    }
+
+    internal fun resolveWindowRect(): Rect {
+        val coords = targetCoordinates?.takeIf { it.isAttached } ?: return windowRect
+        return coords.boundsInWindow().also { windowRect = it }
+    }
+
+    internal fun resolveOuterWindowTopPx(): Float {
+        val coords = outerExclusionCoordinates?.takeIf { it.isAttached } ?: return outerWindowTopPx
+        val top = coords.boundsInWindow().top
+        if (top.isFinite()) {
+            outerWindowTopPx = top
+        }
+        return outerWindowTopPx
+    }
 }
 
 /**
@@ -148,29 +200,78 @@ fun rememberDockBackdropProbeBounds(): DockBackdropProbeBounds = remember {
 }
 
 /**
- * Records the layout bounds of a floating dock container for behind-dock luminance sampling
- * without triggering recomposition on scroll or layout ticks.
+ * Records the [LayoutCoordinates] of a floating dock container passively via `onPlaced` so
+ * behind-dock luminance sampling resolves `boundsInRoot` / `boundsInWindow` lazily on settled
+ * captures with zero per-frame `onGloballyPositioned` ancestor walks during 120Hz scrolling.
  */
 fun Modifier.dockBackdropProbeTarget(bounds: DockBackdropProbeBounds): Modifier =
-    this.onGloballyPositioned { coords ->
-        if (coords.isAttached) {
-            bounds.updateBounds(
-                root = coords.boundsInRoot(),
-                window = coords.boundsInWindow(),
-            )
+    this then DockBackdropProbeTargetElement(bounds = bounds, isOuterExclusion = false)
+
+/**
+ * Records the outer top edge [LayoutCoordinates] of a multi-row dock wrapper (e.g. stacked
+ * MiniPlayer + TabBar) so the `PixelCopy` fallback probes unobstructed content above the entire
+ * dock chrome lazily on settled captures.
+ */
+fun Modifier.dockBackdropOuterExclusionBounds(bounds: DockBackdropProbeBounds): Modifier =
+    this then DockBackdropProbeTargetElement(bounds = bounds, isOuterExclusion = true)
+
+private data class DockBackdropProbeTargetElement(
+    val bounds: DockBackdropProbeBounds,
+    val isOuterExclusion: Boolean,
+) : ModifierNodeElement<DockBackdropProbeTargetNode>() {
+    override fun create(): DockBackdropProbeTargetNode = DockBackdropProbeTargetNode(
+        bounds = bounds,
+        isOuterExclusion = isOuterExclusion,
+    )
+
+    override fun update(node: DockBackdropProbeTargetNode) {
+        node.update(bounds = bounds, isOuterExclusion = isOuterExclusion)
+    }
+
+    override fun InspectorInfo.inspectableProperties() {
+        name = if (isOuterExclusion) "dockBackdropOuterExclusionBounds" else "dockBackdropProbeTarget"
+    }
+}
+
+private class DockBackdropProbeTargetNode(
+    private var bounds: DockBackdropProbeBounds,
+    private var isOuterExclusion: Boolean,
+) : Modifier.Node(),
+    LayoutAwareModifierNode {
+    private var placedCoords: LayoutCoordinates? = null
+
+    fun update(bounds: DockBackdropProbeBounds, isOuterExclusion: Boolean) {
+        if (this.bounds !== bounds || this.isOuterExclusion != isOuterExclusion) {
+            clearCurrent()
+            this.bounds = bounds
+            this.isOuterExclusion = isOuterExclusion
+            placedCoords?.takeIf { it.isAttached }?.let { onPlaced(it) }
         }
     }
 
-/**
- * Records the outer top edge of a multi-row dock wrapper (e.g. stacked MiniPlayer + TabBar) so the
- * `PixelCopy` fallback probes unobstructed content above the entire dock chrome.
- */
-fun Modifier.dockBackdropOuterExclusionBounds(bounds: DockBackdropProbeBounds): Modifier =
-    this.onGloballyPositioned { coords ->
-        if (coords.isAttached) {
-            bounds.updateOuterWindowTop(coords.boundsInWindow().top)
+    override fun onPlaced(coordinates: LayoutCoordinates) {
+        if (!coordinates.isAttached) return
+        placedCoords = coordinates
+        if (isOuterExclusion) {
+            bounds.attachOuterExclusionCoordinates(coordinates)
+        } else {
+            bounds.attachTargetCoordinates(coordinates)
         }
     }
+
+    override fun onDetach() {
+        clearCurrent()
+        placedCoords = null
+    }
+
+    private fun clearCurrent() {
+        if (isOuterExclusion) {
+            bounds.detachOuterExclusionCoordinates(placedCoords)
+        } else {
+            bounds.detachTargetCoordinates(placedCoords)
+        }
+    }
+}
 
 internal fun computePixelCopyProbeRect(
     windowRect: Rect,
@@ -561,7 +662,7 @@ private suspend fun captureSettledBackdropSample(
         repeat(MAX_LAYER_CAPTURE_ATTEMPTS) { attempt ->
             withFrameNanos { }
             if (isScrollingProvider()) return null
-            val rootRect = probeBounds.rootRect
+            val rootRect = probeBounds.resolveRootRect()
             if (
                 rootRect.width >= 8f &&
                 rootRect.height >= 8f &&
@@ -641,8 +742,8 @@ private suspend fun captureSettledBackdropSample(
     // 2. Secondary path (API 29-32 or backdrop unavailable): single async PixelCopy strip above entire dock
     val window = view.context.findHostWindow()
     val probeRect = computePixelCopyProbeRect(
-        windowRect = probeBounds.windowRect,
-        outerWindowTopPx = probeBounds.outerWindowTopPx,
+        windowRect = probeBounds.resolveWindowRect(),
+        outerWindowTopPx = probeBounds.resolveOuterWindowTopPx(),
         probeBandHeightPx = probeBandHeightPx,
     )
     if (window != null && probeRect != null) {

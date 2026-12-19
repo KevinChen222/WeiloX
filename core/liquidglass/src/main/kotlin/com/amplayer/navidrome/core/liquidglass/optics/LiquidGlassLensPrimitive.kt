@@ -1,9 +1,11 @@
 package com.amplayer.navidrome.core.liquidglass.optics
 
 import android.graphics.RenderEffect as AndroidRenderEffect
+import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
@@ -162,6 +164,8 @@ fun Modifier.liquidBackdropSurface(
             )
         }
 
+        val planarStageCache = remember { PlanarBackdropStageCache() }
+
         val drawBackdropEffects: com.kyant.backdrop.BackdropEffectScope.() -> Unit = {
             val fx = effects(this, size)
             if (fx.enabled) {
@@ -193,26 +197,8 @@ fun Modifier.liquidBackdropSurface(
                             isLarge = isLargeFace,
                         )
                         if (resolvedFace.enabled) {
-                            runCatching {
-                                val shader = obtainRuntimeShader(
-                                    "WeiloX.GlasmioPlanarFace",
-                                    LIQUID_GLASS_PLANAR_FACE_AGSL,
-                                )
-                                shader.setFloatUniform(
-                                    "uFaceParams",
-                                    resolvedFace.saturation,
-                                    resolvedFace.black,
-                                    resolvedFace.white,
-                                    resolvedFace.lumaRollOff,
-                                )
-                                shader.setFloatUniform(
-                                    "uFaceFill",
-                                    resolvedFace.faceFillRed,
-                                    resolvedFace.faceFillGreen,
-                                    resolvedFace.faceFillBlue,
-                                    resolvedFace.faceFillAlpha,
-                                )
-                                effect(AndroidRenderEffect.createRuntimeShaderEffect(shader, "content"))
+                            planarStageCache.obtainPlanarFaceEffect(resolvedFace)?.let { faceEffect ->
+                                effect(faceEffect)
                             }
                         }
                     }
@@ -272,16 +258,7 @@ fun Modifier.liquidBackdropSurface(
                     if (spec == null || !isLiquidGlassLensSupportedShape(shape()) || spec.alpha <= 0.001f) {
                         null
                     } else {
-                        Highlight(
-                            width = spec.width,
-                            blurRadius = spec.blurRadius,
-                            alpha = spec.alpha.coerceIn(0f, 1f),
-                            style = HighlightStyle.Default(
-                                color = spec.color,
-                                angle = spec.angle,
-                                falloff = spec.falloff,
-                            ),
-                        )
+                        planarStageCache.obtainHighlight(spec)
                     }
                 }
             } ?: { null },
@@ -291,12 +268,7 @@ fun Modifier.liquidBackdropSurface(
                     if (spec == null || spec.alpha <= 0.001f || spec.radius <= 0.dp) {
                         null
                     } else {
-                        Shadow(
-                            radius = spec.radius,
-                            offset = DpOffset(0.dp, spec.offsetY),
-                            color = spec.color,
-                            alpha = spec.alpha.coerceIn(0f, 1f),
-                        )
+                        planarStageCache.obtainShadow(spec)
                     }
                 }
             } ?: { null },
@@ -306,10 +278,7 @@ fun Modifier.liquidBackdropSurface(
                     if (spec == null || spec.alpha <= 0.001f || spec.radius <= 0.dp) {
                         null
                     } else {
-                        InnerShadow(
-                            radius = spec.radius,
-                            alpha = spec.alpha.coerceIn(0f, 1f),
-                        )
+                        planarStageCache.obtainInnerShadow(spec)
                     }
                 }
             } ?: { null },
@@ -532,4 +501,129 @@ fun Modifier.liquidMorphVesselBackdrop(
 
 internal val ReusableBackdropAlphaPaint: ThreadLocal<Paint> = object : ThreadLocal<Paint>() {
     override fun initialValue(): Paint = Paint()
+}
+
+private class PlanarBackdropStageCache {
+    private var planarShader: RuntimeShader? = null
+    private var faceValid: Boolean = false
+    private var lastSatBits: Int = 0
+    private var lastBlackBits: Int = 0
+    private var lastWhiteBits: Int = 0
+    private var lastRollOffBits: Int = 0
+    private var lastFillRBits: Int = 0
+    private var lastFillGBits: Int = 0
+    private var lastFillBBits: Int = 0
+    private var lastFillABits: Int = 0
+    private var cachedFaceEffect: AndroidRenderEffect? = null
+
+    private var lastHighlightSpec: LiquidBackdropHighlight? = null
+    private var cachedHighlight: Highlight? = null
+
+    private var lastShadowSpec: LiquidBackdropShadow? = null
+    private var cachedShadow: Shadow? = null
+
+    private var lastInnerShadowSpec: LiquidBackdropInnerShadow? = null
+    private var cachedInnerShadow: InnerShadow? = null
+
+    fun obtainPlanarFaceEffect(recipe: LiquidGlassFaceRecipe): AndroidRenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val satBits = recipe.saturation.toRawBits()
+        val blackBits = recipe.black.toRawBits()
+        val whiteBits = recipe.white.toRawBits()
+        val rollOffBits = recipe.lumaRollOff.toRawBits()
+        val rBits = recipe.faceFillRed.toRawBits()
+        val gBits = recipe.faceFillGreen.toRawBits()
+        val bBits = recipe.faceFillBlue.toRawBits()
+        val aBits = recipe.faceFillAlpha.toRawBits()
+        val prev = cachedFaceEffect
+        if (
+            faceValid &&
+            prev != null &&
+            satBits == lastSatBits &&
+            blackBits == lastBlackBits &&
+            whiteBits == lastWhiteBits &&
+            rollOffBits == lastRollOffBits &&
+            rBits == lastFillRBits &&
+            gBits == lastFillGBits &&
+            bBits == lastFillBBits &&
+            aBits == lastFillABits
+        ) {
+            return prev
+        }
+        return runCatching {
+            val shader = planarShader ?: RuntimeShader(LIQUID_GLASS_PLANAR_FACE_AGSL).also {
+                planarShader = it
+            }
+            shader.setFloatUniform(
+                "uFaceParams",
+                recipe.saturation,
+                recipe.black,
+                recipe.white,
+                recipe.lumaRollOff,
+            )
+            shader.setFloatUniform(
+                "uFaceFill",
+                recipe.faceFillRed,
+                recipe.faceFillGreen,
+                recipe.faceFillBlue,
+                recipe.faceFillAlpha,
+            )
+            AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").also { created ->
+                cachedFaceEffect = created
+                faceValid = true
+                lastSatBits = satBits
+                lastBlackBits = blackBits
+                lastWhiteBits = whiteBits
+                lastRollOffBits = rollOffBits
+                lastFillRBits = rBits
+                lastFillGBits = gBits
+                lastFillBBits = bBits
+                lastFillABits = aBits
+            }
+        }.getOrNull()
+    }
+
+    fun obtainHighlight(spec: LiquidBackdropHighlight): Highlight {
+        val prev = cachedHighlight
+        if (prev != null && spec == lastHighlightSpec) return prev
+        return Highlight(
+            width = spec.width,
+            blurRadius = spec.blurRadius,
+            alpha = spec.alpha.coerceIn(0f, 1f),
+            style = HighlightStyle.Default(
+                color = spec.color,
+                angle = spec.angle,
+                falloff = spec.falloff,
+            ),
+        ).also {
+            lastHighlightSpec = spec
+            cachedHighlight = it
+        }
+    }
+
+    fun obtainShadow(spec: LiquidBackdropShadow): Shadow {
+        val prev = cachedShadow
+        if (prev != null && spec == lastShadowSpec) return prev
+        return Shadow(
+            radius = spec.radius,
+            offset = DpOffset(0.dp, spec.offsetY),
+            color = spec.color,
+            alpha = spec.alpha.coerceIn(0f, 1f),
+        ).also {
+            lastShadowSpec = spec
+            cachedShadow = it
+        }
+    }
+
+    fun obtainInnerShadow(spec: LiquidBackdropInnerShadow): InnerShadow {
+        val prev = cachedInnerShadow
+        if (prev != null && spec == lastInnerShadowSpec) return prev
+        return InnerShadow(
+            radius = spec.radius,
+            alpha = spec.alpha.coerceIn(0f, 1f),
+        ).also {
+            lastInnerShadowSpec = spec
+            cachedInnerShadow = it
+        }
+    }
 }

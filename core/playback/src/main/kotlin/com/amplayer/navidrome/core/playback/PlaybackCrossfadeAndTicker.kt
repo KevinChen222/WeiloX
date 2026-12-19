@@ -7,8 +7,10 @@ import androidx.media3.common.Timeline
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import com.amplayer.navidrome.core.model.PlaybackQueueSnapshot
+import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.crossfade.CrossfadeTransition
 import com.amplayer.navidrome.core.playback.dsp.AudioEffectsManager
+import com.amplayer.navidrome.core.playback.dsp.PlaybackEffectsCoordinator
 import com.amplayer.navidrome.core.playback.network.NetworkStreamPolicy
 import com.amplayer.navidrome.core.playback.timer.SleepTimerController
 import kotlinx.coroutines.Job
@@ -48,6 +50,29 @@ internal class PlaybackCrossfadeAndTicker(
     private var lastPersistedPositionElapsedMs: Long = 0L
     private var lastTelemetryRefreshElapsedMs: Long = 0L
     private val positionInterpolator = PlaybackPositionInterpolator()
+    private val scratchPeriod = Timeline.Period()
+    private val scratchWindow = Timeline.Window()
+    private var cachedTrackKeyQueueItemId: String? = null
+    private var cachedTrackKeyServerIdValue: String? = null
+    private var cachedTrackKeySongId: String? = null
+    private var cachedTrackKey: String = "__"
+
+    fun resolveTrackKey(queueItemId: String?, song: Song?): String {
+        val serverIdValue = song?.serverId?.value
+        val songId = song?.id
+        if (queueItemId == cachedTrackKeyQueueItemId &&
+            serverIdValue == cachedTrackKeyServerIdValue &&
+            songId == cachedTrackKeySongId
+        ) {
+            return cachedTrackKey
+        }
+        val built = "${queueItemId.orEmpty()}_${serverIdValue.orEmpty()}_${songId.orEmpty()}"
+        cachedTrackKeyQueueItemId = queueItemId
+        cachedTrackKeyServerIdValue = serverIdValue
+        cachedTrackKeySongId = songId
+        cachedTrackKey = built
+        return built
+    }
 
     fun setScreenInteractiveProvider(provider: () -> Boolean) {
         isScreenInteractive = provider
@@ -103,7 +128,7 @@ internal class PlaybackCrossfadeAndTicker(
             isBuffering = isBufferingNow,
             playbackSpeed = host.effects.effectiveSpeed,
             durationMs = durationMs,
-            trackKey = "${snapshot.currentItem?.queueItemId.orEmpty()}_${currentSong?.serverId?.value.orEmpty()}_${currentSong?.id.orEmpty()}",
+            trackKey = resolveTrackKey(snapshot.currentItem?.queueItemId, currentSong),
             forceSnap = forceSnapClock,
         )
 
@@ -174,6 +199,18 @@ internal class PlaybackCrossfadeAndTicker(
                     minPollIntervalMs = PROGRESS_POLL_INTERVAL_MS,
                 )
                 val crossfadeDelayMs = evaluateCrossfade(exo, snapshot)
+                val totalDurationMs = audioOutputFallbackCoordinator.resolveDurationMs(exo, currentSong)
+                if (totalDurationMs > 0L) {
+                    val speed = host.effects.effectiveSpeed.coerceAtLeast(0.1f)
+                    val remainingAtSpeedMs = ((totalDurationMs - sampledPosMs).coerceAtLeast(0L) / speed).toLong()
+                    val preloadCheckWindowMs = maxOf(
+                        host.currentSettings.crossfadeDurationSec * 1_000L + PRE_HANDOFF_PRELOAD_MARGIN_MS,
+                        MIN_PRE_HANDOFF_PRELOAD_WINDOW_MS,
+                    )
+                    if (remainingAtSpeedMs <= preloadCheckWindowMs) {
+                        autoplayQueueFeeder.syncNextTrackPreload(approachingTransition = true)
+                    }
+                }
                 val nowElapsed = elapsedRealtimeMsProvider()
                 val foreground = host.uiStateValue.isConnected && isScreenInteractive()
                 val needsBackgroundLinePolling = host.currentSettings.statusBarLyricsEnabled && !isOplusNativeLyricsPlatform
@@ -218,89 +255,191 @@ internal class PlaybackCrossfadeAndTicker(
         progressWakeups.tryReceive()
     }
 
+    @MainThread
+    fun tryPromoteActiveCrossfade(
+        targetQueueItemId: String,
+        outgoingPositionMs: Long? = null,
+        hasExplicitOutgoingPosition: Boolean = false,
+        userSkip: Boolean = false,
+        allowStandbyAtZero: Boolean = false,
+        expectedTargetQueueIndex: Int? = null,
+    ): Boolean {
+        val activeTransition = host.effects.activeCrossfadeTransition ?: return false
+        if (activeTransition.nextId != targetQueueItemId) return false
+        val oldExo = host.player ?: return false
+        val resolvedQueueIndex = resolveValidPromotionQueueIndex(
+            oldExo = oldExo,
+            transition = activeTransition,
+            expectedTargetQueueIndex = expectedTargetQueueIndex,
+        ) ?: return false
+
+        val claimed = host.effects.claimCrossfadeForImmediatePromotion(
+            targetNextId = targetQueueItemId,
+            allowStandbyAtZero = allowStandbyAtZero,
+        ) ?: return false
+
+        val promoted = executeCrossfadePromotion(
+            transition = claimed.transition,
+            promotedChain = claimed.promotedChain,
+            targetQueueIndex = resolvedQueueIndex,
+            outgoingPositionMs = outgoingPositionMs,
+            hasExplicitOutgoingPosition = hasExplicitOutgoingPosition,
+            userSkip = userSkip,
+        )
+        if (!promoted) {
+            oldExo.volume = claimed.restoredFullVolume
+            host.effects.releaseUnacceptedPromotedPlayer(claimed.promotedChain)
+        }
+        return promoted
+    }
+
+    private fun isTransitionStillActiveForRamp(
+        exo: ExoPlayer,
+        transition: CrossfadeTransition,
+    ): Boolean {
+        if (host.player !== exo || !exo.isPlaying) return false
+        val latest = host.queueManager.currentSnapshot
+        if (latest.currentItem?.queueItemId != transition.currentId) return false
+        if (exo.currentMediaItem?.mediaId != transition.currentId) return false
+        val nextQueueIdx = PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(latest) ?: return false
+        if (latest.items.getOrNull(nextQueueIdx)?.queueItemId != transition.nextId) return false
+        return exo.indexOfMediaId(transition.nextId) >= 0
+    }
+
+    private fun resolveValidPromotionQueueIndex(
+        oldExo: ExoPlayer,
+        transition: CrossfadeTransition,
+        expectedTargetQueueIndex: Int? = null,
+    ): Int? {
+        if (host.player !== oldExo) return null
+        val latest = host.queueManager.currentSnapshot
+        if (latest.currentItem?.queueItemId != transition.currentId) return null
+        val activeMediaId = oldExo.currentMediaItem?.mediaId
+        if (activeMediaId != transition.currentId && activeMediaId != transition.nextId) return null
+        val resolvedQueueIndex = PlaybackEffectsCoordinator.resolveNextCrossfadeQueueIndex(latest) ?: return null
+        if (expectedTargetQueueIndex != null && resolvedQueueIndex != expectedTargetQueueIndex) return null
+        if (latest.items.getOrNull(resolvedQueueIndex)?.queueItemId != transition.nextId) return null
+        if (oldExo.indexOfMediaId(transition.nextId) < 0) return null
+        return resolvedQueueIndex
+    }
+
+    @MainThread
+    private fun executeCrossfadePromotion(
+        transition: CrossfadeTransition,
+        promotedChain: PlayerAudioChain,
+        targetQueueIndex: Int,
+        outgoingPositionMs: Long?,
+        hasExplicitOutgoingPosition: Boolean,
+        userSkip: Boolean,
+    ): Boolean {
+        val oldChain = host.primaryChain ?: return false
+        val oldExo = host.player?.takeIf { it === oldChain.player } ?: return false
+        val promotedExo = promotedChain.player
+
+        // 1. Settle outgoing podcast/scrobble/recommendation state before detaching old player.
+        queueRestoreCoordinator.flushPodcastPauseOrStop(
+            clearTracking = false,
+            endedNaturally = !userSkip,
+        )
+        val settledOutgoingPosMs = when {
+            hasExplicitOutgoingPosition -> outgoingPositionMs
+            oldExo.currentMediaItem?.mediaId == transition.currentId &&
+                oldExo.playbackState != Player.STATE_IDLE -> oldExo.currentPosition.coerceAtLeast(0L)
+            else -> null
+        }
+        host.scrobbleRecommendationSync.settleOutgoingTrackBeforeHandoff(
+            outgoingQueueItemId = transition.currentId,
+            outgoingFinalPositionMs = settledOutgoingPosMs,
+            userSkip = userSkip,
+        )
+
+        // 2. Detach listeners & analytics from the silent outgoing player.
+        detachOutgoingPlayer(oldExo)
+
+        // 3. Advance queue state to the already-playing promoted track (supports RepeatMode.ALL wrap).
+        val handoffPositionMs = promotedExo.currentPosition.coerceAtLeast(0L)
+        host.queueManager.skipToIndex(targetQueueIndex)
+        val updated = host.queueManager.updatePositionMs(handoffPositionMs)
+
+        // 4. Promote the live secondary chain to primary without seeking or re-preparing.
+        val normalizedPromoted = promotedChain.copy(
+            decoderRetry = promotedChain.decoderRetry ?: AudioDecoderRetryState(),
+        )
+        bindPromotedPrimary(normalizedPromoted)
+        host.effects.promotePrimary(normalizedPromoted)
+
+        // 5. Populate surrounding playlist windows around the live playing item at index 0.
+        val profile = host.activeTranscodeProfile()
+        val beforeItems = updated.items.subList(0, updated.currentIndex).map { item ->
+            queueRestoreCoordinator.buildMediaItemForQueueItem(item, profile, null)
+        }
+        val afterItems = if (updated.currentIndex + 1 < updated.items.size) {
+            updated.items.subList(updated.currentIndex + 1, updated.items.size).map { item ->
+                queueRestoreCoordinator.buildMediaItemForQueueItem(item, profile, null)
+            }
+        } else {
+            emptyList()
+        }
+        runPromotionPlaylistMutation(promotedExo) {
+            promotedExo.repeatMode = updated.repeatMode.toMedia3RepeatMode()
+            if (beforeItems.isNotEmpty()) {
+                promotedExo.addMediaItems(0, beforeItems)
+            }
+            if (afterItems.isNotEmpty()) {
+                promotedExo.addMediaItems(afterItems)
+            }
+        }
+
+        // 6. Attach listeners and hand off service/session/audio-focus ownership.
+        finalizePromotedPlayer(oldChain, normalizedPromoted)
+
+        // 7. Notify track transition (metadata, lyrics, history, autoplay, next-track preload) & snap UI.
+        host.onActiveTrackBecameCurrent(updated, true)
+        queueRestoreCoordinator.persistSnapshotAsync(updated)
+        refreshUiState(forceSnapClock = true, progressOnly = false)
+        if (promotedExo.isPlaying) {
+            start()
+        }
+        return true
+    }
+
     private fun evaluateCrossfade(exo: ExoPlayer, snapshot: PlaybackQueueSnapshot): Long? {
         if (!host.effects.canEvaluateCrossfade) return null
         val periodIndex = exo.currentPeriodIndex
         val timeline = exo.currentTimeline
         if (periodIndex !in 0 until timeline.periodCount) return null
-        val period = timeline.getPeriod(periodIndex, Timeline.Period())
-        if (period.durationUs == C.TIME_UNSET ||
-            timeline.getWindow(period.windowIndex, Timeline.Window()).lastPeriodIndex != periodIndex
-        ) return null
-        val periodEndMs = (period.durationUs - period.positionInWindowUs) / 1_000L
-        fun targetIndex(transition: CrossfadeTransition): Int? {
-            val latest = host.queueManager.currentSnapshot
-            val index = exo.currentMediaItemIndex + 1
-            return index.takeIf {
-                host.player === exo && exo.isPlaying && latest.currentItem?.queueItemId == transition.currentId &&
-                    exo.currentMediaItem?.mediaId == transition.currentId &&
-                    latest.items.getOrNull(latest.currentIndex + 1)?.queueItemId == transition.nextId &&
-                    it in 0 until exo.mediaItemCount && exo.getMediaItemAt(it).mediaId == transition.nextId
-            }
+        val period = timeline.getPeriod(periodIndex, scratchPeriod)
+        scratchWindow.durationUs = C.TIME_UNSET
+        val window = timeline.getWindow(period.windowIndex, scratchWindow)
+        if (window.lastPeriodIndex != periodIndex) return null
+        val periodEndMs = when {
+            period.durationUs != C.TIME_UNSET && period.durationUs > 0L ->
+                (period.durationUs - period.positionInWindowUs) / 1_000L
+            window.firstPeriodIndex == periodIndex &&
+                window.durationUs != C.TIME_UNSET &&
+                window.durationUs > 0L &&
+                !audioOutputFallbackCoordinator.isCurrentItemPreview(exo) ->
+                window.durationUs / 1_000L
+            else -> return null
         }
+        if (periodEndMs <= 0L) return null
         return host.effects.maybeCrossfade(
             snapshot = snapshot,
             remainingMs = periodEndMs - exo.currentPosition,
+            trackDurationMs = periodEndMs,
             mediaItemForId = { id -> exo.indexOfMediaId(id).takeIf { it >= 0 }?.let(exo::getMediaItemAt) },
-            isStillCurrent = { targetIndex(it) != null },
+            isStillCurrent = { transition -> isTransitionStillActiveForRamp(exo, transition) },
             onComplete = handoff@{ transition, promotedChain ->
-                val oldChain = host.primaryChain ?: return@handoff false
-                val oldExo = host.player?.takeIf { it === oldChain.player } ?: return@handoff false
-                if (targetIndex(transition) == null) return@handoff false
-                val promotedExo = promotedChain.player
-                val latest = host.queueManager.currentSnapshot
-
-                // 1. Settle outgoing track scrobble/recommendation before detaching old player.
-                host.scrobbleRecommendationSync.onPlayerStoppedOrEnded(oldExo)
-
-                // 2. Detach listeners & analytics from the silent outgoing player.
-                detachOutgoingPlayer(oldExo)
-
-                // 3. Advance queue state to the already-playing promoted track.
-                val handoffPositionMs = promotedExo.currentPosition.coerceAtLeast(0L)
-                host.queueManager.skipToIndex(latest.currentIndex + 1)
-                val updated = host.queueManager.updatePositionMs(handoffPositionMs)
-
-                // 4. Promote the live secondary chain to primary without seeking or re-preparing.
-                val normalizedPromoted = promotedChain.copy(
-                    decoderRetry = promotedChain.decoderRetry ?: AudioDecoderRetryState(),
+                val oldExo = host.player ?: return@handoff false
+                val resolvedQueueIndex = resolveValidPromotionQueueIndex(oldExo, transition) ?: return@handoff false
+                executeCrossfadePromotion(
+                    transition = transition,
+                    promotedChain = promotedChain,
+                    targetQueueIndex = resolvedQueueIndex,
+                    outgoingPositionMs = null,
+                    hasExplicitOutgoingPosition = false,
+                    userSkip = false,
                 )
-                bindPromotedPrimary(normalizedPromoted)
-                host.effects.promotePrimary(normalizedPromoted)
-
-                // 5. Populate surrounding playlist windows around the live playing item at index 0.
-                val profile = host.activeTranscodeProfile()
-                val beforeItems = updated.items.subList(0, updated.currentIndex).map { item ->
-                    queueRestoreCoordinator.buildMediaItemForQueueItem(item, profile, null)
-                }
-                val afterItems = if (updated.currentIndex + 1 < updated.items.size) {
-                    updated.items.subList(updated.currentIndex + 1, updated.items.size).map { item ->
-                        queueRestoreCoordinator.buildMediaItemForQueueItem(item, profile, null)
-                    }
-                } else {
-                    emptyList()
-                }
-                runPromotionPlaylistMutation(promotedExo) {
-                    promotedExo.repeatMode = updated.repeatMode.toMedia3RepeatMode()
-                    if (beforeItems.isNotEmpty()) {
-                        promotedExo.addMediaItems(0, beforeItems)
-                    }
-                    if (afterItems.isNotEmpty()) {
-                        promotedExo.addMediaItems(afterItems)
-                    }
-                }
-
-                // 6. Attach listeners and hand off service/session/audio-focus ownership.
-                finalizePromotedPlayer(oldChain, normalizedPromoted)
-
-                // 7. Notify track transition (metadata, lyrics, history, autoplay, next-track preload) & snap UI.
-                host.onActiveTrackBecameCurrent(updated, true)
-                queueRestoreCoordinator.persistSnapshotAsync(updated)
-                refreshUiState(forceSnapClock = true, progressOnly = false)
-                if (promotedExo.isPlaying) {
-                    start()
-                }
-                true
             },
         )
     }
@@ -310,5 +449,7 @@ internal class PlaybackCrossfadeAndTicker(
         internal const val BACKGROUND_LYRICS_INTERVAL_MS: Long = 1_000L
         internal const val TELEMETRY_POLL_INTERVAL_MS: Long = 2_000L
         internal const val POSITION_PERSIST_INTERVAL_MS: Long = 5_000L
+        private const val PRE_HANDOFF_PRELOAD_MARGIN_MS: Long = 15_000L
+        private const val MIN_PRE_HANDOFF_PRELOAD_WINDOW_MS: Long = 20_000L
     }
 }

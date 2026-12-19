@@ -17,6 +17,7 @@ import com.amplayer.navidrome.core.model.Song
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -140,7 +141,7 @@ class RoomPlaybackPersistenceRepository @Inject constructor(
     ): Flow<ImmutableList<Song>> = playbackDao.observeRecentHistory(
         serverId = serverId.value,
         limit = limit.coerceAtLeast(1),
-    ).map { relations ->
+    ).distinctUntilChanged().map { relations ->
         relations.map { it.toDomain() }.toImmutableList()
     }
 

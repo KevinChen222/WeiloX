@@ -33,6 +33,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import androidx.paging.LoadState
 import androidx.paging.compose.LazyPagingItems
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -172,6 +173,7 @@ internal fun resolveLibrarySongsListIndex(
     return headerItemCount + songOffset.coerceIn(0, loadedItemCount - 1)
 }
 
+@Immutable
 internal data class PagedSongPlaybackWindow(
     val songs: List<Song>,
     val startIndex: Int,
@@ -383,6 +385,7 @@ fun LibrarySongsScreen(
         bottom = bottomClearance + 16.dp,
     )
 
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     androidx.compose.runtime.CompositionLocalProvider(
         LocalAlbumZoomTopChromeKey provides songsTopChromeKey,
     ) {
@@ -400,6 +403,7 @@ fun LibrarySongsScreen(
                     backdrop = topBarBackdrop,
                     enabled = topBarBackdropEnabled,
                     freezeRecording = { isNavTransitioning },
+                    maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                 )
                 .background(colors.bgCanvas)
                 .testTag("library_songs_list"),

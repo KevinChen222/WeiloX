@@ -113,6 +113,7 @@ import java.io.File
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 import ui.feice.mochi.effect.mask.MochiSmoothGradient
 
 /**
@@ -267,12 +268,21 @@ fun ArtistDetailScreen(
             appearsOnAlbums = sortedAppearsOnAlbums,
         )
     }
+    val chunkedDiscographySections = remember(discographySections) {
+        discographySections.map { section -> section to section.albums.chunked(2) }
+    }
     val sortedAlbums = remember(sortedPrimaryAlbums, sortedAppearsOnAlbums) {
         if (sortedAppearsOnAlbums.isEmpty()) {
             sortedPrimaryAlbums
         } else {
             (sortedPrimaryAlbums + sortedAppearsOnAlbums).distinctBy { it.id }
         }
+    }
+    val albumById = remember(sortedAlbums) {
+        sortedAlbums.associateBy { it.id }
+    }
+    val findAlbumById: (String) -> Album? = remember(albumById) {
+        { albumId -> albumById[albumId] }
     }
     val heroPlayableAlbums = if (sortedPrimaryAlbums.isNotEmpty()) sortedPrimaryAlbums else sortedAlbums
     val displayedSongs = if (pluginSongs.isNotEmpty() || isPluginSource) pluginSongs else topSongs
@@ -299,7 +309,7 @@ fun ArtistDetailScreen(
             val layout = listState.layoutInfo
             val lastVisible = layout.visibleItemsInfo.lastOrNull()?.index ?: -1
             lastVisible to layout.totalItemsCount
-        }.collect { (lastVisible, total) ->
+        }.distinctUntilChanged().collect { (lastVisible, total) ->
             if (
                 total > 0 &&
                 lastVisible >= total - 4 &&
@@ -527,6 +537,7 @@ fun ArtistDetailScreen(
             }
             val shouldFreezeBackdrop =
                 isNavTransitioning && !isBackdropCrossfading && albumZoomController?.isActive != true
+            val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
 
             // Layer A+B: Live LiquidBackdrop source wrapping the full-bleed extracted canvas + hero + albums grid
             CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides artistTopChromeKey) {
@@ -551,6 +562,7 @@ fun ArtistDetailScreen(
                             } else {
                                 null
                             },
+                            maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                         ),
                 ) {
                     LazyColumn(
@@ -558,7 +570,7 @@ fun ArtistDetailScreen(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = bottomClearance + 28.dp),
                     ) {
-                        item(key = "artist_hero") {
+                        item(key = "artist_hero", contentType = "artist_hero") {
                             ArtistHeroSection(
                                 artist = artist,
                                 sortedAlbums = heroPlayableAlbums,
@@ -584,7 +596,7 @@ fun ArtistDetailScreen(
                         }
 
                         if (latestRelease != null) {
-                            item(key = "artist_latest_release") {
+                            item(key = "artist_latest_release", contentType = "artist_latest_release") {
                                 ArtistLatestReleaseCard(
                                     latestRelease = latestRelease,
                                     artistArtworkPalette = artistArtworkPalette,
@@ -608,7 +620,7 @@ fun ArtistDetailScreen(
                         }
 
                         if (displayedSongs.isNotEmpty()) {
-                            item(key = "artist_songs_header") {
+                            item(key = "artist_songs_header", contentType = "artist_songs_header") {
                                 ArtistSongsSectionHeader(
                                     songCount = displayedSongs.size,
                                     primaryInk = primaryInk,
@@ -632,7 +644,7 @@ fun ArtistDetailScreen(
                                     isCurrent = song.id == currentPlayingSongId,
                                     isPlaying = isPlaying,
                                     isNavTransitioning = isNavTransitioning,
-                                    sortedAlbums = sortedAlbums,
+                                    findAlbumById = findAlbumById,
                                     artistArtworkPalette = artistArtworkPalette,
                                     primaryInk = primaryInk,
                                     secondaryInk = secondaryInk,
@@ -652,7 +664,7 @@ fun ArtistDetailScreen(
                                 (isTopSongsExpanded || !canExpandSongs) &&
                                 (isLoadingMoreSongs || (hasMoreSongs && onLoadMoreSongs != null))
                             ) {
-                                item(key = "artist_songs_pagination_footer") {
+                                item(key = "artist_songs_pagination_footer", contentType = "artist_songs_pagination_footer") {
                                     ArtistSongsPaginationFooter(
                                         isLoadingMoreSongs = isLoadingMoreSongs,
                                         hasMoreSongs = hasMoreSongs,
@@ -666,9 +678,9 @@ fun ArtistDetailScreen(
                             }
                         }
 
-                        if (discographySections.isNotEmpty()) {
-                            val lastSectionIndex = discographySections.lastIndex
-                            discographySections.forEachIndexed { sectionIndex, section ->
+                        if (chunkedDiscographySections.isNotEmpty()) {
+                            val lastSectionIndex = chunkedDiscographySections.lastIndex
+                            chunkedDiscographySections.forEachIndexed { sectionIndex, (section, rows) ->
                                 item(
                                     key = "artist_discography_header_${section.category.name}",
                                     contentType = "artist_discography_header",
@@ -682,7 +694,6 @@ fun ArtistDetailScreen(
                                     )
                                 }
 
-                                val rows = section.albums.chunked(2)
                                 items(
                                     count = rows.size,
                                     key = { r ->
@@ -711,7 +722,7 @@ fun ArtistDetailScreen(
                             }
 
                             if (isLoadingMoreAlbums || (hasMoreAlbums && onLoadMoreAlbums != null) || sortedAlbums.size > 20) {
-                                item(key = "artist_albums_pagination_footer") {
+                                item(key = "artist_albums_pagination_footer", contentType = "artist_albums_pagination_footer") {
                                     ArtistAlbumsPaginationFooter(
                                         isLoadingMoreAlbums = isLoadingMoreAlbums,
                                         hasMoreAlbums = hasMoreAlbums,
@@ -725,7 +736,7 @@ fun ArtistDetailScreen(
                                 }
                             }
                         } else if (displayedSongs.isEmpty() || isLoading || hasMoreAlbums) {
-                            item(key = "artist_albums_header") {
+                            item(key = "artist_albums_header", contentType = "artist_albums_header") {
                                 ArtistAlbumsSectionHeader(
                                     albumCount = 0,
                                     hasMoreAlbums = hasMoreAlbums,
@@ -735,7 +746,7 @@ fun ArtistDetailScreen(
                             }
 
                             if (isLoading) {
-                                item(key = "artist_loading") {
+                                item(key = "artist_loading", contentType = "artist_loading") {
                                     WeiloMochiAlbumGridSkeleton(
                                         loading = true,
                                         rowCount = 3,
@@ -747,7 +758,7 @@ fun ArtistDetailScreen(
                                     )
                                 }
                             } else if (!errorMessage.isNullOrBlank()) {
-                                item(key = "artist_albums_error") {
+                                item(key = "artist_albums_error", contentType = "artist_albums_error") {
                                     ArtistAlbumsErrorBlock(
                                         errorMessage = errorMessage,
                                         errorRemediation = errorRemediation,
@@ -759,7 +770,7 @@ fun ArtistDetailScreen(
                                     )
                                 }
                             } else {
-                                item(key = "artist_albums_empty") {
+                                item(key = "artist_albums_empty", contentType = "artist_albums_empty") {
                                     ArtistAlbumsEmptyBlock(secondaryInk = secondaryInk)
                                 }
                             }

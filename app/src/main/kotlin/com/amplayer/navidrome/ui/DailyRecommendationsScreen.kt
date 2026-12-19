@@ -740,6 +740,7 @@ private fun DailyRecommendationsGlassScaffold(
     val topChromeClearance = statusBarTop + AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight
     val backLabel = stringResource(R.string.daily_recommendations_back)
 
+    val topBarMaxRecordHeightProvider = rememberTopChromeBackdropMaxRecordHeightPxProvider()
     CompositionLocalProvider(LocalAlbumZoomTopChromeKey provides dailyTopChromeKey) {
         Box(
             modifier = Modifier
@@ -764,6 +765,7 @@ private fun DailyRecommendationsGlassScaffold(
                         } else {
                             null
                         },
+                        maxRecordHeightPxProvider = topBarMaxRecordHeightProvider,
                     )
                     .background(colors.bgCanvas),
             ) {

@@ -270,6 +270,7 @@ class SongDaoTopSongsByArtistTest {
         override suspend fun insertArtistCrossRefsIgnore(refs: List<SongArtistCrossRef>) = Unit
         override suspend fun insertGenreCrossRefsIgnore(refs: List<SongGenreCrossRef>) = Unit
         override suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity> = emptyList()
+        override suspend fun findSongIdsWithMissingSourcePayload(serverId: String, songIds: List<String>): List<String> = emptyList()
         override suspend fun backfillSourcePayloadIfMissing(serverId: String, songId: String, sourcePayloadJson: String) = Unit
         override suspend fun getSong(serverId: String, songId: String): SongWithRelations? = null
         override suspend fun getSongsByIds(serverId: String, songIds: List<String>): List<SongWithRelations> = emptyList()

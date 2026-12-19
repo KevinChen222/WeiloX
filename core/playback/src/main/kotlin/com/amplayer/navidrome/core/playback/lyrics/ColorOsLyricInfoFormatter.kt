@@ -43,6 +43,26 @@ internal object ColorOsLyricInfoFormatter {
     const val LYRIC_TYPE_TIMED_LRC: Int = 0
     const val MAX_PAYLOAD_UTF8_BYTES: Int = 256 * 1024
 
+    private const val CLOSING_QUOTE_AND_BRACE_BYTES: Int = 2
+
+    internal data class FormattedLyricInfoPair(
+        val logicalJson: String,
+        val revisionedJson: String?,
+        val revision: Int?,
+    )
+
+    private class PreparedLyricLine(
+        val line: LyricLine,
+        val sanitized: String,
+        val escapedLine: String,
+        val lineBytes: Int,
+    )
+
+    private class EncodedOptionalField(
+        val field: String,
+        val utf8Bytes: Int,
+    )
+
     /**
      * Formats [track] for [song] as a `lyricInfo` JSON string with `noLyric=false`, or returns
      * `null` if [track] has no synced non-interlude lyric lines.
@@ -72,14 +92,192 @@ internal object ColorOsLyricInfoFormatter {
             artistOverride = artistOverride,
             revision = revision,
         )
-        val closingQuoteAndBrace = "\"}"
-        val fixedUtf8Bytes = prefix.utf8ByteLength() + closingQuoteAndBrace.utf8ByteLength()
+        val fixedUtf8Bytes = prefix.utf8ByteLength() + CLOSING_QUOTE_AND_BRACE_BYTES
         if (fixedUtf8Bytes >= maxPayloadUtf8Bytes) return null
+
+        val prepared = prepareFittingLines(track, fixedUtf8Bytes, maxPayloadUtf8Bytes)
+        if (prepared.isEmpty()) return null
 
         val lrcEscaped = StringBuilder()
         var currentUtf8Bytes = fixedUtf8Bytes
-        val validLines = ArrayList<Pair<LyricLine, String>>(track.lines.size)
+        val validLines = ArrayList<Pair<LyricLine, String>>(prepared.size)
+        for (i in prepared.indices) {
+            val item = prepared[i]
+            lrcEscaped.append(item.escapedLine)
+            currentUtf8Bytes += item.lineBytes
+            validLines.add(item.line to item.sanitized)
+        }
 
+        val remainingUtf8Bytes = maxPayloadUtf8Bytes - currentUtf8Bytes
+        return assemblePayload(
+            prefix = prefix,
+            lrcEscaped = lrcEscaped,
+            remainingUtf8Bytes = remainingUtf8Bytes,
+            showTranslation = showTranslation,
+            track = track,
+            translationSupplier = { encodeTranslationField(validLines, track.offsetMs) },
+            rawLyricSupplier = { encodeWordTimedRawField(validLines, track.offsetMs) },
+        )
+    }
+
+    /**
+     * Produces the logical (`revision = null`) payload and, only when it differs from
+     * [previousLogicalJson], produces the revisioned (`revision = nextRevisionProvider()`) payload
+     * while pre-escaping lyric lines once and evaluating both prefix UTF-8 byte budgets independently.
+     */
+    fun formatWithConditionalRevision(
+        song: Song,
+        track: LyricsTrack?,
+        previousLogicalJson: String?,
+        nextRevisionProvider: () -> Int,
+        showTranslation: Boolean = true,
+        maxPayloadUtf8Bytes: Int = MAX_PAYLOAD_UTF8_BYTES,
+        artistOverride: String? = null,
+    ): FormattedLyricInfoPair? {
+        if (track == null || !track.isSynced || track.lines.isEmpty()) return null
+        if (maxPayloadUtf8Bytes <= 0) return null
+
+        val prefixNoRev = buildEnvelopePrefix(
+            song = song,
+            noLyric = false,
+            artistOverride = artistOverride,
+            revision = null,
+        )
+        val fixedBytesNoRev = prefixNoRev.utf8ByteLength() + CLOSING_QUOTE_AND_BRACE_BYTES
+        if (fixedBytesNoRev >= maxPayloadUtf8Bytes) return null
+
+        val prepared = prepareFittingLines(track, fixedBytesNoRev, maxPayloadUtf8Bytes)
+        if (prepared.isEmpty()) return null
+
+        val lrcEscapedNoRev = StringBuilder()
+        var lineBytesNoRev = 0
+        val validLinesNoRev = ArrayList<Pair<LyricLine, String>>(prepared.size)
+        for (i in prepared.indices) {
+            val item = prepared[i]
+            lrcEscapedNoRev.append(item.escapedLine)
+            lineBytesNoRev += item.lineBytes
+            validLinesNoRev.add(item.line to item.sanitized)
+        }
+
+        var cachedTranslation: EncodedOptionalField? = null
+        var translationComputed = false
+        fun sharedTranslation(): EncodedOptionalField? {
+            if (!translationComputed) {
+                cachedTranslation = encodeTranslationField(validLinesNoRev, track.offsetMs)
+                translationComputed = true
+            }
+            return cachedTranslation
+        }
+
+        var cachedRawLyric: EncodedOptionalField? = null
+        var rawLyricComputed = false
+        fun sharedRawLyric(): EncodedOptionalField? {
+            if (!rawLyricComputed) {
+                cachedRawLyric = encodeWordTimedRawField(validLinesNoRev, track.offsetMs)
+                rawLyricComputed = true
+            }
+            return cachedRawLyric
+        }
+
+        val remainingNoRev = maxPayloadUtf8Bytes - (fixedBytesNoRev + lineBytesNoRev)
+        val logicalJson = assemblePayload(
+            prefix = prefixNoRev,
+            lrcEscaped = lrcEscapedNoRev,
+            remainingUtf8Bytes = remainingNoRev,
+            showTranslation = showTranslation,
+            track = track,
+            translationSupplier = ::sharedTranslation,
+            rawLyricSupplier = ::sharedRawLyric,
+        )
+        if (logicalJson == previousLogicalJson) {
+            return FormattedLyricInfoPair(
+                logicalJson = logicalJson,
+                revisionedJson = null,
+                revision = null,
+            )
+        }
+
+        val revision = nextRevisionProvider()
+        val prefixWithRev = buildEnvelopePrefix(
+            song = song,
+            noLyric = false,
+            artistOverride = artistOverride,
+            revision = revision,
+        )
+        val fixedBytesWithRev = prefixWithRev.utf8ByteLength() + CLOSING_QUOTE_AND_BRACE_BYTES
+        if (fixedBytesWithRev >= maxPayloadUtf8Bytes) {
+            return FormattedLyricInfoPair(
+                logicalJson = logicalJson,
+                revisionedJson = null,
+                revision = revision,
+            )
+        }
+
+        val revisionedJson = if (
+            fixedBytesWithRev >= fixedBytesNoRev &&
+            fixedBytesWithRev + lineBytesNoRev <= maxPayloadUtf8Bytes
+        ) {
+            val remainingWithRev = maxPayloadUtf8Bytes - (fixedBytesWithRev + lineBytesNoRev)
+            assemblePayload(
+                prefix = prefixWithRev,
+                lrcEscaped = lrcEscapedNoRev,
+                remainingUtf8Bytes = remainingWithRev,
+                showTranslation = showTranslation,
+                track = track,
+                translationSupplier = ::sharedTranslation,
+                rawLyricSupplier = ::sharedRawLyric,
+            )
+        } else if (fixedBytesWithRev >= fixedBytesNoRev) {
+            val lrcEscapedWithRev = StringBuilder()
+            var currentBytesWithRev = fixedBytesWithRev
+            var countWithRev = 0
+            for (i in prepared.indices) {
+                val item = prepared[i]
+                if (currentBytesWithRev + item.lineBytes > maxPayloadUtf8Bytes) break
+                lrcEscapedWithRev.append(item.escapedLine)
+                currentBytesWithRev += item.lineBytes
+                countWithRev += 1
+            }
+            if (countWithRev == 0) {
+                null
+            } else {
+                val subLines = validLinesNoRev.subList(0, countWithRev)
+                val remainingWithRev = maxPayloadUtf8Bytes - currentBytesWithRev
+                assemblePayload(
+                    prefix = prefixWithRev,
+                    lrcEscaped = lrcEscapedWithRev,
+                    remainingUtf8Bytes = remainingWithRev,
+                    showTranslation = showTranslation,
+                    track = track,
+                    translationSupplier = { encodeTranslationField(subLines, track.offsetMs) },
+                    rawLyricSupplier = { encodeWordTimedRawField(subLines, track.offsetMs) },
+                )
+            }
+        } else {
+            format(
+                song = song,
+                track = track,
+                showTranslation = showTranslation,
+                maxPayloadUtf8Bytes = maxPayloadUtf8Bytes,
+                artistOverride = artistOverride,
+                revision = revision,
+            )
+        }
+
+        return FormattedLyricInfoPair(
+            logicalJson = logicalJson,
+            revisionedJson = revisionedJson,
+            revision = revision,
+        )
+    }
+
+    private fun prepareFittingLines(
+        track: LyricsTrack,
+        fixedUtf8Bytes: Int,
+        maxPayloadUtf8Bytes: Int,
+    ): List<PreparedLyricLine> {
+        var currentUtf8Bytes = fixedUtf8Bytes
+        val prepared = ArrayList<PreparedLyricLine>(track.lines.size)
         for (line in track.lines) {
             if (line.isInterlude) continue
             val sanitized = sanitizeLineText(line.text)
@@ -95,45 +293,72 @@ internal object ColorOsLyricInfoFormatter {
             val lineBytes = escapedLine.utf8ByteLength()
             if (currentUtf8Bytes + lineBytes > maxPayloadUtf8Bytes) break
 
-            lrcEscaped.append(escapedLine)
             currentUtf8Bytes += lineBytes
-            validLines.add(line to sanitized)
+            prepared.add(
+                PreparedLyricLine(
+                    line = line,
+                    sanitized = sanitized,
+                    escapedLine = escapedLine,
+                    lineBytes = lineBytes,
+                ),
+            )
+        }
+        return prepared
+    }
+
+    private fun encodeTranslationField(
+        validLines: List<Pair<LyricLine, String>>,
+        offsetMs: Long,
+    ): EncodedOptionalField? =
+        buildTranslationLrc(validLines, offsetMs)?.let { translationLrc ->
+            val field = buildOptionalJsonField("translationLyric", translationLrc)
+            EncodedOptionalField(field = field, utf8Bytes = field.utf8ByteLength())
         }
 
-        if (validLines.isEmpty()) return null
+    private fun encodeWordTimedRawField(
+        validLines: List<Pair<LyricLine, String>>,
+        offsetMs: Long,
+    ): EncodedOptionalField? =
+        buildWordTimedRawLrc(validLines, offsetMs)?.let { rawLrc ->
+            val field = buildOptionalJsonField("rawLyric", rawLrc)
+            EncodedOptionalField(field = field, utf8Bytes = field.utf8ByteLength())
+        }
 
-        var remainingUtf8Bytes = maxPayloadUtf8Bytes - currentUtf8Bytes
+    private fun assemblePayload(
+        prefix: CharSequence,
+        lrcEscaped: CharSequence,
+        remainingUtf8Bytes: Int,
+        showTranslation: Boolean,
+        track: LyricsTrack,
+        translationSupplier: () -> EncodedOptionalField?,
+        rawLyricSupplier: () -> EncodedOptionalField?,
+    ): String {
+        var remaining = remainingUtf8Bytes
 
         // Priority 2: optional translationLyric (included all-or-nothing only if full field fits).
-        val translationField = if (showTranslation && track.hasTranslation && remainingUtf8Bytes > 24) {
-            buildTranslationLrc(validLines, track.offsetMs)?.let { translationLrc ->
-                buildOptionalJsonField("translationLyric", translationLrc)
-            }?.takeIf { field ->
-                val bytes = field.utf8ByteLength()
-                if (bytes <= remainingUtf8Bytes) {
-                    remainingUtf8Bytes -= bytes
+        val translationField = if (showTranslation && track.hasTranslation && remaining > 24) {
+            translationSupplier()?.takeIf { encoded ->
+                if (encoded.utf8Bytes <= remaining) {
+                    remaining -= encoded.utf8Bytes
                     true
                 } else {
                     false
                 }
-            }
+            }?.field
         } else {
             null
         }
 
         // Priority 3: optional rawLyric with genuine word timestamps (never fabricated; dropped first under budget pressure).
-        val rawLyricField = if (track.isWordByWord && remainingUtf8Bytes > 16) {
-            buildWordTimedRawLrc(validLines, track.offsetMs)?.let { rawLrc ->
-                buildOptionalJsonField("rawLyric", rawLrc)
-            }?.takeIf { field ->
-                val bytes = field.utf8ByteLength()
-                if (bytes <= remainingUtf8Bytes) {
-                    remainingUtf8Bytes -= bytes
+        val rawLyricField = if (track.isWordByWord && remaining > 16) {
+            rawLyricSupplier()?.takeIf { encoded ->
+                if (encoded.utf8Bytes <= remaining) {
+                    remaining -= encoded.utf8Bytes
                     true
                 } else {
                     false
                 }
-            }
+            }?.field
         } else {
             null
         }

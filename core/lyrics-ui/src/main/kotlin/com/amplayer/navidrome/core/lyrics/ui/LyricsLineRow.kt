@@ -104,6 +104,7 @@ fun LyricsLineRow(
     layoutCache: LyricsLineLayoutCache? = null,
     sharedSweepShaderCache: KaraokeSweepShaderCache? = null,
     inactiveLineBlurEnabled: Boolean = true,
+    isStarted: Boolean? = null,
 ) {
     if (line.isInterlude) {
         InterludeDotsRow(
@@ -113,6 +114,8 @@ fun LyricsLineRow(
             positionProvider = positionProvider,
             offsetMs = offsetMs,
             redrawSignalProvider = redrawSignalProvider,
+            isStartedOverride = isStarted,
+            animationsDisabledOverride = animationsDisabled,
             modifier = modifier.padding(
                 horizontal = (LyricsPhysicsMath.LYRICS_ROW_HORIZONTAL_PADDING_DP + 4f).dp,
             ),
@@ -414,6 +417,7 @@ fun LyricsLineRow(
                     sharedTextMeasurer = sharedTextMeasurer,
                     layoutCache = layoutCache,
                     sharedSweepShaderCache = sharedSweepShaderCache,
+                    isStarted = isStarted,
                 )
             }
         } else {
@@ -452,6 +456,7 @@ fun LyricsLineRow(
                     sharedTextMeasurer = sharedTextMeasurer,
                     layoutCache = layoutCache,
                     sharedSweepShaderCache = sharedSweepShaderCache,
+                    isStarted = isStarted,
                 )
             }
         }
@@ -486,6 +491,7 @@ private fun LyricsRowBodyColumn(
     sharedTextMeasurer: TextMeasurer?,
     layoutCache: LyricsLineLayoutCache?,
     sharedSweepShaderCache: KaraokeSweepShaderCache?,
+    isStarted: Boolean?,
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
@@ -548,6 +554,8 @@ private fun LyricsRowBodyColumn(
             sharedTextMeasurer = sharedTextMeasurer,
             layoutCache = layoutCache,
             sharedSweepShaderCache = sharedSweepShaderCache,
+            isStartedOverride = isStarted,
+            animationsDisabledOverride = animationsDisabled,
         )
 
         if (line.backgroundLines.isNotEmpty()) {
@@ -610,6 +618,8 @@ private fun LyricsRowBodyColumn(
                             sharedTextMeasurer = sharedTextMeasurer,
                             layoutCache = layoutCache,
                             sharedSweepShaderCache = sharedSweepShaderCache,
+                            isStartedOverride = isStarted,
+                            animationsDisabledOverride = animationsDisabled,
                         )
                     }
                 }

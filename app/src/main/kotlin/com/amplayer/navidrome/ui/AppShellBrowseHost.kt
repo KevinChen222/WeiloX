@@ -392,12 +392,19 @@ private fun SignedInBrowseHost(
     val librarySubScrollStates = rememberLibrarySubPageScrollStates()
     val searchListState = rememberLazyListState()
     val detailScrollStates = rememberBrowseDetailScrollStates()
+    var hasVisitedAllAlbums by remember(signedInServer.id) { mutableStateOf(false) }
+    if (!hasVisitedAllAlbums &&
+        !signedInServer.isPlugin &&
+        navState.backStack.any { (it.route as? BrowseRoute.LibrarySub)?.page == LibrarySubPage.ALL_ALBUMS }
+    ) {
+        hasVisitedAllAlbums = true
+    }
     val pagedRecentlyAddedAlbums = if (signedInServer.isPlugin) {
         null
     } else {
         libraryBrowseViewModel.pagedRecentlyAddedAlbums.collectAsLazyPagingItems()
     }
-    val pagedAlbums = if (signedInServer.isPlugin) {
+    val pagedAlbums = if (signedInServer.isPlugin || !hasVisitedAllAlbums) {
         null
     } else {
         libraryBrowseViewModel.pagedAlbums.collectAsLazyPagingItems()
@@ -569,9 +576,11 @@ private fun SignedInBrowseHost(
                 maxProgress = maxOf(maxProgress, p)
                 latestEdge = ev.swipeEdge
                 latestDy = ev.touchY - startTouchY
-                predictiveBackState.swipeEdge = latestEdge
-                predictiveBackState.dragOffsetYPx = latestDy
-                predictiveBackState.progressAnim.snapTo(p)
+                predictiveBackState.updateGesture(
+                    progress = p,
+                    swipeEdge = latestEdge,
+                    dragOffsetYPx = latestDy,
+                )
             }
 
             if (
@@ -587,7 +596,7 @@ private fun SignedInBrowseHost(
                 browseStageSizePx.width > 0 &&
                 browseStageSizePx.height > 0
             ) {
-                val finalP = predictiveBackState.progressAnim.value.coerceIn(0f, 1f)
+                val finalP = predictiveBackState.currentProgress.coerceIn(0f, 1f)
                 val startRect = AnchorCardTransitionSpec.predictiveFloatingCardRect(
                     fullWidth = browseStageSizePx.width.toFloat(),
                     fullHeight = browseStageSizePx.height.toFloat(),

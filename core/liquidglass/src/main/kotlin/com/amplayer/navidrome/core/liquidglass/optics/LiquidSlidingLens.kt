@@ -2,6 +2,8 @@ package com.amplayer.navidrome.core.liquidglass.optics
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
@@ -397,6 +399,7 @@ fun Modifier.liquidSlidingLens(
     val tuning = LocalLiquidGlassTuning.current
     val highlightTuning = tuning.pressHighlight
     val opticsTuning = tuning.optics
+    val drawCache = remember { SlidingLensDrawCache() }
     val useAtomicLayerFade = style.gateRestingLens && style.externalRestingMask
     val effectiveLayerBlock: (GraphicsLayerScope.() -> Unit)? = if (useAtomicLayerFade) {
         {
@@ -599,13 +602,14 @@ fun Modifier.liquidSlidingLens(
                 }
             }
             if (smoothWeight > 0.001f) {
-                drawLiquidSlidingLensOverlay(
+                drawLiquidSlidingLensOverlayInternal(
                     style = style,
                     isDarkSurface = isDarkSurface,
                     frame = frame,
                     cornerRadiusPx = cornerRadiusPx,
                     intensityScale = if (useAtomicLayerFade) 1f else smoothWeight,
                     tuning = highlightTuning,
+                    cache = drawCache,
                 )
             }
         },
@@ -625,13 +629,14 @@ fun Modifier.liquidSlidingLens(
                     if (useAtomicLayerFade) {
                         if (smoothWeight > 0.001f) {
                             (onDrawFallbackSurface ?: onDrawSurface)?.invoke(this, frame)
-                            drawLiquidSlidingLensOverlay(
+                            drawLiquidSlidingLensOverlayInternal(
                                 style = style,
                                 isDarkSurface = isDarkSurface,
                                 frame = frame,
                                 cornerRadiusPx = cornerRadiusPx,
                                 intensityScale = 1f,
                                 tuning = highlightTuning,
+                                cache = drawCache,
                             )
                         }
                     } else if (smoothWeight <= 0.001f && style.restingFillColor.isSpecified) {
@@ -648,13 +653,14 @@ fun Modifier.liquidSlidingLens(
                         }
                     } else {
                         (onDrawFallbackSurface ?: onDrawSurface)?.invoke(this, frame)
-                        drawLiquidSlidingLensOverlay(
+                        drawLiquidSlidingLensOverlayInternal(
                             style = style,
                             isDarkSurface = isDarkSurface,
                             frame = frame,
                             cornerRadiusPx = cornerRadiusPx,
                             intensityScale = smoothWeight,
                             tuning = highlightTuning,
+                            cache = drawCache,
                         )
                     }
                 }
@@ -677,6 +683,26 @@ fun DrawScope.drawLiquidSlidingLensOverlay(
     intensityScale: Float = 1f,
     tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
 ) {
+    drawLiquidSlidingLensOverlayInternal(
+        style = style,
+        isDarkSurface = isDarkSurface,
+        frame = frame,
+        cornerRadiusPx = cornerRadiusPx,
+        intensityScale = intensityScale,
+        tuning = tuning,
+        cache = ThreadSlidingLensDrawCache.get(),
+    )
+}
+
+private fun DrawScope.drawLiquidSlidingLensOverlayInternal(
+    style: LiquidSlidingLensStyle,
+    isDarkSurface: Boolean,
+    frame: LiquidSlidingLensFrame,
+    cornerRadiusPx: Float,
+    intensityScale: Float,
+    tuning: LiquidPressHighlightTuning,
+    cache: SlidingLensDrawCache?,
+) {
     if (size.width <= 1f || size.height <= 1f) return
     val weight = intensityScale.coerceIn(0f, 1f)
     if (weight <= 0.001f) return
@@ -696,15 +722,18 @@ fun DrawScope.drawLiquidSlidingLensOverlay(
     )
     if (sheenAlpha > 0.001f) {
         val inset = style.upperSheenHorizontalInsetFraction.coerceIn(0f, 0.25f)
-        drawRoundRect(
-            brush = Brush.verticalGradient(
+        val sheenEndY = size.height * 0.56f
+        val sheenBrush = cache?.sheenBrush(sheenAlpha, sheenEndY)
+            ?: Brush.verticalGradient(
                 colors = listOf(
                     Color.White.copy(alpha = sheenAlpha),
                     Color.Transparent,
                 ),
                 startY = 0f,
-                endY = size.height * 0.56f,
-            ),
+                endY = sheenEndY,
+            )
+        drawRoundRect(
+            brush = sheenBrush,
             topLeft = Offset(size.width * inset, 1f),
             size = Size(size.width * (1f - 2f * inset), size.height * 0.54f),
             cornerRadius = corner,
@@ -727,16 +756,24 @@ fun DrawScope.drawLiquidSlidingLensOverlay(
         val outerAlpha = tuning.scaledLensAlpha(
             (if (isDarkSurface) style.fingertipOuterDark else style.fingertipOuterLight) * clampedPress * weight,
         )
-        if (coreAlpha > 0.001f) {
+        if (coreAlpha > 0.001f && glowRadius > 0f) {
+            val fingertipBrush = cache?.fingertipBrush(
+                coreAlpha = coreAlpha,
+                midColor = style.fingertipMidColor,
+                midAlpha = midAlpha,
+                outerAlpha = outerAlpha,
+                center = center,
+                radius = glowRadius,
+            ) ?: Brush.radialGradient(
+                0.0f to Color.White.copy(alpha = coreAlpha),
+                0.36f to style.fingertipMidColor.copy(alpha = midAlpha),
+                0.72f to Color.White.copy(alpha = outerAlpha),
+                1.0f to Color.Transparent,
+                center = center,
+                radius = glowRadius,
+            )
             drawCircle(
-                brush = Brush.radialGradient(
-                    0.0f to Color.White.copy(alpha = coreAlpha),
-                    0.36f to style.fingertipMidColor.copy(alpha = midAlpha),
-                    0.72f to Color.White.copy(alpha = outerAlpha),
-                    1.0f to Color.Transparent,
-                    center = center,
-                    radius = glowRadius,
-                ),
+                brush = fingertipBrush,
                 radius = glowRadius,
                 center = center,
                 blendMode = BlendMode.Plus,
@@ -751,27 +788,41 @@ fun DrawScope.drawLiquidSlidingLensOverlay(
     ) {
         val c1 = tuning.scaledLensAlpha(style.chromaticPrimaryAlpha * clampedChromatic * weight)
         val c2 = tuning.scaledLensAlpha(style.chromaticSecondaryAlpha * clampedChromatic * weight)
-        val colors = if (style.chromaticColorMid != null && style.chromaticMidAlpha > 0.001f) {
-            val cMid = tuning.scaledLensAlpha(style.chromaticMidAlpha * clampedChromatic * weight)
-            listOf(
-                style.chromaticColorStart.copy(alpha = c1),
-                Color.Transparent,
-                style.chromaticColorMid.copy(alpha = cMid),
-                style.chromaticColorEnd.copy(alpha = c2),
-            )
-        } else {
-            listOf(
-                style.chromaticColorStart.copy(alpha = c1),
-                Color.Transparent,
-                style.chromaticColorEnd.copy(alpha = c2),
-            )
-        }
-        drawRoundRect(
-            brush = Brush.linearGradient(
+        val hasMid = style.chromaticColorMid != null && style.chromaticMidAlpha > 0.001f
+        val cMid = if (hasMid) tuning.scaledLensAlpha(style.chromaticMidAlpha * clampedChromatic * weight) else 0f
+        val chromaticBrush = cache?.chromaticBrush(
+            startColor = style.chromaticColorStart,
+            c1 = c1,
+            midColor = style.chromaticColorMid ?: Color.Unspecified,
+            hasMid = hasMid,
+            cMid = cMid,
+            endColor = style.chromaticColorEnd,
+            c2 = c2,
+            widthPx = size.width,
+            heightPx = size.height,
+        ) ?: run {
+            val colors = if (hasMid && style.chromaticColorMid != null) {
+                listOf(
+                    style.chromaticColorStart.copy(alpha = c1),
+                    Color.Transparent,
+                    style.chromaticColorMid.copy(alpha = cMid),
+                    style.chromaticColorEnd.copy(alpha = c2),
+                )
+            } else {
+                listOf(
+                    style.chromaticColorStart.copy(alpha = c1),
+                    Color.Transparent,
+                    style.chromaticColorEnd.copy(alpha = c2),
+                )
+            }
+            Brush.linearGradient(
                 colors = colors,
                 start = Offset(0f, 0f),
                 end = Offset(size.width, size.height),
-            ),
+            )
+        }
+        drawRoundRect(
+            brush = chromaticBrush,
             cornerRadius = corner,
             style = Stroke(width = lerp(style.chromaticWidthRestDp.dp.toPx(), style.chromaticWidthActiveDp.dp.toPx(), clampedChromatic)),
         )
@@ -803,14 +854,201 @@ fun DrawScope.drawLiquidSlidingLensOverlay(
             lerp(style.rimWhiteBottomLightRest, style.rimWhiteBottomLightActive, clampedBoost)
         }) * weight,
     )
-    drawRoundRect(
-        brush = Brush.verticalGradient(
+    val rimBrush = cache?.rimBrush(rimTopAlpha, rimBottomAlpha)
+        ?: Brush.verticalGradient(
             colors = listOf(
                 Color.White.copy(alpha = rimTopAlpha),
                 Color.White.copy(alpha = rimBottomAlpha),
             ),
-        ),
+        )
+    drawRoundRect(
+        brush = rimBrush,
         cornerRadius = corner,
         style = Stroke(width = lerp(style.rimWidthRestDp.dp.toPx(), style.rimWidthActiveDp.dp.toPx(), clampedBoost)),
     )
+}
+
+private val ThreadSlidingLensDrawCache: ThreadLocal<SlidingLensDrawCache> =
+    object : ThreadLocal<SlidingLensDrawCache>() {
+        override fun initialValue(): SlidingLensDrawCache = SlidingLensDrawCache()
+    }
+
+@Stable
+internal class SlidingLensDrawCache {
+    private var lastSheenAlphaBits: Int = 0
+    private var lastSheenEndYBits: Int = 0
+    private var cachedSheenBrush: Brush? = null
+
+    private var lastFingerCoreBits: Int = 0
+    private var lastFingerMidColor: Color = Color.Unspecified
+    private var lastFingerMidBits: Int = 0
+    private var lastFingerOuterBits: Int = 0
+    private var lastFingerCenterXBits: Int = 0
+    private var lastFingerCenterYBits: Int = 0
+    private var lastFingerRadiusBits: Int = 0
+    private var cachedFingertipBrush: Brush? = null
+
+    private var lastChromaticStartColor: Color = Color.Unspecified
+    private var lastChromaticC1Bits: Int = 0
+    private var lastChromaticMidColor: Color = Color.Unspecified
+    private var lastChromaticHasMid: Boolean = false
+    private var lastChromaticCMidBits: Int = 0
+    private var lastChromaticEndColor: Color = Color.Unspecified
+    private var lastChromaticC2Bits: Int = 0
+    private var lastChromaticWBits: Int = 0
+    private var lastChromaticHBits: Int = 0
+    private var cachedChromaticBrush: Brush? = null
+
+    private var lastRimTopBits: Int = 0
+    private var lastRimBottomBits: Int = 0
+    private var cachedRimBrush: Brush? = null
+
+    fun sheenBrush(sheenAlpha: Float, endY: Float): Brush {
+        val aBits = sheenAlpha.toRawBits()
+        val yBits = endY.toRawBits()
+        val prev = cachedSheenBrush
+        if (prev != null && aBits == lastSheenAlphaBits && yBits == lastSheenEndYBits) {
+            return prev
+        }
+        return Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = sheenAlpha),
+                Color.Transparent,
+            ),
+            startY = 0f,
+            endY = endY,
+        ).also {
+            lastSheenAlphaBits = aBits
+            lastSheenEndYBits = yBits
+            cachedSheenBrush = it
+        }
+    }
+
+    fun fingertipBrush(
+        coreAlpha: Float,
+        midColor: Color,
+        midAlpha: Float,
+        outerAlpha: Float,
+        center: Offset,
+        radius: Float,
+    ): Brush {
+        val coreBits = coreAlpha.toRawBits()
+        val midBits = midAlpha.toRawBits()
+        val outerBits = outerAlpha.toRawBits()
+        val cxBits = center.x.toRawBits()
+        val cyBits = center.y.toRawBits()
+        val rBits = radius.toRawBits()
+        val prev = cachedFingertipBrush
+        if (
+            prev != null &&
+            coreBits == lastFingerCoreBits &&
+            midColor == lastFingerMidColor &&
+            midBits == lastFingerMidBits &&
+            outerBits == lastFingerOuterBits &&
+            cxBits == lastFingerCenterXBits &&
+            cyBits == lastFingerCenterYBits &&
+            rBits == lastFingerRadiusBits
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0.0f to Color.White.copy(alpha = coreAlpha),
+            0.36f to midColor.copy(alpha = midAlpha),
+            0.72f to Color.White.copy(alpha = outerAlpha),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            lastFingerCoreBits = coreBits
+            lastFingerMidColor = midColor
+            lastFingerMidBits = midBits
+            lastFingerOuterBits = outerBits
+            lastFingerCenterXBits = cxBits
+            lastFingerCenterYBits = cyBits
+            lastFingerRadiusBits = rBits
+            cachedFingertipBrush = it
+        }
+    }
+
+    fun chromaticBrush(
+        startColor: Color,
+        c1: Float,
+        midColor: Color,
+        hasMid: Boolean,
+        cMid: Float,
+        endColor: Color,
+        c2: Float,
+        widthPx: Float,
+        heightPx: Float,
+    ): Brush {
+        val c1Bits = c1.toRawBits()
+        val cMidBits = cMid.toRawBits()
+        val c2Bits = c2.toRawBits()
+        val wBits = widthPx.toRawBits()
+        val hBits = heightPx.toRawBits()
+        val prev = cachedChromaticBrush
+        if (
+            prev != null &&
+            startColor == lastChromaticStartColor &&
+            c1Bits == lastChromaticC1Bits &&
+            midColor == lastChromaticMidColor &&
+            hasMid == lastChromaticHasMid &&
+            cMidBits == lastChromaticCMidBits &&
+            endColor == lastChromaticEndColor &&
+            c2Bits == lastChromaticC2Bits &&
+            wBits == lastChromaticWBits &&
+            hBits == lastChromaticHBits
+        ) {
+            return prev
+        }
+        val colors = if (hasMid) {
+            listOf(
+                startColor.copy(alpha = c1),
+                Color.Transparent,
+                midColor.copy(alpha = cMid),
+                endColor.copy(alpha = c2),
+            )
+        } else {
+            listOf(
+                startColor.copy(alpha = c1),
+                Color.Transparent,
+                endColor.copy(alpha = c2),
+            )
+        }
+        return Brush.linearGradient(
+            colors = colors,
+            start = Offset(0f, 0f),
+            end = Offset(widthPx, heightPx),
+        ).also {
+            lastChromaticStartColor = startColor
+            lastChromaticC1Bits = c1Bits
+            lastChromaticMidColor = midColor
+            lastChromaticHasMid = hasMid
+            lastChromaticCMidBits = cMidBits
+            lastChromaticEndColor = endColor
+            lastChromaticC2Bits = c2Bits
+            lastChromaticWBits = wBits
+            lastChromaticHBits = hBits
+            cachedChromaticBrush = it
+        }
+    }
+
+    fun rimBrush(rimTopAlpha: Float, rimBottomAlpha: Float): Brush {
+        val topBits = rimTopAlpha.toRawBits()
+        val botBits = rimBottomAlpha.toRawBits()
+        val prev = cachedRimBrush
+        if (prev != null && topBits == lastRimTopBits && botBits == lastRimBottomBits) {
+            return prev
+        }
+        return Brush.verticalGradient(
+            colors = listOf(
+                Color.White.copy(alpha = rimTopAlpha),
+                Color.White.copy(alpha = rimBottomAlpha),
+            ),
+        ).also {
+            lastRimTopBits = topBits
+            lastRimBottomBits = botBits
+            cachedRimBrush = it
+        }
+    }
 }

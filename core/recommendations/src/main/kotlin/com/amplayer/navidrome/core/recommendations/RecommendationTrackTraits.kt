@@ -28,13 +28,17 @@ object RecommendationTrackTraits {
     )
 
     // ASCII tokens match whole words only ("live" must not match "deliver"); CJK tokens match substrings.
-    private val VARIANT_SEGMENT_MATCHERS: List<Regex> = VARIANT_SEGMENT_TOKENS.map { token ->
-        if (token.all { it.code < 128 }) {
-            Regex("""(^|[^a-z])""" + Regex.escape(token) + """([^a-z]|$)""")
-        } else {
-            Regex(Regex.escape(token))
-        }
-    } + Regex("""(^|[^a-z])inst([^a-z]|$)""")
+    private val VARIANT_SEGMENT_REGEX: Regex = run {
+        val (asciiTokens, nonAsciiTokens) = (VARIANT_SEGMENT_TOKENS + "inst")
+            .partition { token -> token.all { it.code < 128 } }
+        val asciiBranch = """(?:^|[^a-z])(?:""" +
+            asciiTokens.sortedByDescending { it.length }.joinToString("|", transform = Regex::escape) +
+            """)(?:[^a-z]|$)"""
+        val nonAsciiBranch = nonAsciiTokens
+            .sortedByDescending { it.length }
+            .joinToString("|", transform = Regex::escape)
+        Regex("(?:$asciiBranch)|(?:$nonAsciiBranch)")
+    }
 
     /** Tokens that mark a variant anywhere in the title. */
     private val VARIANT_TITLE_TOKENS = listOf("remix", "voice-over", "voiceover", "karaoke", "off vocal", "interview")
@@ -61,7 +65,7 @@ object RecommendationTrackTraits {
         val title = normalize(song.title)
         if (VARIANT_TITLE_TOKENS.any { it in title }) return true
         val segments = qualifierSegments(title) + listOfNotNull(song.releaseVersion?.let(::normalize))
-        if (segments.any { segment -> VARIANT_SEGMENT_MATCHERS.any { it.containsMatchIn(segment) } }) {
+        if (segments.any { segment -> VARIANT_SEGMENT_REGEX.containsMatchIn(segment) }) {
             return true
         }
         val album = normalize(song.albumTitle.orEmpty())
@@ -84,8 +88,8 @@ object RecommendationTrackTraits {
     }
 
     private fun qualifierSegments(title: String): List<String> = buildList {
-        BRACKET_SEGMENT.findAll(title).forEach { add(it.groupValues[1]) }
-        TRAILING_DASH_SEGMENT.find(title)?.let { add(it.groupValues[1]) }
+        BRACKET_SEGMENT.findAll(title).forEach { add(it.groups[1]?.value.orEmpty()) }
+        TRAILING_DASH_SEGMENT.find(title)?.let { add(it.groups[1]?.value.orEmpty()) }
     }
 
     const val LANGUAGE_JAPANESE = "ja"
@@ -124,8 +128,16 @@ object RecommendationTrackTraits {
         }
     }
 
-    private fun normalize(value: String): String = Normalizer
-        .normalize(value, Normalizer.Form.NFKC)
-        .trim()
-        .lowercase(Locale.ROOT)
+    private fun normalize(value: String): String {
+        if (value.isEmpty()) return ""
+        val nfkc = if (isPureAscii(value)) value else Normalizer.normalize(value, Normalizer.Form.NFKC)
+        return nfkc.trim().lowercase(Locale.ROOT)
+    }
+
+    private fun isPureAscii(value: String): Boolean {
+        for (i in 0 until value.length) {
+            if (value[i].code >= 0x80) return false
+        }
+        return true
+    }
 }

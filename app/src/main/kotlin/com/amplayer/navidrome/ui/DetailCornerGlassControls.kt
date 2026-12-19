@@ -11,12 +11,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
@@ -1590,5 +1592,25 @@ private fun DrawScope.drawDetailCornerCapsuleBloom(
             style = Stroke(width = 0.9.dp.toPx()),
             blendMode = BlendMode.Screen,
         )
+    }
+}
+
+/**
+ * Caps offscreen [LiquidBackdrop] recording height to the top navigation bar + progressive blur
+ * margin (`statusBar + TopOffset + ControlRowHeight + 64.dp`) on scrollable screens whose backdrop
+ * is exclusively sampled by top chrome.
+ */
+@Composable
+internal fun rememberTopChromeBackdropMaxRecordHeightPxProvider(
+    extraMargin: Dp = 64.dp,
+): () -> Int {
+    val density = LocalDensity.current
+    val statusBarInsets = WindowInsets.statusBars
+    return remember(statusBarInsets, density, extraMargin) {
+        {
+            statusBarInsets.getTop(density) + with(density) {
+                (AmTopChromeMetrics.TopOffset + AmTopChromeMetrics.ControlRowHeight + extraMargin).roundToPx()
+            }
+        }
     }
 }

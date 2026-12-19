@@ -19,7 +19,12 @@ data class SheetOvershootDecomposition(
     val clampedProgress: Float,
     val expandOvershoot: Float,
     val collapseBounce: Float,
-)
+) {
+    companion object {
+        val Zero = SheetOvershootDecomposition(0f, 0f, 0f)
+        val One = SheetOvershootDecomposition(1f, 0f, 0f)
+    }
+}
 
 /**
  * Elastic transform applied to the expanded Now Playing sheet during top-end spring overshoot.
@@ -29,7 +34,11 @@ data class SheetExpandOvershootTransform(
     val translationYDp: Float = 0f,
     val scaleX: Float = 1f,
     val scaleY: Float = 1f,
-)
+) {
+    companion object {
+        val Rest = SheetExpandOvershootTransform()
+    }
+}
 
 /**
  * Volume-preserving landing cushion applied to the MiniPlayer capsule as Now Playing collapses
@@ -40,7 +49,11 @@ data class MiniPlayerLandingRebound(
     val translationYDp: Float = 0f,
     val scaleX: Float = 1f,
     val scaleY: Float = 1f,
-)
+) {
+    companion object {
+        val Rest = MiniPlayerLandingRebound()
+    }
+}
 
 /**
  * Whole-page top-edge rubber-band stretch transform (cover, headers, buttons, and track rows
@@ -51,7 +64,11 @@ data class ElasticPullStretchTransform(
     val translationY: Float = 0f,
     val scaleX: Float = 1f,
     val scaleY: Float = 1f,
-)
+) {
+    companion object {
+        val Rest = ElasticPullStretchTransform()
+    }
+}
 
 /**
  * Dedicated, pure-Kotlin nonlinear interruptible spring & rubber-band physics module for the
@@ -121,6 +138,8 @@ object AmSheetReboundPhysics {
      * rebound magnitudes so alpha, clipping, and zero-flash cover handoff remain strictly invariant.
      */
     fun decomposeOvershoot(rawProgress: Float): SheetOvershootDecomposition {
+        if (!rawProgress.isFinite() || rawProgress == 0f) return SheetOvershootDecomposition.Zero
+        if (rawProgress == 1f) return SheetOvershootDecomposition.One
         val jelly = AmJellyPhysics.decomposeOvershoot(rawProgress, MAX_SPRING_OVERSHOOT)
         return SheetOvershootDecomposition(
             clampedProgress = jelly.clamped,
@@ -134,6 +153,9 @@ object AmSheetReboundPhysics {
      * overshoot via [AmJellyPhysics].
      */
     fun computeSheetOvershootTransform(expandOvershoot: Float): SheetExpandOvershootTransform {
+        if (!expandOvershoot.isFinite() || expandOvershoot <= 0.0001f) {
+            return SheetExpandOvershootTransform.Rest
+        }
         val j = AmJellyPhysics.computeExpandBoundaryJelly(expandOvershoot)
         return SheetExpandOvershootTransform(
             translationYDp = j.translationYDp,
@@ -147,7 +169,9 @@ object AmSheetReboundPhysics {
      * into it and rebounds cleanly back to rest via [AmJellyPhysics].
      */
     fun computeMiniPlayerLandingRebound(rawProgress: Float): MiniPlayerLandingRebound {
+        if (!(rawProgress < 0f)) return MiniPlayerLandingRebound.Rest
         val bounce = decomposeOvershoot(rawProgress).collapseBounce
+        if (bounce <= 0.0001f) return MiniPlayerLandingRebound.Rest
         val j = AmJellyPhysics.computeCollapseBoundaryJelly(bounce)
         return MiniPlayerLandingRebound(
             translationYDp = j.translationYDp,
@@ -161,7 +185,9 @@ object AmSheetReboundPhysics {
      * absorbs Now Playing's landing alongside the MiniPlayer capsule via [AmJellyPhysics].
      */
     fun computeDockSympathyRebound(rawProgress: Float): MiniPlayerLandingRebound {
+        if (!(rawProgress < 0f)) return MiniPlayerLandingRebound.Rest
         val bounce = decomposeOvershoot(rawProgress).collapseBounce
+        if (bounce <= 0.0001f) return MiniPlayerLandingRebound.Rest
         val j = AmJellyPhysics.computeSympathyJelly(bounce)
         return MiniPlayerLandingRebound(
             translationYDp = j.translationYDp,
@@ -177,7 +203,7 @@ object AmSheetReboundPhysics {
      */
     fun computeElasticPullStretch(pullOverscrollPx: Float): ElasticPullStretchTransform {
         if (!pullOverscrollPx.isFinite() || abs(pullOverscrollPx) <= 0.1f) {
-            return ElasticPullStretchTransform()
+            return ElasticPullStretchTransform.Rest
         }
         return if (pullOverscrollPx > 0f) {
             val dampedPull = (pullOverscrollPx * 440f) / (pullOverscrollPx + 440f)

@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.lyrics.ui
 
+import androidx.compose.runtime.Immutable
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextMeasurer
@@ -11,6 +12,7 @@ import com.amplayer.navidrome.core.lyrics.physics.LyricsPhysicsMath
 import com.amplayer.navidrome.core.lyrics.physics.LyricsSweepMath
 import com.amplayer.navidrome.core.model.LyricLine
 
+@Immutable
 internal data class PreparedKaraokeWord(
     val text: String,
     val startTimeMs: Long,
@@ -27,6 +29,7 @@ internal data class PreparedKaraokeWord(
     val isLongSyllable: Boolean,
 )
 
+@Immutable
 internal data class PreparedKaraokeRow(
     val words: List<PreparedKaraokeWord>,
     val chronologicalWords: List<PreparedKaraokeWord>,
@@ -42,6 +45,7 @@ internal data class PreparedKaraokeRow(
         get() = (maxX - minX).coerceAtLeast(0f)
 }
 
+@Immutable
 internal data class PreparedKaraokeLine(
     val rows: List<PreparedKaraokeRow>,
     val totalHeightPx: Float,

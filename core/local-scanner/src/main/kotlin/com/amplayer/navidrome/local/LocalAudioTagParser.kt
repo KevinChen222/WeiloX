@@ -325,13 +325,13 @@ object LocalAudioTagParser {
 
     fun parseReplayGainDb(raw: String?): Double? {
         val cleaned = sanitizeTagText(raw) ?: return null
-        val numberPart = cleaned.split(Regex("\\s+")).firstOrNull()?.replace(',', '.') ?: return null
+        val numberPart = firstNonWhitespaceToken(cleaned).replace(',', '.')
         return numberPart.toDoubleOrNull()?.takeIf { it.isFinite() && it in -60.0..60.0 }
     }
 
     fun parseReplayGainPeak(raw: String?): Double? {
         val cleaned = sanitizeTagText(raw) ?: return null
-        val numberPart = cleaned.split(Regex("\\s+")).firstOrNull()?.replace(',', '.') ?: return null
+        val numberPart = firstNonWhitespaceToken(cleaned).replace(',', '.')
         return numberPart.toDoubleOrNull()?.takeIf { it.isFinite() && it > 0.0 && it <= 10.0 }
     }
 
@@ -343,19 +343,51 @@ object LocalAudioTagParser {
 
     fun parseBpm(raw: String?): Int? {
         val cleaned = sanitizeTagText(raw) ?: return null
-        val token = cleaned.split(Regex("\\s+")).firstOrNull()?.replace(',', '.') ?: return null
+        val token = firstNonWhitespaceToken(cleaned).replace(',', '.')
         val numeric = token.toDoubleOrNull()?.takeIf(Double::isFinite) ?: return null
         val rounded = Math.round(numeric).toInt()
         return rounded.takeIf { it in 20..300 }
     }
 
-    fun normalizeDirectoryPath(raw: String?): String =
-        raw.orEmpty()
-            .trim()
+    private fun firstNonWhitespaceToken(cleaned: String): String {
+        var end = 0
+        val length = cleaned.length
+        while (end < length && !cleaned[end].isWhitespace()) {
+            end += 1
+        }
+        return if (end == length) cleaned else cleaned.substring(0, end)
+    }
+
+    fun normalizeDirectoryPath(raw: String?): String {
+        if (raw.isNullOrEmpty()) return ""
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return ""
+        if (isCleanNormalizedDirectoryPath(trimmed)) return trimmed
+        return trimmed
             .replace('\\', '/')
             .split('/')
             .filter { it.isNotEmpty() && it != "." && it != ".." }
             .joinToString("/")
+    }
+
+    private fun isCleanNormalizedDirectoryPath(trimmed: String): Boolean {
+        if (trimmed[0] == '/' || trimmed[trimmed.length - 1] == '/') return false
+        var segmentStart = 0
+        val length = trimmed.length
+        for (i in 0..length) {
+            val atEnd = i == length
+            val ch = if (atEnd) '/' else trimmed[i]
+            if (ch == '\\') return false
+            if (ch == '/') {
+                val segLen = i - segmentStart
+                if (segLen == 0) return false
+                if (segLen == 1 && trimmed[segmentStart] == '.') return false
+                if (segLen == 2 && trimmed[segmentStart] == '.' && trimmed[segmentStart + 1] == '.') return false
+                segmentStart = i + 1
+            }
+        }
+        return true
+    }
 
     fun buildLibrary(
         serverId: ServerId,
@@ -396,14 +428,18 @@ object LocalAudioTagParser {
             }
         }
 
-        val sortedFiles = files.sortedWith(
-            compareBy<LocalAudioFileMetadata>(
-                { sanitizeAlbumTag(it.album)?.lowercase().orEmpty() },
-                { it.discNumber ?: 1 },
-                { it.trackNumber ?: Int.MAX_VALUE },
-                { it.displayName.lowercase() },
-            ),
-        )
+        val sortableFiles = Array(files.size) { index ->
+            val file = files[index]
+            SortableFileMetadata(
+                file = file,
+                albumKey = sanitizeAlbumTag(file.album)?.lowercase().orEmpty(),
+                discNumber = file.discNumber ?: 1,
+                trackNumber = file.trackNumber ?: Int.MAX_VALUE,
+                displayNameLower = file.displayName.lowercase(),
+            )
+        }
+        sortableFiles.sort()
+        val sortedFiles = List(sortableFiles.size) { index -> sortableFiles[index].file }
 
         val artistSplitter = TagSplitter(config.artistSeparators, config.unsplitArtists)
         val composerSplitter = TagSplitter(config.composerSeparators, config.unsplitArtists)
@@ -685,15 +721,38 @@ object LocalAudioTagParser {
     }
 
     internal fun stableId(prefix: String, rawKey: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(rawKey.toByteArray(Charsets.UTF_8))
-        val hex = buildString(16) {
-            for (i in 0 until 8) {
-                val value = digest[i].toInt() and 0xFF
-                append(HEX_CHARS[value ushr 4])
-                append(HEX_CHARS[value and 0x0F])
-            }
+        val md = SHA256_THREAD_LOCAL.get()
+        md.reset()
+        val digest = md.digest(rawKey.toByteArray(Charsets.UTF_8))
+        val prefixLength = prefix.length
+        val chars = CharArray(prefixLength + 1 + 16)
+        prefix.toCharArray(chars, 0, 0, prefixLength)
+        chars[prefixLength] = '-'
+        var outIdx = prefixLength + 1
+        for (i in 0 until 8) {
+            val value = digest[i].toInt() and 0xFF
+            chars[outIdx++] = HEX_CHARS[value ushr 4]
+            chars[outIdx++] = HEX_CHARS[value and 0x0F]
         }
-        return "$prefix-$hex"
+        return String(chars)
+    }
+
+    private class SortableFileMetadata(
+        val file: LocalAudioFileMetadata,
+        val albumKey: String,
+        val discNumber: Int,
+        val trackNumber: Int,
+        val displayNameLower: String,
+    ) : Comparable<SortableFileMetadata> {
+        override fun compareTo(other: SortableFileMetadata): Int {
+            val byAlbum = albumKey.compareTo(other.albumKey)
+            if (byAlbum != 0) return byAlbum
+            val byDisc = discNumber.compareTo(other.discNumber)
+            if (byDisc != 0) return byDisc
+            val byTrack = trackNumber.compareTo(other.trackNumber)
+            if (byTrack != 0) return byTrack
+            return displayNameLower.compareTo(other.displayNameLower)
+        }
     }
 
     private class TagSplitter(separators: List<String>, protectedNames: List<String> = emptyList()) {
@@ -794,4 +853,6 @@ object LocalAudioTagParser {
     private const val DEFAULT_ARTIST_NAME = "未知艺人"
     private const val COMPILATION_ARTIST_NAME = "群星"
     private const val HEX_CHARS = "0123456789abcdef"
+    private val SHA256_THREAD_LOCAL: ThreadLocal<MessageDigest> =
+        ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
 }

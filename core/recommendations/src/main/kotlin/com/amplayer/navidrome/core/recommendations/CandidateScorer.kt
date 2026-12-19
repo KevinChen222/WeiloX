@@ -67,17 +67,23 @@ internal object CandidateScorer {
         input: RankInput,
         seed: Long,
         artistExposureCounts: Map<String, Int>,
-    ): List<Candidate> = scopedSongs
-        .filter { song ->
-            val stats = signalStats[song.id]
-            (stats?.skipsInLastSevenDays ?: 0) < 2 && stats?.disliked != true &&
-                !isRejectedDiscovery(song, stats, input) &&
-                !isBlockedPlaylistRepeat(song, input) &&
-                !isUnwantedVersion(song, stats, input)
-        }
-        .map { song -> candidateFor(song, signalStats[song.id], affinity, input, seed, artistExposureCounts) }
-        .let(::deduplicateRecordings)
-        .sortedWith(candidateOrder)
+    ): List<Candidate> {
+        val seedPrefixHash = DailyRecommendationRanker.fnvUpdatePart(
+            DailyRecommendationRanker.FNV_OFFSET,
+            seed.toString(),
+        )
+        return scopedSongs
+            .filter { song ->
+                val stats = signalStats[song.id]
+                (stats?.skipsInLastSevenDays ?: 0) < 2 && stats?.disliked != true &&
+                    !isRejectedDiscovery(song, stats, input) &&
+                    !isBlockedPlaylistRepeat(song, input) &&
+                    !isUnwantedVersion(song, stats, input)
+            }
+            .map { song -> candidateFor(song, signalStats[song.id], affinity, input, seedPrefixHash, artistExposureCounts) }
+            .let(::deduplicateRecordings)
+            .sortedWith(candidateOrder)
+    }
 
     // A song the listener cut off and never otherwise enjoyed is not offered again while the
     // rejection is within the event retention window. A liked song that was cut off is treated
@@ -106,20 +112,26 @@ internal object CandidateScorer {
         stats: SignalStats?,
         affinity: Affinity,
         input: RankInput,
-        seed: Long,
+        seedPrefixHash: Long,
         artistExposureCounts: Map<String, Int>,
     ): Candidate {
         val weights = input.weights
         val actualStats = stats ?: SignalStats()
         val artists = DailyRecommendationRanker.artistKeys(song)
-        val genres = DailyRecommendationRanker.styleKeys(song, input)
         val primaryArtist = artists.firstOrNull()
         val albumSignal = song.albumId?.let(input.albumSignals::get)
         val songSignal = input.songSignals[song.id]
+        val decade = DailyRecommendationRanker.resolveDecade(song, albumSignal)
+        val rawGenreKeys = DailyRecommendationRanker.genreKeys(song)
+        val genres = DailyRecommendationRanker.styleKeys(
+            song = song,
+            input = input,
+            genres = rawGenreKeys,
+            decade = decade,
+        )
 
         val artistScore = artists.maxOfOrNull { affinity.artists[it] ?: 0.0 } ?: 0.0
         val genreScore = genres.maxOfOrNull { (affinity.genres[it] ?: 0.0) * genreSpecificity(it, input) } ?: 0.0
-        val decade = DailyRecommendationRanker.resolveDecade(song, albumSignal)
         val eraScore = decade?.let { affinity.decades[it] ?: 0.0 } ?: 0.0
         val composerScore = DailyRecommendationRanker.composerKeys(song).maxOfOrNull { affinity.composers[it] ?: 0.0 } ?: 0.0
         val labelScore = DailyRecommendationRanker.labelKey(song)?.let { affinity.labels[it] ?: 0.0 } ?: 0.0
@@ -180,7 +192,9 @@ internal object CandidateScorer {
             weights.artistFatigueWeight * (count.toDouble() / weights.artistFatigueSaturation).coerceAtMost(1.0)
         }
 
-        val tieBreak = DailyRecommendationRanker.mixHash(DailyRecommendationRanker.stableHash(seed.toString(), song.id))
+        val tieBreak = DailyRecommendationRanker.mixHash(
+            DailyRecommendationRanker.fnvUpdatePart(seedPrefixHash, song.id),
+        )
         val languageBias = if (familiar || weights.languageBias.isEmpty()) {
             0.0
         } else {
@@ -256,7 +270,7 @@ internal object CandidateScorer {
             tieBreak = tieBreak,
             primaryArtist = primaryArtist,
             // Diversity caps count real genre tags only; style categories affect scoring alone.
-            genreKeys = DailyRecommendationRanker.genreKeys(song),
+            genreKeys = rawGenreKeys,
             albumKey = DailyRecommendationRanker.albumKey(song, primaryArtist),
             reasonCode = reasonCode,
             inCooldown = inCooldown,

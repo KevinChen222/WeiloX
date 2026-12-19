@@ -630,6 +630,7 @@ internal fun SubmenuSurface(
                         .then(
                             if (acceptsInput) {
                                 Modifier.pointerInput(controller, scroller, hasCustomPanel) {
+                                    val tracker = VelocityTracker()
                                     awaitEachGesture {
                                         val down = awaitFirstDown(requireUnconsumed = false)
                                         val origin2 = currentTarget.topLeft + overlayOrigin
@@ -639,7 +640,7 @@ internal fun SubmenuSurface(
                                         var scrolling = false
                                         var contentOwns = false
                                         var completed = false
-                                        val tracker = VelocityTracker()
+                                        tracker.resetTracking()
                                         try {
                                             if (!caught) {
                                                 if (style.pressStyle == MochiPressStyle.Grow) {

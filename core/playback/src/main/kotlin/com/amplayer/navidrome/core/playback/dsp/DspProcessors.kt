@@ -157,30 +157,50 @@ internal class ParametricEqStage : PcmDspStage {
         }
     }
 
-    private class EqRuntime(
-        private val coefficients: Array<BiquadCoefficients>,
+    internal class EqRuntime(
+        coefficients: Array<BiquadCoefficients>,
         private val preamp: Float,
         val channels: Int,
     ) {
-        private val x1 = Array(coefficients.size) { DoubleArray(channels) }
-        private val x2 = Array(coefficients.size) { DoubleArray(channels) }
-        private val y1 = Array(coefficients.size) { DoubleArray(channels) }
-        private val y2 = Array(coefficients.size) { DoubleArray(channels) }
+        private val bandCount: Int = coefficients.size
+        private val flatCoeffs: DoubleArray = DoubleArray(bandCount * 5).also { dst ->
+            for (band in 0 until bandCount) {
+                val c = coefficients[band]
+                val base = band * 5
+                dst[base] = c.b0
+                dst[base + 1] = c.b1
+                dst[base + 2] = c.b2
+                dst[base + 3] = c.a1
+                dst[base + 4] = c.a2
+            }
+        }
+        private val state: DoubleArray = DoubleArray(channels * bandCount * 4)
 
         fun process(input: Float, channel: Int): Float {
             var value = input.toDouble() * preamp
-            for (index in coefficients.indices) {
-                val c = coefficients[index]
-                val output = c.b0 * value +
-                    c.b1 * x1[index][channel] +
-                    c.b2 * x2[index][channel] -
-                    c.a1 * y1[index][channel] -
-                    c.a2 * y2[index][channel]
-                x2[index][channel] = x1[index][channel]
-                x1[index][channel] = value
-                y2[index][channel] = y1[index][channel]
-                y1[index][channel] = output
+            val bands = bandCount
+            if (bands == 0) return value.toFloat()
+            val coeffs = flatCoeffs
+            val st = state
+            var coeffBase = 0
+            var stateBase = channel * bands * 4
+            for (band in 0 until bands) {
+                val sx1 = st[stateBase]
+                val sx2 = st[stateBase + 1]
+                val sy1 = st[stateBase + 2]
+                val sy2 = st[stateBase + 3]
+                val output = coeffs[coeffBase] * value +
+                    coeffs[coeffBase + 1] * sx1 +
+                    coeffs[coeffBase + 2] * sx2 -
+                    coeffs[coeffBase + 3] * sy1 -
+                    coeffs[coeffBase + 4] * sy2
+                st[stateBase + 1] = sx1
+                st[stateBase] = value
+                st[stateBase + 3] = sy1
+                st[stateBase + 2] = output
                 value = output
+                coeffBase += 5
+                stateBase += 4
             }
             return value.toFloat()
         }

@@ -676,6 +676,50 @@ interface DailyRecommendationDao {
     )
     suspend fun localMembershipExists(serverId: String, songId: String, enabledRootIds: List<String>): Boolean
 
+    @Query(
+        """
+        SELECT COUNT(DISTINCT s.id)
+        FROM songs AS s
+        WHERE s.serverId = :serverId
+          AND s.id IN (:songIds)
+        """,
+    )
+    suspend fun countExistingSongs(serverId: String, songIds: List<String>): Int
+
+    @Query(
+        """
+        SELECT COUNT(DISTINCT songId)
+        FROM daily_reco_folder_membership
+        WHERE serverId = :serverId
+          AND folderId = :folderId
+          AND songId IN (:songIds)
+        """,
+    )
+    suspend fun countExistingFolderMemberships(
+        serverId: String,
+        folderId: String,
+        songIds: List<String>,
+    ): Int
+
+    @Query(
+        """
+        SELECT COUNT(DISTINCT e.itemId)
+        FROM local_root_entries AS e
+        INNER JOIN local_root_snapshots AS rs
+          ON rs.serverId = e.serverId AND rs.rootId = e.rootId AND rs.pendingReconnect = 0
+        INNER JOIN songs AS s ON s.serverId = e.serverId AND s.id = e.itemId
+        WHERE e.serverId = :serverId
+          AND e.kind = 'song'
+          AND e.itemId IN (:songIds)
+          AND e.rootId IN (:enabledRootIds)
+        """,
+    )
+    suspend fun countExistingLocalMemberships(
+        serverId: String,
+        songIds: List<String>,
+        enabledRootIds: List<String>,
+    ): Int
+
     @Query("SELECT * FROM daily_reco_snapshots WHERE serverId = :serverId AND folderKey = :folderKey AND day = :day")
     suspend fun snapshotForDay(serverId: String, folderKey: String, day: Long): DailyRecommendationSnapshotEntity?
 

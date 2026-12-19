@@ -28,6 +28,7 @@ import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
@@ -203,39 +204,42 @@ internal class LocalFolderCatalogStore(
         if (scopedRootId != null) {
             return observeDirectoryForRoot(serverId, scopedRootId, normalizedPath)
         }
-        return localFolderBrowseDao.observeRootNodes(serverId.value).flatMapLatest { rootNodes ->
-            when {
-                rootNodes.isEmpty() -> flowOf(
-                    LocalDirectoryListing(
-                        rootId = null,
-                        currentPath = normalizedPath,
-                        folders = persistentListOf(),
-                        songs = persistentListOf(),
-                    ),
-                )
-                rootNodes.size == 1 -> observeDirectoryForRoot(
-                    serverId = serverId,
-                    rootId = rootNodes.single().rootId,
-                    normalizedPath = normalizedPath,
-                )
-                normalizedPath.isEmpty() -> flowOf(
-                    LocalDirectoryListing(
-                        rootId = null,
-                        currentPath = "",
-                        folders = rootNodes.map { it.toSummary() }.toImmutableList(),
-                        songs = persistentListOf(),
-                    ),
-                )
-                else -> flowOf(
-                    LocalDirectoryListing(
-                        rootId = null,
-                        currentPath = normalizedPath,
-                        folders = persistentListOf(),
-                        songs = persistentListOf(),
-                    ),
-                )
+        return localFolderBrowseDao.observeRootNodes(serverId.value)
+            .distinctUntilChanged()
+            .flatMapLatest { rootNodes ->
+                when {
+                    rootNodes.isEmpty() -> flowOf(
+                        LocalDirectoryListing(
+                            rootId = null,
+                            currentPath = normalizedPath,
+                            folders = persistentListOf(),
+                            songs = persistentListOf(),
+                        ),
+                    )
+                    rootNodes.size == 1 -> observeDirectoryForRoot(
+                        serverId = serverId,
+                        rootId = rootNodes.single().rootId,
+                        normalizedPath = normalizedPath,
+                    )
+                    normalizedPath.isEmpty() -> flowOf(
+                        LocalDirectoryListing(
+                            rootId = null,
+                            currentPath = "",
+                            folders = rootNodes.map { it.toSummary() }.toImmutableList(),
+                            songs = persistentListOf(),
+                        ),
+                    )
+                    else -> flowOf(
+                        LocalDirectoryListing(
+                            rootId = null,
+                            currentPath = normalizedPath,
+                            folders = persistentListOf(),
+                            songs = persistentListOf(),
+                        ),
+                    )
+                }
             }
-        }
+            .distinctUntilChanged()
     }
 
     private fun observeDirectoryForRoot(
@@ -247,12 +251,12 @@ internal class LocalFolderCatalogStore(
             serverId = serverId.value,
             rootId = rootId,
             parentPath = normalizedPath,
-        ),
+        ).distinctUntilChanged(),
         localFolderBrowseDao.observeSongsInDirectory(
             serverId = serverId.value,
             rootId = rootId,
             relativeDirectoryPath = normalizedPath,
-        ),
+        ).distinctUntilChanged(),
     ) { folders, songs ->
         LocalDirectoryListing(
             rootId = rootId,
@@ -260,7 +264,7 @@ internal class LocalFolderCatalogStore(
             folders = folders.map { it.toSummary() }.toImmutableList(),
             songs = songs.map { it.toDomain() }.toImmutableList(),
         )
-    }
+    }.distinctUntilChanged()
 
     suspend fun getLocalDirectorySongsRecursive(
         serverId: ServerId,
@@ -301,16 +305,18 @@ internal class LocalFolderCatalogStore(
         minSampleRateHz = filter.minSampleRateHz,
         minBitDepth = filter.minBitDepth,
         channels = filter.channels,
-    ).map { relations ->
+    ).distinctUntilChanged().map { relations ->
         relations
             .asSequence()
             .map { it.toDomain() }
             .filter { filter.matches(it) }
             .toImmutableList()
-    }
+    }.distinctUntilChanged()
 
     fun observeAvailableLocalTechFacets(
         serverId: ServerId,
     ): Flow<LocalTechFacets> = localFolderBrowseDao.observeSongTechFacetRows(serverId.value)
+        .distinctUntilChanged()
         .map(LocalFolderNodeBuilder::buildTechFacets)
+        .distinctUntilChanged()
 }

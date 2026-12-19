@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import androidx.compose.runtime.Immutable
 import androidx.core.content.ContextCompat
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
@@ -67,6 +68,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
+@Immutable
 internal data class DailyScope(val serverId: ServerId, val folderKey: String, val roots: List<String>) {
     val local: Boolean get() = folderKey == "local"
     val folderId: String? get() = folderKey.takeIf { it.startsWith(FOLDER_KEY_PREFIX) }?.removePrefix(FOLDER_KEY_PREFIX)
@@ -85,6 +87,7 @@ internal data class DailyScope(val serverId: ServerId, val folderKey: String, va
 
 internal const val DAILY_RECOMMENDATIONS_ALGORITHM_VERSION = 3
 
+@Immutable
 internal data class DailySnapshot(
     val day: Long,
     val revision: Long,

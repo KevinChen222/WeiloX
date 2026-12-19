@@ -123,4 +123,29 @@ class SubsonicCoverKeyerTest {
         assertFalse(CoverArtTier.AMBIENT_64.preferRgb565)
         assertFalse(CoverArtTier.AMBIENT_64.allowHardware)
     }
+
+    @Test
+    fun `candidateHeroPreviewCacheKeys probes requested tier first then descending hero tiers without duplicates`() {
+        val srv = ServerId("srv-hero")
+        val detailReq = SubsonicCoverRequest(srv, "cov-9", CoverArtTier.DETAIL_640)
+        assertEquals(
+            listOf(
+                "cover:srv-hero:cov-9:640",
+                "cover:srv-hero:cov-9:400",
+                "cover:srv-hero:cov-9:240",
+            ),
+            detailReq.candidateHeroPreviewCacheKeys(),
+        )
+
+        val originalReq = SubsonicCoverRequest(srv, "cov-9", CoverArtTier.ORIGINAL)
+        assertEquals(
+            listOf(
+                "cover:srv-hero:cov-9:original",
+                "cover:srv-hero:cov-9:640",
+                "cover:srv-hero:cov-9:400",
+                "cover:srv-hero:cov-9:240",
+            ),
+            originalReq.candidateHeroPreviewCacheKeys(),
+        )
+    }
 }

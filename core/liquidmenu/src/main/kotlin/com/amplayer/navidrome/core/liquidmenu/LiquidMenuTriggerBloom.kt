@@ -5,6 +5,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.Stable
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -13,6 +14,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -25,6 +27,8 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.jelly.JellyTimeScale
@@ -32,6 +36,7 @@ import com.amplayer.navidrome.core.jelly.LocalJellyTimeScale
 import com.amplayer.navidrome.core.liquidglass.tokens.effectiveLiquidStiffness
 import com.amplayer.navidrome.core.liquidglass.tuning.LiquidPressHighlightTuning
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -76,6 +81,15 @@ class LiquidMenuTriggerBloomState(
     val dissipationProgress: Float
         get() = dissipationAnim.value.coerceIn(0f, 1f)
 
+    /**
+     * Transition-only boolean (`false <-> true` strictly at press start and full rebound settle)
+     * so `LayoutModifierNode` placement mounts `placeWithLayer` on Frame 0 and drops back to
+     * zero-layer `place(0, 0)` at rest with zero intermediate 120Hz placement invalidations.
+     */
+    internal val isPressActive: Boolean by derivedStateOf {
+        pressAnim.isRunning || pressAnim.value > 0.0005f
+    }
+
     fun onPressDown(localOffset: Offset) {
         autoUnfreezeJob?.cancel()
         isFrozenForOpen = false
@@ -83,7 +97,7 @@ class LiquidMenuTriggerBloomState(
 
         val scale = timeScaleProvider()
         pressJob?.cancel()
-        pressJob = scope.launch {
+        pressJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             pressAnim.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
@@ -94,7 +108,7 @@ class LiquidMenuTriggerBloomState(
         }
 
         glowJob?.cancel()
-        glowJob = scope.launch {
+        glowJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
             glowAnim.animateTo(
                 targetValue = 1f,
                 animationSpec = spring(
@@ -105,8 +119,10 @@ class LiquidMenuTriggerBloomState(
         }
 
         dissipationJob?.cancel()
-        dissipationJob = scope.launch {
-            dissipationAnim.snapTo(0f)
+        if (dissipationAnim.isRunning || dissipationAnim.value != 0f) {
+            dissipationJob = scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                dissipationAnim.snapTo(0f)
+            }
         }
     }
 
@@ -185,9 +201,27 @@ class LiquidMenuTriggerBloomState(
         glowJob?.cancel()
         dissipationJob?.cancel()
         isFrozenForOpen = false
-        pressJob = scope.launch { pressAnim.snapTo(0f) }
-        glowJob = scope.launch { glowAnim.snapTo(0f) }
-        dissipationJob = scope.launch { dissipationAnim.snapTo(0f) }
+        if (pressAnim.isRunning || pressAnim.value != 0f) {
+            pressJob = scope.launch(start = CoroutineStart.UNDISPATCHED) { pressAnim.snapTo(0f) }
+        }
+        if (glowAnim.isRunning || glowAnim.value != 0f) {
+            glowJob = scope.launch(start = CoroutineStart.UNDISPATCHED) { glowAnim.snapTo(0f) }
+        }
+        if (dissipationAnim.isRunning || dissipationAnim.value != 0f) {
+            dissipationJob = scope.launch(start = CoroutineStart.UNDISPATCHED) { dissipationAnim.snapTo(0f) }
+        }
+    }
+
+    internal fun cancelJobsOnDetach() {
+        autoUnfreezeJob?.cancel()
+        autoUnfreezeJob = null
+        pressJob?.cancel()
+        pressJob = null
+        glowJob?.cancel()
+        glowJob = null
+        dissipationJob?.cancel()
+        dissipationJob = null
+        isFrozenForOpen = false
     }
 
     /**
@@ -311,6 +345,114 @@ internal object LiquidMenuTriggerPressVisualsMath {
     }
 }
 
+internal class TriggerBloomOutlineCache {
+    private var lastShape: Shape? = null
+    private var lastSize: Size = Size.Unspecified
+    private var lastLayoutDirection: LayoutDirection? = null
+    private var lastDensity: Float = Float.NaN
+    private var lastFontScale: Float = Float.NaN
+    private var cachedOutline: Outline? = null
+
+    private var lastHaloAlphaBits: Int = 0
+    private var lastHaloCenterXBits: Int = 0
+    private var lastHaloCenterYBits: Int = 0
+    private var lastHaloRadiusBits: Int = 0
+    private var cachedHaloBrush: Brush? = null
+
+    private var lastCoreAlphaBits: Int = 0
+    private var lastCoreCenterXBits: Int = 0
+    private var lastCoreCenterYBits: Int = 0
+    private var lastCoreRadiusBits: Int = 0
+    private var cachedCoreBrush: Brush? = null
+
+    fun outlineFor(
+        shape: Shape,
+        size: Size,
+        layoutDirection: LayoutDirection,
+        density: Density,
+    ): Outline {
+        val prev = cachedOutline
+        if (
+            prev != null &&
+            shape == lastShape &&
+            size == lastSize &&
+            layoutDirection == lastLayoutDirection &&
+            density.density == lastDensity &&
+            density.fontScale == lastFontScale
+        ) {
+            return prev
+        }
+        return shape.createOutline(size, layoutDirection, density).also {
+            lastShape = shape
+            lastSize = size
+            layoutDirection.also { lastLayoutDirection = it }
+            lastDensity = density.density
+            lastFontScale = density.fontScale
+            cachedOutline = it
+        }
+    }
+
+    fun haloBrushFor(outerHaloAlpha: Float, center: Offset, radius: Float): Brush {
+        val aBits = outerHaloAlpha.toRawBits()
+        val cxBits = center.x.toRawBits()
+        val cyBits = center.y.toRawBits()
+        val rBits = radius.toRawBits()
+        val prev = cachedHaloBrush
+        if (
+            prev != null &&
+            aBits == lastHaloAlphaBits &&
+            cxBits == lastHaloCenterXBits &&
+            cyBits == lastHaloCenterYBits &&
+            rBits == lastHaloRadiusBits
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0.0f to Color.White.copy(alpha = outerHaloAlpha),
+            0.60f to Color.White.copy(alpha = outerHaloAlpha * 0.35f),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            lastHaloAlphaBits = aBits
+            lastHaloCenterXBits = cxBits
+            lastHaloCenterYBits = cyBits
+            lastHaloRadiusBits = rBits
+            cachedHaloBrush = it
+        }
+    }
+
+    fun coreBrushFor(coreAlpha: Float, center: Offset, radius: Float): Brush {
+        val aBits = coreAlpha.toRawBits()
+        val cxBits = center.x.toRawBits()
+        val cyBits = center.y.toRawBits()
+        val rBits = radius.toRawBits()
+        val prev = cachedCoreBrush
+        if (
+            prev != null &&
+            aBits == lastCoreAlphaBits &&
+            cxBits == lastCoreCenterXBits &&
+            cyBits == lastCoreCenterYBits &&
+            rBits == lastCoreRadiusBits
+        ) {
+            return prev
+        }
+        return Brush.radialGradient(
+            0.0f to Color.White.copy(alpha = coreAlpha),
+            0.48f to Color(0xFFEAF3FF).copy(alpha = coreAlpha * 0.42f),
+            1.0f to Color.Transparent,
+            center = center,
+            radius = radius,
+        ).also {
+            lastCoreAlphaBits = aBits
+            lastCoreCenterXBits = cxBits
+            lastCoreCenterYBits = cyBits
+            lastCoreRadiusBits = rBits
+            cachedCoreBrush = it
+        }
+    }
+}
+
 /**
  * Calibrated translucent trigger glass bloom routed through [LiquidPressHighlightTuning.scaledAlpha].
  * Uses normal [BlendMode.SrcOver] and soft [BlendMode.Screen] passes (never stacked `BlendMode.Plus`)
@@ -323,6 +465,7 @@ internal fun DrawScope.drawTriggerGlassBloom(
     touchOffset: Offset,
     isDarkSurface: Boolean,
     tuning: LiquidPressHighlightTuning,
+    outlineCache: TriggerBloomOutlineCache? = null,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
     val clampedGlow = glowProgress.coerceIn(0f, 1f)
@@ -351,21 +494,24 @@ internal fun DrawScope.drawTriggerGlassBloom(
         (if (isDarkSurface) BLOOM_HALO_DARK_ALPHA else BLOOM_HALO_LIGHT_ALPHA) * clampedGlow,
     )
     if (outerHaloAlpha > 0.002f) {
-        drawCircle(
-            brush = Brush.radialGradient(
+        val haloBrush = outlineCache?.haloBrushFor(outerHaloAlpha, center, haloRadius)
+            ?: Brush.radialGradient(
                 0.0f to Color.White.copy(alpha = outerHaloAlpha),
                 0.60f to Color.White.copy(alpha = outerHaloAlpha * 0.35f),
                 1.0f to Color.Transparent,
                 center = center,
                 radius = haloRadius,
-            ),
+            )
+        drawCircle(
+            brush = haloBrush,
             radius = haloRadius,
             center = center,
             blendMode = BlendMode.SrcOver,
         )
     }
 
-    val outline = shape.createOutline(size, layoutDirection, this)
+    val outline = outlineCache?.outlineFor(shape, size, layoutDirection, this)
+        ?: shape.createOutline(size, layoutDirection, this)
     fun DrawScope.drawClippedBloom() {
         // 1. Subtle translucent surface lift
         val liftAlpha = tuning.scaledAlpha(
@@ -383,14 +529,16 @@ internal fun DrawScope.drawTriggerGlassBloom(
             (if (isDarkSurface) BLOOM_CORE_DARK_ALPHA else BLOOM_CORE_LIGHT_ALPHA) * clampedGlow,
         )
         if (coreAlpha > 0.002f) {
-            drawCircle(
-                brush = Brush.radialGradient(
+            val coreBrush = outlineCache?.coreBrushFor(coreAlpha, center, coreRadius)
+                ?: Brush.radialGradient(
                     0.0f to Color.White.copy(alpha = coreAlpha),
                     0.48f to Color(0xFFEAF3FF).copy(alpha = coreAlpha * 0.42f),
                     1.0f to Color.Transparent,
                     center = center,
                     radius = coreRadius,
-                ),
+                )
+            drawCircle(
+                brush = coreBrush,
                 radius = coreRadius,
                 center = center,
                 blendMode = BlendMode.Screen,

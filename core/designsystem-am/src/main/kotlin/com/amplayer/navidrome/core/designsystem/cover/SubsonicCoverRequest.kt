@@ -128,19 +128,34 @@ class SubsonicCoverKeyer : Keyer<SubsonicCoverRequest> {
     }
 }
 
+/** Ordered candidate memory-cache keys probed synchronously for [cachedHeroPreview]. */
+internal fun SubsonicCoverRequest.candidateHeroPreviewCacheKeys(): List<String> {
+    val result = ArrayList<String>(4)
+    fun addTier(candidateTier: CoverArtTier) {
+        val key = if (candidateTier == tier) stableCacheKey else copy(tier = candidateTier).stableCacheKey
+        if (!result.contains(key)) {
+            result.add(key)
+        }
+    }
+    addTier(tier)
+    addTier(CoverArtTier.DETAIL_640)
+    addTier(CoverArtTier.GRID_400)
+    addTier(CoverArtTier.THUMBNAIL_240)
+    return result
+}
+
 /** Synchronous first-frame artwork, also usable when a higher-resolution load fails. */
-fun SubsonicCoverRequest.cachedHeroPreview(context: Context): Image? {
-    val cache = SingletonImageLoader.get(context).memoryCache ?: return null
-    val candidates = listOf(tier, CoverArtTier.DETAIL_640, CoverArtTier.GRID_400, CoverArtTier.THUMBNAIL_240)
-        .distinct().map { copy(tier = it).stableCacheKey }
-    for (key in candidates) cache[MemoryCache.Key(key)]?.image?.let { return it }
-    // Transformed requests can have a stable key with additional Coil cache extras.
-    val keys = cache.keys
-    for (candidate in candidates) {
-        keys.firstNotNullOfOrNull { if (it.key == candidate) cache[it]?.image else null }?.let { return it }
+fun SubsonicCoverRequest.cachedHeroPreview(memoryCache: MemoryCache?): Image? {
+    val cache = memoryCache ?: return null
+    for (key in candidateHeroPreviewCacheKeys()) {
+        cache[MemoryCache.Key(key)]?.image?.let { return it }
     }
     return null
 }
+
+/** Synchronous first-frame artwork, also usable when a higher-resolution load fails. */
+fun SubsonicCoverRequest.cachedHeroPreview(context: Context): Image? =
+    cachedHeroPreview(SingletonImageLoader.get(context).memoryCache)
 
 /**
  * Applies the tier-specific decode configuration, target size, and stable memory/disk cache keys.

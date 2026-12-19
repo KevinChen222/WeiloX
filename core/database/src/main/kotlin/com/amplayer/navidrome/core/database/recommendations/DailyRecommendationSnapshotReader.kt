@@ -29,11 +29,15 @@ internal class DailyRecommendationSnapshotReader(
     private val transactionRunner: suspend (suspend () -> Any?) -> Any?,
     private val invalidationFlow: (Array<String>) -> Flow<Unit>,
     private val isCurrentClaim: suspend (RecommendationClaim) -> Boolean,
+    private val readTransactionRunner: suspend (suspend () -> Any?) -> Any? = { it() },
 ) {
     private val dao by lazy { daoProvider() }
 
     @Suppress("UNCHECKED_CAST")
     private suspend fun <T> inTransaction(block: suspend () -> T): T = transactionRunner { block() } as T
+
+    @Suppress("UNCHECKED_CAST")
+    private suspend fun <T> inReadTransaction(block: suspend () -> T): T = readTransactionRunner { block() } as T
 
     fun observeCatalogCount(
         serverId: ServerId,
@@ -67,140 +71,142 @@ internal class DailyRecommendationSnapshotReader(
         zoneId: ZoneId,
         accountScopeKey: String?,
     ): RecommendationInputs {
-        if (!isCurrentClaim(claim)) return RecommendationInputs.EMPTY
         val server = claim.serverId.value
         val normalizedRoots = enabledRootIds.filter { it.isNotBlank() }.distinct()
         if (!claim.serverId.matchesScope(claim.folderKey, folderId) ||
             claim.serverId.isLocalFolderId && normalizedRoots.isEmpty()
         ) return RecommendationInputs.EMPTY
-        val cutoff = nowMs - DailyRecommendationStore.EVENT_RETENTION_MS
-        val nonDislikeEvents = when {
-            claim.serverId.isLocalFolderId -> dao.listenEventsLocal(server, normalizedRoots, cutoff, nowMs, MAX_EVENTS)
-            folderId == null -> dao.listenEvents(server, cutoff, nowMs, MAX_EVENTS)
-            else -> dao.listenEventsFolder(server, folderId, cutoff, nowMs, MAX_EVENTS)
-        }
-        val dislikeEvents = when {
-            claim.serverId.isLocalFolderId -> dao.dislikeEventsLocal(server, normalizedRoots, nowMs)
-            folderId == null -> dao.dislikeEvents(server, nowMs)
-            else -> dao.dislikeEventsFolder(server, folderId, nowMs)
-        }
-        val positiveEventCount = countAcceptedPositiveEvents(nonDislikeEvents, nowMs, zoneId)
-        val legacyHistory = if (positiveEventCount < COLD_START_EVENT_THRESHOLD) {
-            val legacyCutoff = nowMs - LEGACY_HISTORY_RETENTION_MS
-            val rows = when {
-                claim.serverId.isLocalFolderId -> dao.legacyHistoryLocal(server, normalizedRoots, legacyCutoff, nowMs, MAX_LEGACY_HISTORY)
-                folderId == null -> dao.legacyHistoryAll(server, legacyCutoff, nowMs, MAX_LEGACY_HISTORY)
-                else -> dao.legacyHistoryFolder(server, folderId, legacyCutoff, nowMs, MAX_LEGACY_HISTORY)
+        return inReadTransaction {
+            if (!isCurrentClaim(claim)) return@inReadTransaction RecommendationInputs.EMPTY
+            val cutoff = nowMs - DailyRecommendationStore.EVENT_RETENTION_MS
+            val nonDislikeEvents = when {
+                claim.serverId.isLocalFolderId -> dao.listenEventsLocal(server, normalizedRoots, cutoff, nowMs, MAX_EVENTS)
+                folderId == null -> dao.listenEvents(server, cutoff, nowMs, MAX_EVENTS)
+                else -> dao.listenEventsFolder(server, folderId, cutoff, nowMs, MAX_EVENTS)
             }
-            rows.associate { it.songId to it.playedAtEpochMs }
-        } else {
-            emptyMap()
-        }
-        val exposedRows = when {
-            claim.serverId.isLocalFolderId -> {
-                if (folderId != null || normalizedRoots.isEmpty()) emptyList()
-                else dao.exposedSongDaysLocal(server, claim.folderKey, normalizedRoots, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS)
+            val dislikeEvents = when {
+                claim.serverId.isLocalFolderId -> dao.dislikeEventsLocal(server, normalizedRoots, nowMs)
+                folderId == null -> dao.dislikeEvents(server, nowMs)
+                else -> dao.dislikeEventsFolder(server, folderId, nowMs)
             }
-            folderId == null -> dao.exposedSongDaysAll(
-                server, claim.folderKey, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS,
-            )
-            !claim.folderKey.matchesFolder(folderId) -> emptyList()
-            else -> dao.exposedSongDaysFolder(
-                server, claim.folderKey, folderId, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS,
-            )
-        }
-        val recentExposureDaysAgo = buildMap<String, Int>(exposedRows.size) {
-            for (row in exposedRows) {
-                val daysAgo = claim.day - row.lastDay
-                if (daysAgo in 1L..EXPOSURE_DAYS) {
-                    put(row.songId, daysAgo.toInt())
+            val positiveEventCount = countAcceptedPositiveEvents(nonDislikeEvents, nowMs, zoneId)
+            val legacyHistory = if (positiveEventCount < COLD_START_EVENT_THRESHOLD) {
+                val legacyCutoff = nowMs - LEGACY_HISTORY_RETENTION_MS
+                val rows = when {
+                    claim.serverId.isLocalFolderId -> dao.legacyHistoryLocal(server, normalizedRoots, legacyCutoff, nowMs, MAX_LEGACY_HISTORY)
+                    folderId == null -> dao.legacyHistoryAll(server, legacyCutoff, nowMs, MAX_LEGACY_HISTORY)
+                    else -> dao.legacyHistoryFolder(server, folderId, legacyCutoff, nowMs, MAX_LEGACY_HISTORY)
+                }
+                rows.associate { it.songId to it.playedAtEpochMs }
+            } else {
+                emptyMap()
+            }
+            val exposedRows = when {
+                claim.serverId.isLocalFolderId -> {
+                    if (folderId != null || normalizedRoots.isEmpty()) emptyList()
+                    else dao.exposedSongDaysLocal(server, claim.folderKey, normalizedRoots, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS)
+                }
+                folderId == null -> dao.exposedSongDaysAll(
+                    server, claim.folderKey, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS,
+                )
+                !claim.folderKey.matchesFolder(folderId) -> emptyList()
+                else -> dao.exposedSongDaysFolder(
+                    server, claim.folderKey, folderId, claim.day, claim.day - EXPOSURE_DAYS, MAX_EXPOSED_IDS,
+                )
+            }
+            val recentExposureDaysAgo = buildMap<String, Int>(exposedRows.size) {
+                for (row in exposedRows) {
+                    val daysAgo = claim.day - row.lastDay
+                    if (daysAgo in 1L..EXPOSURE_DAYS) {
+                        put(row.songId, daysAgo.toInt())
+                    }
                 }
             }
-        }
-        val userPlaylistIds = when {
-            claim.serverId.isLocalFolderId -> dao.userPlaylistSongIdsLocal(server, normalizedRoots, MAX_PLAYLIST_SIGNALS)
-            folderId == null -> dao.userPlaylistSongIdsAll(server, MAX_PLAYLIST_SIGNALS)
-            else -> dao.userPlaylistSongIdsFolder(server, folderId, MAX_PLAYLIST_SIGNALS)
-        }
-        val cursor = dao.scope(server, claim.folderKey)?.samplingCursor.orEmpty()
-        suspend fun sample(after: String, limit: Int) = when {
-            claim.serverId.isLocalFolderId -> dao.candidateIdsLocal(server, normalizedRoots, after, limit)
-            folderId == null -> dao.candidateIdsAll(server, after, limit)
-            else -> dao.candidateIdsFolder(server, folderId, after, limit)
-        }
-        val tail = sample(cursor, SAMPLE_SIZE)
-        val sampled = if (tail.size == SAMPLE_SIZE || cursor.isEmpty()) tail
-            else (tail + sample("", SAMPLE_SIZE - tail.size)).distinct()
-        val dislikedSongIds = dislikeEvents.mapTo(HashSet(dislikeEvents.size)) { it.songId }
-        val recent = nonDislikeEvents.asSequence()
-            .map { it.songId }
-            .filter { it !in dislikedSongIds }
-            .distinct()
-            .take(SIGNAL_SIZE)
-            .toList()
-        val legacyCandidates = legacyHistory.keys.take(SIGNAL_SIZE)
-        val starredPool = when {
-            claim.serverId.isLocalFolderId -> dao.starredCandidatesLocal(server, normalizedRoots, MAX_STARRED_SIGNALS)
-            folderId == null -> dao.starredCandidates(server, MAX_STARRED_SIGNALS)
-            else -> dao.starredCandidatesFolder(server, folderId, MAX_STARRED_SIGNALS)
-        }
-        val starredSeed = stableHash(server, claim.folderKey, claim.day.toString(), "starred")
-        val playlistSeed = stableHash(server, claim.folderKey, claim.day.toString(), "playlist")
-        val starredCandidates = sampleStarredCandidates(starredPool, SIGNAL_SIZE, starredSeed)
-        val playlistCandidates = deterministicSample(userPlaylistIds, SIGNAL_SIZE, playlistSeed)
-        val signals = when {
-            claim.serverId.isLocalFolderId -> recent +
-                starredCandidates +
-                dao.newestCandidatesLocal(server, normalizedRoots, SIGNAL_SIZE) +
-                playlistCandidates +
-                legacyCandidates
-            folderId == null -> recent +
-                starredCandidates +
-                dao.frequentCandidates(server, SIGNAL_SIZE) +
-                dao.newestCandidates(server, SIGNAL_SIZE) +
-                playlistCandidates +
-                legacyCandidates
-            else -> recent +
-                starredCandidates +
-                dao.frequentCandidatesFolder(server, folderId, SIGNAL_SIZE) +
-                dao.newestCandidatesFolder(server, folderId, SIGNAL_SIZE) +
-                playlistCandidates +
-                legacyCandidates
-        }
-        val candidateIds = (signals + sampled).distinct()
-        val candidateIdSet = candidateIds.toHashSet()
-        val extraSignalIds = buildList {
-            val seen = HashSet<String>()
-            fun addExtra(songId: String) {
-                if (songId !in candidateIdSet && seen.add(songId)) add(songId)
+            val userPlaylistIds = when {
+                claim.serverId.isLocalFolderId -> dao.userPlaylistSongIdsLocal(server, normalizedRoots, MAX_PLAYLIST_SIGNALS)
+                folderId == null -> dao.userPlaylistSongIdsAll(server, MAX_PLAYLIST_SIGNALS)
+                else -> dao.userPlaylistSongIdsFolder(server, folderId, MAX_PLAYLIST_SIGNALS)
             }
-            nonDislikeEvents.forEach { addExtra(it.songId) }
-            dislikeEvents.forEach { addExtra(it.songId) }
-            legacyHistory.keys.forEach { addExtra(it) }
-        }
-        val candidateSongs = readScopedSongs(server, candidateIds)
-        val signalSongs = if (extraSignalIds.isEmpty()) emptyList() else readScopedSongs(server, extraSignalIds)
-        val albumIds = (candidateSongs.asSequence() + signalSongs.asSequence())
-            .mapNotNull { it.albumId?.takeIf(String::isNotBlank) }
-            .distinct()
-            .toList()
-        val albumSignals = readScopedAlbumSignals(server, albumIds)
-        val starredArtistIds = dao.starredArtistIds(server).toSet()
-        if (!isCurrentClaim(claim)) return RecommendationInputs.EMPTY
+            val cursor = dao.scope(server, claim.folderKey)?.samplingCursor.orEmpty()
+            suspend fun sample(after: String, limit: Int) = when {
+                claim.serverId.isLocalFolderId -> dao.candidateIdsLocal(server, normalizedRoots, after, limit)
+                folderId == null -> dao.candidateIdsAll(server, after, limit)
+                else -> dao.candidateIdsFolder(server, folderId, after, limit)
+            }
+            val tail = sample(cursor, SAMPLE_SIZE)
+            val sampled = if (tail.size == SAMPLE_SIZE || cursor.isEmpty()) tail
+            else (tail + sample("", SAMPLE_SIZE - tail.size)).distinct()
+            val dislikedSongIds = dislikeEvents.mapTo(HashSet(dislikeEvents.size)) { it.songId }
+            val recent = nonDislikeEvents.asSequence()
+                .map { it.songId }
+                .filter { it !in dislikedSongIds }
+                .distinct()
+                .take(SIGNAL_SIZE)
+                .toList()
+            val legacyCandidates = legacyHistory.keys.take(SIGNAL_SIZE)
+            val starredPool = when {
+                claim.serverId.isLocalFolderId -> dao.starredCandidatesLocal(server, normalizedRoots, MAX_STARRED_SIGNALS)
+                folderId == null -> dao.starredCandidates(server, MAX_STARRED_SIGNALS)
+                else -> dao.starredCandidatesFolder(server, folderId, MAX_STARRED_SIGNALS)
+            }
+            val starredSeed = stableHash(server, claim.folderKey, claim.day.toString(), "starred")
+            val playlistSeed = stableHash(server, claim.folderKey, claim.day.toString(), "playlist")
+            val starredCandidates = sampleStarredCandidates(starredPool, SIGNAL_SIZE, starredSeed)
+            val playlistCandidates = deterministicSample(userPlaylistIds, SIGNAL_SIZE, playlistSeed)
+            val signals = when {
+                claim.serverId.isLocalFolderId -> recent +
+                    starredCandidates +
+                    dao.newestCandidatesLocal(server, normalizedRoots, SIGNAL_SIZE) +
+                    playlistCandidates +
+                    legacyCandidates
+                folderId == null -> recent +
+                    starredCandidates +
+                    dao.frequentCandidates(server, SIGNAL_SIZE) +
+                    dao.newestCandidates(server, SIGNAL_SIZE) +
+                    playlistCandidates +
+                    legacyCandidates
+                else -> recent +
+                    starredCandidates +
+                    dao.frequentCandidatesFolder(server, folderId, SIGNAL_SIZE) +
+                    dao.newestCandidatesFolder(server, folderId, SIGNAL_SIZE) +
+                    playlistCandidates +
+                    legacyCandidates
+            }
+            val candidateIds = (signals + sampled).distinct()
+            val candidateIdSet = candidateIds.toHashSet()
+            val extraSignalIds = buildList {
+                val seen = HashSet<String>()
+                fun addExtra(songId: String) {
+                    if (songId !in candidateIdSet && seen.add(songId)) add(songId)
+                }
+                nonDislikeEvents.forEach { addExtra(it.songId) }
+                dislikeEvents.forEach { addExtra(it.songId) }
+                legacyHistory.keys.forEach { addExtra(it) }
+            }
+            val candidateSongs = readScopedSongs(server, candidateIds)
+            val signalSongs = if (extraSignalIds.isEmpty()) emptyList() else readScopedSongs(server, extraSignalIds)
+            val albumIds = (candidateSongs.asSequence() + signalSongs.asSequence())
+                .mapNotNull { it.albumId?.takeIf(String::isNotBlank) }
+                .distinct()
+                .toList()
+            val albumSignals = readScopedAlbumSignals(server, albumIds)
+            val starredArtistIds = dao.starredArtistIds(server).toSet()
+            if (!isCurrentClaim(claim)) return@inReadTransaction RecommendationInputs.EMPTY
 
-        return RecommendationInputs(
-            songs = candidateSongs,
-            events = (nonDislikeEvents + dislikeEvents).map(DailyRecommendationEventRow::toModel),
-            exposedIds = recentExposureDaysAgo.keys,
-            nextCursor = sampled.lastOrNull(),
-            albumSignals = albumSignals,
-            starredArtistIds = starredArtistIds,
-            userPlaylistSongIds = userPlaylistIds.toSet(),
-            legacyHistoryTimestamps = legacyHistory,
-            signalSongs = signalSongs,
-            accountScopeKey = accountScopeKey?.takeUnless(String::isBlank),
-            recentExposureDaysAgo = recentExposureDaysAgo,
-        )
+            RecommendationInputs(
+                songs = candidateSongs,
+                events = (nonDislikeEvents + dislikeEvents).map(DailyRecommendationEventRow::toModel),
+                exposedIds = recentExposureDaysAgo.keys,
+                nextCursor = sampled.lastOrNull(),
+                albumSignals = albumSignals,
+                starredArtistIds = starredArtistIds,
+                userPlaylistSongIds = userPlaylistIds.toSet(),
+                legacyHistoryTimestamps = legacyHistory,
+                signalSongs = signalSongs,
+                accountScopeKey = accountScopeKey?.takeUnless(String::isBlank),
+                recentExposureDaysAgo = recentExposureDaysAgo,
+            )
+        }
     }
 
     suspend fun readTargetedCandidates(
@@ -209,32 +215,35 @@ internal class DailyRecommendationSnapshotReader(
         enabledRootIds: List<String>,
         requests: List<TargetedWindowRequest>,
     ): List<Song> {
-        if (requests.isEmpty() || !isCurrentClaim(claim)) return emptyList()
+        if (requests.isEmpty()) return emptyList()
         val server = claim.serverId.value
         val normalizedRoots = enabledRootIds.filter { it.isNotBlank() }.distinct()
         if (!claim.serverId.matchesScope(claim.folderKey, folderId) ||
             claim.serverId.isLocalFolderId && normalizedRoots.isEmpty()
         ) return emptyList()
-        val ids = LinkedHashSet<String>()
-        for (request in requests) {
-            val range = when (request.kind) {
-                TargetedWindowRequest.Kind.ARTIST -> dao.artistRowIdRange(server, request.key)
-                TargetedWindowRequest.Kind.GENRE -> dao.genreRowIdRange(server, request.key)
-            }
-            val min = range.minRowId ?: continue
-            val max = range.maxRowId ?: continue
-            for (fraction in request.windowStarts) {
-                val from = min + ((max - min + 1) * fraction.coerceIn(0.0, 1.0)).toLong().coerceAtMost(max - min)
-                var window = readWindow(claim, folderId, normalizedRoots, request, from, request.windowSize)
-                // A window starting near the end of the range wraps to its beginning.
-                if (window.size < request.windowSize && from > min) {
-                    window = window + readWindow(claim, folderId, normalizedRoots, request, min, request.windowSize - window.size)
+        return inReadTransaction {
+            if (!isCurrentClaim(claim)) return@inReadTransaction emptyList()
+            val ids = LinkedHashSet<String>()
+            for (request in requests) {
+                val range = when (request.kind) {
+                    TargetedWindowRequest.Kind.ARTIST -> dao.artistRowIdRange(server, request.key)
+                    TargetedWindowRequest.Kind.GENRE -> dao.genreRowIdRange(server, request.key)
                 }
-                ids += window
+                val min = range.minRowId ?: continue
+                val max = range.maxRowId ?: continue
+                for (fraction in request.windowStarts) {
+                    val from = min + ((max - min + 1) * fraction.coerceIn(0.0, 1.0)).toLong().coerceAtMost(max - min)
+                    var window = readWindow(claim, folderId, normalizedRoots, request, from, request.windowSize)
+                    // A window starting near the end of the range wraps to its beginning.
+                    if (window.size < request.windowSize && from > min) {
+                        window = window + readWindow(claim, folderId, normalizedRoots, request, min, request.windowSize - window.size)
+                    }
+                    ids += window
+                }
             }
+            if (ids.isEmpty() || !isCurrentClaim(claim)) return@inReadTransaction emptyList()
+            readScopedSongs(server, ids.toList())
         }
-        if (ids.isEmpty() || !isCurrentClaim(claim)) return emptyList()
-        return readScopedSongs(server, ids.toList())
     }
 
     private suspend fun readWindow(
@@ -612,27 +621,59 @@ internal class DailyRecommendationSnapshotReader(
         return recent + deterministicSample(remaining, limit - recentCount, seed)
     }
 
-    private fun deterministicSample(
+    internal fun deterministicSample(
         ids: List<String>,
         limit: Int,
         seed: Long,
     ): List<String> {
         if (ids.size <= limit) return ids
-        val seedText = seed.toString()
-        return ids
-            .sortedWith(compareBy<String> { mixHash(stableHash(seedText, it)) }.thenBy { it })
-            .take(limit)
+        if (limit <= 0) return ids.take(limit)
+        val seedPrefixHash = fnvUpdatePart(FNV_OFFSET, seed.toString())
+        val samples = Array(ids.size) { index ->
+            val id = ids[index]
+            SampledId(id = id, score = mixHash(fnvUpdatePart(seedPrefixHash, id)))
+        }
+        samples.sort()
+        return List(limit) { index -> samples[index].id }
     }
 
     private fun stableHash(vararg parts: String): Long {
         var hash = FNV_OFFSET
         for (part in parts) {
+            hash = fnvUpdatePart(hash, part)
+        }
+        return hash
+    }
+
+    private fun fnvUpdatePart(initialHash: Long, part: String): Long {
+        var hash = initialHash
+        if (isPureAscii(part)) {
+            for (i in 0 until part.length) {
+                hash = (hash xor part[i].code.toLong()) * FNV_PRIME
+            }
+        } else {
             for (byte in part.toByteArray(StandardCharsets.UTF_8)) {
                 hash = (hash xor (byte.toLong() and 0xffL)) * FNV_PRIME
             }
-            hash = (hash xor 0xffL) * FNV_PRIME
         }
-        return hash
+        return (hash xor 0xffL) * FNV_PRIME
+    }
+
+    private fun isPureAscii(text: String): Boolean {
+        for (i in 0 until text.length) {
+            if (text[i].code >= 0x80) return false
+        }
+        return true
+    }
+
+    private class SampledId(
+        val id: String,
+        val score: Long,
+    ) : Comparable<SampledId> {
+        override fun compareTo(other: SampledId): Int {
+            val byScore = score.compareTo(other.score)
+            return if (byScore != 0) byScore else id.compareTo(other.id)
+        }
     }
 
     private fun mixHash(value: Long): Long {

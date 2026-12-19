@@ -19,9 +19,18 @@ class TtmlLyricsParser : LyricsParser {
     override val priority: Int = 10
 
     override fun canParse(rawText: String): Boolean {
-        val sample = rawText.trimStart().take(4096)
-        return sample.contains("<tt", ignoreCase = true) &&
-            (sample.startsWith("<") || sample.startsWith("\uFEFF<"))
+        var start = 0
+        val length = rawText.length
+        while (start < length && rawText[start].isWhitespace()) {
+            start += 1
+        }
+        if (start >= length) return false
+        val first = rawText[start]
+        val startsWithXmlTag = first == '<' ||
+            (first == '\uFEFF' && start + 1 < length && rawText[start + 1] == '<')
+        if (!startsWithXmlTag) return false
+        val end = minOf(length, start + 4096)
+        return rawText.substring(start, end).contains("<tt", ignoreCase = true)
     }
 
     override fun parse(rawText: String, context: LyricsParseContext): LyricsTrack? {
@@ -126,7 +135,7 @@ class TtmlLyricsParser : LyricsParser {
         val mainText = if (resolvedWords.isNotEmpty()) {
             LyricsTimestampUtil.joinWordsText(resolvedWords)
         } else {
-            plainText.toString().replace(Regex("\\s+"), " ").trim()
+            plainText.toString().replace(WHITESPACE_REGEX, " ").trim()
         }
         if (mainText.isEmpty() && bgLines.isEmpty()) return null
 
@@ -192,7 +201,7 @@ class TtmlLyricsParser : LyricsParser {
         val text = if (cleanedWords.isNotEmpty()) {
             LyricsTimestampUtil.joinWordsText(cleanedWords)
         } else {
-            TtmlXmlUtil.stripWrappingParens(textBuilder.toString().replace(Regex("\\s+"), " ").trim())
+            TtmlXmlUtil.stripWrappingParens(textBuilder.toString().replace(WHITESPACE_REGEX, " ").trim())
         }
         if (text.isEmpty()) return null
 
@@ -372,6 +381,8 @@ class TtmlLyricsParser : LyricsParser {
                 else -> 50
             }
         }
+
+        private val WHITESPACE_REGEX = Regex("\\s+")
     }
 
     private fun normalizeTrailingSpaces(words: List<LyricWord>): List<LyricWord> =
