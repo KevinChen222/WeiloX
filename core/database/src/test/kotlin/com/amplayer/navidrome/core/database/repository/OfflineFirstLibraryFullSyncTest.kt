@@ -906,6 +906,7 @@ class OfflineFirstLibraryFullSyncTest {
         override suspend fun getAlbum(serverId: String, albumId: String): AlbumWithRelations? = null
         override fun observeAlbumsByArtist(serverId: String, artistId: String) = flowOf(emptyList<AlbumWithRelations>())
         override suspend fun getAlbumsByArtist(serverId: String, artistId: String) = emptyList<AlbumWithRelations>()
+        override fun observeAppearsOnAlbumsByArtist(serverId: String, artistId: String) = flowOf(emptyList<AlbumWithRelations>())
         override suspend fun getAllByServer(serverId: String) = state.value.values.filter { it.serverId == serverId }
         override fun observeStarredAlbums(serverId: String) = flowOf(emptyList<AlbumWithRelations>())
         override suspend fun setAlbumStarred(serverId: String, albumId: String, isStarred: Boolean, starredAtEpochMs: Long?) = Unit

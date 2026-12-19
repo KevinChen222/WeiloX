@@ -26,6 +26,7 @@ import com.amplayer.navidrome.core.source.InstalledPlugin
 import com.amplayer.navidrome.core.source.MusicSource
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
+import com.amplayer.navidrome.core.source.PluginArtistInfo
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
@@ -224,6 +225,27 @@ internal class ManagedPluginMusicSource(
             page = page,
             codeBundle = bundle,
         )
+    }
+
+    override suspend fun getArtistInfo(artist: Artist): Result<PluginArtistInfo?> {
+        if (!capabilities.supportsArtistInfo) return super.getArtistInfo(artist)
+        return try {
+            val bundle = bundleProvider()
+            Result.success(
+                musicFreeAdapter.getArtistInfo(
+                    pluginId = pluginSnapshot.pluginId,
+                    serverId = serverId,
+                    scriptCode = bundle.entryCode,
+                    userVariables = vars(),
+                    artist = artist,
+                    codeBundle = bundle,
+                ),
+            )
+        } catch (cancel: CancellationException) {
+            throw cancel
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     override suspend fun getArtistWorks(

@@ -51,6 +51,7 @@ fun Album.toEntity(): AlbumEntity = AlbumEntity(
     originalReleaseDate = originalReleaseDate,
     musicBrainzId = musicBrainzId,
     sourcePayloadJson = sourcePayloadJson,
+    releaseTypes = releaseTypes.toList(),
 )
 
 fun Album.toArtistCrossRefs(): List<AlbumArtistCrossRef> {
@@ -135,6 +136,7 @@ fun AlbumWithRelations.toDomain(): Album {
         originalReleaseDate = album.originalReleaseDate,
         musicBrainzId = album.musicBrainzId,
         sourcePayloadJson = album.sourcePayloadJson,
+        releaseTypes = album.releaseTypes.toImmutableList(),
     )
 }
 

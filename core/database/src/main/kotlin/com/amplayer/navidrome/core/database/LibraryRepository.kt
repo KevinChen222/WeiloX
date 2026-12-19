@@ -118,6 +118,25 @@ interface LibraryRepository {
         artistId: String,
     ): Boolean = false
 
+    /**
+     * Observes albums where [artistId] appears on one or more tracks without being listed as
+     * a primary album artist.
+     */
+    fun observeAppearsOnAlbumsByArtist(
+        serverId: ServerId,
+        artistId: String,
+    ): Flow<ImmutableList<Album>> = flowOf(persistentListOf())
+
+    /**
+     * One-shot Room read of top cached songs for [artistId], ranked by play count, starred state,
+     * user rating, release year, and title.
+     */
+    suspend fun getTopSongsByArtist(
+        serverId: ServerId,
+        artistId: String,
+        limit: Int = 20,
+    ): ImmutableList<Song> = persistentListOf()
+
     fun observePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>>
 
     suspend fun refreshPlaylists(serverId: ServerId): Result<Unit>

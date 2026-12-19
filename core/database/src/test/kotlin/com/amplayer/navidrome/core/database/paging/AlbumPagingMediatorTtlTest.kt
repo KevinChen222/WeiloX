@@ -764,6 +764,9 @@ class AlbumPagingMediatorTtlTest {
         override fun observeAlbumsByArtist(serverId: String, artistId: String): Flow<List<AlbumWithRelations>> =
             throw UnsupportedOperationException()
 
+        override fun observeAppearsOnAlbumsByArtist(serverId: String, artistId: String): Flow<List<AlbumWithRelations>> =
+            throw UnsupportedOperationException()
+
         override suspend fun getAlbumsByArtist(serverId: String, artistId: String): List<AlbumWithRelations> =
             emptyList()
 

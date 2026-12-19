@@ -7,7 +7,7 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 
 /**
- * Canonical registry of the 46 MusicFree / WeiloX JavaScript hook names and single-source
+ * Canonical registry of the 47 MusicFree / WeiloX JavaScript hook names and single-source
  * mapping from exported hooks + declarative metadata to [SourceCapabilities].
  */
 internal object PluginHookRegistry {
@@ -18,6 +18,7 @@ internal object PluginHookRegistry {
     const val GET_ALBUM_INFO = "getAlbumInfo"
     const val GET_MUSIC_SHEET_INFO = "getMusicSheetInfo"
     const val GET_ARTIST_WORKS = "getArtistWorks"
+    const val GET_ARTIST_INFO = "getArtistInfo"
     const val GET_TOP_LISTS = "getTopLists"
     const val GET_TOP_LIST_DETAIL = "getTopListDetail"
     const val GET_RECOMMEND_SHEET_TAGS = "getRecommendSheetTags"
@@ -62,7 +63,7 @@ internal object PluginHookRegistry {
 
     val ALL_HOOKS: List<String> = listOf(
         SEARCH, GET_MEDIA_SOURCE, GET_LYRIC, GET_ALBUM_INFO, GET_MUSIC_SHEET_INFO,
-        GET_ARTIST_WORKS, GET_TOP_LISTS, GET_TOP_LIST_DETAIL, GET_RECOMMEND_SHEET_TAGS,
+        GET_ARTIST_WORKS, GET_ARTIST_INFO, GET_TOP_LISTS, GET_TOP_LIST_DETAIL, GET_RECOMMEND_SHEET_TAGS,
         GET_RECOMMEND_SHEETS_BY_TAG, IMPORT_MUSIC_SHEET, IMPORT_MUSIC_ITEM,
         GET_AUTH_STATUS, LOGOUT,
         GET_USER_PLAYLISTS, GET_USER_LIKED_SONGS, GET_USER_LIKED_SONG_IDS,
@@ -145,6 +146,7 @@ internal object PluginHookRegistry {
             supportsShareLink = GET_SHARE_LINK in methods || GET_SHARE_URL_ALIAS in methods,
             supportsSongRating = SET_SONG_RATING in methods,
             supportsRemotePlayQueue = GET_PLAY_QUEUE in methods || SAVE_PLAY_QUEUE in methods,
+            supportsArtistInfo = GET_ARTIST_INFO in methods,
         )
         return requestPolicy.applyTo(base).let { merged ->
             if (supportsStream) merged else merged.copy(supportsDownload = false, supportsPreload = false)

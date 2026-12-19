@@ -103,6 +103,9 @@ interface SourceRegistry : PluginSessionIsolator {
     suspend fun getArtistDetail(serverId: ServerId, artist: Artist, page: Int = 1): Result<PluginArtistDetail> =
         withSource(serverId) { it.getArtistDetail(artist = artist, page = page) }
 
+    suspend fun getArtistInfo(serverId: ServerId, artist: Artist): Result<PluginArtistInfo?> =
+        withSource(serverId) { it.getArtistInfo(artist = artist) }
+
     suspend fun getArtistWorks(
         serverId: ServerId,
         artist: Artist,

@@ -426,6 +426,17 @@ object DatabaseMigrations {
         }
     }
 
+    /**
+     * Adds non-null `releaseTypes` JSON string-list column to `albums` (default `'[]'`, matching
+     * [com.amplayer.navidrome.core.database.converter.DatabaseConverters.fromStringList]) while
+     * preserving all existing v14 catalog, playback, lyrics, offline, and recommendation data.
+     */
+    val MIGRATION_14_15: Migration = object : Migration(14, 15) {
+        override fun migrate(db: SupportSQLiteDatabase) {
+            db.execSQL("ALTER TABLE `albums` ADD COLUMN `releaseTypes` TEXT NOT NULL DEFAULT '[]'")
+        }
+    }
+
     val ALL: Array<Migration> = arrayOf(
         MIGRATION_1_2,
         MIGRATION_2_3,
@@ -440,5 +451,6 @@ object DatabaseMigrations {
         MIGRATION_11_12,
         MIGRATION_12_13,
         MIGRATION_13_14,
+        MIGRATION_14_15,
     )
 }

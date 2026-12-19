@@ -355,6 +355,8 @@ export interface AlbumItem {
   worksNum?: number;
   songCount?: number;
   description?: string;
+  /** Optional OpenSubsonic / MusicBrainz release type tags (e.g. `["album", "live"]`, `["ep"]`, `["single"]`). */
+  releaseTypes?: string[];
   shareUrl?: string;
   webUrl?: string;
   externalUrl?: string;
@@ -634,6 +636,16 @@ export interface AlbumInfoResult {
   albumItem?: Partial<AlbumItem>;
   musicList?: MusicItem[];
   data?: MusicItem[];
+}
+
+export interface ArtistInfoResult {
+  biography?: string;
+  bio?: string;
+  similarArtists?: ArtistItem[];
+  musicBrainzId?: string;
+  /** Validated `http://` or `https://` artist page URL (alias: `lastFmUrl`). */
+  externalUrl?: string;
+  lastFmUrl?: string;
 }
 
 export interface MusicSheetInfoResult {
@@ -1150,6 +1162,13 @@ export interface WeiloXPlugin {
     page: number,
     type: "music" | "album"
   ): Promise<PaginatedResult<MusicItem | AlbumItem>> | PaginatedResult<MusicItem | AlbumItem>;
+  /**
+   * Optional artist biography, similar artists, MusicBrainz ID, and external URL hook.
+   * Returned biography HTML is sanitized by the host; `externalUrl`/`lastFmUrl` must use `http://` or `https://`.
+   */
+  getArtistInfo?(
+    artistItem: ArtistItem
+  ): Promise<ArtistInfoResult | null | undefined> | ArtistInfoResult | null | undefined;
   importMusicSheet?(
     urlLike: string
   ): Promise<MusicItem[] | MusicSheetInfoResult> | MusicItem[] | MusicSheetInfoResult;

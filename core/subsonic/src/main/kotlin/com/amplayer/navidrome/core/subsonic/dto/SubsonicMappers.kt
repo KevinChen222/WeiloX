@@ -33,6 +33,7 @@ import java.time.Instant
 import java.time.LocalDateTime
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
+import java.util.Locale
 
 internal object SubsonicMappers {
 
@@ -146,6 +147,7 @@ internal object SubsonicMappers {
                 songCopyrights = dto.song.map { it.copyright },
                 recordLabels = dto.recordLabels,
             ),
+            releaseTypes = resolveReleaseTypes(dto.releaseTypes),
         )
     }
 
@@ -222,6 +224,9 @@ internal object SubsonicMappers {
                 songCount = normalizedSongs.size,
                 durationSec = (normalizedSongs.sumOf { it.durationMs } / 1_000L).toInt(),
                 musicFolderId = firstTrack.musicFolderId,
+                releaseTypes = resolveReleaseTypes(
+                    dto.child.firstOrNull { it.isDir != true }?.releaseTypes.orEmpty(),
+                ),
             )
         }
         return AlbumWithSongs(album = album, songs = normalizedSongs)
@@ -457,6 +462,18 @@ internal object SubsonicMappers {
             legacyGenre?.trim()?.takeIf { it.isNotEmpty() }?.let(result::add)
         }
         return result.toImmutableList()
+    }
+
+    internal fun resolveReleaseTypes(raw: List<String>): ImmutableList<String> {
+        if (raw.isEmpty()) return persistentListOf()
+        val seen = LinkedHashSet<String>(raw.size)
+        for (entry in raw) {
+            val normalized = entry.trim().lowercase(Locale.ROOT)
+            if (normalized.isNotEmpty()) {
+                seen.add(normalized)
+            }
+        }
+        return seen.toImmutableList()
     }
 
     /**

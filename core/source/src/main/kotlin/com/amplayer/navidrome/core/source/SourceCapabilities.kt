@@ -38,6 +38,8 @@ data class DiscoveryCapabilities(
     val supportsPersonalFm: Boolean,
     val supportsImportLink: Boolean,
     val supportsShareLink: Boolean = false,
+    val supportsArtistInfo: Boolean = false,
+    val supportsArtistAppearsOn: Boolean = false,
 )
 
 data class AccountLibraryCapabilities(
@@ -131,6 +133,9 @@ data class SourceCapabilities(
     val supportsShareLink: Boolean = false,
     val supportsSongRating: Boolean = false,
     val supportsRemotePlayQueue: Boolean = false,
+    // Artist biography / similar-artists & guest appearance capabilities
+    val supportsArtistInfo: Boolean = false,
+    val supportsArtistAppearsOn: Boolean = false,
 ) {
     val isDelegatedDrm: Boolean
         get() = playbackBackendMode == PlaybackBackendMode.DELEGATED_DRM
@@ -173,6 +178,8 @@ data class SourceCapabilities(
             supportsPersonalFm = supportsPersonalFm,
             supportsImportLink = supportsImportLink,
             supportsShareLink = supportsShareLink,
+            supportsArtistInfo = supportsArtistInfo,
+            supportsArtistAppearsOn = supportsArtistAppearsOn,
         )
 
     val accountLibrary: AccountLibraryCapabilities
@@ -231,6 +238,8 @@ data class SourceCapabilities(
             supportsShareLink = true,
             supportsSongRating = true,
             supportsRemotePlayQueue = true,
+            supportsArtistInfo = true,
+            supportsArtistAppearsOn = true,
         )
 
         val LOCAL_FOLDER_DEFAULT = SourceCapabilities(
@@ -250,6 +259,7 @@ data class SourceCapabilities(
             supportsBitPerfectOutput = true,
             supportsCrossfade = true,
             supportsSongRating = true,
+            supportsArtistAppearsOn = true,
         )
 
         val PLUGIN_DEFAULT = SourceCapabilities(

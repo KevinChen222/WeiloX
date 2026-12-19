@@ -787,6 +787,7 @@ class PlaybackPersistenceSongOwnershipSqlTest {
         override suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations> = error("Unused")
         override suspend fun getSongsByAlbumIds(serverId: String, albumIds: List<String>): List<SongWithRelations> = error("Unused")
         override suspend fun getSongsByArtist(serverId: String, artistId: String): List<SongWithRelations> = error("Unused")
+        override suspend fun getTopSongsByArtist(serverId: String, artistId: String, limit: Int): List<SongWithRelations> = error("Unused")
         override suspend fun getSongGenreCoverSamples(
             serverId: String,
             musicFolderId: String?,

@@ -60,6 +60,7 @@ class DatabaseMappersTest {
             originalReleaseDate = "2013-05-17",
             musicBrainzId = "mb-alb-1",
             sourcePayloadJson = """{"albumKey":"alb-ext-1","sourceTag":"demo"}""",
+            releaseTypes = persistentListOf("album", "live"),
         )
 
         val foreignRef = AlbumArtistCrossRef(

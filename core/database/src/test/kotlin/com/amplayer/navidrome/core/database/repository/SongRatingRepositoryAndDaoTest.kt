@@ -255,6 +255,7 @@ class SongRatingRepositoryAndDaoTest {
         override suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations> = emptyList()
         override suspend fun getSongsByAlbumIds(serverId: String, albumIds: List<String>): List<SongWithRelations> = emptyList()
         override suspend fun getSongsByArtist(serverId: String, artistId: String): List<SongWithRelations> = emptyList()
+        override suspend fun getTopSongsByArtist(serverId: String, artistId: String, limit: Int): List<SongWithRelations> = emptyList()
         override suspend fun getSongGenreCoverSamples(serverId: String, musicFolderId: String?): List<SongGenreCoverRow> = emptyList()
         override suspend fun getAllByServer(serverId: String): List<SongEntity> = rows.values.filter { it.serverId == serverId }
         override fun observeSongsByArtist(serverId: String, artistId: String): Flow<List<SongWithRelations>> = flowOf(emptyList())

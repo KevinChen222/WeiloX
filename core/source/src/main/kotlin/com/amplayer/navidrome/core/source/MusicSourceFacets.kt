@@ -73,6 +73,9 @@ interface MusicCatalogSource : MusicSourceIdentity {
     ): Result<PluginArtistDetail> =
         Result.failure(UnsupportedOperationException("Artist detail unsupported by ${serverId.value}"))
 
+    suspend fun getArtistInfo(artist: Artist): Result<PluginArtistInfo?> =
+        Result.success(null)
+
     suspend fun getArtistWorks(
         artist: Artist,
         type: PluginSearchType = PluginSearchType.SONG,

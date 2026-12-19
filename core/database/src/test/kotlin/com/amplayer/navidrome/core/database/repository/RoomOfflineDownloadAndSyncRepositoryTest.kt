@@ -545,6 +545,7 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
         override suspend fun getAlbum(serverId: String, albumId: String): AlbumWithRelations? = null
         override fun observeAlbumsByArtist(serverId: String, artistId: String): Flow<List<AlbumWithRelations>> = error("Not used")
         override suspend fun getAlbumsByArtist(serverId: String, artistId: String): List<AlbumWithRelations> = emptyList()
+        override fun observeAppearsOnAlbumsByArtist(serverId: String, artistId: String): Flow<List<AlbumWithRelations>> = error("Not used")
         override suspend fun getAllByServer(serverId: String): List<AlbumEntity> =
             albums.values.filter { it.serverId == serverId }
         override fun observeStarredAlbums(serverId: String): Flow<List<AlbumWithRelations>> = error("Not used")

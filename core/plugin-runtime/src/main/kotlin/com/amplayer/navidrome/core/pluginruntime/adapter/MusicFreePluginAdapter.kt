@@ -19,6 +19,7 @@ import com.amplayer.navidrome.core.source.DeviceAudioCapabilities
 import com.amplayer.navidrome.core.source.NoOpPluginDiagnosticLogger
 import com.amplayer.navidrome.core.source.PluginAlbumDetail
 import com.amplayer.navidrome.core.source.PluginArtistDetail
+import com.amplayer.navidrome.core.source.PluginArtistInfo
 import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginCustomSearchTab
@@ -194,6 +195,11 @@ class MusicFreePluginAdapter(
         pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
         artist: Artist, page: Int, codeBundle: PluginCodeBundle? = null,
     ): PluginArtistDetail = catalogDelegate.getArtistDetail(pluginId, serverId, scriptCode, userVariables, artist, page, codeBundle)
+
+    suspend fun getArtistInfo(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
+        artist: Artist, codeBundle: PluginCodeBundle? = null,
+    ): PluginArtistInfo? = catalogDelegate.getArtistInfo(pluginId, serverId, scriptCode, userVariables, artist, codeBundle)
 
     suspend fun getRecommendSheetTags(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>, codeBundle: PluginCodeBundle? = null,

@@ -18,6 +18,26 @@ data class SongGenreCoverRow(
     val coverArtId: String,
 )
 
+internal const val SELECT_TOP_SONGS_BY_ARTIST_SQL = """
+    SELECT * FROM songs
+    WHERE serverId = :serverId
+      AND id IN (
+          SELECT id FROM songs
+          WHERE serverId = :serverId AND artistId = :artistId
+          UNION
+          SELECT songId FROM song_artist_cross_ref
+          WHERE serverId = :serverId AND artistId = :artistId
+      )
+    ORDER BY
+      playCount DESC,
+      isStarred DESC,
+      COALESCE(userRating, 0) DESC,
+      COALESCE(year, 0) DESC,
+      title COLLATE NOCASE ASC,
+      id ASC
+    LIMIT :limit
+"""
+
 @Dao
 interface SongDao {
 
@@ -313,6 +333,14 @@ interface SongDao {
         """,
     )
     suspend fun getSongsByArtist(serverId: String, artistId: String): List<SongWithRelations>
+
+    @Transaction
+    @Query(SELECT_TOP_SONGS_BY_ARTIST_SQL)
+    suspend fun getTopSongsByArtist(
+        serverId: String,
+        artistId: String,
+        limit: Int,
+    ): List<SongWithRelations>
 
     @Query(
         """

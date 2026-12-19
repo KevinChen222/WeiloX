@@ -53,6 +53,41 @@ internal const val SELECT_ALBUMS_BY_ARTIST_SQL = """
       id ASC
 """
 
+internal const val SELECT_APPEARS_ON_ALBUMS_BY_ARTIST_SQL = """
+    SELECT albums.* FROM albums
+    WHERE albums.serverId = :serverId
+      AND albums.id IN (
+          SELECT DISTINCT s.albumId
+          FROM songs AS s
+          WHERE s.serverId = :serverId
+            AND s.artistId = :artistId
+            AND s.albumId IS NOT NULL
+            AND s.albumId != ''
+          UNION
+          SELECT DISTINCT s.albumId
+          FROM song_artist_cross_ref AS ref
+          INNER JOIN songs AS s
+              ON s.serverId = ref.serverId AND s.id = ref.songId
+          WHERE ref.serverId = :serverId
+            AND ref.artistId = :artistId
+            AND s.albumId IS NOT NULL
+            AND s.albumId != ''
+      )
+      AND albums.id NOT IN (
+          SELECT id FROM albums
+          WHERE serverId = :serverId AND artistId = :artistId
+          UNION
+          SELECT albumId FROM album_artist_cross_ref
+          WHERE serverId = :serverId AND artistId = :artistId
+      )
+    ORDER BY
+      CASE WHEN year IS NULL OR year <= 0 THEN 1 ELSE 0 END ASC,
+      CASE WHEN year IS NULL OR year <= 0 THEN 0 ELSE year END DESC,
+      COALESCE(NULLIF(sortName, ''), title) COLLATE NOCASE ASC,
+      title COLLATE NOCASE ASC,
+      id ASC
+"""
+
 data class AlbumCopyrightRow(
     val id: String,
     val copyright: String?,
@@ -151,6 +186,7 @@ interface AlbumDao {
                         originalReleaseDate = entity.originalReleaseDate?.takeIf { it.isNotBlank() }
                             ?: existing.originalReleaseDate,
                         musicBrainzId = entity.musicBrainzId?.takeIf { it.isNotBlank() } ?: existing.musicBrainzId,
+                        releaseTypes = entity.releaseTypes.ifEmpty { existing.releaseTypes },
                         musicFolderId = entity.musicFolderId ?: existing.musicFolderId,
                         isStarred = mergedStarred,
                         starredAtEpochMs = entity.starredAtEpochMs
@@ -265,6 +301,10 @@ interface AlbumDao {
     @Transaction
     @Query(SELECT_ALBUMS_BY_ARTIST_SQL)
     suspend fun getAlbumsByArtist(serverId: String, artistId: String): List<AlbumWithRelations>
+
+    @Transaction
+    @Query(SELECT_APPEARS_ON_ALBUMS_BY_ARTIST_SQL)
+    fun observeAppearsOnAlbumsByArtist(serverId: String, artistId: String): Flow<List<AlbumWithRelations>>
 
     @Query("SELECT * FROM albums WHERE serverId = :serverId")
     suspend fun getAllByServer(serverId: String): List<AlbumEntity>

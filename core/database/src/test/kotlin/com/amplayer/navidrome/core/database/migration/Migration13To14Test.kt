@@ -754,6 +754,7 @@ class Migration13To14Test {
         override suspend fun getSongsByAlbum(serverId: String, albumId: String): List<SongWithRelations> = unsupported()
         override suspend fun getSongsByAlbumIds(serverId: String, albumIds: List<String>): List<SongWithRelations> = unsupported()
         override suspend fun getSongsByArtist(serverId: String, artistId: String): List<SongWithRelations> = unsupported()
+        override suspend fun getTopSongsByArtist(serverId: String, artistId: String, limit: Int): List<SongWithRelations> = unsupported()
         override suspend fun getSongGenreCoverSamples(
             serverId: String,
             musicFolderId: String?,

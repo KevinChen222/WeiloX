@@ -133,6 +133,7 @@ internal data class AlbumId3Dto(
     val musicFolderId: JsonPrimitive? = null,
     val copyright: String? = null,
     val recordLabels: List<RecordLabelDto> = emptyList(),
+    val releaseTypes: List<String> = emptyList(),
     val song: List<ChildDto> = emptyList(),
 )
 
@@ -175,6 +176,7 @@ internal data class ChildDto(
     val explicitStatus: String? = null,
     val copyright: String? = null,
     val bpm: Int? = null,
+    val releaseTypes: List<String> = emptyList(),
 )
 
 @Serializable

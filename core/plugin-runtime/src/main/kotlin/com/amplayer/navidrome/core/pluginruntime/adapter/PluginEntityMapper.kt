@@ -10,13 +10,16 @@ import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
+import java.util.Locale
 import kotlin.math.roundToLong
+import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 
 /**
  * Maps raw MusicFree / WeiloX JSON entities into immutable domain models ([Song], [Album],
@@ -99,6 +102,8 @@ internal class PluginEntityMapper(
         val year = raw.str("date")?.take(4)?.toIntOrNull() ?: raw.int("year") ?: fallback?.year
         val songCount = (raw.int("worksNum") ?: raw.int("songCount") ?: raw.int("trackCount") ?: fallback?.songCount ?: 0)
             .coerceAtLeast(0)
+        val parsedReleaseTypes = parseReleaseTypes(raw["releaseTypes"])
+        val releaseTypes = parsedReleaseTypes.ifEmpty { fallback?.releaseTypes ?: persistentListOf() }
 
         return Album(
             id = id,
@@ -111,6 +116,7 @@ internal class PluginEntityMapper(
             year = year,
             songCount = songCount,
             sourcePayloadJson = payloadCodec.mergePayloadJson(raw, fallback?.sourcePayloadJson),
+            releaseTypes = releaseTypes,
         )
     }
 
@@ -350,6 +356,23 @@ internal class PluginEntityMapper(
             createdAtEpochMs = publishedAtEpochMs,
             sourcePayloadJson = payloadCodec.encodePayloadSafely(JsonObject(mergedPayload)),
         )
+    }
+
+    private fun parseReleaseTypes(element: JsonElement?): ImmutableList<String> {
+        val rawValues = when (element) {
+            is JsonArray -> element.mapNotNull { (it as? JsonPrimitive)?.takeIf(JsonPrimitive::isString)?.contentOrNull }
+            is JsonPrimitive -> if (element.isString) listOfNotNull(element.contentOrNull) else emptyList()
+            else -> emptyList()
+        }
+        if (rawValues.isEmpty()) return persistentListOf()
+        val seen = LinkedHashSet<String>(rawValues.size)
+        for (raw in rawValues) {
+            val normalized = raw.trim().lowercase(Locale.ROOT)
+            if (normalized.isNotEmpty()) {
+                seen.add(normalized)
+            }
+        }
+        return seen.toImmutableList()
     }
 
     private fun parseArtistRefs(array: JsonArray?): List<ArtistRef> {

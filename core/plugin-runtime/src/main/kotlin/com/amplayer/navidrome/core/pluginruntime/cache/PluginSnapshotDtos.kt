@@ -74,6 +74,7 @@ internal data class SnapshotAlbumDto(
     val songCount: Int = 0,
     val isStarred: Boolean = false,
     val sourcePayloadJson: String? = null,
+    val releaseTypes: List<String> = emptyList(),
 ) {
     fun toDomain(serverId: ServerId): Album? {
         if (id.isBlank() || title.isBlank()) return null
@@ -91,6 +92,7 @@ internal data class SnapshotAlbumDto(
             songCount = songCount.coerceAtLeast(0),
             isStarred = isStarred,
             sourcePayloadJson = sourcePayloadJson,
+            releaseTypes = releaseTypes.toImmutableList(),
         )
     }
 }
@@ -350,6 +352,7 @@ internal fun Album.toDto(sanitize: (String?) -> String?): SnapshotAlbumDto = Sna
     songCount = songCount,
     isStarred = isStarred,
     sourcePayloadJson = sanitize(sourcePayloadJson),
+    releaseTypes = releaseTypes.toList(),
 )
 
 internal fun Playlist.toDto(sanitize: (String?) -> String?): SnapshotPlaylistDto = SnapshotPlaylistDto(

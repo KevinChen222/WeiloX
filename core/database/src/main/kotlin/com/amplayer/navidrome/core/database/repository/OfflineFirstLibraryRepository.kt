@@ -357,6 +357,28 @@ class OfflineFirstLibraryRepository internal constructor(
         artistId: String,
     ): Result<ArtistWithAlbums> = remoteCatalogSync.refreshArtistDetail(serverId, artistId)
 
+    override fun observeAppearsOnAlbumsByArtist(
+        serverId: ServerId,
+        artistId: String,
+    ): Flow<ImmutableList<Album>> {
+        if (artistId.isBlank()) return flowOf(persistentListOf())
+        return albumDao.observeAppearsOnAlbumsByArtist(serverId = serverId.value, artistId = artistId)
+            .map { relations -> relations.map { it.toDomain() }.toImmutableList() }
+    }
+
+    override suspend fun getTopSongsByArtist(
+        serverId: ServerId,
+        artistId: String,
+        limit: Int,
+    ): ImmutableList<Song> {
+        if (artistId.isBlank() || limit <= 0) return persistentListOf()
+        return songDao.getTopSongsByArtist(
+            serverId = serverId.value,
+            artistId = artistId,
+            limit = limit,
+        ).map { it.toDomain() }.toImmutableList()
+    }
+
     override fun observePlaylists(serverId: ServerId): Flow<ImmutableList<Playlist>> =
         playlistDao.observePlaylists(serverId.value).map { entities ->
             entities.map { it.toDomain() }.toImmutableList()

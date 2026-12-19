@@ -1,5 +1,6 @@
 package com.amplayer.navidrome.core.database.entity
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -50,6 +51,8 @@ data class AlbumEntity(
     val originalReleaseDate: String? = null,
     val musicBrainzId: String? = null,
     val sourcePayloadJson: String? = null,
+    @ColumnInfo(defaultValue = "'[]'")
+    val releaseTypes: List<String> = emptyList(),
 )
 
 /**

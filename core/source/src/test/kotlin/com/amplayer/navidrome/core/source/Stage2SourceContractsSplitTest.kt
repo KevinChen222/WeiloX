@@ -28,7 +28,7 @@ class Stage2SourceContractsSplitTest {
     }
 
     @Test
-    fun `SourceCapabilities serializes flat 41 fields and exposes cohesive grouped views without extra json keys`() {
+    fun `SourceCapabilities serializes flat 43 fields and exposes cohesive grouped views without extra json keys`() {
         val caps = SourceCapabilities(
             playbackBackendMode = PlaybackBackendMode.MEDIA3_URL,
             supportsDownload = true,
@@ -41,6 +41,8 @@ class Stage2SourceContractsSplitTest {
             supportsRecommendSheets = true,
             supportsImportLink = true,
             supportsShareLink = true,
+            supportsArtistInfo = true,
+            supportsArtistAppearsOn = true,
             supportsUserAuth = true,
             supportsUserPlaylists = true,
             supportsSongLikeMutation = true,
@@ -56,7 +58,7 @@ class Stage2SourceContractsSplitTest {
 
         val rawJson = json.encodeToString(caps)
         val parsedObj = json.parseToJsonElement(rawJson).jsonObject
-        assertEquals(41, parsedObj.size)
+        assertEquals(43, parsedObj.size)
         assertFalse("playback" in parsedObj)
         assertFalse("discovery" in parsedObj)
         assertFalse("accountLibrary" in parsedObj)
@@ -69,6 +71,8 @@ class Stage2SourceContractsSplitTest {
         assertTrue(decoded.discovery.supportsRecommendSheets)
         assertTrue(decoded.discovery.supportsImportLink)
         assertTrue(decoded.discovery.supportsShareLink)
+        assertTrue(decoded.discovery.supportsArtistInfo)
+        assertTrue(decoded.discovery.supportsArtistAppearsOn)
         assertTrue(decoded.accountLibrary.supportsUserPlaylists)
         assertTrue(decoded.accountLibrary.supportsSongLikeMutation)
         assertTrue(decoded.accountLibrary.supportsSongRating)
@@ -82,12 +86,18 @@ class Stage2SourceContractsSplitTest {
         assertTrue(SourceCapabilities.SUBSONIC_DEFAULT.supportsShareLink)
         assertTrue(SourceCapabilities.SUBSONIC_DEFAULT.supportsSongRating)
         assertTrue(SourceCapabilities.SUBSONIC_DEFAULT.supportsRemotePlayQueue)
+        assertTrue(SourceCapabilities.SUBSONIC_DEFAULT.supportsArtistInfo)
+        assertTrue(SourceCapabilities.SUBSONIC_DEFAULT.supportsArtistAppearsOn)
         assertFalse(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsShareLink)
         assertTrue(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsSongRating)
         assertFalse(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsRemotePlayQueue)
+        assertFalse(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsArtistInfo)
+        assertTrue(SourceCapabilities.LOCAL_FOLDER_DEFAULT.supportsArtistAppearsOn)
         assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsShareLink)
         assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsSongRating)
         assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsRemotePlayQueue)
+        assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsArtistInfo)
+        assertFalse(SourceCapabilities.PLUGIN_DEFAULT.supportsArtistAppearsOn)
     }
 
     @Test
@@ -141,6 +151,16 @@ class Stage2SourceContractsSplitTest {
 
             override suspend fun getArtistDetail(artist: Artist, page: Int): Result<PluginArtistDetail> =
                 Result.failure(UnsupportedOperationException())
+
+            override suspend fun getArtistInfo(artist: Artist): Result<PluginArtistInfo?> =
+                Result.success(
+                    PluginArtistInfo(
+                        biography = "Bio for ${artist.name}",
+                        similarArtists = persistentListOf(artist.copy(id = "ar_2", name = "Artist 2")),
+                        musicBrainzId = "mbid-1",
+                        externalUrl = "https://music.example/artist/${artist.id}",
+                    ),
+                )
 
             override suspend fun resolveStream(
                 song: Song,
@@ -235,6 +255,11 @@ class Stage2SourceContractsSplitTest {
             "s_1",
             registry.getArtistWorks(pluginServerId, sampleArtist, PluginSearchType.SONG, 1).getOrThrow().songs.single().id,
         )
+        val artistInfo = registry.getArtistInfo(pluginServerId, sampleArtist).getOrThrow()
+        assertEquals("Bio for Artist 1", artistInfo?.biography)
+        assertEquals(listOf("ar_2"), artistInfo?.similarArtists?.map(Artist::id))
+        assertEquals("mbid-1", artistInfo?.musicBrainzId)
+        assertEquals("https://music.example/artist/ar_1", artistInfo?.externalUrl)
         assertEquals("jazz", registry.getRecommendSheetTags(pluginServerId).getOrThrow().pinned.single().id)
         assertEquals(
             "pl_1",
@@ -270,6 +295,7 @@ class Stage2SourceContractsSplitTest {
         )
 
         assertTrue(registry.getArtistWorks(missingServerId, sampleArtist, PluginSearchType.SONG, 1).isFailure)
+        assertTrue(registry.getArtistInfo(missingServerId, sampleArtist).isFailure)
         assertTrue(registry.getRecommendSheetTags(missingServerId).isFailure)
         assertTrue(registry.getRecommendSheetsByTag(missingServerId, null, 1).isFailure)
         assertTrue(registry.getTopLists(missingServerId).isFailure)
