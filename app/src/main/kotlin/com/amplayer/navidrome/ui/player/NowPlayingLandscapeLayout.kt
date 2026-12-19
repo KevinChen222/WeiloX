@@ -65,6 +65,8 @@ internal fun NowPlayingLandscapeLayout(
     onArtworkClick: () -> Unit,
     onOpenShareSheet: (Int?) -> Unit,
     renderQueuePanel: @Composable (Modifier) -> Unit,
+    preferredHighRefreshRateHz: Float = 120f,
+    onLyricsHighRefreshMotionChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val haptics = rememberAmHaptics()
@@ -193,6 +195,8 @@ internal fun NowPlayingLandscapeLayout(
                             onResetOffsetMs = lyricsActions.onResetOffsetMs,
                             onRetryFetch = lyricsActions.onRetryFetch,
                             onOpenShareSheet = onOpenShareSheet,
+                            preferredHighRefreshRateHz = preferredHighRefreshRateHz,
+                            onHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
                             modifier = Modifier.fillMaxSize(),
                         )
                     }

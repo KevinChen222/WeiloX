@@ -57,6 +57,8 @@ object LyricsPhysicsMath {
     const val MAX_CACHED_BLUR_PX: Int = 48
     const val MAX_RENDER_BLUR_PX: Float = 18f
     const val RENDER_BLUR_STEP_PX: Float = 1.5f
+    const val FAR_ROW_RENDER_BLUR_STEP_PX: Float = 3.0f
+    const val FAR_ROW_BLUR_DISTANCE_THRESHOLD: Int = 3
     const val FOCUS_TRANSITION_DURATION_MS: Int = 260
     const val BLUR_SHARPEN_DURATION_MS: Int = 320
     const val BLUR_EXIT_DURATION_MS: Int = 150
@@ -431,6 +433,29 @@ object LyricsPhysicsMath {
     }
 
     /**
+     * Effective GPU depth-blur transition duration: keeps smooth asymmetric blur transitions on
+     * focus-adjacent rows (`|signedDistance| < 3` or entering/exiting focus), while snapping far
+     * peripheral rows (`|signedDistance| >= 3`) directly to avoid simultaneous multi-row Skia blur
+     * FBO re-rasterization during 120Hz line-transition waves.
+     */
+    fun effectiveBlurTransitionDurationMs(
+        wasFocused: Boolean,
+        isFocused: Boolean,
+        isBrowsing: Boolean,
+        signedDistance: Int,
+    ): Int {
+        if (!wasFocused && !isFocused && !isBrowsing && abs(signedDistance) >= FAR_ROW_BLUR_DISTANCE_THRESHOLD) {
+            return 0
+        }
+        return blurTransitionDurationMs(
+            wasFocused = wasFocused,
+            isFocused = isFocused,
+            isBrowsing = isBrowsing,
+            signedDistance = signedDistance,
+        )
+    }
+
+    /**
      * Quantizes a GPU blur radius onto `1.5px` steps (`[0, 1.5, 3.0, ..., 18.0]`) so blurred rows
      * share at most 12 pre-cached `BlurEffect` instances while transitioning smoothly.
      */
@@ -440,6 +465,27 @@ object LyricsPhysicsMath {
         val step = (capped / RENDER_BLUR_STEP_PX).roundToInt()
         if (step <= 0) return 0f
         return (step * RENDER_BLUR_STEP_PX).coerceAtMost(MAX_RENDER_BLUR_PX)
+    }
+
+    /**
+     * Distance-aware render blur quantization: preserves fine `1.5px` steps on focus-adjacent rows
+     * (`|signedDistance| < 3`) and snaps far peripheral rows (`|signedDistance| >= 3`) onto `3.0px`
+     * steps to reduce HWUI RenderEffect invalidations during rapid line transitions.
+     */
+    fun quantizeRenderBlurRadiusPxForDistance(
+        radiusPx: Float,
+        signedDistance: Int,
+    ): Float {
+        if (!radiusPx.isFinite() || radiusPx <= 0f) return 0f
+        val stepPx = if (abs(signedDistance) >= FAR_ROW_BLUR_DISTANCE_THRESHOLD) {
+            FAR_ROW_RENDER_BLUR_STEP_PX
+        } else {
+            RENDER_BLUR_STEP_PX
+        }
+        val capped = radiusPx.coerceAtMost(MAX_RENDER_BLUR_PX)
+        val step = (capped / stepPx).roundToInt()
+        if (step <= 0) return 0f
+        return (step * stepPx).coerceAtMost(MAX_RENDER_BLUR_PX)
     }
 
     /**

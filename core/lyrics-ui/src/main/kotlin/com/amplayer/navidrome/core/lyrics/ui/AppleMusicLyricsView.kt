@@ -25,6 +25,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -36,6 +37,7 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
@@ -130,6 +132,8 @@ fun AppleMusicLyricsView(
     floatingActionHorizontalPadding: Dp = LyricsFloatingActionMath.FLOATING_HORIZONTAL_PADDING_DP.dp,
     floatingControlsAlphaProvider: () -> Float = { 1f },
     emptyPlaceholderBottomPadding: Dp = 0.dp,
+    preferredHighRefreshRateHz: Float = DEFAULT_LYRICS_HIGH_REFRESH_HZ,
+    onHighRefreshMotionChanged: ((Boolean) -> Unit)? = null,
 ) {
     val density = LocalDensity.current
     val blurPool = rememberLyricsDepthBlurPool()
@@ -149,6 +153,22 @@ fun AppleMusicLyricsView(
     val latestFloatingControlsAlphaProvider by rememberUpdatedState(floatingControlsAlphaProvider)
     val latestOnSeekTo by rememberUpdatedState(onSeekTo)
     val latestOnOpenShareSheet by rememberUpdatedState(onOpenShareSheet)
+    val latestOnHighRefreshMotionChanged by rememberUpdatedState(onHighRefreshMotionChanged)
+    var reportedHighRefreshMotion by remember { mutableStateOf(false) }
+
+    LaunchedEffect(reportedHighRefreshMotion) {
+        latestOnHighRefreshMotionChanged?.invoke(reportedHighRefreshMotion)
+    }
+    LaunchedEffect(track == null || track.isEmpty, isLyricsVisiblyActive, animationsDisabled) {
+        if (track == null || track.isEmpty || !isLyricsVisiblyActive || animationsDisabled) {
+            reportedHighRefreshMotion = false
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            latestOnHighRefreshMotionChanged?.invoke(false)
+        }
+    }
     val floatingButtonsVisibility = remember(track) {
         LyricsFloatingActionMath.resolveButtonsVisibility(track)
     }
@@ -281,6 +301,54 @@ fun AppleMusicLyricsView(
 
         LaunchedEffect(trackKey, focusState.firstIndex) {
             latestOnActiveLineIndexChanged?.invoke(focusState.firstIndex)
+        }
+
+        // Keep a bounded high-refresh window around synced focus/scroll-anchor changes so
+        // scale/blur/alpha settle at 120Hz alongside the wave spring, then immediately drop back
+        // to idle/default refresh rate once motion settles.
+        var isFocusTransitionWindowActive by remember(trackKey) { mutableStateOf(false) }
+        val hasTrackedInitialFocusRef = remember(trackKey) { booleanArrayOf(false) }
+        LaunchedEffect(
+            trackKey,
+            focusState.firstIndex,
+            scrollAnchorIndex,
+            isLyricsVisiblyActive,
+            animationsDisabled,
+        ) {
+            if (!track.isSynced || !isLyricsVisiblyActive || animationsDisabled) {
+                isFocusTransitionWindowActive = false
+                return@LaunchedEffect
+            }
+            if (!hasTrackedInitialFocusRef[0]) {
+                hasTrackedInitialFocusRef[0] = true
+                return@LaunchedEffect
+            }
+            isFocusTransitionWindowActive = true
+            try {
+                delay(FOCUS_HIGH_REFRESH_WINDOW_MS)
+            } finally {
+                isFocusTransitionWindowActive = false
+            }
+        }
+
+        val isHighRefreshMotionActive by remember(
+            waveChain,
+            listState,
+            isLyricsVisiblyActive,
+            animationsDisabled,
+        ) {
+            derivedStateOf {
+                LyricsSweepMath.shouldRequestHighRefreshRate(
+                    isVisiblyActive = isLyricsVisiblyActive,
+                    animationsDisabled = animationsDisabled,
+                    isWaveActive = waveChain.isActive,
+                    isFocusTransitionActive = isFocusTransitionWindowActive,
+                    isScrollInProgress = listState.isScrollInProgress,
+                )
+            }
+        }
+        LaunchedEffect(isHighRefreshMotionActive) {
+            reportedHighRefreshMotion = isHighRefreshMotionActive
         }
 
         // Drive all staggered row wave offsets on a single Choreographer frame loop; idles at 0%
@@ -803,6 +871,12 @@ fun AppleMusicLyricsView(
             ) {
                 val isBrowsingNow = manualScroll.isBrowsing
                 val isManualScrollingNow = isBrowsingNow && listState.isScrollInProgress
+                val requestedFrameRateHz = if (isHighRefreshMotionActive) {
+                    preferredHighRefreshRateHz.takeIf { it.isFinite() && it >= 60f }
+                        ?: DEFAULT_LYRICS_HIGH_REFRESH_HZ
+                } else {
+                    0f
+                }
                 LazyColumn(
                     state = listState,
                     contentPadding = PaddingValues(
@@ -813,6 +887,7 @@ fun AppleMusicLyricsView(
                     ),
                     modifier = Modifier
                         .fillMaxSize()
+                        .preferredFrameRate(requestedFrameRateHz)
                         .graphicsLayer {
                             val currentAlpha = lyricAlpha.value
                             compositingStrategy = if (hasEdgeFadeConfigured || currentAlpha < 0.999f) {
@@ -1152,3 +1227,5 @@ private val UNIT_BOTTOM_EDGE_FADE_BRUSH: Brush = Brush.verticalGradient(
 
 private const val SNAP_FADE_OUT_MS: Int = 120
 private const val SNAP_FADE_IN_MS: Int = 180
+private const val DEFAULT_LYRICS_HIGH_REFRESH_HZ: Float = 120f
+private const val FOCUS_HIGH_REFRESH_WINDOW_MS: Long = 420L

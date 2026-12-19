@@ -857,4 +857,28 @@ class FluidArtworkBackgroundTest {
             }
         }
     }
+
+    @Test
+    fun `full-res AGSL high-refresh frame cache skips duplicate odd 120Hz draws and invalidates on any state change`() {
+        val cache = AgslFluidOffscreenCacheState()
+        val t0 = 1.25f.toRawBits()
+        val t1 = 1.2667f.toRawBits()
+        val cf1 = 1.0f.toRawBits()
+
+        assertTrue(cache.needsUpdate(t0, cf1, 1264, 2780, 1001))
+        cache.markUpdated(t0, cf1, 1264, 2780, 1001)
+
+        // Odd 120Hz frame between 60fps fluid ticks reuses full-res cached layer (zero double AGSL)
+        assertFalse(cache.needsUpdate(t0, cf1, 1264, 2780, 1001))
+
+        // Any change in time, crossfade, viewport size, or palette/texture signature re-rasterizes
+        assertTrue(cache.needsUpdate(t1, cf1, 1264, 2780, 1001))
+        assertTrue(cache.needsUpdate(t0, 0.5f.toRawBits(), 1264, 2780, 1001))
+        assertTrue(cache.needsUpdate(t0, cf1, 1080, 2400, 1001))
+        assertTrue(cache.needsUpdate(t0, cf1, 1264, 2780, 1002))
+
+        // Leaving high-refresh burst invalidates cache so re-entry always rasterizes fresh
+        cache.invalidate()
+        assertTrue(cache.needsUpdate(t0, cf1, 1264, 2780, 1001))
+    }
 }

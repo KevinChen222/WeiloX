@@ -472,25 +472,35 @@ object LyricsSweepMath {
     }
 
     /**
-     * Computes adaptive sleep interval until the next lyric line boundary so focus transitions
-     * happen within ~16ms while minimizing idle coroutine wakeups mid-line.
+     * Computes adaptive sleep interval until the next lyric line boundary (including the visual
+     * scroll-entry lead boundary `startTimeMs - visualEntryLeadMs`) so focus and auto-scroll
+     * transitions start within ~16ms while minimizing idle coroutine wakeups mid-line.
      */
     fun adaptiveFocusPollDelayMs(
         lines: List<LyricLine>,
         positionMs: Long,
         offsetMs: Long,
         isPlaying: Boolean,
+        visualEntryLeadMs: Long = LyricsPhysicsMath.DEFAULT_VISUAL_ENTRY_LEAD_MS,
     ): Long {
         if (!isPlaying) return PAUSED_FOCUS_POLL_MS
         if (lines.isEmpty()) return MID_LINE_FOCUS_POLL_MS
 
         val adjustedMs = positionMs + offsetMs
+        val safeLeadMs = visualEntryLeadMs.coerceAtLeast(0L)
+        val searchHorizonMs = adjustedMs + MID_LINE_FOCUS_POLL_MS + safeLeadMs
         var nearestDeltaMs = Long.MAX_VALUE
         for (index in lines.indices) {
             val line = lines[index]
             val startDelta = line.startTimeMs - adjustedMs
             if (startDelta in 1L until nearestDeltaMs) {
                 nearestDeltaMs = startDelta
+            }
+            if (!line.isInterlude && safeLeadMs > 0L) {
+                val leadDelta = (line.startTimeMs - safeLeadMs) - adjustedMs
+                if (leadDelta in 1L until nearestDeltaMs) {
+                    nearestDeltaMs = leadDelta
+                }
             }
             val endMs = line.endTimeMs
             if (endMs != null) {
@@ -499,7 +509,7 @@ object LyricsSweepMath {
                     nearestDeltaMs = endDelta
                 }
             }
-            if (line.startTimeMs > adjustedMs + MID_LINE_FOCUS_POLL_MS) break
+            if (line.startTimeMs > searchHorizonMs) break
         }
 
         return when {
@@ -508,6 +518,22 @@ object LyricsSweepMath {
             else -> MID_LINE_FOCUS_POLL_MS
         }
     }
+
+    /**
+     * Demand-driven gate deciding whether the lyrics viewport should cast a high-refresh-rate
+     * (`120Hz`) frame-rate vote. Returns `true` strictly during active line-transition waves,
+     * focus-change settle windows, or user scrolling, and `false` whenever settled, paused,
+     * hidden, or reduced-motion so LTPO/VRR panels save power between line transitions.
+     */
+    fun shouldRequestHighRefreshRate(
+        isVisiblyActive: Boolean,
+        animationsDisabled: Boolean,
+        isWaveActive: Boolean,
+        isFocusTransitionActive: Boolean,
+        isScrollInProgress: Boolean,
+    ): Boolean = isVisiblyActive &&
+        !animationsDisabled &&
+        (isWaveActive || isFocusTransitionActive || isScrollInProgress)
 
     /**
      * Classifies how an inactive lyric line renders so synced upcoming and quiet-gap waiting lines

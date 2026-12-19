@@ -52,6 +52,8 @@
     <string name="playback_error_plugin_subscription_required">该曲目需要对应音源的有效会员或订阅权限。</string>
     <string name="playback_error_plugin_geo_restricted">该曲目在当前地区暂不可用。</string>
     <string name="playback_error_plugin_rate_limited">当前音源请求过于频繁，请稍后再试。</string>
+    <string name="playback_error_http_forbidden">上游服务器拒绝了音频流请求（HTTP 403），请重试或重新登录。</string>
+    <string name="playback_error_stream_url_expired">音频流链接已过期（HTTP %1$d），请重试播放。</string>
 
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">原声</string>

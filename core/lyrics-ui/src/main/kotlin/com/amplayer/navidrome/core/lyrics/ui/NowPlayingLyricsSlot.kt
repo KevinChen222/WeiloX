@@ -37,6 +37,8 @@ fun NowPlayingLyricsSlot(
     floatingActionHorizontalPadding: Dp = LyricsFloatingActionMath.FLOATING_HORIZONTAL_PADDING_DP.dp,
     floatingControlsAlphaProvider: () -> Float = { 1f },
     emptyPlaceholderBottomPadding: Dp = 0.dp,
+    preferredHighRefreshRateHz: Float = 120f,
+    onHighRefreshMotionChanged: ((Boolean) -> Unit)? = null,
 ) {
     AppleMusicLyricsView(
         track = lyricsState.track,
@@ -68,6 +70,8 @@ fun NowPlayingLyricsSlot(
         floatingActionHorizontalPadding = floatingActionHorizontalPadding,
         floatingControlsAlphaProvider = floatingControlsAlphaProvider,
         emptyPlaceholderBottomPadding = emptyPlaceholderBottomPadding,
+        preferredHighRefreshRateHz = preferredHighRefreshRateHz,
+        onHighRefreshMotionChanged = onHighRefreshMotionChanged,
         modifier = modifier,
     )
 }

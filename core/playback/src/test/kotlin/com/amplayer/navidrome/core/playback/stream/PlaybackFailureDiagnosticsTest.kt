@@ -1,9 +1,13 @@
 package com.amplayer.navidrome.core.playback.stream
 
+import android.net.TestStringUri
 import androidx.media3.common.Format
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.HttpDataSource
 import com.amplayer.navidrome.core.playback.R
+import com.amplayer.navidrome.core.source.StreamMediaFormat
 import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
@@ -141,6 +145,89 @@ class PlaybackFailureDiagnosticsTest {
         )
         assertEquals(PlaybackFailureKind.NETWORK_TLS, classifyPlaybackFailure(netTls))
         assertEquals("res:net_tls:2000", netTls.safePlaybackMessage(resolveString = testResolver))
+    }
+
+    @Test
+    fun classifiesAdaptiveUrlExpired403And410WithLocalizedMessagesAndRedactedDiagnostics() {
+        val resolver: PlaybackStringResolver = { resId, args ->
+            when (resId) {
+                R.string.playback_error_http_forbidden -> "res:http_403"
+                R.string.playback_error_stream_url_expired -> "res:url_expired:${args.firstOrNull()}"
+                else -> "res:other"
+            }
+        }
+
+        val hls403 = codeException(
+            code = PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            cause = AdaptiveMediaUrlExpiredException(
+                streamFormat = StreamMediaFormat.HLS,
+                responseCode = 403,
+                cause = HttpDataSource.InvalidResponseCodeException(
+                    403,
+                    "Forbidden",
+                    IOException("https://cdn.private.test/hls/seg1.m4s?sig=secret403"),
+                    emptyMap(),
+                    DataSpec(TestStringUri("https://cdn.private.test/hls/seg1.m4s?sig=secret403")),
+                    ByteArray(0),
+                ),
+            ),
+        )
+        assertEquals(PlaybackFailurePhase.HLS, classifyPlaybackPhase(hls403))
+        assertEquals(PlaybackFailureKind.HTTP_FORBIDDEN, classifyPlaybackFailure(hls403))
+        assertEquals(null, classifyPlaybackPluginErrorCode(hls403))
+        assertEquals("res:http_403", hls403.safePlaybackMessage(resolveString = resolver))
+        assertTrue(hls403.safePlaybackMessage().contains("HTTP 403"))
+        assertFalse(hls403.safePlaybackMessage().contains("ERROR_CODE_IO_UNSPECIFIED"))
+        assertFalse(hls403.safePlaybackMessage().contains("secret403"))
+        val hlsDetails = playbackFailureDetails("playback", hls403)
+        assertTrue(hlsDetails.contains("phase=HLS"))
+        assertTrue(hlsDetails.contains("kind=HTTP_FORBIDDEN"))
+        assertTrue(hlsDetails.contains("adaptiveFormat=hls httpStatus=403"))
+        assertFalse(hlsDetails.contains("secret403") || hlsDetails.contains("private.test"))
+        val hlsSummary = buildPlaybackFailureDiagnosticSummary(
+            error = hls403,
+            pluginId = "test_plugin",
+            summaryMessage = hlsDetails,
+        )
+        assertEquals("HLS", hlsSummary.phase)
+        assertEquals("HTTP_FORBIDDEN", hlsSummary.failureKind)
+        assertEquals("adaptive_hls_http_403", hlsSummary.failureStage)
+
+        val dash410 = codeException(
+            code = PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            cause = AdaptiveMediaUrlExpiredException(
+                streamFormat = StreamMediaFormat.DASH,
+                responseCode = 410,
+                cause = HttpDataSource.InvalidResponseCodeException(
+                    410,
+                    "Gone",
+                    IOException("https://cdn.private.test/dash/seg2.m4s?token=secret410"),
+                    emptyMap(),
+                    DataSpec(TestStringUri("https://cdn.private.test/dash/seg2.m4s?token=secret410")),
+                    ByteArray(0),
+                ),
+            ),
+        )
+        assertEquals(PlaybackFailurePhase.SOURCE, classifyPlaybackPhase(dash410))
+        assertEquals(PlaybackFailureKind.PLAYBACK_URL_EXPIRED, classifyPlaybackFailure(dash410))
+        assertEquals(null, classifyPlaybackPluginErrorCode(dash410))
+        assertEquals("res:url_expired:410", dash410.safePlaybackMessage(resolveString = resolver))
+        assertTrue(dash410.safePlaybackMessage().contains("HTTP 410"))
+        assertFalse(dash410.safePlaybackMessage().contains("ERROR_CODE_IO_BAD_HTTP_STATUS"))
+        assertFalse(dash410.safePlaybackMessage().contains("secret410"))
+        val dashDetails = playbackFailureDetails("playback", dash410)
+        assertTrue(dashDetails.contains("phase=SOURCE"))
+        assertTrue(dashDetails.contains("kind=PLAYBACK_URL_EXPIRED"))
+        assertTrue(dashDetails.contains("adaptiveFormat=dash httpStatus=410"))
+        assertFalse(dashDetails.contains("secret410") || dashDetails.contains("private.test"))
+        val dashSummary = buildPlaybackFailureDiagnosticSummary(
+            error = dash410,
+            pluginId = "test_plugin",
+            summaryMessage = dashDetails,
+        )
+        assertEquals("SOURCE", dashSummary.phase)
+        assertEquals("PLAYBACK_URL_EXPIRED", dashSummary.failureKind)
+        assertEquals("adaptive_dash_http_410", dashSummary.failureStage)
     }
 
     private fun codeException(code: Int, cause: Throwable): PlaybackException =

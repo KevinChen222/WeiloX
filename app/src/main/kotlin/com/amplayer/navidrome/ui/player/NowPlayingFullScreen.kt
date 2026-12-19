@@ -82,6 +82,7 @@ import com.amplayer.navidrome.ui.PlayerSheetMotionMath
 import com.amplayer.navidrome.ui.PrewarmQueueArtwork
 import com.amplayer.navidrome.ui.plugin.resolvePluginErrorRemediation
 import com.amplayer.navidrome.ui.plugin.toRemediationActionLabelRes
+import com.amplayer.navidrome.ui.rememberHighRefreshBurstController
 import com.amplayer.navidrome.ui.rememberSystemVolumeController
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -165,6 +166,14 @@ fun NowPlayingFullScreen(
     val toastController = LocalWeiloToastController.current
     val revealProvider = LocalMiniPlayerContentRevealProvider.current
     val volumeController = rememberSystemVolumeController()
+    val highRefreshBurstController = rememberHighRefreshBurstController()
+    var isLyricsHighRefreshBurstActive by remember { mutableStateOf(false) }
+    val onLyricsHighRefreshMotionChanged: (Boolean) -> Unit = remember(highRefreshBurstController) {
+        { active ->
+            isLyricsHighRefreshBurstActive = active
+            highRefreshBurstController.setBurstActive(active)
+        }
+    }
     val nowPlayingBackdrop = rememberLiquidBackdrop()
     // Keep the Liquid Glass backdrop source reference stable across expand/collapse so glass
     // pills never pop mid-expand when progress crosses 0.5f.
@@ -520,6 +529,7 @@ fun NowPlayingFullScreen(
         !isAnchoredOverlayMounted &&
         playbackState.errorMessage == null &&
         lyricsState.track?.isEmpty != true
+    val isPortraitLyricsFocusFrozen = allowLyricsBackdropThrottleStatic && !lyricsControlsShown
     val lyricsBackdropEpochNanos = remember(
         ambient.palette,
         ambient.bitmap,
@@ -527,6 +537,7 @@ fun NowPlayingFullScreen(
         colors.isOled,
         subView,
         allowLyricsBackdropThrottleStatic,
+        lyricsControlsShown,
     ) {
         System.nanoTime()
     }
@@ -566,22 +577,20 @@ fun NowPlayingFullScreen(
                         isWideLayout = isWideLayout,
                         detailProgressProvider = { detailProgress.value },
                         isPausedByModal = isLyricsAutoHideBlocked || isAnchoredOverlayMounted,
+                        cacheFramesAcrossHighRefresh = isLyricsHighRefreshBurstActive,
                         modifier = Modifier
                             .fillMaxSize()
                             .liquidGlassSource(
                                 backdrop = activeNowPlayingBackdrop,
                                 enabled = isInternalBackdropNeeded,
                                 freezeRecording = {
-                                    if (!allowLyricsBackdropThrottleStatic ||
-                                        detailProgress.isRunning ||
-                                        detailProgress.value < 0.995f
-                                    ) {
-                                        false
-                                    } else {
-                                        val elapsedNanos = (System.nanoTime() - lyricsBackdropEpochNanos).coerceAtLeast(0L)
-                                        elapsedNanos >= 1_100_000_000L &&
-                                            (elapsedNanos % 200_000_000L) >= 34_000_000L
-                                    }
+                                    shouldFreezeLyricsBackdropRecording(
+                                        isPortraitLyricsFocusFrozen = isPortraitLyricsFocusFrozen,
+                                        allowLyricsBackdropThrottleStatic = allowLyricsBackdropThrottleStatic,
+                                        isDetailProgressRunning = detailProgress.isRunning,
+                                        detailProgressValue = detailProgress.value,
+                                        elapsedNanos = System.nanoTime() - lyricsBackdropEpochNanos,
+                                    )
                                 },
                             )
                             .testTag("fluid_artwork_background"),
@@ -747,6 +756,8 @@ fun NowPlayingFullScreen(
                                         shareSheetInitialLine = lineIndex
                                         showShareSheet = true
                                     },
+                                    preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
+                                    onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
                                     renderQueuePanel = renderQueuePanel,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -804,6 +815,8 @@ fun NowPlayingFullScreen(
                                         shareSheetInitialLine = lineIndex
                                         showShareSheet = true
                                     },
+                                    preferredHighRefreshRateHz = highRefreshBurstController.targetHighRefreshRateHz,
+                                    onLyricsHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
                                     renderQueuePanel = renderQueuePanel,
                                     modifier = Modifier.weight(1f),
                                 )
@@ -901,6 +914,7 @@ private fun NowPlayingBackdropLayer(
     isWideLayout: Boolean,
     detailProgressProvider: () -> Float,
     isPausedByModal: Boolean,
+    cacheFramesAcrossHighRefresh: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val darkenBoost by remember(isWideLayout, detailProgressProvider) {
@@ -928,9 +942,38 @@ private fun NowPlayingBackdropLayer(
         darkenBoost = darkenBoost,
         isPausedByModal = isPausedByModal,
         artworkBitmap = ambient.bitmap,
+        cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh,
         modifier = modifier,
     )
 }
 
 internal const val SUBVIEW_TRANSITION_DAMPING: Float = 0.94f
 internal const val SUBVIEW_TRANSITION_STIFFNESS: Float = 210f
+
+internal const val LYRICS_BACKDROP_WARMUP_NANOS: Long = 1_100_000_000L
+internal const val LYRICS_BACKDROP_THROTTLE_PERIOD_NANOS: Long = 400_000_000L
+internal const val LYRICS_BACKDROP_CAPTURE_WINDOW_NANOS: Long = 34_000_000L
+
+/**
+ * Gates offscreen [activeNowPlayingBackdrop] recording on the Lyrics screen:
+ * - Freezes completely in Portrait Lyrics Focus Mode (`!lyricsControlsShown`) when no glass console
+ *   or modal needs live backdrop refraction.
+ * - While controls are visible and settled on Lyrics, throttles full-screen backdrop capture to
+ *   `2.5Hz` (`34ms` window every `400ms`) after the initial `1.1s` warmup so slow fluid drift stays
+ *   smooth behind glass controls with minimal GPU bandwidth.
+ */
+internal fun shouldFreezeLyricsBackdropRecording(
+    isPortraitLyricsFocusFrozen: Boolean,
+    allowLyricsBackdropThrottleStatic: Boolean,
+    isDetailProgressRunning: Boolean,
+    detailProgressValue: Float,
+    elapsedNanos: Long,
+): Boolean {
+    if (isDetailProgressRunning || detailProgressValue < 0.995f) return false
+    if (isPortraitLyricsFocusFrozen) return true
+    if (!allowLyricsBackdropThrottleStatic) return false
+    val safeElapsed = elapsedNanos.coerceAtLeast(0L)
+    if (safeElapsed < LYRICS_BACKDROP_WARMUP_NANOS) return false
+    return ((safeElapsed - LYRICS_BACKDROP_WARMUP_NANOS) % LYRICS_BACKDROP_THROTTLE_PERIOD_NANOS) >=
+        LYRICS_BACKDROP_CAPTURE_WINDOW_NANOS
+}

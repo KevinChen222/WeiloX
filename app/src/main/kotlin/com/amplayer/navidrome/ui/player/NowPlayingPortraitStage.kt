@@ -113,6 +113,8 @@ internal fun NowPlayingPortraitStage(
     onActiveLyricsLineIndexChanged: (Int) -> Unit,
     onOpenShareSheet: (Int?) -> Unit,
     renderQueuePanel: @Composable (Modifier) -> Unit,
+    preferredHighRefreshRateHz: Float = 120f,
+    onLyricsHighRefreshMotionChanged: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val motionConfig = LocalAmMotionConfig.current
@@ -386,6 +388,8 @@ internal fun NowPlayingPortraitStage(
                                     onResetOffsetMs = lyricsActions.onResetOffsetMs,
                                     onRetryFetch = lyricsActions.onRetryFetch,
                                     onOpenShareSheet = onOpenShareSheet,
+                                    preferredHighRefreshRateHz = preferredHighRefreshRateHz,
+                                    onHighRefreshMotionChanged = onLyricsHighRefreshMotionChanged,
                                     modifier = Modifier.fillMaxSize(),
                                 )
                             }

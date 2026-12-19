@@ -172,7 +172,7 @@ fun LyricsLineRow(
         signedDistance = signedDistanceFromFocus,
         density = density.density,
     )
-    val blurDurationMs = LyricsPhysicsMath.blurTransitionDurationMs(
+    val blurDurationMs = LyricsPhysicsMath.effectiveBlurTransitionDurationMs(
         wasFocused = wasFocused,
         isFocused = isFocused,
         isBrowsing = clearBlurImmediately,
@@ -348,7 +348,10 @@ fun LyricsLineRow(
                 // while preserving HWUI cached blurred RenderNodes on inactive depth-blurred rows.
                 blendMode = BlendMode.SrcOver
                 compositingStrategy = CompositingStrategy.Auto
-                renderEffect = blurPool.blurEffectForRenderRadiusPx(blurRadiusState.value)
+                renderEffect = blurPool.blurEffectForRenderRadiusPx(
+                    radiusPx = blurRadiusState.value,
+                    signedDistance = signedDistanceFromFocus,
+                )
             }
             .combinedClickable(
                 interactionSource = interactionSource,

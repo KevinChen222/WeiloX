@@ -52,6 +52,8 @@
     <string name="playback_error_plugin_subscription_required">This track requires an eligible subscription on this source.</string>
     <string name="playback_error_plugin_geo_restricted">This track is not available in your current region.</string>
     <string name="playback_error_plugin_rate_limited">Too many requests to this source. Please wait a moment and retry.</string>
+    <string name="playback_error_http_forbidden">Audio stream request was rejected by upstream (HTTP 403). Please retry or re-sign in.</string>
+    <string name="playback_error_stream_url_expired">Audio stream link expired (HTTP %1$d). Please retry playback.</string>
 
     <!-- 5-band EQ presets -->
     <string name="playback_eq_preset_flat">Flat</string>

@@ -246,6 +246,23 @@ object PluginDiagnosticRedactor {
         "sapisid",
     )
 
+    private val SENSITIVE_PATH_KEYS: Set<String> = setOf(
+        "ip",
+        "sig",
+        "lsig",
+        "s",
+        "n",
+        "pot",
+        "ei",
+        "token",
+        "signature",
+        "key",
+        "secret",
+        "auth",
+        "cookie",
+        "session",
+    )
+
     private val COOKIE_METADATA_ATTRIBUTES: Set<String> = setOf(
         "path",
         "domain",
@@ -381,7 +398,7 @@ object PluginDiagnosticRedactor {
         val qIdx = withoutFragment.indexOf('?')
         val base = if (qIdx >= 0) withoutFragment.substring(0, qIdx) else withoutFragment
         val query = if (qIdx >= 0) withoutFragment.substring(qIdx + 1) else null
-        val safeBase = redactUserInfoInBaseUrl(redactPathTokens(base))
+        val safeBase = redactPathInBaseUrl(redactUserInfoInBaseUrl(base))
         return buildString {
             append(safeBase)
             if (query != null) {
@@ -479,8 +496,34 @@ object PluginDiagnosticRedactor {
         }
     }
 
-    private fun redactPathTokens(path: String): String =
-        if (path.isEmpty()) path else JWT_REGEX.replace(path) { m -> "[REDACTED_JWT len=${m.value.length}]" }
+    private fun redactPathTokens(path: String): String {
+        if (path.isEmpty()) return path
+        val segments = path.split('/')
+        val out = ArrayList<String>(segments.size)
+        var i = 0
+        while (i < segments.size) {
+            val segment = segments[i]
+            val lower = segment.lowercase(Locale.ROOT)
+            if (lower in SENSITIVE_PATH_KEYS && i + 1 < segments.size && segments[i + 1].isNotEmpty()) {
+                out.add(segment)
+                val value = segments[i + 1]
+                out.add(if (value.startsWith("[REDACTED")) value else redactedPlaceholder(value.length))
+                i += 2
+            } else {
+                out.add(JWT_REGEX.replace(segment) { m -> "[REDACTED_JWT len=${m.value.length}]" })
+                i += 1
+            }
+        }
+        return out.joinToString("/")
+    }
+
+    private fun redactPathInBaseUrl(base: String): String {
+        val schemeIdx = base.indexOf("://")
+        if (schemeIdx < 0) return redactPathTokens(base)
+        val pathStart = base.indexOf('/', schemeIdx + 3)
+        if (pathStart < 0) return base
+        return base.substring(0, pathStart) + redactPathTokens(base.substring(pathStart))
+    }
 
     private fun redactUserInfoInBaseUrl(base: String): String {
         val schemeIdx = base.indexOf("://")

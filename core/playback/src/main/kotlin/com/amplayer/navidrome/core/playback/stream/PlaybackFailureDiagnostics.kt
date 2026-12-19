@@ -82,9 +82,15 @@ internal fun playbackFailureDetails(stage: String, error: Throwable, format: For
     } else {
         ""
     }
+    val adaptiveExpired = chain.firstOrNull { it is AdaptiveMediaUrlExpiredException } as? AdaptiveMediaUrlExpiredException
+    val adaptiveMeta = if (adaptiveExpired != null) {
+        " adaptiveFormat=${adaptiveExpired.streamFormat.wireKey} httpStatus=${adaptiveExpired.responseCode}"
+    } else {
+        ""
+    }
     // Exception messages, stack traces and Format.toString() may include URLs or metadata.
     return "$stage phase=${phase.name} kind=$kind code=${code ?: "unknown"}(${codeName ?: "unknown"}) " +
-        "cause=$causes$drmMeta$drmNativeMeta$sabrMeta format=${mime ?: "unknown"} sampleRate=${failedFormat?.sampleRate ?: -1} " +
+        "cause=$causes$drmMeta$drmNativeMeta$sabrMeta$adaptiveMeta format=${mime ?: "unknown"} sampleRate=${failedFormat?.sampleRate ?: -1} " +
         "channels=${failedFormat?.channelCount ?: -1}"
 }
 
@@ -106,6 +112,7 @@ internal fun buildPlaybackFailureDiagnosticSummary(
     val drmNative = chain.firstOrNull { it is DrmNativeStageException } as? DrmNativeStageException
     val drmCallback = chain.firstOrNull { it is DrmCallbackStageException } as? DrmCallbackStageException
     val sabrErr = chain.firstOrNull { it is SabrSessionException } as? SabrSessionException
+    val adaptiveExpired = chain.firstOrNull { it is AdaptiveMediaUrlExpiredException } as? AdaptiveMediaUrlExpiredException
     val mediaDrmState = drmNative?.mediaDrmState ?: MediaDrmErrorExtractor.extract(error)
     val isDrmPhase = phase == PlaybackFailurePhase.PROVISIONING || phase == PlaybackFailurePhase.LICENSE
     val carryOver = recentSummary?.takeIf {
@@ -124,6 +131,7 @@ internal fun buildPlaybackFailureDiagnosticSummary(
         }
         ?: carryOver?.failureStage
         ?: sabrErr?.stage
+        ?: adaptiveExpired?.let { "adaptive_${it.streamFormat.wireKey}_http_${it.responseCode}" }
     val frames = mediaDrmState?.redactedStackFrames
         ?.takeIf { it.isNotEmpty() }
         ?: carryOver?.redactedStackFrames?.takeIf { it.isNotEmpty() }
@@ -185,6 +193,8 @@ internal enum class PlaybackFailureKind {
     PLUGIN_SUBSCRIPTION_REQUIRED,
     PLUGIN_GEO_RESTRICTED,
     PLUGIN_RATE_LIMITED,
+    HTTP_FORBIDDEN,
+    PLAYBACK_URL_EXPIRED,
     NETWORK_OFFLINE,
     NETWORK_TLS,
     CONTAINER_PROBE_FAILED,
@@ -195,7 +205,7 @@ internal enum class PlaybackFailureKind {
 
 @UnstableApi
 internal fun classifyPlaybackPluginErrorCode(error: Throwable): PluginErrorCode? {
-    val chain = generateSequence(error) { it.cause }.take(12).toList()
+    val chain = MediaDrmErrorExtractor.walkCauseChain(error)
     val pluginErr = chain.firstOrNull { it is PluginSourceException } as? PluginSourceException
     if (pluginErr != null) {
         return pluginErr.code
@@ -370,6 +380,14 @@ internal fun classifyPlaybackFailure(error: Throwable): PlaybackFailureKind {
     if (pluginError != null) {
         return classifyPluginErrorCode(pluginError.code)
     }
+    val adaptiveExpired = chain.firstOrNull { it is AdaptiveMediaUrlExpiredException } as? AdaptiveMediaUrlExpiredException
+    if (adaptiveExpired != null) {
+        return if (adaptiveExpired.responseCode == 403) {
+            PlaybackFailureKind.HTTP_FORBIDDEN
+        } else {
+            PlaybackFailureKind.PLAYBACK_URL_EXPIRED
+        }
+    }
     if (chain.any { it is UnrecognizedInputFormatException }) {
         return PlaybackFailureKind.CONTAINER_PROBE_FAILED
     }
@@ -399,7 +417,7 @@ internal fun PlaybackException.safePlaybackMessage(
     languageTag: String = Locale.getDefault().language,
     resolveString: PlaybackStringResolver? = null,
 ): String {
-    val chain = generateSequence<Throwable>(this) { it.cause }.take(12).toList()
+    val chain = MediaDrmErrorExtractor.walkCauseChain(this)
     val offlineErr = chain.firstOrNull { it is OfflineModeUnavailableException } as? OfflineModeUnavailableException
     if (offlineErr != null) {
         return offlineErr.message?.takeIf { it.isNotBlank() } ?: OfflineModeUnavailableException.DEFAULT_MESSAGE
@@ -498,6 +516,20 @@ internal fun PlaybackException.safePlaybackMessage(
             R.string.playback_error_plugin_rate_limited,
             "Too many requests to this source. Please wait a moment and retry.",
         )
+        PlaybackFailureKind.HTTP_FORBIDDEN -> text(
+            R.string.playback_error_http_forbidden,
+            "Audio stream request was rejected by upstream (HTTP 403). Please retry or re-sign in.",
+        )
+        PlaybackFailureKind.PLAYBACK_URL_EXPIRED -> {
+            val statusCode = (chain.firstOrNull { it is AdaptiveMediaUrlExpiredException } as? AdaptiveMediaUrlExpiredException)
+                ?.responseCode
+                ?: 410
+            text(
+                R.string.playback_error_stream_url_expired,
+                "Audio stream link expired (HTTP $statusCode). Please retry playback.",
+                statusCode,
+            )
+        }
         PlaybackFailureKind.NETWORK_TLS -> text(
             R.string.playback_error_network_tls,
             "Secure connection certificate check failed. Check system time or network and retry ($errorCode).",

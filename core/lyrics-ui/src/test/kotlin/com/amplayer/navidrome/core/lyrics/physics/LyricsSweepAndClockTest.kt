@@ -344,9 +344,71 @@ class LyricsSweepAndClockTest {
             LyricLine(startTimeMs = 9_500L, endTimeMs = 14_000L, text = "Line 2"),
         )
         assertEquals(100L, LyricsSweepMath.adaptiveFocusPollDelayMs(lines, positionMs = 2_000L, offsetMs = 0L, isPlaying = true))
+        // Visual scroll-entry lead boundary (`5_000 - 260 = 4_740ms`) also tightens polling cleanly
+        assertEquals(40L, LyricsSweepMath.adaptiveFocusPollDelayMs(lines, positionMs = 4_600L, offsetMs = 0L, isPlaying = true))
+        assertEquals(16L, LyricsSweepMath.adaptiveFocusPollDelayMs(lines, positionMs = 4_680L, offsetMs = 0L, isPlaying = true))
         assertEquals(40L, LyricsSweepMath.adaptiveFocusPollDelayMs(lines, positionMs = 4_850L, offsetMs = 0L, isPlaying = true))
         assertEquals(16L, LyricsSweepMath.adaptiveFocusPollDelayMs(lines, positionMs = 4_950L, offsetMs = 0L, isPlaying = true))
         assertEquals(250L, LyricsSweepMath.adaptiveFocusPollDelayMs(lines, positionMs = 4_950L, offsetMs = 0L, isPlaying = false))
+    }
+
+    @Test
+    fun highRefreshRateGateActivatesOnlyDuringActiveMotionAndDropsWhenSettledOrPaused() {
+        assertTrue(
+            LyricsSweepMath.shouldRequestHighRefreshRate(
+                isVisiblyActive = true,
+                animationsDisabled = false,
+                isWaveActive = true,
+                isFocusTransitionActive = false,
+                isScrollInProgress = false,
+            ),
+        )
+        assertTrue(
+            LyricsSweepMath.shouldRequestHighRefreshRate(
+                isVisiblyActive = true,
+                animationsDisabled = false,
+                isWaveActive = false,
+                isFocusTransitionActive = true,
+                isScrollInProgress = false,
+            ),
+        )
+        assertTrue(
+            LyricsSweepMath.shouldRequestHighRefreshRate(
+                isVisiblyActive = true,
+                animationsDisabled = false,
+                isWaveActive = false,
+                isFocusTransitionActive = false,
+                isScrollInProgress = true,
+            ),
+        )
+        // Settled / idle / hidden / reduced-motion must NOT hold high refresh rate
+        assertFalse(
+            LyricsSweepMath.shouldRequestHighRefreshRate(
+                isVisiblyActive = true,
+                animationsDisabled = false,
+                isWaveActive = false,
+                isFocusTransitionActive = false,
+                isScrollInProgress = false,
+            ),
+        )
+        assertFalse(
+            LyricsSweepMath.shouldRequestHighRefreshRate(
+                isVisiblyActive = false,
+                animationsDisabled = false,
+                isWaveActive = true,
+                isFocusTransitionActive = true,
+                isScrollInProgress = true,
+            ),
+        )
+        assertFalse(
+            LyricsSweepMath.shouldRequestHighRefreshRate(
+                isVisiblyActive = true,
+                animationsDisabled = true,
+                isWaveActive = true,
+                isFocusTransitionActive = true,
+                isScrollInProgress = true,
+            ),
+        )
     }
 
     @Test

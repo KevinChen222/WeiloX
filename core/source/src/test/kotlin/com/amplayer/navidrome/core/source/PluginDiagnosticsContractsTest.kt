@@ -66,6 +66,66 @@ class PluginDiagnosticsContractsTest {
     }
 
     @Test
+    fun `redactor redacts path-encoded sensitive manifest segments while preserving benign paths`() {
+        val hlsUrl = "https://manifest.media.example.com/api/manifest/hls_variant" +
+            "/expire/1766100000/ei/EI_SECRET_VAL/ip/203.0.113.42/id/o-track123" +
+            "/n/N_CHALLENGE_XYZ/sig/SIG_SECRET_9988/lsig/LSIG_SECRET_7766" +
+            "/s/S_CIPHER_VAL/pot/POT_SECRET_5544/token/TOK_PATH_1122" +
+            "/signature/SIGNATURE_VAL/key/KEY_VAL/secret/SEC_VAL" +
+            "/auth/AUTH_VAL/cookie/COOKIE_VAL/session/SESS_VAL" +
+            "/file/index.m3u8?itag=140&pot=QUERY_POT_SECRET"
+
+        val redactedUrl = PluginDiagnosticRedactor.redactUrl(hlsUrl)
+        val redactedHostAndPath = PluginDiagnosticRedactor.redactUrlHostAndPath(hlsUrl)
+        val redactedAgain = PluginDiagnosticRedactor.redactUrl(redactedUrl)
+
+        assertEquals(redactedUrl, redactedAgain)
+        assertTrue(redactedHostAndPath.startsWith("https://manifest.media.example.com/api/manifest/hls_variant/expire/1766100000/"))
+        assertTrue(redactedHostAndPath.endsWith("/file/index.m3u8"))
+        assertTrue(redactedHostAndPath.contains("/id/o-track123/"))
+        assertTrue(redactedHostAndPath.contains("/ip/[REDACTED len=12]/"))
+        assertTrue(redactedHostAndPath.contains("/sig/[REDACTED len=15]/"))
+        assertTrue(redactedHostAndPath.contains("/lsig/[REDACTED len=16]/"))
+        assertTrue(redactedHostAndPath.contains("/n/[REDACTED len=15]/"))
+        assertTrue(redactedHostAndPath.contains("/pot/[REDACTED len=15]/"))
+        assertTrue(redactedHostAndPath.contains("/ei/[REDACTED len=13]/"))
+        assertTrue(redactedUrl.contains("?itag=140&pot=[REDACTED len=16]"))
+        assertFalse(redactedHostAndPath.contains("?"))
+
+        for (secret in listOf(
+            "EI_SECRET_VAL",
+            "203.0.113.42",
+            "N_CHALLENGE_XYZ",
+            "SIG_SECRET_9988",
+            "LSIG_SECRET_7766",
+            "S_CIPHER_VAL",
+            "POT_SECRET_5544",
+            "TOK_PATH_1122",
+            "SIGNATURE_VAL",
+            "KEY_VAL",
+            "SEC_VAL",
+            "AUTH_VAL",
+            "COOKIE_VAL",
+            "SESS_VAL",
+            "QUERY_POT_SECRET",
+        )) {
+            assertFalse("Expected '$secret' redacted from redactUrl: $redactedUrl", redactedUrl.contains(secret))
+            assertFalse("Expected '$secret' redacted from redactUrlHostAndPath: $redactedHostAndPath", redactedHostAndPath.contains(secret))
+        }
+
+        // Benign REST/media paths and non-RFC fallback URLs with spaces remain intact outside sensitive pairs.
+        val benignUrl = "https://api.music.example.com/v1/catalog/us/songs/12345/playlist/index.m3u8"
+        assertEquals(benignUrl, PluginDiagnosticRedactor.redactUrl(benignUrl))
+        assertEquals(benignUrl, PluginDiagnosticRedactor.redactUrlHostAndPath(benignUrl))
+
+        val fallbackUrl = "https://manifest.media.example.com/api/manifest/ip/198.51.100.7/sig/FALLBACK_SIG/file/my track.m3u8"
+        val redactedFallback = PluginDiagnosticRedactor.redactUrlHostAndPath(fallbackUrl)
+        assertTrue(redactedFallback.contains("/api/manifest/ip/[REDACTED len=12]/sig/[REDACTED len=12]/file/my track.m3u8"))
+        assertFalse(redactedFallback.contains("198.51.100.7"))
+        assertFalse(redactedFallback.contains("FALLBACK_SIG"))
+    }
+
+    @Test
     fun `redactor redacts Bearer tokens JWTs cookies and inline secret JSON fields in free text`() {
         val jwt = "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
         val text = buildString {

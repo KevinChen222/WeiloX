@@ -39,12 +39,16 @@ import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.CompositingStrategy as LayerCompositingStrategy
+import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntSize
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.currentStateAsState
@@ -52,6 +56,7 @@ import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -104,6 +109,7 @@ fun FluidArtworkBackground(
     darkenBoost: Float = 0f,
     isPausedByModal: Boolean = false,
     artworkBitmap: AmStableBitmap? = null,
+    cacheFramesAcrossHighRefresh: Boolean = false,
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -301,6 +307,7 @@ fun FluidArtworkBackground(
                     timeProvider = { timeSeconds.floatValue },
                     crossfadeProvider = { crossfade.value },
                     darkenFactor = effectiveDarken,
+                    cacheFramesAcrossHighRefresh = cacheFramesAcrossHighRefresh,
                     modifier = modifier,
                 )
             }
@@ -344,6 +351,7 @@ private fun AgslFluidCanvas(
     timeProvider: () -> Float,
     crossfadeProvider: () -> Float,
     darkenFactor: Float,
+    cacheFramesAcrossHighRefresh: Boolean = false,
     modifier: Modifier = Modifier,
 ) {
     val shader = remember {
@@ -378,6 +386,10 @@ private fun AgslFluidCanvas(
     val nativePaint = remember {
         Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     }
+    val offscreenFluidLayer = rememberGraphicsLayer().apply {
+        compositingStrategy = LayerCompositingStrategy.Offscreen
+    }
+    val renderCacheState = remember { AgslFluidOffscreenCacheState() }
 
     val prevC0 = prevPalette.fluidAnchors.getOrElse(0) { fallbackColor }
     val prevC1 = prevPalette.fluidAnchors.getOrElse(1) { prevC0 }
@@ -403,6 +415,20 @@ private fun AgslFluidCanvas(
     val kneeInvSpan = 1f / max(lumaCeiling - kneeStart, 0.01f)
     val radialStrength = (0.10f + darkenFactor * 0.16f).coerceIn(0.10f, 0.18f)
     val bottomStrength = (0.32f + darkenFactor * 0.62f).coerceIn(0.32f, 0.46f)
+    val staticSourceSignature = remember(
+        prevPalette,
+        currPalette,
+        oldShader,
+        newShader,
+        darkenFactor,
+    ) {
+        var h = prevPalette.hashCode()
+        h = 31 * h + currPalette.hashCode()
+        h = 31 * h + System.identityHashCode(oldShader)
+        h = 31 * h + System.identityHashCode(newShader)
+        h = 31 * h + darkenFactor.toRawBits()
+        h
+    }
 
     Canvas(
         modifier = modifier
@@ -415,116 +441,198 @@ private fun AgslFluidCanvas(
 
         val cf = crossfadeProvider().coerceIn(0f, 1f)
         val t = timeProvider()
-        val c0 = OklabColorMath.lerpSrgbViaOklab(prevC0, currC0, cf)
-        val c1 = OklabColorMath.lerpSrgbViaOklab(prevC1, currC1, cf)
-        val c2 = OklabColorMath.lerpSrgbViaOklab(prevC2, currC2, cf)
-        val c3 = OklabColorMath.lerpSrgbViaOklab(prevC3, currC3, cf)
+        val widthPx = size.width.roundToInt().coerceAtLeast(1)
+        val heightPx = size.height.roundToInt().coerceAtLeast(1)
+        val useFrameCache = cacheFramesAcrossHighRefresh && !offscreenFluidLayer.isReleased
 
-        val rawW0 = max(lerpFloat(prevW0, currW0, cf), 0.08f)
-        val rawW1 = max(lerpFloat(prevW1, currW1, cf), 0.08f)
-        val rawW2 = max(lerpFloat(prevW2, currW2, cf), 0.08f)
-        val rawW3 = max(lerpFloat(prevW3, currW3, cf), 0.08f)
-        val wInvSum = 1f / max(rawW0 + rawW1 + rawW2 + rawW3, 0.001f)
-        val wn0 = rawW0 * wInvSum
-        val wn1 = rawW1 * wInvSum
-        val wn2 = rawW2 * wInvSum
-        val wn3 = rawW3 * wInvSum
+        fun configureShaderUniforms() {
+            val c0 = OklabColorMath.lerpSrgbViaOklab(prevC0, currC0, cf)
+            val c1 = OklabColorMath.lerpSrgbViaOklab(prevC1, currC1, cf)
+            val c2 = OklabColorMath.lerpSrgbViaOklab(prevC2, currC2, cf)
+            val c3 = OklabColorMath.lerpSrgbViaOklab(prevC3, currC3, cf)
 
-        val sigma0 = 0.19f + wn0 * 0.12f
-        val sigma1 = 0.18f + wn1 * 0.11f
-        val sigma2 = 0.18f + wn2 * 0.11f
-        val sigma3 = 0.20f + wn3 * 0.11f
-        val decay0 = LOG2_E / max(2f * sigma0 * sigma0, 0.015f)
-        val decay1 = LOG2_E / max(2f * sigma1 * sigma1, 0.015f)
-        val decay2 = LOG2_E / max(2f * sigma2 * sigma2, 0.015f)
-        val decay3 = LOG2_E / max(2f * sigma3 * sigma3, 0.015f)
+            val rawW0 = max(lerpFloat(prevW0, currW0, cf), 0.08f)
+            val rawW1 = max(lerpFloat(prevW1, currW1, cf), 0.08f)
+            val rawW2 = max(lerpFloat(prevW2, currW2, cf), 0.08f)
+            val rawW3 = max(lerpFloat(prevW3, currW3, cf), 0.08f)
+            val wInvSum = 1f / max(rawW0 + rawW1 + rawW2 + rawW3, 0.001f)
+            val wn0 = rawW0 * wInvSum
+            val wn1 = rawW1 * wInvSum
+            val wn2 = rawW2 * wInvSum
+            val wn3 = rawW3 * wInvSum
 
-        val rotAngle = t * 0.24f
-        val aspect = (size.width / size.height).coerceIn(0.42f, 2.40f)
-        val aspectMix = lerpFloat(1f, aspect, 0.28f)
+            val sigma0 = 0.19f + wn0 * 0.12f
+            val sigma1 = 0.18f + wn1 * 0.11f
+            val sigma2 = 0.18f + wn2 * 0.11f
+            val sigma3 = 0.20f + wn3 * 0.11f
+            val decay0 = LOG2_E / max(2f * sigma0 * sigma0, 0.015f)
+            val decay1 = LOG2_E / max(2f * sigma1 * sigma1, 0.015f)
+            val decay2 = LOG2_E / max(2f * sigma2 * sigma2, 0.015f)
+            val decay3 = LOG2_E / max(2f * sigma3 * sigma3, 0.015f)
 
-        val breath = 1f + 0.08f * sin(t * 0.46f + 0.7f)
-        val hiBase = OklabColorMath.lerpSrgbViaOklab(c0, c1, 0.32f)
-        val hiLuma = 0.2126f * hiBase.red + 0.7152f * hiBase.green + 0.0722f * hiBase.blue
-        val hiScale = 1.38f * breath
-        val colorHiR = (lerpFloat(hiLuma, hiBase.red, 1.28f) * hiScale).coerceIn(0f, 1f)
-        val colorHiG = (lerpFloat(hiLuma, hiBase.green, 1.28f) * hiScale).coerceIn(0f, 1f)
-        val colorHiB = (lerpFloat(hiLuma, hiBase.blue, 1.28f) * hiScale).coerceIn(0f, 1f)
-        val colorLo = OklabColorMath.lerpSrgbViaOklab(c3, c0, 0.22f)
+            val rotAngle = t * 0.24f
+            val aspect = (size.width / size.height).coerceIn(0.42f, 2.40f)
+            val aspectMix = lerpFloat(1f, aspect, 0.28f)
 
-        shader.setFloatUniform("uInvResolution", 1f / size.width, 1f / size.height)
-        shader.setFloatUniform("uCrossfade", cf)
-        shader.setFloatUniform(
-            "uCoverXform",
-            cos(rotAngle),
-            sin(rotAngle),
-            0.24f * sin(t * 0.33f + 0.3f),
-            0.22f * cos(t * 0.29f + 1.1f),
-        )
-        shader.setFloatUniform(
-            "uWarp1Phases",
-            wrapPhaseRadians(t * 0.42f),
-            wrapPhaseRadians(-t * 0.34f),
-            wrapPhaseRadians(t * 0.38f),
-            wrapPhaseRadians(t * 0.31f),
-        )
-        shader.setFloatUniform(
-            "uWarp2Phases",
-            wrapPhaseRadians(-t * 0.48f + 1.25f),
-            wrapPhaseRadians(t * 0.36f),
-            wrapPhaseRadians(t * 0.44f + 2.35f),
-            wrapPhaseRadians(-t * 0.33f),
-        )
-        shader.setFloatUniform("uRibbonPhase", wrapPhaseRadians(t * 0.44f), aspectMix)
-        shader.setFloatUniform(
-            "uPos01",
-            0.24f + 0.25f * sin(t * 0.36f + 0.4f),
-            -0.06f + 0.26f * cos(t * 0.32f + 0.9f),
-            -0.26f + 0.26f * cos(t * 0.34f + 1.8f),
-            0.10f + 0.28f * sin(t * 0.39f + 0.5f),
-        )
-        shader.setFloatUniform(
-            "uPos23",
-            0.08f + 0.30f * sin(t * 0.31f + 3.1f),
-            -0.38f + 0.22f * cos(t * 0.37f + 2.2f),
-            -0.14f + 0.28f * cos(t * 0.30f + 4.4f),
-            0.36f + 0.22f * sin(t * 0.35f + 1.7f),
-        )
-        shader.setFloatUniform(
-            "uPosHiLo",
-            0.16f + 0.30f * cos(t * 0.44f + 2.6f),
-            -0.18f + 0.26f * sin(t * 0.38f + 3.7f),
-            0.18f + 0.26f * sin(t * 0.29f + 5.1f),
-            0.40f + 0.20f * cos(t * 0.33f + 0.8f),
-        )
-        shader.setFloatUniform(
-            "uLobeWeights",
-            0.65f + wn0 * 1.10f,
-            0.58f + wn1 * 1.05f,
-            0.52f + wn2 * 1.00f,
-            0.50f + wn3 * 0.90f,
-        )
-        shader.setFloatUniform("uLobeDecays", decay0, decay1, decay2, decay3)
-        shader.setFloatUniform("uHiLoParams", LOBE_DECAY_HI, 0.48f, LOBE_DECAY_LO, 0.46f)
-        shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue)
-        shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue)
-        shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue)
-        shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue)
-        shader.setFloatUniform("uColorHi", colorHiR, colorHiG, colorHiB)
-        shader.setFloatUniform("uColorLo", colorLo.red * 0.48f, colorLo.green * 0.48f, colorLo.blue * 0.48f)
-        shader.setFloatUniform("uToneParams", baseGain, lumaCeiling, kneeStart, kneeInvSpan)
-        shader.setFloatUniform("uVignetteParams", radialStrength, bottomStrength)
-        shader.setInputShader("uOldTex", sOld)
-        shader.setInputShader("uNewTex", sNew)
+            val breath = 1f + 0.08f * sin(t * 0.46f + 0.7f)
+            val hiBase = OklabColorMath.lerpSrgbViaOklab(c0, c1, 0.32f)
+            val hiLuma = 0.2126f * hiBase.red + 0.7152f * hiBase.green + 0.0722f * hiBase.blue
+            val hiScale = 1.38f * breath
+            val colorHiR = (lerpFloat(hiLuma, hiBase.red, 1.28f) * hiScale).coerceIn(0f, 1f)
+            val colorHiG = (lerpFloat(hiLuma, hiBase.green, 1.28f) * hiScale).coerceIn(0f, 1f)
+            val colorHiB = (lerpFloat(hiLuma, hiBase.blue, 1.28f) * hiScale).coerceIn(0f, 1f)
+            val colorLo = OklabColorMath.lerpSrgbViaOklab(c3, c0, 0.22f)
 
-        drawIntoCanvas { canvas ->
-            // Force Android 13-16 HWUI to re-snapshot RuntimeShader's native SkShader on every
-            // frame after uniform/input-shader updates. Compose's ShaderBrush skips Paint.setShader
-            // when the Java Shader object reference is unchanged, which freezes uniforms at Frame 0.
-            nativePaint.shader = null
-            nativePaint.shader = shader
-            canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, nativePaint)
+            shader.setFloatUniform("uInvResolution", 1f / size.width, 1f / size.height)
+            shader.setFloatUniform("uCrossfade", cf)
+            shader.setFloatUniform(
+                "uCoverXform",
+                cos(rotAngle),
+                sin(rotAngle),
+                0.24f * sin(t * 0.33f + 0.3f),
+                0.22f * cos(t * 0.29f + 1.1f),
+            )
+            shader.setFloatUniform(
+                "uWarp1Phases",
+                wrapPhaseRadians(t * 0.42f),
+                wrapPhaseRadians(-t * 0.34f),
+                wrapPhaseRadians(t * 0.38f),
+                wrapPhaseRadians(t * 0.31f),
+            )
+            shader.setFloatUniform(
+                "uWarp2Phases",
+                wrapPhaseRadians(-t * 0.48f + 1.25f),
+                wrapPhaseRadians(t * 0.36f),
+                wrapPhaseRadians(t * 0.44f + 2.35f),
+                wrapPhaseRadians(-t * 0.33f),
+            )
+            shader.setFloatUniform("uRibbonPhase", wrapPhaseRadians(t * 0.44f), aspectMix)
+            shader.setFloatUniform(
+                "uPos01",
+                0.24f + 0.25f * sin(t * 0.36f + 0.4f),
+                -0.06f + 0.26f * cos(t * 0.32f + 0.9f),
+                -0.26f + 0.26f * cos(t * 0.34f + 1.8f),
+                0.10f + 0.28f * sin(t * 0.39f + 0.5f),
+            )
+            shader.setFloatUniform(
+                "uPos23",
+                0.08f + 0.30f * sin(t * 0.31f + 3.1f),
+                -0.38f + 0.22f * cos(t * 0.37f + 2.2f),
+                -0.14f + 0.28f * cos(t * 0.30f + 4.4f),
+                0.36f + 0.22f * sin(t * 0.35f + 1.7f),
+            )
+            shader.setFloatUniform(
+                "uPosHiLo",
+                0.16f + 0.30f * cos(t * 0.44f + 2.6f),
+                -0.18f + 0.26f * sin(t * 0.38f + 3.7f),
+                0.18f + 0.26f * sin(t * 0.29f + 5.1f),
+                0.40f + 0.20f * cos(t * 0.33f + 0.8f),
+            )
+            shader.setFloatUniform(
+                "uLobeWeights",
+                0.65f + wn0 * 1.10f,
+                0.58f + wn1 * 1.05f,
+                0.52f + wn2 * 1.00f,
+                0.50f + wn3 * 0.90f,
+            )
+            shader.setFloatUniform("uLobeDecays", decay0, decay1, decay2, decay3)
+            shader.setFloatUniform("uHiLoParams", LOBE_DECAY_HI, 0.48f, LOBE_DECAY_LO, 0.46f)
+            shader.setFloatUniform("uColor0", c0.red, c0.green, c0.blue)
+            shader.setFloatUniform("uColor1", c1.red, c1.green, c1.blue)
+            shader.setFloatUniform("uColor2", c2.red, c2.green, c2.blue)
+            shader.setFloatUniform("uColor3", c3.red, c3.green, c3.blue)
+            shader.setFloatUniform("uColorHi", colorHiR, colorHiG, colorHiB)
+            shader.setFloatUniform("uColorLo", colorLo.red * 0.48f, colorLo.green * 0.48f, colorLo.blue * 0.48f)
+            shader.setFloatUniform("uToneParams", baseGain, lumaCeiling, kneeStart, kneeInvSpan)
+            shader.setFloatUniform("uVignetteParams", radialStrength, bottomStrength)
+            shader.setInputShader("uOldTex", sOld)
+            shader.setInputShader("uNewTex", sNew)
         }
+
+        if (!useFrameCache) {
+            renderCacheState.invalidate()
+            configureShaderUniforms()
+            drawIntoCanvas { canvas ->
+                // Force Android 13-16 HWUI to re-snapshot RuntimeShader's native SkShader on every
+                // frame after uniform/input-shader updates. Compose's ShaderBrush skips Paint.setShader
+                // when the Java Shader object reference is unchanged, which freezes uniforms at Frame 0.
+                nativePaint.shader = null
+                nativePaint.shader = shader
+                canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, nativePaint)
+            }
+            return@Canvas
+        }
+
+        val needsRasterize = renderCacheState.needsUpdate(
+            timeBits = t.toRawBits(),
+            crossfadeBits = cf.toRawBits(),
+            widthPx = widthPx,
+            heightPx = heightPx,
+            sourceSignature = staticSourceSignature,
+        )
+        if (needsRasterize) {
+            configureShaderUniforms()
+            offscreenFluidLayer.record(
+                density = this,
+                layoutDirection = layoutDirection,
+                size = IntSize(widthPx, heightPx),
+            ) {
+                drawIntoCanvas { canvas ->
+                    nativePaint.shader = null
+                    nativePaint.shader = shader
+                    canvas.nativeCanvas.drawRect(0f, 0f, widthPx.toFloat(), heightPx.toFloat(), nativePaint)
+                }
+            }
+            renderCacheState.markUpdated(
+                timeBits = t.toRawBits(),
+                crossfadeBits = cf.toRawBits(),
+                widthPx = widthPx,
+                heightPx = heightPx,
+                sourceSignature = staticSourceSignature,
+            )
+        }
+        drawLayer(offscreenFluidLayer)
+    }
+}
+
+internal class AgslFluidOffscreenCacheState {
+    private var initialized: Boolean = false
+    private var lastTimeBits: Int = 0
+    private var lastCrossfadeBits: Int = 0
+    private var lastWidthPx: Int = 0
+    private var lastHeightPx: Int = 0
+    private var lastSourceSignature: Int = 0
+
+    fun needsUpdate(
+        timeBits: Int,
+        crossfadeBits: Int,
+        widthPx: Int,
+        heightPx: Int,
+        sourceSignature: Int,
+    ): Boolean = !initialized ||
+        lastTimeBits != timeBits ||
+        lastCrossfadeBits != crossfadeBits ||
+        lastWidthPx != widthPx ||
+        lastHeightPx != heightPx ||
+        lastSourceSignature != sourceSignature
+
+    fun markUpdated(
+        timeBits: Int,
+        crossfadeBits: Int,
+        widthPx: Int,
+        heightPx: Int,
+        sourceSignature: Int,
+    ) {
+        initialized = true
+        lastTimeBits = timeBits
+        lastCrossfadeBits = crossfadeBits
+        lastWidthPx = widthPx
+        lastHeightPx = heightPx
+        lastSourceSignature = sourceSignature
+    }
+
+    fun invalidate() {
+        initialized = false
     }
 }
 

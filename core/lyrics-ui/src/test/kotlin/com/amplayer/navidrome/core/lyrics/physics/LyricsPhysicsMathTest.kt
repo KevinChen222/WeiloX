@@ -510,5 +510,37 @@ class LyricsPhysicsMathTest {
         assertEquals(0f, LyricsPhysicsMath.quantizeRenderBlurRadiusPx(0.4f), 0.001f)
         assertEquals(1.5f, LyricsPhysicsMath.quantizeRenderBlurRadiusPx(1.2f), 0.001f)
         assertEquals(18f, LyricsPhysicsMath.quantizeRenderBlurRadiusPx(28f), 0.001f)
+
+        // Focus-adjacent rows retain fine 1.5px steps and smooth transitions; far peripheral rows
+        // (|signedDistance| >= 3) snap directly on coarser 3.0px steps to avoid multi-row blur churn.
+        assertEquals(1.5f, LyricsPhysicsMath.quantizeRenderBlurRadiusPxForDistance(1.2f, signedDistance = 1), 0.001f)
+        assertEquals(15f, LyricsPhysicsMath.quantizeRenderBlurRadiusPxForDistance(14.0f, signedDistance = 3), 0.001f)
+        assertEquals(
+            320,
+            LyricsPhysicsMath.effectiveBlurTransitionDurationMs(
+                wasFocused = false,
+                isFocused = true,
+                isBrowsing = false,
+                signedDistance = 0,
+            ),
+        )
+        assertEquals(
+            260,
+            LyricsPhysicsMath.effectiveBlurTransitionDurationMs(
+                wasFocused = false,
+                isFocused = false,
+                isBrowsing = false,
+                signedDistance = 2,
+            ),
+        )
+        assertEquals(
+            0,
+            LyricsPhysicsMath.effectiveBlurTransitionDurationMs(
+                wasFocused = false,
+                isFocused = false,
+                isBrowsing = false,
+                signedDistance = 3,
+            ),
+        )
     }
 }

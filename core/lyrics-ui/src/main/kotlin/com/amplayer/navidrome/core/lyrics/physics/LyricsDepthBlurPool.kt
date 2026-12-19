@@ -79,6 +79,22 @@ class LyricsDepthBlurPool(
     }
 
     /**
+     * Distance-aware cached [RenderEffect] lookup using fine `1.5px` quantization for focus-adjacent
+     * rows (`|signedDistance| < 3`) and coarser `3.0px` slots for far peripheral rows (`>= 3`).
+     */
+    fun blurEffectForRenderRadiusPx(
+        radiusPx: Float,
+        signedDistance: Int,
+    ): RenderEffect? {
+        val quantized = LyricsPhysicsMath.quantizeRenderBlurRadiusPxForDistance(
+            radiusPx = radiusPx,
+            signedDistance = signedDistance,
+        )
+        if (quantized <= 0f) return null
+        return blurEffectForRadiusPx(quantized)
+    }
+
+    /**
      * Releases all cached hardware [BlurEffect] instances when lyrics close so offscreen
      * RenderEffect memory is reclaimed promptly. Subsequent opens repopulate slots lazily on
      * demand with zero frame-0 allocation spikes.
