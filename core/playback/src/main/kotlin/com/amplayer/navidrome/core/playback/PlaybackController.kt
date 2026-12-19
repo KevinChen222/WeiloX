@@ -18,10 +18,12 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.emptyFlow
 
@@ -305,12 +307,39 @@ interface PlaybackLyricsBridgeController {
     fun updateLiveLyricLine(text: String?)
 }
 
+private val EmptyRemotePlayQueuePromptFlow: StateFlow<RemotePlayQueuePrompt?> = MutableStateFlow(null)
+private val EmptySyncingRemotePlayQueueFlow: StateFlow<Boolean> = MutableStateFlow(false)
+
+/**
+ * Cross-player cloud play queue synchronization control surface.
+ */
+interface PlaybackRemoteQueueSyncController {
+    val remotePlayQueuePrompt: StateFlow<RemotePlayQueuePrompt?>
+        get() = EmptyRemotePlayQueuePromptFlow
+
+    val isSyncingRemotePlayQueue: StateFlow<Boolean>
+        get() = EmptySyncingRemotePlayQueueFlow
+
+    fun dismissRemotePlayQueuePrompt() = Unit
+
+    fun adoptRemotePlayQueue(prompt: RemotePlayQueuePrompt) = Unit
+
+    fun syncRemotePlayQueueNow() = Unit
+
+    fun setCloudQueueSyncConfig(enabled: Boolean, autoResumeOnPause: Boolean) = Unit
+
+    fun onAppBackgrounded() = Unit
+
+    fun onAppForegrounded(serverId: ServerId) = Unit
+}
+
 /**
  * Activity-decoupled playback controller bound to [PlaybackService] via Media3 [androidx.media3.session.MediaController].
  *
  * Composes domain-specific narrow interfaces ([PlaybackTransportController],
  * [PlaybackDownloadController], [PlaybackCacheController], [PlaybackAudioOutputController],
- * [PlaybackLyricsBridgeController]) so consumers can depend only on the slice they use.
+ * [PlaybackLyricsBridgeController], [PlaybackRemoteQueueSyncController]) so consumers can depend
+ * only on the slice they use.
  *
  * Call [connect] in Activity `onStart()` and [disconnect] in Activity `onStop()`.
  * Implementations must never retain any Activity, Window, or View reference.
@@ -320,7 +349,8 @@ interface PlaybackController :
     PlaybackDownloadController,
     PlaybackCacheController,
     PlaybackAudioOutputController,
-    PlaybackLyricsBridgeController
+    PlaybackLyricsBridgeController,
+    PlaybackRemoteQueueSyncController
 
 internal fun computeClampedRelativePositionMs(
     currentPositionMs: Long,

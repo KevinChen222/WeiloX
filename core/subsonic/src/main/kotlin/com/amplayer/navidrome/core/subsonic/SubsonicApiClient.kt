@@ -19,6 +19,7 @@ import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.core.subsonic.model.SubsonicArtistInfo2
 import com.amplayer.navidrome.core.subsonic.model.SubsonicLegacyLyrics
+import com.amplayer.navidrome.core.subsonic.model.SubsonicPlayQueue
 import com.amplayer.navidrome.core.subsonic.model.SubsonicShare
 import com.amplayer.navidrome.core.subsonic.model.SubsonicStructuredLyrics
 import kotlinx.collections.immutable.ImmutableList
@@ -349,6 +350,44 @@ interface SubsonicApiClient {
         serverId: ServerId,
         shareId: String,
     ): Unit = throw UnsupportedOperationException("Share deletion is not supported by this client")
+
+    /**
+     * Fetches the server-saved play queue for the current user via `/rest/getPlayQueue`.
+     * Returns `null` when the server has no saved queue.
+     */
+    suspend fun getPlayQueue(
+        serverId: ServerId,
+    ): SubsonicPlayQueue? = null
+
+    /**
+     * Saves the play queue on the server via `/rest/savePlayQueue`.
+     * An empty [songIds] list clears the remote play queue.
+     */
+    suspend fun savePlayQueue(
+        serverId: ServerId,
+        songIds: List<String>,
+        currentSongId: String? = null,
+        positionMs: Long? = null,
+    ): Unit = Unit
+
+    /**
+     * Fetches the OpenSubsonic index-addressed play queue via `/rest/getPlayQueueByIndex`.
+     * Returns `null` when the server has no saved queue.
+     */
+    suspend fun getPlayQueueByIndex(
+        serverId: ServerId,
+    ): SubsonicPlayQueue? = null
+
+    /**
+     * Saves the play queue using the OpenSubsonic `playQueueByIndex` extension via
+     * `/rest/savePlayQueueByIndex`, preserving duplicate track positions cleanly.
+     */
+    suspend fun savePlayQueueByIndex(
+        serverId: ServerId,
+        songIds: List<String>,
+        currentIndex: Int? = null,
+        positionMs: Long? = null,
+    ): Unit = Unit
 }
 
 data class PlaylistAppendSnapshot(val before: PlaylistWithSongs, val addedSongIds: List<String>)

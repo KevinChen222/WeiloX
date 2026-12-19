@@ -36,7 +36,9 @@ import com.amplayer.navidrome.core.source.PluginPreviewInfo
 import com.amplayer.navidrome.core.source.PluginRawLyrics
 import com.amplayer.navidrome.core.source.PluginRecommendTag
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
+import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
 import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
+import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
 import com.amplayer.navidrome.core.source.PluginShareLinkResult
@@ -276,6 +278,16 @@ class MusicFreePluginAdapter(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,
         song: Song, rating: Int, codeBundle: PluginCodeBundle? = null,
     ): Boolean = accountDelegate.setSongRating(pluginId, scriptCode, userVariables, song, rating, codeBundle)
+
+    suspend fun getPlayQueue(
+        pluginId: String, serverId: ServerId, scriptCode: String, userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
+    ): PluginRemotePlayQueue? = accountDelegate.getPlayQueue(pluginId, serverId, scriptCode, userVariables, codeBundle)
+
+    suspend fun savePlayQueue(
+        pluginId: String, scriptCode: String, userVariables: Map<String, String>,
+        request: PluginSavePlayQueueRequest, codeBundle: PluginCodeBundle? = null,
+    ): Boolean = accountDelegate.savePlayQueue(pluginId, scriptCode, userVariables, request, codeBundle)
 
     suspend fun checkCollectionSaved(
         pluginId: String, scriptCode: String, userVariables: Map<String, String>,

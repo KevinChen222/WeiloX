@@ -7,7 +7,7 @@ import com.amplayer.navidrome.core.source.SourceCapabilities
 import com.amplayer.navidrome.core.source.StreamCachePolicy
 
 /**
- * Canonical registry of the 44 MusicFree / WeiloX JavaScript hook names and single-source
+ * Canonical registry of the 46 MusicFree / WeiloX JavaScript hook names and single-source
  * mapping from exported hooks + declarative metadata to [SourceCapabilities].
  */
 internal object PluginHookRegistry {
@@ -57,6 +57,8 @@ internal object PluginHookRegistry {
     const val GET_SHARE_LINK = "getShareLink"
     const val GET_SHARE_URL_ALIAS = "getShareUrl"
     const val SET_SONG_RATING = "setSongRating"
+    const val GET_PLAY_QUEUE = "getPlayQueue"
+    const val SAVE_PLAY_QUEUE = "savePlayQueue"
 
     val ALL_HOOKS: List<String> = listOf(
         SEARCH, GET_MEDIA_SOURCE, GET_LYRIC, GET_ALBUM_INFO, GET_MUSIC_SHEET_INFO,
@@ -74,6 +76,7 @@ internal object PluginHookRegistry {
         GET_LIBRARY_SECTIONS, GET_LIBRARY_SECTION_ITEMS, GET_HOME_SECTIONS,
         ACQUIRE_DRM_LICENSE,
         GET_SHARE_LINK, SET_SONG_RATING,
+        GET_PLAY_QUEUE, SAVE_PLAY_QUEUE,
     )
 
     fun synthesizePrimaryCapabilities(
@@ -141,6 +144,7 @@ internal object PluginHookRegistry {
             supportsCustomHomeSections = supportsCustomHomeSections,
             supportsShareLink = GET_SHARE_LINK in methods || GET_SHARE_URL_ALIAS in methods,
             supportsSongRating = SET_SONG_RATING in methods,
+            supportsRemotePlayQueue = GET_PLAY_QUEUE in methods || SAVE_PLAY_QUEUE in methods,
         )
         return requestPolicy.applyTo(base).let { merged ->
             if (supportsStream) merged else merged.copy(supportsDownload = false, supportsPreload = false)

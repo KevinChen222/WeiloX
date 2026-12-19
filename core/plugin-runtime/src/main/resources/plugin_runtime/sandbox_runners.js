@@ -17,7 +17,8 @@
     'getPodcastInfo', 'getPodcastEpisodes', 'getUserSubscribedPodcasts', 'getRecommendPodcasts',
     'getLibrarySections', 'getLibrarySectionItems', 'getHomeSections',
     'acquireDrmLicense',
-    'getShareLink', 'getShareUrl', 'setSongRating'
+    'getShareLink', 'getShareUrl', 'setSongRating',
+    'getPlayQueue', 'savePlayQueue'
   ];
 
   function loadExportedPlugin(cfg) {

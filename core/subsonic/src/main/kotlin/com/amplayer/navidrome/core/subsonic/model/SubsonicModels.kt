@@ -72,3 +72,18 @@ data class SubsonicShare(
     val visitCount: Int = 0,
     val entries: ImmutableList<Song> = persistentListOf(),
 )
+
+/**
+ * Cross-player cloud play queue state returned by `getPlayQueue` / `getPlayQueueByIndex`.
+ * Registered in `compose_stability_config.conf` to keep `:core:subsonic` free of Compose dependencies.
+ */
+data class SubsonicPlayQueue(
+    val entries: ImmutableList<Song> = persistentListOf(),
+    val currentSongId: String? = null,
+    val currentIndex: Int? = null,
+    val positionMs: Long = 0L,
+    val username: String? = null,
+    val changedIso: String? = null,
+    val changedEpochMs: Long? = null,
+    val changedBy: String? = null,
+)

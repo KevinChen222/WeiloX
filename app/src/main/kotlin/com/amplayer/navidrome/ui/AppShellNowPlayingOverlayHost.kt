@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.lyrics.ui.PositionProvider
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks
 import com.amplayer.navidrome.core.miniplayer.MiniPlayerMorphDirection
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
@@ -54,6 +55,12 @@ internal fun AppShellPlayerOverlayHost(
     miniPlayerLongPressMenuCallbacks: MiniPlayerLongPressMenuCallbacks? = null,
     isOccludedByModal: Boolean = false,
     onRemediatePluginPlaybackError: ((ServerId, PluginErrorCode) -> Unit)? = null,
+    canSyncRemotePlayQueue: Boolean = false,
+    isSyncingRemotePlayQueue: Boolean = false,
+    remotePlayQueuePrompt: RemotePlayQueuePrompt? = null,
+    onSyncRemotePlayQueueNow: (() -> Unit)? = null,
+    onAdoptRemotePlayQueue: ((RemotePlayQueuePrompt) -> Unit)? = null,
+    onDismissRemotePlayQueuePrompt: (() -> Unit)? = null,
 ) {
     val amColors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
@@ -131,6 +138,12 @@ internal fun AppShellPlayerOverlayHost(
             isExpanded = isExpanded,
             isWideLayout = isWideLayout,
             onRemediatePluginPlaybackError = onRemediatePluginPlaybackError,
+            canSyncRemotePlayQueue = canSyncRemotePlayQueue,
+            isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
+            remotePlayQueuePrompt = remotePlayQueuePrompt,
+            onSyncRemotePlayQueueNow = onSyncRemotePlayQueueNow,
+            onAdoptRemotePlayQueue = onAdoptRemotePlayQueue,
+            onDismissRemotePlayQueuePrompt = onDismissRemotePlayQueuePrompt,
         )
     }
 }
@@ -151,6 +164,12 @@ private fun NowPlayingFullScreenHost(
     isExpanded: Boolean,
     isWideLayout: Boolean,
     onRemediatePluginPlaybackError: ((ServerId, PluginErrorCode) -> Unit)? = null,
+    canSyncRemotePlayQueue: Boolean = false,
+    isSyncingRemotePlayQueue: Boolean = false,
+    remotePlayQueuePrompt: RemotePlayQueuePrompt? = null,
+    onSyncRemotePlayQueueNow: (() -> Unit)? = null,
+    onAdoptRemotePlayQueue: ((RemotePlayQueuePrompt) -> Unit)? = null,
+    onDismissRemotePlayQueuePrompt: (() -> Unit)? = null,
 ) {
     val playbackState by libraryBrowseViewModel.nowPlayingPlaybackState.collectAsStateWithLifecycle()
     val positionSource = remember(libraryBrowseViewModel) {
@@ -194,7 +213,13 @@ private fun NowPlayingFullScreenHost(
             onRemediatePluginError = onRemediatePluginPlaybackError,
         )
     }
-    val queueActions = remember(libraryBrowseViewModel, songActions) {
+    val queueActions = remember(
+        libraryBrowseViewModel,
+        songActions,
+        onSyncRemotePlayQueueNow,
+        onAdoptRemotePlayQueue,
+        onDismissRemotePlayQueuePrompt,
+    ) {
         NowPlayingQueueActions(
             onToggleFavoriteSong = songActions::toggleStar,
             onPlayNextSong = songActions::playNext,
@@ -210,6 +235,9 @@ private fun NowPlayingFullScreenHost(
                     libraryBrowseViewModel.playSongs(listOf(song), startIndex = 0)
                 }
             },
+            onSyncRemotePlayQueueNow = onSyncRemotePlayQueueNow,
+            onAdoptRemotePlayQueue = onAdoptRemotePlayQueue,
+            onDismissRemotePlayQueuePrompt = onDismissRemotePlayQueuePrompt,
         )
     }
     val lyricsActions = remember(lyricsViewModel) {
@@ -333,5 +361,8 @@ private fun NowPlayingFullScreenHost(
         sleepTimerSource = sleepTimerSource,
         eqState = eqState,
         nowPlayingBadgeMode = nowPlayingBadgeMode,
+        canSyncRemotePlayQueue = canSyncRemotePlayQueue,
+        isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
+        remotePlayQueuePrompt = remotePlayQueuePrompt,
     )
 }

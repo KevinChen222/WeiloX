@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.TranscodeProfile
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
@@ -50,6 +51,9 @@ data class NowPlayingQueueActions(
     val onRemoveQueueItem: (String) -> Unit,
     val onMoveQueueItem: (Int, Int) -> Unit,
     val onPlayHistorySong: ((Song) -> Unit)? = null,
+    val onSyncRemotePlayQueueNow: (() -> Unit)? = null,
+    val onAdoptRemotePlayQueue: ((RemotePlayQueuePrompt) -> Unit)? = null,
+    val onDismissRemotePlayQueuePrompt: (() -> Unit)? = null,
 )
 
 /**

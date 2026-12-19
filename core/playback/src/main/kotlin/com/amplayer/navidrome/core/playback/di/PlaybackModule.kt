@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.OfflineDownloadStore
 import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.SyncMutationRepository
+import com.amplayer.navidrome.core.database.dao.PlaybackPersistenceDao
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.playback.DataStorePlaybackSettingsRepository
@@ -26,6 +27,7 @@ import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackDownloadController
 import com.amplayer.navidrome.core.playback.PlaybackEngine
 import com.amplayer.navidrome.core.playback.PlaybackLyricsBridgeController
+import com.amplayer.navidrome.core.playback.PlaybackRemoteQueueSyncController
 import com.amplayer.navidrome.core.playback.PlaybackSettings
 import com.amplayer.navidrome.core.playback.PlaybackSettingsRepository
 import com.amplayer.navidrome.core.playback.PlaybackTransportController
@@ -563,6 +565,9 @@ internal object PlaybackModule {
         pluginManager: Optional<PluginManager>,
         pluginSandboxKeepAlive: Optional<PluginSandboxKeepAlive>,
         diagnosticLogger: Optional<PluginDiagnosticLogger>,
+        subsonicApiClient: SubsonicApiClient,
+        sourceRegistry: Optional<SourceRegistry>,
+        playbackPersistenceDao: PlaybackPersistenceDao,
     ): PlaybackEngine = PlaybackEngine(
         settingsRepository = settingsRepository,
         networkStreamPolicy = networkStreamPolicy,
@@ -629,6 +634,11 @@ internal object PlaybackModule {
         },
         pluginSandboxKeepAlive = pluginSandboxKeepAlive.orElse(null),
         pluginDiagnosticLogger = diagnosticLogger.orElse(NoOpPluginDiagnosticLogger),
+        subsonicApiClient = subsonicApiClient,
+        sourceRegistry = sourceRegistry.orElse(null),
+        localQueueUpdatedAtProvider = { serverId ->
+            playbackPersistenceDao.getQueueState(serverId.value)?.updatedAtEpochMs ?: 0L
+        },
     )
 
     @Provides
@@ -665,4 +675,9 @@ internal object PlaybackModule {
     fun providePlaybackLyricsBridgeController(
         controller: PlaybackController,
     ): PlaybackLyricsBridgeController = controller
+
+    @Provides
+    fun providePlaybackRemoteQueueSyncController(
+        controller: PlaybackController,
+    ): PlaybackRemoteQueueSyncController = controller
 }

@@ -11,8 +11,14 @@ import com.amplayer.navidrome.core.source.PluginCatalogPage
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.core.source.PluginPlaylistCreateRequest
+import com.amplayer.navidrome.core.source.PluginRemotePlayQueue
+import com.amplayer.navidrome.core.source.PluginSavePlayQueueRequest
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
 import com.amplayer.navidrome.core.source.SourceCapabilities
+import java.time.Instant
+import java.time.LocalDateTime
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.ImmutableSet
@@ -662,6 +668,110 @@ internal class PluginAccountLibraryDelegate(
             codeBundle = codeBundle,
         )
         invoker.assertMutationSucceeded(raw, methodName = "reorderPlaylistTracks")
+    }
+
+    suspend fun getPlayQueue(
+        pluginId: String,
+        serverId: ServerId,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        codeBundle: PluginCodeBundle? = null,
+    ): PluginRemotePlayQueue? {
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.GET_PLAY_QUEUE,
+            args = JsonArray(emptyList()),
+            codeBundle = codeBundle,
+        )
+        val obj = raw as? JsonObject ?: return null
+        val arr = (obj["entries"] as? JsonArray)
+            ?: (obj["entry"] as? JsonArray)
+            ?: (obj["songs"] as? JsonArray)
+            ?: (obj["items"] as? JsonArray)
+            ?: (obj["data"] as? JsonArray)
+            ?: JsonArray(emptyList())
+        val entries = arr.mapIndexedNotNull { idx, elem ->
+            (elem as? JsonObject)?.let { item ->
+                mapper.mapSong(serverId = serverId, raw = item, defaultTrackNumber = idx + 1)
+            }
+        }.toImmutableList()
+        val declaredIndex = obj.int("currentIndex")
+        val declaredSongId = (obj.str("currentSongId") ?: obj.str("current"))?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedIndex = declaredIndex?.takeIf { it in entries.indices }
+            ?: declaredSongId?.let { targetId -> entries.indexOfFirst { it.id == targetId }.takeIf { it >= 0 } }
+        val resolvedSongId = declaredSongId ?: resolvedIndex?.let { entries[it].id }
+        val positionMs = (obj.long("positionMs") ?: obj.long("position") ?: 0L).coerceAtLeast(0L)
+        val changedEpochMs = obj.long("changedEpochMs")?.takeIf { it > 0L }
+            ?: obj.long("changedAt")?.takeIf { it > 0L }
+            ?: obj.long("updatedAt")?.takeIf { it > 0L }
+            ?: parseIsoTimestampMs(obj.str("changed") ?: obj.str("changedIso") ?: obj.str("updatedAt"))
+        val changedBy = (obj.str("changedBy") ?: obj.str("client") ?: obj.str("device"))
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        return PluginRemotePlayQueue(
+            entries = entries,
+            currentIndex = resolvedIndex,
+            currentSongId = resolvedSongId,
+            positionMs = positionMs,
+            changedEpochMs = changedEpochMs,
+            changedBy = changedBy,
+        )
+    }
+
+    suspend fun savePlayQueue(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        request: PluginSavePlayQueueRequest,
+        codeBundle: PluginCodeBundle? = null,
+    ): Boolean {
+        val payload = buildJsonObject {
+            put(
+                "songs",
+                buildJsonArray {
+                    request.songs.forEach { add(payloadCodec.restoreSongPayload(it)) }
+                },
+            )
+            put(
+                "songIds",
+                buildJsonArray {
+                    request.songs.forEach { add(JsonPrimitive(it.id)) }
+                },
+            )
+            request.currentIndex?.let { put("currentIndex", JsonPrimitive(it)) }
+            request.currentSongId?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                put("currentSongId", JsonPrimitive(it))
+            }
+            put("positionMs", JsonPrimitive(request.positionMs.coerceAtLeast(0L)))
+        }
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.SAVE_PLAY_QUEUE,
+            args = buildJsonArray { add(payload) },
+            codeBundle = codeBundle,
+        )
+        return when (raw) {
+            is JsonPrimitive -> raw.booleanOrNull ?: true
+            is JsonObject -> {
+                if (raw.bool("ok") == false) {
+                    throw PluginScriptException(raw.str("message") ?: "savePlayQueue failed")
+                }
+                raw.bool("ok") ?: true
+            }
+            else -> true
+        }
+    }
+
+    private fun parseIsoTimestampMs(raw: String?): Long? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { Instant.parse(trimmed).toEpochMilli() }
+            .recoverCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }
+            .recoverCatching { LocalDateTime.parse(trimmed).toInstant(ZoneOffset.UTC).toEpochMilli() }
+            .getOrNull()
     }
 
     private fun splitFlatUserPlaylists(

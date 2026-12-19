@@ -42,6 +42,8 @@ internal data class SubsonicResponseDto(
     val lyrics: LegacyLyricsDto? = null,
     val tokenInfo: TokenInfoDto? = null,
     val shares: SharesDto? = null,
+    val playQueue: PlayQueueDto? = null,
+    val playQueueByIndex: PlayQueueByIndexDto? = null,
 )
 
 @Serializable
@@ -301,6 +303,26 @@ internal data class ShareDto(
     val expires: JsonPrimitive? = null,
     val lastVisited: JsonPrimitive? = null,
     val visitCount: Int? = null,
+    val entry: List<ChildDto> = emptyList(),
+)
+
+@Serializable
+internal data class PlayQueueDto(
+    val current: JsonPrimitive? = null,
+    val position: Long? = null,
+    val username: String? = null,
+    val changed: String? = null,
+    val changedBy: String? = null,
+    val entry: List<ChildDto> = emptyList(),
+)
+
+@Serializable
+internal data class PlayQueueByIndexDto(
+    val currentIndex: Int? = null,
+    val position: Long? = null,
+    val username: String? = null,
+    val changed: String? = null,
+    val changedBy: String? = null,
     val entry: List<ChildDto> = emptyList(),
 )
 

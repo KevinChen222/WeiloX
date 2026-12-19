@@ -24,6 +24,7 @@ import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeCheckpoint
 import com.amplayer.navidrome.core.playback.sync.PodcastResumeTracker
+import com.amplayer.navidrome.core.playback.sync.RemotePlayQueuePrompt
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.google.common.util.concurrent.ListenableFuture
@@ -59,6 +60,12 @@ internal class DefaultPlaybackController(
 
     override val eqState: StateFlow<EqualizerState>
         get() = playbackEngine.eqState
+
+    override val remotePlayQueuePrompt: StateFlow<RemotePlayQueuePrompt?>
+        get() = playbackEngine.remotePlayQueuePrompt
+
+    override val isSyncingRemotePlayQueue: StateFlow<Boolean>
+        get() = playbackEngine.isSyncingRemotePlayQueue
 
     override fun currentInterpolatedPositionMs(): Long = playbackEngine.currentInterpolatedPositionMs()
 
@@ -344,6 +351,20 @@ internal class DefaultPlaybackController(
 
     override fun setStreamingQualityCeiling(tier: AudioQualityTier) =
         playbackEngine.setStreamingQualityCeiling(tier)
+
+    override fun dismissRemotePlayQueuePrompt() = playbackEngine.dismissRemotePlayQueuePrompt()
+
+    override fun adoptRemotePlayQueue(prompt: RemotePlayQueuePrompt) =
+        playbackEngine.adoptRemotePlayQueue(prompt)
+
+    override fun syncRemotePlayQueueNow() = playbackEngine.syncRemotePlayQueueNow()
+
+    override fun setCloudQueueSyncConfig(enabled: Boolean, autoResumeOnPause: Boolean) =
+        playbackEngine.setCloudQueueSyncConfig(enabled = enabled, autoResumeOnPause = autoResumeOnPause)
+
+    override fun onAppBackgrounded() = playbackEngine.onAppBackgrounded()
+
+    override fun onAppForegrounded(serverId: ServerId) = playbackEngine.onAppForegrounded(serverId)
 
     private fun ensureConnectedForPlayback() {
         if (controllerFuture == null) {

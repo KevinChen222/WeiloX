@@ -221,6 +221,12 @@ interface MusicAccountLibrarySource : MusicSourceIdentity {
         saved: Boolean,
         targetPayloadJson: String?,
     ): Result<Boolean> = setCollectionSaved(type = type, targetId = targetId, saved = saved)
+
+    suspend fun getPlayQueue(): Result<PluginRemotePlayQueue?> =
+        Result.failure(UnsupportedOperationException("Remote play queue read unsupported by ${serverId.value}"))
+
+    suspend fun savePlayQueue(request: PluginSavePlayQueueRequest): Result<Boolean> =
+        Result.failure(UnsupportedOperationException("Remote play queue write unsupported by ${serverId.value}"))
 }
 
 /**

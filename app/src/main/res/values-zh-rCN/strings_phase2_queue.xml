@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="cloud_queue_sync_button">云端队列</string>
+    <string name="cloud_queue_syncing">同步中…</string>
+    <string name="cloud_queue_sync_cd">同步云端播放队列</string>
+    <string name="cloud_queue_prompt_resume_from">继续 %1$s 的队列（%2$d 首）</string>
+    <string name="cloud_queue_prompt_resume_unknown">继续云端队列（%1$d 首）</string>
+    <string name="cloud_queue_prompt_resume_action">继续</string>
+    <string name="cloud_queue_prompt_dismiss_cd">忽略云端队列提示</string>
+</resources>
