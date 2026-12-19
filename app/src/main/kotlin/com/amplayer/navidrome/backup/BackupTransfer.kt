@@ -253,6 +253,10 @@ internal class BackupTransfer internal constructor(
             cacheRefreshPresetName = ui?.cacheRefreshPreset?.let(::encodeBackupCacheRefreshPreset),
             swipeRightAction = ui?.swipeRightAction?.let(::encodeBackupTrackSwipeAction),
             swipeLeftAction = ui?.swipeLeftAction?.let(::encodeBackupTrackSwipeAction),
+            homeSectionOrder = ui?.orderedHomeSections?.let(::encodeBackupHomeSectionKeys),
+            hiddenHomeSections = ui?.hiddenHomeSections?.let { encodeBackupHomeSectionKeys(it).sorted() },
+            cloudQueueSyncEnabled = ui?.cloudQueueSyncEnabled,
+            cloudQueueAutoResumeEnabled = ui?.cloudQueueAutoResumeEnabled,
             servers = backupServerProfiles,
             localScannerConfig = scannerConfig,
             listeningProfiles = listeningProfiles,
@@ -297,6 +301,10 @@ internal class BackupTransfer internal constructor(
                 plan.cacheRefreshPreset?.let { uiPreferences.setCacheRefreshPreset(it) }
                 plan.swipeRightAction?.let { uiPreferences.setSwipeRightAction(it) }
                 plan.swipeLeftAction?.let { uiPreferences.setSwipeLeftAction(it) }
+                plan.homeSectionOrder?.let { uiPreferences.setHomeSectionOrder(it) }
+                plan.hiddenHomeSections?.let { uiPreferences.setHiddenHomeSections(it) }
+                plan.cloudQueueSyncEnabled?.let { uiPreferences.setCloudQueueSyncEnabled(it) }
+                plan.cloudQueueAutoResumeEnabled?.let { uiPreferences.setCloudQueueAutoResumeEnabled(it) }
                 plan.audioCacheLimitMb?.let { playback.updateCacheSizeLimitMb(it) }
             }
             applied += BackupRestoreStage.APPEARANCE

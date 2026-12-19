@@ -401,6 +401,15 @@ private fun SettingsModalHost(
         swipeLeftAction = uiPrefs.swipeLeftAction,
         onSelectSwipeRightAction = uiSettingsViewModel::setSwipeRightAction,
         onSelectSwipeLeftAction = uiSettingsViewModel::setSwipeLeftAction,
+        homeSectionOrder = uiPrefs.orderedHomeSections,
+        hiddenHomeSections = uiPrefs.hiddenHomeSections,
+        onToggleHomeSection = uiSettingsViewModel::toggleHomeSection,
+        onSetHomeSectionOrder = uiSettingsViewModel::setHomeSectionOrder,
+        onResetHomeSectionsToDefault = uiSettingsViewModel::resetHomeSectionsToDefault,
+        cloudQueueSyncEnabled = uiPrefs.cloudQueueSyncEnabled,
+        cloudQueueAutoResumeEnabled = uiPrefs.cloudQueueAutoResumeEnabled,
+        onSetCloudQueueSyncEnabled = uiSettingsViewModel::setCloudQueueSyncEnabled,
+        onSetCloudQueueAutoResumeEnabled = uiSettingsViewModel::setCloudQueueAutoResumeEnabled,
     )
 }
 

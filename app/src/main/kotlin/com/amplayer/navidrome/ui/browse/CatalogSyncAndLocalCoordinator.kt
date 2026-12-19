@@ -14,6 +14,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.LibraryCountsState
 import com.amplayer.navidrome.ui.ListenNowLoader
 import com.amplayer.navidrome.ui.ListenNowSectionsState
@@ -80,6 +81,9 @@ internal class CatalogSyncAndLocalCoordinator(
 
     private var fullSongSyncJob: Job? = null
     private var fullAlbumSyncJob: Job? = null
+    private var homeSectionDemandJob: Job? = null
+
+    private val enabledHomeSectionsState = MutableStateFlow<Set<HomeSectionKey>>(HomeSectionKey.DefaultEnabled)
 
     private val _isRefreshingSongs = MutableStateFlow(false)
     val isRefreshingSongs: StateFlow<Boolean> = _isRefreshingSongs.asStateFlow()
@@ -170,6 +174,25 @@ internal class CatalogSyncAndLocalCoordinator(
     )
 
     fun startObservers() {
+        uiPreferencesRepository?.let { prefsRepo ->
+            scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                var previousEnabled: Set<HomeSectionKey>? = null
+                prefsRepo.preferences
+                    .map { it.enabledHomeSections }
+                    .distinctUntilChanged()
+                    .collect { enabled ->
+                        val prev = previousEnabled
+                        previousEnabled = enabled
+                        enabledHomeSectionsState.value = enabled
+                        if (prev != null && (enabled - prev).isNotEmpty()) {
+                            val server = activeServer.value ?: return@collect
+                            if (!server.isPlugin) {
+                                launchMissingHomeSectionsLoad(server, sessionCoordinator.currentEpoch(), enabled)
+                            }
+                        }
+                    }
+            }
+        }
         scope.launch {
             var previous: FullCatalogSyncToggleKey? = null
             serverRepository.activeServer
@@ -502,10 +525,31 @@ internal class CatalogSyncAndLocalCoordinator(
         )
     }
 
+    private fun launchMissingHomeSectionsLoad(
+        server: ServerConfig,
+        epoch: Long,
+        enabledSections: Set<HomeSectionKey>,
+    ) {
+        homeSectionDemandJob?.cancel()
+        homeSectionDemandJob = scope.launch {
+            listenNowLoader.loadMissingEnabledSections(
+                serverId = server.id,
+                musicFolderId = server.musicFolderId,
+                isLocalFolder = server.isLocalFolder,
+                isOfflineMode = playbackState.value.offlineMode,
+                epoch = epoch,
+                enabledSections = enabledSections,
+                currentSections = listenNowSections::value,
+                updateSections = listenNowSections::update,
+            )
+        }
+    }
+
     private suspend fun loadLocalListenNowSections(serverId: ServerId, epoch: Long) {
         listenNowLoader.loadLocalSections(
             serverId = serverId,
             epoch = epoch,
+            enabledSections = enabledHomeSectionsState.value,
             updateSections = listenNowSections::update,
         )
     }
@@ -521,6 +565,8 @@ internal class CatalogSyncAndLocalCoordinator(
             musicFolderId = musicFolderId,
             epoch = epoch,
             force = force,
+            enabledSections = enabledHomeSectionsState.value,
+            isOfflineMode = playbackState.value.offlineMode,
             currentSections = listenNowSections::value,
             updateSections = listenNowSections::update,
             onRefreshingChanged = { isRefreshing.value = it },
@@ -528,6 +574,8 @@ internal class CatalogSyncAndLocalCoordinator(
     }
 
     fun resetSessionState() {
+        homeSectionDemandJob?.cancel()
+        homeSectionDemandJob = null
         cancelFullCatalogSyncJobs()
         _localScanStatus.value = null
         _localFolderLocation.value = LocalFolderNavLocation()

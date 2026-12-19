@@ -1026,6 +1026,26 @@ class OfflineFirstLibraryRepository internal constructor(
         return songCover?.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
     }
 
+    override suspend fun getRandomArtists(
+        serverId: ServerId,
+        limit: Int,
+    ): ImmutableList<Artist> {
+        if (limit <= 0) return persistentListOf()
+        return artistDao.getRandomArtists(serverId = serverId.value, limit = limit)
+            .map { it.toDomain() }
+            .toImmutableList()
+    }
+
+    override suspend fun getRandomSongs(
+        serverId: ServerId,
+        limit: Int,
+    ): ImmutableList<Song> {
+        if (limit <= 0) return persistentListOf()
+        return songDao.getRandomSongs(serverId = serverId.value, limit = limit)
+            .map { it.toDomain() }
+            .toImmutableList()
+    }
+
     private companion object {
         const val FULL_SONG_SYNC_LIST_TYPE = "FULL_LIBRARY_SEARCH3_SONGS"
         const val FULL_ALBUM_SYNC_LIST_TYPE = "FULL_LIBRARY_ALBUMS"

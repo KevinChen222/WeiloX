@@ -512,6 +512,22 @@ interface LibraryRepository {
     ): ImmutableList<Song> = persistentListOf()
 
     /**
+     * Samples up to [limit] random cached artists scoped to [serverId] from Room with zero network traffic.
+     */
+    suspend fun getRandomArtists(
+        serverId: ServerId,
+        limit: Int = 16,
+    ): ImmutableList<Artist> = persistentListOf()
+
+    /**
+     * Samples up to [limit] random cached songs scoped to [serverId] from Room with zero network traffic.
+     */
+    suspend fun getRandomSongs(
+        serverId: ServerId,
+        limit: Int = 20,
+    ): ImmutableList<Song> = persistentListOf()
+
+    /**
      * Pure Room read resolving cached `coverArtId` per normalized (trimmed lowercase) genre name
      * from local albums (`album_list_entries` BY_GENRE + `albums.genres`) and songs
      * (`song_genre_cross_ref`). Zero network traffic.

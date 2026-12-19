@@ -29,6 +29,7 @@ import com.amplayer.navidrome.core.subsonic.SubsonicUrlNormalizer
 import com.amplayer.navidrome.core.subsonic.normalizeAndValidateServerBackup
 import com.amplayer.navidrome.core.subsonic.tls.CertificateFingerprint
 import com.amplayer.navidrome.core.subsonic.validateServerBackup
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.local.LocalScannerConfig
 import java.util.Base64
@@ -70,6 +71,10 @@ internal data class ValidatedBackupRestorePlan(
     val cacheRefreshPreset: CacheRefreshPreset? = null,
     val swipeRightAction: TrackSwipeAction? = null,
     val swipeLeftAction: TrackSwipeAction? = null,
+    val homeSectionOrder: List<HomeSectionKey>? = null,
+    val hiddenHomeSections: Set<HomeSectionKey>? = null,
+    val cloudQueueSyncEnabled: Boolean? = null,
+    val cloudQueueAutoResumeEnabled: Boolean? = null,
     val serverEntries: List<ServerBackupEntry>,
     val localScannerConfig: LocalScannerConfig? = null,
     val listeningProfiles: List<ValidatedListeningProfile> = emptyList(),
@@ -193,6 +198,10 @@ internal object BackupSectionMigrators {
             localScannerConfig = null,
             swipeRightAction = null,
             swipeLeftAction = null,
+            homeSectionOrder = null,
+            hiddenHomeSections = null,
+            cloudQueueSyncEnabled = null,
+            cloudQueueAutoResumeEnabled = null,
         )
         return if (issues.isEmpty()) {
             V2ExportAssessment.Lossless(baseV2.copy(servers = losslessServers))
@@ -270,6 +279,11 @@ internal object BackupSectionMigrators {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
             ?.let { decodeBackupTrackSwipeAction(it, "swipeLeftAction") }
+        val homeSectionOrder = payload.homeSectionOrder
+            ?.takeIf { it.isNotEmpty() }
+            ?.let(::decodeBackupHomeSectionOrder)
+        val hiddenHomeSections = payload.hiddenHomeSections
+            ?.let(::decodeBackupHiddenHomeSections)
         val serverEntries = validatedEntries(payload)
         val listeningProfiles = validatedListeningProfiles(payload)
         val plugins = validatedPlugins(payload)
@@ -300,6 +314,10 @@ internal object BackupSectionMigrators {
             cacheRefreshPreset = cacheRefreshPreset,
             swipeRightAction = swipeRightAction,
             swipeLeftAction = swipeLeftAction,
+            homeSectionOrder = homeSectionOrder,
+            hiddenHomeSections = hiddenHomeSections,
+            cloudQueueSyncEnabled = payload.cloudQueueSyncEnabled,
+            cloudQueueAutoResumeEnabled = payload.cloudQueueAutoResumeEnabled,
             serverEntries = serverEntries,
             localScannerConfig = payload.localScannerConfig,
             listeningProfiles = listeningProfiles,

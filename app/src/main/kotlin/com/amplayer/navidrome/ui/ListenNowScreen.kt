@@ -80,6 +80,7 @@ import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
+import com.amplayer.navidrome.core.model.Genre
 import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
@@ -87,11 +88,13 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.ServerRouteRuntimeState
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.fromPodcast
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.home.HOME_HERO_CARD_ASPECT_RATIO
+import com.amplayer.navidrome.ui.home.HomeCustomizeFooterButton
 import com.amplayer.navidrome.ui.home.HomeDailyRecommendationsHeroCard
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardEditorialOverlay
@@ -118,7 +121,10 @@ import com.amplayer.navidrome.ui.plugin.PluginUiError
 import java.io.File
 import kotlin.math.ceil
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableMap
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -244,6 +250,15 @@ fun ListenNowScreen(
     recommendedHeroAlbums: ImmutableList<Album> = persistentListOf(),
     pluginHomeError: PluginUiError? = null,
     onOpenPluginAuth: ((PluginAuthTab?) -> Unit)? = null,
+    homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,
+    hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
+    homePlaylists: ImmutableList<Playlist> = persistentListOf(),
+    homeGenres: ImmutableList<Genre> = persistentListOf(),
+    genreCoverArtIds: ImmutableMap<String, String> = persistentMapOf(),
+    homeStarredSongs: ImmutableList<Song> = persistentListOf(),
+    onOpenGenre: (String) -> Unit = {},
+    onPlayArtistRadio: (Artist) -> Unit = {},
+    onOpenCustomizeHome: (() -> Unit)? = null,
 ) {
     val colors = AmTheme.colors
     val bottomClearance = LocalAmBottomChromePadding.current
@@ -613,7 +628,15 @@ fun ListenNowScreen(
     val newestTitle = stringResource(R.string.bm_home_shelf_newest)
     val frequentTitle = stringResource(R.string.bm_home_shelf_frequent)
     val randomTitle = stringResource(R.string.bm_home_shelf_random)
+    val randomSongsTitle = stringResource(R.string.home_section_random_songs)
+    val randomArtistsTitle = stringResource(R.string.home_section_random_artists)
+    val artistRadioTitle = stringResource(R.string.home_section_artist_radio)
+    val playlistsTitle = stringResource(R.string.home_section_playlists)
+    val genresTitle = stringResource(R.string.home_section_genres)
+    val starredSongsTitle = stringResource(R.string.home_section_starred_songs)
     val displaySections = remember(
+        activeServer.id,
+        activeServer.isPlugin,
         listenNow,
         effectiveNewest,
         effectiveRecentShelfItems,
@@ -622,6 +645,18 @@ fun ListenNowScreen(
         newestTitle,
         frequentTitle,
         randomTitle,
+        homeSectionOrder,
+        hiddenHomeSections,
+        homePlaylists,
+        homeGenres,
+        genreCoverArtIds,
+        homeStarredSongs,
+        randomSongsTitle,
+        randomArtistsTitle,
+        artistRadioTitle,
+        playlistsTitle,
+        genresTitle,
+        starredSongsTitle,
     ) {
         resolveListenNowDisplaySections(
             listenNow = listenNow,
@@ -632,6 +667,20 @@ fun ListenNowScreen(
             newestTitle = newestTitle,
             frequentTitle = frequentTitle,
             randomTitle = randomTitle,
+            sectionOrder = homeSectionOrder,
+            hiddenSections = hiddenHomeSections,
+            applySectionCustomization = !activeServer.isPlugin,
+            playlists = homePlaylists,
+            genres = homeGenres,
+            genreCoverArtIds = genreCoverArtIds,
+            starredSongs = homeStarredSongs,
+            activeServerId = activeServer.id,
+            randomSongsTitle = randomSongsTitle,
+            randomArtistsTitle = randomArtistsTitle,
+            artistRadioTitle = artistRadioTitle,
+            playlistsTitle = playlistsTitle,
+            genresTitle = genresTitle,
+            starredSongsTitle = starredSongsTitle,
         )
     }
 
@@ -743,6 +792,8 @@ fun ListenNowScreen(
                             onPlaySong = onPlaySong,
                             onPlayPodcastEpisode = onPlayPodcastEpisode,
                             onOpenArtist = onOpenArtist,
+                            onOpenGenre = onOpenGenre,
+                            onPlayArtistRadio = onPlayArtistRadio,
                         )
                     }
                 }
@@ -784,9 +835,17 @@ fun ListenNowScreen(
                                         )
                                     },
                                     onOpenArtist = onOpenArtist,
+                                    onOpenGenre = onOpenGenre,
+                                    onPlayArtistRadio = onPlayArtistRadio,
                                 )
                             }
                         }
+                    }
+                }
+
+                if (!activeServer.isPlugin && onOpenCustomizeHome != null) {
+                    item(key = "home_customize_footer", contentType = "home_customize_footer") {
+                        HomeCustomizeFooterButton(onClick = onOpenCustomizeHome)
                     }
                 }
 

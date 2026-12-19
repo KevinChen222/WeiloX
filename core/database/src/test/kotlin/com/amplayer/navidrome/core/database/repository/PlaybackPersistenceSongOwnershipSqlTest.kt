@@ -779,6 +779,7 @@ class PlaybackPersistenceSongOwnershipSqlTest {
 
         override suspend fun getSongEntitiesByIds(serverId: String, songIds: List<String>): List<SongEntity> =
             getSongsByIds(serverId, songIds).map { it.song }
+        override suspend fun getRandomSongs(serverId: String, limit: Int): List<SongWithRelations> = error("Unused")
         override suspend fun setSongStarred(serverId: String, songId: String, isStarred: Boolean, starredAtEpochMs: Long?) = error("Unused")
         override suspend fun setSongRating(serverId: String, songId: String, rating: Int?) = error("Unused")
         override suspend fun recordScrobblePlay(serverId: String, songId: String, playedAtEpochMs: Long) = error("Unused")

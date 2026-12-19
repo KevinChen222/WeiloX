@@ -8,6 +8,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.res.stringResource
@@ -21,6 +22,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.ui.DailyRecommendationsHeroCard
 import com.amplayer.navidrome.ui.DailyRecommendationsUiState
@@ -37,6 +39,7 @@ import com.amplayer.navidrome.ui.dailyRecommendationsHeroSubtitle
 import com.amplayer.navidrome.ui.dailyRecommendationsRoute
 import com.amplayer.navidrome.ui.downloads.DownloadsViewModel
 import com.amplayer.navidrome.ui.forScope
+import com.amplayer.navidrome.ui.home.HomeSectionEditorSheet
 import com.amplayer.navidrome.ui.isFor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AppShellModalOverlay
@@ -48,6 +51,7 @@ import com.amplayer.navidrome.ui.plugin.PluginSourceViewModel
 import com.amplayer.navidrome.ui.plugin.withPluginLikedOverlay
 import com.amplayer.navidrome.ui.pluginDailyRecommendationsHeroSubtitle
 import kotlinx.collections.immutable.persistentListOf
+import kotlinx.collections.immutable.persistentMapOf
 
 /**
  * Single hoisted controller for the active plugin's Auth & Variables sheet across the signed-in
@@ -112,6 +116,39 @@ internal fun ListenNowTabHost(
     val pluginHomeError by libraryBrowseViewModel.pluginHomeError.collectAsStateWithLifecycle()
     val isRefreshing by libraryBrowseViewModel.isRefreshing.collectAsStateWithLifecycle()
     val offlineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+    val homeSectionOrder by uiSettingsViewModel.homeSectionOrder.collectAsStateWithLifecycle()
+    val hiddenHomeSections by uiSettingsViewModel.hiddenHomeSections.collectAsStateWithLifecycle()
+    val showPlaylistsShelf = !activeServer.isPlugin && HomeSectionKey.PLAYLISTS !in hiddenHomeSections
+    val showGenresShelf = !activeServer.isPlugin && HomeSectionKey.GENRES !in hiddenHomeSections
+    val showStarredSongsShelf = !activeServer.isPlugin && HomeSectionKey.STARRED_SONGS !in hiddenHomeSections
+    val homePlaylists = if (showPlaylistsShelf) {
+        libraryBrowseViewModel.libraryPlaylists.collectAsStateWithLifecycle().value
+    } else {
+        persistentListOf()
+    }
+    val homeGenres = if (showGenresShelf) {
+        libraryBrowseViewModel.libraryGenres.collectAsStateWithLifecycle().value
+    } else {
+        persistentListOf()
+    }
+    val genreCoverArtIds = if (showGenresShelf) {
+        libraryBrowseViewModel.genreCoverArtIds.collectAsStateWithLifecycle().value
+    } else {
+        persistentMapOf()
+    }
+    val homeStarredSongs = if (showStarredSongsShelf) {
+        libraryBrowseViewModel.starredItems.collectAsStateWithLifecycle().value.songs
+    } else {
+        persistentListOf()
+    }
+    var showHomeSectionEditor by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(activeServer.id, showGenresShelf, homeGenres) {
+        if (showGenresShelf && homeGenres.isNotEmpty()) {
+            libraryBrowseViewModel.ensureGenreCovers(homeGenres.map { it.name })
+        }
+    }
+
     val servers by serverSessionViewModel.servers.collectAsStateWithLifecycle()
     val routeRuntimeStates by serverSessionViewModel.routeRuntimeStates.collectAsStateWithLifecycle()
     val pluginAuthLauncher = LocalPluginAuthLauncher.current
@@ -360,7 +397,32 @@ internal fun ListenNowTabHost(
         } else {
             null
         },
+        homeSectionOrder = homeSectionOrder,
+        hiddenHomeSections = hiddenHomeSections,
+        homePlaylists = homePlaylists,
+        homeGenres = homeGenres,
+        genreCoverArtIds = genreCoverArtIds,
+        homeStarredSongs = homeStarredSongs,
+        onOpenGenre = navigator::openGenre,
+        onPlayArtistRadio = { artist -> libraryBrowseViewModel.playArtistRadio(artist) },
+        onOpenCustomizeHome = if (!activeServer.isPlugin) {
+            { showHomeSectionEditor = true }
+        } else {
+            null
+        },
     )
+
+    if (!activeServer.isPlugin) {
+        HomeSectionEditorSheet(
+            visible = showHomeSectionEditor,
+            sectionOrder = homeSectionOrder,
+            hiddenSections = hiddenHomeSections,
+            onToggleSection = uiSettingsViewModel::toggleHomeSection,
+            onReorderSections = uiSettingsViewModel::setHomeSectionOrder,
+            onResetToDefault = uiSettingsViewModel::resetHomeSectionsToDefault,
+            onDismiss = { showHomeSectionEditor = false },
+        )
+    }
 }
 
 @Composable

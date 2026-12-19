@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.annotation.StringRes
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.floatPreferencesKey
@@ -31,6 +32,7 @@ import kotlinx.collections.immutable.ImmutableMap
 import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.persistentMapOf
+import kotlinx.collections.immutable.persistentSetOf
 import kotlinx.collections.immutable.toImmutableList
 import kotlinx.collections.immutable.toImmutableSet
 import kotlinx.coroutines.Dispatchers
@@ -179,6 +181,74 @@ enum class TrackSwipeAction(
     }
 }
 
+enum class HomeSectionKey(
+    val wireKey: String,
+    @StringRes val labelRes: Int,
+) {
+    RECENT("recent", R.string.bm_home_shelf_recent),
+    NEWEST("newest", R.string.bm_home_shelf_newest),
+    FREQUENT("frequent", R.string.bm_home_shelf_frequent),
+    STARRED_ALBUMS("starred_albums", R.string.home_section_starred_albums),
+    RANDOM_ALBUMS("random_albums", R.string.bm_home_shelf_random),
+    RANDOM_SONGS("random_songs", R.string.home_section_random_songs),
+    RANDOM_ARTISTS("random_artists", R.string.home_section_random_artists),
+    ARTIST_RADIO("artist_radio", R.string.home_section_artist_radio),
+    PLAYLISTS("playlists", R.string.home_section_playlists),
+    GENRES("genres", R.string.home_section_genres),
+    STARRED_SONGS("starred_songs", R.string.home_section_starred_songs),
+    ;
+
+    companion object {
+        val DefaultOrder: ImmutableList<HomeSectionKey> = entries.toImmutableList()
+
+        val DefaultHidden: ImmutableSet<HomeSectionKey> = persistentSetOf(
+            RANDOM_SONGS,
+            RANDOM_ARTISTS,
+            ARTIST_RADIO,
+            PLAYLISTS,
+            GENRES,
+            STARRED_SONGS,
+        )
+
+        val DefaultEnabled: ImmutableSet<HomeSectionKey> = entries
+            .filterNot { it in DefaultHidden }
+            .toImmutableSet()
+
+        fun fromWireKeyOrNull(raw: String?): HomeSectionKey? {
+            val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            return entries.firstOrNull {
+                it.wireKey.equals(trimmed, ignoreCase = true) ||
+                    it.name.equals(trimmed, ignoreCase = true)
+            }
+        }
+
+        /**
+         * Normalizes a persisted section order so duplicates are dropped and newly introduced
+         * sections are appended in [DefaultOrder] for forward compatibility.
+         */
+        fun normalizeOrder(order: List<HomeSectionKey>): ImmutableList<HomeSectionKey> {
+            if (order.isEmpty()) return DefaultOrder
+            val seen = LinkedHashSet<HomeSectionKey>(entries.size)
+            for (key in order) {
+                seen.add(key)
+            }
+            for (entry in entries) {
+                seen.add(entry)
+            }
+            return seen.toList().toImmutableList()
+        }
+
+        fun normalizeOrderFromRaw(rawKeys: List<String>): ImmutableList<HomeSectionKey> {
+            if (rawKeys.isEmpty()) return DefaultOrder
+            val parsed = rawKeys.mapNotNull(::fromWireKeyOrNull)
+            return normalizeOrder(parsed)
+        }
+
+        fun parseHiddenFromRaw(rawKeys: Collection<String>): ImmutableSet<HomeSectionKey> =
+            rawKeys.mapNotNull(::fromWireKeyOrNull).toImmutableSet()
+    }
+}
+
 data class AppUiPrefsSnapshot(
     val themeModeName: String = DEFAULT_THEME_MODE_NAME,
     val appLanguage: AppLanguagePreference = AppLanguagePreference.SYSTEM,
@@ -202,6 +272,10 @@ data class AppUiPrefsSnapshot(
     val nowPlayingBadgeMode: NowPlayingBadgeMode = NowPlayingBadgeMode.Default,
     val swipeRightAction: TrackSwipeAction = TrackSwipeAction.DefaultRight,
     val swipeLeftAction: TrackSwipeAction = TrackSwipeAction.DefaultLeft,
+    val homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,
+    val hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
+    val cloudQueueSyncEnabled: Boolean = DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
+    val cloudQueueAutoResumeEnabled: Boolean = DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
 ) {
     /** Backward-compatible alias pointing to [otherCacheLimitMb]. */
     val imageCacheLimitMb: Int
@@ -220,12 +294,22 @@ data class AppUiPrefsSnapshot(
             .filterNot { it in hiddenLibraryCategories }
             .toImmutableList()
 
+    val orderedHomeSections: ImmutableList<HomeSectionKey>
+        get() = HomeSectionKey.normalizeOrder(homeSectionOrder)
+
+    val enabledHomeSections: ImmutableSet<HomeSectionKey>
+        get() = orderedHomeSections
+            .filterNot { it in hiddenHomeSections }
+            .toImmutableSet()
+
     companion object {
         const val DEFAULT_THEME_MODE_NAME = "SYSTEM"
         const val DEFAULT_GLASS_TIER_NAME = "ULTRA_LIQUID_GLASS"
         const val DEFAULT_GLASS_BLUR_STRENGTH: Float = 1.0f
         const val MIN_GLASS_BLUR_STRENGTH: Float = 0.0f
         const val MAX_GLASS_BLUR_STRENGTH: Float = 2.0f
+        const val DEFAULT_CLOUD_QUEUE_SYNC_ENABLED: Boolean = true
+        const val DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED: Boolean = false
         const val DEFAULT_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.DEFAULT_LIMIT_MB
         const val MIN_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MIN_LIMIT_MB
         const val MAX_OTHER_CACHE_LIMIT_MB = OtherCacheQuotaAllocation.MAX_LIMIT_MB
@@ -313,6 +397,18 @@ class AppUiPreferencesRepository internal constructor(
                 prefs[KEY_SWIPE_LEFT_ACTION],
                 default = TrackSwipeAction.DefaultLeft,
             )
+            val homeSectionOrder = HomeSectionKey.normalizeOrderFromRaw(
+                (prefs[KEY_HOME_SECTION_ORDER] ?: "")
+                    .split(CATEGORY_ORDER_SEPARATOR)
+                    .filter { it.isNotBlank() },
+            )
+            val hiddenHomeSections = prefs[KEY_HIDDEN_HOME_SECTIONS]
+                ?.let(HomeSectionKey::parseHiddenFromRaw)
+                ?: HomeSectionKey.DefaultHidden
+            val cloudQueueSyncEnabled = prefs[KEY_CLOUD_QUEUE_SYNC_ENABLED]
+                ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED
+            val cloudQueueAutoResumeEnabled = prefs[KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED]
+                ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED
             val searches = (prefs[KEY_RECENT_SEARCHES] ?: "")
                 .split(SEARCH_SEPARATOR)
                 .map { it.trim() }
@@ -356,6 +452,10 @@ class AppUiPreferencesRepository internal constructor(
                 nowPlayingBadgeMode = nowPlayingBadgeMode,
                 swipeRightAction = swipeRightAction,
                 swipeLeftAction = swipeLeftAction,
+                homeSectionOrder = homeSectionOrder,
+                hiddenHomeSections = hiddenHomeSections,
+                cloudQueueSyncEnabled = cloudQueueSyncEnabled,
+                cloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled,
             )
         }
 
@@ -564,6 +664,53 @@ class AppUiPreferencesRepository internal constructor(
         }
     }
 
+    suspend fun toggleHomeSection(key: HomeSectionKey) {
+        dataStore.edit { prefs ->
+            val current = prefs[KEY_HIDDEN_HOME_SECTIONS]
+                ?.let(HomeSectionKey::parseHiddenFromRaw)
+                ?.toMutableSet()
+                ?: HomeSectionKey.DefaultHidden.toMutableSet()
+            if (key in current) {
+                current.remove(key)
+            } else {
+                current.add(key)
+            }
+            prefs[KEY_HIDDEN_HOME_SECTIONS] = current.mapTo(LinkedHashSet()) { it.wireKey }
+        }
+    }
+
+    suspend fun setHiddenHomeSections(hidden: Set<HomeSectionKey>) {
+        dataStore.edit { prefs ->
+            prefs[KEY_HIDDEN_HOME_SECTIONS] = hidden.mapTo(LinkedHashSet()) { it.wireKey }
+        }
+    }
+
+    suspend fun setHomeSectionOrder(order: List<HomeSectionKey>) {
+        val normalized = HomeSectionKey.normalizeOrder(order)
+        dataStore.edit { prefs ->
+            prefs[KEY_HOME_SECTION_ORDER] = normalized.joinToString(CATEGORY_ORDER_SEPARATOR) { it.wireKey }
+        }
+    }
+
+    suspend fun resetHomeSectionsToDefault() {
+        dataStore.edit { prefs ->
+            prefs.remove(KEY_HOME_SECTION_ORDER)
+            prefs.remove(KEY_HIDDEN_HOME_SECTIONS)
+        }
+    }
+
+    suspend fun setCloudQueueSyncEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CLOUD_QUEUE_SYNC_ENABLED] = enabled
+        }
+    }
+
+    suspend fun setCloudQueueAutoResumeEnabled(enabled: Boolean) {
+        dataStore.edit { prefs ->
+            prefs[KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED] = enabled
+        }
+    }
+
     suspend fun recordRecentSearch(query: String) {
         val cleaned = query.trim()
         if (cleaned.isEmpty()) return
@@ -598,6 +745,10 @@ class AppUiPreferencesRepository internal constructor(
         internal val KEY_NOW_PLAYING_BADGE_MODE = stringPreferencesKey("now_playing_badge_mode")
         internal val KEY_SWIPE_RIGHT_ACTION = stringPreferencesKey("swipe_right_action")
         internal val KEY_SWIPE_LEFT_ACTION = stringPreferencesKey("swipe_left_action")
+        internal val KEY_HOME_SECTION_ORDER = stringPreferencesKey("home_section_order")
+        internal val KEY_HIDDEN_HOME_SECTIONS = stringSetPreferencesKey("hidden_home_sections")
+        internal val KEY_CLOUD_QUEUE_SYNC_ENABLED = booleanPreferencesKey("cloud_queue_sync_enabled")
+        internal val KEY_CLOUD_QUEUE_AUTO_RESUME_ENABLED = booleanPreferencesKey("cloud_queue_auto_resume_enabled")
         private val KEY_RECENT_SEARCHES = stringPreferencesKey("recent_searches")
         private val KEY_CUSTOM_FONT_PATH = stringPreferencesKey("custom_font_path")
         private val KEY_CUSTOM_AVATAR_PATH = stringPreferencesKey("custom_avatar_path")

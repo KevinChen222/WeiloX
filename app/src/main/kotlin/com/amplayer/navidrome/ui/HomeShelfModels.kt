@@ -5,13 +5,17 @@ import androidx.compose.runtime.Immutable
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.model.Album as DomainAlbum
 import com.amplayer.navidrome.core.model.Artist as DomainArtist
+import com.amplayer.navidrome.core.model.Genre as DomainGenre
 import com.amplayer.navidrome.core.model.Playlist as DomainPlaylist
 import com.amplayer.navidrome.core.model.Podcast as DomainPodcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song as DomainSong
 import com.amplayer.navidrome.core.model.isPodcastEpisode
+import com.amplayer.navidrome.data.HomeSectionKey
+import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.ui.common.formatPodcastCompactMeta
 import com.amplayer.navidrome.ui.navigation.AlbumZoomEditorialOverlay
+import java.util.Locale
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -25,6 +29,12 @@ internal object ListenNowSectionIds {
     const val FREQUENT: String = "frequent"
     const val STARRED: String = "starred"
     const val RANDOM: String = "random"
+    const val RANDOM_SONGS: String = "random_songs"
+    const val RANDOM_ARTISTS: String = "random_artists"
+    const val ARTIST_RADIO: String = "artist_radio"
+    const val PLAYLISTS: String = "playlists"
+    const val GENRES: String = "genres"
+    const val STARRED_SONGS: String = "starred_songs"
 }
 
 private const val HERO_LABEL_ZH_DAILY_REC = "\u6BCF\u65E5\u63A8\u8350"
@@ -64,6 +74,8 @@ private fun localizeDefaultEyebrow(raw: String, context: Context? = AppContextMe
         HomeShelfItem.DEFAULT_PODCAST_EYEBROW -> context.getString(R.string.bm_home_eyebrow_podcast)
         HomeShelfItem.DEFAULT_SONG_EYEBROW -> context.getString(R.string.bm_home_eyebrow_track)
         HomeShelfItem.DEFAULT_ARTIST_EYEBROW -> context.getString(R.string.bm_home_eyebrow_artist)
+        HomeShelfItem.DEFAULT_GENRE_EYEBROW -> context.getString(R.string.home_section_genres)
+        HomeShelfItem.DEFAULT_ARTIST_RADIO_EYEBROW -> context.getString(R.string.home_section_artist_radio)
         else -> raw
     }
 }
@@ -196,12 +208,66 @@ sealed interface HomeShelfItem {
         )
     }
 
+    @Immutable
+    data class GenreItem(
+        val genre: DomainGenre,
+        override val serverId: ServerId,
+        val coverArtId: String? = null,
+        override val eyebrow: String = DEFAULT_GENRE_EYEBROW,
+        val subtitleOverride: String? = null,
+    ) : HomeShelfItem {
+        override val stableKey: String get() = "genre:${genre.name}"
+        override val id: String get() = genre.name
+        override val title: String get() = genre.name
+        override val subtitle: String
+            get() = subtitleOverride?.takeIf { it.isNotBlank() }
+                ?: when {
+                    genre.albumCount > 0 ->
+                        AppContextMenuLocaleBridge.currentContext?.getString(R.string.bm_albums_count, genre.albumCount)
+                            ?: "${genre.albumCount} Albums"
+                    genre.songCount > 0 ->
+                        AppContextMenuLocaleBridge.currentContext?.getString(R.string.bm_tracks_count, genre.songCount)
+                            ?: "${genre.songCount} Tracks"
+                    else -> AppContextMenuLocaleBridge.currentContext?.getString(R.string.home_section_genres) ?: "Genres"
+                }
+
+        fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
+            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            title = genre.name,
+            subtitle = subtitle,
+        )
+    }
+
+    @Immutable
+    data class ArtistRadioItem(
+        val artist: DomainArtist,
+        override val eyebrow: String = DEFAULT_ARTIST_RADIO_EYEBROW,
+        val subtitleOverride: String? = null,
+    ) : HomeShelfItem {
+        override val stableKey: String get() = "artist_radio:${artist.id}"
+        override val id: String get() = artist.id
+        override val serverId: ServerId get() = artist.serverId
+        override val title: String get() = artist.name
+        override val subtitle: String
+            get() = subtitleOverride?.takeIf { it.isNotBlank() }
+                ?: AppContextMenuLocaleBridge.currentContext?.getString(R.string.home_artist_radio_card_subtitle)
+                ?: "Artist Radio"
+
+        fun toHeroEditorialOverlay(): AlbumZoomEditorialOverlay = AlbumZoomEditorialOverlay(
+            genreLabel = localizeDefaultEyebrow(sanitizeHeroCardEyebrow(eyebrow)),
+            title = artist.name,
+            subtitle = subtitle,
+        )
+    }
+
     companion object {
         const val DEFAULT_ALBUM_EYEBROW: String = "FEATURED"
         const val DEFAULT_PLAYLIST_EYEBROW: String = "PLAYLIST"
         const val DEFAULT_PODCAST_EYEBROW: String = "PODCAST"
         const val DEFAULT_SONG_EYEBROW: String = "TRACK"
         const val DEFAULT_ARTIST_EYEBROW: String = "ARTIST"
+        const val DEFAULT_GENRE_EYEBROW: String = "GENRE"
+        const val DEFAULT_ARTIST_RADIO_EYEBROW: String = "RADIO"
 
         fun formatPlaylistShelfSubtitle(
             playlist: DomainPlaylist,
@@ -359,6 +425,8 @@ private fun HomeShelfItem.withSanitizedHeroEyebrow(): HomeShelfItem {
         is HomeShelfItem.Podcast -> copy(eyebrow = sanitized)
         is HomeShelfItem.SongItem -> copy(eyebrow = sanitized)
         is HomeShelfItem.ArtistItem -> copy(eyebrow = sanitized)
+        is HomeShelfItem.GenreItem -> copy(eyebrow = sanitized)
+        is HomeShelfItem.ArtistRadioItem -> copy(eyebrow = sanitized)
     }
 }
 
@@ -368,6 +436,8 @@ private fun HomeShelfItem.heroAlbumIdOrNull(): String? = when (this) {
     is HomeShelfItem.Playlist,
     is HomeShelfItem.Podcast,
     is HomeShelfItem.ArtistItem,
+    is HomeShelfItem.GenreItem,
+    is HomeShelfItem.ArtistRadioItem,
     -> null
 }
 
@@ -377,6 +447,8 @@ private fun HomeShelfItem.heroCoverArtIdOrNull(): String? = when (this) {
     is HomeShelfItem.Podcast -> podcast.coverArt?.trim()?.takeIf { it.isNotEmpty() }
     is HomeShelfItem.SongItem -> song.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
     is HomeShelfItem.ArtistItem -> artist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+    is HomeShelfItem.GenreItem -> coverArtId?.trim()?.takeIf { it.isNotEmpty() }
+    is HomeShelfItem.ArtistRadioItem -> artist.coverArtId?.trim()?.takeIf { it.isNotEmpty() }
 }
 
 private fun filterAndDeduplicateHeroItems(
@@ -486,92 +558,256 @@ internal fun resolveListenNowDisplaySections(
     newestTitle: String = "Recently Added",
     frequentTitle: String = "Heavy Rotation",
     randomTitle: String = "Discover Random",
+    sectionOrder: List<HomeSectionKey> = HomeSectionKey.DefaultOrder,
+    hiddenSections: Set<HomeSectionKey> = HomeSectionKey.DefaultHidden,
+    applySectionCustomization: Boolean = true,
+    playlists: ImmutableList<DomainPlaylist> = persistentListOf(),
+    genres: ImmutableList<DomainGenre> = persistentListOf(),
+    genreCoverArtIds: Map<String, String> = emptyMap(),
+    starredSongs: ImmutableList<DomainSong> = persistentListOf(),
+    activeServerId: ServerId? = null,
+    randomSongsTitle: String = "Random Songs",
+    randomArtistsTitle: String = "Random Artists",
+    artistRadioTitle: String = "Artist Radio",
+    playlistsTitle: String = "Playlists",
+    genresTitle: String = "Genres",
+    starredSongsTitle: String = "Favorite Songs",
 ): ImmutableList<ListenNowDisplaySection> {
     val effectiveRecentItems = when {
         recentShelfItemsOverride.isNotEmpty() -> recentShelfItemsOverride
         listenNow.recentItems.isNotEmpty() -> listenNow.recentItems
         else -> listenNow.recentAlbums.toHomeAlbumShelfItems()
     }
-    val standardOrder = resolveListenNowSectionOrder(
-        hasRecentItems = effectiveRecentItems.isNotEmpty(),
-        hasNewestAlbums = effectiveNewest.isNotEmpty(),
-        hasFrequentAlbums = listenNow.frequentAlbums.isNotEmpty(),
-        hasStarredAlbums = listenNow.starredAlbums.isNotEmpty(),
-        hasRandomAlbums = listenNow.randomAlbums.isNotEmpty(),
-    )
-    val rows = ArrayList<ListenNowDisplaySection>(standardOrder.size + listenNow.customSections.size)
-    val seenIds = HashSet<String>(standardOrder.size + listenNow.customSections.size)
+    val rows = ArrayList<ListenNowDisplaySection>(HomeSectionKey.entries.size + listenNow.customSections.size)
+    val seenIds = HashSet<String>(HomeSectionKey.entries.size + listenNow.customSections.size)
 
-    for (section in standardOrder) {
-        when (section) {
-            ListenNowSection.RECENT_ALBUMS -> {
-                seenIds.add(ListenNowSectionIds.RECENT)
-                rows.add(
-                    ListenNowDisplaySection.Shelf(
-                        HomeSectionSpec(
-                            id = ListenNowSectionIds.RECENT,
-                            title = recentTitle,
-                            items = effectiveRecentItems,
-                            testTagPrefix = "recent_album_",
+    if (!applySectionCustomization) {
+        val standardOrder = resolveListenNowSectionOrder(
+            hasRecentItems = effectiveRecentItems.isNotEmpty(),
+            hasNewestAlbums = effectiveNewest.isNotEmpty(),
+            hasFrequentAlbums = listenNow.frequentAlbums.isNotEmpty(),
+            hasStarredAlbums = listenNow.starredAlbums.isNotEmpty(),
+            hasRandomAlbums = listenNow.randomAlbums.isNotEmpty(),
+        )
+        for (section in standardOrder) {
+            when (section) {
+                ListenNowSection.RECENT_ALBUMS -> {
+                    seenIds.add(ListenNowSectionIds.RECENT)
+                    rows.add(
+                        ListenNowDisplaySection.Shelf(
+                            HomeSectionSpec(
+                                id = ListenNowSectionIds.RECENT,
+                                title = recentTitle,
+                                items = effectiveRecentItems,
+                                testTagPrefix = "recent_album_",
+                            ),
                         ),
-                    ),
-                )
+                    )
+                }
+
+                ListenNowSection.NEWEST -> {
+                    seenIds.add(ListenNowSectionIds.NEWEST)
+                    rows.add(
+                        ListenNowDisplaySection.Shelf(
+                            HomeSectionSpec(
+                                id = ListenNowSectionIds.NEWEST,
+                                title = newestTitle,
+                                items = effectiveNewest.toHomeAlbumShelfItems(),
+                                testTagPrefix = "album_card_",
+                            ),
+                        ),
+                    )
+                }
+
+                ListenNowSection.FREQUENT -> {
+                    seenIds.add(ListenNowSectionIds.FREQUENT)
+                    rows.add(
+                        ListenNowDisplaySection.Shelf(
+                            HomeSectionSpec(
+                                id = ListenNowSectionIds.FREQUENT,
+                                title = frequentTitle,
+                                items = listenNow.frequentAlbums.toHomeAlbumShelfItems(),
+                                testTagPrefix = "frequent_album_",
+                            ),
+                        ),
+                    )
+                }
+
+                ListenNowSection.STARRED -> {
+                    seenIds.add(ListenNowSectionIds.STARRED)
+                    rows.add(
+                        ListenNowDisplaySection.Shelf(
+                            HomeSectionSpec(
+                                id = ListenNowSectionIds.STARRED,
+                                title = favoritesTitle,
+                                items = listenNow.starredAlbums.toHomeAlbumShelfItems(),
+                                testTagPrefix = "starred_album_",
+                            ),
+                        ),
+                    )
+                }
+
+                ListenNowSection.RANDOM -> {
+                    seenIds.add(ListenNowSectionIds.RANDOM)
+                    rows.add(
+                        ListenNowDisplaySection.Shelf(
+                            HomeSectionSpec(
+                                id = ListenNowSectionIds.RANDOM,
+                                title = randomTitle,
+                                items = listenNow.randomAlbums.toHomeAlbumShelfItems(),
+                                testTagPrefix = "random_album_",
+                            ),
+                        ),
+                    )
+                }
             }
-
-            ListenNowSection.NEWEST -> {
-                seenIds.add(ListenNowSectionIds.NEWEST)
-                rows.add(
-                    ListenNowDisplaySection.Shelf(
-                        HomeSectionSpec(
-                            id = ListenNowSectionIds.NEWEST,
-                            title = newestTitle,
-                            items = effectiveNewest.toHomeAlbumShelfItems(),
-                            testTagPrefix = "album_card_",
-                        ),
-                    ),
-                )
+        }
+    } else {
+        val normalizedOrder = HomeSectionKey.normalizeOrder(sectionOrder)
+        val genreCoverByNormalizedName: Map<String, String> = if (
+            HomeSectionKey.GENRES !in hiddenSections && genres.isNotEmpty()
+        ) {
+            buildMap {
+                genreCoverArtIds.forEach { (rawGenre, rawCover) ->
+                    val normKey = rawGenre.trim().lowercase(Locale.ROOT)
+                    val cover = rawCover.trim()
+                    if (normKey.isNotEmpty() && cover.isNotEmpty()) {
+                        put(normKey, cover)
+                    }
+                }
+                for (album in effectiveNewest) {
+                    val cover = album.coverArtId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    for (rawGenre in album.genres) {
+                        val normKey = rawGenre.trim().lowercase(Locale.ROOT)
+                        if (normKey.isNotEmpty()) {
+                            putIfAbsent(normKey, cover)
+                        }
+                    }
+                }
             }
+        } else {
+            emptyMap()
+        }
+        val resolvedServerId = activeServerId
+            ?: effectiveNewest.firstOrNull()?.serverId
+            ?: listenNow.recentAlbums.firstOrNull()?.serverId
+            ?: listenNow.frequentAlbums.firstOrNull()?.serverId
+            ?: ServerId("unknown")
 
-            ListenNowSection.FREQUENT -> {
-                seenIds.add(ListenNowSectionIds.FREQUENT)
-                rows.add(
-                    ListenNowDisplaySection.Shelf(
+        for (key in normalizedOrder) {
+            if (key in hiddenSections) continue
+            val spec: HomeSectionSpec? = when (key) {
+                HomeSectionKey.RECENT -> effectiveRecentItems.takeIf { it.isNotEmpty() }?.let {
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.RECENT,
+                        title = recentTitle,
+                        items = it,
+                        testTagPrefix = "recent_album_",
+                    )
+                }
+
+                HomeSectionKey.NEWEST -> effectiveNewest.takeIf { it.isNotEmpty() }?.let {
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.NEWEST,
+                        title = newestTitle,
+                        items = it.toHomeAlbumShelfItems(),
+                        testTagPrefix = "album_card_",
+                    )
+                }
+
+                HomeSectionKey.FREQUENT -> listenNow.frequentAlbums.takeIf { it.isNotEmpty() }?.let {
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.FREQUENT,
+                        title = frequentTitle,
+                        items = it.toHomeAlbumShelfItems(),
+                        testTagPrefix = "frequent_album_",
+                    )
+                }
+
+                HomeSectionKey.STARRED_ALBUMS -> listenNow.starredAlbums.takeIf { it.isNotEmpty() }?.let {
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.STARRED,
+                        title = favoritesTitle,
+                        items = it.toHomeAlbumShelfItems(),
+                        testTagPrefix = "starred_album_",
+                    )
+                }
+
+                HomeSectionKey.RANDOM_ALBUMS -> listenNow.randomAlbums.takeIf { it.isNotEmpty() }?.let {
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.RANDOM,
+                        title = randomTitle,
+                        items = it.toHomeAlbumShelfItems(),
+                        testTagPrefix = "random_album_",
+                    )
+                }
+
+                HomeSectionKey.RANDOM_SONGS -> listenNow.randomSongs.takeIf { it.isNotEmpty() }?.let { songs ->
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.RANDOM_SONGS,
+                        title = randomSongsTitle,
+                        items = songs.map { HomeShelfItem.SongItem(it) }.toImmutableList(),
+                        testTagPrefix = "random_song_",
+                    )
+                }
+
+                HomeSectionKey.RANDOM_ARTISTS -> listenNow.randomArtists.takeIf { it.isNotEmpty() }?.let { artists ->
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.RANDOM_ARTISTS,
+                        title = randomArtistsTitle,
+                        items = artists.map { HomeShelfItem.ArtistItem(it) }.toImmutableList(),
+                        testTagPrefix = "random_artist_",
+                    )
+                }
+
+                HomeSectionKey.ARTIST_RADIO -> listenNow.artistRadioSeeds.takeIf { it.isNotEmpty() }?.let { artists ->
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.ARTIST_RADIO,
+                        title = artistRadioTitle,
+                        items = artists.map { HomeShelfItem.ArtistRadioItem(it) }.toImmutableList(),
+                        testTagPrefix = "artist_radio_",
+                    )
+                }
+
+                HomeSectionKey.PLAYLISTS -> playlists
+                    .filterNot(::isHiddenSystemRecommendationPlaylist)
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { visiblePlaylists ->
                         HomeSectionSpec(
-                            id = ListenNowSectionIds.FREQUENT,
-                            title = frequentTitle,
-                            items = listenNow.frequentAlbums.toHomeAlbumShelfItems(),
-                            testTagPrefix = "frequent_album_",
-                        ),
-                    ),
-                )
+                            id = ListenNowSectionIds.PLAYLISTS,
+                            title = playlistsTitle,
+                            items = visiblePlaylists.toHomePlaylistShelfItems(),
+                            testTagPrefix = "home_playlist_",
+                        )
+                    }
+
+                HomeSectionKey.GENRES -> genres.takeIf { it.isNotEmpty() }?.let { genreList ->
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.GENRES,
+                        title = genresTitle,
+                        items = genreList.map { genre ->
+                            val normKey = genre.name.trim().lowercase(Locale.ROOT)
+                            HomeShelfItem.GenreItem(
+                                genre = genre,
+                                serverId = resolvedServerId,
+                                coverArtId = genreCoverByNormalizedName[normKey],
+                            )
+                        }.toImmutableList(),
+                        testTagPrefix = "home_genre_",
+                    )
+                }
+
+                HomeSectionKey.STARRED_SONGS -> starredSongs.takeIf { it.isNotEmpty() }?.let { songs ->
+                    HomeSectionSpec(
+                        id = ListenNowSectionIds.STARRED_SONGS,
+                        title = starredSongsTitle,
+                        items = songs.map { HomeShelfItem.SongItem(it) }.toImmutableList(),
+                        testTagPrefix = "starred_song_",
+                    )
+                }
             }
-
-            ListenNowSection.STARRED -> {
-                seenIds.add(ListenNowSectionIds.STARRED)
-                rows.add(
-                    ListenNowDisplaySection.Shelf(
-                        HomeSectionSpec(
-                            id = ListenNowSectionIds.STARRED,
-                            title = favoritesTitle,
-                            items = listenNow.starredAlbums.toHomeAlbumShelfItems(),
-                            testTagPrefix = "starred_album_",
-                        ),
-                    ),
-                )
-            }
-
-            ListenNowSection.RANDOM -> {
-                seenIds.add(ListenNowSectionIds.RANDOM)
-                rows.add(
-                    ListenNowDisplaySection.Shelf(
-                        HomeSectionSpec(
-                            id = ListenNowSectionIds.RANDOM,
-                            title = randomTitle,
-                            items = listenNow.randomAlbums.toHomeAlbumShelfItems(),
-                            testTagPrefix = "random_album_",
-                        ),
-                    ),
-                )
+            if (spec != null && !spec.isEmpty && seenIds.add(spec.id)) {
+                rows.add(ListenNowDisplaySection.Shelf(spec))
             }
         }
     }

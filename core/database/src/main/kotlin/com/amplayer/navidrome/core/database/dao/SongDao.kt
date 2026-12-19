@@ -211,6 +211,17 @@ interface SongDao {
     )
     suspend fun getSongsByIds(serverId: String, songIds: List<String>): List<SongWithRelations>
 
+    @Transaction
+    @Query(
+        """
+        SELECT * FROM songs
+        WHERE serverId = :serverId
+        ORDER BY RANDOM()
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRandomSongs(serverId: String, limit: Int): List<SongWithRelations>
+
     @Query(
         """
         UPDATE songs

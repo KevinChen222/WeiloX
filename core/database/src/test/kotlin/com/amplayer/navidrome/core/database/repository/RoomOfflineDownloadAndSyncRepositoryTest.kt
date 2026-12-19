@@ -601,6 +601,8 @@ class RoomOfflineDownloadAndSyncRepositoryTest {
             artists.values.filter { it.serverId == serverId }
         override suspend fun getArtistsByIds(serverId: String, artistIds: List<String>): List<ArtistEntity> =
             artistIds.mapNotNull { artists[serverId to it] }
+        override suspend fun getRandomArtists(serverId: String, limit: Int): List<ArtistEntity> =
+            artists.values.filter { it.serverId == serverId }.take(limit)
         override suspend fun getAllIdsByServer(serverId: String): List<String> =
             artists.values.filter { it.serverId == serverId }.map { it.id }
         override suspend fun deleteByIds(serverId: String, artistIds: List<String>) {

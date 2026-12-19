@@ -23,7 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,12 +46,19 @@ import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListSection
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.liquidglass.optics.liquidGlassSource
 import com.amplayer.navidrome.core.liquidglass.optics.rememberLiquidBackdrop
+import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.ui.DetailCornerCircleButton
+import com.amplayer.navidrome.ui.SettingsNavigationRow
+import com.amplayer.navidrome.ui.SettingsToggleRow
 import com.amplayer.navidrome.ui.common.TrackSwipeActionMath
+import com.amplayer.navidrome.ui.home.HomeSectionEditorSheet
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
+import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
 import ui.feice.mochi.basic.Text
 import ui.feice.mochi.effect.overscroll.mochiContainedScroll
 import ui.feice.mochi.effect.overscroll.rememberMochiOverscrollEffect
@@ -71,6 +81,15 @@ internal fun PersonalizationSettingsPage(
     onCloseSettings: () -> Unit,
     listState: LazyListState = rememberLazyListState(),
     modifier: Modifier = Modifier,
+    homeSectionOrder: ImmutableList<HomeSectionKey> = HomeSectionKey.DefaultOrder,
+    hiddenHomeSections: ImmutableSet<HomeSectionKey> = HomeSectionKey.DefaultHidden,
+    onToggleHomeSection: (HomeSectionKey) -> Unit = {},
+    onSetHomeSectionOrder: (List<HomeSectionKey>) -> Unit = {},
+    onResetHomeSectionsToDefault: () -> Unit = {},
+    cloudQueueSyncEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
+    cloudQueueAutoResumeEnabled: Boolean = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
+    onSetCloudQueueSyncEnabled: (Boolean) -> Unit = {},
+    onSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val density = LocalDensity.current
@@ -79,6 +98,7 @@ internal fun PersonalizationSettingsPage(
     val topBarBackdrop = rememberLiquidBackdrop()
     val isNavTransitioning = LocalIsNavTransitioning.current
     val popoverTracker = LocalSettingsPopoverBackdropTracker.current
+    var showHomeSectionEditor by rememberSaveable { mutableStateOf(false) }
     val isScrolled by remember(listState) {
         derivedStateOf {
             listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0
@@ -130,6 +150,26 @@ internal fun PersonalizationSettingsPage(
                     swipeLeftAction = swipeLeftAction,
                     onSelectSwipeRightAction = onSelectSwipeRightAction,
                     onSelectSwipeLeftAction = onSelectSwipeLeftAction,
+                )
+            }
+
+            item(key = "personalization_home_sections") {
+                val enabledCount = remember(hiddenHomeSections) {
+                    HomeSectionKey.entries.count { it !in hiddenHomeSections }
+                }
+                HomeScreenSettingsSection(
+                    enabledCount = enabledCount,
+                    totalCount = HomeSectionKey.entries.size,
+                    onOpenHomeSectionEditor = { showHomeSectionEditor = true },
+                )
+            }
+
+            item(key = "personalization_cloud_queue") {
+                CloudPlayQueueSettingsSection(
+                    cloudQueueSyncEnabled = cloudQueueSyncEnabled,
+                    cloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled,
+                    onSetCloudQueueSyncEnabled = onSetCloudQueueSyncEnabled,
+                    onSetCloudQueueAutoResumeEnabled = onSetCloudQueueAutoResumeEnabled,
                 )
             }
         }
@@ -221,6 +261,16 @@ internal fun PersonalizationSettingsPage(
                 }
             }
         }
+
+        HomeSectionEditorSheet(
+            visible = showHomeSectionEditor,
+            sectionOrder = homeSectionOrder,
+            hiddenSections = hiddenHomeSections,
+            onToggleSection = onToggleHomeSection,
+            onReorderSections = onSetHomeSectionOrder,
+            onResetToDefault = onResetHomeSectionsToDefault,
+            onDismiss = { showHomeSectionEditor = false },
+        )
     }
 }
 
@@ -269,5 +319,69 @@ internal fun TrackSwipeGesturesSettingsSection(
             anchorId = "settings_swipe_left_action",
             modifier = Modifier.padding(horizontal = 16.dp),
         )
+    }
+}
+
+@Composable
+internal fun HomeScreenSettingsSection(
+    enabledCount: Int,
+    totalCount: Int,
+    onOpenHomeSectionEditor: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = AmTheme.colors
+    WeiloMochiListSection(
+        header = stringResource(R.string.settings_personalization_home_section_header),
+        footer = stringResource(R.string.settings_personalization_home_section_footer),
+        modifier = modifier,
+    ) {
+        SettingsNavigationRow(
+            title = stringResource(R.string.settings_personalization_home_customize_row),
+            titleColor = colors.labelPrimary,
+            trailingText = stringResource(R.string.home_editor_enabled_count, enabledCount, totalCount),
+            testTag = "settings_personalization_home_sections_row",
+            onClick = {
+                DebugEventRecorder.log("SETTINGS", "Open HomeSectionEditorSheet")
+                onOpenHomeSectionEditor()
+            },
+        )
+    }
+}
+
+@Composable
+internal fun CloudPlayQueueSettingsSection(
+    cloudQueueSyncEnabled: Boolean,
+    cloudQueueAutoResumeEnabled: Boolean,
+    onSetCloudQueueSyncEnabled: (Boolean) -> Unit,
+    onSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    WeiloMochiListSection(
+        header = stringResource(R.string.settings_personalization_cloud_queue_header),
+        footer = stringResource(R.string.settings_personalization_cloud_queue_footer),
+        modifier = modifier,
+    ) {
+        SettingsToggleRow(
+            title = stringResource(R.string.settings_cloud_queue_sync_title),
+            subtitle = stringResource(R.string.settings_cloud_queue_sync_subtitle),
+            checked = cloudQueueSyncEnabled,
+            testTag = "settings_cloud_queue_sync_switch",
+            onCheckedChange = { enabled ->
+                DebugEventRecorder.log("SETTINGS", "CloudQueueSyncEnabled -> $enabled")
+                onSetCloudQueueSyncEnabled(enabled)
+            },
+        )
+        if (cloudQueueSyncEnabled) {
+            SettingsToggleRow(
+                title = stringResource(R.string.settings_cloud_queue_auto_resume_title),
+                subtitle = stringResource(R.string.settings_cloud_queue_auto_resume_subtitle),
+                checked = cloudQueueAutoResumeEnabled,
+                testTag = "settings_cloud_queue_auto_resume_switch",
+                onCheckedChange = { enabled ->
+                    DebugEventRecorder.log("SETTINGS", "CloudQueueAutoResumeEnabled -> $enabled")
+                    onSetCloudQueueAutoResumeEnabled(enabled)
+                },
+            )
+        }
     }
 }

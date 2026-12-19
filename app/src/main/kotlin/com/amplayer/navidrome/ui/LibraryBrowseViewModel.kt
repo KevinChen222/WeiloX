@@ -193,6 +193,9 @@ data class ListenNowSectionsState(
     val heroItems: ImmutableList<HomeShelfItem> = persistentListOf(),
     val customSections: ImmutableList<HomeSectionSpec> = persistentListOf(),
     val recentItems: ImmutableList<HomeShelfItem> = persistentListOf(),
+    val randomSongs: ImmutableList<Song> = persistentListOf(),
+    val randomArtists: ImmutableList<Artist> = persistentListOf(),
+    val artistRadioSeeds: ImmutableList<Artist> = persistentListOf(),
 )
 
 internal fun PlaybackUiState.withoutTickingPosition(): PlaybackUiState = copy(
@@ -494,6 +497,8 @@ class LibraryBrowseViewModel internal constructor(
         clockMs = clockMs,
         emitMutationNotice = mutationCoordinator::emitNotice,
         getString = getString,
+        subsonicApiClient = subsonicApiClient,
+        isOfflineMode = { playbackState.value.offlineMode },
     )
     val albumPlaybackNotices: Flow<AlbumPlaybackNotice> = quickPlayCoordinator.albumPlaybackNotices
 
@@ -505,6 +510,7 @@ class LibraryBrowseViewModel internal constructor(
     val realAlbumCount: StateFlow<Int> = catalogFlows.realAlbumCount
     val libraryCounts: StateFlow<LibraryCountsState> = catalogFlows.libraryCounts
     val libraryGenres: StateFlow<ImmutableList<Genre>> = catalogFlows.libraryGenres
+    val libraryPlaylists: StateFlow<ImmutableList<Playlist>> = catalogFlows.libraryPlaylists
     val starredItems: StateFlow<StarredItems> = catalogFlows.starredItems
     val pagedAllSongs: Flow<PagingData<Song>> = catalogFlows.pagedAllSongs
     val pagedRecentlyAddedAlbums: Flow<PagingData<Album>> = catalogFlows.pagedRecentlyAddedAlbums
@@ -846,6 +852,10 @@ class LibraryBrowseViewModel internal constructor(
         quickPlayCoordinator.playSongs(songs, startIndex, sourceContext, shuffle)
     fun shuffleArtistAlbums(artist: Artist, albums: List<Album>, pluginSongs: List<Song> = emptyList()) =
         quickPlayCoordinator.shuffleArtistAlbums(artist, albums, pluginSongs)
+    fun playArtistRadio(
+        artist: Artist,
+        toastController: WeiloToastController? = AppToastBridge.current,
+    ) = quickPlayCoordinator.playArtistRadio(artist, toastController)
     internal fun playDailyRecommendations(
         isCurrent: () -> Boolean,
         sourceId: String,
@@ -993,7 +1003,10 @@ class LibraryBrowseViewModel internal constructor(
             sections.recentAlbums.isNotEmpty() ||
             sections.frequentAlbums.isNotEmpty() ||
             sections.starredAlbums.isNotEmpty() ||
-            sections.randomAlbums.isNotEmpty()
+            sections.randomAlbums.isNotEmpty() ||
+            sections.randomSongs.isNotEmpty() ||
+            sections.randomArtists.isNotEmpty() ||
+            sections.artistRadioSeeds.isNotEmpty()
         if (!hasAny) {
             if (server.isPlugin) pluginCoordinator.launchPluginHomeRefresh(server, sessionCoordinator.currentEpoch(), force = false)
             else syncAndLocalCoordinator.launchOnlineHomeRefresh(server, sessionCoordinator.currentEpoch(), force = false)

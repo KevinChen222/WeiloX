@@ -128,6 +128,8 @@ internal fun ListenNowHeroCarouselSection(
     onPlaySong: (Song) -> Unit,
     onPlayPodcastEpisode: (Song) -> Unit,
     onOpenArtist: (Artist) -> Unit,
+    onOpenGenre: (String) -> Unit = {},
+    onPlayArtistRadio: (Artist) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val heroDensity = LocalDensity.current
@@ -173,6 +175,8 @@ internal fun ListenNowHeroCarouselSection(
                         is HomeShelfItem.Podcast -> "hero_podcast_${item.podcast.id}"
                         is HomeShelfItem.SongItem -> "hero_song_${item.song.id}"
                         is HomeShelfItem.ArtistItem -> "hero_artist_${item.artist.id}"
+                        is HomeShelfItem.GenreItem -> "hero_genre_${item.genre.name}"
+                        is HomeShelfItem.ArtistRadioItem -> "hero_radio_${item.artist.id}"
                     }
                 },
                 contentType = { item ->
@@ -182,6 +186,8 @@ internal fun ListenNowHeroCarouselSection(
                         is HomeShelfItem.Podcast -> "hero_podcast_card"
                         is HomeShelfItem.SongItem -> "hero_song_card"
                         is HomeShelfItem.ArtistItem -> "hero_artist_card"
+                        is HomeShelfItem.GenreItem -> "hero_genre_card"
+                        is HomeShelfItem.ArtistRadioItem -> "hero_artist_radio_card"
                     }
                 },
             ) { item ->
@@ -473,6 +479,54 @@ internal fun ListenNowHeroCarouselSection(
                             playContentDescription = stringResource(R.string.bm_home_open_artist_a11y),
                             onClick = { onOpenArtist(artist) },
                             onPlayClick = null,
+                            onLongPress = null,
+                        )
+                    }
+
+                    is HomeShelfItem.GenreItem -> {
+                        val genre = item.genre
+                        val sourceKey = "listen_now_hero_genre_${genre.name}"
+                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+                        val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
+                        HomeHeroGenericArtworkCard(
+                            coverRequest = remember(item.serverId, item.coverArtId) {
+                                item.coverArtId?.takeIf { it.isNotBlank() }?.let { artId ->
+                                    SubsonicCoverRequest(item.serverId, artId, CoverArtTier.DETAIL_640)
+                                }
+                            },
+                            testTag = "hero_genre_${genre.name}",
+                            editorialOverlay = editorialOverlay,
+                            bottomBlurEffect = heroBottomBlurEffect,
+                            placeholderIcon = hoistedMusicalNotes,
+                            sourceKey = sourceKey,
+                            boundsRef = boundsRef,
+                            playContentDescription = genre.name,
+                            onClick = { onOpenGenre(genre.name) },
+                            onPlayClick = null,
+                            onLongPress = null,
+                        )
+                    }
+
+                    is HomeShelfItem.ArtistRadioItem -> {
+                        val artist = item.artist
+                        val sourceKey = "listen_now_hero_radio_${artist.id}"
+                        val boundsRef = remember(sourceKey) { AlbumTileBoundsRef() }
+                        val editorialOverlay = remember(item) { item.toHeroEditorialOverlay() }
+                        HomeHeroGenericArtworkCard(
+                            coverRequest = remember(artist) {
+                                artist.coverArtId?.takeIf { it.isNotBlank() }?.let { artId ->
+                                    SubsonicCoverRequest(artist.serverId, artId, CoverArtTier.DETAIL_640)
+                                }
+                            },
+                            testTag = "hero_radio_${artist.id}",
+                            editorialOverlay = editorialOverlay,
+                            bottomBlurEffect = heroBottomBlurEffect,
+                            placeholderIcon = WeiloMochiIcons.people(selected = false),
+                            sourceKey = sourceKey,
+                            boundsRef = boundsRef,
+                            playContentDescription = stringResource(R.string.home_section_artist_radio),
+                            onClick = { onPlayArtistRadio(artist) },
+                            onPlayClick = { onPlayArtistRadio(artist) },
                             onLongPress = null,
                         )
                     }

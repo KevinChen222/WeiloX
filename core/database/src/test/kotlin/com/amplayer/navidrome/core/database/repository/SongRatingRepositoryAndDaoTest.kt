@@ -242,6 +242,7 @@ class SongRatingRepositoryAndDaoTest {
             rows[serverId to songId]?.let { SongWithRelations(song = it, artistRefs = emptyList(), genreRefs = emptyList()) }
 
         override suspend fun getSongsByIds(serverId: String, songIds: List<String>): List<SongWithRelations> = emptyList()
+        override suspend fun getRandomSongs(serverId: String, limit: Int): List<SongWithRelations> = emptyList()
         override suspend fun setSongStarred(serverId: String, songId: String, isStarred: Boolean, starredAtEpochMs: Long?) = Unit
 
         override suspend fun setSongRating(serverId: String, songId: String, rating: Int?) {

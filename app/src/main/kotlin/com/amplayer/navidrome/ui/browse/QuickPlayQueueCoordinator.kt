@@ -4,6 +4,7 @@ import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.database.entity.DailyRecommendationListenEventEntity
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
@@ -21,11 +22,13 @@ import com.amplayer.navidrome.core.source.PluginPodcastDetail
 import com.amplayer.navidrome.core.source.PluginShelfItem
 import com.amplayer.navidrome.core.source.PluginSnapshotStorageController
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.AlbumWithSongs
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.AlbumPlaybackNotice
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.AlbumQuickPlayResolution
+import com.amplayer.navidrome.ui.AppToastBridge
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.HomeShelfItem
 import com.amplayer.navidrome.ui.LibraryPlayIntentCoordinator
@@ -81,6 +84,8 @@ internal class QuickPlayQueueCoordinator(
     private val clockMs: () -> Long,
     private val emitMutationNotice: (PluginMutationNotice) -> Unit,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
+    private val subsonicApiClient: SubsonicApiClient? = null,
+    private val isOfflineMode: () -> Boolean = { false },
 ) {
     val playIntentCoordinator = LibraryPlayIntentCoordinator(scope)
     private val recentPlayedItemsByServer = HashMap<ServerId, ImmutableList<HomeShelfItem>>()
@@ -701,6 +706,92 @@ internal class QuickPlayQueueCoordinator(
         )
     }
 
+    /**
+     * Starts an Artist Radio mix for [artist] by requesting OpenSubsonic `getSimilarSongs2`,
+     * falling back to `getTopSongs` and then Room-cached songs by [artist], with Toast feedback.
+     */
+    fun playArtistRadio(
+        artist: Artist,
+        toastController: WeiloToastController? = AppToastBridge.current,
+    ) {
+        val serverId = artist.serverId
+        val epoch = sessionCoordinator.currentEpoch()
+        val isSessionCurrent = { sessionCoordinator.isSessionCurrent(epoch, serverId) }
+        playIntentCoordinator.launchReplaceFetch(
+            isSessionCurrent = isSessionCurrent,
+            fetch = {
+                val client = subsonicApiClient
+                val canCallSubsonic = client != null &&
+                    serverId.isSubsonicServerId &&
+                    !isOfflineMode()
+                var resolved: List<Song> = emptyList()
+                if (canCallSubsonic) {
+                    resolved = runCatchingCancellable {
+                        client.getSimilarSongs2(
+                            serverId = serverId,
+                            songId = artist.id,
+                            count = ARTIST_RADIO_TRACK_COUNT,
+                        )
+                    }.getOrDefault(persistentListOf())
+                    if (resolved.isEmpty() && isSessionCurrent() && artist.name.isNotBlank()) {
+                        resolved = runCatchingCancellable {
+                            client.getTopSongs(
+                                serverId = serverId,
+                                artistName = artist.name,
+                                count = ARTIST_RADIO_TRACK_COUNT,
+                            )
+                        }.getOrDefault(persistentListOf())
+                    }
+                }
+                if (resolved.isEmpty() && isSessionCurrent()) {
+                    resolved = runCatchingCancellable {
+                        libraryRepository.getCachedSongsByArtist(serverId, artist.id)
+                    }.getOrDefault(persistentListOf())
+                        .shuffled()
+                        .take(ARTIST_RADIO_TRACK_COUNT)
+                }
+                if (resolved.isEmpty() && isSessionCurrent()) {
+                    val artistAlbums = runCatchingCancellable {
+                        libraryRepository.getArtistDetail(serverId, artist.id)?.albums.orEmpty()
+                    }.getOrDefault(emptyList())
+                    if (artistAlbums.isNotEmpty()) {
+                        resolved = runCatchingCancellable {
+                            libraryRepository.getCachedSongsByAlbumIds(serverId, artistAlbums.map { it.id })
+                                .values
+                                .flatten()
+                                .distinctBy { it.id }
+                        }.getOrDefault(emptyList())
+                            .shuffled()
+                            .take(ARTIST_RADIO_TRACK_COUNT)
+                    }
+                }
+                resolved
+            },
+            onCommit = { songs ->
+                val activeToast = toastController ?: AppToastBridge.current
+                if (songs.isEmpty()) {
+                    activeToast?.showInfo(
+                        getString(R.string.home_artist_radio_empty_toast, arrayOf(artist.name)),
+                    )
+                } else {
+                    commitPlaySongs(
+                        songs = songs,
+                        startIndex = 0,
+                        sourceContext = QueueSourceContext(
+                            title = getString(R.string.home_artist_radio_queue_title, arrayOf(artist.name)),
+                            type = QueueSourceType.ARTIST,
+                            sourceId = "artist-radio:${artist.id}",
+                        ),
+                        shuffle = false,
+                    )
+                    activeToast?.showSuccess(
+                        getString(R.string.home_artist_radio_started_toast, arrayOf(artist.name)),
+                    )
+                }
+            },
+        )
+    }
+
     fun playDailyRecommendations(
         isCurrent: () -> Boolean,
         sourceId: String,
@@ -1166,6 +1257,7 @@ internal class QuickPlayQueueCoordinator(
 
     private companion object {
         const val ARTIST_SHUFFLE_PLUGIN_MAX_ALBUMS = 12
+        const val ARTIST_RADIO_TRACK_COUNT = 30
     }
 }
 

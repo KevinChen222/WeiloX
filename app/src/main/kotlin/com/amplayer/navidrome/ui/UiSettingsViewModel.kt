@@ -48,6 +48,7 @@ import com.amplayer.navidrome.data.InvalidCustomArtwork
 import com.amplayer.navidrome.data.InvalidCustomArtworkReason
 import com.amplayer.navidrome.data.CustomFontImportResult
 import com.amplayer.navidrome.data.CustomFontManager
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.LibraryAlbumViewMode
 import com.amplayer.navidrome.data.LibraryCategoryKey
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
@@ -313,6 +314,42 @@ class UiSettingsViewModel internal constructor(
             initialValue = TrackSwipeAction.DefaultLeft,
         )
 
+    val homeSectionOrder: StateFlow<ImmutableList<HomeSectionKey>> = uiPrefs
+        .map { it.orderedHomeSections }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = HomeSectionKey.DefaultOrder,
+        )
+
+    val hiddenHomeSections: StateFlow<ImmutableSet<HomeSectionKey>> = uiPrefs
+        .map { it.hiddenHomeSections }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = HomeSectionKey.DefaultHidden,
+        )
+
+    val cloudQueueSyncEnabled: StateFlow<Boolean> = uiPrefs
+        .map { it.cloudQueueSyncEnabled }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED,
+        )
+
+    val cloudQueueAutoResumeEnabled: StateFlow<Boolean> = uiPrefs
+        .map { it.cloudQueueAutoResumeEnabled }
+        .distinctUntilChanged()
+        .stateIn(
+            scope = scope,
+            started = SharingStarted.WhileSubscribed(5_000L),
+            initialValue = AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED,
+        )
+
     val recentSearches: StateFlow<ImmutableList<String>> = uiPrefs
         .map { it.recentSearches }
         .distinctUntilChanged()
@@ -401,6 +438,36 @@ class UiSettingsViewModel internal constructor(
     fun setSwipeLeftAction(action: TrackSwipeAction) {
         scope.launch {
             uiPreferencesRepository.setSwipeLeftAction(action)
+        }
+    }
+
+    fun toggleHomeSection(key: HomeSectionKey) {
+        scope.launch {
+            uiPreferencesRepository.toggleHomeSection(key)
+        }
+    }
+
+    fun setHomeSectionOrder(order: List<HomeSectionKey>) {
+        scope.launch {
+            uiPreferencesRepository.setHomeSectionOrder(order)
+        }
+    }
+
+    fun resetHomeSectionsToDefault() {
+        scope.launch {
+            uiPreferencesRepository.resetHomeSectionsToDefault()
+        }
+    }
+
+    fun setCloudQueueSyncEnabled(enabled: Boolean) {
+        scope.launch {
+            uiPreferencesRepository.setCloudQueueSyncEnabled(enabled)
+        }
+    }
+
+    fun setCloudQueueAutoResumeEnabled(enabled: Boolean) {
+        scope.launch {
+            uiPreferencesRepository.setCloudQueueAutoResumeEnabled(enabled)
         }
     }
 

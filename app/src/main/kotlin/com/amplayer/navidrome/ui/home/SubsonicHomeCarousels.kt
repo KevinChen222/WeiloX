@@ -166,6 +166,8 @@ internal fun HomeShelfHorizontalCarousel(
     onPlaySong: (Song) -> Unit = {},
     onSongLongPress: (Song, Float, Rect) -> Unit = { _, _, _ -> },
     onOpenArtist: (Artist) -> Unit = {},
+    onOpenGenre: (String) -> Unit = {},
+    onPlayArtistRadio: (Artist) -> Unit = {},
 ) {
     val colors = AmTheme.colors
     val typography = AmTheme.typography
@@ -254,6 +256,8 @@ internal fun HomeShelfHorizontalCarousel(
                         is HomeShelfItem.Podcast -> "${section.testTagPrefix}podcast_${item.podcast.id}"
                         is HomeShelfItem.SongItem -> "${section.testTagPrefix}song_${item.song.id}"
                         is HomeShelfItem.ArtistItem -> "${section.testTagPrefix}artist_${item.artist.id}"
+                        is HomeShelfItem.GenreItem -> "${section.testTagPrefix}genre_${item.genre.name}"
+                        is HomeShelfItem.ArtistRadioItem -> "${section.testTagPrefix}radio_${item.artist.id}"
                     }
                 },
                 contentType = { item ->
@@ -263,6 +267,8 @@ internal fun HomeShelfHorizontalCarousel(
                         is HomeShelfItem.Podcast -> "podcast_card"
                         is HomeShelfItem.SongItem -> "song_card"
                         is HomeShelfItem.ArtistItem -> "artist_card"
+                        is HomeShelfItem.GenreItem -> "genre_card"
+                        is HomeShelfItem.ArtistRadioItem -> "artist_radio_card"
                     }
                 },
             ) { item ->
@@ -398,6 +404,24 @@ internal fun HomeShelfHorizontalCarousel(
                         cardTitleStyle = cardTitleStyle,
                         cardArtistStyle = cardArtistStyle,
                         onOpenArtist = onOpenArtist,
+                    )
+
+                    is HomeShelfItem.GenreItem -> HomeShelfGenreCard(
+                        item = item,
+                        section = section,
+                        cardMetrics = cardMetrics,
+                        cardTitleStyle = cardTitleStyle,
+                        cardArtistStyle = cardArtistStyle,
+                        onOpenGenre = onOpenGenre,
+                    )
+
+                    is HomeShelfItem.ArtistRadioItem -> HomeShelfArtistRadioCard(
+                        item = item,
+                        section = section,
+                        cardMetrics = cardMetrics,
+                        cardTitleStyle = cardTitleStyle,
+                        cardArtistStyle = cardArtistStyle,
+                        onPlayArtistRadio = onPlayArtistRadio,
                     )
                 }
             }

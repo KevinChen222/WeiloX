@@ -247,6 +247,20 @@ internal class CatalogBrowseFlows(
         }
         .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
 
+    val libraryPlaylists: StateFlow<ImmutableList<Playlist>> = activeServer
+        .map { server -> server?.takeUnless { it.isPlugin }?.id }
+        .distinctUntilChanged()
+        .flatMapLatest { serverId ->
+            if (serverId == null) {
+                flowOf(persistentListOf())
+            } else {
+                libraryRepository.observePlaylists(serverId)
+                    .map { list -> list.filterNot(::isHiddenSystemRecommendationPlaylist).toImmutableList() }
+                    .distinctUntilChanged()
+            }
+        }
+        .stateIn(scope = scope, started = SharingStarted.WhileSubscribed(5_000L), initialValue = persistentListOf())
+
     val starredItems: StateFlow<StarredItems> = activeServer
         .map { server -> server?.takeUnless { it.isPlugin }?.id }
         .distinctUntilChanged()

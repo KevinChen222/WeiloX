@@ -571,6 +571,8 @@ class Migration13To14Test {
         override suspend fun getSong(serverId: String, songId: String): SongWithRelations? =
             getSongsByIds(serverId, listOf(songId)).singleOrNull()
 
+        override suspend fun getRandomSongs(serverId: String, limit: Int): List<SongWithRelations> = emptyList()
+
         override suspend fun getSongsByIds(serverId: String, songIds: List<String>): List<SongWithRelations> {
             val entities = getSongEntitiesByIds(serverId, songIds)
             if (entities.isEmpty()) return emptyList()

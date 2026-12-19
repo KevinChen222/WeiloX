@@ -48,6 +48,16 @@ interface ArtistDao {
     @Query("SELECT * FROM artists WHERE serverId = :serverId AND id IN (:artistIds)")
     suspend fun getArtistsByIds(serverId: String, artistIds: List<String>): List<ArtistEntity>
 
+    @Query(
+        """
+        SELECT * FROM artists
+        WHERE serverId = :serverId
+        ORDER BY RANDOM()
+        LIMIT :limit
+        """,
+    )
+    suspend fun getRandomArtists(serverId: String, limit: Int): List<ArtistEntity>
+
     @Query("SELECT id FROM artists WHERE serverId = :serverId")
     suspend fun getAllIdsByServer(serverId: String): List<String>
 

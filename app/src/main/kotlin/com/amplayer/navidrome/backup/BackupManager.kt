@@ -60,6 +60,10 @@ data class AmPlayerBackupPayload(
     val localScannerConfig: LocalScannerConfig? = null,
     val swipeRightAction: String? = null,
     val swipeLeftAction: String? = null,
+    val homeSectionOrder: List<String>? = null,
+    val hiddenHomeSections: List<String>? = null,
+    val cloudQueueSyncEnabled: Boolean? = null,
+    val cloudQueueAutoResumeEnabled: Boolean? = null,
 ) {
     companion object {
         const val LEGACY_V1_SCHEMA_VERSION = 1

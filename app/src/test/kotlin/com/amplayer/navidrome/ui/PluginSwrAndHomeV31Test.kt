@@ -175,6 +175,8 @@ class PluginSwrAndHomeV31Test {
                     is HomeShelfItem.Podcast -> item.toHeroEditorialOverlay()
                     is HomeShelfItem.SongItem -> item.toHeroEditorialOverlay()
                     is HomeShelfItem.ArtistItem -> item.toHeroEditorialOverlay()
+                    is HomeShelfItem.GenreItem -> item.toHeroEditorialOverlay()
+                    is HomeShelfItem.ArtistRadioItem -> item.toHeroEditorialOverlay()
                 }
                 isDailyRecommendationHeroLabel(overlay.genreLabel)
             },

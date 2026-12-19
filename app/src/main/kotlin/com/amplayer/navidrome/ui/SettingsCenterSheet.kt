@@ -102,6 +102,7 @@ import com.amplayer.navidrome.core.source.AudioQualityTier
 import com.amplayer.navidrome.data.AppLanguagePreference
 import com.amplayer.navidrome.data.AppLocaleController
 import com.amplayer.navidrome.data.AppUiPrefsSnapshot
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import com.amplayer.navidrome.debug.DebugEventRecorder
 import com.amplayer.navidrome.local.LocalFolderManifestCodec
@@ -126,6 +127,7 @@ import com.amplayer.navidrome.ui.settings.SettingsSubPageMetrics
 import com.amplayer.navidrome.ui.settings.rememberSettingsBackupSection
 import dagger.hilt.internal.GeneratedComponentManagerHolder
 import kotlinx.collections.immutable.ImmutableList
+import kotlinx.collections.immutable.ImmutableSet
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -213,6 +215,15 @@ fun SettingsCenterScreen(
     swipeLeftAction: TrackSwipeAction? = null,
     onSelectSwipeRightAction: ((TrackSwipeAction) -> Unit)? = null,
     onSelectSwipeLeftAction: ((TrackSwipeAction) -> Unit)? = null,
+    homeSectionOrder: ImmutableList<HomeSectionKey>? = null,
+    hiddenHomeSections: ImmutableSet<HomeSectionKey>? = null,
+    onToggleHomeSection: ((HomeSectionKey) -> Unit)? = null,
+    onSetHomeSectionOrder: ((List<HomeSectionKey>) -> Unit)? = null,
+    onResetHomeSectionsToDefault: (() -> Unit)? = null,
+    cloudQueueSyncEnabled: Boolean? = null,
+    cloudQueueAutoResumeEnabled: Boolean? = null,
+    onSetCloudQueueSyncEnabled: ((Boolean) -> Unit)? = null,
+    onSetCloudQueueAutoResumeEnabled: ((Boolean) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val density = LocalDensity.current
@@ -273,6 +284,33 @@ fun SettingsCenterScreen(
     }
     val resolvedOnSelectSwipeLeftAction: (TrackSwipeAction) -> Unit = onSelectSwipeLeftAction ?: { next ->
         perSourceStorageViewModel?.setSwipeLeftAction(next)
+    }
+    val vmHomeSectionOrder = perSourceStorageViewModel?.homeSectionOrder?.collectAsStateWithLifecycle()?.value
+    val vmHiddenHomeSections = perSourceStorageViewModel?.hiddenHomeSections?.collectAsStateWithLifecycle()?.value
+    val vmCloudQueueSyncEnabled = perSourceStorageViewModel?.cloudQueueSyncEnabled?.collectAsStateWithLifecycle()?.value
+    val vmCloudQueueAutoResumeEnabled = perSourceStorageViewModel?.cloudQueueAutoResumeEnabled?.collectAsStateWithLifecycle()?.value
+    val resolvedHomeSectionOrder = homeSectionOrder ?: vmHomeSectionOrder ?: HomeSectionKey.DefaultOrder
+    val resolvedHiddenHomeSections = hiddenHomeSections ?: vmHiddenHomeSections ?: HomeSectionKey.DefaultHidden
+    val resolvedOnToggleHomeSection: (HomeSectionKey) -> Unit = onToggleHomeSection ?: { key ->
+        perSourceStorageViewModel?.toggleHomeSection(key)
+    }
+    val resolvedOnSetHomeSectionOrder: (List<HomeSectionKey>) -> Unit = onSetHomeSectionOrder ?: { order ->
+        perSourceStorageViewModel?.setHomeSectionOrder(order)
+    }
+    val resolvedOnResetHomeSections: () -> Unit = onResetHomeSectionsToDefault ?: {
+        perSourceStorageViewModel?.resetHomeSectionsToDefault()
+    }
+    val resolvedCloudQueueSyncEnabled = cloudQueueSyncEnabled
+        ?: vmCloudQueueSyncEnabled
+        ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_SYNC_ENABLED
+    val resolvedCloudQueueAutoResumeEnabled = cloudQueueAutoResumeEnabled
+        ?: vmCloudQueueAutoResumeEnabled
+        ?: AppUiPrefsSnapshot.DEFAULT_CLOUD_QUEUE_AUTO_RESUME_ENABLED
+    val resolvedOnSetCloudQueueSyncEnabled: (Boolean) -> Unit = onSetCloudQueueSyncEnabled ?: { enabled ->
+        perSourceStorageViewModel?.setCloudQueueSyncEnabled(enabled)
+    }
+    val resolvedOnSetCloudQueueAutoResumeEnabled: (Boolean) -> Unit = onSetCloudQueueAutoResumeEnabled ?: { enabled ->
+        perSourceStorageViewModel?.setCloudQueueAutoResumeEnabled(enabled)
     }
     var activeSubPage by rememberSaveable { mutableStateOf(SettingsSubPage.ROOT) }
     var subPageNavForward by remember { mutableStateOf(true) }
@@ -786,6 +824,15 @@ fun SettingsCenterScreen(
                                         swipeLeftAction = resolvedSwipeLeftAction,
                                         onSelectSwipeRightAction = resolvedOnSelectSwipeRightAction,
                                         onSelectSwipeLeftAction = resolvedOnSelectSwipeLeftAction,
+                                        homeSectionOrder = resolvedHomeSectionOrder,
+                                        hiddenHomeSections = resolvedHiddenHomeSections,
+                                        onToggleHomeSection = resolvedOnToggleHomeSection,
+                                        onSetHomeSectionOrder = resolvedOnSetHomeSectionOrder,
+                                        onResetHomeSectionsToDefault = resolvedOnResetHomeSections,
+                                        cloudQueueSyncEnabled = resolvedCloudQueueSyncEnabled,
+                                        cloudQueueAutoResumeEnabled = resolvedCloudQueueAutoResumeEnabled,
+                                        onSetCloudQueueSyncEnabled = resolvedOnSetCloudQueueSyncEnabled,
+                                        onSetCloudQueueAutoResumeEnabled = resolvedOnSetCloudQueueAutoResumeEnabled,
                                         onBack = {
                                             subPageNavForward = false
                                             activeSubPage = SettingsSubPage.ROOT

@@ -13,6 +13,7 @@ import com.amplayer.navidrome.core.model.EndpointRouteMode
 import com.amplayer.navidrome.core.model.EndpointTlsMode
 import com.amplayer.navidrome.core.model.ReplayGainMode
 import com.amplayer.navidrome.core.model.TranscodeProfile
+import com.amplayer.navidrome.data.HomeSectionKey
 import com.amplayer.navidrome.data.TrackSwipeAction
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -48,6 +49,10 @@ internal object BackupArchiveCodec {
         "imageCacheLimitMb",
         "swipeRightAction",
         "swipeLeftAction",
+        "homeSectionOrder",
+        "hiddenHomeSections",
+        "cloudQueueSyncEnabled",
+        "cloudQueueAutoResumeEnabled",
     )
 
     private val json = Json {
@@ -209,6 +214,15 @@ internal fun decodeBackupTrackSwipeAction(raw: String, fieldName: String): Track
     requireNotNull(TrackSwipeAction.fromWireKeyOrNull(raw)) {
         "Unsupported backup $fieldName"
     }
+
+internal fun encodeBackupHomeSectionKeys(keys: Collection<HomeSectionKey>): List<String> =
+    keys.map { it.wireKey }
+
+internal fun decodeBackupHomeSectionOrder(rawKeys: List<String>): List<HomeSectionKey> =
+    HomeSectionKey.normalizeOrderFromRaw(rawKeys)
+
+internal fun decodeBackupHiddenHomeSections(rawKeys: List<String>): Set<HomeSectionKey> =
+    HomeSectionKey.parseHiddenFromRaw(rawKeys)
 
 internal fun encodeBackupRouteMode(mode: EndpointRouteMode): String = when (mode) {
     EndpointRouteMode.AUTO -> "AUTO"

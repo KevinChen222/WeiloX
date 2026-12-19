@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="home_section_starred_albums">收藏的专辑</string>
+    <string name="home_section_random_songs">随机歌曲</string>
+    <string name="home_section_random_artists">随机艺人</string>
+    <string name="home_section_artist_radio">艺人电台</string>
+    <string name="home_section_playlists">歌单</string>
+    <string name="home_section_genres">流派</string>
+    <string name="home_section_starred_songs">收藏的歌曲</string>
+
+    <string name="home_artist_radio_card_subtitle">艺人电台</string>
+    <string name="home_artist_radio_queue_title">%1$s 电台</string>
+    <string name="home_artist_radio_started_toast">正在播放 %1$s 电台</string>
+    <string name="home_artist_radio_empty_toast">未找到 %1$s 的相关电台歌曲</string>
+
+    <string name="home_customize_button">自定义主页</string>
+    <string name="home_editor_title">自定义主页</string>
+    <string name="home_editor_subtitle">选择在主页显示的板块，并拖动调整展示顺序。</string>
+    <string name="home_editor_reset">恢复默认</string>
+    <string name="home_editor_drag_a11y">拖动以调整板块顺序</string>
+    <string name="home_editor_move_up_a11y">上移</string>
+    <string name="home_editor_move_down_a11y">下移</string>
+    <string name="home_editor_enabled_count">%1$d / %2$d</string>
+
+    <string name="settings_personalization_home_section_header">主页板块</string>
+    <string name="settings_personalization_home_section_footer">开关更多主页内容板块并自定义展示顺序，不影响插件音源主页布局。</string>
+    <string name="settings_personalization_home_customize_row">自定义主页板块</string>
+
+    <string name="settings_personalization_cloud_queue_header">云端播放队列</string>
+    <string name="settings_personalization_cloud_queue_footer">与支持的 OpenSubsonic 服务器或插件跨设备同步当前播放队列。</string>
+    <string name="settings_cloud_queue_sync_title">跨设备同步播放队列</string>
+    <string name="settings_cloud_queue_sync_subtitle">在多台设备间保存并检查服务端播放队列进度。</string>
+    <string name="settings_cloud_queue_auto_resume_title">暂停时自动同步云端队列</string>
+    <string name="settings_cloud_queue_auto_resume_subtitle">当本机处于暂停状态且检测到更新的云端队列时直接载入，无需提示确认。</string>
+</resources>
