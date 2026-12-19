@@ -644,6 +644,21 @@ class Migration13To14Test {
             }
         }
 
+        override suspend fun setSongRating(
+            serverId: String,
+            songId: String,
+            rating: Int?,
+        ) {
+            connection.prepareStatement(
+                "UPDATE songs SET userRating = ? WHERE serverId = ? AND id = ?",
+            ).use { stmt ->
+                if (rating == null) stmt.setNull(1, Types.INTEGER) else stmt.setInt(1, rating)
+                stmt.setString(2, serverId)
+                stmt.setString(3, songId)
+                stmt.executeUpdate()
+            }
+        }
+
         private fun java.sql.PreparedStatement.bindSong(song: SongEntity) {
             setString(1, song.serverId)
             setString(2, song.id)

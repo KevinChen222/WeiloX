@@ -22,6 +22,7 @@ import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.shortcuts.AmAppShortcuts
+import com.amplayer.navidrome.ui.common.SongRatingDialog
 import com.amplayer.navidrome.ui.navigation.AlbumZoomController
 import com.amplayer.navidrome.ui.navigation.AppShellNavigationState
 import com.amplayer.navidrome.ui.navigation.BrowseRoute
@@ -160,6 +161,7 @@ internal fun AppShellGlobalDialogsHost(
     albumZoomController: AlbumZoomController? = null,
 ) {
     val mediaInfoSong by libraryBrowseViewModel.mediaInfoSong.collectAsStateWithLifecycle()
+    val ratingSong by libraryBrowseViewModel.ratingSong.collectAsStateWithLifecycle()
     val artistPickerTargets by libraryBrowseViewModel.artistPickerTargets.collectAsStateWithLifecycle()
 
     var lastMediaInfoSong by remember { mutableStateOf<Song?>(null) }
@@ -171,6 +173,19 @@ internal fun AppShellGlobalDialogsHost(
             song = song,
             visible = mediaInfoSong != null,
             onDismiss = libraryBrowseViewModel::dismissMediaInfo,
+        )
+    }
+
+    var lastRatingSong by remember { mutableStateOf<Song?>(null) }
+    if (ratingSong != null) {
+        lastRatingSong = ratingSong
+    }
+    lastRatingSong?.let { song ->
+        SongRatingDialog(
+            song = song,
+            visible = ratingSong != null,
+            onSelectRating = { rating -> libraryBrowseViewModel.setSongRating(song, rating) },
+            onDismiss = libraryBrowseViewModel::dismissRateSong,
         )
     }
 

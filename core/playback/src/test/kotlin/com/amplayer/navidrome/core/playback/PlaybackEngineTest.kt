@@ -3487,6 +3487,59 @@ class PlaybackEngineTest {
         }
     }
 
+    @Test
+    fun `updateSongRating optimistically syncs currentSong and matching queue items while isolating servers`() = runTest {
+        val serverA = ServerId("srv-rating-a")
+        val serverB = ServerId("srv-rating-b")
+        val harness = createHarness(
+            scheduler = testScheduler,
+            initialServer = ServerConfig(
+                id = serverA,
+                name = "Rating Server",
+                primaryUrl = "https://music.example.com",
+                username = "user",
+                authMode = AuthMode.SUBSONIC_TOKEN_SALT,
+            ),
+        )
+        try {
+            harness.attachPlayer()
+            testScheduler.runCurrent()
+
+            val track1 = song(serverA, "s1")
+            val track2 = song(serverA, "s2")
+            val otherServerTrack1 = song(serverB, "s1")
+            harness.engine.playSongs(listOf(track1, track2, otherServerTrack1), startIndex = 0)
+            testScheduler.runCurrent()
+
+            assertNull(harness.engine.uiState.value.currentSong?.userRating)
+
+            harness.engine.updateSongRating(serverA, "s1", 4)
+            assertEquals(4, harness.engine.uiState.value.currentSong?.userRating)
+            assertEquals(
+                listOf(4, null, null),
+                harness.engine.uiState.value.queueSnapshot.items.map { it.song.userRating },
+            )
+
+            // Updating a different server's identical song ID leaves serverA untouched
+            harness.engine.updateSongRating(serverB, "s1", 2)
+            assertEquals(4, harness.engine.uiState.value.currentSong?.userRating)
+            assertEquals(
+                listOf(4, null, 2),
+                harness.engine.uiState.value.queueSnapshot.items.map { it.song.userRating },
+            )
+
+            // Clearing via 0 or null resets currentSong.userRating to null
+            harness.engine.updateSongRating(serverA, "s1", 0)
+            assertNull(harness.engine.uiState.value.currentSong?.userRating)
+            assertEquals(
+                listOf(null, null, 2),
+                harness.engine.uiState.value.queueSnapshot.items.map { it.song.userRating },
+            )
+        } finally {
+            harness.close()
+        }
+    }
+
     private fun podcastSong(
         serverId: ServerId,
         episodeId: String,

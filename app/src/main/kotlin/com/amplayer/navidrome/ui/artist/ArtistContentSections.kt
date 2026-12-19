@@ -62,6 +62,7 @@ import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.common.SongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceArtwork
@@ -328,6 +329,7 @@ internal fun ArtistSongRowItem(
             },
             onGoToArtists = onGoToArtists,
             onShowMediaInfo = songActions::showMediaInfo,
+            onRateSong = songActions.rateSongCallbackFor(song),
         )
     }
 

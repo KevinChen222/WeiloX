@@ -28,7 +28,13 @@ interface SongActions {
     fun goToPodcast(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {}
     fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) {}
     fun downloadSong(song: Song) {}
+    fun rateSong(song: Song, rating: Int) {}
+    fun canRateSong(song: Song): Boolean = false
+    fun requestRateSong(song: Song) {}
 }
+
+internal fun SongActions.rateSongCallbackFor(song: Song): ((Song) -> Unit)? =
+    if (canRateSong(song)) ::requestRateSong else null
 
 internal object NoOpSongActions : SongActions
 

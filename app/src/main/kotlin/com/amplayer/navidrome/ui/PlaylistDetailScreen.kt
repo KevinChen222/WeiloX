@@ -127,6 +127,7 @@ import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.LocalIsNavTransitioning
 import com.amplayer.navidrome.ui.navigation.albumZoomSourceTopChrome
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.storageLabel
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
@@ -677,6 +678,7 @@ fun PlaylistDetailScreen(
                         contentType = { _, _ -> "playlist_track_row" },
                     ) { index, song ->
                         val isCurrent = song.id == currentPlayingSongId
+                        val songActions = LocalSongActions.current
                         val view = LocalView.current
                         val boundsHolder = remember { PlaylistTrackRowBoundsHolder() }
                         val rowInteraction = remember { MutableInteractionSource() }
@@ -700,6 +702,7 @@ fun PlaylistDetailScreen(
                                 onGoToAlbum = onGoToAlbum,
                                 onGoToArtists = onGoToArtists,
                                 onShowMediaInfo = onShowMediaInfo,
+                                onRateSong = songActions.rateSongCallbackFor(song),
                                 leadingActions = buildPlaylistTrackLeadingActions(
                                     songId = song.id,
                                     index = index,

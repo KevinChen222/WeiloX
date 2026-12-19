@@ -227,6 +227,12 @@ internal class DefaultPlaybackController(
 
     override fun toggleFavoriteArtist(artist: Artist) = playbackEngine.toggleFavoriteArtist(artist)
 
+    override fun updateSongRating(
+        serverId: ServerId,
+        songId: String,
+        rating: Int?,
+    ) = playbackEngine.updateSongRating(serverId = serverId, songId = songId, rating = rating)
+
     override fun clearError() = playbackEngine.clearError()
 
     override fun retryCurrentPlayback() {

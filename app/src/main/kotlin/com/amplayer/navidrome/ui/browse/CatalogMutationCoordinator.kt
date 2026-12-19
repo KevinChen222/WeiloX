@@ -1,6 +1,7 @@
 package com.amplayer.navidrome.ui.browse
 
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.database.LibraryRepository
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.Playlist
@@ -8,10 +9,12 @@ import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerConfig
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
+import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.playback.PlaybackController
 import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.source.PluginCollectionType
 import com.amplayer.navidrome.core.source.SourceRegistry
+import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
 import com.amplayer.navidrome.core.subsonic.model.PlaylistWithSongs
 import com.amplayer.navidrome.ui.DetailRouteKey
 import com.amplayer.navidrome.ui.PluginMutationNotice
@@ -44,6 +47,10 @@ internal class CatalogMutationCoordinator(
     private val detailCoordinator: DetailRouteCoordinator,
     private val pluginCoordinator: PluginLibraryCoordinator,
     private val getString: (Int, Array<out Any>) -> String = { id, _ -> id.toString() },
+    private val libraryRepository: LibraryRepository? = null,
+    private val subsonicApiClient: SubsonicApiClient? = null,
+    private val pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = null,
+    private val pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = null,
 ) {
     private val _pluginMutationNotices = Channel<PluginMutationNotice>(Channel.BUFFERED)
     val pluginMutationNotices: Flow<PluginMutationNotice> = _pluginMutationNotices.receiveAsFlow()
@@ -52,6 +59,165 @@ internal class CatalogMutationCoordinator(
 
     fun emitNotice(notice: PluginMutationNotice) {
         _pluginMutationNotices.trySend(notice)
+    }
+
+    fun emitUnsupportedRatingNotice() {
+        _pluginMutationNotices.trySend(PluginMutationNotice(str(R.string.song_rating_unsupported_toast)))
+    }
+
+    fun canRateSong(song: Song): Boolean {
+        if (song.isPodcastEpisode) return false
+        return when {
+            song.serverId.isSubsonicServerId -> true
+            song.serverId.isLocalFolderId -> true
+            song.serverId.isPluginId -> pluginRatingCapabilityProvider?.invoke(song.serverId) == true
+            else -> false
+        }
+    }
+
+    fun setSongRating(song: Song, rating: Int) {
+        if (!canRateSong(song)) {
+            emitUnsupportedRatingNotice()
+            return
+        }
+        val targetRating = rating.coerceIn(0, 5)
+        val normalizedRating = targetRating.takeIf { it in 1..5 }
+        val previousRating = song.userRating
+
+        if (song.serverId.isSubsonicServerId && playbackState.value.offlineMode) {
+            _pluginMutationNotices.trySend(
+                PluginMutationNotice(
+                    message = str(R.string.song_rating_offline_toast),
+                    isError = true,
+                ),
+            )
+            return
+        }
+
+        if (song.serverId.isPluginId) {
+            val snapshot = pluginCoordinator.pluginLibraryState.value
+            if (snapshot.serverId == song.serverId && snapshot.supportsUserAuth && !snapshot.isLoggedIn) {
+                _pluginMutationNotices.trySend(
+                    PluginMutationNotice(
+                        message = str(R.string.bm_mutation_login_required),
+                        isError = true,
+                        requiresAuth = true,
+                    ),
+                )
+                return
+            }
+            val handler = pluginRatingHandler
+            if (handler == null) {
+                emitUnsupportedRatingNotice()
+                return
+            }
+            val epoch = sessionCoordinator.currentEpoch()
+            applyLocalSongRatingOptimistic(song, normalizedRating)
+            scope.launch {
+                val result = runCatchingCancellable { handler(song, targetRating).getOrThrow() }
+                val succeeded = result.getOrNull() == true
+                if (succeeded) {
+                    if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
+                        emitRatingSavedNotice(targetRating)
+                    }
+                } else {
+                    applyLocalSongRatingOptimistic(song, previousRating)
+                    if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
+                        val err = result.exceptionOrNull()
+                        if (err != null) {
+                            emitPluginMutationFailure(err, fallback = str(R.string.song_rating_failed_toast))
+                        } else {
+                            _pluginMutationNotices.trySend(
+                                PluginMutationNotice(str(R.string.song_rating_failed_toast), isError = true),
+                            )
+                        }
+                    }
+                }
+            }
+            return
+        }
+
+        val epoch = sessionCoordinator.currentEpoch()
+        applyLocalSongRatingOptimistic(song, normalizedRating)
+
+        if (song.serverId.isLocalFolderId) {
+            scope.launch {
+                val persistResult = runCatchingCancellable {
+                    libraryRepository?.setSongRating(song.serverId, song.id, normalizedRating)
+                }
+                if (persistResult.isSuccess) {
+                    if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
+                        emitRatingSavedNotice(targetRating)
+                    }
+                } else {
+                    applyLocalSongRatingOptimistic(song, previousRating)
+                    if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
+                        _pluginMutationNotices.trySend(
+                            PluginMutationNotice(str(R.string.song_rating_failed_toast), isError = true),
+                        )
+                    }
+                }
+            }
+            return
+        }
+
+        // Subsonic server: optimistic Room + playback update, sync via /rest/setRating, rollback on failure.
+        scope.launch {
+            runCatchingCancellable {
+                libraryRepository?.setSongRating(song.serverId, song.id, normalizedRating)
+            }
+            val serverResult = runCatchingCancellable {
+                val api = subsonicApiClient ?: error("SubsonicApiClient unavailable")
+                api.setRating(song.serverId, song.id, targetRating)
+            }
+            if (serverResult.isSuccess) {
+                if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
+                    emitRatingSavedNotice(targetRating)
+                }
+            } else {
+                runCatchingCancellable {
+                    libraryRepository?.setSongRating(song.serverId, song.id, previousRating)
+                }
+                applyLocalSongRatingOptimistic(song, previousRating)
+                if (sessionCoordinator.isSessionCurrent(epoch, song.serverId)) {
+                    _pluginMutationNotices.trySend(
+                        PluginMutationNotice(str(R.string.song_rating_failed_toast), isError = true),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun applyLocalSongRatingOptimistic(song: Song, rating: Int?) {
+        playbackController.updateSongRating(
+            serverId = song.serverId,
+            songId = song.id,
+            rating = rating,
+        )
+        val albumId = song.albumId?.takeIf { it.isNotBlank() } ?: return
+        val key = DetailRouteKey(serverId = song.serverId, entityId = albumId)
+        synchronized(detailCoordinator.commitLock) {
+            detailCoordinator.albumDetailCache.updateDetailIfPresent(key) { detail ->
+                if (detail.songs.none { it.id == song.id }) {
+                    detail
+                } else {
+                    detail.copy(
+                        songs = detail.songs.map { item ->
+                            if (item.id == song.id) item.copy(userRating = rating) else item
+                        }.toImmutableList(),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun emitRatingSavedNotice(targetRating: Int) {
+        val message = if (targetRating in 1..5) {
+            str(R.string.song_rating_saved_toast, targetRating)
+        } else {
+            str(R.string.song_rating_cleared_toast)
+        }
+        _pluginMutationNotices.trySend(PluginMutationNotice(message))
     }
 
     fun toggleFavoriteCurrent() {

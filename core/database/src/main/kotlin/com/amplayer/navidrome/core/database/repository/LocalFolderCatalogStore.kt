@@ -129,6 +129,7 @@ internal class LocalFolderCatalogStore(
                         isStarred = prev.isStarred,
                         starredAtEpochMs = prev.starredAtEpochMs,
                         playCount = maxOf(prev.playCount, song.playCount),
+                        userRating = prev.userRating ?: song.userRating,
                     )
                 } else {
                     song

@@ -89,6 +89,7 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
 import com.amplayer.navidrome.ui.navigation.BindDockScrollMinimization
 import com.amplayer.navidrome.ui.navigation.LocalAlbumZoomTopChromeKey
@@ -603,6 +604,7 @@ fun LibrarySongsScreen(
                             onGoToAlbum = songActions::goToAlbum,
                             onGoToArtists = songActions::goToArtists,
                             onShowMediaInfo = songActions::showMediaInfo,
+                            onRateSong = songActions.rateSongCallbackFor(song),
                         )
                     }
 

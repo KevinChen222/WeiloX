@@ -912,6 +912,19 @@ class OfflineFirstLibraryRepository internal constructor(
         return songDao.getSong(serverId = serverId.value, songId = songId)?.toDomain()
     }
 
+    override suspend fun setSongRating(
+        serverId: ServerId,
+        songId: String,
+        rating: Int?,
+    ) {
+        if (songId.isBlank()) return
+        songDao.setSongRating(
+            serverId = serverId.value,
+            songId = songId,
+            rating = normalizeSongUserRating(rating),
+        )
+    }
+
     override suspend fun getCachedSongsByAlbumIds(
         serverId: ServerId,
         albumIds: List<String>,
@@ -1017,6 +1030,11 @@ class OfflineFirstLibraryRepository internal constructor(
         const val FULL_SONG_SYNC_LIST_TYPE = "FULL_LIBRARY_SEARCH3_SONGS"
         const val FULL_ALBUM_SYNC_LIST_TYPE = "FULL_LIBRARY_ALBUMS"
     }
+}
+
+internal fun normalizeSongUserRating(rating: Int?): Int? = when {
+    rating == null || rating <= 0 -> null
+    else -> rating.coerceIn(1, 5)
 }
 
 internal data class LibraryBrowseScope(val serverId: ServerId, val musicFolderId: String?)

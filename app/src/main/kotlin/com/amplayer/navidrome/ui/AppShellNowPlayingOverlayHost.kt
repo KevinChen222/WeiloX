@@ -187,6 +187,8 @@ private fun NowPlayingFullScreenHost(
             onCycleRepeatMode = libraryBrowseViewModel::cycleRepeatMode,
             onToggleAutoplay = libraryBrowseViewModel::toggleAutoplay,
             onToggleFavoriteCurrent = libraryBrowseViewModel::toggleFavoriteCurrent,
+            canRateSong = libraryBrowseViewModel::canRateSong,
+            onRateSong = libraryBrowseViewModel::setSongRating,
             onDismissError = libraryBrowseViewModel::clearPlaybackError,
             onRetryPlayback = libraryBrowseViewModel::retryPlayback,
             onRemediatePluginError = onRemediatePluginPlaybackError,

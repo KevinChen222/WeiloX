@@ -82,6 +82,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.ArtistAvatarArtwork
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.PluginAndPodcastIcons
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -614,6 +615,7 @@ internal fun LibraryStarredScreen(
                                     onGoToPodcast = songActions::goToPodcast,
                                     onGoToArtists = songActions::goToArtists,
                                     onShowMediaInfo = songActions::showMediaInfo,
+                                    onRateSong = songActions.rateSongCallbackFor(song),
                                 )
                             }
                             Column(modifier = Modifier.fillMaxWidth()) {

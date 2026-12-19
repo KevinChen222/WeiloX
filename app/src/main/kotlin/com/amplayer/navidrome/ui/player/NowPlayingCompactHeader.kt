@@ -4,9 +4,12 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.ui.util.lerp
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,7 +22,9 @@ import androidx.compose.foundation.shape.CircleShape
 import ui.feice.mochi.basic.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +95,7 @@ internal fun NowPlayingCompactHeader(
     onToggleFavorite: () -> Unit,
     onOpenMore: (Rect, String) -> Unit,
     modifier: Modifier = Modifier,
+    onLongPressFavorite: ((Rect?) -> Unit)? = null,
     onOpenGoToSheet: (() -> Unit)? = null,
     onOpenGoToMenu: ((Rect, String) -> Unit)? = null,
     goToMenuAnchorId: String = NOW_PLAYING_COMPACT_GOTO_ANCHOR_ID,
@@ -215,6 +221,7 @@ internal fun NowPlayingCompactHeader(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(NOW_PLAYING_CIRCLE_BUTTON_GAP),
             ) {
+                var favoriteButtonRect by remember { mutableStateOf<Rect?>(null) }
                 CircularArtworkPillButton(
                     icon = WeiloMochiIcons.star(selected = isStarred),
                     contentDescription = stringResource(
@@ -227,6 +234,17 @@ internal fun NowPlayingCompactHeader(
                     onClick = {
                         haptics.tick()
                         onToggleFavorite()
+                    },
+                    onLongPress = onLongPressFavorite?.let { openRating ->
+                        {
+                            haptics.longPress()
+                            openRating(favoriteButtonRect)
+                        }
+                    },
+                    onBoundsChanged = if (onLongPressFavorite != null) {
+                        { rect -> favoriteButtonRect = rect }
+                    } else {
+                        null
                     },
                 )
                 CircularArtworkMenuTriggerButton(
@@ -294,6 +312,7 @@ internal fun CircularArtworkMenuTriggerButton(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun CircularArtworkPillButton(
     icon: ImageVector,
@@ -303,21 +322,61 @@ internal fun CircularArtworkPillButton(
     testTag: String,
     onClick: () -> Unit,
     extraScaleProvider: (() -> Float)? = null,
+    onLongPress: (() -> Unit)? = null,
+    onBoundsChanged: ((Rect) -> Unit)? = null,
 ) {
     val onArtworkBlur = LocalLiquidGlassTuning.current.optics.onArtworkButton.blurRadius
+    val boundsModifier = if (onBoundsChanged != null) {
+        Modifier.onGloballyPositioned { coords ->
+            if (coords.isAttached && coords.size.width > 0 && coords.size.height > 0) {
+                onBoundsChanged(coords.boundsInRoot())
+            }
+        }
+    } else {
+        Modifier
+    }
+    val interactionModifier = if (onLongPress != null) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val pressScale by animateFloatAsState(
+            targetValue = if (isPressed) 0.92f else 1f,
+            animationSpec = spring(dampingRatio = 0.72f, stiffness = 420f),
+            label = "np_pill_press_scale",
+        )
+        Modifier
+            .graphicsLayer {
+                scaleX = pressScale
+                scaleY = pressScale
+            }
+            .semantics {
+                this.contentDescription = contentDescription
+            }
+            .clip(CircleShape)
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+                onLongClick = onLongPress,
+            )
+    } else {
+        Modifier.liquidInteractiveGlass(
+            onClick = onClick,
+            shape = CircleShape,
+            allowVerticalScrollYield = false,
+            role = Role.Button,
+            highlightColor = Color.White,
+            isLightSurface = false,
+            contentDescription = contentDescription,
+        )
+    }
     Box(
         modifier = Modifier
             .size(NOW_PLAYING_CIRCLE_BUTTON_SIZE)
+            .then(boundsModifier)
             .testTag(testTag)
-            .liquidInteractiveGlass(
-                onClick = onClick,
-                shape = CircleShape,
-                allowVerticalScrollYield = false,
-                role = Role.Button,
-                highlightColor = Color.White,
-                isLightSurface = false,
-                contentDescription = contentDescription,
-            )
+            .then(interactionModifier)
             .liquidGlassSurface(
                 shape = CircleShape,
                 blurRadius = onArtworkBlur,

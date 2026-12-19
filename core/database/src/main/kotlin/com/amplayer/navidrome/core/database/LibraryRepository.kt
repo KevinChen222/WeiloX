@@ -481,6 +481,16 @@ interface LibraryRepository {
     suspend fun getSong(serverId: ServerId, songId: String): Song? = null
 
     /**
+     * Persists a 1..5 star rating for `(serverId, songId)` in Room, or clears it (`null`) when
+     * [rating] is `null` or `<= 0`.
+     */
+    suspend fun setSongRating(
+        serverId: ServerId,
+        songId: String,
+        rating: Int?,
+    ) {}
+
+    /**
      * One-shot Room read of cached songs across [albumIds], grouped by `albumId`.
      */
     suspend fun getCachedSongsByAlbumIds(

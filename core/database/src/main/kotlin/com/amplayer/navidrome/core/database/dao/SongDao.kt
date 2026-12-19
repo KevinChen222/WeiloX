@@ -105,6 +105,7 @@ interface SongDao {
                         isStarred = mergedStarred,
                         starredAtEpochMs = entity.starredAtEpochMs
                             ?: if (mergedStarred) existing.starredAtEpochMs else null,
+                        userRating = entity.userRating ?: existing.userRating,
                         sourcePayloadJson = entity.sourcePayloadJson?.takeIf { it.isNotBlank() }
                             ?: existing.sourcePayloadJson,
                     )
@@ -223,6 +224,19 @@ interface SongDao {
         songId: String,
         isStarred: Boolean,
         starredAtEpochMs: Long?,
+    )
+
+    @Query(
+        """
+        UPDATE songs
+        SET userRating = :rating
+        WHERE serverId = :serverId AND id = :songId
+        """,
+    )
+    suspend fun setSongRating(
+        serverId: String,
+        songId: String,
+        rating: Int?,
     )
 
     @Query(

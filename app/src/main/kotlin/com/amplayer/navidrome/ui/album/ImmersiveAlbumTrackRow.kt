@@ -54,7 +54,9 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.AlbumMetadataFormatter
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.ShareMediaHelper
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.resolveSongDownloadActionOutcome
@@ -159,6 +161,7 @@ internal fun AlbumTrackSwipeRowItem(
 ) {
     val colors = AmTheme.colors
     val context = LocalContext.current
+    val songActions = LocalSongActions.current
     val isSongDownloaded = song.id in downloadedSongIds
     val openSongContextMenu: (Float, Rect?, String?) -> Unit = { anchorY, anchorBounds, anchorId ->
         contextMenu?.showSongMenu(
@@ -190,6 +193,7 @@ internal fun AlbumTrackSwipeRowItem(
                 )
             },
             showQueueActions = true,
+            onRateSong = songActions.rateSongCallbackFor(song),
             onToggleStar = { target ->
                 onToggleStar(target)
                 toastController.showSuccess(

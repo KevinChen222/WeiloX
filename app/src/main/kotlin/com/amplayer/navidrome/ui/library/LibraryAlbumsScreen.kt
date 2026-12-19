@@ -56,6 +56,7 @@ import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.buildLibraryAlbumLetterIndexMap
 import com.amplayer.navidrome.ui.buildLibraryAlbumSortMenuActions
 import com.amplayer.navidrome.ui.common.LocalSongActions
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.pillLabelRes
 import com.amplayer.navidrome.ui.formatLibraryGridAlbumSubtitle
 import com.amplayer.navidrome.ui.libraryAllAlbumsGridItems
@@ -449,6 +450,7 @@ internal fun LibraryAlbumsScreen(
                             onGoToAlbum = songActions::goToAlbum,
                             onGoToArtists = songActions::goToArtists,
                             onShowMediaInfo = songActions::showMediaInfo,
+                            onRateSong = songActions.rateSongCallbackFor(song),
                         )
                     },
                     albumViewMode = albumViewMode,
