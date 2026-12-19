@@ -9,7 +9,7 @@
 > - 若根目录存在未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时须一并遵守；严禁将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与零截断纪律**：每次功能/架构/配置更新均须同步更新本文档；凡涉及插件契约、运行时、网络/DRM/自适应流、预热或插件 UI/导航行为的改动，必同步更新中英双语插件指南与 SDK Schema/类型；删除过时旧述，**全篇严控 `<= 42 KB` 且 `<= 400` 行**。
 
-1. **当前版本与递增**：当前 **`2.0.53`**（`versionCode = 118`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。日常交付递增 `versionName` 末位与 `versionCode` `+1` 并同步精简本文档。
+1. **当前版本与递增**：当前 **`2.0.54`**（`versionCode = 119`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。日常交付递增 `versionName` 末位与 `versionCode` `+1` 并同步精简本文档。
 2. **标准构建与发布顺序**：
    - ① 跑 `verifyJvm`，默认仅编 `arm64-v8a` Release APK + `:app:lintVitalRelease`（仅调试/Motion Lab 时编 Debug）；有未入库 `keystore.properties`（或 `SIGNING_KEYSTORE_*`）自动正式签名（v2+v3），否则回退 `debug` 由 CI 重签；
    - ② 同步本文档并**默认仅推送 `origin/main`**（`https://github.com/KevinChen222/WeiloX`），**不自动触发 `Build APK` workflow**；

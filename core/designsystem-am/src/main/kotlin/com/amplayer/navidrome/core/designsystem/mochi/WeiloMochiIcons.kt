@@ -82,6 +82,8 @@ object WeiloMochiIcons {
     val Sync: WeiloMochiIconSpec = WeiloMochiIconSpec("sync")
     val Grid: WeiloMochiIconSpec = WeiloMochiIconSpec("grid")
     val ListView: WeiloMochiIconSpec = WeiloMochiIconSpec("list")
+    val Albums: WeiloMochiIconSpec = WeiloMochiIconSpec("albums")
+    val MusicalNote: WeiloMochiIconSpec = WeiloMochiIconSpec("musical-note")
     val Options: WeiloMochiIconSpec = WeiloMochiIconSpec("options")
     val Funnel: WeiloMochiIconSpec = WeiloMochiIconSpec("funnel")
     val Server: WeiloMochiIconSpec = WeiloMochiIconSpec("server")
@@ -198,6 +200,18 @@ object WeiloMochiIcons {
     @Composable
     fun musicalNotes(selected: Boolean = false): ImageVector =
         resolveOrFallback(MusicalNotes, selected = selected, fallback = AmIcons.MusicNote)
+
+    @Composable
+    fun musicalNote(selected: Boolean = false): ImageVector =
+        resolveOrFallback(MusicalNote, selected = selected, fallback = AmIcons.MusicNote)
+
+    @Composable
+    fun listView(selected: Boolean = false): ImageVector =
+        resolveOrFallback(ListView, selected = selected, fallback = AmIcons.QueueList)
+
+    @Composable
+    fun albums(selected: Boolean = false): ImageVector =
+        resolveOrFallback(Albums, selected = selected, fallback = AmIcons.Library)
 
     @Composable
     fun folder(selected: Boolean = false): ImageVector =

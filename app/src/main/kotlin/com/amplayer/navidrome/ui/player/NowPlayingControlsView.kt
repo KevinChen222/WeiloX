@@ -93,6 +93,7 @@ internal data class NowPlayingVibrantColors(
     val timestampBase: Color,
     val timestampRestAlpha: Float,
     val timestampScrubAlpha: Float,
+    val qualityBadgeAlpha: Float,
     val volumeLow: Color,
     val volumeHigh: Color,
 )
@@ -123,6 +124,7 @@ internal fun resolveNowPlayingVibrantColors(
     }
     val artistAlpha = resolveNowPlayingArtistAlpha(safeLum)
     val timestampRestAlpha = lerp(0.62f, 0.74f, brightT)
+    val qualityBadgeAlpha = lerp(0.72f, 0.78f, brightT)
     val volumeLowAlpha = lerp(0.66f, 0.78f, brightT)
     val volumeHighAlpha = lerp(0.76f, 0.86f, brightT)
     return NowPlayingVibrantColors(
@@ -130,6 +132,7 @@ internal fun resolveNowPlayingVibrantColors(
         timestampBase = vibrantTint,
         timestampRestAlpha = timestampRestAlpha,
         timestampScrubAlpha = 0.92f,
+        qualityBadgeAlpha = qualityBadgeAlpha,
         volumeLow = vibrantTint.copy(alpha = volumeLowAlpha),
         volumeHigh = vibrantTint.copy(alpha = volumeHighAlpha),
     )

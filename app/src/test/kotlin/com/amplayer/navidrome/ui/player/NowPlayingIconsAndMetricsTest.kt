@@ -921,6 +921,16 @@ class NowPlayingIconsAndMetricsTest {
         )
         assertEquals(NOW_PLAYING_ARTIST_BRIGHT_MAX_ALPHA, brightWarm.artist.alpha, 0.005f)
         assertTrue(brightWarm.timestampRestAlpha > neutral.timestampRestAlpha)
+        assertEquals(0.72f, neutral.qualityBadgeAlpha, 1e-4f)
+        assertEquals(0.78f, brightWarm.qualityBadgeAlpha, 1e-4f)
+        assertEquals(18f, QUALITY_BADGE_PILL_HEIGHT_DP, 1e-4f)
+        assertEquals(3.5f, QUALITY_BADGE_CORNER_RADIUS_DP, 1e-4f)
+        assertEquals(0.12f, QUALITY_BADGE_BG_ALPHA, 1e-4f)
+        assertEquals(
+            AmIcons.LosslessBadge.viewportWidth / AmIcons.LosslessBadge.viewportHeight,
+            QUALITY_BADGE_WAVE_WIDTH_DP / QUALITY_BADGE_WAVE_HEIGHT_DP,
+            0.01f,
+        )
         assertTrue(brightWarm.volumeLow.alpha > neutral.volumeLow.alpha)
         assertTrue(brightWarm.volumeHigh.alpha > neutral.volumeHigh.alpha)
     }

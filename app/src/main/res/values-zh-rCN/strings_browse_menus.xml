@@ -195,15 +195,15 @@
     <string name="bm_library_loading_scoped_albums">正在加载「%1$s」专辑…</string>
     <string name="bm_library_empty_scoped_albums">暂无「%1$s」专辑</string>
     <string name="bm_library_album_tracks_suffix"> · %1$d 首</string>
-    <string name="bm_library_songs_title">单曲</string>
-    <string name="bm_library_songs_refresh_online">刷新在线曲库单曲</string>
-    <string name="bm_library_songs_liked_count">%1$d 首喜欢的单曲</string>
-    <string name="bm_library_songs_count_sorted">%1$d 首单曲 · %2$s</string>
-    <string name="bm_library_songs_loading">正在加载曲库单曲…</string>
-    <string name="bm_library_songs_empty_online">暂无已索引单曲</string>
-    <string name="bm_library_songs_empty_local">当前资料库暂无单曲</string>
-    <string name="bm_library_songs_sync_hint">点击下方按钮从服务器同步全部单曲到本地索引。</string>
-    <string name="bm_library_songs_refresh_cta">刷新单曲</string>
+    <string name="bm_library_songs_title">歌曲</string>
+    <string name="bm_library_songs_refresh_online">刷新在线曲库歌曲</string>
+    <string name="bm_library_songs_liked_count">%1$d 首喜欢的歌曲</string>
+    <string name="bm_library_songs_count_sorted">%1$d 首歌曲 · %2$s</string>
+    <string name="bm_library_songs_loading">正在加载曲库歌曲…</string>
+    <string name="bm_library_songs_empty_online">暂无已索引歌曲</string>
+    <string name="bm_library_songs_empty_local">当前资料库暂无歌曲</string>
+    <string name="bm_library_songs_sync_hint">点击下方按钮从服务器同步全部歌曲到本地索引。</string>
+    <string name="bm_library_songs_refresh_cta">刷新歌曲</string>
 
     <!-- Playlist detail & storage -->
     <string name="bm_playlist_storage_device">仅本设备</string>

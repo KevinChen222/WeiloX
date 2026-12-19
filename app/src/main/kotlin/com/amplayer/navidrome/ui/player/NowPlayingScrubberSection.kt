@@ -44,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.PlatformTextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -52,8 +53,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.amplayer.navidrome.R
 import com.amplayer.navidrome.core.designsystem.components.AmElasticSlider
 import com.amplayer.navidrome.core.designsystem.components.rememberAmHaptics
-import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
+import com.amplayer.navidrome.core.designsystem.theme.cachedMochiRoundedRectangle
 import com.amplayer.navidrome.core.designsystem.theme.tabularNumbers
 import com.amplayer.navidrome.core.liquidglass.components.liquidInteractiveGlass
 import com.amplayer.navidrome.core.model.Song
@@ -248,7 +249,7 @@ internal fun NowPlayingProgressSection(
         animationSpec = spring(dampingRatio = 0.60f, stiffness = 220f),
         label = "np_time_alpha",
     )
-    val badgeShape = AmHardwareShapes.Badge
+    val badgeShape = cachedMochiRoundedRectangle(QUALITY_BADGE_CORNER_RADIUS_DP.dp)
 
     Column(modifier = modifier.fillMaxWidth()) {
         AmElasticSlider(
@@ -362,31 +363,16 @@ internal fun NowPlayingProgressSection(
                         highlightColor = Color.White,
                         isLightSurface = false,
                     )
-                    .then(
-                        if (badgeSnapshot.isAtmos) {
-                            // Apple Music-style borderless Dolby Atmos emblem without enclosing pill/frame.
-                            Modifier.padding(horizontal = 4.dp)
-                        } else {
-                            Modifier
-                                .clip(badgeShape)
-                                .background(Color.White.copy(alpha = 0.13f), badgeShape)
-                                .padding(horizontal = 7.dp)
-                        },
-                    )
                 Box(
                     modifier = badgeModifier,
                     contentAlignment = Alignment.Center,
                 ) {
+                    val baseBadgeStyle = AmTheme.typography.badgeMicro
                     MochiBlurCrossfade(
                         targetState = badgeSnapshot,
                         transition = MochiBlurTransitions.Subtle,
                         contentAlignment = Alignment.Center,
                     ) { snapshot ->
-                        val snapshotTint = if (snapshot.isAtmos) {
-                            Color.White.copy(alpha = 0.88f)
-                        } else {
-                            Color.White.copy(alpha = 0.78f)
-                        }
                         when {
                             snapshot.isAtmos -> {
                                 val fontScale = LocalDensity.current.fontScale
@@ -398,54 +384,75 @@ internal fun NowPlayingProgressSection(
                                         extraBaselineBiasFraction = -0.024f,
                                     )
                                 }
+                                // Borderless Dolby Atmos emblem shares timestamp ink and deferred alpha.
                                 Image(
                                     painter = rememberVectorPainter(NowPlayingIcons.DolbyAtmosWordmark),
                                     contentDescription = snapshot.label.text,
-                                    colorFilter = ColorFilter.tint(snapshotTint),
+                                    colorFilter = ColorFilter.tint(vibrantColors.timestampBase),
                                     modifier = Modifier
+                                        .padding(horizontal = 4.dp)
                                         .size(
                                             width = atmosMetrics.widthDp.dp,
                                             height = atmosMetrics.heightDp.dp,
                                         )
-                                        .offset(y = atmosMetrics.verticalOffsetDp.dp),
+                                        .offset(y = atmosMetrics.verticalOffsetDp.dp)
+                                        .graphicsLayer { alpha = timeAlphaState.value },
                                 )
-                            }
-                            snapshot.isLossless -> {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                ) {
-                                    Image(
-                                        painter = rememberVectorPainter(NowPlayingIcons.Lossless),
-                                        contentDescription = null,
-                                        colorFilter = ColorFilter.tint(snapshotTint),
-                                        modifier = Modifier.size(width = 16.2.dp, height = 8.5.dp),
-                                    )
-                                    BasicText(
-                                        text = snapshot.label,
-                                        style = AmTheme.typography.badgeMicro.copy(
-                                            fontSize = 10.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            lineHeight = 13.sp,
-                                            color = snapshotTint,
-                                        ),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                }
                             }
                             else -> {
-                                BasicText(
-                                    text = snapshot.label,
-                                    style = AmTheme.typography.badgeMicro.copy(
-                                        fontSize = 10.5.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        lineHeight = 13.sp,
-                                        color = snapshotTint,
-                                    ),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                val pillTint = vibrantColors.timestampBase.copy(
+                                    alpha = vibrantColors.qualityBadgeAlpha,
                                 )
+                                val badgeTextStyle = remember(baseBadgeStyle, pillTint) {
+                                    baseBadgeStyle.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        lineHeight = 12.sp,
+                                        letterSpacing = 0.1.sp,
+                                        color = pillTint,
+                                        platformStyle = PlatformTextStyle(includeFontPadding = false),
+                                    )
+                                }
+                                val pillModifier = Modifier
+                                    .height(QUALITY_BADGE_PILL_HEIGHT_DP.dp)
+                                    .clip(badgeShape)
+                                    .background(Color.White.copy(alpha = QUALITY_BADGE_BG_ALPHA), badgeShape)
+                                    .padding(horizontal = QUALITY_BADGE_HORIZONTAL_PADDING_DP.dp)
+                                if (snapshot.isLossless) {
+                                    Row(
+                                        modifier = pillModifier,
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Image(
+                                            painter = rememberVectorPainter(NowPlayingIcons.Lossless),
+                                            contentDescription = null,
+                                            colorFilter = ColorFilter.tint(pillTint),
+                                            modifier = Modifier.size(
+                                                width = QUALITY_BADGE_WAVE_WIDTH_DP.dp,
+                                                height = QUALITY_BADGE_WAVE_HEIGHT_DP.dp,
+                                            ),
+                                        )
+                                        BasicText(
+                                            text = snapshot.label,
+                                            style = badgeTextStyle,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                } else {
+                                    Box(
+                                        modifier = pillModifier,
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        BasicText(
+                                            text = snapshot.label,
+                                            style = badgeTextStyle,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -454,6 +461,13 @@ internal fun NowPlayingProgressSection(
         }
     }
 }
+
+internal const val QUALITY_BADGE_PILL_HEIGHT_DP: Float = 18f
+internal const val QUALITY_BADGE_CORNER_RADIUS_DP: Float = 3.5f
+internal const val QUALITY_BADGE_HORIZONTAL_PADDING_DP: Float = 6.5f
+internal const val QUALITY_BADGE_WAVE_WIDTH_DP: Float = 14.8f
+internal const val QUALITY_BADGE_WAVE_HEIGHT_DP: Float = 7.8f
+internal const val QUALITY_BADGE_BG_ALPHA: Float = 0.12f
 
 @Immutable
 private data class QualityBadgeSnapshot(

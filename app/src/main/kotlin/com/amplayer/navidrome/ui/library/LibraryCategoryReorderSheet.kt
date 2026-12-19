@@ -40,7 +40,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.amplayer.navidrome.R
-import com.amplayer.navidrome.core.designsystem.components.AmIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiIcons
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloMochiListCard
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiListColors
@@ -672,10 +671,10 @@ private fun PluginCustomLibrarySectionRow(
 @Composable
 private fun LibraryCategoryKey.vectorIcon(): ImageVector = when (this) {
     LibraryCategoryKey.DOWNLOADS -> WeiloMochiIcons.cloudDownload(selected = false)
-    LibraryCategoryKey.PLAYLISTS -> AmIcons.QueueList
+    LibraryCategoryKey.PLAYLISTS -> WeiloMochiIcons.listView(selected = false)
     LibraryCategoryKey.ARTISTS -> WeiloMochiIcons.people(selected = false)
-    LibraryCategoryKey.ALBUMS -> AmIcons.Library
-    LibraryCategoryKey.SONGS -> AmIcons.MusicNote
+    LibraryCategoryKey.ALBUMS -> WeiloMochiIcons.albums(selected = false)
+    LibraryCategoryKey.SONGS -> WeiloMochiIcons.musicalNote(selected = false)
     LibraryCategoryKey.GENRES -> WeiloMochiIcons.musicalNotes(selected = false)
     LibraryCategoryKey.STARRED -> WeiloMochiIcons.star(selected = false)
     LibraryCategoryKey.MUSIC_FOLDERS -> WeiloMochiIcons.folder(selected = false)

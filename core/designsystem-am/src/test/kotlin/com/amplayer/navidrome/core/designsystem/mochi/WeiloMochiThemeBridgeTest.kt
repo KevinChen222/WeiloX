@@ -601,6 +601,18 @@ class WeiloMochiThemeBridgeTest {
         assertTrue(WeiloMochiIcons.Star.optical)
         assertTrue(WeiloMochiIcons.Folder.optical)
 
+        // Library category outline/filled icon specs
+        listOf(
+            WeiloMochiIcons.ListView to "list",
+            WeiloMochiIcons.Albums to "albums",
+            WeiloMochiIcons.MusicalNote to "musical-note",
+        ).forEach { (spec, ioniconName) ->
+            assertEquals(ioniconName, spec.name)
+            assertTrue(spec.optical)
+            assertEquals(MochiIconStyle.Outline, spec.styleFor(selected = false))
+            assertEquals(MochiIconStyle.Filled, spec.styleFor(selected = true))
+        }
+
         // All 22+ Apple Music domain icons are documented and preserved intact in AmIcons
         assertTrue(
             "Must explicitly preserve >= 22 Apple Music domain icons",
