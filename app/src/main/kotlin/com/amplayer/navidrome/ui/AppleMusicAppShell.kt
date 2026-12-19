@@ -7,7 +7,10 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
@@ -25,11 +28,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.delay
@@ -108,6 +115,8 @@ import com.amplayer.navidrome.ui.navigation.resolveEffectiveDarkNavigationBar
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorHost
 import com.amplayer.navidrome.ui.playlists.PlaylistEditorViewModel
+import com.amplayer.navidrome.ui.player.CloudQueueSyncBanner
+import com.amplayer.navidrome.ui.player.CloudQueueSyncViewModel
 import com.amplayer.navidrome.ui.player.currentAudioTelemetry
 import com.amplayer.navidrome.ui.plugin.PendingPluginDeepLink
 import com.amplayer.navidrome.ui.plugin.PluginActiveAuthSheetHost
@@ -157,6 +166,7 @@ fun AppleMusicAppShell(
     val customFontPath by uiSettingsViewModel.customFontPath.collectAsStateWithLifecycle()
     val activeServerId by serverSessionViewModel.activeServerId.collectAsStateWithLifecycle()
     val hasCurrentSong by libraryBrowseViewModel.hasCurrentSong.collectAsStateWithLifecycle()
+    val cloudQueueSyncViewModel: CloudQueueSyncViewModel = viewModel()
 
     val navState = rememberAppShellNavigationState()
     val playerSheetState = rememberPlayerSheetState()
@@ -196,6 +206,12 @@ fun AppleMusicAppShell(
         navState = navState,
         playerSheetState = playerSheetState,
         albumZoomController = albumZoomController,
+    )
+
+    AppShellCloudQueueSyncEffect(
+        activeServerId = activeServerId,
+        uiSettingsViewModel = uiSettingsViewModel,
+        cloudQueueSyncViewModel = cloudQueueSyncViewModel,
     )
 
     AdaptiveAppShellSystemBarEffect(
@@ -450,6 +466,12 @@ fun AppleMusicAppShell(
                                     miniPlayerLongPressMenuCallbacks = miniPlayerLongPressCallbacks,
                                     isOccludedByModal = isSettledModalOccludingBrowse,
                                 )
+
+                                AppShellCloudQueueBannerHost(
+                                    cloudQueueSyncViewModel = cloudQueueSyncViewModel,
+                                    playerSheetState = playerSheetState,
+                                    modifier = Modifier.align(Alignment.TopCenter),
+                                )
                             }
                         }
 
@@ -466,10 +488,11 @@ fun AppleMusicAppShell(
                         )
 
                         // Layer 2: Persistent M4/M5 Full-Screen Fluid Now Playing Sheet Overlay
-                        AppShellPlayerOverlayHost(
+                        AppShellCloudQueuePlayerOverlayHost(
                             activeServerId = activeServerId,
                             libraryBrowseViewModel = libraryBrowseViewModel,
                             uiSettingsViewModel = uiSettingsViewModel,
+                            cloudQueueSyncViewModel = cloudQueueSyncViewModel,
                             lyricsViewModel = lyricsViewModel,
                             downloadsViewModel = downloadsViewModel,
                             navState = navState,
@@ -1007,5 +1030,134 @@ private fun AppShellCelebrationEdgeGlowHost(
         line = 2.5.dp,
         speed = 1.0f,
         intensity = 0.72f,
+    )
+}
+
+/**
+ * Isolated observer bridging Personalization cloud-queue sync preferences and Android lifecycle
+ * foreground/background transitions into [CloudQueueSyncViewModel] without recomposing the root shell.
+ */
+@Composable
+private fun AppShellCloudQueueSyncEffect(
+    activeServerId: ServerId?,
+    uiSettingsViewModel: UiSettingsViewModel,
+    cloudQueueSyncViewModel: CloudQueueSyncViewModel,
+) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val cloudQueueSyncEnabled by uiSettingsViewModel.cloudQueueSyncEnabled.collectAsStateWithLifecycle()
+    val cloudQueueAutoResumeEnabled by uiSettingsViewModel.cloudQueueAutoResumeEnabled.collectAsStateWithLifecycle()
+    val currentActiveServerId by rememberUpdatedState(activeServerId)
+
+    LaunchedEffect(cloudQueueSyncEnabled, cloudQueueAutoResumeEnabled) {
+        cloudQueueSyncViewModel.setCloudQueueSyncConfig(
+            enabled = cloudQueueSyncEnabled,
+            autoResumeOnPause = cloudQueueAutoResumeEnabled,
+        )
+    }
+
+    DisposableEffect(lifecycleOwner, cloudQueueSyncViewModel) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_START,
+                Lifecycle.Event.ON_RESUME,
+                -> currentActiveServerId?.let(cloudQueueSyncViewModel::onAppForegrounded)
+                Lifecycle.Event.ON_STOP -> cloudQueueSyncViewModel.onAppBackgrounded()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    LaunchedEffect(activeServerId, cloudQueueSyncEnabled) {
+        val serverId = activeServerId ?: return@LaunchedEffect
+        if (cloudQueueSyncEnabled) {
+            cloudQueueSyncViewModel.onAppForegrounded(serverId)
+        }
+    }
+}
+
+/**
+ * Isolated top-of-shell cloud play queue prompt overlay. Renders nothing (zero layout/draw cost)
+ * when no prompt is pending or while the full-screen Now Playing sheet is visible.
+ */
+@Composable
+private fun AppShellCloudQueueBannerHost(
+    cloudQueueSyncViewModel: CloudQueueSyncViewModel,
+    playerSheetState: PlayerSheetState,
+    modifier: Modifier = Modifier,
+) {
+    val remotePlayQueuePrompt by cloudQueueSyncViewModel.remotePlayQueuePrompt.collectAsStateWithLifecycle()
+    val prompt = remotePlayQueuePrompt
+    if (prompt != null && !playerSheetState.isVisible) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+        ) {
+            CloudQueueSyncBanner(
+                prompt = prompt,
+                onResume = { cloudQueueSyncViewModel.adoptRemotePlayQueue(prompt) },
+                onDismiss = cloudQueueSyncViewModel::dismissRemotePlayQueuePrompt,
+                onArtworkGlass = false,
+            )
+        }
+    }
+}
+
+/**
+ * Isolated wrapper subscribing to cloud queue sync state for [AppShellPlayerOverlayHost] so
+ * sync indicator toggles never recompose the browse tree or bottom dock.
+ */
+@Composable
+private fun AppShellCloudQueuePlayerOverlayHost(
+    activeServerId: ServerId?,
+    libraryBrowseViewModel: LibraryBrowseViewModel,
+    uiSettingsViewModel: UiSettingsViewModel,
+    cloudQueueSyncViewModel: CloudQueueSyncViewModel,
+    lyricsViewModel: LyricsViewModel,
+    downloadsViewModel: DownloadsViewModel,
+    navState: com.amplayer.navidrome.ui.navigation.AppShellNavigationState,
+    playerSheetState: PlayerSheetState,
+    albumZoomController: AlbumZoomController?,
+    morphAnchors: com.amplayer.navidrome.ui.navigation.PlayerMorphAnchorState,
+    isWideLayout: Boolean,
+    backdropDarknessProvider: () -> Float?,
+    miniPlayerLongPressMenuCallbacks: com.amplayer.navidrome.core.miniplayer.MiniPlayerLongPressMenuCallbacks?,
+    isOccludedByModal: Boolean,
+    onRemediatePluginPlaybackError: (ServerId, com.amplayer.navidrome.core.source.PluginErrorCode) -> Unit,
+) {
+    val isOfflineMode by uiSettingsViewModel.offlineMode.collectAsStateWithLifecycle()
+    val remotePlayQueuePrompt by cloudQueueSyncViewModel.remotePlayQueuePrompt.collectAsStateWithLifecycle()
+    val isSyncingRemotePlayQueue by cloudQueueSyncViewModel.isSyncingRemotePlayQueue.collectAsStateWithLifecycle()
+    val canSyncRemotePlayQueue = remember(activeServerId, isOfflineMode, cloudQueueSyncViewModel) {
+        cloudQueueSyncViewModel.canSyncRemotePlayQueue(
+            serverId = activeServerId,
+            isOfflineMode = isOfflineMode,
+        )
+    }
+
+    AppShellPlayerOverlayHost(
+        activeServerId = activeServerId,
+        libraryBrowseViewModel = libraryBrowseViewModel,
+        uiSettingsViewModel = uiSettingsViewModel,
+        lyricsViewModel = lyricsViewModel,
+        downloadsViewModel = downloadsViewModel,
+        navState = navState,
+        playerSheetState = playerSheetState,
+        albumZoomController = albumZoomController,
+        morphAnchors = morphAnchors,
+        isWideLayout = isWideLayout,
+        backdropDarknessProvider = backdropDarknessProvider,
+        miniPlayerLongPressMenuCallbacks = miniPlayerLongPressMenuCallbacks,
+        isOccludedByModal = isOccludedByModal,
+        onRemediatePluginPlaybackError = onRemediatePluginPlaybackError,
+        canSyncRemotePlayQueue = canSyncRemotePlayQueue,
+        isSyncingRemotePlayQueue = isSyncingRemotePlayQueue,
+        remotePlayQueuePrompt = remotePlayQueuePrompt,
+        onSyncRemotePlayQueueNow = cloudQueueSyncViewModel::syncRemotePlayQueueNow,
+        onAdoptRemotePlayQueue = cloudQueueSyncViewModel::adoptRemotePlayQueue,
+        onDismissRemotePlayQueuePrompt = cloudQueueSyncViewModel::dismissRemotePlayQueuePrompt,
     )
 }

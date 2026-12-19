@@ -139,6 +139,10 @@ internal class RemotePlayQueueSyncCoordinator(
         }
         cancelPendingSave()
         if (serverId == null || !syncEnabled) return
+        val now = clockMs()
+        val lastCheck = lastForegroundCheckEpochMsByServer[serverId] ?: 0L
+        if (now - lastCheck < foregroundCheckThrottleMs) return
+        lastForegroundCheckEpochMsByServer[serverId] = now
         launchInboundCheck(serverId = serverId, autoResumeOnPause = autoResumeOnPauseEnabled)
     }
 
