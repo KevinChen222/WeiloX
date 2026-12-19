@@ -94,4 +94,50 @@ class ShareMediaHelperTest {
             ),
         )
     }
+
+    @Test
+    fun `formatPlaylistShareText includes owner when present and omits when blank`() {
+        assertEquals(
+            "Road Trip - Alice",
+            ShareMediaHelper.formatPlaylistShareText(
+                playlistName = "Road Trip",
+                owner = "Alice",
+            ),
+        )
+        assertEquals(
+            "Road Trip",
+            ShareMediaHelper.formatPlaylistShareText(
+                playlistName = " Road Trip ",
+                owner = "  ",
+            ),
+        )
+    }
+
+    @Test
+    fun `formatLinkShareText pairs prefix and URL cleanly without duplicating URL`() {
+        assertEquals(
+            "Night Drive - Synthwave\nhttps://music.example.com/share/1",
+            ShareMediaHelper.formatLinkShareText(
+                url = "https://music.example.com/share/1",
+                title = "Night Drive",
+                fallbackText = "Night Drive - Synthwave",
+            ),
+        )
+        assertEquals(
+            "https://music.example.com/share/1",
+            ShareMediaHelper.formatLinkShareText(
+                url = "https://music.example.com/share/1",
+                title = null,
+                fallbackText = null,
+            ),
+        )
+        assertEquals(
+            "Listen: https://music.example.com/share/1",
+            ShareMediaHelper.formatLinkShareText(
+                url = "https://music.example.com/share/1",
+                title = "Night Drive",
+                fallbackText = "Listen: https://music.example.com/share/1",
+            ),
+        )
+    }
 }

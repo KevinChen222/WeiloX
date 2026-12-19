@@ -19,6 +19,8 @@ import com.amplayer.navidrome.core.source.PluginRecommendTagGroup
 import com.amplayer.navidrome.core.source.PluginRecommendTagGroups
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginShareLinkResult
+import com.amplayer.navidrome.core.source.PluginShareTargetType
 import com.amplayer.navidrome.core.source.PluginTopListGroup
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
@@ -730,6 +732,52 @@ internal class PluginCatalogDelegate(
         val id = obj.str("id")?.takeIf { it.isNotBlank() } ?: return null
         val title = obj.str("title")?.takeIf { it.isNotBlank() } ?: id
         return PluginRecommendTag(id = id, title = title)
+    }
+
+    suspend fun getShareLink(
+        pluginId: String,
+        scriptCode: String,
+        userVariables: Map<String, String>,
+        targetType: PluginShareTargetType,
+        targetId: String,
+        targetPayloadJson: String? = null,
+        codeBundle: PluginCodeBundle? = null,
+    ): PluginShareLinkResult? {
+        val raw = invoker.callMethod(
+            pluginId = pluginId,
+            scriptCode = scriptCode,
+            userVariables = userVariables,
+            methodPath = PluginHookRegistry.GET_SHARE_LINK,
+            args = buildJsonArray {
+                add(JsonPrimitive(targetType.wireKey))
+                add(payloadCodec.restoreCollectionTargetPayload(targetId, targetPayloadJson))
+            },
+            codeBundle = codeBundle,
+        )
+        return when (raw) {
+            is JsonPrimitive -> {
+                if (!raw.isString) return null
+                val validUrl = PluginShareUrlExtractor.normalizeValidHttpShareUrl(raw.contentOrNull)
+                    ?: return null
+                PluginShareLinkResult(url = validUrl)
+            }
+            is JsonObject -> {
+                val rawUrl = raw.str("url")
+                    ?: raw.str("shareUrl")
+                    ?: raw.str("webUrl")
+                    ?: raw.str("externalUrl")
+                    ?: raw.str("shareLink")
+                    ?: raw.str("link")
+                val validUrl = PluginShareUrlExtractor.normalizeValidHttpShareUrl(rawUrl)
+                    ?: return null
+                PluginShareLinkResult(
+                    url = validUrl,
+                    title = raw.str("title")?.trim()?.takeIf { it.isNotEmpty() },
+                    text = raw.str("text")?.trim()?.takeIf { it.isNotEmpty() },
+                )
+            }
+            else -> null
+        }
     }
 
     private suspend inline fun <T> safeCatalogCall(defaultPage: T, block: () -> T): T =

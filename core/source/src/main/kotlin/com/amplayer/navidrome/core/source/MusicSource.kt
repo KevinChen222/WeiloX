@@ -142,6 +142,20 @@ interface SourceRegistry : PluginSessionIsolator {
     suspend fun importMusicItem(serverId: ServerId, urlLike: String): Result<Song> =
         withSource(serverId) { it.importMusicItem(urlLike = urlLike) }
 
+    suspend fun getShareLink(
+        serverId: ServerId,
+        targetType: PluginShareTargetType,
+        targetId: String,
+        targetPayloadJson: String? = null,
+    ): Result<PluginShareLinkResult?> =
+        withSource(serverId) {
+            it.getShareLink(
+                targetType = targetType,
+                targetId = targetId,
+                targetPayloadJson = targetPayloadJson,
+            )
+        }
+
     suspend fun getUserPlaylists(serverId: ServerId, page: Int = 1): Result<PluginUserPlaylistsPage> =
         withSource(serverId) { it.getUserPlaylists(page = page) }
 
@@ -171,6 +185,9 @@ interface SourceRegistry : PluginSessionIsolator {
 
     suspend fun setSongLiked(serverId: ServerId, song: Song, liked: Boolean): Result<Boolean> =
         withSource(serverId) { it.setSongLiked(song = song, liked = liked) }
+
+    suspend fun setSongRating(serverId: ServerId, song: Song, rating: Int): Result<Boolean> =
+        withSource(serverId) { it.setSongRating(song = song, rating = rating) }
 
     suspend fun checkCollectionSaved(
         serverId: ServerId,

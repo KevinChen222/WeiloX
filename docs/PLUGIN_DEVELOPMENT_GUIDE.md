@@ -5,7 +5,7 @@
 > [!IMPORTANT]
 > **净室声明与配套 SDK**
 > - **纯开源播放器宿主**：WeiloX 仅提供开源播放器宿主与隔离脚本运行时，不内置、不托管任何第三方平台脚本或音源接口；所有插件均由开发者或用户自主编写导入。文档中 `*.example.com` 均为虚构占位域名。
-> - **100% 独立自包含规范（v2.0.51）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**42 项运行时钩子**、播客与灵活扩展、HLS/DASH/**SABR v1 点播音频**与 MediaDrm、分段 `Range` 读取、原生级登录态请求一致性（`env.userAgent`/`env.acceptLanguage`/`env.cookies`）、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
+> - **100% 独立自包含规范（v2.0.51）**：涵盖模块化 `.zip`/`.wlxplugin` 包、`plugin.json`、`locales/*.json` 零重装双语、**44 项运行时钩子**、播客与灵活扩展、HLS/DASH/**SABR v1 点播音频**与 MediaDrm、分段 `Range` 读取、原生级登录态请求一致性（`env.userAgent`/`env.acceptLanguage`/`env.cookies`）、运行诊断日志导出与自动脱敏、三态认证、LX 增强器、沙箱垫片及本地 CLI 校验。
 > - **官方净室配套**：Schema [`plugin.manifest.schema.json`](./plugin-sdk/plugin.manifest.schema.json) · 类型 [`weilox-plugin.d.ts`](./plugin-sdk/weilox-plugin.d.ts) · 模块化示例 [`demo-plugin-pkg/`](./plugin-sdk/demo-plugin-pkg/plugin.json) · 单文件示例 [`demo-plugin.js`](./plugin-sdk/demo-plugin.js)。
 
 ---
@@ -17,7 +17,7 @@
 | 形态 | 后缀 | 适用场景 | 特色能力 |
 | :--- | :--- | :--- | :--- |
 | **模块化插件包（推荐）** | `.zip` / `.wlxplugin` | 中大型插件、自定义图标、播客与灵活扩展 | `plugin.json` 声明式清单、`icon.png`、`locales/*.json`、零构建相对 `require('./...')`（`.js`/`.cjs`/`.json`）、支持 `primary` 与 `lx_enhancer` |
-| **单文件一级音源** | `.js` | 轻量插件、兼容 MusicFree 社区脚本 | `module.exports = { platform, ... }`，支持全部 42 项钩子、内联 `i18n` 与三态认证 |
+| **单文件一级音源** | `.js` | 轻量插件、兼容 MusicFree 社区脚本 | `module.exports = { platform, ... }`，支持全部 44 项钩子、内联 `i18n` 与三态认证 |
 | **LX 高音质增强器** | `.js` / `.zip` | 挂载至任意主音源补充高音质流或歌词 | `kind: "lx_enhancer"` 或 `globalThis.lx`，失败自动回退主音源（播客自动跳过） |
 
 **模块化包目录布局**（自动剥离唯一顶层包装目录并忽略 `__MACOSX/`、`.DS_Store`、`Thumbs.db`）：
@@ -107,15 +107,15 @@ my-plugin-pkg/
 
 ---
 
-## 3. 一级独立音源契约（6 大实体、42 项钩子、流与歌词、播客、扩展）
+## 3. 一级独立音源契约（6 大实体、44 项钩子、流与歌词、播客、扩展）
 
 ### 3.1 六大实体规范与 64 KiB 无损 `sourcePayloadJson` 透传
 
-宿主将返回的**完整原始 JSON**（上限 **64 KiB**，超限裁剪长度 `> 16` 的嵌套数组）保存为 `sourcePayloadJson`，并在后续调用 `getMediaSource`/`getLyric`/详情/收藏/写入钩子时**原样还原所有私有字段**。`//` 封面自动补 `https:`。
+宿主将返回的**完整原始 JSON**（上限 **64 KiB**，超限裁剪长度 `> 16` 的嵌套数组）保存为 `sourcePayloadJson`，并在后续调用 `getMediaSource`/`getLyric`/详情/收藏/分享/写入钩子时**原样还原所有私有字段**。`//` 封面自动补 `https:`。任意实体均可附带可选 `shareUrl`（别名 `webUrl`/`externalUrl`/`shareLink`，仅接受 `http://`/`https://`），即使未导出 `getShareLink` 钩子宿主也可直接提取用于分享链接。
 
 | 实体 | 必填字段 | 常用推荐字段与关键单位/别名 |
 | :--- | :--- | :--- |
-| **`MusicItem`** | `id`, `title`(`name`) | `artist`(`singer`), `artistId`, `artists:[{id,name}]`, `album`, `albumId`, `artwork`(`coverImg`/`picUrl`), `duration`(**秒**；`> 36000` 按 ms), `trackNumber`, `year`, `qualities`(`qualitys`), `recommendReason`(`reason`), `lxSource`(`source`) |
+| **`MusicItem`** | `id`, `title`(`name`) | `artist`(`singer`), `artistId`, `artists:[{id,name}]`, `album`, `albumId`, `artwork`(`coverImg`/`picUrl`), `duration`(**秒**；`> 36000` 按 ms), `trackNumber`, `year`, `userRating`(**`1..5`**，`0` 或越界按未评分), `shareUrl`(`webUrl`/`externalUrl`/`shareLink`), `qualities`(`qualitys`), `recommendReason`(`reason`), `lxSource`(`source`) |
 | **`AlbumItem`** | `id`, `title`(`name`) | `artist`, `artistId`, `artists`, `artwork`, `date`(`"YYYY-MM-DD"`), `year`, `worksNum`(`songCount`/`trackCount`), `description` |
 | **`ArtistItem`** | `id`, `name`(`title`) | `avatar`(`artwork`/`picUrl`), `albumNum`(优先级 `albumNum`→`albumCount`→`worksNum`，**填专辑数勿填单曲数**) |
 | **`SheetItem`** | `id`, `title`(`name`) | `coverImg`(`artwork`/`picUrl`), `description`(`copywriter`), `artist`(`createUserName`), `worksNum`(`songCount`), `isPrivate`, 扁平分组用 `isLiked`/`subscribed`/`isSubscribed`/`isCreated`/`group` |
@@ -156,17 +156,17 @@ my-plugin-pkg/
 3. **`rawLrc`**（优先级 3，别名 `lrc`）：LRC / Enhanced LRC（支持 `v1:`/`v2:`/`bg:`）/ TTML / SRT / 纯文本。
 4. **`translation`**（别名 `tlyric`）：标准 LRC 译文，按最邻近时间戳合并（最大容差 **`±600 ms`**）。
 
-### 3.4 全量 42 项运行时钩子总表（`page` 均从 1 起；`isEnd` 缺省 `true`，空数组强制 `true`，禁重复末页）
+### 3.4 全量 44 项运行时钩子总表（`page` 均从 1 起；`isEnd` 缺省 `true`，空数组强制 `true`，禁重复末页）
 
-| 分类（42 项） | 钩子签名与返回契约 |
+| 分类（44 项） | 钩子签名与返回契约 |
 | :--- | :--- |
 | **搜索与联想（2）** | `search(query, page, type)` → `{ isEnd?, data: Item[] }`（内置 6 类型或 `customSearchTypes[].id`）；`getSearchSuggestions(query)` → `string[]` 或 `{ data\|suggestions\|items }`（最多 20 条） |
 | **发现与榜单（4）** | `getRecommendSheetTags()` → `{ pinned?: Tag[], data?: { title, data: Tag[] }[] }`；`getRecommendSheetsByTag(tag, page)` → `{ isEnd?, data: SheetItem[] }`（首页默认传 `{ id: "", title: "默认" }`）；`getTopLists()` → `{ title, data: SheetItem[] }[]`；`getTopListDetail(item, page)` → `{ isEnd?, total?, topListItem?, musicList\|data: MusicItem[] }` |
-| **详情与导入（5）** | `getAlbumInfo(album, page)` → `{ isEnd?, total?, albumItem?, musicList\|data }`；`getMusicSheetInfo(sheet, page)` → `{ isEnd?, total?, sheetItem?, musicList\|data }`；`getArtistWorks(artist, page, type: "music"\|"album")` → `{ isEnd?, data }`；`importMusicSheet(urlLike)` → `MusicItem[]` 或 `{ id?, title?, coverImg?, sheetItem?, musicList\|data }`；`importMusicItem(urlLike)` → `MusicItem` |
+| **详情、导入与分享（6）** | `getAlbumInfo(album, page)` → `{ isEnd?, total?, albumItem?, musicList\|data }`；`getMusicSheetInfo(sheet, page)` → `{ isEnd?, total?, sheetItem?, musicList\|data }`；`getArtistWorks(artist, page, type: "music"\|"album")` → `{ isEnd?, data }`；`importMusicSheet(urlLike)` → `MusicItem[]` 或 `{ id?, title?, coverImg?, sheetItem?, musicList\|data }`；`importMusicItem(urlLike)` → `MusicItem`；`getShareLink(itemType, item)`（别名 `getShareUrl`，`itemType` 为 `"song"\|"album"\|"playlist"\|"artist"\|"podcast"\|"podcast_episode"`）→ `http(s)://` 字符串或 `{ url, title?, text? }`（拒绝非 `http(s)` 协议；未导出或返回空时自动回退实体 `shareUrl`/`webUrl`/`externalUrl`） |
 | **流、DRM 与歌词（4）** | `getMediaSource(item, quality, options)`；`acquireDrmLicense(req)`；`getAvailableQualities(item)` → `string[]` \| `{ qualities\|data }` \| `Record`（未导出读 `item.qualities`）；`getLyric(item)` |
 | **认证状态（2）** | `getAuthStatus()` → `{ loggedIn, account?, message? }`；`logout()`（另在 `module.exports.qrAuth` 导出 `{ createQr, pollQr }`） |
 | **账号曲库与日推（9）** | `getUserPlaylists(page)` → `{ isEnd?, likedPlaylist\|liked?, created?, subscribed? }` 或扁平数组；`getUserLikedSongs(page)`；`getUserLikedSongIds()` → `string[]`\|`{ ids\|data }`；`getUserSavedAlbums(page)`；`getUserFollowedArtists(page)`；`getUserRecentSongs(limit /* 1..500 */)`；`getDailyRecommendSongs()` → `MusicItem[]`\|`{ title?, subtitle?, dateLabel?, reasonBySongId?, data\|songs\|musicList }`；`getDailyRecommendPlaylists()`；`getPersonalFm()` |
-| **双向写入（9）** | `setSongLiked(item, liked)`；`checkCollectionSaved(type: "sheet"\|"album"\|"artist"\|"podcast", item)` → `bool`\|`{ saved\|isSub\|followed\|subscribed\|subed }`；`setCollectionSaved(type, item, saved)`；`createPlaylist({ title, description?, isPrivate })` → `SheetItem`\|`{ ok?, playlist\|sheetItem?, message? }`；`deletePlaylist(sheet)`；`addSongsToPlaylist(sheet, items)`；`removeSongsFromPlaylist(sheet, items)`；`renamePlaylist(sheet, newTitle)`；`reorderPlaylistTracks(sheet, fromIdx, toIdx)`（0-based）。写入失败返回 `false` 或 `{ ok: false, message? }` 触发回滚 |
+| **双向写入（10）** | `setSongLiked(item, liked)`；`setSongRating(item, rating /* 0..5, 0 清除 */)` → `bool`\|`{ ok, message? }`；`checkCollectionSaved(type: "sheet"\|"album"\|"artist"\|"podcast", item)` → `bool`\|`{ saved\|isSub\|followed\|subscribed\|subed }`；`setCollectionSaved(type, item, saved)`；`createPlaylist({ title, description?, isPrivate })` → `SheetItem`\|`{ ok?, playlist\|sheetItem?, message? }`；`deletePlaylist(sheet)`；`addSongsToPlaylist(sheet, items)`；`removeSongsFromPlaylist(sheet, items)`；`renamePlaylist(sheet, newTitle)`；`reorderPlaylistTracks(sheet, fromIdx, toIdx)`（0-based）。写入失败返回 `false` 或 `{ ok: false, message? }` 触发回滚 |
 | **一级播客（4 · v2.0.36+）** | `getPodcastInfo(podcast, page, { sortOrder: "newest"\|"oldest" })` → `{ isEnd?, podcastItem\|podcast?, data\|episodes\|musicList, totalCount\|total? }`；`getPodcastEpisodes(podcast, page, opts)`（可选，未导出回退 `getPodcastInfo`）；`getUserSubscribedPodcasts(page)`；`getRecommendPodcasts(page)`（自动注入主页货架 `"plugin_recommend_podcasts"`） |
 | **灵活扩展（3 · v2.0.36+）** | `getLibrarySections()` → 动态覆盖 `librarySections`（须用 `env.t()` 翻译）；`getLibrarySectionItems(sectionId, page)` → `{ isEnd?, totalCount\|total?, data\|items\|musicList }`；`getHomeSections()` → `HomeSection[]` 或 `{ replaceDefault?: bool, heroItems?: Item[] (<=6), sections\|data?: HomeSection[] }` |
 

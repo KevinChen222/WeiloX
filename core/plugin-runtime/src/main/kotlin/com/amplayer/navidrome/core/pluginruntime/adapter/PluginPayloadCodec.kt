@@ -135,6 +135,7 @@ internal class PluginPayloadCodec(
         if (song.durationMs > 0L) {
             merged.putIfAbsent("duration", JsonPrimitive(song.durationMs / 1_000.0))
         }
+        song.userRating?.let { merged.putIfAbsent("userRating", JsonPrimitive(it)) }
         return JsonObject(merged)
     }
 
@@ -213,6 +214,10 @@ internal class PluginPayloadCodec(
             "lxSource",
             "source",
             "platform",
+            "shareUrl",
+            "webUrl",
+            "externalUrl",
+            "shareLink",
         )
 
         fun currentHostLanguageTag(locale: Locale = Locale.getDefault()): String {

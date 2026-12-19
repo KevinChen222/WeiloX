@@ -69,6 +69,7 @@ internal class PluginEntityMapper(
             trackNumber = raw.int("trackNumber") ?: defaultTrackNumber,
             durationMs = durationMs.coerceAtLeast(0L),
             year = raw.int("year"),
+            userRating = raw.int("userRating")?.takeIf { it in 1..5 },
             sourcePayloadJson = payloadCodec.encodePayloadSafely(raw),
         )
     }
@@ -345,6 +346,7 @@ internal class PluginEntityMapper(
             trackNumber = episodeNumber ?: raw.int("trackNumber") ?: defaultTrackNumber,
             durationMs = durationMs,
             playCount = playCount ?: 0L,
+            userRating = raw.int("userRating")?.takeIf { it in 1..5 },
             createdAtEpochMs = publishedAtEpochMs,
             sourcePayloadJson = payloadCodec.encodePayloadSafely(JsonObject(mergedPayload)),
         )

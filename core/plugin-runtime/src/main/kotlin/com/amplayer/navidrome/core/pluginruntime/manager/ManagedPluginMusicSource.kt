@@ -11,6 +11,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.core.pluginruntime.adapter.LxEnhancerAdapter
 import com.amplayer.navidrome.core.pluginruntime.adapter.MusicFreePluginAdapter
+import com.amplayer.navidrome.core.pluginruntime.adapter.PluginShareUrlExtractor
 import com.amplayer.navidrome.core.pluginruntime.auth.PluginAuthCoordinator
 import com.amplayer.navidrome.core.pluginruntime.cache.PluginSnapshotCacheStore
 import com.amplayer.navidrome.core.pluginruntime.http.PluginRequestHeadersMatcher
@@ -45,6 +46,8 @@ import com.amplayer.navidrome.core.source.PluginRequestHeaderRule
 import com.amplayer.navidrome.core.source.PluginErrorCode
 import com.amplayer.navidrome.core.source.PluginSearchResult
 import com.amplayer.navidrome.core.source.PluginSearchType
+import com.amplayer.navidrome.core.source.PluginShareLinkResult
+import com.amplayer.navidrome.core.source.PluginShareTargetType
 import com.amplayer.navidrome.core.source.PluginSourceException
 import com.amplayer.navidrome.core.source.PluginTopListGroup
 import com.amplayer.navidrome.core.source.PluginUserPlaylistsPage
@@ -375,6 +378,30 @@ internal class ManagedPluginMusicSource(
                 codeBundle = bundle,
             )
         }
+    }
+
+    override suspend fun getShareLink(
+        targetType: PluginShareTargetType,
+        targetId: String,
+        targetPayloadJson: String?,
+    ): Result<PluginShareLinkResult?> {
+        if (capabilities.supportsShareLink) {
+            return runCatching {
+                val bundle = bundleProvider()
+                musicFreeAdapter.getShareLink(
+                    pluginId = pluginSnapshot.pluginId,
+                    scriptCode = bundle.entryCode,
+                    userVariables = vars(),
+                    targetType = targetType,
+                    targetId = targetId,
+                    targetPayloadJson = targetPayloadJson,
+                    codeBundle = bundle,
+                ) ?: PluginShareUrlExtractor.extractShareUrl(targetPayloadJson)
+                    ?.let { PluginShareLinkResult(url = it) }
+            }
+        }
+        val payloadUrl = PluginShareUrlExtractor.extractShareUrl(targetPayloadJson)
+        return Result.success(payloadUrl?.let { PluginShareLinkResult(url = it) })
     }
 
     override suspend fun resolveStream(
@@ -718,6 +745,21 @@ internal class ManagedPluginMusicSource(
             if (isScopeStillActive(scopeBefore)) {
                 snapshotCacheStore?.invalidateLikedSongs(pluginSnapshot.pluginId, scopeBefore)
             }
+        }
+    }
+
+    override suspend fun setSongRating(song: Song, rating: Int): Result<Boolean> {
+        if (!capabilities.supportsSongRating) return super.setSongRating(song, rating)
+        return runCatching {
+            val bundle = bundleProvider()
+            musicFreeAdapter.setSongRating(
+                pluginId = pluginSnapshot.pluginId,
+                scriptCode = bundle.entryCode,
+                userVariables = vars(),
+                song = song,
+                rating = rating,
+                codeBundle = bundle,
+            )
         }
     }
 

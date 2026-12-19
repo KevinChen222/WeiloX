@@ -41,6 +41,7 @@ internal data class SubsonicResponseDto(
     val lyricsList: LyricsListDto? = null,
     val lyrics: LegacyLyricsDto? = null,
     val tokenInfo: TokenInfoDto? = null,
+    val shares: SharesDto? = null,
 )
 
 @Serializable
@@ -283,6 +284,24 @@ internal data class ArtistInfo2Dto(
     val mediumImageUrl: String? = null,
     val largeImageUrl: String? = null,
     val similarArtist: List<ArtistId3Dto> = emptyList(),
+)
+
+@Serializable
+internal data class SharesDto(
+    val share: List<ShareDto> = emptyList(),
+)
+
+@Serializable
+internal data class ShareDto(
+    val id: JsonPrimitive? = null,
+    val url: String? = null,
+    val description: String? = null,
+    val username: String? = null,
+    val created: JsonPrimitive? = null,
+    val expires: JsonPrimitive? = null,
+    val lastVisited: JsonPrimitive? = null,
+    val visitCount: Int? = null,
+    val entry: List<ChildDto> = emptyList(),
 )
 
 internal fun JsonPrimitive?.stringOrNull(): String? =
