@@ -47,6 +47,14 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.withLock
 
+internal fun resolveNewlyEnabledHomeSections(
+    previousEnabled: Set<HomeSectionKey>?,
+    nextEnabled: Set<HomeSectionKey>,
+): Set<HomeSectionKey> {
+    val baseline = previousEnabled ?: HomeSectionKey.DefaultEnabled
+    return nextEnabled - baseline
+}
+
 /**
  * Coordinates Subsonic Listen Now / background full-catalog synchronization, catalog index rebuilds,
  * and Local Folder scanning, file-watcher lifecycle, directory navigation, and audio-spec filtering.
@@ -184,7 +192,7 @@ internal class CatalogSyncAndLocalCoordinator(
                         val prev = previousEnabled
                         previousEnabled = enabled
                         enabledHomeSectionsState.value = enabled
-                        if (prev != null && (enabled - prev).isNotEmpty()) {
+                        if (resolveNewlyEnabledHomeSections(prev, enabled).isNotEmpty()) {
                             val server = activeServer.value ?: return@collect
                             if (!server.isPlugin) {
                                 launchMissingHomeSectionsLoad(server, sessionCoordinator.currentEpoch(), enabled)

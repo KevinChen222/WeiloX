@@ -23,6 +23,7 @@ import com.amplayer.navidrome.core.subsonic.model.IndexesResult
 import com.amplayer.navidrome.core.subsonic.model.PingResult
 import com.amplayer.navidrome.core.subsonic.model.SearchResults
 import com.amplayer.navidrome.data.HomeSectionKey
+import com.amplayer.navidrome.ui.browse.resolveNewlyEnabledHomeSections
 import kotlinx.collections.immutable.ImmutableList
 import kotlinx.collections.immutable.persistentListOf
 import kotlinx.collections.immutable.toImmutableList
@@ -107,6 +108,90 @@ class ListenNowDemandGatingTest {
         assertEquals(listOf("ra1"), state.randomArtists.map { it.id })
         assertTrue(state.randomSongs.isEmpty())
         assertTrue(state.artistRadioSeeds.isEmpty())
+    }
+
+    @Test
+    fun `cold-start persisted non-default enabled sections trigger incremental load after initial default load`() = runTest {
+        val persistedEnabled = HomeSectionKey.DefaultEnabled + setOf(
+            HomeSectionKey.RANDOM_SONGS,
+            HomeSectionKey.RANDOM_ARTISTS,
+            HomeSectionKey.ARTIST_RADIO,
+        )
+        // Cold start (prev == null) must diff against DefaultEnabled, not skip incremental load
+        assertEquals(
+            setOf(HomeSectionKey.RANDOM_SONGS, HomeSectionKey.RANDOM_ARTISTS, HomeSectionKey.ARTIST_RADIO),
+            resolveNewlyEnabledHomeSections(previousEnabled = null, nextEnabled = persistedEnabled),
+        )
+        // Default-only cold start must not trigger a redundant incremental load
+        assertTrue(
+            resolveNewlyEnabledHomeSections(
+                previousEnabled = null,
+                nextEnabled = HomeSectionKey.DefaultEnabled,
+            ).isEmpty(),
+        )
+        // Subsequent toggle OFF does not trigger load; toggle ON triggers only the new key
+        assertTrue(
+            resolveNewlyEnabledHomeSections(
+                previousEnabled = persistedEnabled,
+                nextEnabled = HomeSectionKey.DefaultEnabled,
+            ).isEmpty(),
+        )
+        assertEquals(
+            setOf(HomeSectionKey.RANDOM_SONGS),
+            resolveNewlyEnabledHomeSections(
+                previousEnabled = HomeSectionKey.DefaultEnabled,
+                nextEnabled = HomeSectionKey.DefaultEnabled + HomeSectionKey.RANDOM_SONGS,
+            ),
+        )
+
+        val repo = RecordingLibraryRepository(
+            randomArtistsResult = persistentListOf(artist("ra-cold")),
+            randomSongsResult = persistentListOf(song("rs-cold")),
+            starredArtistsResult = persistentListOf(artist("star-cold")),
+        )
+        val api = RecordingSubsonicApiClient()
+        val session = ServerSessionCoordinator(
+            disconnectAllConnections = {},
+            stopLocalWatching = {},
+            currentPlaybackServerId = { null },
+            stopAndClearPlaybackQueue = {},
+        )
+        val localServerId = ServerId("local:cold-test")
+        val epoch = session.activateServerSession(localServerId, isLocalFolder = true, onSameServerRefreshReset = {})
+        val loader = ListenNowLoader(
+            libraryRepository = repo,
+            subsonicApiClient = api,
+            sessionCoordinator = session,
+        )
+
+        var state = ListenNowSectionsState()
+        // 1. Simulate initial cold-start load occurring before DataStore emits persisted prefs
+        loader.loadLocalSections(
+            serverId = localServerId,
+            epoch = epoch,
+            enabledSections = HomeSectionKey.DefaultEnabled,
+            updateSections = { transform -> state = transform(state) },
+        )
+        assertTrue(state.randomSongs.isEmpty())
+        assertTrue(state.randomArtists.isEmpty())
+        assertTrue(state.artistRadioSeeds.isEmpty())
+
+        // 2. DataStore first emission arrives with extra persisted sections -> incremental load runs
+        val newlyEnabled = resolveNewlyEnabledHomeSections(previousEnabled = null, nextEnabled = persistedEnabled)
+        assertTrue(newlyEnabled.isNotEmpty())
+        loader.loadMissingEnabledSections(
+            serverId = localServerId,
+            musicFolderId = null,
+            isLocalFolder = true,
+            isOfflineMode = false,
+            epoch = epoch,
+            enabledSections = persistedEnabled,
+            currentSections = { state },
+            updateSections = { transform -> state = transform(state) },
+        )
+        assertEquals(listOf("rs-cold"), state.randomSongs.map { it.id })
+        assertEquals(listOf("ra-cold"), state.randomArtists.map { it.id })
+        assertEquals(listOf("star-cold", "ra-cold"), state.artistRadioSeeds.map { it.id })
     }
 
     @Test

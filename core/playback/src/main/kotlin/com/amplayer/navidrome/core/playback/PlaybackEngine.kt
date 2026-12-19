@@ -353,7 +353,7 @@ internal class PlaybackEngine(
         capabilitiesProvider = { serverId -> sourceRegistry?.capabilitiesFor(serverId) },
         isOfflineModeProvider = { currentSettings.offlineMode },
         hasNetworkProvider = { hasNetwork },
-        isLocalPlayingProvider = { _uiState.value.isPlaying || player?.isPlaying == true },
+        isLocalPlayingProvider = { _uiState.value.isPlaying },
         currentSnapshotProvider = { queueManager.currentSnapshot },
         currentPositionMsProvider = { currentInterpolatedPositionMs() },
         activeServerIdProvider = { activeServerId },
