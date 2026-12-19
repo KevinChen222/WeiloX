@@ -1,6 +1,5 @@
 package com.amplayer.navidrome.ui
 
-import android.content.Intent
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -39,6 +38,7 @@ import com.amplayer.navidrome.core.designsystem.components.AmTabDestination
 import com.amplayer.navidrome.core.designsystem.components.computeDockSearchImeLiftPx
 import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottom
 import com.amplayer.navidrome.core.designsystem.components.resolveEffectiveDockNavigationBarBottomPx
+import com.amplayer.navidrome.core.designsystem.mochi.LocalWeiloToastController
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.jelly.JellyZoomPhase
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
@@ -79,6 +79,7 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
     val viewConfig = LocalViewConfiguration.current
     val amColors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
+    val toastController = LocalWeiloToastController.current
     val dragSession = LocalLiquidMenuDragSession.current
     val dragToken = remember { Any() }
     val navigator = rememberBrowseNavigator(
@@ -104,6 +105,7 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
         amColors.isDark,
         amColors.brandPrimary,
         contextMenu,
+        toastController,
         dragSession,
         dragThresholdPx,
     ) {
@@ -124,20 +126,7 @@ internal fun rememberMiniPlayerLongPressMenuCallbacks(
                     backdrop = backdrop,
                     onToggleFavorite = { libraryBrowseViewModel.toggleFavoriteCurrent() },
                     onShare = { target ->
-                        val shareText = context.getString(
-                            R.string.bm_share_listening_text,
-                            target.title,
-                            target.displayArtist,
-                        )
-                        val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_TEXT, shareText)
-                        }
-                        runCatching {
-                            context.startActivity(
-                                Intent.createChooser(sendIntent, context.getString(R.string.bm_share_song_chooser)),
-                            )
-                        }
+                        libraryBrowseViewModel.shareSong(context, target, toastController)
                     },
                     onToggleStatusBarLyrics = { enabled ->
                         DebugEventRecorder.log("SETTINGS", "MiniPlayerQuickMenu StatusBarLyrics -> $enabled")

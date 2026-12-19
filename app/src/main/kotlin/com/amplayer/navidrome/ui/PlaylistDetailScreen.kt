@@ -188,6 +188,7 @@ fun PlaylistDetailScreen(
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val customArtworkState = LocalCustomArtworkState.current
     val customArtworkController = LocalCustomArtworkController.current
     BindDockScrollMinimization(
@@ -280,6 +281,7 @@ fun PlaylistDetailScreen(
     val moveDownIcon = WeiloMochiIcons.chevronDown()
     val playNowActionLabel = stringResource(R.string.bm_play_now)
     val shuffleActionLabel = stringResource(R.string.bm_shuffle)
+    val shareActionLabel = stringResource(R.string.bm_share)
     val playlistMoreActions = remember(
         songs.isNotEmpty(),
         canCustomizeCover,
@@ -301,6 +303,7 @@ fun PlaylistDetailScreen(
         colors.brandPrimary,
         playNowActionLabel,
         shuffleActionLabel,
+        shareActionLabel,
     ) {
         buildPlaylistDetailMoreMenuActions(
             hasSongs = songs.isNotEmpty(),
@@ -323,6 +326,8 @@ fun PlaylistDetailScreen(
             deleteIcon = trashIcon,
             playLabel = playNowActionLabel,
             shuffleLabel = shuffleActionLabel,
+            includeShare = true,
+            shareLabel = shareActionLabel,
         )
     }
     val handlePlaylistMoreAction: (AmContextMenuAction) -> Unit = { action ->
@@ -331,6 +336,8 @@ fun PlaylistDetailScreen(
                 playlist?.takeIf { songs.isNotEmpty() }?.let { onPlayPlaylist(it, songs, 0, false) }
             PLAYLIST_MENU_ACTION_SHUFFLE ->
                 playlist?.takeIf { songs.isNotEmpty() }?.let { onPlayPlaylist(it, songs, 0, true) }
+            PLAYLIST_MENU_ACTION_SHARE ->
+                playlist?.let(songActions::sharePlaylist)
             PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE ->
                 playlist?.let { onToggleSubscribePluginPlaylist?.invoke(it) }
             PLAYLIST_MENU_ACTION_RENAME ->
@@ -1089,6 +1096,7 @@ internal const val PLAYLIST_TRACK_ACTION_MOVE_UP = "playlist_track_move_up"
 internal const val PLAYLIST_TRACK_ACTION_MOVE_DOWN = "playlist_track_move_down"
 internal const val PLAYLIST_MENU_ACTION_PLAY = "playlist_action_play"
 internal const val PLAYLIST_MENU_ACTION_SHUFFLE = "playlist_action_shuffle"
+internal const val PLAYLIST_MENU_ACTION_SHARE = "playlist_action_share"
 internal const val PLAYLIST_MENU_ACTION_TOGGLE_SUBSCRIBE = "playlist_action_toggle_subscribe"
 internal const val PLAYLIST_MENU_ACTION_RENAME = "playlist_action_rename"
 internal const val PLAYLIST_MENU_ACTION_CUSTOM_COVER = "playlist_action_custom_cover"
@@ -1167,6 +1175,8 @@ internal fun buildPlaylistDetailMoreMenuActions(
     deleteIcon: androidx.compose.ui.graphics.vector.ImageVector? = null,
     playLabel: String = "Play Now",
     shuffleLabel: String = "Shuffle",
+    includeShare: Boolean = false,
+    shareLabel: String = "Share",
 ): ImmutableList<AmContextMenuAction> = buildList {
     if (hasSongs) {
         add(
@@ -1183,6 +1193,17 @@ internal fun buildPlaylistDetailMoreMenuActions(
                 label = shuffleLabel,
                 icon = AmIcons.Shuffle,
                 groupId = 0,
+            ),
+        )
+    }
+    if (includeShare) {
+        add(
+            AmContextMenuAction(
+                id = PLAYLIST_MENU_ACTION_SHARE,
+                label = shareLabel,
+                icon = AmIcons.Share,
+                groupId = 1,
+                testTag = "playlist_menu_share",
             ),
         )
     }

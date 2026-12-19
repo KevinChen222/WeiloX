@@ -51,6 +51,7 @@ internal fun buildPlaylistContextMenuActions(
     canDelete: Boolean = false,
     deleteLabel: String? = null,
     deleteIcon: ImageVector? = null,
+    includeShare: Boolean = false,
     context: Context? = null,
 ): ImmutableList<AmContextMenuAction> {
     val ctx = resolveMenuContext(context)
@@ -122,6 +123,17 @@ internal fun buildPlaylistContextMenuActions(
                 groupId = 1,
             ),
         )
+        if (includeShare) {
+            add(
+                AmContextMenuAction(
+                    id = "share_playlist",
+                    label = ctx.menuStr(R.string.bm_share, "Share"),
+                    icon = AmIcons.Share,
+                    groupId = 1,
+                    testTag = "playlist_context_share",
+                ),
+            )
+        }
         if (canRename && !renameLabel.isNullOrBlank()) {
             add(
                 AmContextMenuAction(
@@ -199,6 +211,7 @@ internal fun AmContextMenuState.showPlaylistMenu(
     onPlayNext: ((Playlist) -> Unit)? = null,
     onPlayLater: ((Playlist) -> Unit)? = null,
     onOpenDetail: (Playlist) -> Unit,
+    onShare: ((Playlist) -> Unit)? = null,
     canToggleSubscribe: Boolean = false,
     isSubscribed: Boolean = false,
     subscribeLabel: String? = null,
@@ -247,6 +260,7 @@ internal fun AmContextMenuState.showPlaylistMenu(
         canDelete = canDelete && onDelete != null,
         deleteLabel = deleteLabel,
         deleteIcon = deleteIcon,
+        includeShare = onShare != null,
         context = ctx,
     )
 
@@ -283,6 +297,7 @@ internal fun AmContextMenuState.showPlaylistMenu(
                 "play_playlist_later" -> onPlayLater?.invoke(playlist)
                 "toggle_subscribe_playlist" -> onToggleSubscribe?.invoke(playlist)
                 "open_playlist" -> onOpenDetail(playlist)
+                "share_playlist" -> onShare?.invoke(playlist)
                 "custom_playlist_cover" -> onCustomizeCover?.invoke(playlist)
                 "reset_playlist_cover" -> onResetCover?.invoke(playlist)
                 "rename_playlist" -> onRename?.invoke(playlist)

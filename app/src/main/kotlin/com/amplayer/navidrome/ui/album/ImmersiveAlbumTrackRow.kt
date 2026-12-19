@@ -55,7 +55,6 @@ import com.amplayer.navidrome.ui.AlbumMetadataFormatter
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
-import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
@@ -215,7 +214,7 @@ internal fun AlbumTrackSwipeRowItem(
                 outcome.showNotice(toastController, context)
             },
             onShare = { target ->
-                ShareMediaHelper.shareSong(context, target)
+                songActions.shareSong(target)
             },
             onAddToPlaylist = { playlistActions.add(listOf(it)) },
             onGoToAlbum = { _, _ -> onScrollToTop() },

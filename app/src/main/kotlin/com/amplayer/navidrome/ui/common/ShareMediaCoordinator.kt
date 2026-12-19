@@ -2,6 +2,7 @@ package com.amplayer.navidrome.ui.common
 
 import android.content.Context
 import com.amplayer.navidrome.R
+import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Playlist
@@ -136,15 +137,19 @@ class ShareMediaCoordinator @Inject constructor(
             owner = playlist.owner,
         )
         val chooserTitle = context.getString(R.string.share_playlist_chooser)
-        val decision = resolveShareDecision(
-            serverId = playlist.serverId,
-            targetType = PluginShareTargetType.PLAYLIST,
-            itemId = playlist.id,
-            itemTitle = playlist.name,
-            description = fallbackText,
-            sourcePayloadJson = playlist.sourcePayloadJson,
-            isOfflineMode = isOfflineMode,
-        )
+        val decision = if (playlist.isDevicePlaylist) {
+            ShareResolutionDecision.FallbackToText(ShareResolutionDecision.FallbackReason.DIRECT_TEXT)
+        } else {
+            resolveShareDecision(
+                serverId = playlist.serverId,
+                targetType = PluginShareTargetType.PLAYLIST,
+                itemId = playlist.id,
+                itemTitle = playlist.name,
+                description = fallbackText,
+                sourcePayloadJson = playlist.sourcePayloadJson,
+                isOfflineMode = isOfflineMode,
+            )
+        }
         return executeDecision(
             context = context,
             decision = decision,

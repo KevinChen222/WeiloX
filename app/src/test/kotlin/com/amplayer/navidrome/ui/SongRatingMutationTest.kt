@@ -33,6 +33,11 @@ import com.amplayer.navidrome.core.playback.PlaybackUiState
 import com.amplayer.navidrome.core.playback.dsp.EqPreset
 import com.amplayer.navidrome.core.playback.dsp.EqualizerState
 import com.amplayer.navidrome.core.playback.timer.SleepTimerState
+import com.amplayer.navidrome.core.source.AudioQualityTier
+import com.amplayer.navidrome.core.source.MusicSource
+import com.amplayer.navidrome.core.source.ResolvedStreamMedia
+import com.amplayer.navidrome.core.source.SourceCapabilities
+import com.amplayer.navidrome.core.source.SourceRegistry
 import com.amplayer.navidrome.core.subsonic.ServerDraft
 import com.amplayer.navidrome.core.subsonic.ServerRepository
 import com.amplayer.navidrome.core.subsonic.SubsonicApiClient
@@ -318,6 +323,96 @@ class SongRatingMutationTest {
         }
     }
 
+    @Test
+    fun `sourceRegistry plugin rating capability gates unsupported plugins and delegates setSongRating when supported`() = runTest {
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val unsupportedCalls = mutableListOf<Pair<String, Int>>()
+        val unsupportedRegistry = FakeRatingSourceRegistry(
+            FakeRatingPluginSource(
+                serverId = pluginServer.id,
+                capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsSongRating = false),
+                onSetSongRating = { song, rating ->
+                    unsupportedCalls += song.id to rating
+                    Result.success(true)
+                },
+            ),
+        )
+        val unsupportedScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val unsupportedPlayback = RecordingRatingPlaybackController()
+        val unsupportedVm = createViewModel(
+            vmScope = unsupportedScope,
+            server = pluginServer,
+            repo = RecordingRatingLibraryRepository(),
+            api = RecordingRatingSubsonicApiClient(),
+            playback = unsupportedPlayback,
+            sourceRegistry = unsupportedRegistry,
+        )
+        try {
+            advanceUntilIdle()
+            val song = sampleSong(pluginServer.id, "p-unsup")
+            assertFalse(unsupportedVm.canRateSong(song))
+            unsupportedVm.setSongRating(song, 4)
+            advanceUntilIdle()
+            assertTrue(unsupportedCalls.isEmpty())
+            assertTrue(unsupportedPlayback.ratingUpdates.isEmpty())
+            assertEquals("unsupported", unsupportedVm.pluginMutationNotices.first().message)
+        } finally {
+            unsupportedScope.cancel()
+        }
+
+        val supportedCalls = mutableListOf<Pair<String, Int>>()
+        var nextResult: Result<Boolean> = Result.success(true)
+        val supportedRegistry = FakeRatingSourceRegistry(
+            FakeRatingPluginSource(
+                serverId = pluginServer.id,
+                capabilities = SourceCapabilities.PLUGIN_DEFAULT.copy(supportsSongRating = true),
+                onSetSongRating = { song, rating ->
+                    supportedCalls += song.id to rating
+                    nextResult
+                },
+            ),
+        )
+        val supportedScope = CoroutineScope(SupervisorJob() + dispatcher)
+        val supportedPlayback = RecordingRatingPlaybackController()
+        val supportedVm = createViewModel(
+            vmScope = supportedScope,
+            server = pluginServer,
+            repo = RecordingRatingLibraryRepository(),
+            api = RecordingRatingSubsonicApiClient(),
+            playback = supportedPlayback,
+            sourceRegistry = supportedRegistry,
+        )
+        try {
+            advanceUntilIdle()
+            val song = sampleSong(pluginServer.id, "p-sup", rating = 2)
+            assertTrue(supportedVm.canRateSong(song))
+
+            supportedVm.setSongRating(song, 5)
+            advanceUntilIdle()
+            assertEquals(listOf("p-sup" to 5), supportedCalls)
+            assertEquals(listOf(Triple(pluginServer.id, "p-sup", 5)), supportedPlayback.ratingUpdates)
+            val okNotice = supportedVm.pluginMutationNotices.first()
+            assertFalse(okNotice.isError)
+            assertEquals("saved:5", okNotice.message)
+
+            // Failure rolls back optimistic rating update
+            nextResult = Result.failure(IOException("plugin timeout"))
+            supportedVm.setSongRating(song.copy(userRating = 5), 1)
+            advanceUntilIdle()
+            assertEquals(
+                listOf(
+                    Triple(pluginServer.id, "p-sup", 5),
+                    Triple(pluginServer.id, "p-sup", 1),
+                    Triple(pluginServer.id, "p-sup", 5),
+                ),
+                supportedPlayback.ratingUpdates,
+            )
+            assertTrue(supportedVm.pluginMutationNotices.first().isError)
+        } finally {
+            supportedScope.cancel()
+        }
+    }
+
     private fun sampleSong(
         serverId: ServerId,
         id: String,
@@ -338,8 +433,13 @@ class SongRatingMutationTest {
         repo: LibraryRepository,
         api: SubsonicApiClient,
         playback: PlaybackController,
-        pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = null,
-        pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = null,
+        sourceRegistry: SourceRegistry? = null,
+        pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = sourceRegistry?.let { registry ->
+            { srvId -> registry.getSource(srvId)?.capabilities?.supportsSongRating == true }
+        },
+        pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = sourceRegistry?.let { registry ->
+            { song, rating -> registry.setSongRating(song.serverId, song, rating) }
+        },
     ): LibraryBrowseViewModel {
         val serverRepo = object : ServerRepository {
             override val servers: Flow<ImmutableList<ServerConfig>> = MutableStateFlow(persistentListOf(server))
@@ -387,9 +487,35 @@ class SongRatingMutationTest {
                     else -> id.toString()
                 }
             },
+            sourceRegistry = sourceRegistry,
             pluginRatingCapabilityProvider = pluginRatingCapabilityProvider,
             pluginRatingHandler = pluginRatingHandler,
         )
+    }
+
+    private class FakeRatingPluginSource(
+        override val serverId: ServerId,
+        override val capabilities: SourceCapabilities,
+        private val onSetSongRating: suspend (Song, Int) -> Result<Boolean>,
+    ) : MusicSource {
+        override val displayName: String = "Fake Rating Plugin"
+        override suspend fun resolveStream(
+            song: Song,
+            qualityTier: AudioQualityTier,
+            forceRefresh: Boolean,
+        ): ResolvedStreamMedia? = null
+
+        override suspend fun setSongRating(song: Song, rating: Int): Result<Boolean> =
+            onSetSongRating(song, rating)
+    }
+
+    private class FakeRatingSourceRegistry(
+        private val source: MusicSource,
+    ) : SourceRegistry {
+        override val sources = MutableStateFlow(persistentListOf(source))
+        override fun getSource(serverId: ServerId): MusicSource? =
+            source.takeIf { it.serverId == serverId }
+        override fun onActiveSourceSwitched(nextServerId: ServerId?) = Unit
     }
 
     private class RecordingRatingLibraryRepository : LibraryRepository {

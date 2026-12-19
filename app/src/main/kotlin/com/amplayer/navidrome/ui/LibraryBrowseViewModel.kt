@@ -12,6 +12,7 @@ import com.amplayer.navidrome.core.database.PlaybackPersistenceRepository
 import com.amplayer.navidrome.core.database.SearchUiResult
 import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.database.recommendations.DailyRecommendationStore
+import com.amplayer.navidrome.core.designsystem.mochi.WeiloToastController
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
@@ -64,6 +65,8 @@ import com.amplayer.navidrome.ui.browse.PluginLibraryCoordinator
 import com.amplayer.navidrome.ui.browse.QuickPlayQueueCoordinator
 import com.amplayer.navidrome.ui.browse.SearchBrowseCoordinator
 import com.amplayer.navidrome.ui.browse.mapBrowseState
+import com.amplayer.navidrome.ui.common.ShareMediaCoordinator
+import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.local.LocalFolderNavLocation
 import com.amplayer.navidrome.ui.plugin.PluginArtistPaginationState
 import com.amplayer.navidrome.ui.plugin.PluginLibraryState
@@ -263,8 +266,13 @@ class LibraryBrowseViewModel internal constructor(
     pluginManager: PluginManager? = null,
     clockMs: () -> Long = System::currentTimeMillis,
     snapshotStorageOverride: PluginSnapshotStorageController? = null,
-    pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = null,
-    pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = null,
+    pluginRatingCapabilityProvider: ((ServerId) -> Boolean)? = sourceRegistry?.let { registry ->
+        { srvId -> registry.getSource(srvId)?.capabilities?.supportsSongRating == true }
+    },
+    pluginRatingHandler: (suspend (Song, Int) -> Result<Boolean>)? = sourceRegistry?.let { registry ->
+        { song, rating -> registry.setSongRating(song.serverId, song, rating) }
+    },
+    private val shareMediaCoordinator: ShareMediaCoordinator? = null,
 ) : ViewModel() {
 
     @Inject
@@ -281,6 +289,7 @@ class LibraryBrowseViewModel internal constructor(
         dailyRecommendationStore: DailyRecommendationStore,
         optionalSourceRegistry: Optional<SourceRegistry>,
         optionalPluginManager: Optional<PluginManager>,
+        shareMediaCoordinator: ShareMediaCoordinator,
         @ApplicationContext context: Context,
     ) : this(
         serverRepository = serverRepository,
@@ -297,6 +306,14 @@ class LibraryBrowseViewModel internal constructor(
         getString = { id, args -> context.getString(id, *args) },
         sourceRegistry = optionalSourceRegistry.orElse(null),
         pluginManager = optionalPluginManager.orElse(null),
+        pluginRatingCapabilityProvider = { srvId ->
+            optionalSourceRegistry.orElse(null)?.getSource(srvId)?.capabilities?.supportsSongRating == true
+        },
+        pluginRatingHandler = { song, rating ->
+            optionalSourceRegistry.orElse(null)?.setSongRating(song.serverId, song, rating)
+                ?: Result.failure(UnsupportedOperationException("SourceRegistry unavailable"))
+        },
+        shareMediaCoordinator = shareMediaCoordinator,
     )
 
     private data class ServerSessionKey(
@@ -878,6 +895,66 @@ class LibraryBrowseViewModel internal constructor(
     fun toggleFavoriteArtist(artist: Artist) = mutationCoordinator.toggleFavoriteArtist(artist)
     fun toggleSubscribePluginPlaylist(playlist: Playlist) = mutationCoordinator.toggleSubscribePluginPlaylist(playlist)
     fun deletePluginPlaylist(playlist: Playlist) = mutationCoordinator.deletePluginPlaylist(playlist)
+
+    fun shareSong(
+        context: Context,
+        song: Song,
+        toastController: WeiloToastController? = AppToastBridge.current,
+    ) {
+        val coordinator = shareMediaCoordinator
+        if (coordinator == null) {
+            ShareMediaHelper.shareSong(context, song)
+            return
+        }
+        scope.launch {
+            coordinator.shareSong(
+                context = context,
+                song = song,
+                isOfflineMode = playbackState.value.offlineMode,
+                toastController = toastController,
+            )
+        }
+    }
+
+    fun shareAlbum(
+        context: Context,
+        album: Album,
+        toastController: WeiloToastController? = AppToastBridge.current,
+    ) {
+        val coordinator = shareMediaCoordinator
+        if (coordinator == null) {
+            ShareMediaHelper.shareAlbum(context, album)
+            return
+        }
+        scope.launch {
+            coordinator.shareAlbum(
+                context = context,
+                album = album,
+                isOfflineMode = playbackState.value.offlineMode,
+                toastController = toastController,
+            )
+        }
+    }
+
+    fun sharePlaylist(
+        context: Context,
+        playlist: Playlist,
+        toastController: WeiloToastController? = AppToastBridge.current,
+    ) {
+        val coordinator = shareMediaCoordinator
+        if (coordinator == null) {
+            ShareMediaHelper.sharePlaylist(context, playlist)
+            return
+        }
+        scope.launch {
+            coordinator.sharePlaylist(
+                context = context,
+                playlist = playlist,
+                isOfflineMode = playbackState.value.offlineMode,
+                toastController = toastController,
+            )
+        }
+    }
     fun renamePluginPlaylist(playlist: Playlist, newTitle: String) = mutationCoordinator.renamePluginPlaylist(playlist, newTitle)
     fun reorderPluginPlaylistTrack(playlist: Playlist, fromIndex: Int, toIndex: Int) =
         mutationCoordinator.reorderPluginPlaylistTrack(playlist, fromIndex, toIndex)

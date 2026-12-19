@@ -16,6 +16,7 @@ import com.amplayer.navidrome.core.lyrics.ui.LyricsUiContract
 import com.amplayer.navidrome.core.lyrics.ui.LyricsUiState
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -39,6 +40,53 @@ import kotlin.math.roundToInt
 internal object AppContextMenuLocaleBridge {
     @Volatile
     var currentContext: Context? = null
+}
+
+/**
+ * Process-scoped share handler registered by [AppleMusicAppShell] so every context menu Share
+ * action routes through [com.amplayer.navidrome.ui.common.ShareMediaCoordinator] (Subsonic
+ * `createShare` -> Plugin `getShareLink` / entity `shareUrl` -> plain-text fallback), while
+ * standalone previews and JVM tests still degrade safely to [ShareMediaHelper].
+ */
+internal interface AppShareHandler {
+    fun shareSong(context: Context, song: Song, toastController: WeiloToastController?)
+    fun shareAlbum(context: Context, album: Album, toastController: WeiloToastController?)
+    fun sharePlaylist(context: Context, playlist: Playlist, toastController: WeiloToastController?)
+}
+
+internal object AppShareBridge {
+    @Volatile
+    var handler: AppShareHandler? = null
+
+    fun shareSong(context: Context?, song: Song, toastController: WeiloToastController? = AppToastBridge.current) {
+        val ctx = resolveMenuContext(context) ?: return
+        val active = handler
+        if (active != null) {
+            active.shareSong(ctx, song, toastController)
+        } else {
+            ShareMediaHelper.shareSong(ctx, song)
+        }
+    }
+
+    fun shareAlbum(context: Context?, album: Album, toastController: WeiloToastController? = AppToastBridge.current) {
+        val ctx = resolveMenuContext(context) ?: return
+        val active = handler
+        if (active != null) {
+            active.shareAlbum(ctx, album, toastController)
+        } else {
+            ShareMediaHelper.shareAlbum(ctx, album)
+        }
+    }
+
+    fun sharePlaylist(context: Context?, playlist: Playlist, toastController: WeiloToastController? = AppToastBridge.current) {
+        val ctx = resolveMenuContext(context) ?: return
+        val active = handler
+        if (active != null) {
+            active.sharePlaylist(ctx, playlist, toastController)
+        } else {
+            ShareMediaHelper.sharePlaylist(ctx, playlist)
+        }
+    }
 }
 
 internal fun resolveMenuContext(context: Context?): Context? =
@@ -449,8 +497,8 @@ internal fun AmContextMenuState.showSongMenu(
                 "share" -> {
                     if (onShare != null) {
                         onShare(song)
-                    } else if (ctx != null) {
-                        ShareMediaHelper.shareSong(ctx, song)
+                    } else {
+                        AppShareBridge.shareSong(ctx, song, activeToast)
                     }
                 }
                 "play_single_song_only" -> onPlaySingleSongOnly?.invoke(song)
@@ -561,8 +609,8 @@ internal fun AmContextMenuState.showAlbumMenu(
                 "share" -> {
                     if (onShare != null) {
                         onShare(album)
-                    } else if (ctx != null) {
-                        ShareMediaHelper.shareAlbum(ctx, album)
+                    } else {
+                        AppShareBridge.shareAlbum(ctx, album, activeToast)
                     }
                 }
                 "add_to_playlist" -> onAddToPlaylist(album)

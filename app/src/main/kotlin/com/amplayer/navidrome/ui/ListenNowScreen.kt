@@ -90,6 +90,7 @@ import com.amplayer.navidrome.core.model.isPodcastEpisode
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.fromPodcast
+import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.home.HOME_HERO_CARD_ASPECT_RATIO
 import com.amplayer.navidrome.ui.home.HomeDailyRecommendationsHeroCard
 import com.amplayer.navidrome.ui.home.HomeHeroAlbumCardBottomBlurBackdrop
@@ -273,6 +274,7 @@ fun ListenNowScreen(
                 onPlayLater = { onPlayAlbumQuick(it, AlbumQuickPlayMode.PLAY_LATER) },
                 onOpenDetail = onOpenAlbum,
                 onToggleFavorite = songActions::toggleStarAlbum,
+                onShare = songActions::shareAlbum,
                 onAddToPlaylist = playlistActions::addAlbum,
                 onGoToArtists = songActions::goToArtists,
             )
@@ -319,6 +321,7 @@ fun ListenNowScreen(
         canToggleSubscribePlaylist,
         isPlaylistSubscribed,
         onToggleSubscribePlaylist,
+        songActions,
     ) {
         { playlist, sourceKey, previewSubtitle, anchorY, anchorBounds, artworkBounds, coverArtTier, sourceCornerRadiusDp, heroOverlay ->
             val supportsSubscribe = canToggleSubscribePlaylist(playlist) && onToggleSubscribePlaylist != null
@@ -348,6 +351,7 @@ fun ListenNowScreen(
                 onPlayNext = onPlayPlaylistNext,
                 onPlayLater = onPlayPlaylistLater,
                 onOpenDetail = onOpenPlaylist,
+                onShare = songActions::sharePlaylist,
                 canToggleSubscribe = supportsSubscribe,
                 isSubscribed = if (supportsSubscribe) isPlaylistSubscribed(playlist) else false,
                 subscribeLabel = subscribePlaylistLabel,
@@ -770,11 +774,13 @@ fun ListenNowScreen(
                                             onPlayLater = songActions::playLater,
                                             showQueueActions = true,
                                             onToggleStar = songActions::toggleStar,
+                                            onShare = songActions::shareSong,
                                             onAddToPlaylist = { playlistActions.add(listOf(it)) },
                                             onGoToAlbum = songActions::goToAlbum,
                                             onGoToPodcast = songActions::goToPodcast,
                                             onGoToArtists = songActions::goToArtists,
                                             onShowMediaInfo = songActions::showMediaInfo,
+                                            onRateSong = songActions.rateSongCallbackFor(song),
                                         )
                                     },
                                     onOpenArtist = onOpenArtist,

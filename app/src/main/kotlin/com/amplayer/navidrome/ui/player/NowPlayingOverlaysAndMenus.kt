@@ -39,10 +39,10 @@ import com.amplayer.navidrome.core.playback.timer.SleepTimerState
 import com.amplayer.navidrome.data.NowPlayingBadgeMode
 import com.amplayer.navidrome.ui.AmbientArtworkState
 import com.amplayer.navidrome.ui.SongDownloadActionOutcome
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerOverlay
 import com.amplayer.navidrome.ui.common.NativeArtworkViewerTarget
 import com.amplayer.navidrome.ui.common.NowPlayingRatingPopover
-import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.formatLyricsControlsSubtitle
 import com.amplayer.navidrome.ui.playlists.LocalPlaylistActions
 import com.amplayer.navidrome.ui.prewarmAmbientArtwork
@@ -106,6 +106,7 @@ internal fun rememberNowPlayingMenuHandlers(
     val contextMenu = LocalAmContextMenuState.current
     val toastController = LocalWeiloToastController.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
 
     val navigationCollapseScope = rememberCoroutineScope()
     val goToTransitionGate = remember { GoToTransitionGate() }
@@ -221,7 +222,7 @@ internal fun rememberNowPlayingMenuHandlers(
                     outcome.showNotice(toastController)
                 },
                 onShare = { target ->
-                    ShareMediaHelper.shareSong(context, target)
+                    songActions.shareSong(target)
                 },
                 onAddToPlaylist = { playlistActions.add(listOf(it)) },
                 onGoToAlbum = { srv, id ->

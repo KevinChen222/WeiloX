@@ -1024,4 +1024,41 @@ class AppleMusicContextMenusTest {
         request.onAction(rateAction)
         assertEquals(listOf("song-1"), ratedSongs)
     }
+
+    @Test
+    fun `showPlaylistMenu and detail more menu expose and dispatch share action when enabled`() {
+        val state = AmContextMenuState()
+        val playlist = com.amplayer.navidrome.core.model.Playlist(
+            id = "pl-1",
+            serverId = srv,
+            name = "Late Night Mix",
+            songCount = 12,
+        )
+        val sharedPlaylists = mutableListOf<String>()
+
+        state.showPlaylistMenu(
+            playlist = playlist,
+            onPlayNow = {},
+            onShuffle = {},
+            onOpenDetail = {},
+            onShare = { sharedPlaylists += it.id },
+        )
+
+        val request = requireNotNull(state.currentRequest)
+        val shareAction = request.actions.single { it.id == "share_playlist" }
+        assertEquals(1, shareAction.groupId)
+        request.onAction(shareAction)
+        assertEquals(listOf("pl-1"), sharedPlaylists)
+
+        val detailActions = buildPlaylistDetailMoreMenuActions(
+            hasSongs = true,
+            canCustomizeCover = false,
+            hasCustomCover = false,
+            customCoverLabel = "Cover",
+            resetCoverLabel = "Reset",
+            includeShare = true,
+            shareLabel = "Share",
+        )
+        assertTrue(detailActions.any { it.id == PLAYLIST_MENU_ACTION_SHARE && it.groupId == 1 })
+    }
 }

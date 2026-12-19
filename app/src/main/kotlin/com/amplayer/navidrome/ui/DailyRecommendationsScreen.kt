@@ -91,7 +91,6 @@ import com.amplayer.navidrome.core.source.PluginDailyRecommendSongs
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
-import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
 import com.amplayer.navidrome.ui.navigation.AlbumZoomTopChromeKey
@@ -400,7 +399,7 @@ internal fun PluginDailyRecommendationsRouteHost(
                         onPlayNext = songActions::playNext,
                         onPlayLater = songActions::playLater,
                         onToggleStar = songActions::toggleStar,
-                        onShare = { ShareMediaHelper.shareSong(context, it) },
+                        onShare = songActions::shareSong,
                         onAddToPlaylist = { playlistActions.add(listOf(it)) },
                         onGoToAlbum = { srv, albumId ->
                             onOpenAlbum(srv, albumId, cover?.coverArtId, null)
@@ -622,7 +621,7 @@ internal fun DailyRecommendationsRouteHost(
                         onPlayNext = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = true) },
                         onPlayLater = { if (canActOnSong(it)) dailyViewModel.enqueue(state, libraryBrowseViewModel, it, next = false) },
                         onToggleStar = { if (canActOnSong(it)) songActions.toggleStar(it) },
-                        onShare = { if (canActOnSong(it)) ShareMediaHelper.shareSong(context, it) },
+                        onShare = { if (canActOnSong(it)) songActions.shareSong(it) },
                         onAddToPlaylist = { if (canActOnSong(it)) playlistActions.add(listOf(it)) },
                         onGoToAlbum = { serverId, albumId ->
                             if (canActOnSong(song)) {

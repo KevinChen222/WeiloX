@@ -76,6 +76,7 @@ import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.AudioDeviceCategory
 import com.amplayer.navidrome.core.model.MixerNegotiationStatus
 import com.amplayer.navidrome.core.model.OutputBackendKind
+import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -253,6 +254,33 @@ fun AppleMusicAppShell(
                 }
             }
         }
+        DisposableEffect(shellContext, toastController, libraryBrowseViewModel) {
+            val shareHandler = object : AppShareHandler {
+                override fun shareSong(
+                    context: android.content.Context,
+                    song: Song,
+                    toastController: WeiloToastController?,
+                ) = libraryBrowseViewModel.shareSong(context, song, toastController)
+
+                override fun shareAlbum(
+                    context: android.content.Context,
+                    album: Album,
+                    toastController: WeiloToastController?,
+                ) = libraryBrowseViewModel.shareAlbum(context, album, toastController)
+
+                override fun sharePlaylist(
+                    context: android.content.Context,
+                    playlist: Playlist,
+                    toastController: WeiloToastController?,
+                ) = libraryBrowseViewModel.sharePlaylist(context, playlist, toastController)
+            }
+            AppShareBridge.handler = shareHandler
+            onDispose {
+                if (AppShareBridge.handler === shareHandler) {
+                    AppShareBridge.handler = null
+                }
+            }
+        }
 
         val contextMenuState = rememberAmContextMenuState()
         val liquidBackdrop = rememberLiquidBackdrop()
@@ -297,7 +325,13 @@ fun AppleMusicAppShell(
             navState = navState,
             albumZoomController = albumZoomController,
         )
-        val songActions = remember(libraryBrowseViewModel, downloadsViewModel, shellNavigator) {
+        val songActions = remember(
+            libraryBrowseViewModel,
+            downloadsViewModel,
+            shellNavigator,
+            shellContext,
+            toastController,
+        ) {
             object : SongActions {
                 override fun playNext(song: Song) = libraryBrowseViewModel.playNext(song)
                 override fun playLater(song: Song) = libraryBrowseViewModel.playLater(song)
@@ -313,6 +347,18 @@ fun AppleMusicAppShell(
                 override fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) =
                     shellNavigator.openArtists(serverId, artists)
                 override fun downloadSong(song: Song) = downloadsViewModel.downloadSong(song)
+                override fun shareSong(song: Song) =
+                    libraryBrowseViewModel.shareSong(shellContext, song, toastController)
+                override fun shareAlbum(album: Album) =
+                    libraryBrowseViewModel.shareAlbum(shellContext, album, toastController)
+                override fun sharePlaylist(playlist: Playlist) =
+                    libraryBrowseViewModel.sharePlaylist(shellContext, playlist, toastController)
+                override fun rateSong(song: Song, rating: Int) =
+                    libraryBrowseViewModel.setSongRating(song, rating)
+                override fun canRateSong(song: Song): Boolean =
+                    libraryBrowseViewModel.canRateSong(song)
+                override fun requestRateSong(song: Song) =
+                    libraryBrowseViewModel.requestRateSong(song)
             }
         }
 

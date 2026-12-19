@@ -58,6 +58,7 @@ import com.amplayer.navidrome.ui.LibrarySubPageScaffold
 import com.amplayer.navidrome.ui.resolveDetailCornerGlassSpec
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.common.PlaylistCustomCoverPolicy
 import com.amplayer.navidrome.ui.common.rememberCustomImagePicker
 import com.amplayer.navidrome.ui.common.rememberWritablePlaylistIds
@@ -103,6 +104,7 @@ internal fun LibraryPlaylistsScreen(
     val contextMenu = LocalAmContextMenuState.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val playlistActions = LocalPlaylistActions.current
+    val songActions = LocalSongActions.current
     val customArtworkState = LocalCustomArtworkState.current
     val customArtworkController = LocalCustomArtworkController.current
     val createPlaylistServerId = activeServer?.id
@@ -323,6 +325,7 @@ internal fun LibraryPlaylistsScreen(
                                             onPlayNext = onPlayPlaylistNext,
                                             onPlayLater = onPlayPlaylistLater,
                                             onOpenDetail = onOpenPlaylist,
+                                            onShare = songActions::sharePlaylist,
                                         )
                                     },
                                 )
@@ -383,6 +386,7 @@ internal fun LibraryPlaylistsScreen(
                                             onPlayNext = onPlayPlaylistNext,
                                             onPlayLater = onPlayPlaylistLater,
                                             onOpenDetail = onOpenPlaylist,
+                                            onShare = songActions::sharePlaylist,
                                             canRename = canRename,
                                             renameLabel = renamePlaylistLabel,
                                             renameIcon = playlistRenameIcon,
@@ -455,6 +459,7 @@ internal fun LibraryPlaylistsScreen(
                                             onPlayNext = onPlayPlaylistNext,
                                             onPlayLater = onPlayPlaylistLater,
                                             onOpenDetail = onOpenPlaylist,
+                                            onShare = songActions::sharePlaylist,
                                             canToggleSubscribe = canUnsubscribe,
                                             isSubscribed = true,
                                             subscribeLabel = subscribePlaylistLabel,
@@ -548,6 +553,7 @@ internal fun LibraryPlaylistsScreen(
                                     onPlayNext = onPlayPlaylistNext,
                                     onPlayLater = onPlayPlaylistLater,
                                     onOpenDetail = onOpenPlaylist,
+                                    onShare = songActions::sharePlaylist,
                                     canCustomizeCover = canCustomizeCover,
                                     hasCustomCover = hasCustomCover,
                                     customCoverLabel = customPlaylistCoverLabel,
@@ -618,6 +624,7 @@ internal fun LibraryPlaylistsScreen(
                                 onPlayNext = onPlayPlaylistNext,
                                 onPlayLater = onPlayPlaylistLater,
                                 onOpenDetail = onOpenPlaylist,
+                                onShare = songActions::sharePlaylist,
                                 canCustomizeCover = canCustomizeCover,
                                 hasCustomCover = hasCustomCover,
                                 customCoverLabel = customPlaylistCoverLabel,

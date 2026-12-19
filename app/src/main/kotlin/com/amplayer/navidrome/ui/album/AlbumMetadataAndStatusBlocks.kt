@@ -72,7 +72,7 @@ import com.amplayer.navidrome.ui.DetailCornerActionCapsule
 import com.amplayer.navidrome.ui.DetailCornerBackButton
 import com.amplayer.navidrome.ui.DetailCornerGlassSpec
 import com.amplayer.navidrome.ui.DetailCornerTopBar
-import com.amplayer.navidrome.ui.common.ShareMediaHelper
+import com.amplayer.navidrome.ui.common.LocalSongActions
 import com.amplayer.navidrome.ui.playlists.PlaylistActions
 import com.amplayer.navidrome.ui.plugin.PluginAuthTab
 import com.amplayer.navidrome.ui.plugin.PluginErrorRemediation
@@ -773,6 +773,7 @@ internal fun AlbumDetailTopBar(
         )
 
         if (album != null) {
+            val songActions = LocalSongActions.current
             val allDownloaded = songs.isNotEmpty() && songs.all { it.id in downloadedSongIds }
             val openAlbumMoreMenu: (Rect) -> Unit = { bounds ->
                 val rootHeight = view.height.coerceAtLeast(1).toFloat()
@@ -840,7 +841,7 @@ internal fun AlbumDetailTopBar(
                         }
                     },
                     onShare = { targetAlbum ->
-                        ShareMediaHelper.shareAlbum(context, targetAlbum)
+                        songActions.shareAlbum(targetAlbum)
                     },
                     onAddToPlaylist = { targetAlbum ->
                         if (songs.isNotEmpty() && songs.size == targetAlbum.songCount) {
@@ -860,7 +861,7 @@ internal fun AlbumDetailTopBar(
                 canSampleBackdrop = { true },
                 primaryActionContentDescription = stringResource(R.string.bm_album_share_a11y),
                 primaryActionTestTag = "album_detail_share",
-                onPrimaryActionClick = { ShareMediaHelper.shareAlbum(context, album) },
+                onPrimaryActionClick = { songActions.shareAlbum(album) },
                 moreAnchorId = ALBUM_DETAIL_MORE_ANCHOR_ID,
                 moreTestTag = "album_detail_more",
                 moreIconTint = animatedTopBarIconInk,

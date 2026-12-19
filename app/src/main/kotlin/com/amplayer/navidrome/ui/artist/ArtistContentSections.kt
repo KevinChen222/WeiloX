@@ -60,7 +60,6 @@ import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
-import com.amplayer.navidrome.ui.common.ShareMediaHelper
 import com.amplayer.navidrome.ui.common.SongActions
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
@@ -295,7 +294,6 @@ internal fun ArtistSongRowItem(
     onOpenAlbum: (Album) -> Unit,
     onGoToArtists: (ServerId, ImmutableList<ArtistRef>) -> Unit,
 ) {
-    val context = LocalContext.current
     val coverRequest = remember(song) {
         SubsonicCoverRequest.from(song, CoverArtTier.THUMBNAIL_240)
     }
@@ -312,7 +310,7 @@ internal fun ArtistSongRowItem(
             onPlayNext = songActions::playNext,
             onPlayLater = songActions::playLater,
             onToggleStar = songActions::toggleStar,
-            onShare = { ShareMediaHelper.shareSong(context, it) },
+            onShare = songActions::shareSong,
             onAddToPlaylist = { playlistActions.add(listOf(it)) },
             onGoToAlbum = { srv, albumId ->
                 if (albumId.isNotBlank()) {

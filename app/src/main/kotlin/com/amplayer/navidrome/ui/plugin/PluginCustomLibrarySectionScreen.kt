@@ -806,6 +806,7 @@ private fun PluginPlaylistGridCard(
 ) {
     val colors = AmTheme.colors
     val contextMenu = LocalAmContextMenuState.current
+    val songActions = LocalSongActions.current
     val appMenuBackdrop = LocalLiquidBackdrop.current
     val anchorRegistry = LocalAnchorCardRegistry.current
     val isNavTransitioning = LocalIsNavTransitioning.current
@@ -861,6 +862,7 @@ private fun PluginPlaylistGridCard(
                         onPlayNext = onPlayPlaylistNext,
                         onPlayLater = onPlayPlaylistLater,
                         onOpenDetail = onOpenPlaylist,
+                        onShare = songActions::sharePlaylist,
                     )
                 },
             ),

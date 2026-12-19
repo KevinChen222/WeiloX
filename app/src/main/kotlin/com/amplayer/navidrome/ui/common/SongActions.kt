@@ -5,6 +5,7 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistRef
+import com.amplayer.navidrome.core.model.Playlist
 import com.amplayer.navidrome.core.model.Podcast
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -28,6 +29,9 @@ interface SongActions {
     fun goToPodcast(serverId: ServerId, podcastId: String, fallbackPodcast: Podcast? = null) {}
     fun goToArtists(serverId: ServerId, artists: ImmutableList<ArtistRef>) {}
     fun downloadSong(song: Song) {}
+    fun shareSong(song: Song) {}
+    fun shareAlbum(album: Album) {}
+    fun sharePlaylist(playlist: Playlist) {}
     fun rateSong(song: Song, rating: Int) {}
     fun canRateSong(song: Song): Boolean = false
     fun requestRateSong(song: Song) {}
