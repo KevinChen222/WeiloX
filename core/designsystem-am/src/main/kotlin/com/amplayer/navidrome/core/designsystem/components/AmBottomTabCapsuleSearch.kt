@@ -72,6 +72,7 @@ import com.amplayer.navidrome.core.liquidglass.components.LiquidGlassStyle
 import com.amplayer.navidrome.core.liquidglass.components.liquidGlassSurface
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceLightWeight
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.physics.drawLiquidInteractiveHighlight
 import com.amplayer.navidrome.core.liquidglass.physics.liquidButtonGesture
@@ -80,7 +81,6 @@ import com.amplayer.navidrome.core.liquidglass.physics.rememberReducedMotion
 import com.amplayer.navidrome.core.liquidglass.tokens.LiquidGlassTier
 import com.amplayer.navidrome.core.liquidglass.tokens.LocalLiquidGlassPalette
 import com.amplayer.navidrome.core.liquidglass.tokens.resolveGlassEngine
-import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 import com.amplayer.navidrome.core.liquidglass.tuning.LocalLiquidGlassTuning
 import ui.feice.mochi.effect.content.mochiBounce
 
@@ -294,11 +294,10 @@ internal fun AmLiquidGlassSearchCapsule(
                     drawContent()
                     if (buttonState.pressProgress > 0.002f) {
                         val def = buttonState.currentDeformation(size, density, reducedMotion)
-                        val liveDarkness = LiquidGlassFaceRecipe.clampDarkThemeBackdropDarkness(
-                            isDarkTheme = colors.isDark,
-                            backdropDarkness = readSearchDarkness(),
-                        ) ?: if (colors.isDark) 1f else 0f
-                        val liveLightWeight = (1f - liveDarkness).coerceIn(0f, 1f)
+                        val liveLightWeight = resolveLiquidGlassSurfaceLightWeight(
+                            isDarkSurface = colors.isDark,
+                            faceDarkFraction = readSearchDarkness(),
+                        )
                         drawLiquidInteractiveHighlight(
                             deformation = def,
                             shape = AmShapes.Pill,

@@ -1186,12 +1186,16 @@ class LiquidGlassSafetyAndLensTest {
 
         // Resting elevation shadow & outer contact stroke remain finite & calibrated across light/dark/large/NaN
         val lightShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = 0f)
+        val lightOnDarkShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = 1f)
         val darkShadow = resolveLiquidGlassElevationShadow(isDarkSurface = true, backdropDarkness = 1f)
         val largeShadow = resolveLiquidGlassElevationShadow(isDarkSurface = true, isLargeSurface = true)
         val nanShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = Float.NaN)
-        assertEquals(6f, lightShadow.radius.value, 1e-4f)
-        assertEquals(0.08f, lightShadow.color.alpha, 0.005f)
-        assertEquals(8.dp, lightShadow.offsetY)
+        assertEquals(10f, lightShadow.radius.value, 1e-4f)
+        assertEquals(0.055f, lightShadow.color.alpha, 0.005f)
+        assertEquals(4.dp, lightShadow.offsetY)
+        assertEquals(12f, lightOnDarkShadow.radius.value, 1e-4f)
+        assertEquals(0.20f, lightOnDarkShadow.color.alpha, 0.005f)
+        assertEquals(6.dp, lightOnDarkShadow.offsetY)
         assertEquals(8f, darkShadow.radius.value, 1e-4f)
         assertEquals(0.16f, darkShadow.color.alpha, 0.005f)
         assertEquals(8.dp, darkShadow.offsetY)
@@ -1202,7 +1206,7 @@ class LiquidGlassSafetyAndLensTest {
 
         val lightStroke = resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = false, backdropDarkness = 0f)
         val darkStroke = resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = true, backdropDarkness = 1f)
-        assertEquals(0.08f, lightStroke.alpha, 0.005f)
+        assertEquals(0f, lightStroke.alpha, 1e-4f)
         assertEquals(0f, darkStroke.alpha, 1e-4f)
     }
 
@@ -1505,24 +1509,24 @@ class LiquidGlassSafetyAndLensTest {
     }
 
     @Test
-    fun `LiquidGlassSurface and LiquidGlassButton interpolate contour and highlight polarity continuously across faceDarkFraction`() {
+    fun `LiquidGlassSurface and LiquidGlassButton keep theme polarity and continuously adapt contour rim over dark covers`() {
         val tuning = LiquidPressHighlightTuning.Default
 
-        // Surface light weight tracks 1 - faceDarkFraction continuously
-        assertEquals(1f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = true, faceDarkFraction = 0f), 1e-5f)
-        assertEquals(0f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = 1f), 1e-5f)
-        assertEquals(0.5f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = 0.5f), 1e-5f)
+        // Surface light weight strictly follows theme polarity (never flips Light <-> Dark on backdrop)
+        assertEquals(0f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = true, faceDarkFraction = 0f), 1e-5f)
+        assertEquals(1f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = 1f), 1e-5f)
+        assertEquals(1f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = 0.5f), 1e-5f)
         assertEquals(0f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = true, faceDarkFraction = null), 1e-5f)
         assertEquals(1f, resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = Float.NaN), 1e-5f)
 
-        // Button light weight honors faceDarkFraction on CLEAR style across Light/Dark themes
+        // Button light weight keeps CLEAR strictly aligned to theme polarity
         assertEquals(
-            0f,
+            1f,
             resolveLiquidGlassButtonLightSurfaceWeight(LiquidGlassStyle.CLEAR, envIsDark = false, faceDarkFraction = 1f),
             1e-5f,
         )
         assertEquals(
-            1f,
+            0f,
             resolveLiquidGlassButtonLightSurfaceWeight(LiquidGlassStyle.CLEAR, envIsDark = true, faceDarkFraction = 0f),
             1e-5f,
         )
@@ -1537,22 +1541,71 @@ class LiquidGlassSafetyAndLensTest {
             1e-5f,
         )
 
-        // Monotonic, jump-free contour & button highlight sweep across darkFraction in [0f, 1f]
-        var prevContour = resolveDualContrastGlassContourParams(lightSurfaceWeight = 1f, edgeBoost = 0f, tuning = tuning)
-        var prevHighlight = resolveLiquidGlassButtonHighlightParams(lightSurfaceWeight = 1f, pressBoost = 0f, tuning = tuning)
+        // In Light mode, contour transitions smoothly from whisper-soft hairline on pure white
+        // (darkStrokeAlpha <= 0.05) to zero dark stroke + crisp bright white inner specular border on dark covers.
+        val lightOnWhite = resolveDualContrastGlassContourParams(
+            lightSurfaceWeight = 1f,
+            edgeBoost = 0f,
+            tuning = tuning,
+            backdropDarkness = 0f,
+        )
+        val lightOnDark = resolveDualContrastGlassContourParams(
+            lightSurfaceWeight = 1f,
+            edgeBoost = 0f,
+            tuning = tuning,
+            backdropDarkness = 1f,
+        )
+        assertTrue("Light-on-white dark stroke must stay whisper-soft (<= 0.05)", lightOnWhite.darkStrokeAlpha <= 0.05f)
+        assertEquals(0f, lightOnDark.darkStrokeAlpha, 1e-5f)
+        assertTrue("Light-on-dark boosts white inner specular rim", lightOnDark.topWhiteAlpha > lightOnWhite.topWhiteAlpha * 2f)
+        assertTrue("Light-on-dark boosts bottom reflected rim", lightOnDark.bottomWhiteAlpha > lightOnWhite.bottomWhiteAlpha * 2f)
+        assertTrue("Light-on-dark widens specular stroke cleanly", lightOnDark.specularStrokeBaseDp > lightOnWhite.specularStrokeBaseDp)
+
+        // Dark mode contour remains completely invariant to backdropDarkness
+        val darkOnDark = resolveDualContrastGlassContourParams(
+            lightSurfaceWeight = 0f,
+            edgeBoost = 0f,
+            tuning = tuning,
+            backdropDarkness = 1f,
+        )
+        val darkOnWhite = resolveDualContrastGlassContourParams(
+            lightSurfaceWeight = 0f,
+            edgeBoost = 0f,
+            tuning = tuning,
+            backdropDarkness = 0f,
+        )
+        assertEquals(darkOnDark, darkOnWhite)
+
+        // Monotonic, jump-free Light-mode contour & button highlight sweep across backdropDarkness in [0f, 1f]
+        var prevContour = lightOnWhite
+        var prevHighlight = resolveLiquidGlassButtonHighlightParams(
+            lightSurfaceWeight = 1f,
+            pressBoost = 0f,
+            tuning = tuning,
+            backdropDarkness = 0f,
+        )
         for (step in 1..100) {
             val darkFraction = step / 100f
-            val lightWeight = resolveLiquidGlassSurfaceLightWeight(isDarkSurface = false, faceDarkFraction = darkFraction)
-            val contour = resolveDualContrastGlassContourParams(lightSurfaceWeight = lightWeight, edgeBoost = 0f, tuning = tuning)
-            val highlight = resolveLiquidGlassButtonHighlightParams(lightSurfaceWeight = lightWeight, pressBoost = 0f, tuning = tuning)
+            val contour = resolveDualContrastGlassContourParams(
+                lightSurfaceWeight = 1f,
+                edgeBoost = 0f,
+                tuning = tuning,
+                backdropDarkness = darkFraction,
+            )
+            val highlight = resolveLiquidGlassButtonHighlightParams(
+                lightSurfaceWeight = 1f,
+                pressBoost = 0f,
+                tuning = tuning,
+                backdropDarkness = darkFraction,
+            )
 
-            // Every 1% step changes smoothly (zero t = 0.50 cliff!)
-            assertTrue(abs(contour.darkStrokeAlpha - prevContour.darkStrokeAlpha) < 0.005f)
-            assertTrue(abs(contour.contactCenterRatio - prevContour.contactCenterRatio) < 0.01f)
-            assertTrue(abs(contour.topWhiteAlpha - prevContour.topWhiteAlpha) < 0.005f)
-            assertTrue(abs(contour.bottomWhiteAlpha - prevContour.bottomWhiteAlpha) < 0.005f)
-            assertTrue(abs(highlight.alpha - prevHighlight.alpha) < 0.005f)
-            assertTrue(abs(highlight.colorAlpha - prevHighlight.colorAlpha) < 0.005f)
+            assertTrue(contour.darkStrokeAlpha <= prevContour.darkStrokeAlpha + 1e-5f)
+            assertTrue(contour.topWhiteAlpha >= prevContour.topWhiteAlpha - 1e-5f)
+            assertTrue(contour.bottomWhiteAlpha >= prevContour.bottomWhiteAlpha - 1e-5f)
+            assertTrue(highlight.alpha >= prevHighlight.alpha - 1e-5f)
+            assertTrue(highlight.colorAlpha >= prevHighlight.colorAlpha - 1e-5f)
+            assertTrue(abs(contour.topWhiteAlpha - prevContour.topWhiteAlpha) < 0.01f)
+            assertTrue(abs(highlight.alpha - prevHighlight.alpha) < 0.01f)
 
             prevContour = contour
             prevHighlight = highlight

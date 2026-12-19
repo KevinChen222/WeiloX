@@ -9,7 +9,6 @@ import androidx.compose.ui.util.lerp
 import com.amplayer.navidrome.core.designsystem.motion.AmJellyPhysics
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropSampleRegion
 import com.amplayer.navidrome.core.liquidglass.optics.BackdropSurfaceVeil
-import com.amplayer.navidrome.core.liquidglass.tuning.LiquidGlassFaceRecipe
 
 /**
  * Content- and theme-aware vertical gradient stops for the soft bottom-edge shadow/veil rendered
@@ -97,19 +96,20 @@ internal fun resolveBottomDockEdgeScrimTokens(
         else if (darkness <= 0.001f) overBright
         else lerpBottomDockEdgeScrimTokens(overBright, overDark, darkness)
     } else {
-        // Light theme: restrained cool-neutral mist over bright canvases (keeps covers vivid without
-        // glaring white wash), smoothly shifting to translucent black shadow over dark imagery.
+        // Light theme: clean canvas-matched pure white mist over bright pages (zero gray/dark
+        // seam on pure white backgrounds), smoothly shifting to a restrained soft shadow over
+        // dark covers so floating light frosted pills lift cleanly above imagery.
         val overBright = AmBottomDockEdgeScrimTokens(
             stop0Color = Color.Transparent,
-            stop1Color = Color(0xFFEEEEF3).copy(alpha = 0.12f),
-            stop2Color = Color(0xFFEBEBF0).copy(alpha = 0.36f),
-            stop3Color = Color(0xFFE8E8EE).copy(alpha = 0.58f),
+            stop1Color = canvasColor.copy(alpha = 0.14f),
+            stop2Color = canvasColor.copy(alpha = 0.38f),
+            stop3Color = canvasColor.copy(alpha = 0.58f),
         )
         val overDark = AmBottomDockEdgeScrimTokens(
             stop0Color = Color.Transparent,
-            stop1Color = Color.Black.copy(alpha = 0.06f),
-            stop2Color = Color.Black.copy(alpha = 0.20f),
-            stop3Color = Color.Black.copy(alpha = 0.30f),
+            stop1Color = Color.Black.copy(alpha = 0.04f),
+            stop2Color = Color.Black.copy(alpha = 0.12f),
+            stop3Color = Color.Black.copy(alpha = 0.20f),
         )
         if (darkness <= 0.001f) overBright
         else if (darkness >= 0.999f) overDark
@@ -135,13 +135,13 @@ internal fun computeBottomDockEdgeScrimAlpha(sheetExpandProgress: Float): Float 
 }
 
 /**
- * Event-driven adaptive foreground ink tokens shared by the floating Bottom Dock capsules,
- * circular Search/Close buttons, and MiniPlayer chrome.
+ * Theme-locked foreground ink tokens shared by the floating Bottom Dock capsules, circular
+ * Search/Close buttons, and MiniPlayer chrome.
  *
- * Driven solely by the settled `backdropDarkness` signal (zero scroll sampling, `[0.46, 0.55]`
- * symmetric WCAG hysteresis + `760ms` transition from `BackdropLuminanceSampler`), smoothly
- * inverting unselected icons, labels, and search text between dark ink (`darkness -> 0f`) and
- * bright white ink (`darkness -> 1f`).
+ * Foreground polarity strictly follows theme polarity (Light -> dark/black ink, Dark -> white ink)
+ * and never inverts on backdrop luminance: in Light mode, primary titles and controls remain crisp
+ * `#000000` while secondary subtitles gently deepen (`#6C6C6C` on white -> `#3A3533` over dark
+ * covers) to maintain strong legibility on tinted light frosted glass.
  */
 @Immutable
 data class AmDockAdaptiveForegroundTokens(
@@ -156,25 +156,34 @@ internal fun resolveDockAdaptiveForegroundTokens(
     defaultSecondary: Color,
     backdropDarkness: Float?,
 ): AmDockAdaptiveForegroundTokens {
+    if (isDarkTheme) {
+        if (backdropDarkness == null || !backdropDarkness.isFinite()) {
+            return AmDockAdaptiveForegroundTokens(
+                primaryInk = defaultPrimary,
+                secondaryInk = defaultSecondary,
+                placeholderInk = defaultSecondary.copy(alpha = 0.72f),
+            )
+        }
+        return AmDockAdaptiveForegroundTokens(
+            primaryInk = Color(0xFFF7F7FA),
+            secondaryInk = Color(0xFFEBEBF5).copy(alpha = 0.70f),
+            placeholderInk = Color(0xFFEBEBF5).copy(alpha = 0.54f),
+        )
+    }
+    val overBrightSecondary = Color(0xFF6C6C6C)
+    val overDarkSecondary = Color(0xFF3A3533)
+    val overBrightPlaceholder = Color(0xFF7A7A84)
+    val overDarkPlaceholder = Color(0xFF4A4A52)
     if (backdropDarkness == null || !backdropDarkness.isFinite()) {
         return AmDockAdaptiveForegroundTokens(
             primaryInk = defaultPrimary,
-            secondaryInk = defaultSecondary,
-            placeholderInk = if (isDarkTheme) defaultSecondary.copy(alpha = 0.72f) else Color(0xFF7A7A84),
+            secondaryInk = overBrightSecondary,
+            placeholderInk = overBrightPlaceholder,
         )
     }
-    val darkness = LiquidGlassFaceRecipe.clampDarkThemeDarkFraction(
-        isDarkTheme = isDarkTheme,
-        darkFraction = backdropDarkness,
-    )
-    val overBrightPrimary = Color(0xFF0A0A0C)
-    val overDarkPrimary = Color(0xFFF7F7FA)
-    val overBrightSecondary = Color(0xFF3C3C43).copy(alpha = 0.74f)
-    val overDarkSecondary = Color(0xFFEBEBF5).copy(alpha = 0.70f)
-    val overBrightPlaceholder = Color(0xFF7A7A84)
-    val overDarkPlaceholder = Color(0xFFEBEBF5).copy(alpha = 0.54f)
+    val darkness = backdropDarkness.coerceIn(0f, 1f)
     return AmDockAdaptiveForegroundTokens(
-        primaryInk = lerpColor(overBrightPrimary, overDarkPrimary, darkness),
+        primaryInk = Color(0xFF000000),
         secondaryInk = lerpColor(overBrightSecondary, overDarkSecondary, darkness),
         placeholderInk = lerpColor(overBrightPlaceholder, overDarkPlaceholder, darkness),
     )

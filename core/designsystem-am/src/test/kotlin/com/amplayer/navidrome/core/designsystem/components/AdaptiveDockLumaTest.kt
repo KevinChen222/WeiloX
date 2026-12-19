@@ -40,19 +40,19 @@ class AdaptiveDockLumaTest {
 
     @Test
     fun `resolveBottomDockEdgeScrimTokens adapts dynamically between bright white mist and dark shadow`() {
-        // Light theme + bright/white background behind dock -> bright canvas mist (no muddy gray)
+        // Light theme + bright/white background behind dock -> pure canvas-matched white mist (zero gray/dark seam)
         val lightOnBright = resolveBottomDockEdgeScrimTokens(
             isDark = false,
             canvasColor = Color.White,
             backdropDarkness = 0f,
         )
         assertEquals(0f, lightOnBright.stop0Color.alpha, 1e-4f)
-        assertTrue("Light-on-bright stays clean neutral off-white", lightOnBright.stop3Color.luminance() > 0.75f)
+        assertTrue("Light-on-bright matches pure white canvas", lightOnBright.stop3Color.luminance() > 0.98f)
         assertTrue("Light-on-bright veil stays restrained (< 0.65)", lightOnBright.stop3Color.alpha in 0.50f..0.64f)
         assertTrue(lightOnBright.stop1Color.alpha < lightOnBright.stop2Color.alpha)
         assertTrue(lightOnBright.stop2Color.alpha < lightOnBright.stop3Color.alpha)
 
-        // Light theme + dark/colorful imagery behind dock -> sleek ~32% translucent black shadow
+        // Light theme + dark/colorful imagery behind dock -> soft restrained ~20% grounding shadow
         val lightOnDark = resolveBottomDockEdgeScrimTokens(
             isDark = false,
             canvasColor = Color.White,
@@ -60,7 +60,7 @@ class AdaptiveDockLumaTest {
         )
         assertEquals(0f, lightOnDark.stop0Color.alpha, 1e-4f)
         assertTrue("Light-on-dark switches to dark shadow pigment", lightOnDark.stop3Color.luminance() < 0.05f)
-        assertTrue("Light-on-dark peak alpha matches ~0.28..0.36 reference", lightOnDark.stop3Color.alpha in 0.28f..0.36f)
+        assertTrue("Light-on-dark peak alpha stays softly restrained (0.16..0.24)", lightOnDark.stop3Color.alpha in 0.16f..0.24f)
         assertTrue(lightOnDark.stop1Color.alpha < lightOnDark.stop2Color.alpha)
         assertTrue(lightOnDark.stop2Color.alpha < lightOnDark.stop3Color.alpha)
 
@@ -137,15 +137,15 @@ class AdaptiveDockLumaTest {
     }
 
     @Test
-    fun `resolveTabLensSurfaceTokens switches resting mask tone between dark and light based on real behind-dock luma`() {
-        // Light theme over bright white page -> dark-tone neutral gray mask
+    fun `resolveTabLensSurfaceTokens keeps theme-consistent resting mask without dark-glass white inversion in light mode`() {
+        // Light theme stays on a dark-neutral resting pill over both white pages and dark covers
         val lightOnBright = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 0f)
-        // Light theme over dark artwork -> luminous light-tone translucent mask
         val lightOnDark = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 1f)
         assertTrue("Light theme over white uses dark-tone resting mask", lightOnBright.fillColor.luminance() < 0.08f)
-        assertTrue("Light theme over dark art switches to light-tone resting mask", lightOnDark.fillColor.luminance() > 0.90f)
-        assertTrue("Light-tone mask over dark art has clear translucent lift", lightOnDark.liveFillAlpha in 0.20f..0.30f)
-        assertTrue("Light-tone mask adds subtle white hairline over dark art", lightOnDark.restingBorderColor.alpha > lightOnBright.restingBorderColor.alpha)
+        assertTrue("Light theme over dark art keeps dark-tone resting mask (no white-slab flip)", lightOnDark.fillColor.luminance() < 0.08f)
+        assertEquals("Light theme over white uses zero dark border hairline", 0f, lightOnBright.restingBorderColor.alpha, 1e-5f)
+        assertTrue("Light theme over dark art deepens fill gently", lightOnDark.liveFillAlpha > lightOnBright.liveFillAlpha)
+        assertTrue("Light theme over dark art adds subtle bright white catchlight", lightOnDark.restingBorderColor.alpha > 0.10f && lightOnDark.restingBorderColor.luminance() > 0.90f)
 
         // Dark theme enforces DARK_THEME_MIN_DARK_FRACTION = 1f so bright covers never flip
         // dark/OLED chrome into a light-mode mask.
@@ -156,18 +156,19 @@ class AdaptiveDockLumaTest {
 
         // Smooth interpolation midpoint stays valid and finite
         val mid = resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = 0.5f)
-        assertTrue(mid.fillColor.luminance() in lightOnBright.fillColor.luminance()..lightOnDark.fillColor.luminance())
+        assertTrue(mid.fillColor.luminance() < 0.08f)
         assertTrue(mid.liveFillAlpha in lightOnBright.liveFillAlpha..lightOnDark.liveFillAlpha)
     }
 
     @Test
-    fun `resolveDockGlassTint adapts capsule translucency to real behind-dock darkness`() {
+    fun `resolveDockGlassTint stays bright frosted in light mode over dark covers and preserves dark mode dimming`() {
         val lightOverWhite = resolveDockGlassTint(
             colors = AmLightColors,
             engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
             isMiniPlayer = false,
             palette = null,
             backdropDarkness = 0f,
+            glassTier = LiquidGlassTier.ULTRA_LIQUID_GLASS,
         )
         val lightOverDarkArt = resolveDockGlassTint(
             colors = AmLightColors,
@@ -175,10 +176,29 @@ class AdaptiveDockLumaTest {
             isMiniPlayer = false,
             palette = null,
             backdropDarkness = 1f,
+            glassTier = LiquidGlassTier.ULTRA_LIQUID_GLASS,
         )
         assertTrue(
-            "Light dock becomes clearer over dark artwork so imagery glows cleanly through",
-            lightOverDarkArt.alpha < lightOverWhite.alpha,
+            "Light dock stays pure bright frosted pigment over dark covers (never black #1A1A1E)",
+            lightOverDarkArt.luminance() > 0.90f && lightOverWhite.luminance() > 0.95f,
+        )
+        assertTrue(
+            "Light dock deepens bright white frost opacity over dark artwork (${lightOverDarkArt.alpha} > ${lightOverWhite.alpha})",
+            lightOverDarkArt.alpha > lightOverWhite.alpha,
+        )
+
+        val tintedLightOverDark = resolveDockGlassTint(
+            colors = AmLightColors,
+            engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
+            isMiniPlayer = false,
+            palette = null,
+            backdropDarkness = 1f,
+            glassTier = LiquidGlassTier.BALANCED_HAZE,
+        )
+        assertTrue("Tinted light dock over dark stays bright frosted pigment", tintedLightOverDark.luminance() > 0.85f)
+        assertTrue(
+            "Tinted light dock has denser frost than Clear (${tintedLightOverDark.alpha} > ${lightOverDarkArt.alpha})",
+            tintedLightOverDark.alpha > lightOverDarkArt.alpha,
         )
 
         val darkOverDark = resolveDockGlassTint(
@@ -221,7 +241,6 @@ class AdaptiveDockLumaTest {
             "Tinted dark dock must dim more strongly than Clear (${tintedDarkOverBright.alpha} > ${clearDarkOverBright.alpha})",
             tintedDarkOverBright.alpha > clearDarkOverBright.alpha,
         )
-
     }
 
     @Test
@@ -339,48 +358,57 @@ class AdaptiveDockLumaTest {
     }
 
     @Test
-    fun `dock capsule tint, resting mask, and edge gradient scrim morph monotonically from shared backdropDarkness`() {
+    fun `dock capsule tint, resting mask, edge gradient scrim, and theme-locked foreground morph smoothly`() {
         val samples = listOf(0f, 0.25f, 0.50f, 0.75f, 1.0f)
-        val capsuleAlphas = samples.map { d ->
+        val capsuleTints = samples.map { d ->
             resolveDockGlassTint(
                 colors = AmLightColors,
                 engine = ResolvedGlassEngine.LIQUID_GLASS_BACKDROP,
                 isMiniPlayer = false,
                 palette = null,
                 backdropDarkness = d,
-            ).alpha
+            )
         }
-        val maskLumas = samples.map { d ->
+        val maskAlphas = samples.map { d ->
             resolveTabLensSurfaceTokens(isDark = false, liquidIntensity = 0f, backdropDarkness = d)
-                .fillColor.luminance()
+                .liveFillAlpha
         }
         val scrimLumas = samples.map { d ->
             resolveBottomDockEdgeScrimTokens(isDark = false, canvasColor = Color.White, backdropDarkness = d)
                 .stop3Color.luminance()
         }
         for (i in 0 until samples.lastIndex) {
-            assertTrue("Capsule tint alpha decreases monotonically in lockstep", capsuleAlphas[i + 1] <= capsuleAlphas[i])
-            assertTrue("Resting mask luminance increases monotonically in lockstep", maskLumas[i + 1] >= maskLumas[i])
+            assertTrue("Light capsule frost alpha increases monotonically over darker covers", capsuleTints[i + 1].alpha >= capsuleTints[i].alpha)
+            assertTrue("Light capsule stays bright white pigment across every step", capsuleTints[i].luminance() > 0.90f)
+            assertTrue("Resting mask alpha deepens monotonically in lockstep", maskAlphas[i + 1] >= maskAlphas[i])
             assertTrue("Edge scrim luminance transitions monotonically in lockstep", scrimLumas[i + 1] <= scrimLumas[i])
         }
 
-        // Event-driven adaptive foreground ink smoothly inverts dark <-> light with backdropDarkness
+        // Light mode foreground ink NEVER inverts to white over dark covers: primary stays #000000,
+        // while secondary subtitle gently deepens from #6C6C6C (white) toward #3A3533 (dark cover).
         val fgBright = resolveDockAdaptiveForegroundTokens(
             isDarkTheme = false,
-            defaultPrimary = Color(0xFF0A0A0C),
+            defaultPrimary = Color(0xFF000000),
             defaultSecondary = Color(0xFF3C3C43),
             backdropDarkness = 0f,
         )
         val fgDark = resolveDockAdaptiveForegroundTokens(
             isDarkTheme = false,
-            defaultPrimary = Color(0xFF0A0A0C),
+            defaultPrimary = Color(0xFF000000),
             defaultSecondary = Color(0xFF3C3C43),
             backdropDarkness = 1f,
         )
-        assertTrue("Over bright backdrop foreground ink must be dark", fgBright.primaryInk.luminance() < 0.05f)
-        assertTrue("Over dark backdrop foreground ink must invert to bright white", fgDark.primaryInk.luminance() > 0.85f)
-        assertTrue("Over dark backdrop secondary ink must be lighter than over bright", fgDark.secondaryInk.luminance() > fgBright.secondaryInk.luminance())
-        assertTrue("Over dark backdrop placeholder ink must be lighter than over bright", fgDark.placeholderInk.luminance() > fgBright.placeholderInk.luminance())
+        assertEquals("Light mode primary ink stays pure black over white", Color(0xFF000000), fgBright.primaryInk)
+        assertEquals("Light mode primary ink never inverts to white over dark covers", Color(0xFF000000), fgDark.primaryInk)
+        assertEquals("Light mode secondary ink matches #6C6C6C over white", Color(0xFF6C6C6C), fgBright.secondaryInk)
+        assertTrue(
+            "Light mode secondary ink deepens (stays dark, never white) over dark covers",
+            fgDark.secondaryInk.luminance() < fgBright.secondaryInk.luminance() && fgDark.secondaryInk.luminance() < 0.08f,
+        )
+        assertTrue(
+            "Light mode placeholder ink deepens over dark covers without inverting",
+            fgDark.placeholderInk.luminance() < fgBright.placeholderInk.luminance(),
+        )
 
         // Unselected tab item (selectionWeight = 0f) must match MiniPlayer & Search button ink
         // identically at every intermediate backdropDarkness step (0f..1f), with zero lag.
@@ -388,7 +416,7 @@ class AdaptiveDockLumaTest {
         for (d in samples) {
             val fg = resolveDockAdaptiveForegroundTokens(
                 isDarkTheme = false,
-                defaultPrimary = Color(0xFF0A0A0C),
+                defaultPrimary = Color(0xFF000000),
                 defaultSecondary = Color(0xFF3C3C43),
                 backdropDarkness = d,
             )
@@ -406,8 +434,7 @@ class AdaptiveDockLumaTest {
             assertEquals("Selected tab ink must stay brand red at darkness=$d", brandRed, selectedTabInk)
         }
 
-        // Dark/OLED theme over bright backdrop (0f) must clamp foreground ink to bright white
-        // to match the dark-clamped glass face (never near-black #0A0A0C on dark gray OLED glass).
+        // Dark/OLED theme over bright backdrop (0f) must keep bright white ink identically.
         val darkThemeOverBright = resolveDockAdaptiveForegroundTokens(
             isDarkTheme = true,
             defaultPrimary = Color(0xFFF7F7FA),

@@ -382,12 +382,12 @@ internal fun resolveDetailCornerFaceRecipe(
 ): LiquidGlassFaceRecipe {
     val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
     val darkFraction = (1f - safeLight).coerceIn(0f, 1f)
-    // Surface polarity (not app theme) drives this face across 0..1: keep `isDark = false` so
-    // `DARK_THEME_MIN_DARK_FRACTION` does not snap to the dark preset when weight crosses 0.5.
-    return LiquidGlassFaceRecipe.resolve(
-        isDark = false,
-        isOled = isOled,
-        isLarge = false,
+    // Full-bleed cover/hero corner controls intentionally cross-fade between LightRegular (over
+    // light artwork) and DarkSmall / OledDarkSmall (over dark artwork) regardless of app theme.
+    val darkPreset = if (isOled) LiquidGlassFaceRecipe.OledDarkSmall else LiquidGlassFaceRecipe.DarkSmall
+    return LiquidGlassFaceRecipe.lerp(
+        light = LiquidGlassFaceRecipe.LightRegular,
+        dark = darkPreset,
         darkFraction = darkFraction,
     )
 }

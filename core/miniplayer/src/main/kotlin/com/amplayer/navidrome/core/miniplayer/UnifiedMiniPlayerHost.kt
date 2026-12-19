@@ -70,6 +70,7 @@ import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassElevationShadow
 import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassOuterContactStrokeColor
+import com.amplayer.navidrome.core.liquidglass.components.resolveLiquidGlassSurfaceLightWeight
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidBackdrop
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidGlassExteriorShadowPainter
 import com.amplayer.navidrome.core.liquidglass.optics.LiquidMorphVesselLensFrame
@@ -1021,11 +1022,12 @@ fun UnifiedMiniPlayerHost(
                     )
                     val contactAlpha = (contactStroke.alpha * contourWeight).coerceIn(0f, 1f)
                     if (backdrop != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        val liveDarkness = LiquidGlassFaceRecipe.clampDarkThemeBackdropDarkness(
-                            isDarkTheme = colors.isDark,
-                            backdropDarkness = currentBackdropDarknessProvider(),
-                        ) ?: if (colors.isDark) 1f else 0f
-                        val liveLightWeight = (1f - liveDarkness).coerceIn(0f, 1f)
+                        val liveDarkness = currentBackdropDarknessProvider()?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                            ?: if (colors.isDark) 1f else 0f
+                        val liveLightWeight = resolveLiquidGlassSurfaceLightWeight(
+                            isDarkSurface = colors.isDark,
+                            faceDarkFraction = liveDarkness,
+                        )
                         drawDualContrastGlassContourInRect(
                             rect = rect,
                             cornerRadiusPx = cr,
@@ -1035,6 +1037,7 @@ fun UnifiedMiniPlayerHost(
                             includeSpecularHighlight = true,
                             alphaMultiplier = contourWeight,
                             lightSurfaceWeight = liveLightWeight,
+                            backdropDarkness = liveDarkness,
                         )
                         if (contactAlpha > 0.002f) {
                             drawRoundRect(
@@ -1084,8 +1087,9 @@ fun UnifiedMiniPlayerHost(
 /**
  * Resolves the adaptive Glasmio [LiquidGlassFaceRecipe] for [UnifiedMiniPlayerHost]'s morphing
  * vessel: matches resting [MiniPlayerBar]'s live behind-dock [backdropDarkness] bit-for-bit at
- * `expandProgress = 0f` and blends smoothly toward dark polarity (`DarkSmall` / `OledDarkSmall`)
- * as `expandProgress -> 1f` into Now Playing.
+ * `expandProgress = 0f` (staying on bright frosted [LiquidGlassFaceRecipe.LightRegular] <->
+ * [LiquidGlassFaceRecipe.LightOnDark] in Light mode) and blends smoothly toward dark polarity
+ * (`DarkSmall` / `OledDarkSmall` / Tinted) as `expandProgress -> 1f` into Now Playing.
  */
 internal fun resolveMorphVesselFaceRecipe(
     isDarkSurface: Boolean,
@@ -1094,18 +1098,22 @@ internal fun resolveMorphVesselFaceRecipe(
     expandProgress: Float,
     isTinted: Boolean = false,
 ): LiquidGlassFaceRecipe {
-    val baseDarkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
-        ?: if (isDarkSurface) 1f else 0f
-    val p = if (expandProgress.isFinite()) expandProgress.coerceIn(0f, 1f) else 0f
-    val blendToDark = AmJellyPhysics.smootherstep(p)
-    val effectiveDarkFraction = lerp(baseDarkness, 1f, blendToDark).coerceIn(0f, 1f)
-    return LiquidGlassFaceRecipe.resolve(
+    val restingFace = LiquidGlassFaceRecipe.resolve(
         isDark = isDarkSurface,
         isOled = isOled,
         isLarge = false,
         isTinted = isTinted,
-        darkFraction = effectiveDarkFraction,
+        darkFraction = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f),
     )
+    val expandedDarkFace = LiquidGlassFaceRecipe.resolve(
+        isDark = true,
+        isOled = isOled,
+        isLarge = false,
+        isTinted = isTinted,
+    )
+    val p = if (expandProgress.isFinite()) expandProgress.coerceIn(0f, 1f) else 0f
+    val blendToDark = AmJellyPhysics.smootherstep(p)
+    return LiquidGlassFaceRecipe.lerp(restingFace, expandedDarkFace, blendToDark)
 }
 
 internal data class VesselMorphBlurPlan(

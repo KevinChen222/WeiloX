@@ -503,6 +503,7 @@ fun MiniPlayerBar(
         colors.glassBorderHighlight,
         glassEnv.defaultSurfaceTint,
         backdropDarkness,
+        glassTier,
     ) {
         MiniPlayerMorphEngine.resolveRestingGlassTokens(
             dynamicPalette = dynamicPalette,
@@ -511,6 +512,7 @@ fun MiniPlayerBar(
             glassBorderHighlight = colors.glassBorderHighlight,
             defaultSurfaceTint = glassEnv.defaultSurfaceTint,
             backdropDarkness = backdropDarkness,
+            glassTier = glassTier,
         )
     }
     val baseMiniTint = if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
@@ -599,6 +601,7 @@ fun MiniPlayerBar(
                             glassBorderHighlight = colors.glassBorderHighlight,
                             defaultSurfaceTint = glassEnv.defaultSurfaceTint,
                             backdropDarkness = readLiveBackdropDarkness(),
+                            glassTier = glassTier,
                         )
                         if (miniGlassEngine == ResolvedGlassEngine.LIQUID_GLASS_BACKDROP) {
                             tokens.backdropFill

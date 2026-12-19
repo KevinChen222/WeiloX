@@ -179,6 +179,8 @@ fun Modifier.liquidGlassSurface(
                         isDarkSurface = env.isDark,
                         faceDarkFraction = liveDarkFrac,
                     )
+                    val safeBackdropDarkness = liveDarkFrac?.takeIf { it.isFinite() }?.coerceIn(0f, 1f)
+                        ?: if (env.isDark) 1f else 0f
                     drawDualContrastGlassContour(
                         shape = shape,
                         isLightSurface = lightSurfaceWeight >= 0.5f,
@@ -188,6 +190,7 @@ fun Modifier.liquidGlassSurface(
                         useFastRoundRect = fastRoundRect,
                         includeSpecularHighlight = useInlineContour,
                         lightSurfaceWeight = lightSurfaceWeight,
+                        backdropDarkness = safeBackdropDarkness,
                     )
                 }
                 val contactColor = outerContactStrokeColorProvider?.invoke() ?: outerContactStrokeColor
@@ -295,16 +298,19 @@ const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_LIGHT: Float = 0.64f
 const val LIQUID_GLASS_STATIC_FALLBACK_MAX_ALPHA_DARK: Float = 0.54f
 
 /**
- * Resolves the continuous `[0f, 1f]` light-surface weight (`1f` = light glass, `0f` = dark glass)
- * for [Modifier.liquidGlassSurface] contours so adaptive backdrop crossfades never snap at `0.5f`.
+ * Resolves the surface polarity weight (`1f` = light frosted glass, `0f` = dark glass) for
+ * [Modifier.liquidGlassSurface] contours and press highlights.
+ *
+ * Strictly follows theme polarity ([isDarkSurface]) so Light-mode capsules stay light frosted glass
+ * over dark album covers and Dark-mode capsules stay dark glass over bright artwork.
  */
 fun resolveLiquidGlassSurfaceLightWeight(
     isDarkSurface: Boolean,
     faceDarkFraction: Float?,
-): Float = if (faceDarkFraction != null && faceDarkFraction.isFinite()) {
-    (1f - faceDarkFraction.coerceIn(0f, 1f)).coerceIn(0f, 1f)
-} else {
-    if (isDarkSurface) 0f else 1f
+): Float {
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredBackdropDarkness = faceDarkFraction
+    return if (isDarkSurface) 0f else 1f
 }
 
 /**
@@ -319,8 +325,11 @@ fun resolveStaticFallbackGlassMaxAlpha(isDark: Boolean): Float =
  * Resolves the unified soft outer elevation shadow shared across floating Liquid Glass bottom
  * dock capsules, search capsule, MiniPlayer bar, adjacent circular buttons, and large menu panels.
  *
- * Uses Glasmio's downward physical `offsetY = 8.dp`, calibrating Small capsules (`6–8.dp` radius,
- * `0.08–0.16f` alpha) vs Large menu surfaces (`24.dp` radius, `0.18f` alpha).
+ * - Large panels (`isLargeSurface = true`): `24.dp` radius, `0.18f` alpha, `offsetY = 8.dp`.
+ * - Dark mode (`isDarkSurface = true`): `8.dp` radius, `0.16f` alpha, `offsetY = 8.dp`.
+ * - Light mode (`isDarkSurface = false`): restrained airy diffusion on pure white (`10.dp`,
+ *   `0.055f` alpha, `offsetY = 4.dp`, zero dark perimeter line) smoothly deepening to a soft
+ *   grounding drop shadow over dark covers (`12.dp`, `0.20f` alpha, `offsetY = 6.dp`).
  */
 fun resolveLiquidGlassElevationShadow(
     isDarkSurface: Boolean,
@@ -328,8 +337,6 @@ fun resolveLiquidGlassElevationShadow(
     elevationScale: Float = 1f,
     isLargeSurface: Boolean = false,
 ): LiquidBackdropShadow {
-    val darkness = LiquidGlassFaceRecipe.clampDarkThemeBackdropDarkness(isDarkSurface, backdropDarkness)
-        ?: if (isDarkSurface) 1f else 0f
     val scale = if (elevationScale.isFinite()) elevationScale.coerceIn(0f, 2f) else 1f
     if (isLargeSurface) {
         return LiquidBackdropShadow(
@@ -339,29 +346,41 @@ fun resolveLiquidGlassElevationShadow(
             offsetY = 8.dp,
         )
     }
-    val radiusDp = lerp(6f, 8f, darkness)
-    val shadowAlpha = (lerp(0.08f, 0.16f, darkness) * scale).coerceIn(0f, 0.28f)
+    if (isDarkSurface) {
+        val shadowAlpha = (0.16f * scale).coerceIn(0f, 0.28f)
+        return LiquidBackdropShadow(
+            radius = 8.dp,
+            color = Color.Black.copy(alpha = shadowAlpha),
+            alpha = 1f,
+            offsetY = 8.dp,
+        )
+    }
+    val darkness = backdropDarkness?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0f
+    val radiusDp = lerp(10f, 12f, darkness)
+    val shadowAlpha = (lerp(0.055f, 0.20f, darkness) * scale).coerceIn(0f, 0.28f)
+    val offsetYDp = lerp(4f, 6f, darkness)
     return LiquidBackdropShadow(
         radius = radiusDp.dp,
         color = Color.Black.copy(alpha = shadowAlpha),
         alpha = 1f,
-        offsetY = 8.dp,
+        offsetY = offsetYDp.dp,
     )
 }
 
 /**
- * Resolves the subtle `0.5dp` outer contact hairline stroke that keeps light-mode floating glass
- * capsules crisp against pure-white surfaces while smoothly dissolving to [Color.Transparent]
- * over dark backgrounds.
+ * Returns [Color.Transparent] so floating Liquid Glass capsules never stack a second dark outer
+ * perimeter stroke on top of [drawDualContrastGlassContour] (eliminating dark edge lines on pure
+ * white backgrounds while preserving crisp silhouette definition via contour + elevation shadow).
  */
 fun resolveLiquidGlassOuterContactStrokeColor(
     isDarkSurface: Boolean,
     backdropDarkness: Float? = null,
 ): Color {
-    val darkness = LiquidGlassFaceRecipe.clampDarkThemeBackdropDarkness(isDarkSurface, backdropDarkness)
-        ?: if (isDarkSurface) 1f else 0f
-    val alpha = (0.08f * (1f - darkness)).coerceIn(0f, 0.08f)
-    return if (alpha <= 0.001f) Color.Transparent else Color.Black.copy(alpha = alpha)
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredIsDark = isDarkSurface
+    @Suppress("UNUSED_VARIABLE")
+    val ignoredDarkness = backdropDarkness
+    return Color.Transparent
 }
 
 /**

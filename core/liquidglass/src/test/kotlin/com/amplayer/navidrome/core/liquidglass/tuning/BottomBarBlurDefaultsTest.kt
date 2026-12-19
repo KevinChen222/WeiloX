@@ -191,30 +191,74 @@ class BottomBarBlurDefaultsTest {
         assertEquals(oledLarge, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, isLarge = true))
         assertEquals(clear, LiquidGlassFaceRecipe.resolve(isDark = true, isClear = true))
 
-        // Dark/OLED themes enforce DARK_THEME_MIN_DARK_FRACTION = 1f even over bright backdrops,
-        // while light theme continues interpolating across the full 0f..1f range.
+        // Dark/OLED themes always stay on their dark recipes even over bright backdrops,
+        // while Light theme adapts smoothly between LightRegular and LightOnDark (and Tinted
+        // equivalents) without ever flipping to dark black glass.
         assertEquals(1f, LiquidGlassFaceRecipe.DARK_THEME_MIN_DARK_FRACTION, 1e-5f)
         assertEquals(darkSmall, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = false, darkFraction = 0f))
         assertEquals(oledSmall, LiquidGlassFaceRecipe.resolve(isDark = true, isOled = true, darkFraction = 0f))
+
+        val lightOnDark = LiquidGlassFaceRecipe.LightOnDark
+        val lightOnDarkTinted = LiquidGlassFaceRecipe.LightOnDarkTinted
+        assertEquals(light, LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 0f))
+        assertEquals(lightOnDark, LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 1f))
         assertEquals(
-            LiquidGlassFaceRecipe.lerp(light, darkSmall, 0.5f),
+            LiquidGlassFaceRecipe.lerp(light, lightOnDark, 0.5f),
             LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 0.5f),
         )
-        assertEquals(light, LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 0f))
+        assertEquals(
+            LiquidGlassFaceRecipe.LightRegularTinted,
+            LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 0f, isTinted = true),
+        )
+        assertEquals(
+            lightOnDarkTinted,
+            LiquidGlassFaceRecipe.resolve(isDark = false, isOled = false, darkFraction = 1f, isTinted = true),
+        )
+        // Light-on-dark recipes remain bright frosted (high white veil, zero lumaRollOff, desaturated chroma)
+        assertEquals(0.0f, lightOnDark.lumaRollOff, 1e-5f)
+        assertEquals(0.0f, lightOnDarkTinted.lumaRollOff, 1e-5f)
+        assertTrue(lightOnDark.saturation < light.saturation)
+        assertTrue(lightOnDark.faceFillAlpha > light.faceFillAlpha)
+        assertTrue(lightOnDarkTinted.faceFillAlpha > lightOnDark.faceFillAlpha)
+        assertTrue(
+            "LightOnDark face luma over pitch-black backdrop stays bright frosted (>= 0.60)",
+            com.amplayer.navidrome.core.liquidglass.tuning.evaluateLiquidGlassFaceLuma(0f, lightOnDark) >= 0.60f,
+        )
+        assertTrue(
+            "LightOnDarkTinted face luma over pitch-black backdrop stays brighter than Clear",
+            com.amplayer.navidrome.core.liquidglass.tuning.evaluateLiquidGlassFaceLuma(0f, lightOnDarkTinted) >
+                com.amplayer.navidrome.core.liquidglass.tuning.evaluateLiquidGlassFaceLuma(0f, lightOnDark),
+        )
     }
 
     @Test
-    fun `dark theme clamps outer contact stroke and elevation shadow over bright backdrops`() {
+    fun `outer contact stroke stays transparent to avoid double dark lines and elevation shadow adapts cleanly`() {
         assertEquals(
             Color.Transparent,
             resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = true, backdropDarkness = 0f),
         )
-        assertTrue(
-            resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = false, backdropDarkness = 0f).alpha > 0.05f,
+        assertEquals(
+            Color.Transparent,
+            resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = false, backdropDarkness = 0f),
+        )
+        assertEquals(
+            Color.Transparent,
+            resolveLiquidGlassOuterContactStrokeColor(isDarkSurface = false, backdropDarkness = 1f),
         )
         assertEquals(
             resolveLiquidGlassElevationShadow(isDarkSurface = true, backdropDarkness = 1f),
             resolveLiquidGlassElevationShadow(isDarkSurface = true, backdropDarkness = 0f),
+        )
+        val lightOnWhiteShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = 0f)
+        val lightOnDarkShadow = resolveLiquidGlassElevationShadow(isDarkSurface = false, backdropDarkness = 1f)
+        assertTrue(
+            "Light-on-white shadow stays ultra-restrained (<= 0.06 alpha)",
+            lightOnWhiteShadow.color.alpha <= 0.06f,
+        )
+        assertTrue(
+            "Light-on-dark cover shadow deepens to lift bright frosted pills cleanly",
+            lightOnDarkShadow.color.alpha > lightOnWhiteShadow.color.alpha &&
+                lightOnDarkShadow.radius > lightOnWhiteShadow.radius,
         )
     }
 }

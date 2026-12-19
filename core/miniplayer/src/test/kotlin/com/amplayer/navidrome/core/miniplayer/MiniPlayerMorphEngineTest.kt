@@ -1291,8 +1291,11 @@ class MiniPlayerMorphEngineTest {
             backdropDarkness = 1f,
         )
         assertTrue(
-            "Light MiniPlayer becomes clearer over dark artwork (${lightDark.backdropFill.alpha} < ${lightBright.backdropFill.alpha})",
-            lightDark.backdropFill.alpha < lightBright.backdropFill.alpha,
+            "Light MiniPlayer deepens bright frosted veil over dark artwork (${lightDark.backdropFill.alpha} > ${lightBright.backdropFill.alpha})",
+            lightDark.backdropFill.alpha > lightBright.backdropFill.alpha &&
+                lightDark.backdropFill.red > 0.95f &&
+                lightDark.backdropFill.green > 0.95f &&
+                lightDark.backdropFill.blue > 0.95f,
         )
         assertEquals(
             resolveDockGlassTint(

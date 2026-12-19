@@ -9,7 +9,7 @@
 > - 若根目录存在未入库的 `DEVELOPER_GUIDE.local.md`（受 `.gitignore` 忽略），本机开发与 AI 协作时须一并遵守；严禁将本机路径、端口、密钥或私有工作流写回本公开文档。
 > - **文档保鲜与零截断纪律**：每次功能/架构/配置更新均须同步更新本文档；凡涉及插件契约、运行时、网络/DRM/自适应流、预热或插件 UI/导航行为的改动，必同步更新中英双语插件指南与 SDK Schema/类型；删除过时旧述，**全篇严控 `<= 42 KB` 且 `<= 400` 行**。
 
-1. **当前版本与递增**：当前 **`2.0.54`**（`versionCode = 119`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。日常交付递增 `versionName` 末位与 `versionCode` `+1` 并同步精简本文档。
+1. **当前版本与递增**：当前 **`2.0.55`**（`versionCode = 120`，`app/build.gradle.kts`；`GeneratePluginHostVersionTask` 自动同步 `DEFAULT_HOST_VERSION`）。日常交付递增 `versionName` 末位与 `versionCode` `+1` 并同步本文档。
 2. **标准构建与发布顺序**：
    - ① 跑 `verifyJvm`，默认仅编 `arm64-v8a` Release APK + `:app:lintVitalRelease`（仅调试/Motion Lab 时编 Debug）；有未入库 `keystore.properties`（或 `SIGNING_KEYSTORE_*`）自动正式签名（v2+v3），否则回退 `debug` 由 CI 重签；
    - ② 同步本文档并**默认仅推送 `origin/main`**（`https://github.com/KevinChen222/WeiloX`），**不自动触发 `Build APK` workflow**；
@@ -145,13 +145,13 @@ flowchart TD
 ### 3.4 `:core:jelly`、`:core:liquidglass`、`:core:liquidmenu` & `:core:contextmenu`
 - **`:core:jelly`（Layer-0）**：`JellyTimeScale`（`k'=k·f²`）、`JellyPhysics`、`JellyBloomTransition`、`JellyZoomTransitionMath`。
 - **`:core:liquidglass`**：
-  - `tuning/` & `tokens/`：`LiquidGlassTuning`（iOS 26 **Clear (`ULTRA_LIQUID_GLASS` 默认) / Tinted (`BALANCED_HAZE`)** 预设、全局模糊强度 `0%–200%` 缩放、暗色抗过曝无分支亮度压缩 roll-off 与解耦透镜色散）、`BottomBarBlurDefaults`、`LiquidGlassEnvironment`/`LiquidGlassTier`/`DynamicGlassTint`。
+  - `tuning/` & `tokens/`：`LiquidGlassTuning`（iOS 26 **Clear (`ULTRA_LIQUID_GLASS` 默认) / Tinted (`BALANCED_HAZE`)**、全局模糊 `0%–200%`、亮色深底柔和白膜 `LightOnDark`/`LightOnDarkTinted` 与白底去双黑边、暗色抗过曝 roll-off 与解耦透镜色散）、`BottomBarBlurDefaults`、`LiquidGlassEnvironment`/`LiquidGlassTier`/`DynamicGlassTint`。
   - `optics/`：`LiquidGlassSafety`、`LiquidBackdropHost`、`LiquidSharedBlurredBackdrop`（全档位常驻共享条带 + 批处理合帧）、`BackdropLuminanceSampler*`、`LiquidGlassLensPrimitive` + `HalfResLiquidBackdropNode`（缓存 G2 `Outline.Generic` 裁剪）/`LiquidMorphVesselBackdropNode`（三层预烘焙零每帧模糊）/`ExteriorShadowPainter`/`LensShaders`（**API 33+ 两级混合金字塔：`1.0x` L0 锐利边缘 + `0.5x` Nyquist 无损 L1/L2 模糊 + `SrcOver` 免 `mask0`**、AABB/SDF 早退、FP16 预乘防 NaN）、`LiquidProgressiveBlur`（5/9-tap 低 sigma 快分支）、`LiquidSlidingLens`、`QuantizedBlurEffectPool`。
   - `physics/` & `components/`：`LiquidTouchMath`、`LiquidButtonState`/`Gesture`、`LiquidInteractiveHighlight`、`LiquidGlassSurface`/`Button`。
 - **`:core:liquidmenu` & `:core:contextmenu`**：`:core:liquidmenu` 提供 `LiquidMenuAnchorTrigger*`/`LiquidMenuDragSession`/`LiquidMenuSurface`；`:core:contextmenu` 提供 `AmContextMenuHost` 与 `AM_CONTEXT_MENU_WIDTH_DP = 254dp`，托管 `mochi-compose` `MochiAnchoredMenuOverlay`（含自定义长列表纵向惯性滚动与边缘渐隐）与 `GlassBody`（Metaball 水滴颈部、内容揭开模糊、`LiveScreenSpaceGlassNode` 均匀模糊 + 实时折射，非实时 3 级 SDF 金字塔 + `MochiVarBlurShaderCache`、Cover/Detach 与三列快捷条）。
 
 ### 3.5 `:core:designsystem-am`、`:core:miniplayer` & `:core:lyrics-ui`
-- **`:core:designsystem-am`**：`theme/`（`AppleMusicTheme`/`AmThemeMode`/`AmColors`/`AmTypography`/`AmShapesAndSpacing`/`ArtworkPaletteExtractor*`）、`motion/`（`AmMotion`/`AmJellyPhysics`/`AmSheetReboundPhysics`）、`mochi/`（`WeiloMochiThemeBridge` 全局向 Mochi 玻璃/菜单/浮层传播 Tinted/Clear 与模糊强度、`WeiloMochiControls*`/`Toast`/`Dialogs`/`Lists`/`MotionWidgets`/`Icons`）、`components/`（`AmBottomChrome*`〔含无小白条底距 `HIDDEN_PILL_MIN_BOTTOM_INSET_DP = 16dp` 与加粗搜索图标〕、`AmMiniPlayerChromeMotion`、`AmMarqueeText`、`AmElasticSlider`、`AmDynamicVolumeIcon`、`AmNowPlayingArtwork`、`AppleMusicCollapsingTopBar`、`AmNowPlayingEqualizerBars`）、`cover/`（Coil 3 去盐封面管线）、`fluid/`（`OklabColorMath`、`FluidArtworkBackground`/`Processor`）。
+- **`:core:designsystem-am`**：`theme/`（`AppleMusicTheme`/`AmThemeMode`/`AmColors`/`AmTypography`/`AmShapesAndSpacing`/`ArtworkPaletteExtractor*`）、`motion/`（`AmMotion`/`AmJellyPhysics`/`AmSheetReboundPhysics`）、`mochi/`（`WeiloMochiThemeBridge` 全局传播 Tinted/Clear 与模糊强度、`WeiloMochiControls*`/`Toast`/`Dialogs`/`Lists`/`MotionWidgets`/`Icons`）、`components/`（`AmBottomChrome*`〔无小白条底距 `16dp`、亮色深底不反色纯黑/深炭前景、白底净白底雾、加粗搜索图标〕、`AmMiniPlayerChromeMotion`、`AmMarqueeText`、`AmElasticSlider`、`AmDynamicVolumeIcon`、`AmNowPlayingArtwork`、`AppleMusicCollapsingTopBar`、`AmNowPlayingEqualizerBars`）、`cover/`（Coil 3 去盐封面）、`fluid/`（`OklabColorMath`、`FluidArtworkBackground`/`Processor`）。
 - **`:core:miniplayer`**：`MiniPlayerModels`、`MiniPlayerMorphEngine`、`MiniPlayerSheetState`、`MiniPlayerBar`、`UnifiedMiniPlayerHost`（同步无小白条底距与暗色抗过曝光学）。
 - **`:core:lyrics-ui`**：`NowPlayingLyricsSlot`、`LyricsControlsAutoHide`、`LyricsFloatingActionControls`、`LyricsControlsSheet`、`AppleMusicLyricsView`、`LyricsSpringPlacement`、`LyricsDepthBlurPool`、`LyricsLineRow`、`Karaoke*`、`InterludeDotsRow`、`share/*`。
 
@@ -187,7 +187,7 @@ flowchart LR
 5. **分体底栏 4 态搜索 + 果冻/容器转场 + 统一 Liquid Glass 与全量 G2 圆角**：
    - **搜索 4 态**：常规 `[主页|资料库][🔍]` ↔ 浏览 `[回原Tab][搜索框]`（MiniPlayer 原位、`7dp` 间距、不强弹键盘）↔ 输入 `[搜索框][✕]`（隐藏左钮与 MiniPlayer，`offset` 零重组跟键盘）↔ 收键盘 `[回原Tab][搜索框][✕]`（恢复 MiniPlayer）。
    - **页面与播放页转场**：MiniPlayer ↔ 播放页由 `MiniPlayerSheetState` + `MiniPlayerMorphEngine` 驱动等比飞行封面与 `finalizeCollapseHandoff` 同帧原子切换；日推、非专辑歌单与资料库分类走 `AnchorCardTransition`（`sourceId` 多实例绑定点击源、可打断滚动追踪、离屏渐隐、零闪现收起与深预测性返回）；专辑卡维持 `AlbumZoom`（并行退场 `<=3`、C0 缩放、`minDownsample = 4`）。
-   - **Liquid Glass 分层与 G2 圆角**：Layer 0（稳定弹窗/全屏停录）、`topBarBackdrop`（`maxRecordHeightPxProvider` + 滚停门控）、详情页、弹层/设置页（`ProvideWeiloMochiBackdrop` + `LocalModalBackdropDemandTracker`）与播放页独立维护 `LiquidBackdrop`；默认 **Clear**（可选 **Tinted**）+ **0%–200%** 模糊；API 33+ 两级金字塔（`1.0x` L0 + `0.5x` L1/L2 + `SrcOver`）配 `MochiContinuity` G2 圆角、抗过曝 roll-off 与防递归守卫。
+   - **Liquid Glass 分层与 G2 圆角**：Layer 0（稳定弹窗/全屏停录）、`topBarBackdrop`（`maxRecordHeightPxProvider` + 滚停门控）、详情页、弹层/设置页（`ProvideWeiloMochiBackdrop` + `LocalModalBackdropDemandTracker`）与播放页独立维护 `LiquidBackdrop`；默认 **Clear**（可选 **Tinted**）+ **0%–200%** 模糊；API 33+ 两级金字塔（`1.0x` L0 + `0.5x` L1/L2 + `SrcOver`）配 `MochiContinuity` G2 圆角、亮色深底柔和白膜不反色（白底去双黑边）、暗色抗过曝 roll-off 与防递归守卫。
 6. **每日推荐与多端云同步**：
    - **纯函数排序（v3）**：融合事件、收藏/歌单及服务器 `playedAtEpochMs`/`userRating`（`max()` 去重），永久 `DISLIKE` 不受 90 天窗口限制始终硬过滤；24 首按「前 6 探索 + 熟悉 10/邻近 8 交替」排布，严控艺人/专辑/流派上限与近 7 天轮换，按流派占比做专属度折减；点踩/秒切/短试听累积负分（已喜欢休 21 天，未喜欢 90 天冷却），过滤未交互 Remix/Live/伴奏/Demo，歌单曲 30 天硬排除、新曲 30 天/熟悉曲 7 天冷却后线性恢复；本地定向召回走索引 rowid 窗口。
    - **04:00 跨日与隐私锁**：逻辑日由 `DailyRecommendationRollover` 按本地 04:00 切分，当日快照落盘 Room 零重建；服务器信号 6h 节流刷新；`DailyRecommendationCloudSync` 维护隐藏私有歌单 **`WeiloX·每日推荐`**（按 `alg→ord→at→gen` 幂等收敛，离线待补报落 `SharedPrefsDailyRecommendationPendingSyncStore`）与 **`WeiloX·不推荐`**（双向同步永久 `DISLIKE`），全程强制 `!isPublic`，写后若检出公开立即在 `NonCancellable` 锁回私有并抛 `PlaylistPrivacyException`。
@@ -286,8 +286,8 @@ JAVA_HOME=/usr/lib/jvm/java-17-openjdk-amd64 bash ./gradlew \
 
 ### 7.2 高频扩展要点
 - **插件改动必同步双语指南**：涉及契约、垫片、网络/DRM/SABR/自适应流、预热或插件 UI 时，先在 `:core:source` 声明契约并补单测，同步更新中英 `PLUGIN_DEVELOPMENT_GUIDE*.md`、Schema/`weilox-plugin.d.ts`/demo，跑 `verifyPluginScript` / `packPluginZip`。
-- **新增 OpenSubsonic 接口**：`SubsonicDtos`（全字段默认值）→ `SubsonicMappers` → `SubsonicApiClient` → `DefaultSubsonicApiClient`（经 `httpExecutor.execute` 继承动态盐与容灾）→ `MockWebServer` 单测。
-- **新增 Room Schema 迁移**：Entity/DAO 必须含 `serverId` → 升版本号 → `DatabaseMigrations.kt` 显式 SQL（禁破坏性迁移）→ `clearServerData()` 同步清理 → 导出并核对 `schemas/*.json`。
-- **新增 `@IntoSet` 歌词源 / 状态栏歌词 Sink**：歌词源在 `:core:lyrics/provider/` 实现并 `@IntoSet` 绑定（外部源受开关门控）；状态栏 Sink 在 `:core:playback/lyrics/StatusBarLyricsSinks.kt` 实现，`runCatching` 包裹 IPC 并默认关闭 0 IPC。
-- **新增 Jelly + LiquidGlass 浮层动效**：实现 Layer-0 `JellyOverlayTransition` 并通过 `CompositionLocal`/插槽注入，统一消费 `LocalJellyTimeScale` 与 `rememberReducedMotion()`，复用 `rememberQuantizedBlurEffectPool()`。
-- **交付闭环**：JVM 单测全绿 → 架构边界与 `lintVitalRelease` 通过 → 本地 `arm64-v8a` APK → 性能/功耗/0 崩溃验收 → 同步本文档 → 默认仅推送 `origin/main`（仅用户明确要求时手动触发 GitHub Release）。
+- **新增 OpenSubsonic 接口**：`SubsonicDtos`（全字段默认）→ `SubsonicMappers` → `SubsonicApiClient` → `DefaultSubsonicApiClient`（经 `httpExecutor.execute`）→ `MockWebServer` 单测。
+- **新增 Room 迁移**：Entity/DAO 含 `serverId` → 升版本 → `DatabaseMigrations.kt` 显式 SQL（禁破坏性迁移）→ `clearServerData()` 清理 → 导出核对 `schemas/*.json`。
+- **新增 `@IntoSet` 歌词源 / 状态栏歌词 Sink**：歌词源在 `:core:lyrics/provider/` 绑定（外部源门控）；状态栏 Sink 在 `:core:playback/lyrics/StatusBarLyricsSinks.kt` 实现，`runCatching` 包裹 IPC 且默认关。
+- **新增 Jelly + LiquidGlass 浮层动效**：实现 Layer-0 `JellyOverlayTransition` 并通过 `CompositionLocal`/插槽注入，消费 `LocalJellyTimeScale`、`rememberReducedMotion()` 与 `rememberQuantizedBlurEffectPool()`。
+- **交付闭环**：JVM 单测全绿 → 架构边界与 `lintVitalRelease` 通过 → `arm64-v8a` Release APK → 性能/功耗/0 崩溃验收 → 同步本文档 → 默认仅推送 `origin/main`（仅用户明确要求时手动发 Release）。

@@ -116,12 +116,12 @@ fun resolveDockGlassTint(
             }
         } else {
             if (isTinted) {
-                val overBright = Color(0xFFF8F8FA).copy(alpha = if (isMiniPlayer) 0.34f else 0.30f)
-                val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.16f else 0.14f)
+                val overBright = Color(0xFFFAFAFC).copy(alpha = if (isMiniPlayer) 0.34f else 0.30f)
+                val overDark = Color(0xFFF7F7FA).copy(alpha = if (isMiniPlayer) 0.40f else 0.36f)
                 lerpColor(overBright, overDark, rawDarkness)
             } else {
-                val overBright = Color(0xFFF8F8FA).copy(alpha = if (isMiniPlayer) 0.10f else 0.08f)
-                val overDark = Color(0xFF1A1A1E).copy(alpha = if (isMiniPlayer) 0.06f else 0.04f)
+                val overBright = Color(0xFFFEFEFE).copy(alpha = if (isMiniPlayer) 0.10f else 0.08f)
+                val overDark = Color(0xFFFAFAFC).copy(alpha = if (isMiniPlayer) 0.18f else 0.16f)
                 lerpColor(overBright, overDark, rawDarkness)
             }
         }
@@ -134,20 +134,20 @@ fun resolveDockGlassTint(
         }
     } else {
         if (isTinted) {
-            lerp(0.16f, 0.04f, rawDarkness)
+            lerp(0.14f, 0.24f, rawDarkness)
         } else {
-            lerp(0.02f, -0.03f, rawDarkness)
+            lerp(0.00f, 0.06f, rawDarkness)
         }
     }
     val minAlpha = if (isDarkSurface) {
         if (isTinted) 0.22f else 0.08f
     } else {
-        if (isTinted) 0.14f else 0.06f
+        if (isTinted) 0.24f else 0.08f
     }
     val maxAlpha = if (isDarkSurface) {
         if (isTinted) 0.46f else 0.24f
     } else {
-        if (isTinted) 0.36f else 0.18f
+        if (isTinted) 0.42f else 0.22f
     }
     return baseFill.copy(alpha = (baseFill.alpha + deltaAlpha).coerceIn(minAlpha, maxAlpha))
 }

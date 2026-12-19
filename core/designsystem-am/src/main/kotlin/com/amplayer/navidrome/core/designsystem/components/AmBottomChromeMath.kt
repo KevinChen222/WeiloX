@@ -107,22 +107,24 @@ internal fun resolveTabLensSurfaceTokens(
         else if (darkness <= 0.001f) overBright
         else lerpTabLensSurfaceTokens(overBright, overDark, darkness)
     } else {
-        // Light theme over bright/white page (darkness = 0f) vs dark/colorful imagery (darkness = 1f)
+        // Light theme always stays on a crisp dark-neutral resting pill (never inverting to an
+        // opaque white slab), subtly adapting depth and bright catchlight over dark covers while
+        // keeping pure-white pages completely free of dark border hairlines.
         val overBright = AmTabLensSurfaceTokens(
             fillColor = Color(0xFF1C1C22),
             liveFillAlpha = lerp(0.115f, 0.045f, liquid),
             fallbackTopAlpha = lerp(0.105f, 0.135f, liquid),
             fallbackBottomAlpha = lerp(0.135f, 0.165f, liquid),
             brandTintAlpha = 0f,
-            restingBorderColor = Color.Black.copy(alpha = 0.03f),
+            restingBorderColor = Color.Transparent,
         )
         val overDark = AmTabLensSurfaceTokens(
-            fillColor = Color(0xFFFFFFFF),
-            liveFillAlpha = lerp(0.24f, 0.06f, liquid),
-            fallbackTopAlpha = lerp(0.26f, 0.20f, liquid),
-            fallbackBottomAlpha = lerp(0.18f, 0.12f, liquid),
+            fillColor = Color(0xFF1C1C22),
+            liveFillAlpha = lerp(0.135f, 0.045f, liquid),
+            fallbackTopAlpha = lerp(0.125f, 0.155f, liquid),
+            fallbackBottomAlpha = lerp(0.155f, 0.185f, liquid),
             brandTintAlpha = 0f,
-            restingBorderColor = Color.White.copy(alpha = 0.14f),
+            restingBorderColor = Color.White.copy(alpha = 0.16f),
         )
         if (darkness <= 0.001f) overBright
         else if (darkness >= 0.999f) overDark

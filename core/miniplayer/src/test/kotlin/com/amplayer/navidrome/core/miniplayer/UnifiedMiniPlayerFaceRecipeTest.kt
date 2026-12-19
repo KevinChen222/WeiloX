@@ -11,17 +11,42 @@ import org.junit.Test
 class UnifiedMiniPlayerFaceRecipeTest {
 
     @Test
-    fun `resolveMorphVesselFaceRecipe matches adaptive MiniPlayer at p=0 and blends smoothly to dark at p=1`() {
-        // Light mode + Dark album (backdropDarkness = 1f): p = 0 and p = 1 both use DarkSmall (zero pop!)
+    fun `resolveMorphVesselFaceRecipe matches light frosted MiniPlayer at p=0 and blends smoothly to dark at p=1`() {
+        // Light mode + Dark album (backdropDarkness = 1f): p = 0 stays bright frosted LightOnDark
+        // (matching resting MiniPlayerBar without dark-glass inversion), p = 1 blends to DarkSmall.
         val lightOnDarkStart = resolveMorphVesselFaceRecipe(
             isDarkSurface = false,
             isOled = false,
             backdropDarkness = 1f,
             expandProgress = 0f,
         )
-        assertEquals(LiquidGlassFaceRecipe.DarkSmall, lightOnDarkStart)
+        val lightOnDarkEnd = resolveMorphVesselFaceRecipe(
+            isDarkSurface = false,
+            isOled = false,
+            backdropDarkness = 1f,
+            expandProgress = 1f,
+        )
+        assertEquals(LiquidGlassFaceRecipe.LightOnDark, lightOnDarkStart)
+        assertEquals(LiquidGlassFaceRecipe.DarkSmall, lightOnDarkEnd)
 
-        // Dark/OLED themes enforce DARK_THEME_MIN_DARK_FRACTION = 1f even over bright albums,
+        val lightOnDarkTintedStart = resolveMorphVesselFaceRecipe(
+            isDarkSurface = false,
+            isOled = false,
+            backdropDarkness = 1f,
+            expandProgress = 0f,
+            isTinted = true,
+        )
+        val lightOnDarkTintedEnd = resolveMorphVesselFaceRecipe(
+            isDarkSurface = false,
+            isOled = false,
+            backdropDarkness = 1f,
+            expandProgress = 1f,
+            isTinted = true,
+        )
+        assertEquals(LiquidGlassFaceRecipe.LightOnDarkTinted, lightOnDarkTintedStart)
+        assertEquals(LiquidGlassFaceRecipe.DarkSmallTinted, lightOnDarkTintedEnd)
+
+        // Dark/OLED themes enforce dark polarity even over bright albums,
         // so both p = 0 and p = 1 stay on DarkSmall / OledDarkSmall (matching light foreground ink).
         val darkOnLightStart = resolveMorphVesselFaceRecipe(
             isDarkSurface = true,
@@ -69,20 +94,27 @@ class UnifiedMiniPlayerFaceRecipeTest {
         assertEquals(LiquidGlassFaceRecipe.LightRegular, lightOnBrightStart)
         assertEquals(LiquidGlassFaceRecipe.DarkSmall, lightOnBrightEnd)
 
-        // Smooth monotonic progression from p = 0 -> 1 in light mode with zero midpoint discontinuity
-        var prev = lightOnBrightStart
-        for (i in 1..50) {
-            val p = i / 50f
-            val cur = resolveMorphVesselFaceRecipe(
+        // Smooth monotonic progression from p = 0 -> 1 in light mode (over both bright and dark covers)
+        for (darkness in listOf(0f, 1f)) {
+            var prev = resolveMorphVesselFaceRecipe(
                 isDarkSurface = false,
                 isOled = false,
-                backdropDarkness = 0f,
-                expandProgress = p,
+                backdropDarkness = darkness,
+                expandProgress = 0f,
             )
-            assertTrue(cur.lumaRollOff >= prev.lumaRollOff - 1e-5f)
-            assertTrue(cur.faceFillAlpha <= prev.faceFillAlpha + 1e-5f)
-            assertTrue(abs(cur.black - prev.black) < 0.03f)
-            prev = cur
+            for (i in 1..50) {
+                val p = i / 50f
+                val cur = resolveMorphVesselFaceRecipe(
+                    isDarkSurface = false,
+                    isOled = false,
+                    backdropDarkness = darkness,
+                    expandProgress = p,
+                )
+                assertTrue(cur.lumaRollOff >= prev.lumaRollOff - 1e-5f)
+                assertTrue(cur.faceFillAlpha <= prev.faceFillAlpha + 1e-5f)
+                assertTrue(abs(cur.black - prev.black) < 0.03f)
+                prev = cur
+            }
         }
 
         // Non-finite progress/darkness guards stay safe

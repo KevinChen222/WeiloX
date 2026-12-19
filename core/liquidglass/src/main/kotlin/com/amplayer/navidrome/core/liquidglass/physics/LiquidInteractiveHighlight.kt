@@ -632,34 +632,48 @@ data class DualContrastGlassContourParams(
     val contactCenterRatio: Float,
     val topWhiteAlpha: Float,
     val bottomWhiteAlpha: Float,
+    val specularMidRatio: Float = 0.16f,
+    val specularStrokeBaseDp: Float = 0.85f,
 )
 
 fun resolveDualContrastGlassContourParams(
     lightSurfaceWeight: Float,
     edgeBoost: Float,
     tuning: LiquidPressHighlightTuning = LiquidPressHighlightTuning.Default,
+    backdropDarkness: Float = 0f,
 ): DualContrastGlassContourParams {
     val safeLight = if (lightSurfaceWeight.isFinite()) lightSurfaceWeight.coerceIn(0f, 1f) else 0f
     val clampedBoost = if (edgeBoost.isFinite()) edgeBoost.coerceIn(0f, 1f) else 0f
-    val darkStrokeAlpha = lerp(tuning.contourDarkAlphaDark, tuning.contourDarkAlphaLight, safeLight)
+    val safeBackdropDark = if (backdropDarkness.isFinite()) backdropDarkness.coerceIn(0f, 1f) else 0f
+    val lightOnDarkBoost = safeLight * safeBackdropDark
+    val lightDarkStroke = lerp(tuning.contourDarkAlphaLight, 0f, safeBackdropDark)
+    val darkStrokeAlpha = lerp(tuning.contourDarkAlphaDark, lightDarkStroke, safeLight)
     val contactCenterRatio = lerp(0.24f, 0.72f, safeLight)
     val topBase = lerp(tuning.contourWhiteTopBaseDark, tuning.contourWhiteTopBaseLight, safeLight)
     val topPeak = lerp(tuning.contourWhiteTopPeakDark, tuning.contourWhiteTopPeakLight, safeLight)
     val bottomBase = lerp(tuning.contourWhiteBottomBaseDark, tuning.contourWhiteBottomBaseLight, safeLight)
     val bottomPeak = lerp(tuning.contourWhiteBottomPeakDark, tuning.contourWhiteBottomPeakLight, safeLight)
+    val baseTopWhite = tuning.scaledAlpha(lerp(topBase, topPeak, clampedBoost))
+    val baseBottomWhite = tuning.scaledAlpha(lerp(bottomBase, bottomPeak, clampedBoost))
+    val topWhiteAlpha = lerp(baseTopWhite, maxOf(baseTopWhite, 0.48f), lightOnDarkBoost)
+    val bottomWhiteAlpha = lerp(baseBottomWhite, maxOf(baseBottomWhite, 0.26f), lightOnDarkBoost)
     return DualContrastGlassContourParams(
         darkStrokeAlpha = darkStrokeAlpha,
         contactCenterRatio = contactCenterRatio,
-        topWhiteAlpha = tuning.scaledAlpha(lerp(topBase, topPeak, clampedBoost)),
-        bottomWhiteAlpha = tuning.scaledAlpha(lerp(bottomBase, bottomPeak, clampedBoost)),
+        topWhiteAlpha = topWhiteAlpha,
+        bottomWhiteAlpha = bottomWhiteAlpha,
+        specularMidRatio = lerp(0.16f, 0.34f, lightOnDarkBoost),
+        specularStrokeBaseDp = lerp(0.85f, 1.05f, lightOnDarkBoost),
     )
 }
 
 /**
  * Draws a dual-contrast adaptive contour with layered 3D curved-lens rings (zero rainbow
  * chromatic aberration):
- * 1. Subtle outer dark contact hairline for legibility on pure-white backgrounds.
- * 2. Outer diagonal Fresnel specular ring (top-left primary highlight + bottom-right reflection).
+ * 1. Whisper-soft outer contact hairline on pure-white light surfaces (dissolving to `0f` over
+ *    dark covers in Light mode so zero dark perimeter line appears).
+ * 2. Outer vertical Fresnel specular ring (top primary highlight + bottom reflection), lifting
+ *    to a crisp ~2–3px luminous bright white inner rim when Light-mode glass floats over dark covers.
  */
 fun DrawScope.drawDualContrastGlassContour(
     shape: Shape,
@@ -670,6 +684,7 @@ fun DrawScope.drawDualContrastGlassContour(
     useFastRoundRect: Boolean = false,
     includeSpecularHighlight: Boolean = false,
     lightSurfaceWeight: Float = if (isLightSurface) 1f else 0f,
+    backdropDarkness: Float = if (isLightSurface) 0f else 1f,
 ) {
     if (size.width <= 1f || size.height <= 1f) return
     val clampedBoost = edgeBoost.coerceIn(0f, 1f)
@@ -678,43 +693,51 @@ fun DrawScope.drawDualContrastGlassContour(
         lightSurfaceWeight = safeLight,
         edgeBoost = clampedBoost,
         tuning = tuning,
+        backdropDarkness = backdropDarkness,
     )
     val darkStrokeAlpha = params.darkStrokeAlpha
     val topWhiteAlpha = params.topWhiteAlpha
     val bottomWhiteAlpha = params.bottomWhiteAlpha
     val specularLift = if (includeSpecularHighlight) 0.08f else 0f
+    val specularWidthPx = lerp(params.specularStrokeBaseDp, 1.30f, clampedBoost).dp.toPx()
 
     // Hardware analytic drawRoundRect fast-path for pills/circles (0 Path allocs, 0 Path strokes).
     val contactStrokePx = 0.533.dp.toPx()
-    val contactBrush = outlineCache?.getContactContourBrush(
-        widthPx = size.width,
-        darkAlpha = darkStrokeAlpha,
-        isLightSurface = safeLight >= 0.5f,
-        lightSurfaceWeight = safeLight,
-    ) ?: run {
-        val flankAlpha = darkStrokeAlpha.coerceIn(0f, 1f)
-        val centerAlpha = (flankAlpha * params.contactCenterRatio).coerceIn(0f, 1f)
-        Brush.horizontalGradient(
-            0.00f to Color.Black.copy(alpha = flankAlpha),
-            0.22f to Color.Black.copy(alpha = centerAlpha),
-            0.78f to Color.Black.copy(alpha = centerAlpha),
-            1.00f to Color.Black.copy(alpha = flankAlpha),
-            startX = 0f,
-            endX = size.width,
-        )
+    val contactBrush = if (darkStrokeAlpha > 0.001f) {
+        outlineCache?.getContactContourBrush(
+            widthPx = size.width,
+            darkAlpha = darkStrokeAlpha,
+            isLightSurface = safeLight >= 0.5f,
+            lightSurfaceWeight = safeLight,
+        ) ?: run {
+            val flankAlpha = darkStrokeAlpha.coerceIn(0f, 1f)
+            val centerAlpha = (flankAlpha * params.contactCenterRatio).coerceIn(0f, 1f)
+            Brush.horizontalGradient(
+                0.00f to Color.Black.copy(alpha = flankAlpha),
+                0.22f to Color.Black.copy(alpha = centerAlpha),
+                0.78f to Color.Black.copy(alpha = centerAlpha),
+                1.00f to Color.Black.copy(alpha = flankAlpha),
+                startX = 0f,
+                endX = size.width,
+            )
+        }
+    } else {
+        null
     }
     if (useFastRoundRect && isPillOrCircleShape(shape)) {
         val outerRadius = size.minDimension * 0.5f
         val outerCorner = CornerRadius(outerRadius, outerRadius)
-        drawRoundRect(
-            brush = contactBrush,
-            cornerRadius = outerCorner,
-            style = Stroke(width = contactStrokePx),
-        )
+        if (contactBrush != null) {
+            drawRoundRect(
+                brush = contactBrush,
+                cornerRadius = outerCorner,
+                style = Stroke(width = contactStrokePx),
+            )
+        }
         if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
             val outerPeak = (topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f)
             val outerReflected = (bottomWhiteAlpha * 1.35f + specularLift * 0.65f).coerceIn(0f, 0.50f)
-            val outerMid = (outerPeak * 0.16f).coerceIn(0f, 0.14f)
+            val outerMid = (outerPeak * params.specularMidRatio).coerceIn(0f, 0.28f)
             val outerBrush = outlineCache?.getOuterFresnelBrush(
                 widthPx = size.width,
                 heightPx = size.height,
@@ -732,7 +755,7 @@ fun DrawScope.drawDualContrastGlassContour(
             drawRoundRect(
                 brush = outerBrush,
                 cornerRadius = outerCorner,
-                style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
+                style = Stroke(width = specularWidthPx),
             )
         }
         return
@@ -741,17 +764,19 @@ fun DrawScope.drawDualContrastGlassContour(
     val outline = outlineCache?.getOuterOutline(shape, size, layoutDirection, this)
         ?: shape.createOutline(size, layoutDirection, this)
 
-    drawOutline(
-        outline = outline,
-        brush = contactBrush,
-        style = Stroke(width = contactStrokePx),
-    )
+    if (contactBrush != null) {
+        drawOutline(
+            outline = outline,
+            brush = contactBrush,
+            style = Stroke(width = contactStrokePx),
+        )
+    }
 
     if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
         // Outer vertical top-down key/fill specular ring (angle = 0 deg)
         val outerPeak = (topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f)
         val outerReflected = (bottomWhiteAlpha * 1.35f + specularLift * 0.65f).coerceIn(0f, 0.50f)
-        val outerMid = (outerPeak * 0.16f).coerceIn(0f, 0.14f)
+        val outerMid = (outerPeak * params.specularMidRatio).coerceIn(0f, 0.28f)
         val outerBrush = outlineCache?.getOuterFresnelBrush(
             widthPx = size.width,
             heightPx = size.height,
@@ -769,15 +794,14 @@ fun DrawScope.drawDualContrastGlassContour(
         drawOutline(
             outline = outline,
             brush = outerBrush,
-            style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
+            style = Stroke(width = specularWidthPx),
         )
     }
 }
 
 /**
- * Draws the exact same dual-contrast glass contour (`0.533dp` horizontal-flank dark outer stroke +
- * vertical top-down key/fill specular ring) as [drawDualContrastGlassContour] for an arbitrary
- * animated [rect] and uniform [cornerRadiusPx], scaled cleanly by [alphaMultiplier].
+ * Draws the exact same dual-contrast glass contour as [drawDualContrastGlassContour] for an
+ * arbitrary animated [rect] and uniform [cornerRadiusPx], scaled cleanly by [alphaMultiplier].
  *
  * Used by morphing glass containers (such as `:core:miniplayer`'s unified vessel) so their front
  * rim matches resting [liquidGlassSurface] pixel-for-pixel before handoff.
@@ -791,6 +815,7 @@ fun DrawScope.drawDualContrastGlassContourInRect(
     includeSpecularHighlight: Boolean = false,
     alphaMultiplier: Float = 1f,
     lightSurfaceWeight: Float = if (isLightSurface) 1f else 0f,
+    backdropDarkness: Float = if (isLightSurface) 0f else 1f,
 ) {
     val weight = if (alphaMultiplier.isFinite()) alphaMultiplier.coerceIn(0f, 1f) else 0f
     if (weight <= 0.002f || rect.width <= 2f || rect.height <= 2f) return
@@ -803,6 +828,7 @@ fun DrawScope.drawDualContrastGlassContourInRect(
         lightSurfaceWeight = lightSurfaceWeight,
         edgeBoost = clampedBoost,
         tuning = tuning,
+        backdropDarkness = backdropDarkness,
     )
     val darkStrokeAlpha = (params.darkStrokeAlpha * weight).coerceIn(0f, 1f)
     if (darkStrokeAlpha > 0.001f) {
@@ -827,17 +853,18 @@ fun DrawScope.drawDualContrastGlassContourInRect(
     val bottomWhiteAlpha = params.bottomWhiteAlpha
     val specularLift = if (includeSpecularHighlight) 0.08f else 0f
     if (topWhiteAlpha > 0.001f || bottomWhiteAlpha > 0.001f || specularLift > 0.001f) {
-        val outerPeak = ((topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f) * weight).coerceIn(0f, 1f)
+        val basePeak = (topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f)
+        val outerPeak = (basePeak * weight).coerceIn(0f, 1f)
         val outerReflected = ((bottomWhiteAlpha * 1.35f + specularLift * 0.65f).coerceIn(0f, 0.50f) * weight)
             .coerceIn(0f, 1f)
-        val outerMid = ((topWhiteAlpha * 1.25f + specularLift).coerceIn(0f, 0.72f) * 0.16f)
-            .coerceIn(0f, 0.14f) * weight
+        val outerMid = ((basePeak * params.specularMidRatio).coerceIn(0f, 0.28f) * weight).coerceIn(0f, 1f)
+        val specularWidthPx = lerp(params.specularStrokeBaseDp, 1.30f, clampedBoost).dp.toPx()
         if (outerPeak > 0.001f || outerReflected > 0.001f) {
             drawRoundRect(
                 brush = Brush.linearGradient(
                     0.00f to Color.White.copy(alpha = outerPeak),
-                    0.24f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
-                    0.76f to Color.White.copy(alpha = outerMid.coerceIn(0f, 1f)),
+                    0.24f to Color.White.copy(alpha = outerMid),
+                    0.76f to Color.White.copy(alpha = outerMid),
                     1.00f to Color.White.copy(alpha = outerReflected),
                     start = Offset(rect.left, rect.top),
                     end = Offset(rect.left, rect.bottom),
@@ -845,7 +872,7 @@ fun DrawScope.drawDualContrastGlassContourInRect(
                 topLeft = rect.topLeft,
                 size = rect.size,
                 cornerRadius = outerCorner,
-                style = Stroke(width = lerp(0.85.dp.toPx(), 1.30.dp.toPx(), clampedBoost)),
+                style = Stroke(width = specularWidthPx),
             )
         }
     }

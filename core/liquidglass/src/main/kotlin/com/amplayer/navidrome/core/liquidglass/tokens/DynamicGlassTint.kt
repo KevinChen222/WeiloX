@@ -221,32 +221,51 @@ object DynamicGlassTint {
         backdropLuminance: Float,
         isDarkSurface: Boolean,
     ): DynamicGlassTokens {
-        val useDarkInk = !(isDarkSurface || anchorColor != null)
+        if (!isDarkSurface) {
+            val fill = if (anchorColor != null) {
+                val base = lerp(Color(0xFFFAFAFC), anchorColor, 0.08f)
+                val baseAlpha = if (isMiniPlayer) 0.115f else 0.10f
+                val adapted = (baseAlpha + (1f - backdropLuminance).coerceIn(0f, 1f) * 0.045f)
+                    .coerceIn(0.10f, 0.16f)
+                base.copy(alpha = adapted)
+            } else {
+                val baseAlpha = if (isMiniPlayer) 0.09f else 0.07f
+                Color(0xFFFAFAFC).copy(alpha = baseAlpha)
+            }
+            return DynamicGlassTokens(
+                primaryFill = fill,
+                secondaryFill = fill,
+                borderTop = Color.White.copy(alpha = 0.65f),
+                borderBottom = Color.Black.copy(alpha = 0.08f),
+                labelPrimary = Color(0xFF0A0A0C),
+                labelSecondary = Color(0xFF3C3C43).copy(alpha = 0.65f),
+                labelTertiary = Color(0xFF3C3C43).copy(alpha = 0.35f),
+                dividerColor = Color.Black.copy(alpha = 0.10f),
+                destructive = Color(0xFFFF3B30),
+            )
+        }
         val fill = if (anchorColor != null) {
             val base = lerp(Color(0xFF18191E), anchorColor, 0.30f)
             val baseAlpha = if (isMiniPlayer) 0.115f else 0.10f
             val adapted = (baseAlpha + backdropLuminance.coerceIn(0f, 0.40f) * 0.11f)
                 .coerceIn(0.10f, 0.16f)
             base.copy(alpha = adapted)
-        } else if (!useDarkInk) {
+        } else {
             val baseAlpha = if (isMiniPlayer) 0.04f else 0.02f
             val adapted = (baseAlpha + backdropLuminance.coerceIn(0f, 0.35f) * 0.055f)
                 .coerceIn(0.01f, 0.06f)
             Color(0xFF1A1A1E).copy(alpha = adapted)
-        } else {
-            val baseAlpha = if (isMiniPlayer) 0.09f else 0.07f
-            Color(0xFFFAFAFC).copy(alpha = baseAlpha)
         }
         return DynamicGlassTokens(
             primaryFill = fill,
             secondaryFill = fill,
-            borderTop = if (!useDarkInk) Color.White.copy(alpha = 0.24f) else Color.White.copy(alpha = 0.65f),
-            borderBottom = if (!useDarkInk) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.08f),
-            labelPrimary = if (!useDarkInk) Color.White.copy(alpha = 0.96f) else Color(0xFF0A0A0C),
-            labelSecondary = if (!useDarkInk) Color.White.copy(alpha = 0.72f) else Color(0xFF3C3C43).copy(alpha = 0.65f),
-            labelTertiary = if (!useDarkInk) Color.White.copy(alpha = 0.40f) else Color(0xFF3C3C43).copy(alpha = 0.35f),
-            dividerColor = if (!useDarkInk) Color.White.copy(alpha = 0.12f) else Color.Black.copy(alpha = 0.10f),
-            destructive = if (!useDarkInk) Color(0xFFFF453A) else Color(0xFFFF3B30),
+            borderTop = Color.White.copy(alpha = 0.24f),
+            borderBottom = Color.White.copy(alpha = 0.08f),
+            labelPrimary = Color.White.copy(alpha = 0.96f),
+            labelSecondary = Color(0xFFEBEBF5).copy(alpha = 0.72f),
+            labelTertiary = Color(0xFFEBEBF5).copy(alpha = 0.40f),
+            dividerColor = Color.White.copy(alpha = 0.12f),
+            destructive = Color(0xFFFF453A),
         )
     }
 }

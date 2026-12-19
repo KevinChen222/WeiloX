@@ -75,7 +75,7 @@ data class LiquidPressHighlightTuning(
     val backdropHighlightColorAlphaDark: Float = 0.46f,
 
     // Dual-contrast glass contour (outer dark hairline + top-lit white rim)
-    val contourDarkAlphaLight: Float = 0.10f,
+    val contourDarkAlphaLight: Float = 0.045f,
     val contourDarkAlphaDark: Float = 0.18f,
     val contourWhiteTopBaseLight: Float = 0.32f,
     val contourWhiteTopPeakLight: Float = 0.48f,
@@ -159,6 +159,37 @@ data class LiquidGlassFaceRecipe(
             faceFillGreen = 0.97f,
             faceFillBlue = 0.99f,
             faceFillAlpha = 0.44f,
+            lumaRollOff = 0.0f,
+        )
+
+        /**
+         * Light-mode Clear glass face over dark/colorful backdrops: stays bright, frosted, and
+         * light-toned (`Y' ≈ 177–224`) while softly desaturating underlying cover hues and keeping
+         * dark foreground ink crisp without ever flipping to dark glass.
+         */
+        val LightOnDark: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 0.62f,
+            black = 0.40f,
+            white = 1.00f,
+            faceFillRed = 0.985f,
+            faceFillGreen = 0.985f,
+            faceFillBlue = 0.992f,
+            faceFillAlpha = 0.40f,
+            lumaRollOff = 0.0f,
+        )
+
+        /**
+         * Light-mode Tinted glass face over dark/colorful backdrops: denser luminous white frost
+         * and stronger saturation convergence than [LightOnDark] for maximum dark-ink legibility.
+         */
+        val LightOnDarkTinted: LiquidGlassFaceRecipe = LiquidGlassFaceRecipe(
+            saturation = 0.50f,
+            black = 0.50f,
+            white = 1.00f,
+            faceFillRed = 0.975f,
+            faceFillGreen = 0.975f,
+            faceFillBlue = 0.990f,
+            faceFillAlpha = 0.54f,
             lumaRollOff = 0.0f,
         )
 
@@ -337,12 +368,14 @@ data class LiquidGlassFaceRecipe(
 
         /**
          * Resolves the calibrated [LiquidGlassFaceRecipe] for polarity, OLED mode, surface size,
-         * Clear style, and optional continuous [darkFraction] override.
+         * Clear/Tinted style, and optional continuous [darkFraction] override (`0f` = bright/white
+         * backdrop .. `1f` = dark/colorful backdrop).
          *
-         * Theme polarity sets the floor for [darkFraction]: on a dark theme the adaptive fraction
-         * is clamped up to [DARK_THEME_MIN_DARK_FRACTION], so a bright backdrop can never flip a
-         * dark surface to [LightRegular]. On a light theme the fraction keeps its full `0..1`
-         * range.
+         * Polarity strictly follows theme:
+         * - Dark/OLED theme (`isDark = true`) always stays on its calibrated dark recipe.
+         * - Light theme (`isDark = false`) interpolates smoothly within bright frosted light recipes
+         *   ([LightRegular] <-> [LightOnDark], or [LightRegularTinted] <-> [LightOnDarkTinted]) so
+         *   dark covers softly tint frosted light glass without ever flipping to dark black glass.
          */
         fun resolve(
             isDark: Boolean,
@@ -353,18 +386,20 @@ data class LiquidGlassFaceRecipe(
             isTinted: Boolean = false,
         ): LiquidGlassFaceRecipe {
             if (isClear) return Clear
+            if (isDark) {
+                return when {
+                    isLarge && isOled -> if (isTinted) OledDarkLargeTinted else OledDarkLarge
+                    isLarge -> if (isTinted) DarkLargeTinted else DarkLarge
+                    isOled -> if (isTinted) OledDarkSmallTinted else OledDarkSmall
+                    else -> if (isTinted) DarkSmallTinted else DarkSmall
+                }
+            }
             val lightPreset = if (isTinted) LightRegularTinted else LightRegular
-            val darkPreset = when {
-                isLarge && isOled -> if (isTinted) OledDarkLargeTinted else OledDarkLarge
-                isLarge -> if (isTinted) DarkLargeTinted else DarkLarge
-                isOled -> if (isTinted) OledDarkSmallTinted else OledDarkSmall
-                else -> if (isTinted) DarkSmallTinted else DarkSmall
-            }
+            val lightOnDarkPreset = if (isTinted) LightOnDarkTinted else LightOnDark
             if (darkFraction != null && darkFraction.isFinite()) {
-                val clamped = clampDarkThemeDarkFraction(isDarkTheme = isDark, darkFraction = darkFraction)
-                return lerp(lightPreset, darkPreset, clamped)
+                return lerp(lightPreset, lightOnDarkPreset, darkFraction.coerceIn(0f, 1f))
             }
-            return if (isDark) darkPreset else lightPreset
+            return lightPreset
         }
     }
 }

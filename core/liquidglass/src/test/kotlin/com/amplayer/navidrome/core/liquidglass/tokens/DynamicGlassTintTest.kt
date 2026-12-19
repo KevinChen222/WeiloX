@@ -156,12 +156,23 @@ class DynamicGlassTintTest {
             val warm = DynamicGlassTint.resolve(role, palette = warmAmberPalette, isDarkSurface = true)
             val darkNeutral = DynamicGlassTint.resolve(role, palette = null, isDarkSurface = true)
             val light = DynamicGlassTint.resolve(role, palette = null, isDarkSurface = false)
+            val lightOverDarkPalette = DynamicGlassTint.resolve(role, palette = oledDarkPalette, isDarkSurface = false)
+            val lightOverPurplePalette = DynamicGlassTint.resolve(role, palette = richPurplePalette, isDarkSurface = false)
 
             assertTrue("$role warm alpha should exceed OLED", warm.primaryFill.alpha > oled.primaryFill.alpha)
             assertTrue("$role purple alpha should exceed OLED", purple.primaryFill.alpha > oled.primaryFill.alpha)
             assertTrue("$role artwork-infused veil stays in [0.095, 0.165]", warm.primaryFill.alpha in 0.095f..0.165f)
             assertTrue("$role dark neutral stays de-fogged in [0.005, 0.065]", darkNeutral.primaryFill.alpha in 0.005f..0.065f)
             assertTrue("$role light neutral stays de-fogged in [0.055, 0.105]", light.primaryFill.alpha in 0.055f..0.105f)
+            assertTrue(
+                "$role light mode over dark/rich palette stays bright light-frosted with dark ink",
+                lightOverDarkPalette.primaryFill.red > 0.85f &&
+                    lightOverDarkPalette.primaryFill.green > 0.85f &&
+                    lightOverDarkPalette.primaryFill.blue > 0.85f &&
+                    lightOverDarkPalette.labelPrimary.red < 0.15f &&
+                    lightOverPurplePalette.primaryFill.red > 0.85f &&
+                    lightOverPurplePalette.labelPrimary.red < 0.15f,
+            )
             assertNotEquals(oled.primaryFill.copy(alpha = 1f), purple.primaryFill.copy(alpha = 1f))
             assertNotEquals(purple.primaryFill.copy(alpha = 1f), warm.primaryFill.copy(alpha = 1f))
         }
