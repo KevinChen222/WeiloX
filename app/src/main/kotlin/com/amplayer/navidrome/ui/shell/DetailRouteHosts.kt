@@ -12,6 +12,8 @@ import com.amplayer.navidrome.core.database.isDevicePlaylist
 import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.Playlist
+import com.amplayer.navidrome.core.model.QueueSourceContext
+import com.amplayer.navidrome.core.model.QueueSourceType
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.ui.AlbumDetailScreen
 import com.amplayer.navidrome.ui.ArtistDetailScreen
@@ -152,6 +154,23 @@ internal fun ArtistDetailRouteHost(
         libraryBrowseViewModel.observePluginArtistPaginationState(serverId, artistId)
     }
     val artistPagination by artistPaginationFlow.collectAsStateWithLifecycle()
+    val artistExtrasFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+        libraryBrowseViewModel.observeArtistExtras(serverId, artistId)
+    }
+    val artistExtras by artistExtrasFlow.collectAsStateWithLifecycle()
+    val appearsOnAlbumsFlow = remember(libraryBrowseViewModel, serverId, artistId) {
+        libraryBrowseViewModel.observeArtistAppearsOnAlbums(serverId, artistId)
+    }
+    val appearsOnAlbums by appearsOnAlbumsFlow.collectAsStateWithLifecycle(initialValue = persistentListOf())
+    val resolvedArtist = artistRouteState.detail?.artist ?: artistRouteState.summary
+    LaunchedEffect(serverId, artistId, resolvedArtist?.name) {
+        libraryBrowseViewModel.ensureArtistExtrasLoaded(
+            serverId = serverId,
+            artistId = artistId,
+            artistName = resolvedArtist?.name,
+            artistSeed = resolvedArtist,
+        )
+    }
     val pluginLibrary = if (serverId.isPluginId) {
         libraryBrowseViewModel.pluginLibraryState.collectAsStateWithLifecycle().value
     } else {
@@ -217,6 +236,11 @@ internal fun ArtistDetailRouteHost(
             null
         },
         pluginSongs = effectiveArtistSongs,
+        topSongs = if (serverId.isPluginId) persistentListOf() else artistExtras.topSongs,
+        appearsOnAlbums = appearsOnAlbums,
+        similarArtists = artistExtras.similarArtists,
+        biography = artistExtras.biography,
+        onOpenSimilarArtist = navigator::openArtist,
         hasMoreSongs = serverId.isPluginId && artistPagination.hasMoreSongs,
         isLoadingMoreSongs = serverId.isPluginId && artistPagination.isLoadingMoreSongs,
         loadMoreSongsError = if (serverId.isPluginId) artistPagination.songsLoadMoreError else null,
@@ -225,10 +249,19 @@ internal fun ArtistDetailRouteHost(
         } else {
             null
         },
-        onPlayArtistSongs = if (serverId.isPluginId) {
-            { songs, startIndex -> libraryBrowseViewModel.playSongs(songs, startIndex = startIndex) }
-        } else {
-            null
+        onPlayArtistSongs = { songs, startIndex ->
+            val artistName = resolvedArtist?.name?.trim()?.takeIf { it.isNotEmpty() }
+            libraryBrowseViewModel.playSongs(
+                songs = songs,
+                startIndex = startIndex,
+                sourceContext = artistName?.let {
+                    QueueSourceContext(
+                        title = it,
+                        type = QueueSourceType.ARTIST,
+                        sourceId = artistId,
+                    )
+                },
+            )
         },
         currentPlayingSongId = trackIndicator.songId,
         isPlaying = trackIndicator.isPlaying,

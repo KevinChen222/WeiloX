@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Top Songs section -->
+    <string name="artist_top_songs_section">热门歌曲</string>
+    <string name="artist_top_songs_see_all">查看全部</string>
+    <string name="artist_top_songs_show_less">收起</string>
+
+    <!-- Discography release type sections -->
+    <string name="artist_category_albums">专辑</string>
+    <string name="artist_category_eps">EP</string>
+    <string name="artist_category_singles">单曲</string>
+    <string name="artist_category_live">现场</string>
+    <string name="artist_category_compilations">精选集</string>
+    <string name="artist_category_remixes">混音</string>
+    <string name="artist_category_mixtapes">混音带</string>
+    <string name="artist_category_appears_on">参与的专辑</string>
+    <string name="artist_category_other">其他</string>
+
+    <!-- Similar Artists section -->
+    <string name="artist_similar_artists_section">相似艺人</string>
+
+    <!-- About Artist / Biography section -->
+    <string name="artist_about_section">关于艺人</string>
+    <string name="artist_about_title_format">关于 %1$s</string>
+    <string name="artist_about_more">更多</string>
+    <string name="artist_about_close">关闭</string>
+</resources>

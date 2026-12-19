@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Top Songs section -->
+    <string name="artist_top_songs_section">Top Songs</string>
+    <string name="artist_top_songs_see_all">See All</string>
+    <string name="artist_top_songs_show_less">Show Less</string>
+
+    <!-- Discography release type sections -->
+    <string name="artist_category_albums">Albums</string>
+    <string name="artist_category_eps">EPs</string>
+    <string name="artist_category_singles">Singles</string>
+    <string name="artist_category_live">Live</string>
+    <string name="artist_category_compilations">Compilations</string>
+    <string name="artist_category_remixes">Remixes</string>
+    <string name="artist_category_mixtapes">Mixtapes</string>
+    <string name="artist_category_appears_on">Appears On</string>
+    <string name="artist_category_other">Other</string>
+
+    <!-- Similar Artists section -->
+    <string name="artist_similar_artists_section">Similar Artists</string>
+
+    <!-- About Artist / Biography section -->
+    <string name="artist_about_section">About</string>
+    <string name="artist_about_title_format">About %1$s</string>
+    <string name="artist_about_more">More</string>
+    <string name="artist_about_close">Close</string>
+</resources>

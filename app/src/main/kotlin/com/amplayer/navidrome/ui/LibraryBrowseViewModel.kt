@@ -56,6 +56,7 @@ import com.amplayer.navidrome.core.subsonic.model.StarredItems
 import com.amplayer.navidrome.data.AppUiPreferencesRepository
 import com.amplayer.navidrome.data.recommendations.isHiddenSystemRecommendationPlaylist
 import com.amplayer.navidrome.local.LocalFolderLibraryManager
+import com.amplayer.navidrome.ui.browse.ArtistExtrasState
 import com.amplayer.navidrome.ui.browse.BrowseRefreshSlot
 import com.amplayer.navidrome.ui.browse.CatalogBrowseFlows
 import com.amplayer.navidrome.ui.browse.CatalogMutationCoordinator
@@ -456,6 +457,7 @@ class LibraryBrowseViewModel internal constructor(
         scope = scope,
         activeServer = activeServer,
         libraryRepository = libraryRepository,
+        subsonicApiClient = subsonicApiClient,
         sessionCoordinator = sessionCoordinator,
         sourceRegistry = sourceRegistry,
         isOfflineMode = { playbackState.value.offlineMode },
@@ -755,6 +757,20 @@ class LibraryBrowseViewModel internal constructor(
 
     fun observeArtistRouteState(serverId: ServerId, artistId: String): StateFlow<RouteScopedDetailState<Artist, ArtistWithAlbums>> =
         detailCoordinator.observeArtistRouteState(serverId, artistId)
+
+    fun observeArtistExtras(serverId: ServerId, artistId: String): StateFlow<ArtistExtrasState> =
+        detailCoordinator.observeArtistExtras(serverId, artistId)
+
+    fun observeArtistAppearsOnAlbums(serverId: ServerId, artistId: String): Flow<ImmutableList<Album>> =
+        detailCoordinator.observeArtistAppearsOnAlbums(serverId, artistId)
+
+    fun ensureArtistExtrasLoaded(
+        serverId: ServerId,
+        artistId: String,
+        artistName: String?,
+        artistSeed: Artist? = null,
+        force: Boolean = false,
+    ) = detailCoordinator.ensureArtistExtrasLoaded(serverId, artistId, artistName, artistSeed, force)
 
     fun observePlaylistRouteState(serverId: ServerId, playlistId: String): StateFlow<RouteScopedDetailState<Playlist, PlaylistWithSongs>> =
         detailCoordinator.observePlaylistRouteState(serverId, playlistId)

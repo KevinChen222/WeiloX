@@ -66,6 +66,7 @@ import com.amplayer.navidrome.core.model.Album
 import com.amplayer.navidrome.core.model.AlbumSortComparators
 import com.amplayer.navidrome.core.model.Artist
 import com.amplayer.navidrome.core.model.ArtistAlbumSortOrder
+import com.amplayer.navidrome.core.model.ArtistDiscographyGrouper
 import com.amplayer.navidrome.core.model.ArtistRef
 import com.amplayer.navidrome.core.model.ServerId
 import com.amplayer.navidrome.core.model.Song
@@ -80,13 +81,18 @@ import com.amplayer.navidrome.ui.artist.ArtistAlbumsEmptyBlock
 import com.amplayer.navidrome.ui.artist.ArtistAlbumsErrorBlock
 import com.amplayer.navidrome.ui.artist.ArtistAlbumsPaginationFooter
 import com.amplayer.navidrome.ui.artist.ArtistAlbumsSectionHeader
+import com.amplayer.navidrome.ui.artist.ArtistBiographyDialog
+import com.amplayer.navidrome.ui.artist.ArtistBiographySection
 import com.amplayer.navidrome.ui.artist.ArtistDetailTopChrome
+import com.amplayer.navidrome.ui.artist.ArtistDiscographySectionHeader
 import com.amplayer.navidrome.ui.artist.ArtistHeroBottomBlendCache
 import com.amplayer.navidrome.ui.artist.ArtistHeroSection
 import com.amplayer.navidrome.ui.artist.ArtistLatestReleaseCard
+import com.amplayer.navidrome.ui.artist.ArtistSimilarArtistsSection
 import com.amplayer.navidrome.ui.artist.ArtistSongRowItem
 import com.amplayer.navidrome.ui.artist.ArtistSongsPaginationFooter
 import com.amplayer.navidrome.ui.artist.ArtistSongsSectionHeader
+import com.amplayer.navidrome.ui.artist.partitionArtistAlbumsAndAppearsOn
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkController
 import com.amplayer.navidrome.ui.common.LocalCustomArtworkState
 import com.amplayer.navidrome.ui.common.LocalSongActions
@@ -143,6 +149,11 @@ fun ArtistDetailScreen(
     loadMoreAlbumsError: String? = null,
     onLoadMoreAlbums: (() -> Unit)? = null,
     pluginSongs: ImmutableList<Song> = persistentListOf(),
+    topSongs: ImmutableList<Song> = persistentListOf(),
+    appearsOnAlbums: ImmutableList<Album> = persistentListOf(),
+    similarArtists: ImmutableList<Artist> = persistentListOf(),
+    biography: String? = null,
+    onOpenSimilarArtist: ((Artist) -> Unit)? = null,
     hasMoreSongs: Boolean = false,
     isLoadingMoreSongs: Boolean = false,
     loadMoreSongsError: String? = null,
@@ -218,20 +229,62 @@ fun ArtistDetailScreen(
         onSelectedSortOrderChange?.invoke(next)
     }
 
-    val uniqueAlbums = remember(artistDetail?.albums) {
-        artistDetail?.albums.orEmpty().distinctBy { it.id }
+    val isPluginSource = artist?.serverId?.isPluginId == true
+    val (primaryAlbums, combinedAppearsOnAlbums) = remember(
+        artist?.id,
+        isPluginSource,
+        artistDetail?.albums,
+        appearsOnAlbums,
+    ) {
+        partitionArtistAlbumsAndAppearsOn(
+            artistId = artist?.id,
+            isPluginSource = isPluginSource,
+            detailAlbums = artistDetail?.albums.orEmpty(),
+            roomAppearsOnAlbums = appearsOnAlbums,
+        )
     }
-    val defaultSortedAlbums = remember(uniqueAlbums) {
+    val defaultSortedPrimaryAlbums = remember(primaryAlbums) {
         AlbumSortComparators.sortArtistAlbums(
-            albums = uniqueAlbums,
+            albums = primaryAlbums,
             order = ArtistAlbumSortOrder.Default,
         )
     }
-    val sortedAlbums = remember(uniqueAlbums, selectedSortOrder) {
+    val sortedPrimaryAlbums = remember(primaryAlbums, selectedSortOrder) {
         AlbumSortComparators.sortArtistAlbums(
-            albums = uniqueAlbums,
+            albums = primaryAlbums,
             order = selectedSortOrder,
         )
+    }
+    val sortedAppearsOnAlbums = remember(combinedAppearsOnAlbums, selectedSortOrder) {
+        AlbumSortComparators.sortArtistAlbums(
+            albums = combinedAppearsOnAlbums,
+            order = selectedSortOrder,
+        )
+    }
+    val discographySections = remember(sortedPrimaryAlbums, sortedAppearsOnAlbums) {
+        ArtistDiscographyGrouper.group(
+            primaryAlbums = sortedPrimaryAlbums,
+            appearsOnAlbums = sortedAppearsOnAlbums,
+        )
+    }
+    val sortedAlbums = remember(sortedPrimaryAlbums, sortedAppearsOnAlbums) {
+        if (sortedAppearsOnAlbums.isEmpty()) {
+            sortedPrimaryAlbums
+        } else {
+            (sortedPrimaryAlbums + sortedAppearsOnAlbums).distinctBy { it.id }
+        }
+    }
+    val heroPlayableAlbums = if (sortedPrimaryAlbums.isNotEmpty()) sortedPrimaryAlbums else sortedAlbums
+    val displayedSongs = if (pluginSongs.isNotEmpty() || isPluginSource) pluginSongs else topSongs
+    var isTopSongsExpanded by rememberSaveable(artistKey) { mutableStateOf(false) }
+    var showFullBioDialog by rememberSaveable(artistKey) { mutableStateOf(false) }
+    val canExpandSongs = displayedSongs.size > TOP_SONGS_COLLAPSED_COUNT
+    val visibleSongs = remember(displayedSongs, isTopSongsExpanded) {
+        if (isTopSongsExpanded || displayedSongs.size <= TOP_SONGS_COLLAPSED_COUNT) {
+            displayedSongs
+        } else {
+            displayedSongs.take(TOP_SONGS_COLLAPSED_COUNT)
+        }
     }
 
     val latestOnLoadMoreAlbums by rememberUpdatedState(onLoadMoreAlbums)
@@ -258,7 +311,7 @@ fun ArtistDetailScreen(
             }
         }
     }
-    val heroFallbackAlbum = defaultSortedAlbums.firstOrNull()
+    val heroFallbackAlbum = defaultSortedPrimaryAlbums.firstOrNull() ?: sortedAlbums.firstOrNull()
     val heroCoverRequest = remember(artist?.serverId, artist?.coverArtId, heroFallbackAlbum) {
         val artistCoverId = artist?.coverArtId?.takeUnless(String::isBlank)
         if (artistCoverId != null) {
@@ -414,8 +467,8 @@ fun ArtistDetailScreen(
         )
     }
     val bottomBlendCache = remember { ArtistHeroBottomBlendCache() }
-    val latestRelease = remember(defaultSortedAlbums, sortedAlbums) {
-        defaultSortedAlbums.maxByOrNull { it.year ?: 0 } ?: sortedAlbums.firstOrNull()
+    val latestRelease = remember(defaultSortedPrimaryAlbums, sortedAlbums) {
+        defaultSortedPrimaryAlbums.maxByOrNull { it.year ?: 0 } ?: sortedAlbums.firstOrNull()
     }
     val heroTitleShadow = remember {
         Shadow(
@@ -508,8 +561,8 @@ fun ArtistDetailScreen(
                         item(key = "artist_hero") {
                             ArtistHeroSection(
                                 artist = artist,
-                                sortedAlbums = sortedAlbums,
-                                pluginSongs = pluginSongs,
+                                sortedAlbums = heroPlayableAlbums,
+                                pluginSongs = displayedSongs,
                                 customArtistImageRequest = customArtistImageRequest,
                                 customArtistHeroFailed = customArtistHeroFailed,
                                 onCustomArtistHeroError = { customArtistHeroFailed = true },
@@ -554,23 +607,28 @@ fun ArtistDetailScreen(
                             }
                         }
 
-                        if (pluginSongs.isNotEmpty()) {
+                        if (displayedSongs.isNotEmpty()) {
                             item(key = "artist_songs_header") {
                                 ArtistSongsSectionHeader(
-                                    songCount = pluginSongs.size,
+                                    songCount = displayedSongs.size,
                                     primaryInk = primaryInk,
                                     secondaryInk = secondaryInk,
+                                    title = stringResource(R.string.artist_top_songs_section),
+                                    canToggleExpand = canExpandSongs,
+                                    isExpanded = isTopSongsExpanded,
+                                    onToggleExpand = { isTopSongsExpanded = !isTopSongsExpanded },
                                 )
                             }
 
                             itemsIndexed(
-                                items = pluginSongs,
+                                items = visibleSongs,
                                 key = { idx, song -> "artist_song_${idx}_${song.id}" },
                                 contentType = { _, _ -> "artist_song_row" },
                             ) { index, song ->
                                 ArtistSongRowItem(
                                     song = song,
-                                    showBottomDivider = index < pluginSongs.lastIndex,
+                                    rowKey = "artist_song_${artistKey ?: song.serverId.value}_${idxKey(index, song.id)}",
+                                    showBottomDivider = index < visibleSongs.lastIndex,
                                     isCurrent = song.id == currentPlayingSongId,
                                     isPlaying = isPlaying,
                                     isNavTransitioning = isNavTransitioning,
@@ -584,13 +642,16 @@ fun ArtistDetailScreen(
                                     appMenuBackdrop = appMenuBackdrop,
                                     songActions = songActions,
                                     playlistActions = playlistActions,
-                                    onPlaySong = { onPlayArtistSongs?.invoke(pluginSongs, index) },
+                                    onPlaySong = { onPlayArtistSongs?.invoke(displayedSongs, index) },
                                     onOpenAlbum = onOpenAlbum,
                                     onGoToArtists = onGoToArtists,
                                 )
                             }
 
-                            if (isLoadingMoreSongs || (hasMoreSongs && onLoadMoreSongs != null)) {
+                            if (
+                                (isTopSongsExpanded || !canExpandSongs) &&
+                                (isLoadingMoreSongs || (hasMoreSongs && onLoadMoreSongs != null))
+                            ) {
                                 item(key = "artist_songs_pagination_footer") {
                                     ArtistSongsPaginationFooter(
                                         isLoadingMoreSongs = isLoadingMoreSongs,
@@ -605,51 +666,29 @@ fun ArtistDetailScreen(
                             }
                         }
 
-                        if (sortedAlbums.isNotEmpty() || pluginSongs.isEmpty() || isLoading || hasMoreAlbums) {
-                            item(key = "artist_albums_header") {
-                                ArtistAlbumsSectionHeader(
-                                    albumCount = sortedAlbums.size,
-                                    hasMoreAlbums = hasMoreAlbums,
-                                    primaryInk = primaryInk,
-                                    secondaryInk = secondaryInk,
-                                )
-                            }
-
-                            if (isLoading && sortedAlbums.isEmpty()) {
-                                item(key = "artist_loading") {
-                                    WeiloMochiAlbumGridSkeleton(
-                                        loading = true,
-                                        rowCount = 3,
-                                        horizontalPadding = ARTIST_CONTENT_HORIZONTAL_PADDING,
-                                        columnGap = ARTIST_ALBUM_GRID_COLUMN_GAP,
-                                        rowGap = ARTIST_ALBUM_GRID_ROW_GAP,
-                                        artworkShape = AmArtworkRadii.GridCardShape,
-                                        skeletonColor = skeletonColor,
-                                    )
-                                }
-                            } else if (!errorMessage.isNullOrBlank() && sortedAlbums.isEmpty()) {
-                                item(key = "artist_albums_error") {
-                                    ArtistAlbumsErrorBlock(
-                                        errorMessage = errorMessage,
-                                        errorRemediation = errorRemediation,
-                                        onOpenPluginAuth = onOpenPluginAuth,
-                                        onRetry = onRetry,
+                        if (discographySections.isNotEmpty()) {
+                            val lastSectionIndex = discographySections.lastIndex
+                            discographySections.forEachIndexed { sectionIndex, section ->
+                                item(
+                                    key = "artist_discography_header_${section.category.name}",
+                                    contentType = "artist_discography_header",
+                                ) {
+                                    ArtistDiscographySectionHeader(
+                                        category = section.category,
+                                        albumCount = section.albums.size,
+                                        hasMoreAlbums = hasMoreAlbums && sectionIndex == lastSectionIndex,
                                         primaryInk = primaryInk,
                                         secondaryInk = secondaryInk,
-                                        secondaryCircleFill = secondaryCircleFill,
                                     )
                                 }
-                            } else if (sortedAlbums.isEmpty()) {
-                                item(key = "artist_albums_empty") {
-                                    ArtistAlbumsEmptyBlock(secondaryInk = secondaryInk)
-                                }
-                            } else {
-                                val rows = sortedAlbums.chunked(2)
+
+                                val rows = section.albums.chunked(2)
                                 items(
                                     count = rows.size,
                                     key = { r ->
-                                        "ar_al_row_${selectedSortOrder.name}_${rows[r].joinToString("_") { it.id }}"
+                                        "ar_al_row_${section.category.name}_${selectedSortOrder.name}_${rows[r].joinToString("_") { it.id }}"
                                     },
+                                    contentType = { "artist_album_grid_row" },
                                 ) { rowIndex ->
                                     ArtistAlbumGridRow(
                                         pair = rows[rowIndex],
@@ -669,21 +708,92 @@ fun ArtistDetailScreen(
                                         onGoToArtists = onGoToArtists,
                                     )
                                 }
+                            }
 
-                                if (isLoadingMoreAlbums || (hasMoreAlbums && onLoadMoreAlbums != null) || sortedAlbums.size > 20) {
-                                    item(key = "artist_albums_pagination_footer") {
-                                        ArtistAlbumsPaginationFooter(
-                                            isLoadingMoreAlbums = isLoadingMoreAlbums,
-                                            hasMoreAlbums = hasMoreAlbums,
-                                            loadMoreAlbumsError = loadMoreAlbumsError,
-                                            sortedAlbumsCount = sortedAlbums.size,
-                                            onLoadMoreAlbums = onLoadMoreAlbums,
-                                            primaryInk = primaryInk,
-                                            secondaryInk = secondaryInk,
-                                            secondaryCircleFill = secondaryCircleFill,
-                                        )
-                                    }
+                            if (isLoadingMoreAlbums || (hasMoreAlbums && onLoadMoreAlbums != null) || sortedAlbums.size > 20) {
+                                item(key = "artist_albums_pagination_footer") {
+                                    ArtistAlbumsPaginationFooter(
+                                        isLoadingMoreAlbums = isLoadingMoreAlbums,
+                                        hasMoreAlbums = hasMoreAlbums,
+                                        loadMoreAlbumsError = loadMoreAlbumsError,
+                                        sortedAlbumsCount = sortedAlbums.size,
+                                        onLoadMoreAlbums = onLoadMoreAlbums,
+                                        primaryInk = primaryInk,
+                                        secondaryInk = secondaryInk,
+                                        secondaryCircleFill = secondaryCircleFill,
+                                    )
                                 }
+                            }
+                        } else if (displayedSongs.isEmpty() || isLoading || hasMoreAlbums) {
+                            item(key = "artist_albums_header") {
+                                ArtistAlbumsSectionHeader(
+                                    albumCount = 0,
+                                    hasMoreAlbums = hasMoreAlbums,
+                                    primaryInk = primaryInk,
+                                    secondaryInk = secondaryInk,
+                                )
+                            }
+
+                            if (isLoading) {
+                                item(key = "artist_loading") {
+                                    WeiloMochiAlbumGridSkeleton(
+                                        loading = true,
+                                        rowCount = 3,
+                                        horizontalPadding = ARTIST_CONTENT_HORIZONTAL_PADDING,
+                                        columnGap = ARTIST_ALBUM_GRID_COLUMN_GAP,
+                                        rowGap = ARTIST_ALBUM_GRID_ROW_GAP,
+                                        artworkShape = AmArtworkRadii.GridCardShape,
+                                        skeletonColor = skeletonColor,
+                                    )
+                                }
+                            } else if (!errorMessage.isNullOrBlank()) {
+                                item(key = "artist_albums_error") {
+                                    ArtistAlbumsErrorBlock(
+                                        errorMessage = errorMessage,
+                                        errorRemediation = errorRemediation,
+                                        onOpenPluginAuth = onOpenPluginAuth,
+                                        onRetry = onRetry,
+                                        primaryInk = primaryInk,
+                                        secondaryInk = secondaryInk,
+                                        secondaryCircleFill = secondaryCircleFill,
+                                    )
+                                }
+                            } else {
+                                item(key = "artist_albums_empty") {
+                                    ArtistAlbumsEmptyBlock(secondaryInk = secondaryInk)
+                                }
+                            }
+                        }
+
+                        if (similarArtists.isNotEmpty() && onOpenSimilarArtist != null) {
+                            item(
+                                key = "artist_similar_artists",
+                                contentType = "artist_similar_artists",
+                            ) {
+                                ArtistSimilarArtistsSection(
+                                    similarArtists = similarArtists,
+                                    isNavTransitioning = isNavTransitioning,
+                                    primaryInk = primaryInk,
+                                    artworkBorder = artworkBorder,
+                                    secondaryCircleFill = secondaryCircleFill,
+                                    onOpenSimilarArtist = onOpenSimilarArtist,
+                                )
+                            }
+                        }
+
+                        if (!biography.isNullOrBlank()) {
+                            item(
+                                key = "artist_biography",
+                                contentType = "artist_biography",
+                            ) {
+                                ArtistBiographySection(
+                                    biography = biography,
+                                    primaryInk = primaryInk,
+                                    eyebrowInk = eyebrowInk,
+                                    latestReleaseFill = latestReleaseFill,
+                                    latestReleaseBorder = latestReleaseBorder,
+                                    onOpenFullBiography = { showFullBioDialog = true },
+                                )
                             }
                         }
                     }
@@ -692,8 +802,8 @@ fun ArtistDetailScreen(
 
             ArtistDetailTopChrome(
                 artist = artist,
-                sortedAlbums = sortedAlbums,
-                pluginSongs = pluginSongs,
+                sortedAlbums = heroPlayableAlbums,
+                pluginSongs = displayedSongs,
                 selectedSortOrder = selectedSortOrder,
                 updateSortOrder = updateSortOrder,
                 statusBarTopDp = statusBarTopDp,
@@ -722,6 +832,17 @@ fun ArtistDetailScreen(
                 onToggleFavoriteArtist = onToggleFavoriteArtist,
                 modifier = Modifier.align(Alignment.TopCenter),
             )
+
+            ArtistBiographyDialog(
+                visible = showFullBioDialog,
+                artistName = artist?.name,
+                biography = biography,
+                onDismiss = { showFullBioDialog = false },
+            )
         }
     }
 }
+
+private const val TOP_SONGS_COLLAPSED_COUNT: Int = 5
+
+private fun idxKey(index: Int, songId: String): String = "${index}_$songId"

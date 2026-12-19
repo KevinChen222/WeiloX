@@ -3,6 +3,8 @@ package com.amplayer.navidrome.ui.artist
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -24,6 +26,7 @@ import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,6 +49,7 @@ import com.amplayer.navidrome.core.designsystem.mochi.weiloCardPressFeedback
 import com.amplayer.navidrome.core.designsystem.mochi.weiloMochiButtonColors
 import com.amplayer.navidrome.core.designsystem.mochi.weiloTrackRowPressFeedback
 import com.amplayer.navidrome.core.designsystem.theme.AmArtworkRadii
+import com.amplayer.navidrome.core.designsystem.theme.AmHardwareShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmShapes
 import com.amplayer.navidrome.core.designsystem.theme.AmTheme
 import com.amplayer.navidrome.core.designsystem.theme.ArtworkPalette
@@ -61,6 +65,7 @@ import com.amplayer.navidrome.core.model.Song
 import com.amplayer.navidrome.ui.AlbumQuickPlayMode
 import com.amplayer.navidrome.ui.common.AmTrackMoreButton
 import com.amplayer.navidrome.ui.common.SongActions
+import com.amplayer.navidrome.ui.common.TrackSwipeActionRow
 import com.amplayer.navidrome.ui.common.rateSongCallbackFor
 import com.amplayer.navidrome.ui.navigation.AlbumTileBoundsRef
 import com.amplayer.navidrome.ui.navigation.AlbumZoomAnchor
@@ -240,6 +245,10 @@ internal fun ArtistSongsSectionHeader(
     songCount: Int,
     primaryInk: Color,
     secondaryInk: Color,
+    title: String = stringResource(R.string.artist_top_songs_section),
+    canToggleExpand: Boolean = false,
+    isExpanded: Boolean = false,
+    onToggleExpand: (() -> Unit)? = null,
 ) {
     Row(
         modifier = Modifier
@@ -251,10 +260,10 @@ internal fun ArtistSongsSectionHeader(
                 bottom = 10.dp,
             ),
         horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.Bottom,
+        verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(
-            text = stringResource(R.string.bm_artist_songs_section),
+            text = title,
             style = AmTheme.typography.title2.copy(
                 fontSize = 21.sp,
                 lineHeight = 26.sp,
@@ -262,20 +271,50 @@ internal fun ArtistSongsSectionHeader(
             ),
             color = primaryInk,
         )
-        Text(
-            text = stringResource(R.string.bm_tracks_count_compact, songCount),
-            style = AmTheme.typography.caption1.tabularNumbers.copy(
-                fontWeight = FontWeight.Medium,
-            ),
-            color = secondaryInk,
-            modifier = Modifier.testTag("artist_songs_count_label"),
-        )
+        if (canToggleExpand && onToggleExpand != null) {
+            val toggleInteraction = remember { MutableInteractionSource() }
+            Text(
+                text = stringResource(
+                    if (isExpanded) R.string.artist_top_songs_show_less else R.string.artist_top_songs_see_all,
+                ),
+                style = AmTheme.typography.subhead.copy(
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = primaryInk.copy(alpha = 0.84f),
+                modifier = Modifier
+                    .clip(AmHardwareShapes.Capsule)
+                    .weiloTrackRowPressFeedback(
+                        shape = AmHardwareShapes.Capsule,
+                        interactionSource = toggleInteraction,
+                        tint = primaryInk,
+                        alpha = 0.16f,
+                    )
+                    .clickable(
+                        interactionSource = toggleInteraction,
+                        indication = null,
+                        role = Role.Button,
+                        onClick = onToggleExpand,
+                    )
+                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                    .testTag("artist_top_songs_toggle"),
+            )
+        } else {
+            Text(
+                text = stringResource(R.string.bm_tracks_count_compact, songCount),
+                style = AmTheme.typography.caption1.tabularNumbers.copy(
+                    fontWeight = FontWeight.Medium,
+                ),
+                color = secondaryInk,
+                modifier = Modifier.testTag("artist_songs_count_label"),
+            )
+        }
     }
 }
 
 @Composable
 internal fun ArtistSongRowItem(
     song: Song,
+    rowKey: String,
     showBottomDivider: Boolean,
     isCurrent: Boolean,
     isPlaying: Boolean,
@@ -331,78 +370,87 @@ internal fun ArtistSongRowItem(
         )
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING),
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(min = 54.dp)
-                .testTag("artist_song_row_${song.id}")
-                .weiloTrackRowPressFeedback(
-                    shape = AmShapes.ArtworkCard,
-                    tint = primaryInk,
-                    alpha = 0.14f,
-                )
-                .amContextMenuAnchorTrigger(
-                    onTap = onPlaySong,
-                    onOpenMenu = openSongMenu,
-                )
-                .padding(vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+    Column(modifier = Modifier.fillMaxWidth()) {
+        TrackSwipeActionRow(
+            itemKey = rowKey,
+            song = song,
+            onPlayNext = { songActions.playNext(song) },
+            onPlayLater = { songActions.playLater(song) },
+            onToggleFavorite = { songActions.toggleStar(song) },
+            onAddToPlaylist = { playlistActions.add(listOf(song)) },
+            idleIconTint = primaryInk.copy(alpha = 0.78f),
+            armedIconTint = favoriteActiveTint,
         ) {
-            AmCoverArtwork(
-                request = coverRequest,
-                contentDescription = song.title,
-                shape = AmShapes.ArtworkThumb,
-                borderColor = artworkBorder,
-                deferColdLoad = isNavTransitioning,
-                modifier = Modifier.size(44.dp),
-            )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = ARTIST_CONTENT_HORIZONTAL_PADDING)
+                    .heightIn(min = 54.dp)
+                    .testTag("artist_song_row_${song.id}")
+                    .weiloTrackRowPressFeedback(
+                        shape = AmShapes.ArtworkCard,
+                        tint = primaryInk,
+                        alpha = 0.14f,
+                    )
+                    .amContextMenuAnchorTrigger(
+                        onTap = onPlaySong,
+                        onOpenMenu = openSongMenu,
+                    )
+                    .padding(vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = song.title,
-                    style = AmTheme.typography.body.copy(
-                        fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
-                    ),
-                    color = primaryInk,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                AmCoverArtwork(
+                    request = coverRequest,
+                    contentDescription = song.title,
+                    shape = AmShapes.ArtworkThumb,
+                    borderColor = artworkBorder,
+                    deferColdLoad = isNavTransitioning,
+                    modifier = Modifier.size(44.dp),
                 )
-                val songSubtitle = remember(song.albumTitle, song.displayArtist) {
-                    song.albumTitle?.trim()?.takeIf { it.isNotEmpty() } ?: song.displayArtist
-                }
-                if (songSubtitle.isNotEmpty()) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
                     Text(
-                        text = songSubtitle,
-                        style = AmTheme.typography.caption1,
-                        color = secondaryInk,
+                        text = song.title,
+                        style = AmTheme.typography.body.copy(
+                            fontWeight = if (isCurrent) FontWeight.SemiBold else FontWeight.Medium,
+                        ),
+                        color = primaryInk,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    val songSubtitle = remember(song.albumTitle, song.displayArtist) {
+                        song.albumTitle?.trim()?.takeIf { it.isNotEmpty() } ?: song.displayArtist
+                    }
+                    if (songSubtitle.isNotEmpty()) {
+                        Text(
+                            text = songSubtitle,
+                            style = AmTheme.typography.caption1,
+                            color = secondaryInk,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-            }
-            if (isCurrent) {
-                AmNowPlayingEqualizerBars(
-                    isPlaying = isPlaying,
-                    barColor = primaryInk,
+                if (isCurrent) {
+                    AmNowPlayingEqualizerBars(
+                        isPlaying = isPlaying,
+                        barColor = primaryInk,
+                    )
+                }
+                AmTrackMoreButton(
+                    tint = secondaryInk,
+                    onOpenMenu = openSongMenu,
+                    testTag = "artist_song_more_${song.id}",
                 )
             }
-            AmTrackMoreButton(
-                tint = secondaryInk,
-                onOpenMenu = openSongMenu,
-                testTag = "artist_song_more_${song.id}",
-            )
         }
         if (showBottomDivider) {
             AmHairlineDivider(
-                startIndent = 54.dp,
+                startIndent = ARTIST_CONTENT_HORIZONTAL_PADDING + 54.dp,
+                endIndent = ARTIST_CONTENT_HORIZONTAL_PADDING,
                 color = artworkBorder,
             )
         }
